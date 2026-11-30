@@ -1535,7 +1535,8 @@ export function createApiServer({
         temperature: settings.temperature,
       };
       const MAX_TOOL_ROUNDS = 10;
-      const seenToolSignatures = new Map<string, number>();
+      let lastRoundFingerprint: string | null = null;
+      let stagnantRepeatRounds = 0;
       let consecutiveFailureRounds = 0;
       let forceFinalRound = false;
       let lastTps: number | null = null;
@@ -1586,14 +1587,14 @@ export function createApiServer({
             const pruning = pruneOldToolResults(rawLoopMessages);
             if (pruning.pruned) rawLoopMessages = pruning.messages;
           }
+          // Attach the final-answer instruction to the system prompt (not as a synthetic user turn)
+          // so trimMessagesToContext preserves the real active user request and its tool exchange.
+          const finalNote =
+            "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply.";
           const roundInput: ChatCompletionInputMessage[] = round > 0 && isFinalRound
-            ? [
-                ...rawLoopMessages,
-                {
-                  role: "user",
-                  content: "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply.",
-                },
-              ]
+            ? (rawLoopMessages[0]?.role === "system" && typeof rawLoopMessages[0].content === "string"
+                ? [{ ...rawLoopMessages[0], content: `${rawLoopMessages[0].content}\n\n${finalNote}` }, ...rawLoopMessages.slice(1)]
+                : [{ role: "system", content: finalNote }, ...rawLoopMessages])
             : rawLoopMessages;
           let roundMessages = trimMessagesToContext(roundInput, contextLength, roundTools ? toolReserve : 0);
           const roundResult = await useRuntime(async () => {
@@ -1637,16 +1638,12 @@ export function createApiServer({
           ];
 
           let roundSuccesses = 0;
-          let repeatTriggered = false;
+          const roundParts: string[] = [];
           for (const call of toolCalls) {
             if (signal.aborted) {
               aborted = true;
               break;
             }
-            const sig = `${call.name}:${call.arguments.trim()}`;
-            const sigCount = (seenToolSignatures.get(sig) ?? 0) + 1;
-            seenToolSignatures.set(sig, sigCount);
-            if (sigCount >= 3) repeatTriggered = true;
             const desc = describeToolCall(call);
             send({
               type: "tool_call",
@@ -1659,6 +1656,7 @@ export function createApiServer({
               ? await executeOrchestratorTool(call, orchestrator, 0)
               : await executeAgentTool(call, { ...toolContext, caps });
             if (outcome.ok) roundSuccesses++;
+            roundParts.push(`${call.name}:${call.arguments.trim()}=>${outcome.ok ? "ok" : "err"}:${outcome.content}`);
             send({
               type: "tool_result",
               id: call.id,
@@ -1675,8 +1673,17 @@ export function createApiServer({
             });
           }
           if (aborted) break;
+          const fingerprint = roundParts.join("\n");
+          // Only count consecutive identical non-progressing rounds (same calls AND same results);
+          // intervening work or changed outputs reset stagnation so legitimate edit->test loops proceed.
+          if (fingerprint === lastRoundFingerprint) {
+            stagnantRepeatRounds++;
+          } else {
+            lastRoundFingerprint = fingerprint;
+            stagnantRepeatRounds = 0;
+          }
           consecutiveFailureRounds = roundSuccesses === 0 ? consecutiveFailureRounds + 1 : 0;
-          if (repeatTriggered || consecutiveFailureRounds >= 2) {
+          if (stagnantRepeatRounds >= 2 || consecutiveFailureRounds >= 2) {
             forceFinalRound = true;
           }
         }

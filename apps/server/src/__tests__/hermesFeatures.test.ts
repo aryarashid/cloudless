@@ -2027,4 +2027,74 @@ describe("untrusted-input gates", () => {
       await h.close();
     }
   });
+
+  it("Codex round 2 P2s: redacts full quoted env secrets with spaces, preserves active user exchange on forced final round, and allows interleaved repeat calls", async () => {
+    // Quoted env secrets with embedded spaces are redacted completely through the closing quote.
+    const r1 = redactSecrets('DATABASE_PASSWORD="correct horse battery staple"');
+    expect(r1.redactedCount).toBe(1);
+    expect(r1.text).toBe('DATABASE_PASSWORD="[REDACTED:env_secret]"');
+    const r2 = redactSecrets('DATABASE_PASSWORD="longfirstword123 secret tail"');
+    expect(r2.redactedCount).toBe(1);
+    expect(r2.text).toBe('DATABASE_PASSWORD="[REDACTED:env_secret]"');
+    const r3 = redactSecrets("API_SECRET='my multi word secret value'");
+    expect(r3.redactedCount).toBe(1);
+    expect(r3.text).toBe("API_SECRET='[REDACTED:env_secret]'");
+
+    // Interleaved identical verify_html calls (with intervening update_plan progress) are NOT cut off at 3,
+    // and when a forced final round does occur, the instruction is in the system prompt so the real user turn stays last.
+    let step = 0;
+    const h = await startHarness(async (_opts, onChunk) => {
+      step++;
+      if (step === 1 || step === 3 || step === 5) {
+        return result("", {
+          toolCalls: [{ id: `v${step}`, name: "verify_html", arguments: JSON.stringify({ html: "<html><title>Ok</title><body>hi</body></html>" }) }],
+        });
+      }
+      if (step === 2 || step === 4) {
+        return result("", {
+          toolCalls: [{ id: `u${step}`, name: "update_plan", arguments: JSON.stringify({ steps: [{ label: `Step ${step}`, status: "done" }] }) }],
+        });
+      }
+      if (step === 6) {
+        // After 3 interleaved verify_html calls, tools must STILL be enabled here!
+        return result("", {
+          toolCalls: [{ id: "u6", name: "update_plan", arguments: JSON.stringify({ steps: [{ label: "Final step", status: "done" }] }) }],
+        });
+      }
+      onChunk({ type: "content", delta: "Completed after interleaved checks." });
+      return result("Completed after interleaved checks.");
+    });
+    try {
+      const id = await h.conversation();
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Build and check repeatedly" }));
+      // All 6 tool rounds ran with tools still enabled on step 6, followed by step 7 final answer.
+      expect(h.calls).toHaveLength(7);
+      expect(h.calls[5]?.tools?.length).toBeGreaterThan(0);
+    } finally {
+      await h.close();
+    }
+
+    // Forced final round keeps the original user turn as the active exchange (system prompt carries the note).
+    let failStep = 0;
+    const h2 = await startHarness(async (_opts, onChunk) => {
+      failStep++;
+      if (failStep <= 2) {
+        return result("", { toolCalls: [{ id: `f${failStep}`, name: "verify_html", arguments: JSON.stringify({ html: "placeholder" }) }] });
+      }
+      onChunk({ type: "content", delta: "<h1>Done</h1>" });
+      return result("<h1>Done</h1>");
+    });
+    try {
+      const id = await h2.conversation();
+      await readEvents(await h2.post(`/api/conversations/${id}/messages`, { content: "ORIGINAL_USER_REQUEST_SENTINEL" }));
+      expect(h2.calls).toHaveLength(3);
+      const finalMsgs = h2.calls[2]!.messages;
+      expect(finalMsgs[0]?.role).toBe("system");
+      expect(String(finalMsgs[0]?.content)).toContain("Tool calls are finished for this turn");
+      const userMsgs = finalMsgs.filter((m) => m.role === "user");
+      expect(userMsgs.at(-1)?.content).toBe("ORIGINAL_USER_REQUEST_SENTINEL");
+    } finally {
+      await h2.close();
+    }
+  });
 });

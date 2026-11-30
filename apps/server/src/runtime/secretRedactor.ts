@@ -42,11 +42,22 @@ const PATTERNS: readonly SecretPattern[] = [
     replace: (_match, prefix) => `${prefix}${marker("auth_header")}`,
   },
   // .env style assignments of secret-looking variables. Uppercase names only, so ordinary code
-  // such as `const token = getToken()` is left alone.
+  // such as `const token = getToken()` is left alone. Quoted values are matched through their
+  // closing quote (including embedded spaces) on the same line, in linear time.
   {
     kind: "env_secret",
-    pattern: /\b([A-Z0-9_]{0,64}(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]{0,32}\s*=\s*)(["']?)([^\s'"$][^\s'"]{11,})/g,
-    replace: (_match, prefix, quote) => `${prefix}${quote}${marker("env_secret")}`,
+    pattern: /\b([A-Z0-9_]{0,64}(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]{0,32}\s*=\s*)"([^"$\r\n][^"\r\n]{11,})("?)/g,
+    replace: (_match, prefix, _value, close) => `${prefix}"${marker("env_secret")}${close}`,
+  },
+  {
+    kind: "env_secret",
+    pattern: /\b([A-Z0-9_]{0,64}(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]{0,32}\s*=\s*)'([^'$\r\n][^'\r\n]{11,})('?)/g,
+    replace: (_match, prefix, _value, close) => `${prefix}'${marker("env_secret")}${close}`,
+  },
+  {
+    kind: "env_secret",
+    pattern: /\b([A-Z0-9_]{0,64}(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]{0,32}\s*=\s*)([^\s'"$][^\s'"]{11,})/g,
+    replace: (_match, prefix) => `${prefix}${marker("env_secret")}`,
   },
   { kind: "anthropic_key", pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/g },
   // Real keys always contain digits; this keeps names like "sk-learn-compatible-estimator" intact.
