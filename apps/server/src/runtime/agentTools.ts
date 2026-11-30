@@ -2530,22 +2530,38 @@ async function executeAgentToolInner(
           // Keep model-authored HTML offline when egress approval is active so inline tags/fetch cannot exfiltrate.
           ...(html.trim() && needsWebEgressApproval() ? { allowExternalNetwork: false } : {}),
         });
-        if (!html.trim() && url) ctx.onUntrustedContentLoaded?.();
+        if ((!html.trim() && url && isExternalUrl(url)) || (snapshot.url && isExternalUrl(snapshot.url))) {
+          ctx.onUntrustedContentLoaded?.();
+        }
         return previewOutcome(snapshot);
       }
 
       case "browser_snapshot": {
         const { controller, options } = await browser();
         const snapshot = await controller.snapshot(options);
-        ctx.onUntrustedContentLoaded?.();
+        if (snapshot.url && isExternalUrl(snapshot.url)) ctx.onUntrustedContentLoaded?.();
         return previewOutcome(snapshot);
       }
 
       case "browser_click": {
         const expectedSessionId = requireSessionId();
         const selector = await resolveSelector();
-        const { controller, options } = await browser();
-        return previewOutcome(await controller.click(selector, { expectedSessionId, ...options }));
+        const { controller, allowExternalNetwork, options } = await browser();
+        if (allowExternalNetwork && needsWebEgressApproval()) {
+          const label = "Click in online preview";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: selector,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
+        const snapshot = await controller.click(selector, { expectedSessionId, ...options });
+        if (snapshot.url && isExternalUrl(snapshot.url)) ctx.onUntrustedContentLoaded?.();
+        return previewOutcome(snapshot);
       }
 
       case "browser_type": {
@@ -2553,11 +2569,28 @@ async function executeAgentToolInner(
         if (text === null) throw new Error("text is required.");
         const expectedSessionId = requireSessionId();
         const selector = await resolveSelector();
-        const { controller, options } = await browser();
-        return previewOutcome(await controller.type(selector, text, typeof args.clear === "boolean" ? args.clear : true, {
+        const { controller, allowExternalNetwork, options } = await browser();
+        if (allowExternalNetwork && needsWebEgressApproval()) {
+          if (redactSecrets(text).redactedCount > 0) {
+            throw new Error("Refused to type a detected secret or credential into an online preview.");
+          }
+          const label = "Type into online preview";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: `${selector}: ${text.slice(0, 300)}`,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
+        const snapshot = await controller.type(selector, text, typeof args.clear === "boolean" ? args.clear : true, {
           expectedSessionId,
           ...options,
-        }));
+        });
+        if (snapshot.url && isExternalUrl(snapshot.url)) ctx.onUntrustedContentLoaded?.();
+        return previewOutcome(snapshot);
       }
 
       case "browser_evaluate": {
@@ -2578,7 +2611,8 @@ async function executeAgentToolInner(
           if (ctx.signal.aborted) throw new Error("Stopped.");
         }
         const { value } = await controller.evaluate(expression, { expectedSessionId, ...options });
-        ctx.onUntrustedContentLoaded?.();
+        const currentUrl = ctx.previewState?.last?.url;
+        if (currentUrl && isExternalUrl(currentUrl)) ctx.onUntrustedContentLoaded?.();
         let rendered: string;
         try {
           rendered = JSON.stringify(value) ?? "undefined";
@@ -2642,6 +2676,18 @@ async function executeAgentToolInner(
         const x = num("x");
         const y = num("y");
         if (x === undefined || y === undefined) throw new Error("x and y are required.");
+        if (needsWebEgressApproval()) {
+          const label = "Tap on device";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: `${id} (${Math.round(x)}, ${Math.round(y)})`,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
         await devices().tap(id, x, y, deviceOptions());
         return { ok: true, summary: `Tapped ${Math.round(x)}, ${Math.round(y)}`, content: JSON.stringify({ ok: true }) };
       }
@@ -2650,6 +2696,21 @@ async function executeAgentToolInner(
         const id = deviceId();
         const text = typeof args.text === "string" ? args.text : null;
         if (text === null) throw new Error("text is required.");
+        if (needsWebEgressApproval()) {
+          if (redactSecrets(text).redactedCount > 0) {
+            throw new Error("Refused to type a detected secret or credential onto a device.");
+          }
+          const label = "Type on device";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: text.slice(0, 300),
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
         await devices().inputText(id, text, deviceOptions());
         return { ok: true, summary: "Typed text", content: JSON.stringify({ ok: true }) };
       }
