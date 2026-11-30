@@ -1658,8 +1658,11 @@ export function createApiServer({
             } catch (error) {
               // A stalled engine was already given its full deadline; retrying would hang again.
               if (error instanceof InferenceStallError) throw error;
-              // Engines without vision support reject image parts. Retry once as text.
-              if (streamedThisRound || signal.aborted || !messagesHaveImages(roundMessages)) throw error;
+              // Engines without vision support reject image parts. Retry once as text only when
+              // no vision projector was requested (e.g. older history or text-only fallback).
+              if (streamedThisRound || signal.aborted || !messagesHaveImages(roundMessages) || Boolean(mmprojPath)) {
+                throw error;
+              }
               rawLoopMessages = flattenImageParts(rawLoopMessages);
               roundMessages = flattenImageParts(roundMessages);
               return runRound(roundMessages);

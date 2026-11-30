@@ -614,6 +614,8 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   private stderrTail = "";
   private exitHookInstalled = false;
   private readonly features = new Map<string, Promise<RuntimeFeatures>>();
+  /** Probed `--mmproj` support for the active llama-server binary; null until probed. */
+  private mmprojSupported: boolean | null = null;
   /** Bumped by stop(); loads queued before a stop give up instead of spawning. */
   private stopEpoch = 0;
   /** Backend of the managed build that passed the probe, when known. */
@@ -680,9 +682,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   }
 
   private setRuntime(binaryPath: string, source: RuntimeSource) {
+    if (this.binaryPath !== binaryPath) this.mmprojSupported = null;
     this.binaryPath = binaryPath;
     this.source = source;
     this.progress = 1;
+    void this.getFeatures(binaryPath).catch(() => undefined);
     this.emitRuntime();
     return { path: binaryPath, source };
   }
@@ -940,7 +944,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   }
 
   supportsVision(): boolean {
-    return true;
+    return this.mmprojSupported !== false;
   }
 
   ensureModelLoaded(
@@ -999,7 +1003,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     if (!probe) {
       const pending = probeRuntimeFeatures(binary).then((features) => {
         // A failed probe (timeout, crash) must not pin "no optional flags" for the session.
-        if (!features.parallel && this.features.get(binary) === pending) this.features.delete(binary);
+        if (!features.parallel && this.features.get(binary) === pending) {
+          this.features.delete(binary);
+        } else {
+          this.mmprojSupported = features.mmproj;
+        }
         return features;
       });
       probe = pending;
@@ -1041,13 +1049,19 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     }
 
     let resolvedMmproj: string | null = null;
-    if (mmprojPath && features.mmproj) {
+    if (mmprojPath) {
+      if (!features.mmproj) {
+        this.setModelState(null, null);
+        throw new Error(
+          "This llama-server binary does not support local image vision (--mmproj). Update your runtime to send pictures.",
+        );
+      }
       try {
         await access(mmprojPath, fsConstants.R_OK);
         resolvedMmproj = mmprojPath;
       } catch {
-        // Vision projector missing; fall back cleanly to text-only load.
-        resolvedMmproj = null;
+        this.setModelState(null, null);
+        throw new Error("This model's vision projector file is missing. Try sending the image again.");
       }
     }
 
