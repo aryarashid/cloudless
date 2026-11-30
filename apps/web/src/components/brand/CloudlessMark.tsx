@@ -108,6 +108,33 @@ export function CloudlessWordmark({
 }
 
 /**
+ * The sign for Auto: the sun on the horizon with the first light around it, in the same hand as
+ * the role signs below.
+ */
+export function AutoGlyph({ size = 16, className }: { size?: number; className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      className={cn("shrink-0", className)}
+      fill="none"
+      height={size}
+      viewBox="0 0 16 16"
+      width={size}
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path d="M5 10.25a3 3 0 0 1 6 0Z" fill="currentColor" />
+      <path
+        d="M8 3v1.75M3.4 5.65l1.2 1.2M12.6 5.65l-1.2 1.2"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeWidth="1.25"
+      />
+      <path d="M2 12.75h12" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+/**
  * A small sign for each model role, drawn from the emblem: the sun just clearing the horizon for
  * Fast, half risen for Balanced, and fully up for Smart.
  */

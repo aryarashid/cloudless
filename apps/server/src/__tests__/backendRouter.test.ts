@@ -350,8 +350,8 @@ function setup(hw = hardware(), preference?: "auto" | "mlx" | "llama") {
 
 function chatOptions(overrides: Partial<StreamCompletionOptions> = {}): StreamCompletionOptions {
   return {
-    modelId: "qwen3-8b",
-    modelPath: "/models/qwen3-8b.gguf",
+    modelId: "qwen3.5-9b",
+    modelPath: "/models/qwen3.5-9b.gguf",
     contextLength: 32768,
     messages: [{ role: "user", content: "Hello" }],
     ...overrides,
@@ -367,7 +367,7 @@ describe("AdaptiveInferenceRouter", () => {
     expect(mlx.stream).toHaveBeenCalledTimes(1);
     expect(llama.stream).not.toHaveBeenCalled();
     expect(chunks).toEqual([{ type: "content", delta: "hi" }]);
-    expect(router.getActiveModelId()).toBe("qwen3-8b");
+    expect(router.getActiveModelId()).toBe("qwen3.5-9b");
     expect(router.getAccelerationInfo()).toMatchObject({
       activeEngine: "mlx",
       backend: "mlx",
@@ -454,7 +454,7 @@ describe("AdaptiveInferenceRouter", () => {
   it("switching to 'llama' frees the MLX model; switching back uses MLX again", async () => {
     const { llama, mlx, router } = setup();
     await router.streamChatCompletion(chatOptions(), () => undefined);
-    expect(mlx.active).toBe("qwen3-8b");
+    expect(mlx.active).toBe("qwen3.5-9b");
     await router.setPreference("llama");
     expect(mlx.stop).toHaveBeenCalled();
     expect(router.getAccelerationInfo()).toMatchObject({ preference: "llama", activeEngine: "llama.cpp" });
@@ -503,9 +503,9 @@ describe("AdaptiveInferenceRouter", () => {
   it("falls back on ensureModelLoaded too", async () => {
     const { llama, mlx, router } = setup();
     mlx.ensureModelLoaded.mockRejectedValueOnce(new Error("unsupported model type"));
-    await router.ensureModelLoaded("gemma3-4b", "/models/gemma.gguf", 8192);
-    expect(llama.ensureModelLoaded).toHaveBeenCalledWith("gemma3-4b", "/models/gemma.gguf", 8192);
-    expect(router.getActiveModelId()).toBe("gemma3-4b");
+    await router.ensureModelLoaded("gemma4-e4b", "/models/gemma.gguf", 8192);
+    expect(llama.ensureModelLoaded).toHaveBeenCalledWith("gemma4-e4b", "/models/gemma.gguf", 8192);
+    expect(router.getActiveModelId()).toBe("gemma4-e4b");
   });
 
   it("enableMlx installs MLX and starts routing to it", async () => {
@@ -524,11 +524,11 @@ describe("AdaptiveInferenceRouter", () => {
   it("routes titles to the serving engine and stops both engines", async () => {
     const { llama, mlx, router } = setup();
     await router.streamChatCompletion(chatOptions(), () => undefined);
-    await expect(router.generateQuickTitle("qwen3-8b", "/m", 4096, "q", "a")).resolves.toBe("MLX title");
+    await expect(router.generateQuickTitle("qwen3.5-9b", "/m", 4096, "q", "a")).resolves.toBe("MLX title");
     await router.stop();
     expect(mlx.stop).toHaveBeenCalled();
     expect(llama.stop).toHaveBeenCalled();
-    await expect(router.generateQuickTitle("qwen3-8b", "/m", 4096, "q", "a")).resolves.toBe("Llama title");
+    await expect(router.generateQuickTitle("qwen3.5-9b", "/m", 4096, "q", "a")).resolves.toBe("Llama title");
   });
 
   it("re-emits llama runtime events and a combined model state", () => {
@@ -538,10 +538,10 @@ describe("AdaptiveInferenceRouter", () => {
     router.on("runtime_update", (info) => runtimeUpdates.push(info));
     router.on("active_model_changed", (state) => modelStates.push(state));
     llama.emit("runtime_update", { ready: true });
-    mlx.loading = "qwen3-8b";
-    mlx.emit("active_model_changed", { activeModelId: null, loadingModelId: "qwen3-8b" });
+    mlx.loading = "qwen3.5-9b";
+    mlx.emit("active_model_changed", { activeModelId: null, loadingModelId: "qwen3.5-9b" });
     expect(runtimeUpdates).toEqual([{ ready: true }]);
-    expect(modelStates).toEqual([{ activeModelId: null, loadingModelId: "qwen3-8b" }]);
+    expect(modelStates).toEqual([{ activeModelId: null, loadingModelId: "qwen3.5-9b" }]);
     expect(router.getRuntimeInfo().ready).toBe(true);
   });
 });

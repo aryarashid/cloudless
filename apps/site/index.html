@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en" data-theme="daylight">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cloudless · AI without the data centers.</title>
+  <meta name="description" content="A private, open-source AI desktop app. Chat, draw, chart, and code on your own computer. No accounts, API keys, or subscriptions.">
+  <meta name="theme-color" content="#FAF7F2">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Cloudless · AI without the data centers.">
+  <meta property="og:description" content="Private, open-source AI for the computer you already own.">
+  <meta property="og:image" content="https://raw.githubusercontent.com/aryarashid/cloudless/main/apps/site/screenshots/hero-daylight.png">
+  <meta property="og:image:alt" content="The Cloudless desktop app in Daylight">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Cloudless · AI without the data centers.">
+  <meta name="twitter:description" content="Private, open-source AI for the computer you already own.">
+  <meta name="twitter:image" content="https://raw.githubusercontent.com/aryarashid/cloudless/main/apps/site/screenshots/hero-daylight.png">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7.5' fill='%231d63c8'/%3E%3Cpath d='M8.5 17.5a7.5 7.5 0 0 1 15 0Z' fill='%23f7c16c'/%3E%3Cpath d='M6.5 21.5h19m-14 4h9' stroke='%23fffdf9' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;550;600;650;700&amp;family=JetBrains+Mono:wght@400;500&amp;family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&amp;display=swap">
+  <link rel="stylesheet" href="./styles.css">
+  <noscript><style>.capture:not(.loaded) { opacity: 1; }</style></noscript>
+  <script src="./app.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip" href="#main">Skip to content</a>
+  <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="i-git" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .9a11.1 11.1 0 0 0-3.5 21.6c.55.1.75-.24.75-.53v-2.1c-3.05.66-3.69-1.3-3.69-1.3-.5-1.27-1.23-1.6-1.23-1.6-1-.68.08-.67.08-.67 1.1.08 1.7 1.14 1.7 1.14.99 1.69 2.6 1.2 3.23.91.1-.71.38-1.2.69-1.47-2.44-.28-5-1.22-5-5.45 0-1.21.43-2.2 1.13-2.97-.1-.28-.49-1.41.11-2.94 0 0 .92-.3 3.03 1.13a10.6 10.6 0 0 1 5.5 0c2.1-1.43 3.02-1.13 3.02-1.13.6 1.53.22 2.66.11 2.94.7.77 1.13 1.76 1.13 2.97 0 4.24-2.57 5.17-5.02 5.44.4.35.75 1.02.75 2.06v3.04c0 .3.2.64.76.53A11.1 11.1 0 0 0 12 .9Z"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.8 14a9 9 0 0 1-10.7-11A9 9 0 1 0 20.8 14Z"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6m-1-5-6 6M4 14v6h6m-5-1 6-6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
+  <header class="masthead wrap">
+    <a class="brand" href="#top"><img src="./favicon.svg" width="33" height="33" alt="">Cloudless</a>
+    <nav aria-label="Main navigation">
+      <a href="#tour">Product tour</a><a href="#machine">Your machine</a><a href="#manifesto">Manifesto</a>
+    </nav>
+    <div class="nav-end">
+      <button class="theme icon-btn" type="button" aria-label="Twilight theme" aria-pressed="false" title="Switch to Twilight" hidden>
+        <svg class="icon day"><use href="#i-sun"/></svg><svg class="icon night"><use href="#i-moon"/></svg>
+      </button>
+      <a class="git-link" href="https://github.com/aryarashid/cloudless"><svg class="icon"><use href="#i-git"/></svg> GitHub</a>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow rule">Open-source desktop AI</p>
+        <h1 id="hero-title">AI without the<br><em>data centers.</em></h1>
+        <p class="lead">A private AI that runs on the computer you already own. Write, draw, chart, and code. Your work stays with you.</p>
+        <div class="actions"><a class="cta" href="https://github.com/aryarashid/cloudless/releases/latest" id="download"><svg class="icon"><use href="#i-download"/></svg><span>Download for Mac</span></a>
+          <a class="text-link" href="https://github.com/aryarashid/cloudless/releases/latest">All releases <svg class="icon"><use href="#i-arrow"/></svg></a></div>
+        <p class="download-note mono" id="download-note">Apple Silicon · Free · MIT licensed</p>
+      </div>
+      <img class="landscape" src="./horizon.webp" width="1536" height="1024" alt="" fetchpriority="high">
+    </section>
+    <section class="tour wrap" id="tour" aria-labelledby="tour-title">
+      <div class="tour-head"><h2 id="tour-title">Inside Cloudless</h2>
+        <div class="tour-tabs" role="tablist" aria-label="Product tour" hidden>
+          <button role="tab" id="tab-chat" aria-controls="panel-chat" aria-selected="true">Chat</button>
+          <button role="tab" id="tab-charts" aria-controls="panel-charts" aria-selected="false" tabindex="-1">Charts</button>
+          <button role="tab" id="tab-workbench" aria-controls="panel-workbench" aria-selected="false" tabindex="-1">Workbench</button>
+          <button role="tab" id="tab-storage" aria-controls="panel-storage" aria-selected="false" tabindex="-1">Storage</button>
+        </div>
+      </div>
+      <div class="studio">
+        <div class="window">
+          <div class="titlebar"><span class="lights" aria-hidden="true"><i></i><i></i><i></i></span><span>Cloudless</span>
+            <button class="expand icon-btn" type="button" aria-label="Expand product view" title="Expand product view" hidden><svg class="icon"><use href="#i-expand"/></svg></button>
+          </div>
+          <div id="gallery">
+            <figure class="slide" id="panel-chat" aria-labelledby="tab-chat">
+              <div class="artboard"><div class="standin chat-art" aria-hidden="true"><img src="./favicon.svg" alt="" width="42" height="42"><b>Clear sky, clear mind.</b><div class="composer">Ask Cloudless anything… <span>↑</span></div></div>
+                <img class="capture" src="./screenshots/hero-daylight.png" alt="Cloudless in Daylight, with local conversations and the chat composer"></div>
+              <figcaption><strong>Private conversation</strong><span>Write a first draft or work through a tough question. Cloudless picks the model and when to think deeper.</span></figcaption>
+            </figure>
+            <figure class="slide" id="panel-charts" aria-labelledby="tab-charts">
+              <div class="artboard"><div class="standin chart-art" aria-hidden="true"><b>Hours of daylight</b><div class="bars"><i></i><i></i><i></i><i></i><i></i><i></i></div><small>JAN · FEB · MAR · APR · MAY · JUN</small></div>
+                <img class="capture" loading="lazy" src="./screenshots/chart-daylight.png" alt="An interactive chart rendered inside a Cloudless conversation"></div>
+              <figcaption><strong>Charts in the conversation</strong><span>Give Cloudless your figures and ask for a chart. Explore the result right where you asked.</span></figcaption>
+            </figure>
+            <figure class="slide" id="panel-workbench" aria-labelledby="tab-workbench">
+              <div class="artboard"><div class="standin code-art" aria-hidden="true"><small>WORKBENCH / DIFF</small><b>Review your changes.</b><code>− const theme = "system"<br>+ const theme = "daylight"</code></div>
+                <img class="capture" loading="lazy" src="./screenshots/workbench-twilight.png" alt="Cloudless in Twilight with its coding workbench beside the chat"></div>
+              <figcaption><strong>A workbench when you code</strong><span>Start building in chat. Your files, previews, and diffs open beside the conversation.</span></figcaption>
+            </figure>
+            <figure class="slide" id="panel-storage" aria-labelledby="tab-storage">
+              <div class="artboard"><div class="standin storage-art" aria-hidden="true"><small>ON THIS COMPUTER</small><b>Local storage</b><div class="meter"></div><small>Models　 Images　 Cache</small></div>
+                <img class="capture" loading="lazy" src="./screenshots/storage-twilight.png" alt="Cloudless storage settings with local disk usage broken down by category"></div>
+              <figcaption><strong>Keep your disk in order</strong><span>See what each model takes up. Cloudless clears old cache files and works within your storage budget.</span></figcaption>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="machine wrap section" id="machine" aria-labelledby="machine-title">
+      <div class="section-intro"><p class="eyebrow rule">Hardware guide</p><h2 id="machine-title">Match your machine.</h2>
+        <p>Choose a computer to preview its setup. When you open the app, Cloudless checks your chip, memory, and free space for you.</p></div>
+      <div class="machine-pills" role="group" aria-label="Example computer" hidden>
+        <button type="button" data-tier="compact" aria-pressed="true">8 GB MacBook Air</button>
+        <button type="button" data-tier="standard" aria-pressed="false">16 GB Laptop</button>
+        <button type="button" data-tier="performance" aria-pressed="false">32 GB MacBook Pro</button>
+        <button type="button" data-tier="workstation" aria-pressed="false">64–128 GB Studio / Max</button>
+      </div>
+      <div id="machine-result" aria-live="polite" aria-atomic="true" hidden></div>
+      <noscript><p>Cloudless chooses Fast, Balanced, and Smart models automatically at setup. Enable JavaScript to compare example machines here.</p></noscript>
+    </section>
+    <section class="manifesto" id="manifesto" aria-labelledby="manifesto-title"><div class="manifesto-grid wrap">
+      <div class="manifesto-intro"><p class="eyebrow rule">The Cloudless manifesto</p><h2 id="manifesto-title">Why no <em>cloud?</em></h2>
+        <p>A notebook never asked for your email address. We think your AI should feel just as personal.</p>
+        <a class="text-link" href="https://github.com/aryarashid/cloudless">Read our source <svg class="icon"><use href="#i-arrow"/></svg></a></div>
+      <dl class="principles">
+        <dt>Private by physics.</dt><dd>Your prompt and the model meet on your own processor. No account, API key, telemetry, or cloud inference server sits between them.</dd>
+        <dt>Use the machine you have.</dt><dd>Server farms draw electricity and often water for cooling. Your computer uses electricity too. Running locally lets the hardware on your desk do the work. <a href="https://eta.lbl.gov/publications/2024-lbnl-data-center-energy-usage-report">Berkeley Lab’s energy report</a></dd>
+        <dt>Keep your own copy.</dt><dd>Your chats, generated images, and downloaded models live on your disk. You can inspect the app’s source and change it under the MIT license.</dd>
+        <dt>Take it off the grid.</dt><dd>Download your models and tools once. Close the Wi-Fi connection and keep writing, drawing, charting, and coding.</dd>
+        <dt>Skip the monthly bill.</dt><dd>Cloudless is free. A long conversation costs you time and electricity, with no subscription or per-token bill.</dd>
+      </dl>
+    </div></section>
+    <section class="install section wrap" id="install" aria-labelledby="install-title">
+      <div class="section-intro"><p class="eyebrow rule">Installation</p><h2 id="install-title">From download to first draft.</h2></div>
+      <ol class="steps">
+        <li><h3>Get the app.</h3><p>Download the <a href="https://github.com/aryarashid/cloudless/releases/latest/download/Cloudless-1.0.0-mac-arm64.dmg">Apple Silicon installer</a> or check <a href="https://github.com/aryarashid/cloudless/releases/latest">GitHub Releases</a> for your platform.</p></li>
+        <li><h3>Open Cloudless.</h3><p>On a Mac, drag Cloudless into Applications and open it. Stay online while it checks your hardware and downloads the first model.</p></li>
+        <li><h3>Ask away.</h3><p>Chat as soon as Fast is ready. Ask for an image to set up local image generation with SD Turbo or SDXL Turbo.</p></li>
+      </ol>
+      <p class="update-note">App updates come from GitHub Releases. Cloudless checks for new versions when you’re online.</p>
+    </section>
+  </main>
+  <footer><div class="wrap footer-grid"><div><a class="brand" href="#top"><img src="./favicon.svg" width="32" height="32" alt="">Cloudless</a><p class="signoff">Clear sky, clear mind.</p></div>
+    <div class="credits"><p>Built on <a href="https://github.com/pingdotgg/t3code">T3 Code</a>, <a href="https://github.com/ggml-org/llama.cpp">llama.cpp</a>, <a href="https://github.com/ml-explore/mlx">MLX</a>, and <a href="https://github.com/leejet/stable-diffusion.cpp">stable-diffusion.cpp</a>. Powered by open weights from Qwen 3.5 and Gemma 4.</p>
+      <a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">MIT license</a> <span aria-hidden="true">·</span> <a href="https://github.com/aryarashid/cloudless">GitHub</a></div>
+  </div></footer>
+  <dialog aria-labelledby="zoom-title"><div class="dialog-bar"><h2 id="zoom-title">Product view</h2><button class="close icon-btn" type="button" aria-label="Close expanded view"><svg class="icon"><use href="#i-close"/></svg></button></div><div id="zoom-content"></div></dialog>
+</body>
+</html>

@@ -6,6 +6,8 @@ import {
   extractArtifacts,
   findArtifactByCode,
   isInlineVisual,
+  isPlainLanguage,
+  isProseBlock,
   isSubstantial,
   latestCode,
   parseFences,
@@ -163,5 +165,81 @@ describe("visuals", () => {
     expect(page).toContain('"<\\/script>"');
     expect(page).not.toContain('src="app.js"');
     expect(page).toContain("https://cdn.example/x.js");
+  });
+});
+
+describe("plain text, Markdown and chart blocks", () => {
+  const prose = [
+    "Dear team,",
+    "",
+    "Thank you for the work you put into the launch this week. It went better than any of us hoped,",
+    "and the notes from our first customers have been warm and specific about what they liked.",
+    "",
+    "Next week we will look at the feedback together and decide what to take on first.",
+    "Please bring one thing you would change and one thing you would keep exactly as it is.",
+    "",
+    "With thanks,",
+    "Sam",
+  ].join("\n");
+
+  const chart = JSON.stringify(
+    {
+      type: "line",
+      title: "Renewable capacity",
+      labels: ["2010", "2012", "2014", "2016", "2018", "2020", "2022", "2024"],
+      series: [
+        { name: "Solar", values: [40, 100, 180, 300, 490, 720, 1050, 1600] },
+        { name: "Wind", values: [180, 280, 370, 470, 560, 730, 900, 1100] },
+      ],
+      takeaway: "Solar overtook wind after 2022.",
+    },
+    null,
+    2,
+  );
+
+  it("knows which languages are words, not code", () => {
+    for (const language of ["text", "TXT", "plaintext", "md", "markdown", "cloudless-chart", "chart"]) {
+      expect(isPlainLanguage(language)).toBe(true);
+    }
+    for (const language of ["ts", "tsx", "py", "html", "css", "sql", "sh", "rs", "go", "json", "yaml", "svg"]) {
+      expect(isPlainLanguage(language)).toBe(false);
+    }
+  });
+
+  it("wraps labelled text and unlabelled prose, and leaves code alone", () => {
+    expect(isProseBlock("text", prose)).toBe(true);
+    expect(isProseBlock("markdown", "# Title\n\nSome words.")).toBe(true);
+    expect(isProseBlock("", prose)).toBe(true);
+    expect(isProseBlock("", lines(12))).toBe(false);
+    expect(isProseBlock("ts", prose)).toBe(false);
+    expect(isProseBlock("", "npm install\nnpm run build\nnpm test")).toBe(false);
+    expect(isProseBlock("", "brew install node\nnpm install -g pnpm\npnpm install --frozen-lockfile")).toBe(false);
+    expect(isProseBlock("", "src/\n  index.ts\n  lib/\n    utils.ts")).toBe(false);
+    expect(isProseBlock("", "Name      Age   City\nAda       36    London\nGrace     45    New York")).toBe(false);
+    expect(
+      isProseBlock("", "A short note that is long enough to run past the right edge of a narrow code block."),
+    ).toBe(true);
+  });
+
+  it("never opens the Workbench for text, Markdown or a chart", () => {
+    for (const language of ["text", "plaintext", "txt", "md", "markdown", ""]) {
+      const fence = "```" + language + "\n" + prose + "\n```";
+      expect(extractArtifacts([assistant(`Here is the letter.\n\n${fence}`)])).toEqual([]);
+    }
+    for (const language of ["cloudless-chart", "chart"]) {
+      const fence = "```" + language + "\n" + chart + "\n```";
+      expect(extractArtifacts([assistant(`Here is the chart.\n\n${fence}`)])).toEqual([]);
+    }
+  });
+
+  it("still opens the Workbench for real code", () => {
+    const fence = "```ts\n" + lines(20) + "\n```";
+    const artifacts = extractArtifacts([assistant(fence)]);
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]?.kind).toBe("code");
+  });
+
+  it("does not draw a chart block as an inline visual", () => {
+    expect(isInlineVisual("cloudless-chart", chart)).toBe(false);
   });
 });

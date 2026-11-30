@@ -1,6 +1,11 @@
 appId: ai.cloudless.desktop
 productName: Cloudless
 npmRebuild: false
+publish:
+  provider: github
+  owner: aryarashid
+  repo: cloudless
+  releaseType: release
 directories:
   output: release
   buildResources: resources
@@ -14,6 +19,7 @@ extraResources:
     to: web
 mac:
   icon: resources/icon.icns
+  artifactName: Cloudless-${version}-mac-${arch}.${ext}
   category: public.app-category.productivity
   identity: null
   minimumSystemVersion: "13.3"
@@ -22,18 +28,24 @@ mac:
       arch:
         - arm64
         - x64
+    - target: zip
+      arch:
+        - arm64
+        - x64
   extraResources:
     # Keep the runtime and its relative dylib aliases together, outside app.asar.
-    - from: resources/runtime/${arch}
-      to: runtime/${arch}
+    - from: resources/runtime
+      to: runtime
       filter:
-        - "**/*"
+        - "${arch}/**/*"
 dmg:
   artifactName: Cloudless-${version}-mac-${arch}.${ext}
 win:
   icon: resources/icon.png
+  artifactName: Cloudless-${version}-win-${arch}.${ext}
   target: nsis
 linux:
   icon: resources/icon.png
+  artifactName: Cloudless-${version}-linux-${arch}.${ext}
   category: Utility
   target: AppImage

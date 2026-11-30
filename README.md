@@ -1,22 +1,47 @@
 # Cloudless
 
-**Clear sky, clear mind. Private, dead-simple local AI that just works on your computer.**
+**AI without the data centers.**
 
-Cloudless is a downloadable desktop app built on a distilled open-source [T3 Code](https://github.com/pingdotgg/t3code) foundation. There are no API keys, accounts, terminal commands, or model format decisions to make:
+Cloudless is a free, open-source, private AI desktop app that runs on the computer you already own. Write, draw, chart, and code locally with no accounts, no API keys, no subscriptions, and no cloud inference servers.
 
-- **Automatic hardware tuning & smart acceleration** — detects your Mac or PC's chip, memory, GPU, and free disk space on launch. Routes automatically to **Apple MLX** on Apple Silicon when available (with transparent fallback to bundled native **Apple Metal `llama-server`** with Flash Attention), and picks **NVIDIA CUDA**, **AMD ROCm**, or **Vulkan** builds automatically on Windows and Linux.
-- **Zero-touch background setup** — selects a balanced trio of open-source models (**Fast**, **Balanced**, **Smart**), prepares **Fast** first so you can start chatting in seconds (with instant non-thinking replies by default and an optional **Think** toggle), and downloads the rest quietly in the background with Pause/Resume.
-- **Inline graphs & interactive visualizations** — ask for a chart, comparison, timeline, or diagram and Cloudless renders it live inside the conversation in a strictly sandboxed, theme-synced frame with Visual/Code switching, download, and fullscreen expand.
-- **Seamless local image generation** — simply ask Cloudless to draw or generate an image right in chat (or click **Image**). Cloudless automatically provisions a local `stable-diffusion.cpp` engine and the best single-file checkpoint for your RAM (`sd-turbo` / `sdxl-turbo`), coordinates memory safely, and renders images inline.
-- **Adaptive morphing coding workbench** — no separate "coding mode". Start chatting normally; as soon as code or visual artifacts appear (or you connect a local folder), the UI fluidly brings in a **Workbench** drawer with multi-file **Code**, live **Preview**, T3-style **Diff** (version-to-version or live `git diff`), and safe **Folder** browsing with Apply-and-Undo.
-- **Smart storage & self-cleaning cache** — tracks per-model usage, respects your automatic or custom storage budget, cleans stale downloads, old logs, and orphaned images automatically, and shows a clear breakdown in **Settings → Storage**.
-- **Optional Local API** — enable an OpenAI-compatible local endpoint (`/v1/models`, `/v1/chat/completions`) in **Settings → This Computer** when you want other apps to use your local models.
+- **Website & download:** [aryarashid.github.io/cloudless](https://aryarashid.github.io/cloudless/)
+- **Releases:** [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest)
+- **License:** MIT
 
-## Installing (macOS Apple Silicon)
+![Cloudless in Daylight](docs/screenshots/hero-daylight.png)
 
-Open `apps/desktop/release/Cloudless-1.0.0-mac-arm64.dmg` and drag **Cloudless** to Applications.
+## Why local
+
+A notebook never asked for your email address. Your AI should feel just as personal.
+
+- **Private by physics.** Prompts and models meet on your own processor. No account, telemetry, or remote API sits in the middle.
+- **Use the machine you already have.** Cloud inference depends on data centers drawing power and cooling water around the clock. Running locally puts the hardware on your desk to work.
+- **No model jargon.** On first launch, Cloudless inspects your chip, memory, GPU, and free disk space, then sets up three right-sized 2026 open-source models (**Fast**, **Balanced**, **Smart**) from the Qwen 3.5 and Gemma 4 families. Chat opens as soon as Fast is ready while the rest finish quietly in the background.
+- **Works offline.** Once your models are downloaded, turn off Wi-Fi and keep working.
+
+## What it does
+
+- **Invisible prompt routing.** No manual thinking toggles or model guesswork. Leave the picker on **Auto** and Cloudless routes quick questions to Fast, writing and charts to Balanced, and hard math or debugging to Smart with step-by-step reasoning enabled automatically.
+- **Interactive charts inside chat.** Ask for a chart or data comparison and Cloudless renders a clean, interactive chart right in the thread with hover tooltips, a Data table view, SVG export, and fullscreen expand.
+- **On-demand local image generation.** Ask Cloudless to draw or generate an image (or click **Image**) and it automatically provisions `stable-diffusion.cpp` plus a checkpoint sized for your RAM (`sd-turbo` or `sdxl-turbo`).
+- **Morphing coding workbench.** Stay in a clean chat by default. When you write code or link a local folder, a **Workbench** drawer opens beside the conversation with multi-file **Code**, live **Preview**, **Diff** (revision or `git diff`), and safe folder browsing with Apply and Undo.
+- **Smart acceleration.** Uses **Apple MLX** on Apple Silicon when installed, with automatic fallback to the bundled native **Apple Metal `llama-server`** (Flash Attention enabled). On Windows and Linux, detects **CUDA**, **ROCm**, or **Vulkan** builds automatically.
+- **Self-cleaning storage.** Tracks disk usage across models, images, and cache, cleans stale downloads and orphaned files, lets you remove older model files in one click, and respects your storage budget.
+- **Optional Local API.** Turn on an OpenAI-compatible local server (`/v1/models`, `/v1/chat/completions`) in **Settings -> This Computer** when you want other apps to talk to your local models.
+
+| Interactive charts | Coding workbench (Twilight) | Local storage |
+|---|---|---|
+| ![Interactive chart](docs/screenshots/chart-daylight.png) | ![Coding workbench](docs/screenshots/workbench-twilight.png) | ![Storage settings](docs/screenshots/storage-twilight.png) |
+
+## Install
+
+Download the latest installer from [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest) (macOS Apple Silicon and Intel DMG; Windows and Linux installers built via GitHub Actions).
+
+On macOS, open the `.dmg` and drag **Cloudless** into Applications. Cloudless checks GitHub Releases for updates automatically when you open **Cloudless -> Check for Updates...** or from **Settings -> This Computer**.
 
 ## Development
+
+Requires Node.js 24+ and `pnpm`.
 
 ```bash
 pnpm install
@@ -25,17 +50,17 @@ pnpm dev            # Run local server (4317) + web app (5173)
 pnpm dev:desktop    # Launch the Electron desktop app against dev servers
 ```
 
-## Verification & Packaging
+## Verification and packaging
 
 ```bash
 pnpm typecheck
 pnpm test
 pnpm build
-node scripts/smoke-test-e2e.mjs               # Local API & DB smoke test
+node scripts/smoke-test-e2e.mjs               # Local API & SQLite/JSON smoke test
 node scripts/smoke-test-e2e.mjs --live-model  # Real model download + llama-server stream test
-pnpm dist:mac                                 # Build installable macOS arm64 DMG
+pnpm dist:mac                                 # Build macOS DMG + ZIP + latest-mac.yml
 ```
 
-## License
+## Attribution and license
 
-MIT — built on open-source [pingdotgg/t3code](https://github.com/pingdotgg/t3code) (original license preserved in [LICENSE.t3code](LICENSE.t3code)).
+MIT License. Built on a distilled open-source [pingdotgg/t3code](https://github.com/pingdotgg/t3code) foundation (original license preserved in [LICENSE.t3code](LICENSE.t3code)).

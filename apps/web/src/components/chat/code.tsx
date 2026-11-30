@@ -58,6 +58,12 @@ const LANGUAGE_NAMES: Record<string, string> = {
   yml: "YAML",
   md: "Markdown",
   markdown: "Markdown",
+  text: "Text",
+  txt: "Text",
+  plain: "Text",
+  plaintext: "Text",
+  "cloudless-chart": "Chart",
+  chart: "Chart",
   sql: "SQL",
   rb: "Ruby",
   rs: "Rust",
@@ -138,12 +144,15 @@ export function CodeSurface({
   code,
   language,
   lineNumbers = false,
+  wrap = false,
   className,
   label,
 }: {
   code: string;
   language: string;
   lineNumbers?: boolean;
+  /** Breaks long lines to fit, for blocks that hold writing and not code. */
+  wrap?: boolean;
   className?: string;
   label?: string;
 }) {
@@ -153,6 +162,12 @@ export function CodeSurface({
     const count = code ? code.split("\n").length : 1;
     return Array.from({ length: count }, (_value, index) => index + 1).join("\n");
   }, [code, lineNumbers]);
+
+  // Writing wraps to the width it has. Code keeps its lines and scrolls sideways.
+  const codeClass = cn(
+    "block min-w-0 flex-1 select-text py-3 pe-4",
+    wrap && "whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
+  );
 
   return (
     <pre
@@ -173,12 +188,12 @@ export function CodeSurface({
         </span>
       )}
       {html === null ? (
-        <code className={cn("block min-w-0 flex-1 select-text py-3 pe-4", lineNumbers ? "ps-3" : "ps-3.5")}>
+        <code className={cn(codeClass, lineNumbers ? "ps-3" : "ps-3.5")}>
           {code}
         </code>
       ) : (
         <code
-          className={cn("block min-w-0 flex-1 select-text py-3 pe-4", lineNumbers ? "ps-3" : "ps-3.5")}
+          className={cn(codeClass, lineNumbers ? "ps-3" : "ps-3.5")}
           dangerouslySetInnerHTML={{ __html: html }}
         />
       )}

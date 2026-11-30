@@ -31,13 +31,16 @@ async function main(): Promise<void> {
     override ensureSpaceForDownload(
       requiredBytes: number, options?: Parameters<StorageManager["ensureSpaceForDownload"]>[1],
     ) {
-      const { storageBudgetGB: budgetGB, autoCleanupEnabled } = db.getSettings();
       return super.ensureSpaceForDownload(requiredBytes, {
-        budgetGB, autoCleanupEnabled, referencedImageIds: db.listReferencedImageIds(), ...options,
+        referencedImageIds: db.listReferencedImageIds(), ...options,
       });
     }
   }(paths, hardware, {
     modelManager, imageRuntime, checkpointWal: () => db.checkpointWal(),
+    getSettings: () => {
+      const { storageBudgetGB: budgetGB, autoCleanupEnabled } = db.getSettings();
+      return { budgetGB, autoCleanupEnabled };
+    },
   });
   imageRuntime.setStorageManager(storageManager);
   modelManager.setUsageSource(storageManager);
@@ -105,20 +108,24 @@ async function main(): Promise<void> {
     await Promise.all([modelManager.initialize(), storageManager.initialize(), imageRuntime.initialize()]);
     if (stopping) return;
     const initialSettings = db.getSettings();
+    const hadInstalledModels = modelManager.getInstalledModels().length > 0;
     // A later launch can accept chats without rerunning the downloads or warming a model.
     setup = new class extends SetupOrchestrator {
       override getStatus(): SetupStatus {
         const status = super.getStatus();
-        if (status.phase !== "idle" && status.phase !== "ready") return status;
         const readyForChat = status.runtimeReady && modelManager.getInstalledModels().length > 0;
-        if (readyForChat === status.readyForChat) return status;
+        // Resuming setup with a usable model is background work, not onboarding.
+        if (readyForChat && hadInstalledModels && status.phase === "detecting") {
+          return { ...status, phase: "ready", readyForChat, headline: "Ready", detail: "Everything runs privately on this computer." };
+        }
+        if ((status.phase !== "idle" && status.phase !== "ready") || readyForChat === status.readyForChat) return status;
         return readyForChat
           ? { ...status, phase: "ready", readyForChat, headline: "Ready", detail: "Everything runs privately on this computer." }
           : { ...status, phase: "idle", readyForChat, headline: "Download a model to start", detail: "" };
       }
     }(hardware, modelManager, runtime, () => {
       if (!stopping) db.updateSettings({ autoSetupCompleted: true });
-    });
+    }, () => new Set(db.getSettings().dismissedModelIds ?? []));
     await setup.refresh();
     if (stopping) return;
 
@@ -143,7 +150,7 @@ async function main(): Promise<void> {
     hygieneTimer.unref();
 
     if (process.env.CLOUDLESS_DISABLE_AUTO_SETUP !== "1" &&
-      (!initialSettings.autoSetupCompleted || modelManager.getInstalledModels().length === 0)) {
+      (!initialSettings.autoSetupCompleted || !hadInstalledModels)) {
       void setup.startAutoSetup().catch((error: unknown) => console.error("Cloudless setup failed:", error));
     }
   } catch (error) {

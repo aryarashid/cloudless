@@ -12,9 +12,19 @@ import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { useOpenInWorkbench } from "~/components/workbench/context";
-import { isInlineVisual, lineCount, MIN_ARTIFACT_LINES, parseFences, readFenceInfo } from "~/lib/artifacts";
+import {
+  isInlineVisual,
+  isPlainLanguage,
+  isProseBlock,
+  lineCount,
+  MIN_ARTIFACT_LINES,
+  parseFences,
+  readFenceInfo,
+} from "~/lib/artifacts";
+import { isChartJsonBlock, isChartLanguage } from "~/lib/chartSpec";
 import { cn, openExternal } from "~/lib/utils";
 
+import { CloudlessChart } from "./CloudlessChart";
 import { CodeSurface, CopyButton, HeaderAction, languageName, useHighlighter } from "./code";
 import { InlineVisual } from "./InlineVisual";
 
@@ -51,8 +61,10 @@ function CodeBlock({
 }) {
   const engine = useHighlighter();
   const openInWorkbench = useOpenInWorkbench();
+  // Writing, terminal output and chart data are read where they are. Only code goes to the Workbench.
   const offerWorkbench =
-    settled && openInWorkbench !== null && language !== "" && lineCount(code) >= MIN_ARTIFACT_LINES;
+    settled && openInWorkbench !== null && !isPlainLanguage(language) && lineCount(code) >= MIN_ARTIFACT_LINES;
+  const prose = useMemo(() => isProseBlock(language, code), [language, code]);
 
   return (
     <div className="not-prose my-4 overflow-hidden rounded-xl border bg-code-surface">
@@ -68,7 +80,7 @@ function CodeBlock({
         )}
         <CopyButton className="shrink-0" text={code} />
       </div>
-      <CodeSurface code={code} language={language} />
+      <CodeSurface code={code} language={language} wrap={prose} />
     </div>
   );
 }
@@ -98,6 +110,16 @@ function Fence({ node, children }: { node?: Element; children?: ReactNode }) {
   const end = node?.position?.end.offset;
   const growing = state.streaming && state.openFrom !== null && (end === undefined || end >= state.openFrom);
 
+  if (isChartLanguage(info.language) || isChartJsonBlock(info.language, code, growing)) {
+    // A chart is described as data and drawn by the app. If the data cannot be read, it is shown as it was written.
+    return (
+      <CloudlessChart
+        code={code}
+        fallback={<CodeBlock code={code} filename={null} language="json" settled={false} />}
+        pending={growing}
+      />
+    );
+  }
   if (isInlineVisual(info.language, code) || (growing && /^(cloudless-viz|viz|svg)$/.test(info.language))) {
     return <InlineVisual code={code} language={info.language} pending={growing} title={info.title} />;
   }

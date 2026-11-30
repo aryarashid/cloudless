@@ -22,7 +22,22 @@ export type RuntimeSource = "bundled" | "managed" | "system" | "downloading" | "
 
 export type ThemePreference = "system" | "light" | "dark";
 
-export type DesktopMenuAction = "new-chat" | "open-settings" | "toggle-sidebar" | "export-chat";
+export type DesktopMenuAction =
+  | "new-chat"
+  | "open-settings"
+  | "toggle-sidebar"
+  | "export-chat"
+  | "check-updates";
+
+export type PromptIntent = "chat" | "writing" | "chart" | "image" | "coding" | "reasoning";
+
+export interface UpdateState {
+  status: "idle" | "checking" | "available" | "downloading" | "ready" | "up-to-date" | "error";
+  version?: string | null;
+  progress?: number | null;
+  releaseUrl?: string | null;
+  message?: string | null;
+}
 
 export interface HardwareProfile {
   platform: "darwin" | "win32" | "linux";
@@ -179,6 +194,8 @@ export interface ConversationWithMessages {
   messages: ChatMessage[];
 }
 
+export const UNLIMITED_STORAGE_BUDGET_GB = 2000;
+
 export interface StorageUsageItem {
   id: string;
   label: string;
@@ -238,13 +255,11 @@ export interface WorkspaceApplyResult {
   diff: string;
 }
 
-/** The largest saved budget selects Unlimited in the Storage tab. */
-export const UNLIMITED_STORAGE_BUDGET_GB = 2000;
-
 export interface AppSettings {
   theme: ThemePreference;
   defaultModelId: string | null;
   autoSetupCompleted: boolean;
+  dismissedModelIds?: string[];
   systemPrompt: string;
   localApiEnabled: boolean;
   temperature: number;
@@ -288,6 +303,9 @@ export interface DesktopBridge {
   showItemInFolder: (path: string) => Promise<void>;
   getModelsDir: () => Promise<string>;
   pickFolder?: () => Promise<string | null>;
+  checkForUpdates?: () => Promise<UpdateState>;
+  installUpdate?: () => Promise<void>;
+  onUpdateState?: (listener: (state: UpdateState) => void) => () => void;
   onMenuAction?: (listener: (action: DesktopMenuAction) => void) => () => void;
 }
 

@@ -2,11 +2,13 @@ import type { ModelState, SetupStatus } from "@cloudless/shared";
 import { ArrowDownToLineIcon, CheckIcon, ChevronDownIcon, RotateCwIcon, SlidersHorizontalIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import { RoleGlyph } from "~/components/brand/CloudlessMark";
+import { AutoGlyph, RoleGlyph } from "~/components/brand/CloudlessMark";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
 import { ProgressRing } from "~/components/ui/progress";
 import { Spinner } from "~/components/ui/spinner";
 import {
+  AUTO_LABEL,
+  AUTO_TAGLINE,
   downloadFraction,
   isInProgress,
   isInstalled,
@@ -120,7 +122,11 @@ function ModelRow({
 export interface ModelSelectorProps {
   models: ModelState[];
   setup: SetupStatus | null;
+  /** The app picks the model for each message. No one model is pinned. */
+  auto: boolean;
+  /** The pinned model. Null while Auto is on. */
   selectedId: string | null;
+  onSelectAuto: () => void;
   onSelect: (model: ModelState) => void;
   onDownload: (model: ModelState) => void;
   onManage: () => void;
@@ -130,7 +136,9 @@ export interface ModelSelectorProps {
 export function ModelSelector({
   models,
   setup,
+  auto,
   selectedId,
+  onSelectAuto,
   onSelect,
   onDownload,
   onManage,
@@ -139,23 +147,26 @@ export function ModelSelector({
   const trio = recommendedModels(models, setup);
   // Beyond the trio, list only what the person already has or is fetching. The rest lives in Settings.
   const extras = otherModels(models, setup).filter((model) => isInstalled(model) || isInProgress(model));
-  const selected = models.find((model) => model.definition.id === selectedId);
+  const selected = auto ? undefined : models.find((model) => model.definition.id === selectedId);
+  const pillLabel = auto ? AUTO_LABEL : selected ? modelLabel(selected) : "Choose a model";
 
   return (
     <Menu onOpenChange={setOpen} open={open}>
       <MenuTrigger
-        aria-label={selected ? `Model: ${modelLabel(selected)}. Change model` : "Choose a model"}
+        aria-label={auto || selected ? `Model: ${pillLabel}. Change model` : "Choose a model"}
         className={cn(
           "group/pill flex h-8 items-center gap-1.5 rounded-full ps-2 pe-2.5 font-medium text-foreground text-sm outline-none transition-[background-color,scale] duration-150 hover:bg-accent active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring",
           open && "bg-accent",
         )}
       >
-        {selected ? (
+        {auto ? (
+          <AutoGlyph className="text-primary" />
+        ) : selected ? (
           <RoleGlyph className="text-primary" role={modelRole(selected)} />
         ) : (
           <RoleGlyph className="text-muted-foreground" role="fast" />
         )}
-        <span className="max-w-40 truncate">{selected ? modelLabel(selected) : "Choose a model"}</span>
+        <span className="max-w-40 truncate">{pillLabel}</span>
         <ChevronDownIcon
           aria-hidden="true"
           className={cn(
@@ -166,8 +177,32 @@ export function ModelSelector({
       </MenuTrigger>
 
       <MenuPopup align="start" className="w-[21rem] rounded-xl" side="top" sideOffset={8}>
-        <p className="px-2 pt-1.5 pb-1 font-medium text-[11px] text-secondary-label tracking-[0.02em]">
-          Chosen for this computer
+        <MenuItem
+          aria-label={`${AUTO_LABEL}. ${AUTO_TAGLINE}`}
+          className="h-auto min-h-0 gap-3 rounded-lg px-2 py-2 sm:min-h-0"
+          onClick={onSelectAuto}
+        >
+          <span
+            className={cn(
+              "flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150",
+              auto ? "bg-primary-soft text-primary" : "bg-foreground/5 text-muted-foreground",
+            )}
+          >
+            <AutoGlyph />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block font-medium text-foreground text-sm leading-5">{AUTO_LABEL}</span>
+            <span className="block truncate text-muted-foreground text-xs leading-4.5">{AUTO_TAGLINE}</span>
+          </span>
+          {auto && (
+            <span className="flex shrink-0 items-center">
+              <CheckIcon aria-label="Selected" className="size-4 text-primary" strokeWidth={2.5} />
+            </span>
+          )}
+        </MenuItem>
+        <MenuSeparator />
+        <p className="px-2 pt-1 pb-1 font-medium text-[11px] text-secondary-label tracking-[0.02em]">
+          Or always use one
         </p>
         {trio.map((model) => (
           <ModelRow

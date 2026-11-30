@@ -4,6 +4,7 @@ import type {
   ChatStreamEvent,
   Conversation,
   ConversationWithMessages,
+  HardwareProfile,
   ImageModelState,
   ModelState,
   ServerEvent,
@@ -355,6 +356,22 @@ export function readWorkspacePath(value: unknown, requested: string | null): str
   return requested;
 }
 
+/** What runs the models on this computer, as `GET /api/system` reports it. */
+export interface AccelerationInfo {
+  activeEngine: string;
+  backend: string;
+  /** A short name people can read, such as "Apple Metal" or "Apple MLX". */
+  label: string;
+  detail?: string;
+}
+
+export interface SystemInfo {
+  hardware: HardwareProfile;
+  paths: { dataDir: string; modelsDir: string };
+  /** Older servers leave this out. */
+  acceleration?: AccelerationInfo;
+}
+
 export interface WorkspaceFile {
   path: string;
   content: string;
@@ -458,6 +475,10 @@ export const api = {
 
   // Storage
   getStorage: (signal?: AbortSignal) => request<StorageSummary>("/api/storage", { signal }),
+  /** Removes a model file left behind by an older version. Its id starts with `legacy:`. */
+  deleteStorageItem: (itemId: string) =>
+    request<{ ok: true }>(`/api/storage/item/${id(itemId)}`, { method: "DELETE" }),
+  getSystem: (signal?: AbortSignal) => request<SystemInfo>("/api/system", { signal }),
   cleanupStorage: (aggressive = false) =>
     request<StorageCleanupResult>("/api/storage/cleanup", { method: "POST", body: { aggressive } }),
 

@@ -88,6 +88,13 @@ export function otherModels(models: ModelState[], setup?: SetupStatus | null): M
     .sort((a, b) => byRole(a, b) || a.definition.sizeBytes - b.definition.sizeBytes);
 }
 
+/** What is sent as the model when the app should pick one for each message. */
+export const AUTO_MODEL_ID = "auto";
+export const AUTO_LABEL = "Auto";
+export const AUTO_TAGLINE = "Picks the best model for each message automatically";
+
+export const isAutoModel = (modelId: string | null | undefined): boolean => modelId === AUTO_MODEL_ID;
+
 export function findModel(models: ModelState[], modelId: string | null | undefined): ModelState | undefined {
   return modelId ? models.find((model) => model.definition.id === modelId) : undefined;
 }

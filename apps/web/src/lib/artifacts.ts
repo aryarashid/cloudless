@@ -1,4 +1,5 @@
 import type { ChatMessage } from "@cloudless/shared";
+import { isChartJsonBlock } from "./chartSpec";
 
 /**
  * Artifacts: the code and visuals a conversation has produced, read straight from its messages.
@@ -224,7 +225,59 @@ export function parseFences(markdown: string): FencedBlock[] {
 /** `viz`, `html` and `svg` can be shown as a picture. Everything else is plain code. */
 export type ArtifactKind = "viz" | "html" | "svg" | "code";
 
-const PLAIN_LANGUAGES = new Set(["", "text", "txt", "plain", "plaintext", "output", "console", "log", "terminal"]);
+/** Blocks that hold writing, output or a chart description. None of them is a file to work on. */
+const PLAIN_LANGUAGES = new Set([
+  "",
+  "text",
+  "txt",
+  "plain",
+  "plaintext",
+  "md",
+  "markdown",
+  "output",
+  "console",
+  "log",
+  "terminal",
+  "chart",
+  "cloudless-chart",
+  "cloudless_chart",
+  "cloudlesschart",
+]);
+const PROSE_LANGUAGES = new Set(["text", "txt", "plain", "plaintext", "md", "markdown"]);
+const CODE_MARKS = /[{};=<>|`\\]|[+\-]{3,}|[\u2500-\u257f]|^\s*(?:[$#>]|\d+\s*[|:]|(?:import|from|def|class|function|const|let|var|return|if|for|while)\b)/;
+const WORD = /^["'(\u2018\u201c]?[A-Za-z\u00c0-\u024f][A-Za-z\u00c0-\u024f'\u2019-]*["')\u2019\u201d]?[,.;:!?]?$/;
+const SENTENCE_END = /[.!?:,;]["')\u2019\u201d]?$/;
+
+/** A line of writing: several plain words in a row, or a few that end the way a sentence does. */
+function readsAsSentence(line: string): boolean {
+  if (CODE_MARKS.test(line)) return false;
+  const tokens = line.trim().split(/\s+/);
+  const words = tokens.filter((token) => WORD.test(token)).length;
+  if (words < 3 || words / tokens.length < 0.7) return false;
+  return words >= 5 || SENTENCE_END.test(line.trim());
+}
+
+/** Whether a block is never a Workbench file: writing, terminal output, or a chart description. */
+export const isPlainLanguage = (language: string): boolean => PLAIN_LANGUAGES.has(language.toLowerCase());
+
+/**
+ * Whether a block holds writing, so its lines should wrap. A block labelled as text or Markdown
+ * always does. One with no label does when most of what it holds reads as sentences. Length is
+ * what counts, so a short greeting or a signature does not outweigh the paragraphs between them.
+ */
+export function isProseBlock(language: string, code: string): boolean {
+  const key = language.toLowerCase();
+  if (PROSE_LANGUAGES.has(key)) return true;
+  if (key !== "") return false;
+  const lines = code.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+  let total = 0;
+  let prose = 0;
+  for (const line of lines) {
+    total += line.length;
+    if (readsAsSentence(line)) prose += line.length;
+  }
+  return total > 0 && prose / total >= 0.6;
+}
 const VISUAL_WORDS =
   /\b(chart|graph|plot|diagram|visuali[sz]|timeline|infographic|dashboard|gauge|heatmap|histogram|sparkline|treemap|sankey)/i;
 
@@ -321,7 +374,7 @@ function isMeaningful(block: FencedBlock): boolean {
   if (!block.closed || !block.code.trim()) return false;
   const kind = blockKind(block.language, block.code);
   if (kind !== "code") return true;
-  if (PLAIN_LANGUAGES.has(block.language)) return false;
+  if (isPlainLanguage(block.language) || isChartJsonBlock(block.language, block.code)) return false;
   return lineCount(block.code.trimEnd()) >= MIN_ARTIFACT_LINES;
 }
 

@@ -8,8 +8,11 @@ import type {
   StorageCleanupResult,
   StorageSummary,
   ThemePreference,
+  UpdateState,
 } from "@cloudless/shared";
 import {
+  ArchiveIcon,
+  ArrowUpCircleIcon,
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
@@ -24,6 +27,7 @@ import {
   PaletteIcon,
   PauseIcon,
   PlayIcon,
+  RefreshCwIcon,
   RotateCwIcon,
   SunIcon,
   WindIcon,
@@ -47,7 +51,7 @@ import { ProgressBar } from "~/components/ui/progress";
 import { Segmented } from "~/components/ui/segmented";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
-import { getLocalApiUrl } from "~/lib/api";
+import { api, getLocalApiUrl, type AccelerationInfo } from "~/lib/api";
 import { useIsNarrow } from "~/lib/hooks";
 import {
   downloadDetail,
@@ -79,7 +83,8 @@ import {
   usedBytes,
 } from "~/lib/storage";
 import { showError, showToast, type ToastOptions } from "~/lib/toast";
-import { cn, copyText, desktopBridge, isDesktop } from "~/lib/utils";
+import { updateStatusLine } from "~/lib/updates";
+import { cn, copyText, desktopBridge, errorMessage, isDesktop } from "~/lib/utils";
 
 export type SettingsTab = "models" | "storage" | "appearance" | "computer";
 
@@ -536,6 +541,15 @@ function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settin
   );
 }
 
+/** A model file from an older Cloudless that the current models no longer use. */
+const isLegacyItem = (item: InstalledModelItem): boolean => item.id.startsWith("legacy:");
+
+function storedItemName(item: InstalledModelItem, model: ModelState | undefined): string {
+  if (model) return modelLabel(model);
+  // The row says "Older version" in its own chip, so the name needn't repeat it.
+  return isLegacyItem(item) ? item.label.replace(/\s*\(older model\)\s*$/i, "") || item.label : item.label;
+}
+
 function StoredModelRow({
   item,
   model,
@@ -549,16 +563,23 @@ function StoredModelRow({
   onRemove: () => void;
 }) {
   const image = item.kind === "image_model";
-  const name = model ? modelLabel(model) : item.label;
+  const legacy = isLegacyItem(item);
+  const name = storedItemName(item, model);
   return (
     <li className="flex items-center gap-3 px-3.5 py-2.5 narrow:gap-2.5">
       <span
         className={cn(
           "flex size-8 shrink-0 items-center justify-center rounded-full",
-          image ? "bg-highlight-soft text-highlight-foreground" : "bg-primary-soft text-primary",
+          legacy
+            ? "bg-foreground/6 text-muted-foreground"
+            : image
+              ? "bg-highlight-soft text-highlight-foreground"
+              : "bg-primary-soft text-primary",
         )}
       >
-        {image ? (
+        {legacy ? (
+          <ArchiveIcon aria-hidden="true" className="size-4" />
+        ) : image ? (
           <ImageIcon aria-hidden="true" className="size-4" />
         ) : (
           <RoleGlyph role={model ? modelRole(model) : "balanced"} />
@@ -568,7 +589,7 @@ function StoredModelRow({
         <p className="flex items-baseline gap-1.5">
           <span className="truncate font-medium text-foreground text-sm">{name}</span>
           <span className="shrink-0 rounded-full bg-foreground/6 px-1.5 text-[11px] text-muted-foreground leading-4">
-            {image ? "Image Studio" : "Chat"}
+            {legacy ? "Older version" : image ? "Image Studio" : "Chat"}
           </span>
           {!item.deletable && (
             <span className="shrink-0 rounded-full bg-primary-soft px-1.5 font-medium text-[11px] text-primary leading-4">
@@ -577,7 +598,7 @@ function StoredModelRow({
           )}
         </p>
         <p className="mt-0.5 truncate text-secondary-label text-xs tabular-nums">
-          {formatBytes(item.bytes)} · {lastUsedLabel(item.lastUsedAt)}
+          {formatBytes(item.bytes)} · {legacy ? "No longer used by Cloudless" : lastUsedLabel(item.lastUsedAt)}
         </p>
       </div>
       <Button
@@ -673,10 +694,23 @@ function StorageTab({
     const key = `${item.kind}:${item.id}`;
     setRemoving((current) => [...current, key]);
     try {
+      const options: ToastOptions = { tone: "success", detail: `${formatBytes(item.bytes)} freed on this computer` };
+      if (isLegacyItem(item)) {
+        // A file from an older version. Nothing uses it, so there is nothing to download again.
+        try {
+          await api.deleteStorageItem(item.id);
+        } catch (error) {
+          showError(errorMessage(error, `${name} couldn't be removed. Please try again.`));
+          void onRefresh();
+          return;
+        }
+        showToast(`Removed ${name}`, options);
+        void onRefresh();
+        return;
+      }
       const removed =
         item.kind === "image_model" ? await onDeleteImageModel(item.id) : await onDeleteModel(item.id);
       if (removed === false) return;
-      const options: ToastOptions = { tone: "success", detail: `${formatBytes(item.bytes)} freed on this computer` };
       // A chat model can be fetched again in one press. The image studio returns the next time it paints.
       if (item.kind === "chat_model") {
         options.action = { label: "Download again", onAction: () => onDownloadModel(item.id) };
@@ -781,7 +815,7 @@ function StorageTab({
           <ul className="divide-y">
             {items.map((item) => {
               const model = item.kind === "chat_model" ? models.find((entry) => entry.definition.id === item.id) : undefined;
-              const name = model ? modelLabel(model) : item.label;
+              const name = storedItemName(item, model);
               return (
                 <StoredModelRow
                   busy={removing.includes(`${item.kind}:${item.id}`)}
@@ -970,17 +1004,80 @@ function Fact({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
+/** The row that says which version this is, with one button to look for a newer one or install it. */
+function UpdatesRow({ update, onInstall }: { update: UpdateState | null; onInstall: () => void }) {
+  const [asking, setAsking] = useState(false);
+  const status = update?.status ?? "idle";
+  const checking = asking || status === "checking";
+
+  const check = async () => {
+    const desktop = desktopBridge();
+    if (!desktop?.checkForUpdates || checking) return;
+    setAsking(true);
+    try {
+      await desktop.checkForUpdates();
+    } catch {
+      showError("Could not check for updates. Try again later.");
+    } finally {
+      setAsking(false);
+    }
+  };
+
+  const installable = status === "available" || status === "ready";
+  return (
+    <div className="flex items-center gap-3 px-3.5 py-3 narrow:flex-wrap">
+      <div className="min-w-0 flex-1 narrow:basis-full">
+        <p className="text-foreground text-sm">Updates</p>
+        <p aria-live="polite" className="text-pretty text-muted-foreground text-xs leading-relaxed tabular-nums">
+          {checking ? "Checking for updates…" : updateStatusLine(update, desktopBridge()?.version)}
+        </p>
+      </div>
+      {installable ? (
+        <Button onClick={onInstall} size="sm">
+          <ArrowUpCircleIcon />
+          {status === "ready" ? "Restart to update" : update?.message ? "Get the update" : "Install update"}
+        </Button>
+      ) : (
+        <Button disabled={checking || status === "downloading"} onClick={() => void check()} size="sm" variant="outline">
+          {checking || status === "downloading" ? <Spinner size="sm" /> : <RefreshCwIcon />}
+          Check for updates
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function ComputerTab({
   setup,
   settings,
+  update,
+  onInstallUpdate,
   onUpdate,
 }: {
   setup: SetupStatus;
   settings: AppSettings;
+  update: UpdateState | null;
+  onInstallUpdate: () => void;
   onUpdate: (patch: Partial<AppSettings>) => Promise<void> | void;
 }) {
   const hardware = setup.hardware;
   const [apiUrl, setApiUrl] = useState("");
+  const [acceleration, setAcceleration] = useState<AccelerationInfo | null>(null);
+
+  // Which engine runs the models can change when a different model loads, so it is asked for again then.
+  const activeModelId = setup.activeModelId;
+  useEffect(() => {
+    const controller = new AbortController();
+    api
+      .getSystem(controller.signal)
+      .then((system) => setAcceleration(system.acceleration ?? null))
+      .catch(() => {
+        // The row is simply left out when the server can't say.
+      });
+    return () => controller.abort();
+  }, [activeModelId]);
+  const engine = acceleration?.label?.trim();
+  const canCheckUpdates = Boolean(desktopBridge()?.checkForUpdates);
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<number | undefined>(undefined);
 
@@ -1043,6 +1140,12 @@ function ComputerTab({
                   : "Replies run on the processor"
               }
             />
+            {engine && (
+              <Fact
+                label="Acceleration"
+                value={<span title={acceleration?.detail?.trim() || undefined}>{engine}</span>}
+              />
+            )}
             {hardware && hardware.freeDiskBytes > 0 && (
               <Fact label="Free space" value={formatBytes(hardware.freeDiskBytes)} />
             )}
@@ -1056,7 +1159,8 @@ function ComputerTab({
 
       {isDesktop && (
         <section>
-          <Card>
+          <Card className="divide-y">
+            {canCheckUpdates && <UpdatesRow onInstall={onInstallUpdate} update={update} />}
             <div className="flex items-center gap-3 px-3.5 py-3">
               <div className="min-w-0 flex-1">
                 <p className="text-foreground text-sm">Models folder</p>
@@ -1125,7 +1229,7 @@ function ComputerTab({
         </CollapsiblePanel>
       </Collapsible>
 
-      {desktopBridge()?.version && (
+      {desktopBridge()?.version && !canCheckUpdates && (
         <p className="text-center text-secondary-label text-xs">Cloudless {desktopBridge()?.version}</p>
       )}
     </div>
@@ -1156,6 +1260,9 @@ export interface SettingsModalProps {
   onRerunSetup: () => Promise<void> | void;
   onPauseDownloads: () => Promise<void> | void;
   onResumeDownloads: () => Promise<void> | void;
+  /** What the desktop app last said about updates. Null in a browser. */
+  update?: UpdateState | null;
+  onInstallUpdate?: () => void;
 }
 
 export function SettingsModal({
@@ -1178,6 +1285,8 @@ export function SettingsModal({
   onRerunSetup,
   onPauseDownloads,
   onResumeDownloads,
+  update = null,
+  onInstallUpdate,
 }: SettingsModalProps) {
   const current = TABS.find((entry) => entry.id === tab) ?? TABS[0];
   // In a narrow window the sections sit in a row along the top, leaving the full width for content.
@@ -1265,7 +1374,13 @@ export function SettingsModal({
                     <AppearanceTab onUpdate={onUpdateSettings} settings={settings} />
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="computer">
-                    <ComputerTab onUpdate={onUpdateSettings} settings={settings} setup={setup} />
+                    <ComputerTab
+                      onInstallUpdate={() => onInstallUpdate?.()}
+                      onUpdate={onUpdateSettings}
+                      settings={settings}
+                      setup={setup}
+                      update={update}
+                    />
                   </Tabs.Panel>
                 </>
               ) : (

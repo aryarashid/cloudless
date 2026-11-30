@@ -1,0 +1,172 @@
+import { describe, expect, it } from "vitest";
+import type { ModelRole, ModelState } from "@cloudless/shared";
+import { getModelDefinition } from "../models/catalog.js";
+import { routePrompt, SYSTEM_GUIDANCE, type RoutePromptInput } from "../runtime/promptRouter.js";
+
+function installed(id: string, recommendedRole: ModelRole | null = null): ModelState {
+  const definition = getModelDefinition(id)!;
+  return {
+    definition,
+    recommended: recommendedRole !== null,
+    recommendedRole,
+    status: "installed",
+    downloadedBytes: definition.sizeBytes,
+    totalBytes: definition.sizeBytes,
+    progress: 1,
+    speedBytesPerSec: 0,
+    etaSeconds: null,
+    error: null,
+    isActive: false,
+    isLoading: false,
+    localPath: `/models/${definition.hfFile}`,
+  };
+}
+
+/** The standard-tier trio, as the model manager labels it. */
+const TRIO = [installed("qwen3.5-2b", "fast"), installed("gemma4-e4b", "balanced"), installed("qwen3.5-9b", "smart")];
+
+function route(content: string, overrides: Partial<RoutePromptInput> = {}) {
+  return routePrompt({
+    content,
+    hasAttachments: false,
+    hasWorkspace: false,
+    installedModels: TRIO,
+    selectedModelId: null,
+    ...overrides,
+  });
+}
+
+describe("routePrompt intent", () => {
+  it.each([
+    ["hi there!", "chat"],
+    ["What's the capital of France?", "chat"],
+    ["Explain the plot of Inception", "chat"],
+    ["What is a pie chart?", "chat"],
+    ["Explain how a scatter plot works", "chat"],
+    ["Write a thank-you note to my neighbor for watering my plants.", "writing"],
+    ["Write a thank-you note to Alex for making the chart.", "writing"],
+    ["Write a thank-you note to my team for the app launch", "writing"],
+    ["Draft an email to my landlord about the broken heater", "writing"],
+    ["Make this sound more professional: hey can u send the file", "writing"],
+    ["Write a blog post about React hooks", "writing"],
+    ["Make a bar chart of US solar capacity from 2010 to 2024", "chart"],
+    ["Show me a pie chart of my monthly budget: rent 1500, food 600, fun 300", "chart"],
+    ["Compare EV sales across countries over the years", "chart"],
+    ["Plot revenue by quarter for 2023", "chart"],
+    ["Write matplotlib code to plot sales by month", "coding"],
+    ["Write a Python script that emails me every morning", "coding"],
+    ["Build a landing page for my bakery", "coding"],
+    ["Fix this bug: TypeError: cannot read properties of undefined", "coding"],
+    ["Generate an image of a cat in a spacesuit", "image"],
+    ["Draw a picture of a pie on a windowsill", "image"],
+    ["What is 17*23?", "reasoning"],
+    ["Prove that the square root of 2 is irrational", "reasoning"],
+    ["What are the tradeoffs between Postgres and MongoDB for a chat app?", "reasoning"],
+  ] as const)("%s -> %s", (content, intent) => {
+    expect(route(content).intent).toBe(intent);
+  });
+
+  it("treats every message in a workspace as coding", () => {
+    expect(route("what does this do?", { hasWorkspace: true }).intent).toBe("coding");
+  });
+
+  it("forces image mode, and never makes images in chat mode or from attachments", () => {
+    const forced = route("a lighthouse at dusk, watercolor", { mode: "image" });
+    expect(forced.intent).toBe("image");
+    expect(forced.imagePrompt).toBe("a lighthouse at dusk, watercolor");
+    expect(route("Generate an image of a cat in a spacesuit").imagePrompt).toBe("a cat in a spacesuit");
+    expect(route("Generate an image of a cat in a spacesuit", { mode: "chat" }).intent).not.toBe("image");
+    expect(route("Generate an image of a cat in a spacesuit", { hasAttachments: true }).intent).not.toBe("image");
+  });
+
+  it("routes in well under 5 ms, even for a long paste", () => {
+    const paste = `Summarize this:\n${"lorem ipsum dolor sit amet ".repeat(4000)}`;
+    const start = performance.now();
+    for (let i = 0; i < 50; i += 1) route(paste);
+    expect((performance.now() - start) / 50).toBeLessThan(5);
+  });
+});
+
+describe("routePrompt guidance", () => {
+  it("never gives a thank-you note chart, code or CSS-formatting instructions beyond the plain prose rules", () => {
+    const result = route("Write a thank-you note to my neighbor for watering my plants.");
+    expect(result.systemGuidance).toBe(SYSTEM_GUIDANCE.writing);
+    expect(result.systemGuidance).not.toContain("cloudless-chart");
+    expect(result.systemGuidance).not.toContain("```");
+    expect(result.systemGuidance).not.toMatch(/var\(--|svg|html/i);
+    expect(result.systemGuidance).toContain("Never wrap letters, notes, emails, or ordinary prose in code blocks");
+  });
+
+  it("asks charts for a cloudless-chart JSON block, not raw SVG", () => {
+    const { systemGuidance } = route("Make a bar chart of US solar capacity from 2010 to 2024");
+    expect(systemGuidance).toContain("```cloudless-chart");
+    expect(systemGuidance).toContain("exact same length as labels");
+    expect(systemGuidance).toContain("Do NOT hand-code raw SVG or HTML");
+  });
+
+  it("asks coding for filenames on code fences and reasoning to verify its work", () => {
+    expect(route("Build a landing page for my bakery").systemGuidance).toContain("filename on the code fence");
+    expect(route("Prove that the square root of 2 is irrational").systemGuidance).toContain("step by step");
+  });
+});
+
+describe("routePrompt thinking", () => {
+  it("thinks for reasoning and hard coding, and answers at once otherwise", () => {
+    expect(route("What is 17*23?").enableThinking).toBe(true);
+    expect(route("Debug why my recursive function overflows the stack").enableThinking).toBe(true);
+    expect(route("Write a function that reverses a string").enableThinking).toBe(false);
+    expect(route("hi there!").enableThinking).toBe(false);
+    expect(route("Write a thank-you note to my neighbor for watering my plants.").enableThinking).toBe(false);
+    expect(route("Make a bar chart of US solar capacity from 2010 to 2024").enableThinking).toBe(false);
+  });
+
+  it("never thinks on a model that can't", () => {
+    const noReasoning = { ...installed("qwen3.5-9b", "smart") };
+    noReasoning.definition = { ...noReasoning.definition, supportsReasoning: false };
+    expect(route("What is 17*23?", { installedModels: [noReasoning] }).enableThinking).toBe(false);
+  });
+});
+
+describe("routePrompt Auto model", () => {
+  it("picks fast for chat, balanced for charts and writing, smart for reasoning", () => {
+    expect(route("hi there!").resolvedModelId).toBe("qwen3.5-2b");
+    expect(route("Write a thank-you note to my neighbor for watering my plants.").resolvedModelId).toBe("qwen3.5-2b");
+    expect(route("Make a bar chart of US solar capacity from 2010 to 2024").resolvedModelId).toBe("gemma4-e4b");
+    expect(route("Build a landing page for my bakery").resolvedModelId).toBe("gemma4-e4b");
+    expect(route(`Write a cover letter for this job posting:\n${"Senior designer role. ".repeat(20)}`).resolvedModelId).toBe(
+      "gemma4-e4b",
+    );
+    expect(route("What is 17*23?", { selectedModelId: "auto" }).resolvedModelId).toBe("qwen3.5-9b");
+    expect(route("Debug why my recursive function overflows the stack").resolvedModelId).toBe("qwen3.5-9b");
+  });
+
+  it("falls back along the role order when a role is missing", () => {
+    const fastOnly = [installed("qwen3.5-0.8b", "fast")];
+    expect(route("What is 17*23?", { installedModels: fastOnly }).resolvedModelId).toBe("qwen3.5-0.8b");
+    const noFast = [installed("gemma4-e4b", "balanced"), installed("qwen3.5-9b", "smart")];
+    expect(route("hi there!", { installedModels: noFast }).resolvedModelId).toBe("gemma4-e4b");
+    const smartOnly = [installed("qwen3.5-27b")];
+    expect(route("hi there!", { installedModels: smartOnly }).resolvedModelId).toBe("qwen3.5-27b");
+  });
+
+  it("uses the trio role over the catalog role", () => {
+    // On a performance machine the 26B MoE is the smart pick, though the catalog calls it balanced.
+    const performance = [installed("qwen3.5-2b", "fast"), installed("qwen3.5-9b", "balanced"), installed("gemma4-26b-a4b", "smart")];
+    expect(route("Prove that the square root of 2 is irrational", { installedModels: performance }).resolvedModelId).toBe(
+      "gemma4-26b-a4b",
+    );
+  });
+
+  it("respects an explicit installed pick, and ignores a stale one", () => {
+    const pick = route("What is 17*23?", { selectedModelId: "qwen3.5-2b" });
+    expect(pick.resolvedModelId).toBe("qwen3.5-2b");
+    expect(pick.enableThinking).toBe(true);
+    expect(route("hi there!", { selectedModelId: "qwen3-8b" }).resolvedModelId).toBe("qwen3.5-2b");
+  });
+
+  it("returns no model when nothing is installed", () => {
+    const result = route("hi there!", { installedModels: [] });
+    expect(result.resolvedModelId).toBeNull();
+    expect(result.enableThinking).toBe(false);
+  });
+});

@@ -4,6 +4,7 @@ import type {
   Conversation,
   DesktopMenuAction,
   ModelState,
+  UpdateState,
 } from "@cloudless/shared";
 import { FileDownIcon, PanelLeftIcon, PanelRightIcon, SquarePenIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -43,9 +44,10 @@ import {
 } from "~/lib/chatStore";
 import { exportConversation } from "~/lib/exportChat";
 import { useIsNarrow, useMediaQuery, useStableCallback } from "~/lib/hooks";
-import { findModel, modelRole, resolveSelectedModel } from "~/lib/models";
+import { AUTO_MODEL_ID, findModel, isAutoModel, isInstalled, resolveSelectedModel } from "~/lib/models";
 import { storedTheme, useTheme } from "~/lib/theme";
 import { showError, showToast } from "~/lib/toast";
+import { applyUpdate, updateStatusLine, useUpdateState } from "~/lib/updates";
 import { useCloudless } from "~/lib/useCloudless";
 import {
   cn,
@@ -61,24 +63,10 @@ import {
 } from "~/lib/utils";
 
 const SIDEBAR_KEY = "cloudless:sidebar";
-const THINK_KEY = "cloudless:think";
 /** Anything open that Escape should close before it is allowed to stop a reply. */
 const POPUP_OPEN = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 /** A native menu item and its key chord can both arrive for one press. The second is dropped. */
 const MENU_ECHO_MS = 400;
-
-/** The person's own Think choices, by model. Models without one follow their role. */
-function readThinkChoices(): Record<string, boolean> {
-  try {
-    const parsed: unknown = JSON.parse(readStored(THINK_KEY) ?? "{}");
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return Object.fromEntries(
-      Object.entries(parsed).filter((entry): entry is [string, boolean] => typeof entry[1] === "boolean"),
-    );
-  } catch {
-    return {};
-  }
-}
 
 /** From this width the Workbench sits beside the chat. Below it, it slides over as a sheet. */
 const WIDE_QUERY = "(min-width: 1080px)";
@@ -146,7 +134,6 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("models");
   const [chosenModelId, setChosenModelId] = useState<string | null>(null);
-  const [thinkChoices, setThinkChoices] = useState(readThinkChoices);
   const composer = useRef<ComposerHandle>(null);
   const sidebar = useRef<SidebarHandle>(null);
 
@@ -165,40 +152,37 @@ export function App() {
   const imageAvailable = imageModels.length > 0;
 
   const activeConversation = data.findConversation(activeId);
-  const selectedModel = resolveSelectedModel(
-    models,
-    setup,
-    activeConversation?.modelId || chosenModelId || settings?.defaultModelId || null,
-  );
-  const selectedModelId = selectedModel?.definition.id ?? null;
+  // Auto is the default: the app picks a model for each message, and decides for itself when a
+  // question deserves time to think. A model is used for every message only when it was pinned.
+  const preferredModelId =
+    activeConversation?.modelId || chosenModelId || settings?.defaultModelId || AUTO_MODEL_ID;
+  const pinnedCandidate = isAutoModel(preferredModelId) ? undefined : findModel(models, preferredModelId);
+  const pinnedModel = pinnedCandidate && isInstalled(pinnedCandidate) ? pinnedCandidate : undefined;
+  const autoModel = !pinnedModel;
+  /** The pinned model, or under Auto the one most likely to answer. Undefined when nothing is installed. */
+  const selectedModel = pinnedModel ?? resolveSelectedModel(models, setup, null);
+  /** What is sent as the model. Null while there is nothing to answer with yet. */
+  const selectedModelId = pinnedModel ? pinnedModel.definition.id : selectedModel ? AUTO_MODEL_ID : null;
   const warmingModel =
     models.find((model) => model.isLoading) ?? findModel(models, setup?.loadingModelId);
 
-  // Thinking is on by default for every model that can, except the quick one, which stays instant.
-  const canThink = Boolean(selectedModel?.definition.supportsReasoning);
-  const thinkEnabled =
-    canThink && selectedModel && selectedModelId
-      ? (thinkChoices[selectedModelId] ?? modelRole(selectedModel) !== "fast")
-      : false;
-  const enableThinking = canThink ? thinkEnabled : undefined;
-  const toggleThink = () => {
-    if (!selectedModelId) return;
-    const next = { ...thinkChoices, [selectedModelId]: !thinkEnabled };
-    setThinkChoices(next);
-    writeStored(THINK_KEY, JSON.stringify(next));
-  };
-
   // ───────────────────────────────── Setup ─────────────────────────────────
 
+  // Setup starts by itself only on a true first run: nothing installed and nothing under way. A
+  // refresh on a computer that already has a model must never start downloading again. The models
+  // arrive just after the setup status, so the list has to be there before "none installed" counts.
   const { startSetup } = data;
   const lastAutoStart = useRef(0);
+  const modelsKnown = models.length > 0;
+  const installedCount = models.filter(isInstalled).length;
   useEffect(() => {
-    if (!setup || setup.readyForChat || setup.phase !== "idle") return;
+    if (!setup || !modelsKnown) return;
+    if (setup.phase !== "idle" || setup.readyForChat || installedCount > 0) return;
     const now = Date.now();
     if (now - lastAutoStart.current < AUTO_START_INTERVAL_MS) return;
     lastAutoStart.current = now;
     void startSetup(false);
-  }, [setup, startSetup]);
+  }, [setup, modelsKnown, installedCount, startSetup]);
 
   // ─────────────────────────────── Conversations ───────────────────────────────
 
@@ -291,7 +275,6 @@ export function App() {
     void sendMessage(conversationId, text, {
       modelId: selectedModelId,
       attachments,
-      enableThinking,
       mode: options?.mode === "image" && imageAvailable ? "image" : undefined,
       hooks: sendHooks(),
     });
@@ -307,7 +290,6 @@ export function App() {
       // A question that never reached the server is simply sent again, files and all.
       regenerate: !isLocalMessage(lastQuestion),
       attachments: lastQuestion.attachments ?? undefined,
-      enableThinking,
       // A picture is painted again, not answered in words.
       mode: imageAvailable && isImageReply(session.messages.at(-1)) ? "image" : undefined,
       hooks: sendHooks(),
@@ -326,7 +308,6 @@ export function App() {
       editMessageId: message.id,
       // The server replaces the message whole, so its files go along again.
       attachments: message.attachments ?? undefined,
-      enableThinking,
       mode:
         imageAvailable && isImageReply(session.messages[session.messages.indexOf(message) + 1])
           ? "image"
@@ -456,12 +437,55 @@ export function App() {
     const modelId = model.definition.id;
     setChosenModelId(modelId);
     focusComposer();
-    if (modelId === selectedModelId) return;
+    if (!autoModel && modelId === selectedModelId) return;
     void data.updateSettings({ defaultModelId: modelId });
     // Loading a model interrupts whichever one is answering, so warm it up only when all is quiet.
     if (streamingIds.size === 0) void data.activateModel(modelId);
     if (activeId) void data.updateConversation(activeId, { modelId });
   };
+
+  /** Back to letting the app pick. Settings keep no model, which is what Auto means there. */
+  const selectAuto = () => {
+    setChosenModelId(AUTO_MODEL_ID);
+    focusComposer();
+    if (settings?.defaultModelId) void data.updateSettings({ defaultModelId: null });
+    if (activeId && !isAutoModel(activeConversation?.modelId)) {
+      void data.updateConversation(activeId, { modelId: AUTO_MODEL_ID });
+    }
+  };
+
+  // ─────────────────────────────── Updates ───────────────────────────────
+
+  const update = useUpdateState();
+  const installUpdate = useCallback(() => {
+    void applyUpdate(update).catch(() => showError("The update couldn't be started. Try again in a moment."));
+  }, [update]);
+
+  /** "Check for Updates…" was chosen in the menu, so the answer is said out loud once it arrives. */
+  const awaitingUpdateAnswer = useRef(false);
+  const announceUpdate = useStableCallback((state: UpdateState) => {
+    if (state.status === "available") {
+      showToast("Update available", {
+        detail: updateStatusLine(state, desktopBridge()?.version),
+        action: { label: state.message ? "Get it" : "Install", onAction: installUpdate },
+      });
+    } else if (state.status === "error") {
+      showError(updateStatusLine(state, desktopBridge()?.version));
+    } else {
+      showToast(updateStatusLine(state, desktopBridge()?.version), state.status === "up-to-date" ? "success" : "neutral");
+    }
+  });
+  const announceUpdateCheck = useStableCallback(() => {
+    // The desktop app runs the check itself. A download already under way has nothing new to report.
+    if (update?.status === "downloading" || update?.status === "ready") announceUpdate(update);
+    else awaitingUpdateAnswer.current = true;
+  });
+  useEffect(() => {
+    if (!awaitingUpdateAnswer.current || !update) return;
+    if (update.status === "checking" || update.status === "idle") return;
+    awaitingUpdateAnswer.current = false;
+    announceUpdate(update);
+  }, [update, announceUpdate]);
 
   // ─────────────────────────────── Shortcuts ───────────────────────────────
 
@@ -481,6 +505,7 @@ export function App() {
     if (action === "new-chat") newChat();
     else if (action === "toggle-sidebar") toggleSidebar();
     else if (action === "export-chat") exportActiveChat();
+    else if (action === "check-updates") announceUpdateCheck();
     else if (source === "keyboard") setSettingsOpen((open) => !open);
     else openSettings();
   });
@@ -559,6 +584,7 @@ export function App() {
           conversations={conversations}
           models={models}
           onDelete={deleteConversation}
+          onInstallUpdate={installUpdate}
           onExport={exportChat}
           onNewChat={newChat}
           onOpenModels={() => openSettings("models")}
@@ -682,8 +708,10 @@ export function App() {
                 models={models}
                 onDownload={(model) => void data.downloadModel(model.definition.id)}
                 onManage={() => openSettings("models")}
+                auto={autoModel}
                 onSelect={selectModel}
-                selectedId={selectedModelId}
+                onSelectAuto={selectAuto}
+                selectedId={pinnedModel?.definition.id ?? null}
                 setup={setup}
               />
             }
@@ -699,7 +727,6 @@ export function App() {
             }}
             selectedModel={selectedModel}
             session={session}
-            think={canThink ? { enabled: thinkEnabled, onToggle: toggleThink } : null}
             warmingModel={warmingModel}
           />
           </OpenInWorkbenchContext>
@@ -735,6 +762,7 @@ export function App() {
         onDeleteImageModel={data.deleteImageModel}
         onDeleteModel={data.deleteModel}
         onDownloadModel={(modelId) => void data.downloadModel(modelId)}
+        onInstallUpdate={installUpdate}
         onOpenChange={setSettingsOpen}
         onPauseDownloads={data.pauseDownloads}
         onRefreshStorage={data.refreshStorage}
@@ -747,6 +775,7 @@ export function App() {
         setup={setup}
         storage={data.storage}
         tab={settingsTab}
+        update={update}
       />
       <Toaster />
     </TooltipProvider>

@@ -15,6 +15,7 @@ import type { ChatMessage, ChatStreamEvent, HardwareProfile, ModelState, ServerE
 import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer } from "../routes/api.js";
+import { SYSTEM_GUIDANCE } from "../runtime/promptRouter.js";
 import { CloudlessDatabase } from "../storage/database.js";
 
 const hardware: HardwareProfile = {
@@ -324,8 +325,8 @@ async function useJsonFallback() {
   db = new CloudlessDatabase(paths.dbPath);
 }
 
-// Check the visualization format and the filename convention without pinning editorial wording.
-const guidance = { role: "system", content: expect.stringMatching(/cloudless-viz[^\n]+filenames[^\n]+App\.tsx/) };
+// General chat and attachment turns receive only clean prose guidance (never chart/code/CSS prompts).
+const guidance = { role: "system", content: SYSTEM_GUIDANCE.chat };
 
 describe("chat contracts", () => {
   it.each(["", "Read this"])("persists attachments and sends escaped file contents with prompt %j", async (content) => {
@@ -436,15 +437,28 @@ describe("chat contracts", () => {
   });
 
   it.each([
-    ["fast", undefined, false], ["smart", undefined, true],
-    ["fast", true, true], ["smart", false, false],
-  ] as const)("applies %s thinking with override %s", async (role, enableThinking, expected) => {
+    ["Hi", undefined, false],
+    ["What is 17*23?", undefined, true],
+    ["Hi", true, true],
+    ["What is 17*23?", false, false],
+  ] as const)("routes thinking for %j with override %s", async (content, enableThinking, expected) => {
     const engine = fakeEngine(dataDir);
-    engine.modelManager.getModel(modelId)!.recommendedRole = role;
     await startApi(engine);
     const chat = db.createConversation(modelId);
-    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Hi", enableThinking }));
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content, enableThinking }));
     expect(engine.stream.mock.calls[0]?.[0].enableThinking).toBe(expected);
+  });
+
+  it("injects intent-specific guidance for prose, chart, and coding requests", async () => {
+    const engine = fakeEngine(dataDir);
+    await startApi(engine);
+    const chat = db.createConversation(modelId);
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Write a thank-you note to Alex for making the chart." }));
+    expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.writing });
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Make a bar chart of solar growth from 2010 to 2024" }));
+    expect(engine.stream.mock.calls[1]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.chart });
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Build a landing page in React" }));
+    expect(engine.stream.mock.calls[2]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.coding });
   });
 
   it("keeps the system prompt and recent complete turns within the running model's context", async () => {

@@ -1,12 +1,13 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell } from "electron";
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell } from "electron";
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
-import type { DesktopMenuAction, ThemePreference } from "@cloudless/shared";
+import { autoUpdater } from "electron-updater";
+import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless/shared";
 
 const isMac = process.platform === "darwin";
 const devUrl = !app.isPackaged ? process.env.CLOUDLESS_DEV_URL : undefined;
@@ -19,24 +20,169 @@ let serverUrl: string | undefined;
 let rendererUrl: string | undefined;
 let shutdown: Promise<void> | undefined;
 let mayQuit = false;
+let updateState: UpdateState = { status: "idle" };
+let updateCheck: Promise<UpdateState> | undefined;
+let interactiveCheck = false;
+let manualUpdate = false;
+let installing = false;
+const releasePage = "https://github.com/aryarashid/cloudless/releases";
+
+function publishUpdate(state: UpdateState): UpdateState {
+  updateState = state;
+  if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
+    window.webContents.send("cloudless:update-state", state);
+  }
+  return state;
+}
+
+function hasMacUpdateSignature(): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile("/usr/bin/codesign", ["-dv", "--verbose=2", process.execPath], { timeout: 3_000 },
+      (error, _stdout, stderr) => resolve(!error && /^Authority=Developer ID Application:/m.test(stderr)));
+  });
+}
+
+async function checkGitHubRelease(): Promise<UpdateState> {
+  const response = await fetch("https://api.github.com/repos/aryarashid/cloudless/releases/latest", {
+    headers: { Accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10_000), redirect: "error",
+  });
+  if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}.`);
+  const { tag_name: tag, assets } = await response.json() as {
+    tag_name?: unknown;
+    assets?: Array<{ name?: unknown }>;
+  };
+  if (typeof tag !== "string") throw new Error("GitHub did not return a release version.");
+  if (autoUpdater.currentVersion.compare(tag) >= 0) return { status: "up-to-date", version: app.getVersion() };
+  const version = tag.replace(/^v/, "");
+  const [platform, extension] = isMac ? ["mac", "dmg"] :
+    process.platform === "win32" ? ["win", "exe"] : ["linux", "AppImage"];
+  const installer = `Cloudless-${version}-${platform}-${process.arch}.${extension}`;
+  const hasInstaller = Array.isArray(assets) && assets.some((asset) => asset?.name === installer);
+  const tagPath = encodeURIComponent(tag);
+  manualUpdate = true;
+  return {
+    status: "available",
+    version,
+    releaseUrl: hasInstaller
+      ? `${releasePage}/download/${tagPath}/${encodeURIComponent(installer)}`
+      : `${releasePage}/tag/${tagPath}`,
+    message: "Download the update from GitHub Releases.",
+  };
+}
+
+function checkForUpdates(quiet = false): Promise<UpdateState> {
+  if (updateState.status === "downloading" || updateState.status === "ready" || installing) return Promise.resolve(updateState);
+  if (!quiet) {
+    interactiveCheck = true;
+    if (updateState.status !== "checking") publishUpdate({ status: "checking" });
+  }
+  if (updateCheck) return updateCheck;
+  updateCheck = (async () => {
+    manualUpdate = false;
+    let state: UpdateState;
+    try {
+      if (!app.isPackaged) {
+        state = { status: "up-to-date", version: app.getVersion(), message: "Updates are only available in packaged builds." };
+      } else {
+        let result: Awaited<ReturnType<typeof autoUpdater.checkForUpdates>> = null;
+        if (!isMac || await hasMacUpdateSignature()) {
+          try {
+            result = await autoUpdater.checkForUpdates();
+          } catch {
+            // Missing update metadata or a signature problem should not hide releases.
+          }
+        }
+        state = result
+          ? result.isUpdateAvailable
+            ? { status: "available", version: result.updateInfo.version, releaseUrl: releasePage }
+            : { status: "up-to-date", version: app.getVersion() }
+          : await checkGitHubRelease();
+      }
+    } catch {
+      state = { status: "error", message: "Could not check for updates. Try again later.", releaseUrl: releasePage };
+    }
+    return interactiveCheck || state.status === "available" ? publishUpdate(state) : state;
+  })().finally(() => {
+    updateCheck = undefined;
+    interactiveCheck = false;
+  });
+  return updateCheck;
+}
+
+function offerManualUpdate(): void {
+  manualUpdate = true;
+  installing = false;
+  publishUpdate({
+    status: "available", version: updateState.version,
+    releaseUrl: updateState.releaseUrl ?? releasePage,
+    message: "The automatic update couldn't finish. Download the update from GitHub Releases.",
+  });
+}
+
+async function installUpdate(): Promise<void> {
+  if (!app.isPackaged || installing || updateCheck || shutdown) return;
+  if (updateState.status === "available") {
+    if (manualUpdate) {
+      await shell.openExternal(updateState.releaseUrl ?? releasePage);
+      return;
+    }
+    const { version, releaseUrl } = updateState;
+    publishUpdate({ status: "downloading", version, releaseUrl, progress: 0 });
+    try {
+      await autoUpdater.downloadUpdate();
+      publishUpdate({ status: "ready", version, releaseUrl, progress: 100 });
+    } catch {
+      offerManualUpdate();
+    }
+  } else if (updateState.status === "ready") {
+    installing = true;
+    try {
+      autoUpdater.quitAndInstall();
+    } catch {
+      offerManualUpdate();
+    }
+  }
+}
+
+function configureUpdater(): void {
+  if (!app.isPackaged) return;
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = false;
+  autoUpdater.on("download-progress", ({ percent }) => {
+    if (updateState.status === "downloading") publishUpdate({ ...updateState, progress: percent });
+  });
+  autoUpdater.on("error", () => {
+    if (installing && !shutdown) offerManualUpdate();
+  });
+  if (isMac) {
+    nativeUpdater.on("before-quit-for-update", () => {
+      // Squirrel owns this quit. Close the engine's input without reissuing app.quit().
+      mayQuit = true;
+      shutdown ??= stopServer();
+    });
+  }
+}
 
 function setMenu(): void {
-  const command = (label: string, accelerator: string, action: DesktopMenuAction): MenuItemConstructorOptions => ({
+  const command = (label: string, accelerator: string | undefined, action: DesktopMenuAction): MenuItemConstructorOptions => ({
     label, accelerator,
     click: () => {
       if (shutdown) return;
       void showWindow().then((target) => {
-        if (!shutdown && !target.isDestroyed()) target.webContents.send("cloudless:menu-action", action);
+        if (shutdown || target.isDestroyed()) return;
+        target.webContents.send("cloudless:menu-action", action);
+        if (action === "check-updates") void checkForUpdates();
       }).catch(fatal);
     },
   });
   const settings = command("Settings…", "CmdOrCtrl+,", "open-settings");
+  const updates = command("Check for Updates…", undefined, "check-updates");
   const menu: MenuItemConstructorOptions[] = [];
   if (isMac) {
     menu.push({
       label: appName,
       submenu: [
-        { role: "about" }, { type: "separator" }, settings, { type: "separator" }, { role: "services" },
+        { role: "about" }, updates, { type: "separator" }, settings, { type: "separator" }, { role: "services" },
         { type: "separator" }, { role: "hide" }, { role: "hideOthers" },
         { role: "unhide" }, { type: "separator" }, { role: "quit" },
       ],
@@ -74,6 +220,7 @@ function setMenu(): void {
       ? [{ role: "minimize" }, { role: "zoom" }, { type: "separator" }, { role: "front" }]
       : [{ role: "minimize" }, { role: "close" }],
   });
+  if (!isMac) menu.push({ label: "Help", submenu: [updates] });
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
 }
 
@@ -228,6 +375,18 @@ async function systemPaths(): Promise<{ dataDir: string; modelsDir: string }> {
 }
 
 function installIpc(): void {
+  ipcMain.handle("cloudless:get-update-state", (event) => {
+    authorized(event);
+    return updateState;
+  });
+  ipcMain.handle("cloudless:check-updates", (event) => {
+    authorized(event);
+    return checkForUpdates();
+  });
+  ipcMain.handle("cloudless:install-update", (event) => {
+    authorized(event);
+    return installUpdate();
+  });
   ipcMain.handle("cloudless:get-server-url", (event) => {
     authorized(event);
     return serverUrl;
@@ -349,6 +508,7 @@ async function fatal(error: unknown): Promise<void> {
 
 async function launch(): Promise<void> {
   installIpc();
+  configureUpdater();
   if (devUrl) {
     serverUrl = process.env.CLOUDLESS_DEV_SERVER_URL ?? "http://127.0.0.1:4317";
     rendererUrl = devUrl;
@@ -367,6 +527,11 @@ async function launch(): Promise<void> {
   nativeTheme.on("updated", syncBackground);
   setMenu();
   await showWindow();
+  if (app.isPackaged) {
+    setTimeout(() => {
+      if (!shutdown && updateState.status === "idle") void checkForUpdates(true);
+    }, 15_000).unref();
+  }
   app.on("activate", () => { if (!shutdown) void showWindow().catch(fatal); });
 }
 

@@ -934,18 +934,35 @@ function WorkbenchPanel({
   );
 }
 
+/** How long the docked Workbench takes to step aside. Matches `drawer-out` in index.css. */
+const DRAWER_EXIT_MS = 200;
+
 /**
  * The Workbench: where the code and visuals from a conversation can be read, run, compared and put
  * into a real folder. There is no separate mode to switch into. It appears beside the chat when
  * there is something to work on, and steps aside again with one click.
  */
 export function WorkbenchDrawer({ open, docked, onClose, ...panel }: WorkbenchProps) {
+  // Beside the chat it glides in, and stays just long enough after closing to glide back out.
+  // Only its position and opacity move, so the conversation is laid out once and not every frame.
+  const [present, setPresent] = useState(open);
+  if (open && !present) setPresent(true);
+  useEffect(() => {
+    if (open) return;
+    const timer = window.setTimeout(() => setPresent(false), DRAWER_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
   if (docked) {
-    if (!open) return null;
+    if (!open && !present) return null;
     return (
       <aside
+        aria-hidden={open ? undefined : true}
         aria-label="Workbench"
-        className="flex w-[45%] min-w-[24rem] max-w-[48%] shrink-0 animate-glide flex-col border-s bg-sidebar"
+        className={cn(
+          "flex w-[45%] min-w-[24rem] max-w-[48%] shrink-0 flex-col border-s bg-sidebar",
+          open ? "animate-drawer" : "pointer-events-none animate-drawer-out",
+        )}
       >
         <WorkbenchPanel docked onClose={onClose} {...panel} />
       </aside>
@@ -961,7 +978,7 @@ export function WorkbenchDrawer({ open, docked, onClose, ...panel }: WorkbenchPr
     >
       <DialogPrimitive.Portal>
         <DialogBackdrop />
-        <DialogPrimitive.Popup className="fixed inset-y-0 right-0 z-50 flex w-[min(100vw,36rem)] flex-col border-s bg-sidebar shadow-2xl outline-none transition-[translate,opacity] duration-200 ease-snap data-ending-style:translate-x-6 data-starting-style:translate-x-6 data-ending-style:opacity-0 data-starting-style:opacity-0 [-webkit-app-region:no-drag]">
+        <DialogPrimitive.Popup className="fixed inset-y-0 right-0 z-50 flex w-[min(100vw,36rem)] flex-col border-s bg-sidebar shadow-2xl outline-none transition-[translate,opacity] duration-300 ease-organic data-ending-style:translate-x-8 data-ending-style:duration-200 data-starting-style:translate-x-8 data-ending-style:opacity-0 data-starting-style:opacity-0 [-webkit-app-region:no-drag]">
           <DialogPrimitive.Title className="sr-only">Workbench</DialogPrimitive.Title>
           <WorkbenchPanel docked={false} onClose={onClose} {...panel} />
         </DialogPrimitive.Popup>

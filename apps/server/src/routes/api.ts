@@ -16,7 +16,7 @@ import type {
   StreamCompletionResult,
 } from "../engineTypes.js";
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
-import { detectImageIntent } from "../runtime/imageRuntime.js";
+import { routePrompt } from "../runtime/promptRouter.js";
 import type { CloudlessDatabase } from "../storage/database.js";
 import { applyWorkspaceEdit, getWorkspaceGitStatus, inspectWorkspace, listWorkspaceTree, readWorkspaceFile,
   undoWorkspaceEdit, WorkspaceError } from "./workspace.js";
@@ -29,7 +29,7 @@ interface ApiDeps {
   setup: ISetupOrchestrator;
   paths: CloudlessPaths;
   imageRuntime?: IImageRuntime;
-  storageManager?: IStorageManager;
+  storageManager?: IStorageManager & { deleteLegacyModelFile?: (id: string) => Promise<boolean> };
   webDistDir?: string;
 }
 
@@ -38,14 +38,6 @@ const maxJsonBytes = 4 * 1024 * 1024;
 const maxSseBufferBytes = 8 * 1024 * 1024;
 const maxChatAttachments = 5;
 const maxChatAttachmentBytes = 250_000;
-const assistantGuidance = [
-  "For requested charts, graphs, plots, comparisons, timelines, diagrams or interactive visuals, use a fenced",
-  "```cloudless-viz block with self-contained HTML/SVG/JS. Use no external URLs or CDNs. Style with",
-  "var(--bg), var(--surface), var(--fg), var(--muted), var(--border), var(--accent) and var(--chart-1) through var(--chart-6);",
-  "never hardcode white or light backgrounds so both light and dark themes stay legible.",
-  "For runnable or multi-file code, add filenames to fence info lines when useful (```tsx App.tsx or ```python rename_photos.py).",
-  "Keep replies clear, warm, and direct.",
-].join(" ");
 const blockedStreams = new WeakSet<ServerResponse>();
 const loopbackHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
 const devOrigins = new Set(["http://localhost:5173", "http://127.0.0.1:5173"]);
@@ -391,7 +383,15 @@ export function createApiServer({
     return { budgetGB, autoCleanupEnabled };
   }
 
-  function getStorageManager(): IStorageManager {
+  function setModelDismissed(id: string, dismissed: boolean): void {
+    const ids = new Set(db.getSettings().dismissedModelIds);
+    if (ids.has(id) === dismissed) return;
+    if (dismissed) ids.add(id);
+    else ids.delete(id);
+    db.updateSettings({ dismissedModelIds: [...ids] });
+  }
+
+  function getStorageManager(): NonNullable<ApiDeps["storageManager"]> {
     if (!storageManager) throw new HttpError(503, "Local storage management is unavailable.");
     return storageManager;
   }
@@ -512,15 +512,22 @@ export function createApiServer({
     const promptAttachments = anchor ? anchor.attachments : attachments;
     const retryImage = mode === "auto" && anchor
       ? retryHistory.slice(anchorIndex + 1).findLast((message) => message.role === "assistant")?.images?.[0] : undefined;
-    const wantsImage = mode === "image" || retryImage !== undefined;
-    const intent = imageRuntime && (wantsImage || (mode === "auto" && !promptAttachments?.length))
-      ? detectImageIntent(promptInput) : undefined;
-    const imagePrompt = imageRuntime && (wantsImage || intent?.isImageRequest)
-      ? ((intent?.isImageRequest && intent.imagePrompt.trim()) || retryImage?.prompt || promptInput.trim()) : undefined;
+    const selectedModelId = requestedModel ?? (conversation.modelId || "auto");
+    const installedModels = modelManager.getInstalledModels();
+    const routed = routePrompt({
+      content: promptInput, hasAttachments: Boolean(promptAttachments?.length),
+      hasWorkspace: Boolean(conversation.workspacePath), mode, installedModels, selectedModelId,
+    });
+    const imagePrompt = imageRuntime && mode !== "chat" && (routed.intent === "image" || retryImage)
+      ? (routed.imagePrompt ?? retryImage?.prompt ?? promptInput).trim() : undefined;
     if (imagePrompt === "") throw new HttpError(400, "An image prompt is required.");
     if (mode === "image" && !imageRuntime) throw new HttpError(503, "Local image generation is unavailable.");
+    const routedModel = installedModels.find((candidate) => candidate.definition.id === routed.resolvedModelId);
+    const conversationModel = installedModels.find((candidate) => candidate.definition.id === selectedModelId);
     const model = imagePrompt === undefined
-      ? requireInstalled(selectedModel(requestedModel ?? (conversation.modelId || undefined))) : undefined;
+      ? requireInstalled(routedModel ?? conversationModel ??
+        selectedModel(requestedModel === "auto" ? undefined : requestedModel))
+      : undefined;
     const modelId = model?.definition.id ?? null;
     let userMessage;
     if (anchor) {
@@ -532,7 +539,10 @@ export function createApiServer({
     } else {
       userMessage = db.addMessage({ conversationId: id, content: input, attachments, role: "user", modelId });
     }
-    if (modelId && conversation.modelId !== modelId) db.updateConversation(id, { modelId });
+    const conversationModelId = selectedModelId === "auto" ? "auto" : modelId;
+    if (model && conversationModelId && conversation.modelId !== conversationModelId) {
+      db.updateConversation(id, { modelId: conversationModelId });
+    }
     const savedMessages = db.listMessages(id);
     const firstExchange = !savedMessages.some((message) =>
       message.role === "assistant" && !message.aborted && Boolean(message.content.trim() || message.images?.length));
@@ -581,13 +591,13 @@ export function createApiServer({
       }
       if (!model || !modelId) throw new Error("No chat model was selected.");
       const contextLength = effectiveContextLength(model.definition.contextLength, hardware.tier);
-      const enableThinking = requestedThinking ??
-        ((model.recommendedRole ?? model.definition.role) !== "fast" && model.definition.supportsReasoning);
+      const enableThinking = requestedThinking ?? routed.enableThinking;
       const settings = db.getSettings();
       const rawMessages: ChatCompletionInputMessage[] = savedMessages
         .filter((message) => !message.aborted || Boolean(message.content))
         .map((message) => ({ role: message.role, content: promptContent(message) }));
-      rawMessages.unshift({ role: "system", content: [assistantGuidance, settings.systemPrompt].filter((s) => s.trim()).join("\n\n") });
+      const systemPrompt = [routed.systemGuidance, settings.systemPrompt].map((s) => s.trim()).filter(Boolean).join("\n\n");
+      if (systemPrompt) rawMessages.unshift({ role: "system", content: systemPrompt });
       const messages = trimMessagesToContext(rawMessages, contextLength);
       let result: StreamCompletionResult;
       try {
@@ -848,6 +858,7 @@ export function createApiServer({
     if (route === "/api/setup/status" && method === "GET") return json(res, setup.getStatus());
     if (route === "/api/setup/start" && method === "POST") {
       const force = optionalBoolean(await readBody(req), "force");
+      if (force) db.updateSettings({ dismissedModelIds: [], autoSetupCompleted: false });
       void setup.startAutoSetup({ force }).catch((error) => console.error("Cloudless setup failed:", errorMessage(error)));
       return json(res, setup.getStatus());
     }
@@ -876,14 +887,26 @@ export function createApiServer({
       const aggressive = optionalBoolean(await readBody(req), "aggressive") ?? false;
       return json(res, await runStorageHygiene(aggressive));
     }
+    const legacyStorageItem = /^\/api\/storage\/item\/(legacy:[^/]+)$/.exec(route)?.[1];
+    if (method === "DELETE" && legacyStorageItem) {
+      if (!await getStorageManager().deleteLegacyModelFile?.(legacyStorageItem)) {
+        throw new HttpError(404, "Legacy model file not found.");
+      }
+      publishStorageUsage();
+      return json(res, { ok: true });
+    }
     if (route === "/api/models" && method === "GET") return json(res, modelManager.getModels());
     const modelRoute = /^\/api\/models\/([^/]+)(?:\/(download|cancel|activate))?$/.exec(route);
     if (modelRoute?.[1]) {
       const id = modelRoute[1];
       const action = modelRoute[2];
       const model = selectedModel(id);
-      if (method === "POST" && action === "download") return json(res, await modelManager.startDownload(id));
+      if (method === "POST" && action === "download") {
+        setModelDismissed(id, false);
+        return json(res, await modelManager.startDownload(id));
+      }
       if (method === "POST" && action === "cancel") {
+        setModelDismissed(id, true);
         await modelManager.cancelDownload(id);
         return json(res, { ok: true });
       }
@@ -895,6 +918,7 @@ export function createApiServer({
         return json(res, { ok: true, activeModelId: runtime.getActiveModelId() });
       }
       if (method === "DELETE" && action === undefined && model) {
+        setModelDismissed(id, true);
         await useRuntime(async () => {
           if (id === runtime.getActiveModelId() || id === runtime.getLoadingModelId()) await runtime.stop();
           await modelManager.deleteModel(id);
@@ -908,9 +932,10 @@ export function createApiServer({
       if (method === "POST") {
         const body = await readBody(req);
         const requested = optionalString(body, "modelId");
-        const model = selectedModel(requested) ?? modelManager.getRecommendedModels()[0] ?? modelManager.getModels()[0];
+        const model = requested === "auto" ? undefined :
+          selectedModel(requested) ?? modelManager.getRecommendedModels()[0] ?? modelManager.getModels()[0];
         const title = optionalString(body, "title")?.trim();
-        return json(res, db.createConversation(model?.definition.id ?? "", title || undefined), 201);
+        return json(res, db.createConversation(requested === "auto" ? requested : model?.definition.id ?? "", title || undefined), 201);
       }
     }
     const workspace = /^\/api\/conversations\/([^/]+)\/workspace(?:\/(tree|file|apply|undo|git))?$/.exec(route);
@@ -935,7 +960,7 @@ export function createApiServer({
           const modelId = optionalString(body, "modelId");
           const pinned = optionalBoolean(body, "pinned");
           if (title === "") throw new HttpError(400, "A title is required.");
-          if (modelId !== undefined) selectedModel(modelId);
+          if (modelId !== undefined && modelId !== "auto") selectedModel(modelId);
           return json(res, db.updateConversation(id, {
             ...(title === undefined ? {} : { title }),
             ...(modelId === undefined ? {} : { modelId }),
@@ -982,6 +1007,13 @@ export function createApiServer({
         if (prompt !== undefined) patch.systemPrompt = prompt;
         const autoSetupCompleted = optionalBoolean(body, "autoSetupCompleted");
         if (autoSetupCompleted !== undefined) patch.autoSetupCompleted = autoSetupCompleted;
+        if (body.dismissedModelIds !== undefined) {
+          const ids = body.dismissedModelIds;
+          if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string" || !id.trim() || id !== id.trim())) {
+            throw new HttpError(400, "dismissedModelIds must be an array of non-empty model IDs.");
+          }
+          patch.dismissedModelIds = [...new Set<string>(ids)];
+        }
         const localApiEnabled = optionalBoolean(body, "localApiEnabled");
         if (localApiEnabled !== undefined) patch.localApiEnabled = localApiEnabled;
         if (body.temperature !== undefined) {

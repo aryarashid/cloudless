@@ -26,10 +26,11 @@ import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
 import type { ChatSession } from "~/lib/chatStore";
-import { findModel, modelLabel } from "~/lib/models";
+import { isLocalMessage } from "~/lib/chatStore";
+import { findModel, isAutoModel, modelLabel } from "~/lib/models";
 import { cn } from "~/lib/utils";
 
-import { Composer, type ComposerHandle, type SendOptions, type ThinkControl } from "./Composer";
+import { Composer, type ComposerHandle, type SendOptions } from "./Composer";
 import { MessageBubble, StreamingBubble } from "./MessageBubble";
 
 // ───────────────────────────────── Empty state ─────────────────────────────────
@@ -50,7 +51,7 @@ const STARTERS: readonly Starter[] = [
     title: "Visualize",
     hint: "Chart renewable energy growth",
     prompt:
-      "Draw an interactive chart of how solar, wind and hydro power have grown worldwide since 2010. Use rounded figures, label the axes, and add a one-line takeaway.",
+      "Chart how solar, wind and hydro power capacity grew worldwide from 2010 to 2024. Make it a cloudless-chart line chart in gigawatts, with one series each and rounded figures for every second year. Give it a short title and a one-line takeaway.",
     icon: ChartSplineIcon,
     tone: "sky",
   },
@@ -106,8 +107,13 @@ function EmptyState({
         </p>
         {/* Equal rows and full-height cards, so all four are the same size whatever their text. */}
         <ul className="mt-9 grid w-full auto-rows-fr grid-cols-1 gap-2.5 sm:grid-cols-2">
-          {STARTERS.map((starter) => (
-            <li className="flex min-w-0" key={starter.title}>
+          {STARTERS.map((starter, index) => (
+            // The cards arrive one after another, a beat behind the greeting.
+            <li
+              className="flex min-w-0 animate-card"
+              key={starter.title}
+              style={{ animationDelay: `${90 + index * 60}ms` }}
+            >
               <button
                 className="surface-raised group/card flex h-full min-h-[4.5rem] w-full items-center gap-3 rounded-[1.125rem] px-3.5 py-3 text-left outline-none transition-[border-color,box-shadow,translate,scale] duration-150 ease-snap hover:-translate-y-px hover:border-input hover:shadow-surface active:translate-y-0 active:scale-[0.985] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
                 disabled={disabled}
@@ -242,6 +248,10 @@ function DropOverlay({ visible }: { visible: boolean }) {
 
 /** Distance from the bottom, in pixels, within which the view counts as following the reply. */
 const FOLLOW_THRESHOLD = 24;
+/** How far up the person has to be before "Jump to latest" is offered. */
+const JUMP_DISTANCE = 120;
+/** A message this new is one the person has just sent, so it rises into place. */
+const FRESH_MS = 1500;
 
 /**
  * Keeps the newest text in view while a reply is written, and lets go the moment the person
@@ -271,7 +281,8 @@ function useStickToBottom(resetKey: string | null) {
     if (element.scrollTop < lastTop.current - 1) following.current = false;
     else if (distance <= FOLLOW_THRESHOLD) following.current = true;
     lastTop.current = element.scrollTop;
-    setShowJump(!following.current && distance > 200);
+    // Shown only once the person has really gone back up, not while they sit just above the end.
+    setShowJump(!following.current && distance > JUMP_DISTANCE);
   }, []);
 
   // Opening a conversation starts at its latest message.
@@ -310,8 +321,6 @@ export interface ChatViewProps {
   warmingModel: ModelState | undefined;
   modelSelector: ReactNode;
   composerRef?: Ref<ComposerHandle>;
-  /** Present when the chosen model can think before it answers. */
-  think?: ThinkControl | null;
   /** This computer can paint pictures. */
   imageAvailable?: boolean;
   onSend: (
@@ -334,7 +343,6 @@ export function ChatView({
   warmingModel,
   modelSelector,
   composerRef,
-  think,
   imageAvailable = false,
   onSend,
   onEditMessage,
@@ -365,7 +373,24 @@ export function ChatView({
   };
 
   const lastMessage = messages.at(-1);
-  const streamModel = findModel(models, stream?.modelId) ?? selectedModel;
+
+  // A message the person sends is shown at once under a temporary id, then swapped for the saved
+  // one. The row keeps its first key through that swap, so it is not rebuilt halfway into arriving.
+  const keyAliases = useRef(new Map<string, string>());
+  const keyedMessages = useRef<readonly ChatMessage[]>([]);
+  if (keyedMessages.current !== messages) {
+    messages.forEach((message, index) => {
+      const before = keyedMessages.current[index];
+      if (before && before.id !== message.id && isLocalMessage(before) && message.role === "user" && !isLocalMessage(message)) {
+        keyAliases.current.set(message.id, keyAliases.current.get(before.id) ?? before.id);
+      }
+    });
+    keyedMessages.current = messages;
+  }
+  const keyOf = (message: ChatMessage): string => keyAliases.current.get(message.id) ?? message.id;
+  const now = Date.now();
+  // Under Auto the model is not known until the app has picked one, so none is named before then.
+  const streamModel = findModel(models, stream?.modelId) ?? (isAutoModel(stream?.modelId) ? undefined : selectedModel);
 
   let warmingLabel: string | null = null;
   if (stream?.phase === "loading_model") {
@@ -392,7 +417,9 @@ export function ChatView({
               onPick={(prompt, options) => void onSend(prompt, [], options)}
             />
           ) : (
-            <div className="mx-auto w-full max-w-[46rem] px-6 pt-4 pb-10 narrow:px-4">
+            // The room at the bottom is taller than the "Jump to latest" button, so the button
+            // floats over empty space and never over the last line.
+            <div className="mx-auto w-full max-w-[46rem] px-6 pt-4 pb-14 narrow:px-4">
               {session.loading && messages.length === 0 && (
                 <div className="flex justify-center pt-24">
                   <Spinner size="lg" tone="muted" />
@@ -411,7 +438,10 @@ export function ChatView({
 
               <ol className="flex flex-col gap-6">
                 {messages.map((message) => (
-                  <li key={message.id}>
+                  <li
+                    className={cn(message.role === "user" && now - message.createdAt < FRESH_MS && "animate-message")}
+                    key={keyOf(message)}
+                  >
                     <MessageBubble
                       isLast={message === lastMessage && !streaming}
                       message={message}
@@ -426,7 +456,7 @@ export function ChatView({
                   </li>
                 ))}
                 {stream && (
-                  <li>
+                  <li className="animate-message [animation-delay:70ms]">
                     <StreamingBubble
                       modelName={streamModel ? modelLabel(streamModel) : null}
                       stream={stream}
@@ -454,14 +484,14 @@ export function ChatView({
 
         <div
           className={cn(
-            "pointer-events-none absolute inset-x-0 bottom-3 flex justify-center transition-[opacity,translate] duration-200 ease-snap",
-            showJump ? "translate-y-0 opacity-100" : "translate-y-1 opacity-0",
+            "pointer-events-none absolute inset-x-0 bottom-2.5 z-[3] flex justify-center transition-[opacity,translate,scale] duration-300 ease-organic",
+            showJump ? "translate-y-0 scale-100 opacity-100" : "translate-y-1.5 scale-95 opacity-0",
           )}
         >
           <button
             aria-label="Jump to latest"
             className={cn(
-              "flex size-8 items-center justify-center rounded-full border bg-card text-muted-foreground shadow-elevated outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+              "flex size-8 items-center justify-center rounded-full border border-input bg-card text-muted-foreground shadow-surface outline-none transition-[color,scale] duration-150 hover:text-foreground active:scale-[0.94] focus-visible:ring-2 focus-visible:ring-ring",
               showJump && "pointer-events-auto",
             )}
             onClick={toBottom}
@@ -484,7 +514,6 @@ export function ChatView({
           ref={composer}
           stopping={stream?.stopping}
           streaming={streaming}
-          think={think}
           warmingLabel={warmingLabel}
         />
         <p className="mt-2 truncate text-center text-[11px] text-secondary-label">

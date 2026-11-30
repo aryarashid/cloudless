@@ -1,5 +1,5 @@
 import type { ChatAttachment } from "@cloudless/shared";
-import { ArrowUpIcon, BrainIcon, FileTextIcon, ImageIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, FileTextIcon, ImageIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
 import {
   useEffect,
   useImperativeHandle,
@@ -23,11 +23,6 @@ export interface ComposerHandle {
   focus: () => void;
   /** Attaches files that were dropped onto the window. */
   addFiles: (files: readonly File[]) => void;
-}
-
-export interface ThinkControl {
-  enabled: boolean;
-  onToggle: () => void;
 }
 
 /** What kind of turn to send. Left out for an ordinary message. */
@@ -55,8 +50,6 @@ export interface ComposerProps {
   placeholder?: string;
   /** The model pill, bottom-left. */
   modelSelector: ReactNode;
-  /** Present when the chosen model can think before it answers. */
-  think?: ThinkControl | null;
   /** This computer can paint pictures, so the Image switch is offered. */
   imageAvailable?: boolean;
 }
@@ -92,7 +85,6 @@ export function Composer({
   warmingLabel,
   placeholder = "Ask anything",
   modelSelector,
-  think,
   imageAvailable = false,
 }: ComposerProps) {
   const [value, setValue] = useState("");
@@ -243,28 +235,6 @@ export function Composer({
           </IconButton>
 
           {modelSelector}
-
-          {think && (
-            <Tooltip>
-              <TooltipTrigger
-                aria-label="Think before replying"
-                aria-pressed={think.enabled}
-                className={cn(
-                  "flex h-8 shrink-0 animate-fade items-center gap-1.5 rounded-full ps-2 pe-2.5 font-medium text-sm outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring",
-                  think.enabled
-                    ? "bg-primary-soft text-primary hover:bg-primary/14 dark:hover:bg-primary/18"
-                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                )}
-                onClick={think.onToggle}
-              >
-                <BrainIcon aria-hidden="true" className="size-4" />
-                Think
-              </TooltipTrigger>
-              <TooltipPopup side="top">
-                Spend a moment thinking before replying
-              </TooltipPopup>
-            </Tooltip>
-          )}
 
           {imageAvailable && (
             <Tooltip>

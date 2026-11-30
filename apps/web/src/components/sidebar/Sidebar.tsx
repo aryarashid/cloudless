@@ -1,5 +1,6 @@
-import type { Conversation, ModelState, SetupStatus } from "@cloudless/shared";
+import type { Conversation, ModelState, SetupStatus, UpdateState } from "@cloudless/shared";
 import {
+  ArrowUpCircleIcon,
   EllipsisIcon,
   FileDownIcon,
   LockIcon,
@@ -41,6 +42,7 @@ import {
   percentLabel,
   recommendedModels,
 } from "~/lib/models";
+import { updatePill } from "~/lib/updates";
 import { cn, isMacDesktop, shortcutLabel, TRAFFIC_LIGHT_INSET } from "~/lib/utils";
 
 export const SIDEBAR_WIDTH = 268;
@@ -343,12 +345,59 @@ function DownloadsCard({
   );
 }
 
-function Footer({ onOpenSettings }: { onOpenSettings: () => void }) {
+/** A quiet word that a newer Cloudless is waiting. It takes the place of the privacy line while it shows. */
+function UpdatePill({ update, onInstall }: { update: UpdateState | null; onInstall: () => void }) {
+  const pill = updatePill(update);
+  if (!pill) return null;
+  const downloading = update?.status === "downloading";
+  return (
+    <button
+      className={cn(
+        "flex h-6 min-w-0 animate-message items-center gap-1.5 rounded-full border border-primary/20 bg-primary-soft ps-1.5 pe-2.5 font-medium text-primary text-xs outline-none",
+        "transition-[background-color,border-color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+        pill.actionable ? "hover:border-primary/35 active:scale-[0.97]" : "cursor-default",
+      )}
+      disabled={!pill.actionable}
+      onClick={onInstall}
+      title={pill.detail}
+      type="button"
+    >
+      {downloading ? (
+        <span aria-hidden="true" className="ms-1 size-1.5 shrink-0 rounded-full bg-primary" />
+      ) : (
+        <ArrowUpCircleIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      )}
+      <span className="truncate tabular-nums">{pill.label}</span>
+    </button>
+  );
+}
+
+function Footer({
+  update,
+  onInstallUpdate,
+  onOpenSettings,
+}: {
+  update: UpdateState | null;
+  onInstallUpdate: () => void;
+  onOpenSettings: () => void;
+}) {
+  const updating = updatePill(update) !== null;
   return (
     <div className="flex items-center gap-1.5 px-2.5 py-2">
-      <span className="flex min-w-0 flex-1 items-center gap-1.5 ps-1.5 text-muted-foreground text-xs">
-        <LockIcon aria-hidden="true" className="size-3 shrink-0" />
-        <span className="truncate">Private · On this device</span>
+      <span
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-1.5 text-muted-foreground text-xs",
+          updating ? "ps-0.5" : "ps-1.5",
+        )}
+      >
+        {updating ? (
+          <UpdatePill onInstall={onInstallUpdate} update={update} />
+        ) : (
+          <>
+            <LockIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span className="truncate">Private · On this device</span>
+          </>
+        )}
       </span>
       <IconButton label="Settings" onClick={onOpenSettings} shortcut={shortcutLabel(",")} tooltipSide="top">
         <SettingsIcon />
@@ -374,6 +423,9 @@ export interface SidebarProps {
   search: string;
   setup: SetupStatus;
   models: ModelState[];
+  /** What the desktop app last said about updates. Null in a browser. */
+  update?: UpdateState | null;
+  onInstallUpdate?: () => void;
   onSearchChange: (value: string) => void;
   onSelect: (conversationId: string) => void;
   onNewChat: () => void;
@@ -398,6 +450,8 @@ export function Sidebar({
   search,
   setup,
   models,
+  update = null,
+  onInstallUpdate,
   onSearchChange,
   onSelect,
   onNewChat,
@@ -581,7 +635,7 @@ export function Sidebar({
             onResume={onResumeDownloads}
             setup={setup}
           />
-          <Footer onOpenSettings={onOpenSettings} />
+          <Footer onInstallUpdate={() => onInstallUpdate?.()} onOpenSettings={onOpenSettings} update={update} />
         </div>
       </div>
 

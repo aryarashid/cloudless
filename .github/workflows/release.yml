@@ -1,0 +1,91 @@
+name: Desktop Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: mac
+            runner: macos-15
+            targets: --mac dmg zip --arm64 --x64
+          - platform: win
+            runner: windows-latest
+            targets: --win nsis --x64
+          - platform: linux
+            runner: ubuntu-latest
+            targets: --linux AppImage --x64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Bundle Apple Silicon inference runtime
+        if: matrix.platform == 'mac'
+        run: node scripts/bundle-llama-runtime.mjs
+      - name: Build desktop installers
+        env:
+          TARGETS: ${{ matrix.targets }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Expected a v-prefixed release version, got $GITHUB_REF_NAME."
+            exit 1
+          fi
+          read -r -a targets <<< "$TARGETS"
+          pnpm --filter @cloudless/desktop exec electron-builder "${targets[@]}" \
+            --config electron-builder.yml "-c.extraMetadata.version=$version" --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}
+          if-no-files-found: error
+          path: |
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.exe
+            apps/desktop/release/*.AppImage
+            apps/desktop/release/*.blockmap
+            apps/desktop/release/*.yml
+            !apps/desktop/release/builder-*.yml
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          path: installers
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --clobber installers/*
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes "${flags[@]}" installers/*
+          fi

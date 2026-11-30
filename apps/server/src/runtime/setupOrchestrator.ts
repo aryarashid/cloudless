@@ -5,6 +5,9 @@ import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engine
 
 type DownloadOutcome = "installed" | "error" | "cancelled";
 
+/** States where a download already owns the model: never start a second one. */
+const IN_FLIGHT = new Set<ModelState["status"]>(["queued", "downloading", "verifying"]);
+
 const READY_DETAIL = "Everything runs privately on this computer.";
 const PAUSED_DETAIL = "Background downloads are paused. Resume them any time.";
 
@@ -14,6 +17,10 @@ const PAUSED_DETAIL = "Background downloads are paused. Resume them any time.";
  *   2. if no model is installed, download the Fast model first
  *   3. load it and open chat
  *   4. quietly download the rest of the recommended trio (pausable)
+ *
+ * Models the user cancelled or removed (`getDismissedModelIds`) are never
+ * downloaded again by setup, on this launch or any later one. Setup only
+ * downloads in the foreground when nothing at all is installed.
  *
  * Emits `setup_update` with a fresh SetupStatus whenever anything changes.
  */
@@ -27,12 +34,16 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
   private backgroundPaused = false;
   /** Bumped on every pause, so a pass can tell its own pause from a user's cancel. */
   private pauseGeneration = 0;
+  /** onAutoSetupComplete fires once per force-run, not on every pass. */
+  private completionNotified = false;
 
   constructor(
     private readonly hardware: HardwareProfile,
     private readonly modelManager: IModelManager,
     private readonly runtime: ILlamaRuntime,
     private readonly onAutoSetupComplete?: () => void,
+    /** Read fresh on every decision, so a cancel mid-setup is honored at once. */
+    private readonly getDismissedModelIds?: () => ReadonlySet<string>,
   ) {
     super();
     const info = runtime.getRuntimeInfo();
@@ -82,6 +93,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     if (this.completedOnce && !options.force && this.getStatus().readyForChat && this.status.phase !== "error") {
       return Promise.resolve();
     }
+    if (options.force) this.completionNotified = false;
     this.running = this.run().finally(() => {
       this.running = null;
     });
@@ -153,7 +165,22 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     let installed = this.modelManager.getInstalledModels();
     const hadModelOnBoot = installed.length > 0;
     if (!hadModelOnBoot) {
-      const first = recommended[0];
+      const wanted = recommended.filter((m) => !this.isDismissed(m.definition.id));
+      if (recommended.length > 0 && wanted.length === 0) {
+        // The user turned down every recommended model. Respect that: no
+        // download, no error, just wait for them to pick one.
+        this.update({
+          phase: "idle",
+          readyForChat: false,
+          headline: "Download a model to start",
+          detail: "",
+          error: null,
+        });
+        this.completedOnce = true;
+        this.notifyComplete();
+        return;
+      }
+      const first = wanted[0];
       if (!first) {
         this.fail(new Error("No model fits this computer."), "This computer does not have enough memory for a supported model.");
         return;
@@ -203,6 +230,10 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
       this.markReady();
     }
 
+    // Nothing left to fetch (all installed or dismissed): setup is complete
+    // now, so a refresh or relaunch never runs it again.
+    if (this.pendingRecommended().length === 0) this.notifyComplete();
+
     // 4. The rest of the trio, quietly. A pause ends this pass (so a later
     // force retry is never stuck behind it); resume starts a fresh one.
     await this.startBackgroundPass();
@@ -214,7 +245,24 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     if (!this.backgroundPaused) this.notifyComplete();
   }
 
+  private isDismissed(modelId: string): boolean {
+    try {
+      return this.getDismissedModelIds?.().has(modelId) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Recommended models still to download: not installed and not dismissed. */
+  private pendingRecommended(): ModelState[] {
+    return this.modelManager
+      .getRecommendedModels()
+      .filter((m) => m.status !== "installed" && !this.isDismissed(m.definition.id));
+  }
+
   private notifyComplete(): void {
+    if (this.completionNotified) return;
+    this.completionNotified = true;
     try {
       this.onAutoSetupComplete?.();
     } catch {
@@ -238,9 +286,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     try {
       for (;;) {
         if (this.backgroundPaused) break;
-        const next = this.modelManager
-          .getRecommendedModels()
-          .find((m) => m.status !== "installed" && !skipped.has(m.definition.id));
+        const next = this.pendingRecommended().find((m) => !skipped.has(m.definition.id));
         if (!next) break;
         const id = next.definition.id;
         this.backgroundModelId = id;
@@ -310,6 +356,18 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
         else if (model.status === "not_installed" && started) settle("cancelled");
       };
       this.modelManager.on("model_update", listener);
+      const current = this.modelManager.getModel(modelId);
+      if (current?.status === "installed") {
+        settle("installed");
+        return;
+      }
+      if (current && IN_FLIGHT.has(current.status)) {
+        // Someone (the user, or an earlier pass) is already downloading it.
+        // Follow that download instead of starting another; calling
+        // startDownload while a cancel winds down would also undo the cancel.
+        started = true;
+        return;
+      }
       this.modelManager
         .startDownload(modelId)
         .then((state) => {

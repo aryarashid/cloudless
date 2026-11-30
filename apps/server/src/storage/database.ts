@@ -5,10 +5,13 @@ import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { AppSettings, ChatAttachment, ChatMessage, Conversation, GeneratedImage } from "@cloudless/shared";
 
-const defaultSettings: AppSettings = {
+type StoredSettings = AppSettings & { dismissedModelIds: string[] };
+
+const defaultSettings: StoredSettings = {
   theme: "system",
   defaultModelId: null,
   autoSetupCompleted: false,
+  dismissedModelIds: [],
   systemPrompt: "",
   localApiEnabled: false,
   temperature: 0.7,
@@ -20,7 +23,12 @@ type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePrevie
 type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinned" | "workspacePath">>;
 type NewMessage = Pick<ChatMessage, "conversationId" | "role" | "content"> &
   Partial<Omit<ChatMessage, "conversationId" | "role" | "content">>;
-type JsonStore = { conversations: StoredConversation[]; messages: ChatMessage[]; settings: AppSettings };
+type JsonStore = { conversations: StoredConversation[]; messages: ChatMessage[]; settings: StoredSettings };
+
+function normalizeSettings(settings?: Partial<AppSettings>): StoredSettings {
+  const ids = settings?.dismissedModelIds;
+  return { ...defaultSettings, ...settings, dismissedModelIds: Array.isArray(ids) ? [...ids] : [] };
+}
 type ConversationRow = Omit<Conversation, "pinned" | "workspacePath"> & { pinned: number; workspace_path: string | null };
 type MessageRow = Omit<ChatMessage, "aborted" | "attachments" | "images"> & {
   aborted: number; attachments: string | null; images: string | null;
@@ -92,7 +100,7 @@ export class CloudlessDatabase {
       this.json = {
         ...data,
         conversations: data.conversations.map((conversation) => ({ ...conversation, workspacePath: conversation.workspacePath ?? null })),
-        settings: { ...defaultSettings, ...data.settings },
+        settings: normalizeSettings(data.settings),
       };
       return;
     }
@@ -400,22 +408,22 @@ export class CloudlessDatabase {
     return cloneMessage(message);
   }
 
-  getSettings(): AppSettings {
+  getSettings(): StoredSettings {
     if (this.sqlite) {
       const row = this.sqlite.prepare("SELECT value FROM settings WHERE id = 1").get() as { value: string };
-      return { ...defaultSettings, ...JSON.parse(row.value) as AppSettings };
+      return normalizeSettings(JSON.parse(row.value) as AppSettings);
     }
-    return { ...this.state.settings };
+    return normalizeSettings(this.state.settings);
   }
 
-  updateSettings(patch: Partial<AppSettings>): AppSettings {
-    const settings = { ...this.getSettings(), ...patch };
+  updateSettings(patch: Partial<AppSettings>): StoredSettings {
+    const settings = normalizeSettings({ ...this.getSettings(), ...patch });
     if (this.sqlite) {
       this.sqlite.prepare("UPDATE settings SET value = ? WHERE id = 1").run(JSON.stringify(settings));
     } else {
       this.writeJson({ ...this.state, settings });
     }
-    return { ...settings };
+    return normalizeSettings(settings);
   }
 
   listReferencedImageIds(): Set<string> {

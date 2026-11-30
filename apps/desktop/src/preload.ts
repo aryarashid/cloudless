@@ -1,11 +1,11 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { DesktopBridge, DesktopMenuAction } from "@cloudless/shared";
+import type { DesktopBridge, DesktopMenuAction, UpdateState } from "@cloudless/shared";
 
 const menuListeners = new Set<(action: DesktopMenuAction) => void>();
 const pendingMenuActions: DesktopMenuAction[] = [];
 ipcRenderer.on("cloudless:menu-action", (_event, action: unknown) => {
   if (action !== "new-chat" && action !== "open-settings" &&
-    action !== "toggle-sidebar" && action !== "export-chat") return;
+    action !== "toggle-sidebar" && action !== "export-chat" && action !== "check-updates") return;
   if (menuListeners.size === 0) {
     // A newly reopened window may still be mounting its renderer.
     if (pendingMenuActions.length === 16) pendingMenuActions.shift();
@@ -25,6 +25,25 @@ const bridge: DesktopBridge = {
   showItemInFolder: (path) => ipcRenderer.invoke("cloudless:show-in-folder", path),
   getModelsDir: () => ipcRenderer.invoke("cloudless:get-models-dir"),
   pickFolder: () => ipcRenderer.invoke("cloudless:pick-folder"),
+  checkForUpdates: () => ipcRenderer.invoke("cloudless:check-updates"),
+  installUpdate: () => ipcRenderer.invoke("cloudless:install-update"),
+  onUpdateState: (listener) => {
+    let active = true;
+    let received = false;
+    const receive = (_event: unknown, state: UpdateState) => {
+      received = true;
+      listener(state);
+    };
+    ipcRenderer.on("cloudless:update-state", receive);
+    // A reopened renderer should still see an update found while its window was closed.
+    void ipcRenderer.invoke("cloudless:get-update-state").then((state: UpdateState) => {
+      if (active && !received) listener(state);
+    }).catch(() => {});
+    return () => {
+      active = false;
+      ipcRenderer.removeListener("cloudless:update-state", receive);
+    };
+  },
   onMenuAction: (listener) => {
     menuListeners.add(listener);
     for (const action of pendingMenuActions.splice(0)) listener(action);

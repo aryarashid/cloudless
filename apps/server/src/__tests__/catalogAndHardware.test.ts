@@ -1,7 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import type { HardwareProfile } from "@cloudless/shared";
+import type { CloudlessPaths, IModelManager } from "../engineTypes.js";
 import { classifyHardwareTier } from "../hardware/profiler.js";
-import { MODEL_CATALOG, recommendModelsForHardware } from "../models/catalog.js";
+import { getMlxRepoForModel, MLX_MODEL_MAP, MODEL_CATALOG, recommendModelsForHardware } from "../models/catalog.js";
+import { StorageManager } from "../storage/storageManager.js";
 
 const GiB = 1024 ** 3;
 
@@ -20,10 +26,10 @@ function machine(cpuModel: string, ram: number, disk = 200): HardwareProfile {
 
 describe("hardware recommendations", () => {
   it.each([
-    ["Apple M1", 8, "compact", ["qwen3-0.6b", "qwen3-1.7b", "llama3.2-3b"]],
-    ["Intel Core i5", 16, "standard", ["qwen3-1.7b", "gemma3-4b", "qwen3-8b"]],
-    ["Apple M2 Pro", 32, "performance", ["qwen3-1.7b", "qwen3-8b", "qwen3-14b"]],
-    ["Apple M5 Max", 128, "workstation", ["qwen3-1.7b", "gemma3-12b", "qwen3-32b"]],
+    ["Apple M1", 8, "compact", ["qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b"]],
+    ["Intel Core i5", 16, "standard", ["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]],
+    ["Apple M2 Pro", 32, "performance", ["qwen3.5-2b", "qwen3.5-9b", "gemma4-26b-a4b"]],
+    ["Apple M5 Max", 128, "workstation", ["qwen3.5-2b", "gemma4-26b-a4b", "qwen3.5-35b-a3b"]],
   ] as const)("recommends a fitting trio for %s with %i GB", (cpu, ram, tier, ids) => {
     const profile = machine(cpu, ram);
     expect(profile.tier).toBe(tier);
@@ -51,9 +57,49 @@ describe("hardware recommendations", () => {
     const bytes = picks.reduce((sum, { model }) => sum + model.sizeBytes, 0);
     expect(bytes).toBeLessThanOrEqual(profile.freeDiskBytes - 4 * GiB);
   });
+
+  it("falls back to the full standard trio on a 23 GB machine too small for the 26B model", () => {
+    const picks = recommendModelsForHardware(machine("Apple M4 Pro", 23));
+    expect(picks.map(({ model }) => model.id)).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+  });
+
+  it.each([8, 16, 32, 64, 128])("never recommends more than fits the disk minus 4 GiB (%i GB RAM, 30 GB free)", (ram) => {
+    const profile = machine("Apple Silicon", ram, 30);
+    const bytes = recommendModelsForHardware(profile).reduce((sum, { model }) => sum + model.sizeBytes, 0);
+    expect(bytes).toBeGreaterThan(0);
+    expect(bytes).toBeLessThanOrEqual(profile.freeDiskBytes - 4 * GiB);
+  });
 });
 
+/** Live-checked on Hugging Face, 2026-11-29: [id, repo, file, bytes, minRamGB, role, mlx repo]. */
+const EXPECTED = [
+  ["qwen3.5-0.8b", "unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5-0.8B-Q4_K_M.gguf", 532517120, 4, "fast", "mlx-community/Qwen3.5-0.8B-4bit"],
+  ["qwen3.5-2b", "unsloth/Qwen3.5-2B-GGUF", "Qwen3.5-2B-Q4_K_M.gguf", 1280835840, 6, "fast", "mlx-community/Qwen3.5-2B-4bit"],
+  ["gemma4-e2b", "unsloth/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_K_M.gguf", 3106738272, 6, "balanced", "mlx-community/gemma-4-e2b-it-4bit"],
+  ["qwen3.5-4b", "unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf", 2740937888, 8, "balanced", "mlx-community/Qwen3.5-4B-4bit"],
+  ["gemma4-e4b", "unsloth/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q4_K_M.gguf", 4977171584, 10, "balanced", "mlx-community/gemma-4-e4b-it-4bit"],
+  ["qwen3.5-9b", "unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf", 5680522464, 14, "balanced", "mlx-community/Qwen3.5-9B-4bit"],
+  ["gemma4-26b-a4b", "unsloth/gemma-4-26B-A4B-it-GGUF", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", 16947541728, 24, "balanced", "mlx-community/gemma-4-26b-a4b-it-4bit"],
+  ["qwen3.5-27b", "unsloth/Qwen3.5-27B-GGUF", "Qwen3.5-27B-Q4_K_M.gguf", 16740812704, 32, "smart", "mlx-community/Qwen3.5-27B-4bit"],
+  ["gemma4-31b", "unsloth/gemma-4-31B-it-GGUF", "gemma-4-31B-it-Q4_K_M.gguf", 18323733440, 36, "smart", "mlx-community/gemma-4-31b-it-4bit"],
+  ["qwen3.5-35b-a3b", "unsloth/Qwen3.5-35B-A3B-GGUF", "Qwen3.5-35B-A3B-Q4_K_M.gguf", 22016023168, 32, "smart", "mlx-community/Qwen3.5-35B-A3B-4bit"],
+] as const;
+
 describe("model catalog", () => {
+  it("is the Qwen 3.5 and Gemma 4 lineup with live-checked files and sizes", () => {
+    expect(MODEL_CATALOG.map((m) => m.id)).toEqual(EXPECTED.map(([id]) => id));
+    for (const [id, repo, file, bytes, minRamGB, role, mlx] of EXPECTED) {
+      const model = MODEL_CATALOG.find((m) => m.id === id)!;
+      expect(model, id).toMatchObject({ hfRepo: repo, hfFile: file, sizeBytes: bytes, minRamGB, role, supportsReasoning: true });
+      expect(model.family).toBe(id.startsWith("gemma") ? "Gemma" : "Qwen");
+      expect(MLX_MODEL_MAP[id]).toBe(mlx);
+      expect(getMlxRepoForModel(id)).toBe(mlx);
+    }
+    expect(Object.keys(MLX_MODEL_MAP).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
+    expect(MODEL_CATALOG.find((m) => m.id === "gemma4-26b-a4b")!.quantization).toBe("UD-Q4_K_M");
+    expect(new Set(MODEL_CATALOG.map((m) => m.shortName)).size).toBe(MODEL_CATALOG.length);
+  });
+
   it("includes a downloadable GGUF and a friendly name and tagline for every model", () => {
     expect(MODEL_CATALOG.length).toBeGreaterThan(0);
     for (const model of MODEL_CATALOG) {
@@ -66,5 +112,76 @@ describe("model catalog", () => {
       expect(model.displayName.trim()).not.toBe("");
       expect(model.tagline.trim()).not.toBe("");
     }
+  });
+});
+
+/* --------------------------- legacy model files --------------------------- */
+
+class EmptyModelManager extends EventEmitter {
+  getModels() { return []; }
+  getModel() { return undefined; }
+  getInstalledModels() { return []; }
+  getRecommendedModels() { return []; }
+  async initialize() {}
+}
+
+describe("legacy model files in storage", () => {
+  let root = "";
+  afterEach(async () => {
+    if (root) await rm(root, { recursive: true, force: true });
+    root = "";
+  });
+
+  async function setup() {
+    root = await mkdtemp(path.join(os.tmpdir(), "cloudless-legacy-"));
+    const dir = (name: string) => path.join(root, name);
+    const paths = {
+      dataDir: root, modelsDir: dir("models"), imageModelsDir: dir("image-models"), imagesDir: dir("images"),
+      logsDir: dir("logs"), runtimeDir: dir("runtime"), sdRuntimeDir: dir("sd-runtime"), dbPath: dir("cloudless.db"),
+    } as unknown as CloudlessPaths;
+    await mkdir(paths.modelsDir, { recursive: true });
+    const write = (name: string, bytes: number) => writeFile(path.join(paths.modelsDir, name), Buffer.alloc(bytes));
+    await write("Qwen3-1.7B-Q4_K_M.gguf", 300);
+    await write("gemma-3-12b-it-Q4_K_M.gguf", 200);
+    await write("Qwen3.5-2B-Q4_K_M.gguf", 100); // current catalog file
+    await write("Qwen3.5-9B-Q4_K_M.gguf.part", 50); // unfinished download
+    await writeFile(path.join(root, "outside.gguf"), "x");
+    const manager = new StorageManager(paths, machine("Apple M4", 16), {
+      modelManager: new EmptyModelManager() as unknown as IModelManager,
+    });
+    return { paths, manager };
+  }
+
+  it("lists leftover GGUFs from older versions as deletable chat models, and nothing else", async () => {
+    const { manager } = await setup();
+    const legacy = (await manager.getSummary()).items.filter((item) => item.id.startsWith("legacy:"));
+    expect(legacy.map((item) => item.id).sort()).toEqual(["legacy:Qwen3-1.7B-Q4_K_M.gguf", "legacy:gemma-3-12b-it-Q4_K_M.gguf"]);
+    for (const item of legacy) {
+      expect(item).toMatchObject({ kind: "chat_model", deletable: true });
+      expect(item.label).toMatch(/older model/);
+    }
+    expect(legacy.find((item) => item.id === "legacy:Qwen3-1.7B-Q4_K_M.gguf")!.bytes).toBe(300);
+  });
+
+  it("deletes only a real leftover GGUF directly inside the models folder", async () => {
+    const { paths, manager } = await setup();
+    for (const bad of [
+      "legacy:Qwen3.5-2B-Q4_K_M.gguf", // catalog-owned
+      "legacy:../outside.gguf",
+      "legacy:Qwen3.5-9B-Q4_K_M.gguf.part",
+      "legacy:missing.gguf",
+      "legacy:",
+      "Qwen3-1.7B-Q4_K_M.gguf",
+    ]) {
+      expect(await manager.deleteLegacyModelFile(bad), bad).toBe(false);
+    }
+    await expect(stat(path.join(paths.modelsDir, "Qwen3.5-2B-Q4_K_M.gguf"))).resolves.toBeTruthy();
+    await expect(stat(path.join(root, "outside.gguf"))).resolves.toBeTruthy();
+
+    expect(await manager.deleteLegacyModelFile("legacy:Qwen3-1.7B-Q4_K_M.gguf")).toBe(true);
+    await expect(stat(path.join(paths.modelsDir, "Qwen3-1.7B-Q4_K_M.gguf"))).rejects.toThrow();
+    const ids = (await manager.getSummary()).items.map((item) => item.id);
+    expect(ids).not.toContain("legacy:Qwen3-1.7B-Q4_K_M.gguf");
+    expect(ids).toContain("legacy:gemma-3-12b-it-Q4_K_M.gguf");
   });
 });

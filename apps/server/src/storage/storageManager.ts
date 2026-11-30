@@ -9,9 +9,10 @@ import type {
   StorageSummary,
   StorageUsageItem,
 } from "@cloudless/shared";
-import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
+import { formatBytes } from "@cloudless/shared";
 import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
+import { MODEL_CATALOG } from "../models/catalog.js";
 
 const GB = 1024 ** 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -27,6 +28,21 @@ const SAVE_DEBOUNCE_MS = 500;
 const ACTIVE_DOWNLOAD = new Set(["queued", "downloading", "verifying"]);
 const ROTATED_LOG = /\.log\.\d+$|\.log\.old$|\.old\.log$/i;
 const IMAGE_FILE = /^([A-Za-z0-9][A-Za-z0-9_-]{0,127})\.png$/;
+/** The largest saved budget means Unlimited (matches the Storage tab). */
+const UNLIMITED_STORAGE_BUDGET_GB = 2000;
+/** Storage item ids for model files no catalog entry owns, e.g. `legacy:Qwen3-1.7B-Q4_K_M.gguf`. */
+export const LEGACY_MODEL_PREFIX = "legacy:";
+const GGUF_FILE = /\.gguf$/i;
+
+/** GGUF file names the current catalog owns. Anything else in modelsDir is left over. */
+function catalogFileNames(): Set<string> {
+  return new Set(MODEL_CATALOG.map((model) => model.hfFile));
+}
+
+/** Legacy display name: "Qwen3-1.7B-Q4_K_M.gguf" becomes "Qwen3 1.7B Q4_K_M (older model)". */
+function legacyLabel(fileName: string): string {
+  return `${fileName.replace(GGUF_FILE, "").replace(/-/g, " ")} (older model)`;
+}
 
 interface StorageMeta {
   version: 1;
@@ -285,6 +301,16 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         deletable: !model.isActive && !model.isLoading,
       });
     }
+    for (const file of this.legacyModelFiles(modelFiles)) {
+      items.push({
+        id: `${LEGACY_MODEL_PREFIX}${file.name}`,
+        label: legacyLabel(file.name),
+        kind: "chat_model",
+        bytes: file.bytes,
+        lastUsedAt: file.mtimeMs || null,
+        deletable: true,
+      });
+    }
     for (const model of this.imageRuntime?.getModels() ?? []) {
       if (model.status !== "installed" || !model.localPath) continue;
       items.push({
@@ -333,6 +359,50 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       items,
       lastCleanedAt: this.meta.lastCleanedAt,
     };
+  }
+
+  /**
+   * Finished `.gguf` files directly in modelsDir that no catalog model owns,
+   * left over from earlier Cloudless versions. Never auto-evicted; the user
+   * removes them from Storage.
+   */
+  private legacyModelFiles(modelFiles: readonly FileEntry[]): FileEntry[] {
+    const owned = catalogFileNames();
+    const root = path.resolve(this.paths.modelsDir);
+    return modelFiles.filter(
+      (file) => path.dirname(path.resolve(file.path)) === root && GGUF_FILE.test(file.name) && !owned.has(file.name),
+    );
+  }
+
+  /**
+   * Deletes one leftover model file by its storage item id (`legacy:<file>`).
+   * The id comes from a URL, so only a plain `.gguf` file name directly inside
+   * modelsDir that no catalog model owns is accepted. Returns false otherwise.
+   */
+  async deleteLegacyModelFile(id: string): Promise<boolean> {
+    if (typeof id !== "string" || !id.startsWith(LEGACY_MODEL_PREFIX)) return false;
+    const fileName = id.slice(LEGACY_MODEL_PREFIX.length);
+    if (
+      !fileName ||
+      fileName !== path.basename(fileName) ||
+      fileName.includes("/") ||
+      fileName.includes("\\") ||
+      fileName.startsWith(".") ||
+      !GGUF_FILE.test(fileName) ||
+      catalogFileNames().has(fileName)
+    ) {
+      return false;
+    }
+    const target = path.join(this.paths.modelsDir, fileName);
+    if (!isInside(this.paths.modelsDir, target)) return false;
+    try {
+      const info = await lstat(target);
+      if (!info.isFile()) return false;
+      await rm(target, { force: true });
+    } catch {
+      return false;
+    }
+    return true;
   }
 
   /** `.part` files a download is writing to right now. */
