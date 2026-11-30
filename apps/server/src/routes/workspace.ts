@@ -7,6 +7,7 @@ import {
 import { devNull } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { WorkspaceApplyResult, WorkspaceEntry, WorkspaceGitStatus, WorkspaceInfo } from "@cloudless/shared";
+import { redactSecrets } from "../runtime/secretRedactor.js";
 
 const maxFileBytes = 512 * 1024;
 const maxGitDiffBytes = 200 * 1024;
@@ -351,10 +352,60 @@ async function gitInfo(root: string): Promise<{ isGitRepo: boolean; branch: stri
   return { isGitRepo: true, branch: name && name !== "HEAD" ? name : null, hasHead };
 }
 
+/** Instruction files checked at the workspace root, highest priority first. */
+export const WORKSPACE_INSTRUCTION_FILES = Object.freeze(["AGENTS.md", "CLAUDE.md", ".cursorrules"]);
+/** Most UTF-8 bytes of an instruction file that are ever read into the prompt. */
+export const MAX_INSTRUCTION_FILE_BYTES = 4096;
+const lenientUtf8 = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false });
+
+/**
+ * Finds the first instruction file (AGENTS.md, CLAUDE.md, .cursorrules) at the workspace root.
+ * Only regular, singly linked files are read, never through a symlink, and only the first 4 KB.
+ * NUL bytes are stripped and secrets redacted. Returns null when none is usable.
+ */
+export function detectWorkspaceInstructionFile(dirPath: string): { name: string; content: string } | null {
+  let root: string;
+  try { root = rootDirectory(dirPath); } catch { return null; }
+  for (const name of WORKSPACE_INSTRUCTION_FILES) {
+    const file = join(root, name);
+    try {
+      if (!lstatSync(file).isFile()) continue;
+    } catch {
+      continue;
+    }
+    let fd: number;
+    try {
+      fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch {
+      continue;
+    }
+    try {
+      const stat = fstatSync(fd);
+      if (!stat.isFile() || stat.nlink !== 1) continue;
+      const bytes = Buffer.alloc(MAX_INSTRUCTION_FILE_BYTES);
+      let size = 0;
+      while (size < bytes.length) {
+        const count = readSync(fd, bytes, size, bytes.length - size, null);
+        if (!count) break;
+        size += count;
+      }
+      // A cut multi-byte character decodes to U+FFFD at the end; drop it.
+      const text = lenientUtf8.decode(bytes.subarray(0, size)).replace(/\uFFFD+$/, "").replace(/\u0000/g, "").trim();
+      if (!text) continue;
+      return { name, content: redactSecrets(text).text };
+    } catch {
+      continue;
+    } finally {
+      closeSync(fd);
+    }
+  }
+  return null;
+}
+
 export async function inspectWorkspace(dirPath: string): Promise<WorkspaceInfo> {
   const path = rootDirectory(dirPath);
   const { isGitRepo, branch } = await gitInfo(path);
-  return { path, name: basename(path) || path, isGitRepo, branch };
+  return { path, name: basename(path) || path, isGitRepo, branch, instructionFile: detectWorkspaceInstructionFile(path)?.name ?? null };
 }
 
 export async function getWorkspaceGitStatus(dirPath: string): Promise<WorkspaceGitStatus> {

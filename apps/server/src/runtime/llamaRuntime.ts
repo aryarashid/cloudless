@@ -495,6 +495,64 @@ export function cleanTitle(raw: string): string | null {
 /* Runtime                                                                  */
 /* ------------------------------------------------------------------------ */
 
+export class InferenceStallError extends Error {
+  constructor() {
+    super("The local model stopped responding. Try sending your message again.");
+    this.name = "InferenceStallError";
+  }
+}
+
+function timeoutFromEnv(value: string | undefined, fallback: number): number {
+  const ms = Number(value);
+  return Number.isInteger(ms) && ms > 0 && ms <= 2_147_483_647 ? ms : fallback;
+}
+
+/** Tracks silence on one completion request, including the wait for response headers. */
+export class InferenceWatchdog {
+  private readonly controller = new AbortController();
+  readonly signal: AbortSignal;
+  private readonly firstTokenMs = timeoutFromEnv(process.env.CLOUDLESS_FIRST_TOKEN_TIMEOUT_MS, 90_000);
+  private readonly interTokenMs = timeoutFromEnv(process.env.CLOUDLESS_STALL_TIMEOUT_MS, 45_000);
+  private timer?: NodeJS.Timeout;
+  private streaming = false;
+
+  constructor(userSignal?: AbortSignal) {
+    this.signal = userSignal ? AbortSignal.any([userSignal, this.controller.signal]) : this.controller.signal;
+  }
+
+  fetch(url: string, init: RequestInit): Promise<Response> {
+    const request = fetch(url, { ...init, signal: this.signal });
+    this.streaming = false;
+    this.arm(this.firstTokenMs);
+    return request;
+  }
+
+  receivedBytes(): void {
+    if (this.streaming) {
+      this.timer?.refresh();
+    } else {
+      this.streaming = true;
+      this.arm(this.interTokenMs);
+    }
+  }
+
+  get stallError(): InferenceStallError | undefined {
+    return this.controller.signal.reason;
+  }
+
+  private arm(ms: number): void {
+    this.clear();
+    this.timer = setTimeout(() => {
+      if (!this.signal.aborted) this.controller.abort(new InferenceStallError());
+    }, ms);
+    this.timer.unref();
+  }
+
+  clear(): void {
+    clearTimeout(this.timer);
+  }
+}
+
 interface ServerProcess {
   child: ChildProcess;
   port: number;
@@ -1200,8 +1258,9 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       }
     };
 
+    const watchdog = new InferenceWatchdog(options.signal);
     try {
-      const send = (messages: StreamCompletionOptions["messages"]) => fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+      const send = (messages: StreamCompletionOptions["messages"]) => watchdog.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1221,7 +1280,6 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
             ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
             : {}),
         }),
-        signal: options.signal,
       });
       let response = await send(options.messages);
       if (!response.ok && messagesHaveImages(options.messages)) {
@@ -1240,6 +1298,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       let done = false;
       let sawFinish = false;
       for await (const raw of response.body as unknown as AsyncIterable<Uint8Array>) {
+        if (raw.byteLength) watchdog.receivedBytes();
         pending += decoder.decode(raw, { stream: true });
         let newline: number;
         while ((newline = pending.indexOf("\n")) !== -1) {
@@ -1285,15 +1344,23 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         }
         if (done) break;
       }
+      watchdog.signal.throwIfAborted();
       flushContent();
       if (!sawFinish) aborted = true;
     } catch (error) {
+      if (watchdog.stallError) {
+        // A model switch may already have replaced the worker for this turn.
+        if (this.server === server) await this.stop();
+        throw watchdog.stallError;
+      }
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
         flushContent();
         aborted = true;
         return finish();
       }
       throw error;
+    } finally {
+      watchdog.clear();
     }
     return finish();
   }

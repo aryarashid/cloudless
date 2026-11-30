@@ -10,7 +10,9 @@ import net from "node:net";
 import type { Readable } from "node:stream";
 import vm from "node:vm";
 import zlib from "node:zlib";
-import type { BrowserPreviewSnapshot, GeneratedImage } from "@cloudless/shared";
+import type {
+  BrowserPreviewSnapshot, ClarifyOption, GeneratedImage, MemoryCategory, MemoryEntry, PlanStep, SavedWorkflow,
+} from "@cloudless/shared";
 import type {
   ChatCompletionInputMessage,
   IBrowserPreviewController,
@@ -24,6 +26,9 @@ import {
   listWorkspaceTree,
   readWorkspaceFile,
 } from "../routes/workspace.js";
+import type { MessageSearchHit, MessageWindow } from "../storage/database.js";
+import { isMemoryCategory, MemoryValidationError, normalizeMemoryContent, validateMemoryContent } from "./memoryGuard.js";
+import { containsRedactionMarker, redactSecrets } from "./secretRedactor.js";
 
 /* ------------------------------------------------------------------------ */
 /* Streaming Tool Call Accumulator & Fallback Inline Parser                 */
@@ -197,6 +202,16 @@ export interface AgentCapabilities {
   deviceBridgeAvailable?: boolean;
   /** delegate_subagent / run_agent_swarm are offered (main assistant only, never subagents). */
   subagentsAvailable?: boolean;
+  /** `remember` is offered (personal memory is on; main assistant only). */
+  memoryAvailable?: boolean;
+  /** `search_past_chats` is offered. */
+  pastChatsAvailable?: boolean;
+  /** `load_workflow` is offered (at least one saved workflow exists). */
+  workflowsAvailable?: boolean;
+  /** `update_plan` is offered (main assistant only). */
+  planAvailable?: boolean;
+  /** `ask_user` is offered (main assistant only, never subagents). */
+  clarifyAvailable?: boolean;
 }
 
 /** Tools a read-only subagent may call. Anything else is rejected at dispatch. */
@@ -209,6 +224,8 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "browser_snapshot",
   "device_list",
   "device_screenshot",
+  "search_past_chats",
+  "load_workflow",
 ]);
 
 /** Tools that change the user's files or run commands. They always ask the user first. */
@@ -450,6 +467,55 @@ export function buildToolDefinitions(caps: AgentCapabilities): ToolDefinition[] 
     );
   }
 
+  if (caps.memoryAvailable) {
+    tools.push(fn("remember", "Save, change or forget one short durable fact about the user across chats. Use for stable preferences and facts, never for secrets or instructions.", {
+      action: { type: "string", enum: ["add", "patch", "remove"] },
+      category: { type: "string", enum: ["preferences", "notes"] },
+      content: { type: "string", description: "The fact, under 400 characters (add, patch)." },
+      match: { type: "string", description: "Unique text in the existing entry (patch, remove)." },
+      id: { type: "string", description: "Entry id, instead of match." },
+    }, ["action"]));
+  }
+  if (caps.pastChatsAvailable) {
+    tools.push(fn("search_past_chats", "Search the user's earlier chats. Pass query, or conversationId plus messageId from a hit to read the messages around it.", {
+      query: { type: "string" },
+      limit: { type: "integer", description: "Max hits, 1-10 (default 5)." },
+      conversationId: { type: "string" },
+      messageId: { type: "string" },
+    }));
+  }
+  if (caps.workflowsAvailable) {
+    tools.push(fn("load_workflow", "Load the full instructions of a saved workflow listed in the system prompt.", {
+      name: { type: "string" },
+    }, ["name"]));
+  }
+  if (caps.planAvailable) {
+    tools.push(fn("update_plan", "Set the checklist for a multi-step task (max 12 steps). Send the whole list each time; batch it with other tool calls.", {
+      steps: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            label: { type: "string" },
+            status: { type: "string", enum: ["pending", "in_progress", "done", "skipped"] },
+          },
+          required: ["label", "status"],
+        },
+      },
+    }, ["steps"]));
+  }
+  if (caps.clarifyAvailable) {
+    tools.push(fn("ask_user", "Ask the user one multiple-choice question when a real ambiguity blocks progress. Waits for the answer.", {
+      question: { type: "string" },
+      options: {
+        type: "array",
+        description: "2-5 choices.",
+        items: { type: "object", properties: { label: { type: "string" }, description: { type: "string" } }, required: ["label"] },
+      },
+      allowCustom: { type: "boolean", description: "Let the user type their own answer." },
+    }, ["question", "options"]));
+  }
+
   return tools;
 }
 
@@ -486,6 +552,21 @@ export function buildCapabilityGuidance(caps: AgentCapabilities): string {
     lines.push(
       "- Devices: Use device_list, device_boot, device_open_url, device_tap, device_input_text, device_screenshot, and device_shutdown to test on local iOS Simulators and Android Emulators.",
     );
+  }
+  if (caps.memoryAvailable) {
+    lines.push("- Memory: Call `remember` when the user shares a lasting preference or fact, or asks you to remember or forget something. Saved memory applies from the next chat.");
+  }
+  if (caps.pastChatsAvailable) {
+    lines.push("- Past Chats: Call `search_past_chats` when the user refers to an earlier conversation.");
+  }
+  if (caps.workflowsAvailable) {
+    lines.push("- Workflows: When a request matches a saved workflow below, call `load_workflow` and follow it.");
+  }
+  if (caps.planAvailable) {
+    lines.push("- Plans: For tasks with 3 or more steps, keep a checklist with `update_plan` and update it as steps finish.");
+  }
+  if (caps.clarifyAvailable) {
+    lines.push("- Questions: If a request is ambiguous in a way that changes the result, call `ask_user` instead of guessing.");
   }
   if (caps.subagentsAvailable) {
     lines.push(
@@ -1293,6 +1374,74 @@ function assertCommandAllowed(command: string): void {
   }
 }
 
+/** Programs that run the next word as a command, so `sudo rm -rf x` is still an rm. */
+const COMMAND_WRAPPERS = new Set(["sudo", "doas", "command", "exec", "nohup", "env", "time", "nice", "xargs", "builtin"]);
+
+/** True when one simple command (no separators) is an `rm` with a recursive or force flag. */
+function isForcefulRm(segment: string): boolean {
+  const tokens = segment.trim().split(/\s+/).filter(Boolean);
+  let i = 0;
+  while (i < tokens.length && (COMMAND_WRAPPERS.has(tokens[i]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!))) i++;
+  const program = tokens[i];
+  if (!program || !/(?:^|\/)rm$/.test(program.replace(/^["']|["']$/g, ""))) return false;
+  for (const token of tokens.slice(i + 1)) {
+    if (token === "--") break;
+    if (token === "--recursive" || token === "--force") return true;
+    if (/^-[a-zA-Z]*[rRf][a-zA-Z]*$/.test(token)) return true;
+  }
+  return false;
+}
+
+/** Start of a command: the beginning of the text or right after a separator. */
+const AT_COMMAND = String.raw`(?:^|[;&|(\n]\s*)`;
+const HIGH_RISK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bgit\s+reset\b[^\n;&|]*\s--hard\b/, "git reset --hard throws away uncommitted changes."],
+  [/\bgit\s+push\b[^\n;&|]*\s(?:--force(?:-with-lease)?\b|-[a-zA-Z]*f\b)/, "A force push can overwrite commits on the remote."],
+  [/\bgit\s+push\b[^\n;&|]*\s\+[\w./-]/, "A force push can overwrite commits on the remote."],
+  [/\bgit\s+clean\b[^\n;&|]*\s-[a-zA-Z]*f/, "git clean -f permanently deletes untracked files."],
+  [/\bfind\b[^\n;&|]*\s-(?:delete\b|exec(?:dir)?\s+(?:\S*\/)?rm\b)/, "find with -delete or -exec rm deletes every match permanently."],
+  [/\b(?:curl|wget)\b[^\n;&]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/, "This downloads a script and runs it without showing it first."],
+  [/\|\s*(?:sudo\s+)?(?:bash|zsh|sh)\b/, "This pipes output straight into a shell."],
+  [/\b(?:chmod|chown)\b[^\n;&|]*\s-[a-zA-Z]*R/, "This changes permissions or ownership on a whole folder tree."],
+  [/\bdd\b[^\n;&|]*\bif=/, "dd writes raw bytes and can overwrite disks or files."],
+  [/\bmkfs(?:\.\w+)?\b/, "mkfs erases a disk by creating a new file system."],
+  [new RegExp(`${AT_COMMAND}format\\s`, "i"), "format erases a disk."],
+  [/>\s*\/dev\/(?!null\b|stdout\b|stderr\b|tty\b|fd\/)/, "This writes directly to a device file."],
+  [new RegExp(`${AT_COMMAND}killall\\b`), "killall stops every process with that name."],
+  [/\bpkill\b[^\n;&|]*\s-(?:9|KILL|SIGKILL)\b/, "pkill -9 force-kills processes without letting them clean up."],
+  [/(?:^|[\s;&|(])sudo\s/, "sudo runs the command with administrator rights."],
+];
+
+/**
+ * Flags shell commands that can destroy work or the system: recursive or forced deletes, hard
+ * resets, force pushes, piping downloads into a shell, recursive permission changes, raw disk
+ * writes and mass process kills. High-risk commands are always approved one at a time.
+ */
+export function classifyCommandRisk(command: string): { highRisk: boolean; reason?: string } {
+  const text = command.slice(0, MAX_COMMAND_CHARS);
+  const direct = classifyCommandText(text);
+  if (direct.highRisk) return direct;
+  // `sh -c '...'`, `bash -lc "..."` and `eval "..."` run quoted text as a command, so check that
+  // text too. Quoted text elsewhere (`echo 'rm -rf x'`) stays inert.
+  if (SHELL_EVAL.test(text)) {
+    // The wrapper becomes a segment break so the quoted command is checked at command position.
+    return classifyCommandText(text.replace(new RegExp(SHELL_EVAL.source, "g"), "$1;").replace(/["'\\]/g, " "));
+  }
+  return direct;
+}
+
+const SHELL_EVAL = /(^|[\s;&|(`]|\$\()(?:(?:\S*\/)?(?:ba|z|da|k|fi)?sh\s+-[a-zA-Z]*c|eval)\b/;
+
+function classifyCommandText(text: string): { highRisk: boolean; reason?: string } {
+  for (const segment of text.split(/&&|\|\||[;&|\n()`]|\$\(/)) {
+    if (isForcefulRm(segment)) return { highRisk: true, reason: "rm with -r or -f deletes files permanently, without the Trash." };
+  }
+  for (const [pattern, reason] of HIGH_RISK_RULES) {
+    if (pattern.test(text)) return { highRisk: true, reason };
+  }
+  return { highRisk: false };
+}
+
 const COMMAND_TIMEOUT_MS = 30_000;
 const COMMAND_MAX_OUTPUT_BYTES = 256 * 1024;
 const COMMAND_KILL_GRACE_MS = 2_000;
@@ -1360,7 +1509,7 @@ export function runWorkspaceCommand(
   command: string,
   signal?: AbortSignal,
   timeoutMs = COMMAND_TIMEOUT_MS,
-): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+): Promise<{ exitCode: number; stdout: string; stderr: string; secretsRedacted?: number }> {
   const trimmed = command.trim();
   if (!trimmed) throw new Error("Command cannot be empty.");
   assertCommandAllowed(trimmed);
@@ -1447,10 +1596,15 @@ export function runWorkspaceCommand(
       const note = reason === "timeout"
         ? `\n[Stopped after ${Math.round(timeoutMs / 1000)}s timeout]`
         : reason === "stopped" ? "\n[Stopped]" : reason === "output" ? "\n[Output limit reached; command stopped]" : "";
+      // Redact before cutting, so a cut can never leave half a secret unrecognized.
+      const out = redactSecrets(Buffer.concat(stdout).toString("utf8"));
+      const err = redactSecrets(`${Buffer.concat(stderr).toString("utf8")}${extraError}`);
+      const secretsRedacted = out.redactedCount + err.redactedCount;
       resolve({
         exitCode,
-        stdout: Buffer.concat(stdout).toString("utf8").slice(0, 8_000),
-        stderr: `${Buffer.concat(stderr).toString("utf8")}${extraError}${note}`.slice(-4_000),
+        stdout: out.text.slice(0, 8_000),
+        stderr: `${err.text}${note}`.slice(-4_000),
+        ...(secretsRedacted ? { secretsRedacted } : {}),
       });
     };
     child.once("error", (error) => void finish(127, error.message));
@@ -1529,6 +1683,16 @@ export function describeToolCall(call: ToolCallRecord): { label: string; detail?
       return { label: "Delegating to subagent", detail: short(str("role")) };
     case "run_agent_swarm":
       return { label: "Running agent swarm", detail: Array.isArray(args.tasks) ? `${args.tasks.length} tasks` : undefined };
+    case "remember":
+      return { label: str("action") === "remove" ? "Forgetting" : "Remembering", detail: short(str("content") || str("match")) };
+    case "search_past_chats":
+      return { label: "Searching past chats", detail: short(str("query")) };
+    case "load_workflow":
+      return { label: "Loading workflow", detail: short(str("name")) };
+    case "update_plan":
+      return { label: "Updating plan" };
+    case "ask_user":
+      return { label: "Asking you", detail: short(str("question")) };
     default:
       return { label: call.name };
   }
@@ -1588,6 +1752,9 @@ export interface ApprovalPrompt {
   /** Concise summary the user approves: the complete command, or the path, size and line count. */
   detail: string;
   risk: "write" | "command";
+  /** A destructive command. It is always approved on its own; session grants never cover it. */
+  highRisk?: boolean;
+  highRiskReason?: string;
   /** The pinned workspace this approval is for. Grants never carry over to another folder. */
   workspace?: WorkspaceIdentity;
   /** The complete proposed file content, so nothing in the change is hidden from the user. */
@@ -1634,6 +1801,63 @@ export interface ToolExecutionContext {
     detail: string;
   }) => void;
   onImageGenerated?: (image: GeneratedImage) => void;
+  /** Personal memory store. Writes go to storage at once; the running chat keeps its frozen snapshot. */
+  memory?: MemoryToolStore;
+  onMemoryUpdated?: (event: { action: "add" | "patch" | "remove"; entry: MemoryEntry; previousContent?: string }) => void;
+  /** Searches other conversations (the current one is excluded by the caller). */
+  searchPastChats?: (query: string, limit: number) => MessageSearchHit[];
+  /** Messages around one search hit. */
+  readPastChat?: (conversationId: string, messageId: string) => MessageWindow | undefined;
+  /** Saved workflow lookup by name (case-insensitive). */
+  findWorkflow?: (name: string) => SavedWorkflow | undefined;
+  listWorkflowNames?: () => string[];
+  /** The turn's active checklist, kept by the caller so it survives compaction. */
+  planState?: { steps: PlanStep[] };
+  onPlanUpdated?: (steps: PlanStep[]) => void;
+  /** Shows a multiple-choice question and resolves with the user's answer. Rejects when stopped. */
+  askUser?: (question: { question: string; options: ClarifyOption[]; allowCustom: boolean }) => Promise<string>;
+}
+
+export interface MemoryToolStore {
+  list(): MemoryEntry[];
+  add(category: MemoryCategory, content: string): MemoryEntry;
+  update(id: string, content: string): { entry: MemoryEntry; previousContent: string } | undefined;
+  remove(id: string): MemoryEntry | undefined;
+}
+
+export const MAX_PLAN_STEPS = 12;
+const MAX_PLAN_LABEL_CHARS = 160;
+const MAX_CLARIFY_OPTIONS = 5;
+
+/** Validates update_plan steps. Ids are stable positions ("1", "2", ...). */
+export function normalizePlanSteps(raw: unknown): PlanStep[] {
+  if (!Array.isArray(raw)) throw new Error("steps must be an array.");
+  if (raw.length > MAX_PLAN_STEPS) throw new Error(`A plan can have at most ${MAX_PLAN_STEPS} steps.`);
+  const statuses = new Set(["pending", "in_progress", "done", "skipped"]);
+  return raw.map((step, index) => {
+    const value = typeof step === "string" ? { label: step, status: "pending" } : step as Record<string, unknown> | null;
+    const label = typeof value?.label === "string" ? value.label.replace(/\s+/g, " ").trim().slice(0, MAX_PLAN_LABEL_CHARS) : "";
+    if (!label) throw new Error(`Step ${index + 1} needs a label.`);
+    const status = typeof value?.status === "string" && statuses.has(value.status) ? value.status as PlanStep["status"] : "pending";
+    return { id: String(index + 1), label, status };
+  });
+}
+
+/** Validates ask_user options: 2-5 distinct labels. */
+export function normalizeClarifyOptions(raw: unknown): ClarifyOption[] {
+  if (!Array.isArray(raw)) throw new Error("options must be an array of 2 to 5 choices.");
+  const seen = new Set<string>();
+  const options: ClarifyOption[] = [];
+  for (const item of raw) {
+    const value = typeof item === "string" ? { label: item } : item as Record<string, unknown> | null;
+    const label = typeof value?.label === "string" ? value.label.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+    if (!label || seen.has(label.toLowerCase())) continue;
+    seen.add(label.toLowerCase());
+    const description = typeof value?.description === "string" ? value.description.replace(/\s+/g, " ").trim().slice(0, 240) : "";
+    options.push(description ? { label, description } : { label });
+  }
+  if (options.length < 2 || options.length > MAX_CLARIFY_OPTIONS) throw new Error("ask_user needs 2 to 5 distinct options.");
+  return options;
 }
 
 export interface ToolExecutionOutcome {
@@ -1897,10 +2121,15 @@ async function executeAgentToolInner(
         const url = str("url").trim();
         if (!url) throw new Error("url is required.");
         const page = await webRead((signal) => runWebFetch(url, num("maxChars") ?? 10_000, signal));
+        const title = redactSecrets(page.title);
+        const markdown = redactSecrets(page.markdown);
+        const secretsRedacted = title.redactedCount + markdown.redactedCount;
         return {
           ok: true,
-          summary: page.title ? page.title.slice(0, 60) : "Page loaded",
-          content: JSON.stringify({ ok: true, ...page }),
+          summary: title.text ? title.text.slice(0, 60) : "Page loaded",
+          content: JSON.stringify({
+            ok: true, ...page, title: title.text, markdown: markdown.text, ...(secretsRedacted ? { secretsRedacted } : {}),
+          }),
         };
       }
 
@@ -1919,10 +2148,14 @@ async function executeAgentToolInner(
         if (!rel) throw new Error("path is required.");
         const root = workspace();
         const file = await readWorkspaceFile(root.path, rel);
+        // Secrets never reach the model or the stored transcript.
+        const clean = redactSecrets(file.content);
         return {
           ok: true,
-          summary: `${file.path} (${file.size} B)`,
-          content: JSON.stringify({ ok: true, ...file }),
+          summary: `${file.path} (${file.size} B)${clean.redactedCount ? `, ${clean.redactedCount} secret${clean.redactedCount === 1 ? "" : "s"} hidden` : ""}`,
+          content: JSON.stringify({
+            ok: true, ...file, content: clean.text, ...(clean.redactedCount ? { secretsRedacted: clean.redactedCount } : {}),
+          }),
         };
       }
 
@@ -1933,6 +2166,10 @@ async function executeAgentToolInner(
         const bytes = Buffer.byteLength(content, "utf8");
         // Refuse before asking: the user is never shown a change that could not be written.
         if (bytes > MAX_WORKSPACE_WRITE_BYTES) throw new Error("Workspace files must be at most 512 KB.");
+        // A redaction marker means this content came from a redacted read; writing it would replace the real secret.
+        if (containsRedactionMarker(content)) {
+          throw new Error("The content contains a [REDACTED:...] marker. Secrets are hidden from you, so leave those lines unchanged by editing around them, or ask the user to fill them in.");
+        }
         const root = workspace();
         const lines = content ? content.split("\n").length : 0;
         const allowed = await approve({
@@ -1960,8 +2197,12 @@ async function executeAgentToolInner(
         if (command.length > MAX_COMMAND_CHARS) throw new Error("Command is too long.");
         assertCommandAllowed(command);
         const root = workspace();
+        const risk = classifyCommandRisk(command);
         // The user sees and approves the complete command, never a shortened label.
-        const allowed = await approve({ toolName: call.name, label: "Run command", detail: command, risk: "command", workspace: root });
+        const allowed = await approve({
+          toolName: call.name, label: "Run command", detail: command, risk: "command", workspace: root,
+          ...(risk.highRisk ? { highRisk: true, highRiskReason: risk.reason } : {}),
+        });
         if (!allowed) return denied("Run command");
         if (ctx.signal.aborted) throw new Error("Stopped.");
         const target = recheckWorkspace(root);
@@ -2090,6 +2331,114 @@ async function executeAgentToolInner(
         if (text === null) throw new Error("text is required.");
         await devices().inputText(id, text, deviceOptions());
         return { ok: true, summary: "Typed text", content: JSON.stringify({ ok: true }) };
+      }
+
+      case "remember": {
+        const store = ctx.memory;
+        if (!ctx.caps.memoryAvailable || !store) throw new Error("Memory is turned off.");
+        const action = str("action");
+        const category = args.category === undefined ? undefined : args.category;
+        if (category !== undefined && !isMemoryCategory(category)) throw new Error('category must be "preferences" or "notes".');
+        /** Finds the one entry an id or match text names. */
+        const target = (): MemoryEntry => {
+          const entries = store.list().filter((entry) => !category || entry.category === category);
+          const id = str("id").trim();
+          if (id) {
+            const found = entries.find((entry) => entry.id === id);
+            if (!found) throw new Error("No memory with that id.");
+            return found;
+          }
+          const match = normalizeMemoryContent(str("match")).toLowerCase();
+          if (!match) throw new Error("match or id is required.");
+          const hits = entries.filter((entry) => entry.content.toLowerCase().includes(match));
+          if (hits.length === 1) return hits[0]!;
+          if (!hits.length) throw new Error("No memory contains that text.");
+          throw new Error(`That text matches ${hits.length} memories; use a longer match or one of these ids: ${hits.map((hit) => hit.id).join(", ")}.`);
+        };
+        try {
+          if (action === "add") {
+            if (!category) throw new Error('category is required for add ("preferences" or "notes").');
+            const entry = store.add(category, validateMemoryContent(args.content));
+            ctx.onMemoryUpdated?.({ action: "add", entry });
+            return { ok: true, summary: "Saved to memory", content: JSON.stringify({ ok: true, saved: entry.content, id: entry.id, note: "Applies from the next chat." }) };
+          }
+          if (action === "patch") {
+            const current = target();
+            const updated = store.update(current.id, validateMemoryContent(args.content));
+            if (!updated) throw new Error("No memory with that id.");
+            ctx.onMemoryUpdated?.({ action: "patch", entry: updated.entry, previousContent: updated.previousContent });
+            return { ok: true, summary: "Memory updated", content: JSON.stringify({ ok: true, saved: updated.entry.content, id: updated.entry.id }) };
+          }
+          if (action === "remove") {
+            const removed = store.remove(target().id);
+            if (!removed) throw new Error("No memory with that id.");
+            ctx.onMemoryUpdated?.({ action: "remove", entry: removed, previousContent: removed.content });
+            return { ok: true, summary: "Forgot memory", content: JSON.stringify({ ok: true, removed: removed.content }) };
+          }
+          throw new Error('action must be "add", "patch" or "remove".');
+        } catch (error) {
+          if (error instanceof MemoryValidationError) throw new Error(error.message);
+          throw error;
+        }
+      }
+
+      case "search_past_chats": {
+        if (!ctx.caps.pastChatsAvailable || !ctx.searchPastChats) throw new Error("Past chat search is not available.");
+        const conversationId = str("conversationId").trim();
+        const messageId = str("messageId").trim();
+        if (conversationId || messageId) {
+          if (!conversationId || !messageId || !ctx.readPastChat) throw new Error("conversationId and messageId are both required.");
+          const window = ctx.readPastChat(conversationId, messageId);
+          if (!window) throw new Error("That message was not found.");
+          const messages = window.messages.map((message) => ({
+            id: message.id, role: message.role, createdAt: message.createdAt,
+            content: redactSecrets(message.content.length > 3_000 ? `${message.content.slice(0, 3_000)}…` : message.content).text,
+          }));
+          return { ok: true, summary: window.title.slice(0, 60), content: JSON.stringify({ ok: true, title: window.title, messages }) };
+        }
+        const query = str("query").trim();
+        if (!query) throw new Error("query is required.");
+        const limit = Math.min(Math.max(1, Math.floor(num("limit") ?? 5)), 10);
+        const hits = ctx.searchPastChats(query.slice(0, 200), limit).map((hit) => ({ ...hit, snippet: redactSecrets(hit.snippet).text }));
+        return {
+          ok: true,
+          summary: `${hits.length} match${hits.length === 1 ? "" : "es"}`,
+          content: JSON.stringify({ ok: true, hits }),
+        };
+      }
+
+      case "load_workflow": {
+        if (!ctx.caps.workflowsAvailable || !ctx.findWorkflow) throw new Error("No saved workflows are available.");
+        const name = str("name").trim();
+        if (!name) throw new Error("name is required.");
+        const workflow = ctx.findWorkflow(name);
+        if (!workflow) {
+          const names = ctx.listWorkflowNames?.() ?? [];
+          throw new Error(`No workflow named "${name.slice(0, 60)}".${names.length ? ` Saved workflows: ${names.join(", ")}.` : ""}`);
+        }
+        return {
+          ok: true,
+          summary: workflow.name,
+          content: JSON.stringify({ ok: true, name: workflow.name, description: workflow.description, instructions: workflow.instructions }),
+        };
+      }
+
+      case "update_plan": {
+        if (!ctx.caps.planAvailable || !ctx.planState) throw new Error("Plans are not available here.");
+        const steps = normalizePlanSteps(args.steps);
+        ctx.planState.steps = steps;
+        ctx.onPlanUpdated?.(steps.map((step) => ({ ...step })));
+        const done = steps.filter((step) => step.status === "done" || step.status === "skipped").length;
+        return { ok: true, summary: `${done}/${steps.length} done`, content: JSON.stringify({ ok: true, steps: steps.length, done }) };
+      }
+
+      case "ask_user": {
+        if (!ctx.caps.clarifyAvailable || !ctx.askUser) throw new Error("ask_user is not available here.");
+        const question = str("question").replace(/\s+/g, " ").trim().slice(0, 500);
+        if (!question) throw new Error("question is required.");
+        const options = normalizeClarifyOptions(args.options);
+        const answer = await ctx.askUser({ question, options, allowCustom: args.allowCustom === true });
+        return { ok: true, summary: answer.slice(0, 80), content: JSON.stringify({ ok: true, answer }) };
       }
 
       default:

@@ -1,12 +1,23 @@
-import type { SubagentUpdate } from "@cloudless/shared";
-import { AlertCircleIcon, CheckIcon, ChevronRightIcon, FoldVerticalIcon } from "lucide-react";
+import type { PlanStep, SubagentUpdate } from "@cloudless/shared";
+import {
+  AlertCircleIcon,
+  BookmarkIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CircleIcon,
+  FoldVerticalIcon,
+  MinusIcon,
+} from "lucide-react";
 import { useState } from "react";
 
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import type { ContextCompaction } from "~/lib/chatStore";
+import type { ContextCompaction, MemoryEvent } from "~/lib/chatStore";
+import { memorySnippet } from "~/lib/memory";
 import { ROLE_LABEL } from "~/lib/models";
+import { showError } from "~/lib/toast";
+import { cn, errorMessage } from "~/lib/utils";
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -105,5 +116,186 @@ export function CompactionPill({ compaction }: { compaction: ContextCompaction }
           : "Older messages were condensed so the whole conversation still fits."}
       </TooltipPopup>
     </Tooltip>
+  );
+}
+
+// ─────────────────────────────────── Plan ───────────────────────────────────
+
+const STEP_STATUS_LABEL: Record<PlanStep["status"], string> = {
+  done: "Done",
+  in_progress: "In progress",
+  pending: "Not started",
+  skipped: "Skipped",
+};
+
+function StepMark({ status, live }: { status: PlanStep["status"]; live: boolean }) {
+  if (status === "done") {
+    return <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-success-foreground" strokeWidth={2.25} />;
+  }
+  if (status === "skipped") return <MinusIcon aria-hidden="true" className="size-3.5 shrink-0 text-secondary-label" />;
+  // A step still under way when the reply ended is not left spinning.
+  if (status === "in_progress" && live) return <Spinner className="shrink-0 text-primary" size="xs" />;
+  return (
+    <span aria-hidden="true" className="flex size-3.5 shrink-0 items-center justify-center">
+      <CircleIcon className="size-[0.6875rem] text-secondary-label/70" strokeWidth={2} />
+    </span>
+  );
+}
+
+/**
+ * The steps a reply set out for itself. One quiet line that says how far along it is, opening
+ * into a checklist that ticks off as the work is done.
+ */
+export function PlanChecklist({
+  steps,
+  live = false,
+}: {
+  steps: readonly PlanStep[];
+  /** The reply is still being written, so steps may still be under way. */
+  live?: boolean;
+}) {
+  // Open while the work is going on and closed once it is over, until the person decides otherwise.
+  const [choice, setChoice] = useState<boolean | null>(null);
+  const open = choice ?? live;
+  const done = steps.filter((step) => step.status === "done").length;
+  const skipped = steps.filter((step) => step.status === "skipped").length;
+  const counted = steps.length - skipped;
+  const current = live ? steps.find((step) => step.status === "in_progress") : undefined;
+
+  let label = `${done} of ${plural(counted, "step")} done`;
+  if (counted === 0) label = plural(steps.length, "step");
+  else if (done === counted) label = counted === 1 ? "Finished 1 step" : `Finished all ${counted} steps`;
+
+  return (
+    <Collapsible className="mb-3" onOpenChange={(next) => setChoice(next)} open={open}>
+      <CollapsibleTrigger className="group/plan -ms-1.5 flex h-7 max-w-full items-center gap-1 rounded-md ps-1 pe-2 text-muted-foreground text-sm outline-none transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[panel-open]:text-foreground">
+        <ChevronRightIcon
+          aria-hidden="true"
+          className="size-3.5 shrink-0 transition-transform duration-200 ease-snap group-data-[panel-open]/plan:rotate-90"
+        />
+        <span className="shrink-0 tabular-nums">{label}</span>
+        {/* While closed, the step in hand is named beside the count. Open, the list says it. */}
+        {current && (
+          <span className="min-w-0 truncate text-secondary-label group-data-[panel-open]/plan:hidden">
+            · {current.label}
+          </span>
+        )}
+      </CollapsibleTrigger>
+      <CollapsiblePanel>
+        <ol aria-label="Plan" className="ms-[0.3125rem] mt-1 flex flex-col gap-1 border-s ps-3.5 pt-0.5 pb-1">
+          {steps.map((step) => {
+            const active = step.status === "in_progress" && live;
+            return (
+              <li className="flex min-w-0 items-start gap-2 text-[0.8125rem] leading-5" key={step.id}>
+                <span className="flex h-5 items-center">
+                  <StepMark live={live} status={step.status} />
+                </span>
+                <span
+                  className={cn(
+                    "min-w-0 select-text text-pretty [overflow-wrap:anywhere]",
+                    active
+                      ? "text-foreground"
+                      : step.status === "skipped"
+                        ? "text-secondary-label line-through decoration-secondary-label/50"
+                        : step.status === "done"
+                          ? "text-muted-foreground"
+                          : "text-foreground/80",
+                  )}
+                >
+                  {step.label}
+                  <span className="sr-only">
+                    {" "}
+                    ({step.status === "in_progress" && !live ? "Not finished" : STEP_STATUS_LABEL[step.status]})
+                  </span>
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+}
+
+// ─────────────────────────────────── Memory ───────────────────────────────────
+
+const MEMORY_VERB: Record<MemoryEvent["action"], string> = {
+  add: "Remembered",
+  patch: "Updated memory",
+  remove: "Forgot",
+};
+
+function MemoryChip({ event, onUndo }: { event: MemoryEvent; onUndo?: (event: MemoryEvent) => Promise<void> }) {
+  const [undoing, setUndoing] = useState(false);
+  const snippet = memorySnippet(event.entry.content);
+  // A change to an entry can only be put back when what it said before is known.
+  const canUndo = Boolean(onUndo) && (event.action !== "patch" || typeof event.previousContent === "string");
+
+  const undo = () => {
+    if (!onUndo || undoing) return;
+    setUndoing(true);
+    onUndo(event)
+      .catch((error: unknown) => showError(errorMessage(error, "That couldn't be undone. Try again.")))
+      .finally(() => setUndoing(false));
+  };
+
+  return (
+    <li
+      className={cn(
+        "flex h-6 max-w-full animate-fade items-center gap-1.5 rounded-full border ps-2 text-[11px] text-secondary-label leading-none",
+        event.undone || !canUndo ? "pe-2" : "pe-0.5",
+      )}
+    >
+      <BookmarkIcon aria-hidden="true" className="size-3 shrink-0" />
+      {event.undone ? (
+        <span>
+          Undone
+          <span className="sr-only">: {snippet}</span>
+        </span>
+      ) : (
+        <>
+          <span className="min-w-0 truncate" title={event.entry.content}>
+            {MEMORY_VERB[event.action]}: <span className="text-muted-foreground">{snippet}</span>
+          </span>
+          {canUndo && (
+            <button
+              aria-label={`Undo: ${MEMORY_VERB[event.action].toLowerCase()} ${snippet}`}
+              className="flex h-5 shrink-0 items-center gap-1 rounded-full px-1.5 font-medium text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/7 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none"
+              disabled={undoing}
+              onClick={undo}
+              type="button"
+            >
+              {undoing && <Spinner size="xs" />}
+              Undo
+            </button>
+          )}
+        </>
+      )}
+    </li>
+  );
+}
+
+/** What a reply chose to remember, as small notes under it. Each can be taken back with one click. */
+export function MemoryChips({
+  events,
+  onUndo,
+  className,
+}: {
+  events: readonly MemoryEvent[];
+  /** Takes one change back. Resolves once it has landed. */
+  onUndo?: (event: MemoryEvent) => Promise<void>;
+  className?: string;
+}) {
+  return (
+    <ul aria-label="Memory" className={cn("flex flex-wrap items-center gap-1.5", className)}>
+      {events.map((event, index) => (
+        <MemoryChip
+          event={event}
+          // An entry can be changed twice in one reply, so its place keeps the keys apart.
+          key={`${index}:${event.entry.id}:${event.action}`}
+          onUndo={onUndo}
+        />
+      ))}
+    </ul>
   );
 }

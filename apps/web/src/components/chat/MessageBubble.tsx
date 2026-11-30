@@ -10,7 +10,7 @@ import {
   PencilIcon,
   RotateCwIcon,
 } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
@@ -18,13 +18,13 @@ import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
 import { Spinner } from "~/components/ui/spinner";
 import { attachmentPictureSrc, formatFileSize } from "~/lib/attachments";
-import type { ApprovalDecision, StreamState, TurnNotes } from "~/lib/chatStore";
+import type { ApprovalDecision, MemoryEvent, StreamState, TurnNotes } from "~/lib/chatStore";
 import { cn, copyText, isMac } from "~/lib/utils";
 
 import { ApprovalCard } from "./ApprovalCard";
 import { ImageCard, ImagePlaceholder } from "./GeneratedImages";
 import { MarkdownRenderer } from "./MarkdownRenderer";
-import { CompactionPill, SubagentCard } from "./TurnActivity";
+import { CompactionPill, MemoryChips, PlanChecklist, SubagentCard } from "./TurnActivity";
 
 // ─────────────────────────────────── Helpers ───────────────────────────────────
 
@@ -349,12 +349,14 @@ function AssistantMessage({
   isLast,
   onRegenerate,
   notes,
+  onUndoMemory,
 }: {
   message: ChatMessage;
   modelName: string | null;
   isLast: boolean;
   onRegenerate?: () => void;
   notes?: TurnNotes;
+  onUndoMemory?: (event: MemoryEvent) => Promise<void>;
 }) {
   const speed =
     message.content.trim() && message.tokensPerSecond !== null && message.tokensPerSecond > 0
@@ -377,6 +379,7 @@ function AssistantMessage({
       {message.reasoning?.trim() && (
         <ReasoningBlock durationMs={message.reasoningDurationMs} reasoning={message.reasoning} />
       )}
+      {notes && notes.planSteps.length > 0 && <PlanChecklist steps={notes.planSteps} />}
       {notes && notes.subagents.length > 0 && <SubagentCard subagents={notes.subagents} />}
       {images.length > 0 && (
         <div className={cn("flex flex-col items-start gap-3", hasText && "mb-4")}>
@@ -393,6 +396,9 @@ function AssistantMessage({
             {message.aborted ? "Stopped before anything was written." : "No reply was written."}
           </p>
         )
+      )}
+      {notes && notes.memoryEvents.length > 0 && (
+        <MemoryChips className="mt-3" events={notes.memoryEvents} onUndo={onUndoMemory} />
       )}
       <div
         className={cn(
@@ -433,6 +439,8 @@ export interface MessageBubbleProps {
   onEdit?: (message: ChatMessage, text: string) => void;
   /** Helpers and summaries behind an assistant message. Must keep its identity between renders. */
   notes?: TurnNotes;
+  /** Takes back something the reply remembered. Must keep its identity between renders. */
+  onUndoMemory?: (event: MemoryEvent) => Promise<void>;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -442,6 +450,7 @@ export const MessageBubble = memo(function MessageBubble({
   onRegenerate,
   onEdit,
   notes,
+  onUndoMemory,
 }: MessageBubbleProps) {
   if (message.role === "user") return <UserMessage message={message} onEdit={onEdit} />;
   return (
@@ -451,6 +460,7 @@ export const MessageBubble = memo(function MessageBubble({
       modelName={modelName}
       notes={notes}
       onRegenerate={onRegenerate}
+      onUndoMemory={onUndoMemory}
     />
   );
 });
@@ -462,16 +472,24 @@ export function StreamingBubble({
   stream,
   modelName,
   onDecideApproval,
+  onUndoMemory,
+  question,
 }: {
   stream: StreamState;
   modelName: string | null;
   /** Answers a tool that is waiting for permission. */
   onDecideApproval: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
+  /** Takes back something the reply remembered. */
+  onUndoMemory?: (event: MemoryEvent) => Promise<void>;
+  /** The card for a question the reply has stopped to ask, when there is one. */
+  question?: ReactNode;
 }) {
   const hasContent = stream.content.length > 0;
   const hasReasoning = stream.reasoning.trim().length > 0;
   const hasTools = stream.toolEvents.length > 0;
   const hasHelpers = stream.subagents.length > 0;
+  const hasPlan = stream.planSteps.length > 0;
+  const hasMemory = stream.memoryEvents.length > 0;
   const approvals = stream.pendingApprovals;
   const thinking = hasReasoning && !hasContent;
   // A picture is on its way: asked for outright, or the reply has turned to painting one.
@@ -486,6 +504,9 @@ export function StreamingBubble({
     !painting &&
     !hasTools &&
     !hasHelpers &&
+    !hasPlan &&
+    !hasMemory &&
+    !question &&
     approvals.length === 0 &&
     stream.images.length === 0
   ) {
@@ -514,6 +535,7 @@ export function StreamingBubble({
           startedAt={stream.reasoningStartedAt}
         />
       )}
+      {hasPlan && <PlanChecklist live steps={stream.planSteps} />}
       {hasHelpers && <SubagentCard live subagents={stream.subagents} />}
       {hasTools && (
         <ul aria-label="Local tool activity" className="mb-3 flex flex-col gap-1">
@@ -548,12 +570,16 @@ export function StreamingBubble({
         </div>
       )}
       {hasContent && <MarkdownRenderer content={stream.content} streaming />}
-      {approvals.length > 0 && (
+      {hasMemory && (
+        <MemoryChips className={cn(hasContent && "mt-3")} events={stream.memoryEvents} onUndo={onUndoMemory} />
+      )}
+      {(approvals.length > 0 || question) && (
         // Last in the reply, where the view is already resting, because the reply waits on it.
-        <div className={cn("flex flex-col gap-2", hasContent && "mt-4")}>
+        <div className={cn("flex flex-col gap-2", (hasContent || hasMemory) && "mt-4")}>
           {approvals.map((approval) => (
             <ApprovalCard approval={approval} key={approval.id} onDecide={onDecideApproval} />
           ))}
+          {question}
         </div>
       )}
       {waiting !== null && (

@@ -3,28 +3,40 @@ import { constants, createReadStream, existsSync, readFileSync, realpathSync, st
 import { mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import type {
   AppSettings, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, Conversation, GeneratedImage, HardwareProfile,
-  ImageModelState, ModelRole, ModelState, ServerEvent, StorageCleanupResult, StorageSummary, ToolApprovalRequest,
+  ClarifyOption, ClarifyQuestionRequest, ImageModelState, ModelRole, ModelState, PlanStep, ServerEvent, StorageCleanupResult,
+  StorageSummary, ToolApprovalRequest, WorkspaceInfo,
 } from "@cloudless/shared";
 import type {
   ChatCompletionInputMessage, ChatContentPart, CloudlessPaths, IBrowserPreviewController, IDeviceBridgeController, IImageRuntime,
   ILlamaRuntime, IModelManager, ISetupOrchestrator, IStorageManager, StreamCompletionResult,
 } from "../engineTypes.js";
 import {
+  beginCompactionTurn,
+  buildLayeredSystemPrompt,
   compactHistoryIfNeeded,
+  COMPACTION_THRESHOLD,
+  createThrashState,
   executeOrchestratorTool,
   buildOrchestratorToolDefinitions,
+  messageTokenCost,
   ORCHESTRATOR_TOOL_NAMES,
+  prefixBlockCharLimit,
+  pruneOldToolResults,
+  renderMemorySnapshot,
+  renderPlan,
+  renderWorkflowIndex,
+  routingHintFrom,
   SUMMARIZER_SYSTEM_PROMPT,
   estimateTokens,
   trimMessagesToContext,
-  type CompactionCache,
+  type CompactionThrashState,
   type OrchestratorDeps,
   type ResolvedSubagentModel,
 } from "../runtime/agentOrchestrator.js";
@@ -55,9 +67,10 @@ import {
 } from "../runtime/documentExtractor.js";
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
 import { routePrompt } from "../runtime/promptRouter.js";
-import type { CloudlessDatabase } from "../storage/database.js";
-import { applyWorkspaceEdit, getWorkspaceGitStatus, inspectWorkspace, listWorkspaceTree, readWorkspaceFile,
-  undoWorkspaceEdit, WorkspaceError } from "./workspace.js";
+import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
+import { StoreValidationError, type CloudlessDatabase } from "../storage/database.js";
+import { applyWorkspaceEdit, detectWorkspaceInstructionFile, getWorkspaceGitStatus, inspectWorkspace, listWorkspaceTree,
+  MAX_INSTRUCTION_FILE_BYTES, readWorkspaceFile, undoWorkspaceEdit, WorkspaceError } from "./workspace.js";
 
 interface ApiDeps {
   db: CloudlessDatabase;
@@ -542,7 +555,16 @@ export function createApiServer({
   const pendingApprovals = new Map<string, {
     conversationId: string;
     toolName: string;
+    /** High-risk approvals can only be allowed once, never for the session. */
+    highRisk: boolean;
     settle: (decision: ApprovalDecision) => void;
+  }>();
+  /** ask_user questions waiting for an answer. `settle(null)` means stopped or timed out. */
+  const pendingClarifications = new Map<string, {
+    conversationId: string;
+    options: ClarifyOption[];
+    allowCustom: boolean;
+    settle: (answer: string | null) => void;
   }>();
   /**
    * Tools the user allowed for the rest of the session: conversation -> pinned workspace key ->
@@ -554,7 +576,10 @@ export function createApiServer({
   /** Privileged host capabilities (workspace, devices, preview, approvals) need an authenticated session. */
   const privileged = Boolean(requiredApiToken);
   const attachmentsDir = join(paths.imagesDir, "attachments");
-  const compactionCache = new Map<string, CompactionCache>();
+  /** Anti-thrash state per conversation. The compaction summary itself is persisted in the database. */
+  const compactionThrash = new Map<string, CompactionThrashState>();
+  /** The active update_plan checklist per conversation. Cleared on edit, regenerate and delete. */
+  const activePlans = new Map<string, PlanStep[]>();
   /** Bumped on every web-access toggle; sent with every preview call so a stale policy is refused. */
   let webPolicyRevision = 0;
   /** In-flight agent web reads (search and fetch). Switching web access off aborts them all. */
@@ -575,7 +600,9 @@ export function createApiServer({
     send: (event: ChatStreamEvent) => void,
   ): Promise<ApprovalDecision> {
     const scope = prompt.workspace?.key ?? "";
-    if (sessionApprovals.get(conversationId)?.get(scope)?.has(prompt.toolName)) return Promise.resolve("allow_session");
+    const highRisk = prompt.highRisk === true;
+    // A session grant never covers a high-risk command: each one is shown and approved on its own.
+    if (!highRisk && sessionApprovals.get(conversationId)?.get(scope)?.has(prompt.toolName)) return Promise.resolve("allow_session");
     if (signal.aborted || closing) return Promise.resolve("deny");
     const approval: ToolApprovalRequest = {
       id: `appr_${randomBytes(12).toString("hex")}`,
@@ -586,6 +613,7 @@ export function createApiServer({
       risk: prompt.risk,
       ...(prompt.workspace ? { workspacePath: prompt.workspace.path } : {}),
       ...(prompt.fullContent === undefined ? {} : { fullContent: prompt.fullContent }),
+      ...(highRisk ? { highRisk: true, ...(prompt.highRiskReason ? { highRiskReason: prompt.highRiskReason } : {}) } : {}),
     };
     return new Promise<ApprovalDecision>((resolve) => {
       let timer: NodeJS.Timeout | undefined;
@@ -593,7 +621,7 @@ export function createApiServer({
         if (!pendingApprovals.delete(approval.id)) return;
         if (timer) clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
-        if (decision === "allow_session") {
+        if (decision === "allow_session" && !highRisk) {
           const scopes = sessionApprovals.get(conversationId) ?? new Map<string, Set<string>>();
           const allowed = scopes.get(scope) ?? new Set<string>();
           allowed.add(prompt.toolName);
@@ -604,7 +632,7 @@ export function createApiServer({
         resolve(decision);
       };
       const onAbort = () => settle("deny");
-      pendingApprovals.set(approval.id, { conversationId, toolName: prompt.toolName, settle });
+      pendingApprovals.set(approval.id, { conversationId, toolName: prompt.toolName, highRisk, settle });
       timer = setTimeout(() => settle("deny"), approvalTimeoutMs);
       timer.unref();
       signal.addEventListener("abort", onAbort, { once: true });
@@ -624,9 +652,65 @@ export function createApiServer({
     }
   }
 
+  /**
+   * Suspends an ask_user call until the user answers, the run is stopped or disconnected, the
+   * conversation is deleted, the server shuts down, or five minutes pass. Resolves with the answer
+   * or rejects so the tool reports that no answer came.
+   */
+  function requestClarification(
+    conversationId: string,
+    question: { question: string; options: ClarifyOption[]; allowCustom: boolean },
+    signal: AbortSignal,
+    send: (event: ChatStreamEvent) => void,
+  ): Promise<string> {
+    if (signal.aborted || closing) return Promise.reject(new Error("Stopped."));
+    const request: ClarifyQuestionRequest = {
+      id: `clar_${randomBytes(12).toString("hex")}`,
+      conversationId,
+      question: question.question,
+      options: question.options,
+      ...(question.allowCustom ? { allowCustom: true } : {}),
+    };
+    return new Promise<string>((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined;
+      const settle = (answer: string | null) => {
+        if (!pendingClarifications.delete(request.id)) return;
+        if (timer) clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        // The card always closes, also when nobody answered.
+        send({ type: "clarify_resolved", requestId: request.id, answer: answer ?? "" });
+        if (answer === null) {
+          reject(new Error(signal.aborted || closing
+            ? "Stopped."
+            : "The user did not answer within 5 minutes. Make a reasonable assumption, say what you assumed, and continue."));
+        } else {
+          resolve(answer);
+        }
+      };
+      const onAbort = () => settle(null);
+      pendingClarifications.set(request.id, {
+        conversationId, options: question.options, allowCustom: question.allowCustom, settle,
+      });
+      timer = setTimeout(() => settle(null), approvalTimeoutMs);
+      timer.unref();
+      signal.addEventListener("abort", onAbort, { once: true });
+      send({ type: "clarify_required", request });
+    });
+  }
+
   function forgetConversationState(id: string): void {
     resetWorkspaceAuthority(id);
-    compactionCache.delete(id);
+    compactionThrash.delete(id);
+    activePlans.delete(id);
+    for (const pending of [...pendingClarifications.values()]) {
+      if (pending.conversationId === id) pending.settle(null);
+    }
+  }
+
+  /** Workspace info for clients, with the conversation's instruction-file preference. */
+  async function workspaceInfoFor(conversationId: string, path: string): Promise<WorkspaceInfo> {
+    const info = await inspectWorkspace(path);
+    return { ...info, ignoreInstructionFile: Boolean(db.getConversation(conversationId)?.ignoreInstructionFile) };
   }
 
   /**
@@ -1243,9 +1327,33 @@ export function createApiServer({
       const settings = db.getSettings();
       // Host tools (workspace, preview, devices) need an authenticated desktop session.
       const linkedWorkspace = privileged ? db.getConversation(id)?.workspacePath ?? null : null;
+      let workspaceContext = "";
       if (linkedWorkspace) {
         // Pin the folder now if this is its first use since a restart.
-        try { currentWorkspace(id); } catch { /* The workspace tools report the problem when used. */ }
+        try {
+          const verified = currentWorkspace(id);
+          const lines = [`[Linked workspace] ${basename(verified.path) || verified.path} at ${verified.path}`];
+          // The instruction file is read only from a verified folder, and only when not switched off.
+          if (!db.getConversation(id)?.ignoreInstructionFile) {
+            const file = detectWorkspaceInstructionFile(verified.path);
+            if (file) {
+              const limit = prefixBlockCharLimit(contextLength, MAX_INSTRUCTION_FILE_BYTES);
+              const content = file.content.length > limit ? `${file.content.slice(0, limit).trimEnd()}\n…` : file.content;
+              lines.push(`[Project instructions from ${file.name}] Follow these for work in this folder unless the user says otherwise.`, content);
+            }
+          }
+          workspaceContext = lines.join("\n");
+        } catch { /* The workspace tools report the problem when used. */ }
+      }
+      const memoryEnabled = settings.memoryEnabled !== false;
+      // Memory and the workflow index are frozen on the first turn, so the prompt prefix stays stable.
+      const promptState = db.getPromptState(id);
+      let memorySnapshot = promptState?.memorySnapshot ?? null;
+      let workflowSnapshot = promptState?.workflowSnapshot ?? null;
+      if (memorySnapshot === null || workflowSnapshot === null) {
+        memorySnapshot ??= renderMemorySnapshot(db.listMemories(), contextLength);
+        workflowSnapshot ??= renderWorkflowIndex(db.listWorkflows(), contextLength);
+        db.setPromptSnapshots(id, { memorySnapshot, workflowSnapshot });
       }
       const caps: AgentCapabilities = {
         imageAvailable: Boolean(imageRuntime),
@@ -1254,6 +1362,11 @@ export function createApiServer({
         browserPreviewAvailable: privileged && Boolean(browserPreview),
         deviceBridgeAvailable: privileged && Boolean(deviceBridge),
         subagentsAvailable: true,
+        memoryAvailable: memoryEnabled,
+        pastChatsAvailable: true,
+        workflowsAvailable: db.listWorkflows().length > 0,
+        planAvailable: true,
+        clarifyAvailable: true,
       };
       const tools = [...buildToolDefinitions(caps), ...buildOrchestratorToolDefinitions()];
       const historyMessages = savedMessages
@@ -1265,30 +1378,55 @@ export function createApiServer({
       let rawMessages: ChatCompletionInputMessage[] = historyMessages
         .map((message, index) => ({ role: message.role, content: promptContent(message, vision && index === latestUserIndex) }));
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}`);
-      const systemPrompt = [routed.systemGuidance, buildCapabilityGuidance(caps), settings.systemPrompt]
-        .map((s) => s.trim())
-        .filter(Boolean)
-        .join("\n\n");
-      if (systemPrompt) rawMessages.unshift({ role: "system", content: systemPrompt });
+      // Stable layer, then context, then the volatile routing hint. The summary and plan follow.
+      const systemPrompt = buildLayeredSystemPrompt({
+        capabilityGuidance: buildCapabilityGuidance(caps),
+        customInstructions: settings.systemPrompt,
+        memorySnapshot: memoryEnabled ? memorySnapshot : "",
+        workflowIndex: workflowSnapshot,
+        workspaceContext,
+        routingHint: routingHintFrom(routed.systemGuidance),
+      });
+      rawMessages.unshift({ role: "system", content: systemPrompt });
+      // An edited or regenerated turn starts without the old checklist; a finished one is dropped.
+      if (regenerate || editMessageId !== undefined) activePlans.delete(id);
+      const carriedPlan = activePlans.get(id);
+      if (carriedPlan && carriedPlan.every((step) => step.status === "done" || step.status === "skipped")) activePlans.delete(id);
+      let thrash = compactionThrash.get(id);
+      if (!thrash) compactionThrash.set(id, thrash = createThrashState());
+      beginCompactionTurn(thrash);
       try {
         const compaction = await compactHistoryIfNeeded({
           messages: rawMessages,
           keys: historyKeys,
           contextLength,
-          cache: compactionCache.get(id),
+          cache: db.getPromptState(id)?.compaction ?? undefined,
+          thrash,
+          activePlan: activePlans.get(id),
           summarize: (transcript) => summarizeHistory(transcript, model, signal),
         });
         rawMessages = compaction.messages;
-        if (compaction.cache) compactionCache.set(id, compaction.cache);
-        else compactionCache.delete(id);
+        db.setCompaction(id, compaction.cache ?? null);
         if (compaction.compacted) send({ type: "context_compacted", ...compaction.compacted });
       } catch {
         // A failed summary falls back to plain trimming; the turn still runs.
         if (signal.aborted) throw new Error("Stopped.");
       }
+      const planState: { steps: PlanStep[] } = { steps: activePlans.get(id) ?? [] };
+      const systemWithSummary = typeof rawMessages[0]?.content === "string" ? rawMessages[0].content : systemPrompt;
+      let renderedPlan = "";
+      /** The plan sits at the very end of the system prompt, so updating it never shifts the cached prefix. */
+      const applyPlanTail = (force = false) => {
+        const next = renderPlan(planState.steps);
+        if (!force && next === renderedPlan) return;
+        renderedPlan = next;
+        const content = next ? `${systemWithSummary}\n\n${next}` : systemWithSummary;
+        if (rawLoopMessages[0]?.role === "system") rawLoopMessages[0] = { role: "system", content };
+      };
       // Tool schemas are sent beside the messages, so leave room for them when tools are included.
       const toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
       let rawLoopMessages = rawMessages;
+      applyPlanTail(true);
       const generatedImages: GeneratedImage[] = [];
       const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {
         imageRuntime,
@@ -1315,6 +1453,24 @@ export function createApiServer({
         onPreviewUpdated: (snapshot: BrowserPreviewSnapshot) => send({ type: "preview_updated", snapshot }),
         onImageStatus: (status) => send({ type: "image_status", ...status }),
         onImageGenerated: (image) => send({ type: "image_generated", image }),
+        memory: {
+          list: () => db.listMemories(),
+          add: (category, content) => db.addMemory(category, content),
+          update: (memoryId, content) => db.updateMemory(memoryId, content),
+          remove: (memoryId) => db.deleteMemory(memoryId),
+        },
+        onMemoryUpdated: (event) => send({ type: "memory_updated", ...event }),
+        searchPastChats: (query, limit) => db.searchMessages(query, { excludeConversationId: id, limit }),
+        readPastChat: (conversationId, messageId) => db.getMessageWindow(conversationId, messageId, 3),
+        findWorkflow: (name) => db.findWorkflowByName(name),
+        listWorkflowNames: () => db.listWorkflows().map((workflow) => workflow.name),
+        planState,
+        onPlanUpdated: (steps) => {
+          activePlans.set(id, steps);
+          applyPlanTail();
+          send({ type: "plan_updated", steps });
+        },
+        askUser: (question) => requestClarification(id, question, signal, send),
       };
       const orchestrator: OrchestratorDeps = {
         runtime,
@@ -1370,6 +1526,12 @@ export function createApiServer({
               send({ type: "content_delta", delta: chunk.delta });
             }
           });
+          // Over the compaction threshold mid-turn: stub stale tool output before trimming drops whole rounds.
+          const loopCost = rawLoopMessages.reduce((sum, message) => sum + messageTokenCost(message), 0) + toolReserve;
+          if (loopCost > contextLength * COMPACTION_THRESHOLD) {
+            const pruning = pruneOldToolResults(rawLoopMessages);
+            if (pruning.pruned) rawLoopMessages = pruning.messages;
+          }
           let roundMessages = trimMessagesToContext(rawLoopMessages, contextLength, roundTools ? toolReserve : 0);
           const roundResult = await useRuntime(async () => {
             try {
@@ -1611,17 +1773,26 @@ export function createApiServer({
       const { path } = await readBody(req);
       getConversation(id);
       if (path !== null && typeof path !== "string") throw new HttpError(400, "path must be a folder path or null.");
-      const workspace = path === null ? null : await inspectWorkspace(path);
+      const workspace: WorkspaceInfo | null = path === null ? null : await inspectWorkspace(path);
       if (closing) throw new HttpError(503, "Cloudless is shutting down.");
       getConversation(id);
       const pin = workspace ? pinOrConflict(workspace.path) : undefined;
       // Same tick as the update: deny waiting approvals and drop every grant for the old folder.
       resetWorkspaceAuthority(id);
       if (pin) workspacePins.set(id, pin);
+      const conversation = db.updateConversation(id, { workspacePath: workspace?.path ?? null, workspaceIdentity: pin?.key ?? null });
       return json(res, {
-        conversation: db.updateConversation(id, { workspacePath: workspace?.path ?? null, workspaceIdentity: pin?.key ?? null }),
-        workspace,
+        conversation,
+        workspace: workspace ? { ...workspace, ignoreInstructionFile: Boolean(conversation?.ignoreInstructionFile) } : null,
       });
+    }
+    if (req.method === "GET" && action === undefined) {
+      const linked = getConversation(id).workspacePath;
+      if (!linked) return json(res, { workspace: null });
+      let workspacePath: string;
+      try { workspacePath = currentWorkspace(id).path; }
+      catch (error) { throw new HttpError(409, errorMessage(error)); }
+      return json(res, { workspace: await workspaceInfoFor(id, workspacePath) });
     }
     const read = req.method === "GET" && (action === "tree" || action === "file" || action === "git");
     const write = req.method === "POST" && (action === "apply" || action === "undo");
@@ -1634,7 +1805,7 @@ export function createApiServer({
     catch (error) { throw new HttpError(409, errorMessage(error)); }
     if (action === "tree") {
       const entries = await listWorkspaceTree(workspacePath);
-      const workspace = await inspectWorkspace(workspacePath);
+      const workspace = await workspaceInfoFor(id, workspacePath);
       if (workspace.path !== workspacePath) throw new HttpError(409, "The workspace folder has moved. Link it again.");
       return json(res, { workspace, entries });
     }
@@ -1885,8 +2056,28 @@ export function createApiServer({
       if (!pending || pending.conversationId !== approvalRoute[1]) {
         throw new HttpError(404, "This approval is no longer waiting.");
       }
+      // The approval stays pending, so the user can still allow it once or deny it.
+      if (decision === "allow_session" && pending.highRisk) {
+        throw new HttpError(400, "High-risk commands must be approved one at a time.");
+      }
       pending.settle(decision);
       return json(res, { ok: true, decision });
+    }
+    // Answering a question is not a host capability, so this route is not privileged.
+    const clarifyRoute = /^\/api\/conversations\/([^/]+)\/clarify\/([^/]+)$/.exec(route);
+    if (clarifyRoute?.[1] && clarifyRoute[2] && method === "POST") {
+      const raw = optionalString(await readBody(req), "answer");
+      const answer = raw?.replace(/\s+/g, " ").trim() ?? "";
+      if (!answer) throw new HttpError(400, "answer is required.");
+      if (answer.length > 2_000) throw new HttpError(400, "answer must be at most 2000 characters.");
+      const pending = pendingClarifications.get(clarifyRoute[2]);
+      if (!pending || pending.conversationId !== clarifyRoute[1]) {
+        throw new HttpError(404, "This question is no longer waiting.");
+      }
+      const option = pending.options.find((item) => item.label.toLowerCase() === answer.toLowerCase());
+      if (!option && !pending.allowCustom) throw new HttpError(400, "Choose one of the offered options.");
+      pending.settle(option?.label ?? answer);
+      return json(res, { ok: true });
     }
     const visualFrameRoute = /^\/visual-frame\/([a-f0-9]{32})$/.exec(route);
     if (visualFrameRoute?.[1] && (method === "GET" || method === "HEAD")) {
@@ -2043,12 +2234,14 @@ export function createApiServer({
           const title = optionalString(body, "title")?.trim();
           const modelId = optionalString(body, "modelId");
           const pinned = optionalBoolean(body, "pinned");
+          const ignoreInstructionFile = optionalBoolean(body, "ignoreInstructionFile");
           if (title === "") throw new HttpError(400, "A title is required.");
           if (modelId !== undefined && modelId !== "auto") selectedModel(modelId);
           return json(res, db.updateConversation(id, {
             ...(title === undefined ? {} : { title }),
             ...(modelId === undefined ? {} : { modelId }),
             ...(pinned === undefined ? {} : { pinned }),
+            ...(ignoreInstructionFile === undefined ? {} : { ignoreInstructionFile }),
           }));
         }
         if (method === "DELETE") {
@@ -2072,6 +2265,50 @@ export function createApiServer({
           }
           return json(res, { ok: true });
         }
+      }
+    }
+    if (route === "/api/memory") {
+      if (method === "GET") return json(res, db.getMemorySnapshot(db.getSettings().memoryEnabled !== false));
+      if (method === "POST") {
+        const body = await readBody(req);
+        if (!isMemoryCategory(body.category)) throw new HttpError(400, 'category must be "preferences" or "notes".');
+        return json(res, db.addMemory(body.category, validateMemoryContent(body.content)), 201);
+      }
+    }
+    const memoryRoute = /^\/api\/memory\/([^/]+)$/.exec(route);
+    if (memoryRoute?.[1]) {
+      const memoryId = memoryRoute[1];
+      if (method === "PATCH") {
+        const content = validateMemoryContent((await readBody(req)).content);
+        const updated = db.updateMemory(memoryId, content);
+        if (!updated) throw new HttpError(404, "Memory not found.");
+        return json(res, updated.entry);
+      }
+      if (method === "DELETE") {
+        if (!db.deleteMemory(memoryId)) throw new HttpError(404, "Memory not found.");
+        return json(res, { ok: true });
+      }
+    }
+    if (route === "/api/workflows") {
+      if (method === "GET") return json(res, db.listWorkflows());
+      if (method === "POST") return json(res, db.createWorkflow(await readBody(req)), 201);
+    }
+    const workflowRoute = /^\/api\/workflows\/([^/]+)$/.exec(route);
+    if (workflowRoute?.[1]) {
+      const workflowId = workflowRoute[1];
+      if (method === "GET") {
+        const workflow = db.getWorkflow(workflowId);
+        if (!workflow) throw new HttpError(404, "Workflow not found.");
+        return json(res, workflow);
+      }
+      if (method === "PATCH") {
+        const workflow = db.updateWorkflow(workflowId, await readBody(req));
+        if (!workflow) throw new HttpError(404, "Workflow not found.");
+        return json(res, workflow);
+      }
+      if (method === "DELETE") {
+        if (!db.deleteWorkflow(workflowId)) throw new HttpError(404, "Workflow not found.");
+        return json(res, { ok: true });
       }
     }
     if (route === "/api/settings") {
@@ -2105,6 +2342,8 @@ export function createApiServer({
         if (localApiEnabled !== undefined) patch.localApiEnabled = localApiEnabled;
         const webAccessEnabled = optionalBoolean(body, "webAccessEnabled");
         if (webAccessEnabled !== undefined) patch.webAccessEnabled = webAccessEnabled;
+        const memoryEnabled = optionalBoolean(body, "memoryEnabled");
+        if (memoryEnabled !== undefined) patch.memoryEnabled = memoryEnabled;
         if (body.temperature !== undefined) {
           const temp = body.temperature;
           if (typeof temp !== "number" || !Number.isFinite(temp) || temp < 0 || temp > 2) {
@@ -2160,7 +2399,8 @@ export function createApiServer({
 
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000, connectionsCheckingInterval: 5_000 }, (req, res) => {
     const task = handle(req, res).catch((error) => {
-      const status = error instanceof HttpError || error instanceof WorkspaceError ? error.status
+      const status = error instanceof HttpError || error instanceof WorkspaceError ||
+          error instanceof MemoryValidationError || error instanceof StoreValidationError ? error.status
         : error instanceof WorkspaceChangedError ? 409 : 500;
       if (status === 500 && !res.destroyed) console.error("Cloudless request failed:", errorMessage(error));
       if (res.destroyed || res.writableEnded) return;
@@ -2188,6 +2428,7 @@ export function createApiServer({
     async closeAll() {
       closing = true;
       for (const pending of [...pendingApprovals.values()]) pending.settle("deny");
+      for (const pending of [...pendingClarifications.values()]) pending.settle(null);
       stopEventBroadcasts();
       eventClients.clear();
       for (const controller of controllers) controller.abort();

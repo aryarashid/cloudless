@@ -178,7 +178,10 @@ export function useCloudless() {
   }, []);
 
   const updateConversation = useCallback(
-    async (conversationId: string, patch: { title?: string; pinned?: boolean; modelId?: string }) => {
+    async (
+      conversationId: string,
+      patch: { title?: string; pinned?: boolean; modelId?: string; ignoreInstructionFile?: boolean },
+    ) => {
       patchConversation(conversationId, patch);
       try {
         const saved = await api.updateConversation(conversationId, patch);

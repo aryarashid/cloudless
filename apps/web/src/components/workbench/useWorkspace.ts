@@ -1,4 +1,4 @@
-import type { WorkspaceEntry, WorkspaceGitStatus } from "@cloudless/shared";
+import type { WorkspaceEntry, WorkspaceGitStatus, WorkspaceInfo } from "@cloudless/shared";
 import { useCallback, useEffect, useState } from "react";
 
 import { api, isAbortError } from "~/lib/api";
@@ -8,6 +8,8 @@ export interface WorkspaceData {
   /** Every file and folder Cloudless may show, as a flat list of paths. */
   entries: WorkspaceEntry[];
   git: WorkspaceGitStatus | null;
+  /** What the server knows about the folder itself, such as an instruction file at its top. */
+  info: WorkspaceInfo | null;
   loading: boolean;
   error: string | null;
   /** Reads the folder again, for example after a file was applied to it. */
@@ -20,6 +22,7 @@ const EMPTY: WorkspaceEntry[] = [];
 export function useWorkspace(conversationId: string | null, path: string | null, active: boolean): WorkspaceData {
   const [entries, setEntries] = useState<WorkspaceEntry[]>(EMPTY);
   const [git, setGit] = useState<WorkspaceGitStatus | null>(null);
+  const [info, setInfo] = useState<WorkspaceInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
@@ -29,6 +32,7 @@ export function useWorkspace(conversationId: string | null, path: string | null,
   useEffect(() => {
     setEntries(EMPTY);
     setGit(null);
+    setInfo(null);
     setError(null);
   }, [conversationId, path]);
 
@@ -37,15 +41,16 @@ export function useWorkspace(conversationId: string | null, path: string | null,
     const controller = new AbortController();
     setLoading(true);
     void Promise.all([
-      api.getWorkspaceTree(conversationId, controller.signal),
+      api.getWorkspace(conversationId, controller.signal),
       // A folder without Git is fine. Its files are still listed.
       api.getWorkspaceGit(conversationId, controller.signal).catch((cause: unknown) => {
         if (isAbortError(cause)) throw cause;
         return null;
       }),
     ])
-      .then(([tree, status]) => {
-        setEntries(tree);
+      .then(([folder, status]) => {
+        setEntries(folder.entries);
+        setInfo(folder.info);
         setGit(status);
         setError(null);
       })
@@ -59,7 +64,7 @@ export function useWorkspace(conversationId: string | null, path: string | null,
     return () => controller.abort();
   }, [conversationId, path, active, version]);
 
-  return { entries, git, loading, error, refresh };
+  return { entries, git, info, loading, error, refresh };
 }
 
 /** The last part of a path, on either kind of separator. */

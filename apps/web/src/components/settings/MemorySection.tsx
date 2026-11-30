@@ -1,0 +1,347 @@
+import type { AppSettings, MemoryCategory, MemoryEntry, MemorySnapshot } from "@cloudless/shared";
+import { PencilIcon, PlusIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+
+import { Button } from "~/components/ui/button";
+import { IconButton } from "~/components/ui/icon-button";
+import { Spinner } from "~/components/ui/spinner";
+import { Switch } from "~/components/ui/switch";
+import { api, isAbortError } from "~/lib/api";
+import { MEMORY_SECTIONS, memoryMeter } from "~/lib/memory";
+import { showError, showToast } from "~/lib/toast";
+import { cn, errorMessage } from "~/lib/utils";
+
+import { Card } from "./pieces";
+
+const DRAFT_MAX_HEIGHT = 160;
+
+/** A small box for writing one memory. Return saves, Escape puts it away. */
+function MemoryDraft({
+  label,
+  initial = "",
+  placeholder,
+  busy,
+  over,
+  onChange,
+  onSave,
+  onCancel,
+}: {
+  label: string;
+  initial?: string;
+  placeholder?: string;
+  busy: boolean;
+  /** What is typed would not fit, so it cannot be saved yet. */
+  over: boolean;
+  /** Reports each keystroke, so the meter above can count along. */
+  onChange: (value: string) => void;
+  onSave: (value: string) => void;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const text = value.trim();
+  const canSave = text.length > 0 && text !== initial.trim() && !over && !busy;
+
+  useEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    element.focus({ preventScroll: true });
+    element.setSelectionRange(element.value.length, element.value.length);
+  }, []);
+
+  useLayoutEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, DRAFT_MAX_HEIGHT)}px`;
+    element.style.overflowY = element.scrollHeight > DRAFT_MAX_HEIGHT ? "auto" : "hidden";
+  }, [value]);
+
+  return (
+    <div className="px-3.5 py-2.5">
+      <textarea
+        aria-invalid={over || undefined}
+        aria-label={label}
+        className={cn(
+          "scroll-quiet block w-full resize-none rounded-lg border bg-background px-2.5 py-1.5 text-foreground text-sm leading-relaxed outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-placeholder focus:ring-[3px]",
+          over ? "border-destructive/50 focus:ring-destructive/16" : "focus:border-ring focus:ring-ring/20",
+        )}
+        disabled={busy}
+        onChange={(event) => {
+          setValue(event.target.value);
+          onChange(event.target.value);
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Escape") {
+            // Only this box closes. Settings stays open.
+            event.preventDefault();
+            event.stopPropagation();
+            onCancel();
+          } else if (event.key === "Enter" && !event.shiftKey) {
+            event.preventDefault();
+            if (canSave) onSave(text);
+          }
+        }}
+        placeholder={placeholder}
+        ref={field}
+        rows={1}
+        value={value}
+      />
+      <div className="mt-2 flex items-center justify-end gap-1.5">
+        {over && <p className="me-auto text-destructive-foreground text-xs">That's more than fits here. Shorten it a little.</p>}
+        <Button disabled={busy} onClick={onCancel} size="xs" variant="ghost">
+          Cancel
+        </Button>
+        <Button disabled={!canSave} onClick={() => onSave(text)} size="xs">
+          {busy && <Spinner size="xs" />}
+          Save
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** What is open for writing in one list: a new entry, or one being reworded. */
+type Editing = { kind: "new" } | { kind: "entry"; id: string } | null;
+
+function MemoryList({
+  category,
+  title,
+  hint,
+  placeholder,
+  snapshot,
+  onChanged,
+}: {
+  category: MemoryCategory;
+  title: string;
+  hint: string;
+  placeholder: string;
+  snapshot: MemorySnapshot;
+  /** Something was saved or removed, so the whole of memory is read again. */
+  onChanged: () => Promise<void>;
+}) {
+  const entries = category === "preferences" ? snapshot.preferences : snapshot.notes;
+  const [editing, setEditing] = useState<Editing>(null);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const edited = editing?.kind === "entry" ? entries.find((entry) => entry.id === editing.id) : undefined;
+  const meter = memoryMeter(snapshot, category, editing ? draft : "", edited);
+
+  const close = () => {
+    setEditing(null);
+    setDraft("");
+  };
+
+  const run = async (change: () => Promise<void>, failure: string): Promise<boolean> => {
+    setBusy(true);
+    try {
+      await change();
+      await onChanged();
+      return true;
+    } catch (error) {
+      showError(errorMessage(error, failure));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async (text: string) => {
+    const ok = edited
+      ? await run(() => api.updateMemory(edited.id, text), "That couldn't be saved. Try again.")
+      : await run(() => api.addMemory(category, text), "That couldn't be saved. Try again.");
+    if (ok) close();
+  };
+
+  const remove = async (entry: MemoryEntry) => {
+    const ok = await run(() => api.deleteMemory(entry.id), "That couldn't be removed. Try again.");
+    if (!ok) return;
+    showToast("Removed from memory", {
+      action: {
+        label: "Undo",
+        onAction: () =>
+          void api
+            .addMemory(entry.category, entry.content)
+            .then(onChanged)
+            .catch((error: unknown) => showError(errorMessage(error, "That couldn't be put back."))),
+      },
+    });
+  };
+
+  return (
+    <section>
+      <div className="mb-2 flex items-baseline justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className="font-semibold text-foreground text-sm">{title}</h3>
+          <p className="text-muted-foreground text-xs leading-relaxed">{hint}</p>
+        </div>
+        <p
+          aria-label={`${meter.used.toLocaleString("en-US")} of ${meter.limit.toLocaleString("en-US")} characters used`}
+          aria-live="polite"
+          className={cn(
+            "shrink-0 font-mono text-[11px] tabular-nums transition-colors duration-150",
+            meter.over ? "text-destructive-foreground" : meter.near ? "text-warning-foreground" : "text-secondary-label",
+          )}
+        >
+          {meter.used.toLocaleString("en-US")} / {meter.limit.toLocaleString("en-US")}
+        </p>
+      </div>
+      <Card className="divide-y">
+        {entries.map((entry) =>
+          edited?.id === entry.id ? (
+            <MemoryDraft
+              busy={busy}
+              initial={entry.content}
+              key={entry.id}
+              label={`Edit: ${entry.content}`}
+              onCancel={close}
+              onChange={setDraft}
+              onSave={(text) => void save(text)}
+              over={meter.over}
+            />
+          ) : (
+            <div className="group/entry flex items-start gap-2 py-2 ps-3.5 pe-2" key={entry.id}>
+              <p className="min-w-0 flex-1 select-text whitespace-pre-wrap py-0.5 text-foreground text-sm leading-relaxed [overflow-wrap:anywhere]">
+                {entry.content}
+              </p>
+              <div className="flex shrink-0 items-center opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/entry:opacity-100">
+                <IconButton
+                  disabled={busy}
+                  label="Edit"
+                  onClick={() => {
+                    setEditing({ kind: "entry", id: entry.id });
+                    setDraft(entry.content);
+                  }}
+                  size="icon-xs"
+                  variant="ghost-muted"
+                >
+                  <PencilIcon />
+                </IconButton>
+                <IconButton
+                  disabled={busy}
+                  label="Remove"
+                  onClick={() => void remove(entry)}
+                  size="icon-xs"
+                  variant="ghost-destructive"
+                >
+                  <Trash2Icon />
+                </IconButton>
+              </div>
+            </div>
+          ),
+        )}
+        {editing?.kind === "new" ? (
+          <MemoryDraft
+            busy={busy}
+            label={`Add to ${title}`}
+            onCancel={close}
+            onChange={setDraft}
+            onSave={(text) => void save(text)}
+            over={meter.over}
+            placeholder={placeholder}
+          />
+        ) : (
+          <button
+            className="flex h-9 w-full items-center gap-2 px-3.5 text-left text-muted-foreground text-sm outline-none transition-colors duration-150 hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60"
+            disabled={busy || meter.used >= meter.limit}
+            onClick={() => {
+              setEditing({ kind: "new" });
+              setDraft("");
+            }}
+            type="button"
+          >
+            <PlusIcon aria-hidden="true" className="size-3.5" />
+            {meter.used >= meter.limit ? "Full. Remove something to add more." : entries.length === 0 ? "Add the first one" : "Add"}
+          </button>
+        )}
+      </Card>
+    </section>
+  );
+}
+
+/**
+ * What Cloudless remembers between chats, laid out to read and change in plain words: a switch for
+ * the whole thing, then two short lists with a count of how full each one is.
+ */
+export function MemorySection({
+  settings,
+  onUpdate,
+}: {
+  settings: AppSettings;
+  onUpdate: (patch: Partial<AppSettings>) => Promise<void> | void;
+}) {
+  const [snapshot, setSnapshot] = useState<MemorySnapshot | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+
+  const load = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      const next = await api.getMemory(controller.signal);
+      if (controller.signal.aborted) return;
+      setSnapshot(next);
+      setProblem(null);
+    } catch (error) {
+      if (isAbortError(error) || controller.signal.aborted) return;
+      setProblem(errorMessage(error, "Memory couldn't be opened."));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    return () => request.current?.abort();
+  }, [load]);
+
+  // The setting is the switch itself. Until it has been set, what the server reports stands.
+  const enabled = settings.memoryEnabled ?? snapshot?.enabled ?? true;
+
+  return (
+    <div className="space-y-7">
+      <Card>
+        <label className="flex cursor-pointer items-center gap-3 px-3.5 py-3">
+          <span className="min-w-0 flex-1">
+            <span className="block text-foreground text-sm">Remember between chats</span>
+            <span className="block text-pretty text-muted-foreground text-xs leading-relaxed">
+              Cloudless keeps a few short notes about you and your work, so you don't have to repeat yourself.
+              They never leave this computer.
+            </span>
+          </span>
+          <Switch checked={enabled} onCheckedChange={(checked) => void onUpdate({ memoryEnabled: checked })} />
+        </label>
+      </Card>
+
+      {snapshot ? (
+        <>
+          {!enabled && (
+            <p className="-mt-3 px-0.5 text-muted-foreground text-xs leading-relaxed">
+              Memory is off. Nothing below is used in your chats and nothing new is added, but it's kept for when
+              you turn it back on.
+            </p>
+          )}
+          {MEMORY_SECTIONS.map((section) => (
+            <MemoryList key={section.category} onChanged={load} snapshot={snapshot} {...section} />
+          ))}
+          <p className="px-0.5 text-muted-foreground text-xs leading-relaxed">
+            Cloudless adds to these as you chat and tells you each time, with a way to undo it. A change takes
+            effect in your next new chat.
+          </p>
+        </>
+      ) : problem ? (
+        <div className="flex flex-col items-center gap-3 pt-6 text-center">
+          <p className="text-muted-foreground text-sm">{problem}</p>
+          <Button onClick={() => void load()} size="sm" variant="outline">
+            <RotateCwIcon />
+            Try again
+          </Button>
+        </div>
+      ) : (
+        <div className="flex justify-center pt-8">
+          <Spinner size="lg" tone="muted" />
+        </div>
+      )}
+    </div>
+  );
+}

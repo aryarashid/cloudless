@@ -34,6 +34,7 @@ import {
   cleanTitle,
   errorMessageFrom,
   getFreePort,
+  InferenceWatchdog,
   lastLines,
   ThinkStreamParser,
 } from "./llamaRuntime.js";
@@ -818,8 +819,9 @@ export class MlxRuntime extends EventEmitter {
       }
     };
 
+    const watchdog = new InferenceWatchdog(options.signal);
     try {
-      const response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+      const response = await watchdog.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
         body: JSON.stringify({
@@ -835,7 +837,6 @@ export class MlxRuntime extends EventEmitter {
             ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
             : {}),
         }),
-        signal: options.signal,
       });
       if (!response.ok || !response.body) {
         const text = await response.text().catch(() => "");
@@ -847,6 +848,7 @@ export class MlxRuntime extends EventEmitter {
       let done = false;
       let sawFinish = false;
       for await (const raw of response.body as unknown as AsyncIterable<Uint8Array>) {
+        if (raw.byteLength) watchdog.receivedBytes();
         pending += decoder.decode(raw, { stream: true });
         let newline: number;
         while ((newline = pending.indexOf("\n")) !== -1) {
@@ -893,15 +895,23 @@ export class MlxRuntime extends EventEmitter {
         }
         if (done) break;
       }
+      watchdog.signal.throwIfAborted();
       flushContent();
       if (!sawFinish) aborted = true;
     } catch (error) {
+      if (watchdog.stallError) {
+        // A model switch may already have replaced the worker for this turn.
+        if (this.server === server) await this.stop();
+        throw watchdog.stallError;
+      }
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
         flushContent();
         aborted = true;
         return finish();
       }
       throw error;
+    } finally {
+      watchdog.clear();
     }
     return finish();
   }

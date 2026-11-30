@@ -3,13 +3,16 @@ import type {
   ChatAttachment,
   ChatMessage,
   ChatStreamEvent,
+  ClarifyQuestionRequest,
   GeneratedImage,
+  MemoryEntry,
+  PlanStep,
   SubagentUpdate,
   ToolApprovalRequest,
 } from "@cloudless/shared";
 import { useSyncExternalStore } from "react";
 
-import { api, isAbortError } from "./api";
+import { api, ApiError, isAbortError } from "./api";
 import { mergeAttachments, mergeProblems } from "./attachments";
 import { rememberPreview } from "./preview";
 import { errorMessage } from "./utils";
@@ -64,7 +67,23 @@ export interface StreamState {
   subagents: SubagentUpdate[];
   /** Set once older messages were summarized to make room during this turn. */
   compaction: ContextCompaction | null;
+  /** The steps the reply set out for itself, as it last reported them. */
+  planSteps: PlanStep[];
+  /** A question the reply stopped to ask. It waits here until the person answers. */
+  pendingClarify: ClarifyQuestionRequest | null;
+  /** What the reply chose to remember or forget during this turn, in order. */
+  memoryEvents: MemoryEvent[];
   stopping: boolean;
+}
+
+/** One change the reply made to what Cloudless remembers. */
+export interface MemoryEvent {
+  action: "add" | "patch" | "remove";
+  entry: MemoryEntry;
+  /** What the entry said before it was changed. */
+  previousContent?: string;
+  /** The person took the change back. */
+  undone?: boolean;
 }
 
 export interface ContextCompaction {
@@ -76,6 +95,8 @@ export interface ContextCompaction {
 export interface TurnNotes {
   subagents: SubagentUpdate[];
   compaction: ContextCompaction | null;
+  planSteps: PlanStep[];
+  memoryEvents: MemoryEvent[];
 }
 
 /** A message written while a reply was still arriving. It is sent the moment that reply finishes. */
@@ -406,6 +427,9 @@ async function deliver(
       pendingApprovals: [],
       subagents: [],
       compaction: null,
+      planSteps: [],
+      pendingClarify: null,
+      memoryEvents: [],
       stopping: false,
     },
   });
@@ -535,6 +559,41 @@ async function deliver(
           });
         }
         break;
+      case "plan_updated":
+        // Each report is the whole plan as it now stands, so it replaces the last one.
+        patchStream(conversationId, { planSteps: readPlanSteps(event.steps) });
+        break;
+      case "clarify_required":
+        if (event.request?.id && typeof event.request.question === "string") {
+          patchStream(conversationId, {
+            pendingClarify: {
+              ...event.request,
+              options: Array.isArray(event.request.options)
+                ? event.request.options.filter((option) => typeof option?.label === "string" && option.label.trim())
+                : [],
+            },
+          });
+        }
+        break;
+      case "clarify_resolved":
+        dropClarify(conversationId, event.requestId);
+        break;
+      case "memory_updated": {
+        const current = getSession(conversationId).stream;
+        if (current && event.entry?.id && typeof event.entry.content === "string") {
+          patchStream(conversationId, {
+            memoryEvents: [
+              ...current.memoryEvents,
+              {
+                action: event.action === "patch" || event.action === "remove" ? event.action : "add",
+                entry: event.entry,
+                ...(typeof event.previousContent === "string" ? { previousContent: event.previousContent } : {}),
+              },
+            ],
+          });
+        }
+        break;
+      }
       case "image_status":
         patchStream(conversationId, {
           phase: "imaging",
@@ -586,6 +645,8 @@ async function deliver(
       }
       case "error":
         outcome.failure = asText(event.error, REPLY_FAILED);
+        // A reply that failed is no longer waiting on an answer.
+        patchStream(conversationId, { pendingClarify: null });
         break;
       default:
         break;
@@ -653,12 +714,43 @@ async function deliver(
 }
 
 function turnNotesOf(stream: StreamState): TurnNotes | null {
-  if (stream.subagents.length === 0 && !stream.compaction) return null;
+  if (
+    stream.subagents.length === 0 &&
+    !stream.compaction &&
+    stream.planSteps.length === 0 &&
+    stream.memoryEvents.length === 0
+  ) {
+    return null;
+  }
   // A helper still marked as running when the reply ended did not report back. It is not left spinning.
   const subagents = stream.subagents.map((entry) =>
     entry.status === "running" ? { ...entry, status: "done" as const } : entry,
   );
-  return { subagents, compaction: stream.compaction };
+  return {
+    subagents,
+    compaction: stream.compaction,
+    planSteps: stream.planSteps,
+    memoryEvents: stream.memoryEvents,
+  };
+}
+
+const PLAN_STATUSES: ReadonlySet<string> = new Set(["pending", "in_progress", "done", "skipped"]);
+
+/** The plan as the server sent it, without anything that could not be shown as a step. */
+function readPlanSteps(value: unknown): PlanStep[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry: unknown, index) => {
+    if (!entry || typeof entry !== "object") return [];
+    const step = entry as Partial<PlanStep>;
+    if (typeof step.label !== "string" || !step.label.trim()) return [];
+    return [
+      {
+        id: typeof step.id === "string" && step.id ? step.id : `step-${index + 1}`,
+        label: step.label.trim(),
+        status: typeof step.status === "string" && PLAN_STATUSES.has(step.status) ? step.status : "pending",
+      },
+    ];
+  });
 }
 
 // ─────────────────────────────────── Queue ───────────────────────────────────
@@ -760,6 +852,20 @@ export function sendQueued(conversationId: string): void {
 
 export type ApprovalDecision = "allow" | "allow_session" | "deny";
 
+/**
+ * The answers a request may be given. Something that could do lasting damage is allowed one time
+ * or not at all: it is never waved through for the rest of the chat.
+ */
+export function approvalDecisions(approval: Pick<ToolApprovalRequest, "highRisk">): ApprovalDecision[] {
+  return approval.highRisk === true ? ["allow", "deny"] : ["allow", "allow_session", "deny"];
+}
+
+/** Why a request deserves a second look, in plain words. Null for an ordinary one. */
+export function highRiskNote(approval: Pick<ToolApprovalRequest, "highRisk" | "highRiskReason">): string | null {
+  if (approval.highRisk !== true) return null;
+  return approval.highRiskReason?.trim() || "High-risk command";
+}
+
 function dropApproval(conversationId: string, approvalId: string): void {
   const { stream } = getSession(conversationId);
   if (!stream || !stream.pendingApprovals.some((entry) => entry.id === approvalId)) return;
@@ -774,8 +880,103 @@ export async function resolveApproval(
   approvalId: string,
   decision: ApprovalDecision,
 ): Promise<void> {
-  await api.resolveApproval(conversationId, approvalId, decision);
+  const approval = getSession(conversationId).stream?.pendingApprovals.find((entry) => entry.id === approvalId);
+  // Whatever was clicked, a high-risk request is only ever allowed this one time.
+  const answer = approval && !approvalDecisions(approval).includes(decision) ? "allow" : decision;
+  await api.resolveApproval(conversationId, approvalId, answer);
   dropApproval(conversationId, approvalId);
+}
+
+// ───────────────────────────── Clarifying questions ─────────────────────────────
+
+function dropClarify(conversationId: string, requestId: string): void {
+  const { stream } = getSession(conversationId);
+  if (stream?.pendingClarify?.id === requestId) patchStream(conversationId, { pendingClarify: null });
+}
+
+/** Answers a question the reply stopped to ask. The card goes away once the server has the answer. */
+export async function answerClarification(conversationId: string, requestId: string, answer: string): Promise<void> {
+  await api.answerClarification(conversationId, requestId, answer);
+  dropClarify(conversationId, requestId);
+}
+
+// ──────────────────────────────────── Memory ────────────────────────────────────
+
+const sameMemoryEvent = (
+  event: MemoryEvent,
+  entryId: string,
+  action: MemoryEvent["action"],
+  previousContent: string | undefined,
+): boolean =>
+  !event.undone &&
+  event.entry.id === entryId &&
+  event.action === action &&
+  // One entry can be rewritten twice in a turn. What it said before tells the two changes apart.
+  (previousContent === undefined || event.previousContent === previousContent);
+
+/** Finds a change still standing, in the reply being written or behind one already finished. */
+function findMemoryEvent(
+  session: ChatSession,
+  entryId: string,
+  action: MemoryEvent["action"],
+  previousContent: string | undefined,
+): MemoryEvent | undefined {
+  const match = (event: MemoryEvent) => sameMemoryEvent(event, entryId, action, previousContent);
+  const live = session.stream?.memoryEvents.find(match);
+  if (live) return live;
+  for (const notes of Object.values(session.turnNotes)) {
+    const found = notes.memoryEvents.find(match);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function markMemoryUndone(conversationId: string, target: MemoryEvent): void {
+  const session = getSession(conversationId);
+  const mark = (events: MemoryEvent[]) => events.map((event) => (event === target ? { ...event, undone: true } : event));
+  if (session.stream?.memoryEvents.includes(target)) {
+    patchStream(conversationId, { memoryEvents: mark(session.stream.memoryEvents) });
+    return;
+  }
+  for (const [messageId, notes] of Object.entries(session.turnNotes)) {
+    if (!notes.memoryEvents.includes(target)) continue;
+    // Only this reply's notes change, so every other message keeps what it was already showing.
+    setSession(conversationId, {
+      turnNotes: { ...session.turnNotes, [messageId]: { ...notes, memoryEvents: mark(notes.memoryEvents) } },
+    });
+    return;
+  }
+}
+
+/**
+ * Takes back something a reply chose to remember. A new entry is removed, a rewritten one gets its
+ * old words back, and a forgotten one is remembered again. The chip is marked once that has landed.
+ */
+export async function undoMemoryUpdate(
+  conversationId: string,
+  entryId: string,
+  action: MemoryEvent["action"],
+  previousContent?: string,
+): Promise<void> {
+  const target = findMemoryEvent(getSession(conversationId), entryId, action, previousContent);
+  if (action === "add") {
+    try {
+      await api.deleteMemory(entryId);
+    } catch (error) {
+      // Already gone, for example removed in Settings. That is what undoing asked for.
+      if (!(error instanceof ApiError) || error.status !== 404) throw error;
+    }
+  } else if (action === "patch") {
+    const before = previousContent ?? target?.previousContent;
+    if (typeof before !== "string") throw new Error("There's no earlier wording to go back to.");
+    await api.updateMemory(entryId, before);
+  } else {
+    if (!target) throw new Error("That can't be brought back from here.");
+    await api.addMemory(target.entry.category, previousContent ?? target.previousContent ?? target.entry.content);
+  }
+  // The store may have moved on while the request was away, so the change is looked up again.
+  const current = findMemoryEvent(getSession(conversationId), entryId, action, previousContent);
+  if (current) markMemoryUndone(conversationId, current);
 }
 
 /** After an interrupted reply, adopt the server's saved copy when it has caught up. */
@@ -797,7 +998,8 @@ async function reconcile(conversationId: string): Promise<void> {
 export function stopGeneration(conversationId: string): void {
   const { stream } = getSession(conversationId);
   if (!stream || stream.stopping) return;
-  patchStream(conversationId, { stopping: true });
+  // A stopped reply is no longer waiting on an answer.
+  patchStream(conversationId, { stopping: true, pendingClarify: null });
   const controller = controllers.get(conversationId);
   void api.stopConversation(conversationId).catch(() => controller?.abort());
   // The server normally ends the stream with `done`. If it does not, close it from here.

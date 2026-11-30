@@ -1,0 +1,258 @@
+import type { SavedWorkflow } from "@cloudless/shared";
+import { ChevronRightIcon, PencilIcon, PlusIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { Button } from "~/components/ui/button";
+import { Spinner } from "~/components/ui/spinner";
+import { WorkflowFields } from "~/components/workflows/WorkflowFields";
+import { api, isAbortError, type WorkflowDraft } from "~/lib/api";
+import { showError, showToast } from "~/lib/toast";
+import { cn, errorMessage } from "~/lib/utils";
+import { checkWorkflow } from "~/lib/workflows";
+
+import { Card } from "./pieces";
+
+const BLANK: WorkflowDraft = { name: "", description: "", instructions: "" };
+
+/** The form for a new workflow or one being changed, with its own Save and Cancel. */
+function WorkflowEditor({
+  initial,
+  saveLabel,
+  onSave,
+  onCancel,
+}: {
+  initial: WorkflowDraft;
+  saveLabel: string;
+  /** Resolves once the workflow is saved. Rejects with a message that is safe to show. */
+  onSave: (draft: WorkflowDraft) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [draft, setDraft] = useState(initial);
+  const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  const save = () => {
+    if (saving) return;
+    const checked = checkWorkflow(draft);
+    if (checked.problem) {
+      setProblem(checked.problem);
+      return;
+    }
+    setSaving(true);
+    setProblem(null);
+    onSave(checked.draft).catch((error: unknown) => {
+      setSaving(false);
+      setProblem(errorMessage(error, "The workflow couldn't be saved. Try again."));
+    });
+  };
+
+  return (
+    <div
+      className="px-3.5 py-3"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        // Only the form closes. Settings stays open.
+        event.preventDefault();
+        event.stopPropagation();
+        if (!saving) onCancel();
+      }}
+    >
+      <WorkflowFields autoFocus disabled={saving} draft={draft} onChange={setDraft} onSubmit={save} />
+      <div className="mt-3 flex items-center justify-end gap-1.5">
+        <p aria-live="polite" className="me-auto min-w-0 text-destructive-foreground text-xs">
+          {problem}
+        </p>
+        <Button disabled={saving} onClick={onCancel} size="sm" variant="ghost">
+          Cancel
+        </Button>
+        <Button disabled={saving} onClick={save} size="sm">
+          {saving && <Spinner size="xs" />}
+          {saveLabel}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The workflows the person has saved: a name and a line about each, opening to show what it does,
+ * with a way to change it, remove it, or write a new one.
+ */
+export function WorkflowsSection() {
+  const [workflows, setWorkflows] = useState<SavedWorkflow[] | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  /** The id of the workflow being changed, or "new" while one is being written. */
+  const [editing, setEditing] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+
+  const load = useCallback(async () => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    try {
+      const next = await api.listWorkflows(controller.signal);
+      if (controller.signal.aborted) return;
+      setWorkflows(next);
+      setProblem(null);
+    } catch (error) {
+      if (isAbortError(error) || controller.signal.aborted) return;
+      setProblem(errorMessage(error, "Your workflows couldn't be opened."));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    return () => request.current?.abort();
+  }, [load]);
+
+  const create = async (draft: WorkflowDraft) => {
+    await api.createWorkflow(draft);
+    await load();
+    setEditing(null);
+  };
+
+  const update = async (workflow: SavedWorkflow, draft: WorkflowDraft) => {
+    await api.updateWorkflow(workflow.id, draft);
+    await load();
+    setEditing(null);
+  };
+
+  const remove = async (workflow: SavedWorkflow) => {
+    setRemoving(workflow.id);
+    try {
+      await api.deleteWorkflow(workflow.id);
+      await load();
+      const { name, description, instructions } = workflow;
+      showToast(`Deleted “${name}”`, {
+        action: {
+          label: "Undo",
+          onAction: () =>
+            void api
+              .createWorkflow({ name, description, instructions })
+              .then(load)
+              .catch((error: unknown) => showError(errorMessage(error, "That couldn't be put back."))),
+        },
+      });
+    } catch (error) {
+      showError(errorMessage(error, "That workflow couldn't be deleted. Try again."));
+    } finally {
+      setRemoving(null);
+    }
+  };
+
+  if (!workflows) {
+    return problem ? (
+      <div className="flex flex-col items-center gap-3 pt-10 text-center">
+        <p className="text-muted-foreground text-sm">{problem}</p>
+        <Button onClick={() => void load()} size="sm" variant="outline">
+          <RotateCwIcon />
+          Try again
+        </Button>
+      </div>
+    ) : (
+      <div className="flex justify-center pt-10">
+        <Spinner size="lg" tone="muted" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      <p className="text-pretty text-muted-foreground text-[0.8125rem] leading-relaxed">
+        Things you ask for often, saved so Cloudless can do them the same way again. Save one from any chat
+        with “Save as workflow”, or write one here.
+      </p>
+
+      <Card className="divide-y">
+        {workflows.length === 0 && editing !== "new" && (
+          <p className="px-3.5 py-6 text-center text-muted-foreground text-sm">No workflows saved yet.</p>
+        )}
+
+        {workflows.map((workflow) => {
+          if (editing === workflow.id) {
+            return (
+              <WorkflowEditor
+                initial={workflow}
+                key={workflow.id}
+                onCancel={() => setEditing(null)}
+                onSave={(draft) => update(workflow, draft)}
+                saveLabel="Save changes"
+              />
+            );
+          }
+          const open = openId === workflow.id;
+          const panelId = `workflow-${workflow.id}`;
+          return (
+            <div key={workflow.id}>
+              <button
+                aria-controls={open ? panelId : undefined}
+                aria-expanded={open}
+                className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                onClick={() => setOpenId(open ? null : workflow.id)}
+                type="button"
+              >
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 ease-snap",
+                    open && "rotate-90",
+                  )}
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium text-foreground text-sm">{workflow.name}</span>
+                  {workflow.description && (
+                    <span className="block truncate text-muted-foreground text-xs leading-relaxed">
+                      {workflow.description}
+                    </span>
+                  )}
+                </span>
+              </button>
+              {open && (
+                <div className="animate-fade px-3.5 pb-3 ps-[2.375rem]" id={panelId}>
+                  <p className="scroll-quiet max-h-56 select-text overflow-y-auto whitespace-pre-wrap rounded-lg border bg-inset px-3 py-2 text-[0.8125rem] text-foreground leading-relaxed [overflow-wrap:anywhere] [cursor:auto]">
+                    {workflow.instructions || "No steps written yet."}
+                  </p>
+                  <div className="mt-2 flex items-center gap-1.5">
+                    <Button
+                      disabled={removing !== null}
+                      onClick={() => setEditing(workflow.id)}
+                      size="xs"
+                      variant="outline"
+                    >
+                      <PencilIcon />
+                      Edit
+                    </Button>
+                    <Button
+                      disabled={removing !== null}
+                      onClick={() => void remove(workflow)}
+                      size="xs"
+                      variant="ghost-destructive"
+                    >
+                      {removing === workflow.id ? <Spinner size="xs" /> : <Trash2Icon />}
+                      Delete
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+        {editing === "new" ? (
+          <WorkflowEditor initial={BLANK} onCancel={() => setEditing(null)} onSave={create} saveLabel="Save workflow" />
+        ) : (
+          <button
+            className="flex h-9 w-full items-center gap-2 px-3.5 text-left text-muted-foreground text-sm outline-none transition-colors duration-150 hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            onClick={() => setEditing("new")}
+            type="button"
+          >
+            <PlusIcon aria-hidden="true" className="size-3.5" />
+            New workflow
+          </button>
+        )}
+      </Card>
+    </div>
+  );
+}

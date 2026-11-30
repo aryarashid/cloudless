@@ -3,7 +3,11 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type { AppSettings, ChatAttachment, ChatMessage, Conversation, GeneratedImage } from "@cloudless/shared";
+import type {
+  AppSettings, ChatAttachment, ChatMessage, Conversation, GeneratedImage, MemoryCategory, MemoryEntry, MemorySnapshot,
+  SavedWorkflow,
+} from "@cloudless/shared";
+import { MAX_MEMORY_ENTRY_CHARS, MEMORY_LIMITS, MemoryValidationError } from "../runtime/memoryGuard.js";
 
 type StoredSettings = AppSettings & { dismissedModelIds: string[] };
 
@@ -15,14 +19,37 @@ const defaultSettings: StoredSettings = {
   systemPrompt: "",
   localApiEnabled: false,
   webAccessEnabled: true,
+  memoryEnabled: true,
   temperature: 0.7,
   storageBudgetGB: 0,
   autoCleanupEnabled: true,
 };
 
-/** `workspaceIdentity` is server-only: it is stored but never returned with a conversation. */
-type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePreview"> & { workspaceIdentity?: string | null };
-type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinned" | "workspacePath">> & {
+/** A rolling summary of older turns, persisted so a restart never re-summarizes. */
+export interface StoredCompaction {
+  /** Keys of the history messages the summary covers, joined. Used as a prefix check. */
+  coveredKey: string;
+  coveredCount: number;
+  summary: string;
+}
+
+/** Server-only per-conversation prompt state. Never returned to clients. */
+export interface ConversationPromptState {
+  compaction: StoredCompaction | null;
+  /** Rendered personal memory frozen on the conversation's first turn. null = not captured yet. */
+  memorySnapshot: string | null;
+  /** Rendered workflow index frozen on the conversation's first turn. null = not captured yet. */
+  workflowSnapshot: string | null;
+}
+
+/** `workspaceIdentity` and the prompt state are server-only: stored but never returned with a conversation. */
+type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePreview"> & {
+  workspaceIdentity?: string | null;
+  compaction?: StoredCompaction | null;
+  memorySnapshot?: string | null;
+  workflowSnapshot?: string | null;
+};
+type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinned" | "workspacePath" | "ignoreInstructionFile">> & {
   /** Identity of the linked folder (path, device and inode). Cleared whenever the path changes without one. */
   workspaceIdentity?: string | null;
 };
@@ -30,30 +57,91 @@ type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinne
 type StoredMessage = ChatMessage & { clientMessageId?: string | null };
 type NewMessage = Pick<ChatMessage, "conversationId" | "role" | "content"> &
   Partial<Omit<ChatMessage, "conversationId" | "role" | "content">>;
-type JsonStore = { conversations: StoredConversation[]; messages: StoredMessage[]; settings: StoredSettings };
+type JsonStore = {
+  conversations: StoredConversation[];
+  messages: StoredMessage[];
+  settings: StoredSettings;
+  memories: MemoryEntry[];
+  workflows: SavedWorkflow[];
+};
+
+export class StoreValidationError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+export const MAX_WORKFLOWS = 50;
+export const WORKFLOW_LIMITS = Object.freeze({ name: 60, description: 160, instructions: 8_000 });
+
+/** One hit from searching past chats. */
+export interface MessageSearchHit {
+  conversationId: string;
+  conversationTitle: string;
+  messageId: string;
+  role: "user" | "assistant";
+  createdAt: number;
+  snippet: string;
+}
+
+export interface MessageWindow {
+  conversationId: string;
+  title: string;
+  messages: Array<Pick<ChatMessage, "id" | "role" | "content" | "createdAt">>;
+}
 
 function normalizeSettings(settings?: Partial<AppSettings>): StoredSettings {
   const ids = settings?.dismissedModelIds;
   return { ...defaultSettings, ...settings, dismissedModelIds: Array.isArray(ids) ? [...ids] : [] };
 }
-type ConversationRow = Omit<Conversation, "pinned" | "workspacePath"> & {
-  pinned: number; workspace_path: string | null; workspace_identity?: string | null;
+type ConversationRow = {
+  id: string; title: string; modelId: string; createdAt: number; updatedAt: number; pinned: number;
+  workspace_path: string | null; ignore_instruction_file?: number | null;
+  messageCount: number; lastMessagePreview: string;
 };
 type MessageRow = Omit<ChatMessage, "aborted" | "attachments" | "images"> & {
   aborted: number; attachments: string | null; images: string | null; client_message_id?: string | null;
 };
 type MessagePosition = { rowid: number; createdAt: number };
+type PromptStateRow = {
+  compaction_summary: string | null; compaction_covered_key: string | null; compaction_covered_count: number | null;
+  memory_snapshot: string | null; workflow_snapshot: string | null;
+};
 
 const conversationSelect = `
-  SELECT c.*,
+  SELECT c.id, c.title, c.modelId, c.createdAt, c.updatedAt, c.pinned, c.workspace_path, c.ignore_instruction_file,
     (SELECT count(*) FROM messages WHERE conversationId = c.id) AS messageCount,
     coalesce((SELECT content FROM messages WHERE conversationId = c.id
       ORDER BY createdAt DESC, rowid DESC LIMIT 1), '') AS lastMessagePreview
   FROM conversations c`;
 
+/** Builds the public conversation shape explicitly, so server-only columns never reach clients. */
+function publicConversation(
+  stored: Pick<StoredConversation, "id" | "title" | "modelId" | "createdAt" | "updatedAt" | "pinned" | "workspacePath" | "ignoreInstructionFile">,
+  messageCount: number,
+  lastMessagePreview: string,
+): Conversation {
+  return {
+    id: stored.id,
+    title: stored.title,
+    modelId: stored.modelId,
+    workspacePath: stored.workspacePath ?? null,
+    ignoreInstructionFile: Boolean(stored.ignoreInstructionFile),
+    createdAt: stored.createdAt,
+    updatedAt: stored.updatedAt,
+    pinned: Boolean(stored.pinned),
+    messageCount,
+    lastMessagePreview: preview(lastMessagePreview),
+  };
+}
+
 function fromConversationRow(row: unknown): Conversation {
-  const { workspace_path: workspacePath, workspace_identity: _identity, pinned, ...conversation } = row as ConversationRow;
-  return { ...conversation, workspacePath, pinned: Boolean(pinned), lastMessagePreview: preview(conversation.lastMessagePreview) };
+  const value = row as ConversationRow;
+  return publicConversation({
+    id: value.id, title: value.title, modelId: value.modelId, createdAt: value.createdAt, updatedAt: value.updatedAt,
+    pinned: Boolean(value.pinned), workspacePath: value.workspace_path,
+    ignoreInstructionFile: Boolean(value.ignore_instruction_file),
+  }, Number(value.messageCount), value.lastMessagePreview);
 }
 
 function fromMessageRow({ attachments, images, aborted, client_message_id: _clientId, ...row }: MessageRow): ChatMessage {
@@ -87,11 +175,68 @@ function loadSqlite(): typeof DatabaseSync | undefined {
   }
 }
 
+/**
+ * Turns free text into a safe FTS5 query: letter and digit runs only, each quoted as a prefix
+ * term and joined with AND. Quotes, operators and column filters (`C++`, `foo:bar`, `NEAR(`)
+ * can never reach the FTS parser. Returns null when no searchable term remains.
+ */
+export function buildFtsQuery(search: string): string | null {
+  const terms = search.normalize("NFKC").match(/[\p{L}\p{N}]+/gu)?.slice(0, 12) ?? [];
+  if (!terms.length) return null;
+  return terms.map((term) => `"${term.toLowerCase()}"*`).join(" ");
+}
+
+/** A short window of `content` around the first match of `needle`. */
+function substringSnippet(content: string, needle: string): string {
+  const flat = content.replace(/\s+/g, " ").trim();
+  const at = flat.toLowerCase().indexOf(needle);
+  const start = Math.max(0, at - 80);
+  const end = Math.min(flat.length, (at === -1 ? 0 : at + needle.length) + 120);
+  return `${start > 0 ? "…" : ""}${flat.slice(start, end)}${end < flat.length ? "…" : ""}`;
+}
+
+/** Name, description and instructions checked and cleaned for storage. */
+function cleanWorkflowFields(input: { name?: unknown; description?: unknown; instructions?: unknown }, partial: boolean) {
+  const out: Partial<Pick<SavedWorkflow, "name" | "description" | "instructions">> = {};
+  const line = (value: string) => value.normalize("NFKC").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  if (input.name !== undefined || !partial) {
+    if (typeof input.name !== "string") throw new StoreValidationError(400, "name must be a string.");
+    const name = line(input.name);
+    if (!name || name.length > WORKFLOW_LIMITS.name) {
+      throw new StoreValidationError(400, `Workflow names must be 1 to ${WORKFLOW_LIMITS.name} characters.`);
+    }
+    out.name = name;
+  }
+  if (input.description !== undefined || !partial) {
+    if (typeof input.description !== "string") throw new StoreValidationError(400, "description must be a string.");
+    const description = line(input.description);
+    if (!description || description.length > WORKFLOW_LIMITS.description) {
+      throw new StoreValidationError(400, `Workflow descriptions must be 1 to ${WORKFLOW_LIMITS.description} characters.`);
+    }
+    out.description = description;
+  }
+  if (input.instructions !== undefined || !partial) {
+    if (typeof input.instructions !== "string") throw new StoreValidationError(400, "instructions must be a string.");
+    const instructions = input.instructions.replace(/\u0000/g, "").replace(/\r\n?/g, "\n").trim();
+    if (!instructions || instructions.length > WORKFLOW_LIMITS.instructions) {
+      throw new StoreValidationError(400, `Workflow instructions must be 1 to ${WORKFLOW_LIMITS.instructions} characters.`);
+    }
+    out.instructions = instructions;
+  }
+  return out;
+}
+
+const FTS_TRIGGERS = [
+  "messages_fts_ai", "messages_fts_ad", "messages_fts_au", "conversations_fts_ai", "conversations_fts_au", "conversations_fts_ad",
+];
+
 export class CloudlessDatabase {
   private readonly sqlite?: DatabaseSync;
   private readonly jsonPath: string;
   private json?: JsonStore;
   private closed = false;
+  /** True when the SQLite build has FTS5 and the search index is in sync. */
+  private fts = false;
 
   constructor(dbPath: string) {
     this.jsonPath = dbPath === ":memory:" ? dbPath : `${dbPath}.json`;
@@ -103,13 +248,15 @@ export class CloudlessDatabase {
       if (!jsonExists && dbPath !== ":memory:" && existsSync(dbPath)) {
         throw new Error("This Cloudless database requires a Node runtime with built-in SQLite.");
       }
-      const data: JsonStore = jsonExists
-        ? JSON.parse(readFileSync(this.jsonPath, "utf8")) as JsonStore
+      const data: Partial<JsonStore> = jsonExists
+        ? JSON.parse(readFileSync(this.jsonPath, "utf8")) as Partial<JsonStore>
         : { conversations: [], messages: [], settings: defaultSettings };
       this.json = {
-        ...data,
-        conversations: data.conversations.map((conversation) => ({ ...conversation, workspacePath: conversation.workspacePath ?? null })),
+        conversations: (data.conversations ?? []).map((conversation) => ({ ...conversation, workspacePath: conversation.workspacePath ?? null })),
+        messages: data.messages ?? [],
         settings: normalizeSettings(data.settings),
+        memories: Array.isArray(data.memories) ? data.memories : [],
+        workflows: Array.isArray(data.workflows) ? data.workflows : [],
       };
       return;
     }
@@ -138,6 +285,15 @@ export class CloudlessDatabase {
         CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(updatedAt DESC);
         CREATE INDEX IF NOT EXISTS conversations_pinned_updated ON conversations(pinned, updatedAt);
         CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS memories (
+          id TEXT PRIMARY KEY, category TEXT NOT NULL CHECK (category IN ('preferences', 'notes')),
+          content TEXT NOT NULL, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS workflows (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL, instructions TEXT NOT NULL,
+          createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL
+        ) STRICT;
+        CREATE UNIQUE INDEX IF NOT EXISTS workflows_name ON workflows(lower(name));
         `);
         const columns = this.sqlite!.prepare("PRAGMA table_info(messages)").all();
         if (!columns.some((column) => column.name === "attachments")) {
@@ -149,12 +305,21 @@ export class CloudlessDatabase {
         if (!columns.some((column) => column.name === "client_message_id")) {
           this.sqlite!.exec("ALTER TABLE messages ADD COLUMN client_message_id TEXT");
         }
-        const conversationColumns = this.sqlite!.prepare("PRAGMA table_info(conversations)").all();
-        if (!conversationColumns.some((column) => column.name === "workspace_path")) {
-          this.sqlite!.exec("ALTER TABLE conversations ADD COLUMN workspace_path TEXT");
-        }
-        if (!conversationColumns.some((column) => column.name === "workspace_identity")) {
-          this.sqlite!.exec("ALTER TABLE conversations ADD COLUMN workspace_identity TEXT");
+        const conversationColumns = new Set(this.sqlite!.prepare("PRAGMA table_info(conversations)").all()
+          .map((column) => column.name as string));
+        // Additive migrations only: older databases gain the columns, nothing is rewritten.
+        const added: Array<[string, string]> = [
+          ["workspace_path", "TEXT"],
+          ["workspace_identity", "TEXT"],
+          ["compaction_summary", "TEXT"],
+          ["compaction_covered_key", "TEXT"],
+          ["compaction_covered_count", "INTEGER"],
+          ["memory_snapshot", "TEXT"],
+          ["workflow_snapshot", "TEXT"],
+          ["ignore_instruction_file", "INTEGER NOT NULL DEFAULT 0"],
+        ];
+        for (const [name, type] of added) {
+          if (!conversationColumns.has(name)) this.sqlite!.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type}`);
         }
         this.sqlite!.prepare("INSERT OR IGNORE INTO settings VALUES (1, ?)").run(JSON.stringify(defaultSettings));
       });
@@ -162,6 +327,79 @@ export class CloudlessDatabase {
       this.sqlite.close();
       throw error;
     }
+    this.fts = this.setupFullTextSearch();
+  }
+
+  /**
+   * Creates the FTS5 index and the triggers that keep it in sync with every insert, edit,
+   * truncation, rename and (cascading) delete, then backfills it when it is missing rows or out of
+   * step. Without FTS5 the triggers are dropped so writes never fail, and search falls back to
+   * substring matching.
+   */
+  private setupFullTextSearch(): boolean {
+    const sqlite = this.sqlite!;
+    try {
+      sqlite.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
+        conversationId UNINDEXED, messageId UNINDEXED, role UNINDEXED, title, content,
+        tokenize = 'unicode61 remove_diacritics 2'
+      )`);
+      this.transaction(() => {
+        sqlite.exec(`
+          CREATE TRIGGER IF NOT EXISTS messages_fts_ai AFTER INSERT ON messages BEGIN
+            INSERT INTO messages_fts(rowid, conversationId, messageId, role, title, content)
+            VALUES (new.rowid, new.conversationId, new.id, new.role,
+              coalesce((SELECT title FROM conversations WHERE id = new.conversationId), ''), new.content);
+          END;
+          CREATE TRIGGER IF NOT EXISTS messages_fts_ad AFTER DELETE ON messages BEGIN
+            DELETE FROM messages_fts WHERE rowid = old.rowid;
+          END;
+          CREATE TRIGGER IF NOT EXISTS messages_fts_au AFTER UPDATE OF content, role ON messages BEGIN
+            UPDATE messages_fts SET content = new.content, role = new.role WHERE rowid = new.rowid;
+          END;
+          CREATE TRIGGER IF NOT EXISTS conversations_fts_ai AFTER INSERT ON conversations BEGIN
+            INSERT INTO messages_fts(rowid, conversationId, messageId, role, title, content)
+            VALUES (-new.rowid, new.id, NULL, 'title', new.title, '');
+          END;
+          CREATE TRIGGER IF NOT EXISTS conversations_fts_au AFTER UPDATE OF title ON conversations
+            WHEN old.title IS NOT new.title BEGIN
+            UPDATE messages_fts SET title = new.title
+              WHERE rowid = -new.rowid OR rowid IN (SELECT rowid FROM messages WHERE conversationId = new.id);
+          END;
+          CREATE TRIGGER IF NOT EXISTS conversations_fts_ad AFTER DELETE ON conversations BEGIN
+            DELETE FROM messages_fts WHERE rowid = -old.rowid;
+          END;
+        `);
+        const count = (sql: string) => Number((sqlite.prepare(sql).get() as { n: number }).n);
+        const messages = count("SELECT count(*) AS n FROM messages");
+        const conversations = count("SELECT count(*) AS n FROM conversations");
+        const indexed = count("SELECT count(*) AS n FROM messages_fts");
+        // Every message row must sit at its own rowid in the index (a VACUUM can renumber rowids).
+        const aligned = indexed === messages + conversations &&
+          count("SELECT count(*) AS n FROM messages m JOIN messages_fts f ON f.rowid = m.rowid AND f.messageId = m.id") === messages;
+        if (!aligned) {
+          sqlite.exec(`
+            DELETE FROM messages_fts;
+            INSERT INTO messages_fts(rowid, conversationId, messageId, role, title, content)
+              SELECT m.rowid, m.conversationId, m.id, m.role, c.title, m.content
+              FROM messages m JOIN conversations c ON c.id = m.conversationId;
+            INSERT INTO messages_fts(rowid, conversationId, messageId, role, title, content)
+              SELECT -rowid, id, NULL, 'title', title, '' FROM conversations;
+          `);
+        }
+      });
+      return true;
+    } catch {
+      // No FTS5 in this SQLite build: make sure no trigger references the index.
+      for (const name of FTS_TRIGGERS) {
+        try { sqlite.exec(`DROP TRIGGER IF EXISTS ${name}`); } catch { /* best effort */ }
+      }
+      return false;
+    }
+  }
+
+  /** Whether ranked full-text search is available (false on the JSON store or without FTS5). */
+  get fullTextSearchAvailable(): boolean {
+    return this.fts;
   }
 
   private get state(): JsonStore {
@@ -194,7 +432,7 @@ export class CloudlessDatabase {
     }
   }
 
-  private describe({ workspaceIdentity: _identity, ...conversation }: StoredConversation): Conversation {
+  private describe(conversation: StoredConversation): Conversation {
     let count = 0;
     let last: ChatMessage | undefined;
     for (const message of this.state.messages) {
@@ -202,22 +440,46 @@ export class CloudlessDatabase {
       count++;
       if (!last || message.createdAt >= last.createdAt) last = message;
     }
-    return {
-      ...conversation,
-      messageCount: count,
-      lastMessagePreview: preview(last?.content ?? ""),
-    };
+    return publicConversation(conversation, count, last?.content ?? "");
+  }
+
+  /** Conversation ids ranked by FTS5 relevance (best first), or null when FTS is unavailable or fails. */
+  private rankedConversationIds(search: string): string[] | null {
+    if (!this.sqlite || !this.fts) return null;
+    const query = buildFtsQuery(search);
+    if (!query) return [];
+    try {
+      const rows = this.sqlite.prepare(`SELECT conversationId, bm25(messages_fts, 0, 0, 0, 4.0, 1.0) AS score
+        FROM messages_fts WHERE messages_fts MATCH ? ORDER BY score LIMIT 2000`).all(query) as Array<{ conversationId: string }>;
+      return [...new Set(rows.map((row) => row.conversationId))];
+    } catch {
+      return null;
+    }
   }
 
   listConversations(search?: string): Conversation[] {
     const query = search?.trim().toLowerCase();
     if (this.sqlite) {
-      const where = query ? `WHERE instr(lower(c.title), ?) > 0 OR EXISTS (
-        SELECT 1 FROM messages m WHERE m.conversationId = c.id AND instr(lower(m.content), ?) > 0
-      )` : "";
-      const statement = this.sqlite.prepare(`${conversationSelect} ${where}
-        ORDER BY c.pinned DESC, c.updatedAt DESC, c.rowid DESC`);
-      return (query ? statement.all(query, query) : statement.all()).map(fromConversationRow);
+      const all = () => this.sqlite!.prepare(`${conversationSelect} ORDER BY c.pinned DESC, c.updatedAt DESC, c.rowid DESC`)
+        .all().map(fromConversationRow);
+      if (!query) return all();
+      // Substring matches keep mid-word and CJK searches working; ranked FTS hits come first.
+      const substring = this.sqlite.prepare(`${conversationSelect} WHERE instr(lower(c.title), ?) > 0 OR EXISTS (
+          SELECT 1 FROM messages m WHERE m.conversationId = c.id AND instr(lower(m.content), ?) > 0
+        ) ORDER BY c.pinned DESC, c.updatedAt DESC, c.rowid DESC`).all(query, query).map(fromConversationRow);
+      const ranked = this.rankedConversationIds(query);
+      if (!ranked?.length) return substring;
+      const byId = new Map(substring.map((conversation) => [conversation.id, conversation]));
+      const missing = ranked.filter((id) => !byId.has(id));
+      if (missing.length) {
+        const wanted = new Set(missing);
+        for (const conversation of all()) if (wanted.has(conversation.id)) byId.set(conversation.id, conversation);
+      }
+      const rankedSet = new Set(ranked);
+      return [
+        ...ranked.flatMap((id) => byId.get(id) ?? []),
+        ...substring.filter((conversation) => !rankedSet.has(conversation.id)),
+      ];
     }
     const summaries = new Map<string, { count: number; last: ChatMessage; matches: boolean }>();
     for (const message of this.state.messages) {
@@ -235,12 +497,9 @@ export class CloudlessDatabase {
       .filter((conversation) => !query || conversation.title.toLowerCase().includes(query) ||
         summaries.get(conversation.id)?.matches)
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
-      .map(({ workspaceIdentity: _identity, ...conversation }) => {
+      .map((conversation) => {
         const summary = summaries.get(conversation.id);
-        return {
-          ...conversation, messageCount: summary?.count ?? 0,
-          lastMessagePreview: preview(summary?.last.content ?? ""),
-        };
+        return publicConversation(conversation, summary?.count ?? 0, summary?.last.content ?? "");
       });
   }
 
@@ -257,6 +516,7 @@ export class CloudlessDatabase {
     const now = Date.now();
     const conversation: StoredConversation = {
       id: randomUUID(), title, modelId, createdAt: now, updatedAt: now, pinned: false, workspacePath: null,
+      ignoreInstructionFile: false,
     };
     if (this.sqlite) {
       this.sqlite.prepare("INSERT INTO conversations (id, title, modelId, createdAt, updatedAt, pinned) VALUES (?, ?, ?, ?, ?, 0)")
@@ -264,18 +524,19 @@ export class CloudlessDatabase {
     } else {
       this.writeJson({ ...this.state, conversations: [...this.state.conversations, conversation] });
     }
-    return { ...conversation, messageCount: 0, lastMessagePreview: "" };
+    return publicConversation(conversation, 0, "");
   }
 
   updateConversation(id: string, patch: ConversationPatch): Conversation | undefined {
     const current = this.getConversation(id);
     if (!current || Object.keys(patch).length === 0) return current;
-    const next = {
+    const next: Conversation = {
       ...current,
       title: patch.title ?? current.title,
       modelId: patch.modelId ?? current.modelId,
       pinned: patch.pinned ?? current.pinned,
       workspacePath: patch.workspacePath === undefined ? current.workspacePath ?? null : patch.workspacePath,
+      ignoreInstructionFile: patch.ignoreInstructionFile ?? Boolean(current.ignoreInstructionFile),
       updatedAt: Date.now(),
     };
     // A new path never inherits the old folder's identity.
@@ -286,23 +547,28 @@ export class CloudlessDatabase {
         : this.getWorkspaceIdentity(id);
     if (this.sqlite) {
       this.sqlite.prepare(`UPDATE conversations SET title = ?, modelId = ?, pinned = ?, workspace_path = ?,
-        workspace_identity = ?, updatedAt = ? WHERE id = ?`)
-        .run(next.title, next.modelId, Number(next.pinned), next.workspacePath, identity === null ? null : JSON.stringify(identity),
-          next.updatedAt, id);
+        workspace_identity = ?, ignore_instruction_file = ?, updatedAt = ? WHERE id = ?`)
+        .run(next.title, next.modelId, Number(next.pinned), next.workspacePath ?? null,
+          identity === null ? null : JSON.stringify(identity), Number(next.ignoreInstructionFile), next.updatedAt, id);
     } else {
-      const { messageCount: _count, lastMessagePreview: _preview, ...stored } = next;
+      // Merge onto the stored row so server-only state (snapshots, compaction) survives every patch.
       this.writeJson({
         ...this.state,
-        conversations: this.state.conversations.map((item) => item.id === id ? { ...stored, workspaceIdentity: identity } : item),
+        conversations: this.state.conversations.map((item) => item.id === id ? {
+          ...item,
+          title: next.title,
+          modelId: next.modelId,
+          pinned: next.pinned,
+          workspacePath: next.workspacePath ?? null,
+          ignoreInstructionFile: Boolean(next.ignoreInstructionFile),
+          updatedAt: next.updatedAt,
+          workspaceIdentity: identity,
+        } : item),
       });
     }
     return next;
   }
 
-  /**
-   * The identity (path, device and inode) recorded when the conversation's folder was linked,
-   * or null for folders linked before identities were stored. Survives restarts.
-   */
   /** Records the linked folder's identity without touching anything else (used for older links). */
   setWorkspaceIdentity(id: string, identity: string | null): void {
     if (this.sqlite) {
@@ -316,6 +582,10 @@ export class CloudlessDatabase {
     });
   }
 
+  /**
+   * The identity (path, device and inode) recorded when the conversation's folder was linked,
+   * or null for folders linked before identities were stored. Survives restarts.
+   */
   getWorkspaceIdentity(id: string): string | null {
     if (this.sqlite) {
       const row = this.sqlite.prepare("SELECT workspace_identity FROM conversations WHERE id = ?").get(id) as
@@ -329,6 +599,70 @@ export class CloudlessDatabase {
       }
     }
     return this.state.conversations.find((item) => item.id === id)?.workspaceIdentity ?? null;
+  }
+
+  /** Server-only prompt state (persisted compaction summary and frozen snapshots). */
+  getPromptState(id: string): ConversationPromptState | undefined {
+    if (this.sqlite) {
+      const row = this.sqlite.prepare(`SELECT compaction_summary, compaction_covered_key, compaction_covered_count,
+        memory_snapshot, workflow_snapshot FROM conversations WHERE id = ?`).get(id) as PromptStateRow | undefined;
+      if (!row) return undefined;
+      return {
+        compaction: row.compaction_summary !== null && row.compaction_covered_key !== null && row.compaction_covered_count !== null
+          ? { summary: row.compaction_summary, coveredKey: row.compaction_covered_key, coveredCount: Number(row.compaction_covered_count) }
+          : null,
+        memorySnapshot: row.memory_snapshot,
+        workflowSnapshot: row.workflow_snapshot,
+      };
+    }
+    const stored = this.state.conversations.find((item) => item.id === id);
+    if (!stored) return undefined;
+    return {
+      compaction: stored.compaction ? { ...stored.compaction } : null,
+      memorySnapshot: stored.memorySnapshot ?? null,
+      workflowSnapshot: stored.workflowSnapshot ?? null,
+    };
+  }
+
+  /** Saves (or clears) the compaction summary. Does not touch updatedAt; writes only on change. */
+  setCompaction(id: string, compaction: StoredCompaction | null): void {
+    const current = this.getPromptState(id);
+    if (!current) return;
+    const same = compaction === null
+      ? current.compaction === null
+      : current.compaction !== null && current.compaction.summary === compaction.summary &&
+        current.compaction.coveredKey === compaction.coveredKey && current.compaction.coveredCount === compaction.coveredCount;
+    if (same) return;
+    if (this.sqlite) {
+      this.sqlite.prepare(`UPDATE conversations SET compaction_summary = ?, compaction_covered_key = ?,
+        compaction_covered_count = ? WHERE id = ?`)
+        .run(compaction?.summary ?? null, compaction?.coveredKey ?? null, compaction?.coveredCount ?? null, id);
+      return;
+    }
+    this.writeJson({
+      ...this.state,
+      conversations: this.state.conversations.map((item) => item.id === id
+        ? { ...item, compaction: compaction ? { ...compaction } : null } : item),
+    });
+  }
+
+  /** Freezes the rendered memory and workflow index for a conversation. Does not touch updatedAt. */
+  setPromptSnapshots(id: string, snapshots: { memorySnapshot?: string | null; workflowSnapshot?: string | null }): void {
+    const current = this.getPromptState(id);
+    if (!current) return;
+    const memory = snapshots.memorySnapshot === undefined ? current.memorySnapshot : snapshots.memorySnapshot;
+    const workflows = snapshots.workflowSnapshot === undefined ? current.workflowSnapshot : snapshots.workflowSnapshot;
+    if (memory === current.memorySnapshot && workflows === current.workflowSnapshot) return;
+    if (this.sqlite) {
+      this.sqlite.prepare("UPDATE conversations SET memory_snapshot = ?, workflow_snapshot = ? WHERE id = ?")
+        .run(memory, workflows, id);
+      return;
+    }
+    this.writeJson({
+      ...this.state,
+      conversations: this.state.conversations.map((item) => item.id === id
+        ? { ...item, memorySnapshot: memory, workflowSnapshot: workflows } : item),
+    });
   }
 
   deleteConversation(id: string): void {
@@ -361,6 +695,93 @@ export class CloudlessDatabase {
     }
     const message = this.state.messages[this.jsonPosition(conversationId, messageId)];
     return message ? cloneMessage(message) : undefined;
+  }
+
+  /**
+   * Searches user and assistant messages across conversations. Uses ranked FTS5 when available and
+   * falls back to case-insensitive substring matching (also when FTS finds nothing, so mid-word
+   * and CJK searches still work). Empty, aborted and system rows are skipped.
+   */
+  searchMessages(query: string, options: { excludeConversationId?: string; limit?: number } = {}): MessageSearchHit[] {
+    const limit = Math.min(Math.max(1, Math.floor(options.limit ?? 5)), 20);
+    const exclude = options.excludeConversationId ?? null;
+    const needle = query.trim().toLowerCase();
+    if (!needle) return [];
+    if (this.sqlite) {
+      const fts = this.fts ? buildFtsQuery(needle) : null;
+      if (fts) {
+        try {
+          const rows = this.sqlite.prepare(`SELECT f.messageId AS messageId,
+              bm25(messages_fts, 0, 0, 0, 2.0, 1.0) AS score,
+              snippet(messages_fts, 4, '«', '»', '…', 24) AS snippet,
+              m.conversationId AS conversationId, m.role AS role, m.createdAt AS createdAt, c.title AS title
+            FROM messages_fts f
+            JOIN messages m ON m.id = f.messageId
+            JOIN conversations c ON c.id = m.conversationId
+            WHERE messages_fts MATCH ? AND f.role IN ('user', 'assistant') AND m.aborted = 0
+              AND length(trim(m.content)) > 0 AND (? IS NULL OR m.conversationId <> ?)
+            ORDER BY score LIMIT ?`).all(fts, exclude, exclude, limit) as Array<{
+              messageId: string; snippet: string; conversationId: string; role: "user" | "assistant"; createdAt: number; title: string;
+            }>;
+          if (rows.length) {
+            return rows.map((row) => ({
+              conversationId: row.conversationId, conversationTitle: row.title, messageId: row.messageId,
+              role: row.role, createdAt: Number(row.createdAt), snippet: row.snippet.replace(/\s+/g, " ").trim(),
+            }));
+          }
+        } catch {
+          // Fall through to substring search.
+        }
+      }
+      const rows = this.sqlite.prepare(`SELECT m.id AS messageId, m.conversationId AS conversationId, m.role AS role,
+          m.createdAt AS createdAt, m.content AS content, c.title AS title
+        FROM messages m JOIN conversations c ON c.id = m.conversationId
+        WHERE m.role IN ('user', 'assistant') AND m.aborted = 0 AND length(trim(m.content)) > 0
+          AND (? IS NULL OR m.conversationId <> ?) AND (instr(lower(m.content), ?) > 0 OR instr(lower(c.title), ?) > 0)
+        ORDER BY m.createdAt DESC LIMIT ?`).all(exclude, exclude, needle, needle, limit) as Array<{
+          messageId: string; conversationId: string; role: "user" | "assistant"; createdAt: number; content: string; title: string;
+        }>;
+      return rows.map((row) => ({
+        conversationId: row.conversationId, conversationTitle: row.title, messageId: row.messageId, role: row.role,
+        createdAt: Number(row.createdAt), snippet: substringSnippet(row.content, needle),
+      }));
+    }
+    const titles = new Map(this.state.conversations.map((conversation) => [conversation.id, conversation.title]));
+    return this.state.messages
+      .filter((message) => (message.role === "user" || message.role === "assistant") && !message.aborted &&
+        message.content.trim() && message.conversationId !== exclude && titles.has(message.conversationId) &&
+        (message.content.toLowerCase().includes(needle) || titles.get(message.conversationId)!.toLowerCase().includes(needle)))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, limit)
+      .map((message) => ({
+        conversationId: message.conversationId, conversationTitle: titles.get(message.conversationId)!, messageId: message.id,
+        role: message.role as "user" | "assistant", createdAt: message.createdAt, snippet: substringSnippet(message.content, needle),
+      }));
+  }
+
+  /**
+   * Up to `radius` readable messages on each side of a message (user and assistant turns with
+   * text, never aborted rows), so a search hit can be read in context.
+   */
+  getMessageWindow(conversationId: string, messageId: string, radius = 3): MessageWindow | undefined {
+    const conversation = this.getConversation(conversationId);
+    if (!conversation) return undefined;
+    const all = this.listMessages(conversationId);
+    const index = all.findIndex((message) => message.id === messageId);
+    if (index === -1) return undefined;
+    const readable = (message: ChatMessage) =>
+      (message.role === "user" || message.role === "assistant") && !message.aborted && Boolean(message.content.trim());
+    const span = Math.min(Math.max(0, Math.floor(radius)), 10);
+    const before: ChatMessage[] = [];
+    for (let i = index - 1; i >= 0 && before.length < span; i--) if (readable(all[i]!)) before.unshift(all[i]!);
+    const after: ChatMessage[] = [];
+    for (let i = index + 1; i < all.length && after.length < span; i++) if (readable(all[i]!)) after.push(all[i]!);
+    const hit = readable(all[index]!) ? [all[index]!] : [];
+    return {
+      conversationId,
+      title: conversation.title,
+      messages: [...before, ...hit, ...after].map(({ id, role, content, createdAt }) => ({ id, role, content, createdAt })),
+    };
   }
 
   /**
@@ -538,6 +959,151 @@ export class CloudlessDatabase {
         item.id === conversationId ? { ...item, updatedAt: now } : item),
     });
     return cloneMessage(message);
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Personal memory                                                        */
+  /* ---------------------------------------------------------------------- */
+
+  listMemories(): MemoryEntry[] {
+    if (this.sqlite) {
+      return (this.sqlite.prepare("SELECT id, category, content, createdAt, updatedAt FROM memories ORDER BY createdAt, rowid")
+        .all() as unknown as MemoryEntry[]).map((row) => ({ ...row, createdAt: Number(row.createdAt), updatedAt: Number(row.updatedAt) }));
+    }
+    return this.state.memories.map((entry) => ({ ...entry }));
+  }
+
+  getMemorySnapshot(enabled: boolean): MemorySnapshot {
+    const entries = this.listMemories();
+    const preferences = entries.filter((entry) => entry.category === "preferences");
+    const notes = entries.filter((entry) => entry.category === "notes");
+    const chars = (list: MemoryEntry[]) => list.reduce((sum, entry) => sum + entry.content.length, 0);
+    return {
+      preferences, notes,
+      preferencesChars: chars(preferences), preferencesLimit: MEMORY_LIMITS.preferences,
+      notesChars: chars(notes), notesLimit: MEMORY_LIMITS.notes,
+      enabled,
+    };
+  }
+
+  getMemory(id: string): MemoryEntry | undefined {
+    return this.listMemories().find((entry) => entry.id === id);
+  }
+
+  /** Checks the per-entry and per-category limits and duplicates for a write. */
+  private checkMemoryRoom(category: MemoryCategory, content: string, replacingId?: string): void {
+    if (content.length > MAX_MEMORY_ENTRY_CHARS) {
+      throw new MemoryValidationError(400, `Each memory must be at most ${MAX_MEMORY_ENTRY_CHARS} characters.`);
+    }
+    const others = this.listMemories().filter((entry) => entry.category === category && entry.id !== replacingId);
+    if (others.some((entry) => entry.content.toLowerCase() === content.toLowerCase())) {
+      throw new MemoryValidationError(409, "That is already remembered.");
+    }
+    const used = others.reduce((sum, entry) => sum + entry.content.length, 0);
+    if (used + content.length > MEMORY_LIMITS[category]) {
+      throw new MemoryValidationError(413,
+        `Memory ${category} are full (${used}/${MEMORY_LIMITS[category]} characters). Remove or shorten an entry first.`);
+    }
+  }
+
+  addMemory(category: MemoryCategory, content: string): MemoryEntry {
+    this.checkMemoryRoom(category, content);
+    const now = Date.now();
+    const entry: MemoryEntry = { id: `mem_${randomUUID().replaceAll("-", "").slice(0, 20)}`, category, content, createdAt: now, updatedAt: now };
+    if (this.sqlite) {
+      this.sqlite.prepare("INSERT INTO memories (id, category, content, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)")
+        .run(entry.id, entry.category, entry.content, entry.createdAt, entry.updatedAt);
+    } else {
+      this.writeJson({ ...this.state, memories: [...this.state.memories, entry] });
+    }
+    return { ...entry };
+  }
+
+  /** Replaces one entry's content. Returns the updated entry and what it held before. */
+  updateMemory(id: string, content: string): { entry: MemoryEntry; previousContent: string } | undefined {
+    const current = this.getMemory(id);
+    if (!current) return undefined;
+    this.checkMemoryRoom(current.category, content, id);
+    const entry: MemoryEntry = { ...current, content, updatedAt: Date.now() };
+    if (this.sqlite) {
+      this.sqlite.prepare("UPDATE memories SET content = ?, updatedAt = ? WHERE id = ?").run(content, entry.updatedAt, id);
+    } else {
+      this.writeJson({ ...this.state, memories: this.state.memories.map((item) => item.id === id ? entry : item) });
+    }
+    return { entry: { ...entry }, previousContent: current.content };
+  }
+
+  deleteMemory(id: string): MemoryEntry | undefined {
+    const current = this.getMemory(id);
+    if (!current) return undefined;
+    if (this.sqlite) this.sqlite.prepare("DELETE FROM memories WHERE id = ?").run(id);
+    else this.writeJson({ ...this.state, memories: this.state.memories.filter((item) => item.id !== id) });
+    return current;
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Saved workflows                                                        */
+  /* ---------------------------------------------------------------------- */
+
+  listWorkflows(): SavedWorkflow[] {
+    if (this.sqlite) {
+      return (this.sqlite.prepare("SELECT id, name, description, instructions, createdAt, updatedAt FROM workflows ORDER BY createdAt, rowid")
+        .all() as unknown as SavedWorkflow[]).map((row) => ({ ...row, createdAt: Number(row.createdAt), updatedAt: Number(row.updatedAt) }));
+    }
+    return this.state.workflows.map((workflow) => ({ ...workflow }));
+  }
+
+  getWorkflow(id: string): SavedWorkflow | undefined {
+    return this.listWorkflows().find((workflow) => workflow.id === id);
+  }
+
+  /** Case-insensitive lookup by name (whitespace collapsed). */
+  findWorkflowByName(name: string): SavedWorkflow | undefined {
+    const wanted = name.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
+    if (!wanted) return undefined;
+    return this.listWorkflows().find((workflow) => workflow.name.toLowerCase() === wanted);
+  }
+
+  createWorkflow(input: { name?: unknown; description?: unknown; instructions?: unknown }): SavedWorkflow {
+    const fields = cleanWorkflowFields(input, false) as Pick<SavedWorkflow, "name" | "description" | "instructions">;
+    const existing = this.listWorkflows();
+    if (existing.length >= MAX_WORKFLOWS) throw new StoreValidationError(409, `You can save up to ${MAX_WORKFLOWS} workflows.`);
+    if (existing.some((workflow) => workflow.name.toLowerCase() === fields.name.toLowerCase())) {
+      throw new StoreValidationError(409, "A workflow with that name already exists.");
+    }
+    const now = Date.now();
+    const workflow: SavedWorkflow = { id: `wf_${randomUUID().replaceAll("-", "").slice(0, 20)}`, ...fields, createdAt: now, updatedAt: now };
+    if (this.sqlite) {
+      this.sqlite.prepare("INSERT INTO workflows (id, name, description, instructions, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(workflow.id, workflow.name, workflow.description, workflow.instructions, now, now);
+    } else {
+      this.writeJson({ ...this.state, workflows: [...this.state.workflows, workflow] });
+    }
+    return { ...workflow };
+  }
+
+  updateWorkflow(id: string, patch: { name?: unknown; description?: unknown; instructions?: unknown }): SavedWorkflow | undefined {
+    const current = this.getWorkflow(id);
+    if (!current) return undefined;
+    const fields = cleanWorkflowFields(patch, true);
+    if (fields.name && this.listWorkflows().some((workflow) => workflow.id !== id && workflow.name.toLowerCase() === fields.name!.toLowerCase())) {
+      throw new StoreValidationError(409, "A workflow with that name already exists.");
+    }
+    const workflow: SavedWorkflow = { ...current, ...fields, updatedAt: Date.now() };
+    if (this.sqlite) {
+      this.sqlite.prepare("UPDATE workflows SET name = ?, description = ?, instructions = ?, updatedAt = ? WHERE id = ?")
+        .run(workflow.name, workflow.description, workflow.instructions, workflow.updatedAt, id);
+    } else {
+      this.writeJson({ ...this.state, workflows: this.state.workflows.map((item) => item.id === id ? workflow : item) });
+    }
+    return { ...workflow };
+  }
+
+  deleteWorkflow(id: string): boolean {
+    if (!this.getWorkflow(id)) return false;
+    if (this.sqlite) this.sqlite.prepare("DELETE FROM workflows WHERE id = ?").run(id);
+    else this.writeJson({ ...this.state, workflows: this.state.workflows.filter((item) => item.id !== id) });
+    return true;
   }
 
   getSettings(): StoredSettings {

@@ -1,10 +1,10 @@
 import type { ToolApprovalRequest } from "@cloudless/shared";
-import { ChevronDownIcon, FilePenLineIcon, FolderIcon, TerminalIcon } from "lucide-react";
+import { ChevronDownIcon, FilePenLineIcon, FolderIcon, TerminalIcon, TriangleAlertIcon } from "lucide-react";
 import { useId, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
-import type { ApprovalDecision } from "~/lib/chatStore";
+import { approvalDecisions, highRiskNote, type ApprovalDecision } from "~/lib/chatStore";
 import { cn, errorMessage } from "~/lib/utils";
 
 const RISK_NOTE: Record<ToolApprovalRequest["risk"], string> = {
@@ -44,6 +44,9 @@ export function ApprovalCard({
   // Nothing more to open when the short look already is the whole change.
   const hasFull = full.trim().length > 0 && full.trim() !== approval.detail.trim();
   const whole = approval.risk === "write" ? "full file" : "full details";
+  // Something that could do lasting damage says so, and can only be allowed this one time.
+  const warning = highRiskNote(approval);
+  const offered = approvalDecisions(approval);
 
   const decide = (decision: ApprovalDecision) => {
     if (sending) return;
@@ -65,13 +68,29 @@ export function ApprovalCard({
   return (
     <section
       aria-label={`Permission needed: ${approval.label}`}
-      className="w-full max-w-[34rem] animate-rise rounded-xl border bg-card"
+      className={cn("w-full max-w-[34rem] animate-rise rounded-xl border bg-card", warning && "border-warning/40")}
     >
       <header className="flex items-center gap-2 px-3.5 pt-3">
-        <Icon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+        <Icon
+          aria-hidden="true"
+          className={cn("size-3.5 shrink-0", warning ? "text-warning-foreground" : "text-primary")}
+        />
         <h3 className="min-w-0 truncate font-medium text-[0.8125rem] text-foreground">{approval.label}</h3>
         <span className="ms-auto shrink-0 text-secondary-label text-xs">Needs your OK</span>
       </header>
+
+      {warning && (
+        <p
+          className="mx-3.5 mt-2.5 flex items-start gap-2 rounded-lg border border-warning/32 bg-warning-surface px-2.5 py-2 text-[0.8125rem] text-warning-foreground leading-[1.4]"
+          role="note"
+        >
+          <TriangleAlertIcon aria-hidden="true" className="mt-[0.125rem] size-3.5 shrink-0" />
+          <span className="min-w-0 select-text text-pretty [overflow-wrap:anywhere]">
+            <span className="sr-only">Take care: </span>
+            {warning}
+          </span>
+        </p>
+      )}
 
       {folder && (
         <p className="mx-3.5 mt-2 flex min-w-0 items-start gap-1.5 text-xs leading-[1.125rem]">
@@ -123,14 +142,14 @@ export function ApprovalCard({
       )}
 
       <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-3 pb-3">
-        {choice("allow", "Allow once", "default")}
-        {choice("allow_session", "Allow for this chat", "outline")}
+        {choice("allow", "Allow once", warning ? "outline" : "default")}
+        {offered.includes("allow_session") && choice("allow_session", "Allow for this chat", "outline")}
         {choice("deny", "Deny", "ghost")}
         <p
           aria-live="polite"
           className={problem ? "ms-auto text-destructive-foreground text-xs" : "ms-auto text-secondary-label text-xs"}
         >
-          {problem ?? RISK_NOTE[approval.risk]}
+          {problem ?? (warning ? "You'll be asked every time." : RISK_NOTE[approval.risk])}
         </p>
       </div>
     </section>

@@ -7,8 +7,10 @@ import type {
   UpdateState,
 } from "@cloudless/shared";
 import {
+  EllipsisIcon,
   FileDownIcon,
   GlobeIcon,
+  ListChecksIcon,
   PanelLeftIcon,
   PanelRightIcon,
   Settings2Icon,
@@ -24,8 +26,10 @@ import { ModelSelector } from "~/components/chat/ModelSelector";
 import type { SettingsTab } from "~/components/settings/SettingsModal";
 import { SetupView, WindowDragStrip } from "~/components/setup/SetupView";
 import { Sidebar, type SidebarHandle } from "~/components/sidebar/Sidebar";
+import { Button } from "~/components/ui/button";
 import { CommandPalette, type PaletteAction } from "~/components/ui/CommandPalette";
 import { IconButton } from "~/components/ui/icon-button";
+import { Menu, MenuItem, MenuPopup, MenuShortcut, MenuTrigger } from "~/components/ui/menu";
 import { Spinner } from "~/components/ui/spinner";
 import { Toaster } from "~/components/ui/toaster";
 import { TooltipProvider } from "~/components/ui/tooltip";
@@ -35,6 +39,9 @@ import type { WorkbenchTab } from "~/components/workbench/WorkbenchDrawer";
 
 const SettingsModal = lazy(() =>
   import("~/components/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
+const SaveWorkflowModal = lazy(() =>
+  import("~/components/workflows/SaveWorkflowModal").then((m) => ({ default: m.SaveWorkflowModal })),
 );
 const WorkbenchDrawer = lazy(() =>
   import("~/components/workbench/WorkbenchDrawer").then((m) => ({ default: m.WorkbenchDrawer })),
@@ -473,6 +480,11 @@ export function App() {
     else showToast("There's nothing to export in this chat yet.");
   };
 
+  // A chat can be saved as a workflow once something has been asked in it.
+  const canSaveWorkflow = canExport;
+  const [savingWorkflow, setSavingWorkflow] = useState(false);
+  const [chatMenuOpen, setChatMenuOpen] = useState(false);
+
   const deleteConversation = async (conversationId: string) => {
     const removed = await data.removeConversation(conversationId);
     if (!removed) return;
@@ -618,6 +630,19 @@ export function App() {
       note: canExport ? undefined : "Nothing to export yet",
       run: exportActiveChat,
     },
+    ...(canSaveWorkflow
+      ? [
+          {
+            id: "save-workflow",
+            label: "Save as Workflow",
+            icon: ListChecksIcon,
+            keywords: "workflow reuse repeat routine recipe shortcut template save again",
+            // The sheet is a dialog of its own, so it opens once this one has stepped aside.
+            afterClose: true,
+            run: () => setSavingWorkflow(true),
+          } satisfies PaletteAction,
+        ]
+      : []),
     {
       id: "open-settings",
       label: "Open Settings",
@@ -797,14 +822,31 @@ export function App() {
             )}
             {canExport && (
               <div className="app-no-drag -me-1.5 flex shrink-0 animate-fade items-center">
-                <IconButton
-                  label="Export as Markdown"
-                  onClick={exportActiveChat}
-                  shortcut={isMac ? "⇧⌘E" : "Ctrl+Shift+E"}
-                  variant="ghost-muted"
-                >
-                  <FileDownIcon />
-                </IconButton>
+                <Menu onOpenChange={setChatMenuOpen} open={chatMenuOpen}>
+                  <MenuTrigger
+                    render={
+                      <Button
+                        aria-label="More for this chat"
+                        className={chatMenuOpen ? "bg-foreground/8 text-foreground" : undefined}
+                        size="icon-sm"
+                        variant="ghost-muted"
+                      />
+                    }
+                  >
+                    <EllipsisIcon />
+                  </MenuTrigger>
+                  <MenuPopup align="end" className="min-w-52" side="bottom">
+                    <MenuItem onClick={() => setSavingWorkflow(true)}>
+                      <ListChecksIcon />
+                      Save as workflow
+                    </MenuItem>
+                    <MenuItem onClick={exportActiveChat}>
+                      <FileDownIcon />
+                      Export as Markdown
+                      <MenuShortcut>{isMac ? "⇧⌘E" : "Ctrl+Shift+E"}</MenuShortcut>
+                    </MenuItem>
+                  </MenuPopup>
+                </Menu>
               </div>
             )}
           </header>
@@ -852,10 +894,14 @@ export function App() {
               browserFresh={bench.browserFresh}
               conversationId={activeId}
               docked={wide}
+              ignoreInstructionFile={activeConversation?.ignoreInstructionFile}
               onAttach={attachFromFolder}
               onClose={() => patchBench(benchKey, { open: false, dismissed: true })}
               onConnectFolder={connectFolder}
               onDisconnectFolder={disconnectFolder}
+              onIgnoreInstructionFile={(ignore) => {
+                if (activeId) void data.updateConversation(activeId, { ignoreInstructionFile: ignore });
+              }}
               onSelectArtifact={(artifactId) => patchBench(benchKey, { artifactId })}
               onTabChange={(tab) => patchBench(benchKey, tab === "browser" ? { tab, browserFresh: false } : { tab })}
               open={bench.open}
@@ -896,6 +942,17 @@ export function App() {
             storage={data.storage}
             tab={settingsTab}
             update={update}
+          />
+        </Suspense>
+      )}
+      {savingWorkflow && ready && (
+        <Suspense fallback={null}>
+          <SaveWorkflowModal
+            messages={session.messages}
+            onOpenChange={setSavingWorkflow}
+            onSaved={() => openSettings("workflows")}
+            open={savingWorkflow}
+            title={activeConversation?.title}
           />
         </Suspense>
       )}
