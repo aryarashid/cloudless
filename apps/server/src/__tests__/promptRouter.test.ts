@@ -107,6 +107,10 @@ describe("routePrompt intent", () => {
     expect(route("Drop the mic", { previousAssistantHadChart: true }).intent).not.toBe("chart");
     expect(route("How do I fix my sleep schedule?", { previousAssistantHadCode: true }).intent).toBe("chat");
     expect(route("Why is the train running late?", { previousAssistantHadCode: true }).intent).toBe("chat");
+    expect(route("Why is it running late?", { previousAssistantHadCode: true }).intent).toBe("chat");
+    expect(route("Why did the app store reject my app?", { previousAssistantHadCode: true }).intent).toBe("chat");
+    expect(route("What is the state of the art in batteries?", { previousAssistantHadCode: true }).intent).toBe("chat");
+    expect(route("What is the style of this poem?", { previousAssistantHadCode: true }).intent).toBe("chat");
     expect(route("Make it to dinner on time", { previousAssistantHadCode: true }).intent).toBe("chat");
     // "in R&D" must not trigger the "in R" code rule.
     expect(route("Chart our spending in R&D from 2020 to 2024").intent).toBe("chart");
@@ -203,8 +207,19 @@ describe("routePrompt Auto model", () => {
     expect(route("What is 17*23?", { installedModels: fastOnly }).resolvedModelId).toBe("qwen3.5-0.8b");
     const noFast = [installed("gemma4-e4b", "balanced"), installed("qwen3.5-9b", "smart")];
     expect(route("hi there!", { installedModels: noFast }).resolvedModelId).toBe("gemma4-e4b");
-    const smartOnly = [installed("qwen3.5-27b")];
-    expect(route("hi there!", { installedModels: smartOnly }).resolvedModelId).toBe("qwen3.5-27b");
+    const smartOnly = [installed("qwen3.8-27b")];
+    expect(route("hi there!", { installedModels: smartOnly }).resolvedModelId).toBe("qwen3.8-27b");
+  });
+
+  it("prefers installed coding or reasoning specialists automatically for matching intents", () => {
+    const withSpecialists = [...TRIO, installed("devstral-small-2507"), installed("deepseek-r1-8b")];
+    expect(route("Build a landing page for my bakery", { installedModels: withSpecialists }).resolvedModelId).toBe(
+      "devstral-small-2507",
+    );
+    expect(route("Prove that the square root of 2 is irrational", { installedModels: withSpecialists }).resolvedModelId).toBe(
+      "deepseek-r1-8b",
+    );
+    expect(route("hi there!", { installedModels: withSpecialists }).resolvedModelId).toBe("qwen3.5-2b");
   });
 
   it("uses the trio role over the catalog role", () => {

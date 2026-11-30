@@ -243,16 +243,20 @@ function classify(input: RoutePromptInput): Classification {
     }
   }
   // Allow targeted code-debugging and code-inspection questions ("Why isn't the reset button working?", "What does line 12 do?")
-  // after a code reply to stay in coding, without hijacking everyday questions like "Why is the train running late?".
+  // after a code reply to stay in coding, without hijacking everyday questions like "Why is the train running late?"
+  // or "What is the state of the art in batteries?".
   const CODE_DEBUG_SUBJECT =
-    /\b(?:why\s+(?:isn't|doesn't|won't|aren't|don't|did|is)\s+(?:it|this|that|the\s+(?:[\w-]+\s+)?(?:button|reset|pause|start|stop|timer|countdown|input|form|modal|header|footer|nav|sidebar|layout|theme|script|function|method|class|component|code|page|app|style|css|html|file|endpoint|route|query|state|handler|loop|tab|slider|toggle|preview|chart)))\b/;
+    /\b(?:why\s+(?:isn't|doesn't|won't|aren't|don't|did|is)\s+(?:the\s+(?:[\w-]+\s+)?(?:button|reset|pause|start|stop|timer|countdown|input|form|modal|header|footer|nav|sidebar|layout|theme|script|function|method|class|component|code|page|style|css|html|file|endpoint|route|query|state|handler|loop|tab|slider|toggle|preview|chart)|(?:it|this|that)\b(?![^?!.\n]{0,30}\b(?:running\s+late|late|delayed|raining|closed|sold\s+out|busy)\b)))\b/;
+  const CODE_DEBUG_ACTION =
+    /\b(?:working|work|compile|compiling|render|rendering|firing|triggering|updating|clicking|saving|loading|crashing|freezing|throwing|failing|failing\s+to\s+run|not\s+running|error|bug)\b/;
   const CODE_INSPECT_QUESTION =
-    /\b(?:line\s+\d+|lines?\s+\d+\s*[-–to]+\s*\d+|(?:this|that|the)\s+(?:function|method|class|block|loop|snippet|code|file|component|regex|query|css|style|script|handler|hook|props|state|variable))\b/;
+    /\b(?:line\s+\d+|lines?\s+\d+\s*[-–to]+\s*\d+|(?:this|that|the)\s+(?:function|method|class|block|loop|snippet|code|file|component|regex|query|css|script|handler|hook|props|variable)|(?:this|that)\s+(?:state|style)|the\s+(?:css|component|app|button|timer|card)\s+(?:state|style))\b/;
   if (
     trimmed.length <= 180 &&
     input.previousAssistantHadCode &&
     CODE_DEBUG_SUBJECT.test(lower) &&
-    /\b(?:working|work|compile|compiling|run|running|render|rendering|firing|triggering|updating|clicking|saving|loading|button|script|function|code|component|page|app|style|css|error|bug)\b/.test(lower)
+    CODE_DEBUG_ACTION.test(lower) &&
+    !/\bapp\s+store\b/.test(lower)
   ) {
     return { intent: "coding", complexity: "complex", isFollowUp: true };
   }
@@ -278,7 +282,16 @@ function roleOf(model: ModelState): ModelRole {
   return model.recommendedRole ?? model.definition.role;
 }
 
-function pickAutoModel(installed: readonly ModelState[], prefs: readonly ModelRole[]): ModelState | null {
+function pickAutoModel(installed: readonly ModelState[], prefs: readonly ModelRole[], intent: PromptIntent): ModelState | null {
+  // If the user explicitly installed an optional specialist matching this intent
+  // (e.g. Devstral for coding, DeepSeek R1 for reasoning), prefer it automatically.
+  if (intent === "coding" || intent === "reasoning") {
+    const specialists = installed.filter((model) => model.definition.specialty === intent);
+    if (specialists.length > 0) {
+      specialists.sort((a, b) => b.definition.sizeBytes - a.definition.sizeBytes || a.definition.id.localeCompare(b.definition.id));
+      return specialists[0]!;
+    }
+  }
   for (const role of prefs) {
     const candidates = installed.filter((model) => roleOf(model) === role);
     if (candidates.length === 0) continue;
@@ -311,7 +324,7 @@ export function routePrompt(input: RoutePromptInput): RoutePromptResult {
     !explicit && isFollowUp && complexity === "simple" && input.previousModelId
       ? installed.find((model) => model.definition.id === input.previousModelId)
       : undefined;
-  const model = explicit ?? sticky ?? pickAutoModel(installed, rolePreference(intent, complexity));
+  const model = explicit ?? sticky ?? pickAutoModel(installed, rolePreference(intent, complexity), intent);
 
   const wantsThinking = intent === "reasoning" || (intent === "coding" && complexity === "complex");
   const enableThinking = wantsThinking && model?.definition.supportsReasoning === true;

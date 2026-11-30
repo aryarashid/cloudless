@@ -185,7 +185,9 @@ window.addEventListener("message",function(event){
 document.addEventListener("click",function(event){
   var node=event.target;
   while(node&&node!==document){
-    if(node.tagName==="A"&&node.getAttribute("href")&&node.getAttribute("href").charAt(0)!=="#"){event.preventDefault();return}
+    var tag=String(node.localName||node.tagName||"").toLowerCase();
+    var href=node.getAttribute&&(node.getAttribute("href")||node.getAttribute("xlink:href")||"");
+    if(tag==="a"&&href&&href.charAt(0)!=="#"){event.preventDefault();return}
     node=node.parentNode;
   }
 },true);

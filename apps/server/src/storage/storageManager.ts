@@ -132,6 +132,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   private admissionChain: Promise<unknown> = Promise.resolve();
   private initialized = false;
   private readonly reservedDownloads = new Map<string, number>();
+  private readonly reservationReconcilers = new Map<string, () => Promise<number> | number>();
   private readonly modelManager: IModelManager;
   private imageRuntime: (IImageRuntime & ImageRuntimeExtras) | null;
   private readonly checkpointWal: (() => void) | null;
@@ -163,13 +164,43 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   reserveDownloadBytes(id: string, bytes: number): void {
     if (!id) return;
     const clamped = Math.max(0, Math.round(bytes));
-    if (clamped <= 0) this.reservedDownloads.delete(id);
-    else this.reservedDownloads.set(id, clamped);
+    if (clamped <= 0) {
+      this.reservedDownloads.delete(id);
+      this.reservationReconcilers.delete(id);
+    } else {
+      this.reservedDownloads.set(id, clamped);
+    }
+  }
+
+  /**
+   * Registers a live callback (for example MLX cache growth measurement) that
+   * reconciles a reservation against bytes already on disk right before any
+   * concurrent admission or eviction check.
+   */
+  setReservationReconciler(id: string, getRemainingBytes: () => Promise<number> | number): void {
+    if (!id) return;
+    this.reservationReconcilers.set(id, getRemainingBytes);
   }
 
   releaseDownloadBytes(id: string): void {
     if (!id) return;
     this.reservedDownloads.delete(id);
+    this.reservationReconcilers.delete(id);
+  }
+
+  private async reconcileReservations(excludeId?: string): Promise<void> {
+    const entries = [...this.reservationReconcilers.entries()].filter(([id]) => id !== excludeId);
+    await Promise.all(
+      entries.map(async ([id, measure]) => {
+        try {
+          const remaining = Math.max(0, Math.round(await measure()));
+          if (remaining <= 0) this.reservedDownloads.delete(id);
+          else this.reservedDownloads.set(id, remaining);
+        } catch {
+          // Keep the last conservative reservation if measurement fails.
+        }
+      }),
+    );
   }
 
   private totalReservedBytes(excludeId?: string): number {
@@ -689,18 +720,24 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   ): Promise<{ ok: boolean; freedBytes: number; message?: string }> {
     const options = this.resolve(input);
     const requested = Math.max(0, requiredBytes);
-    const pendingOtherBytes = this.totalReservedBytes(input.reservationId);
-    const effectiveRequired = requested + pendingOtherBytes;
-    const neededDisk = effectiveRequired + SYSTEM_HEADROOM_BYTES;
+    await this.reconcileReservations(input.reservationId);
     const budgetEnforced = options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB;
 
-    const fitsBudget = async (): Promise<{ ok: boolean; usedBytes: number; budgetBytes: number }> => {
-      if (!budgetEnforced) return { ok: true, usedBytes: 0, budgetBytes: Number.POSITIVE_INFINITY };
+    const currentEffectiveRequired = async () => {
+      await this.reconcileReservations(input.reservationId);
+      const pendingOtherBytes = this.totalReservedBytes(input.reservationId);
+      return { pendingOtherBytes, effectiveRequired: requested + pendingOtherBytes };
+    };
+
+    const fitsBudget = async (): Promise<{ ok: boolean; usedBytes: number; budgetBytes: number; effectiveRequired: number }> => {
+      const { pendingOtherBytes, effectiveRequired } = await currentEffectiveRequired();
+      if (!budgetEnforced) return { ok: true, usedBytes: 0, budgetBytes: Number.POSITIVE_INFINITY, effectiveRequired };
       const summary = await this.getSummary(options);
       return {
         ok: summary.budgetBytes <= 0 || summary.totalUsedBytes + effectiveRequired <= summary.budgetBytes,
         usedBytes: summary.totalUsedBytes + pendingOtherBytes,
         budgetBytes: summary.budgetBytes,
+        effectiveRequired,
       };
     };
 
@@ -711,6 +748,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
 
     let free = await getFreeDiskBytes(this.paths.dataDir);
     let budget = await fitsBudget();
+    let neededDisk = budget.effectiveRequired + SYSTEM_HEADROOM_BYTES;
     const diskOk = free <= 0 || free >= neededDisk;
     if (diskOk && budget.ok) return approve(0);
 
@@ -719,17 +757,19 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     freedBytes += gentle.freedBytes;
     free = await getFreeDiskBytes(this.paths.dataDir);
     budget = await fitsBudget();
+    neededDisk = budget.effectiveRequired + SYSTEM_HEADROOM_BYTES;
 
     if ((free > 0 && free < neededDisk) || !budget.ok) {
       if (options.autoCleanupEnabled) {
         const deep = await this.runHygiene({
           ...options,
           aggressive: true,
-          reserveBytes: effectiveRequired,
+          reserveBytes: budget.effectiveRequired,
         } as HygieneOptions);
         freedBytes += deep.freedBytes;
         free = await getFreeDiskBytes(this.paths.dataDir);
         budget = await fitsBudget();
+        neededDisk = budget.effectiveRequired + SYSTEM_HEADROOM_BYTES;
       }
     }
 

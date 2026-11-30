@@ -997,11 +997,25 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
 
     let totalBytes: number;
     try {
+      const reserveFullForRestart = async () => {
+        if (!this.storageManager) return;
+        const space = await this.storageManager.ensureSpaceForDownload(definition.sizeBytes, {
+          protectedModelIds: new Set([definition.id]),
+          reservationId: `image:${definition.id}`,
+        });
+        if (!space.ok) {
+          throw new FatalDownloadError(
+            space.message ?? `Not enough disk space for ${definition.displayName} (${formatBytes(definition.sizeBytes)}).`,
+          );
+        }
+      };
+
       armStall();
       let offset = await fileSize(partPath);
       if (offset > definition.sizeBytes) {
         await rm(partPath, { force: true });
         offset = 0;
+        await reserveFullForRestart();
       }
       if (offset === definition.sizeBytes) {
         clearTimeout(stallTimer);
@@ -1014,6 +1028,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       if (response.status === 416) {
         await response.body?.cancel().catch(() => undefined);
         await rm(partPath, { force: true });
+        await reserveFullForRestart();
         throw new Error("Download restarted after a mismatch");
       }
       if (response.status !== 200 && response.status !== 206) {
@@ -1032,13 +1047,23 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         if (range.start !== null && range.start !== offset) {
           await response.body.cancel().catch(() => undefined);
           await rm(partPath, { force: true });
+          await reserveFullForRestart();
           throw new Error("Download restarted after a range mismatch");
         }
         totalBytes = range.total ?? offset + Number(response.headers.get("content-length") ?? 0);
       } else {
-        if (offset > 0) await truncate(partPath, 0).catch(() => undefined);
+        const hadPartial = offset > 0;
+        if (hadPartial) await truncate(partPath, 0).catch(() => undefined);
         offset = 0;
         totalBytes = Number(response.headers.get("content-length") ?? 0);
+        if (hadPartial) {
+          try {
+            await reserveFullForRestart();
+          } catch (error) {
+            await response.body.cancel().catch(() => undefined);
+            throw error;
+          }
+        }
       }
       if (totalBytes !== definition.sizeBytes) {
         await response.body.cancel().catch(() => undefined);

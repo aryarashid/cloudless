@@ -6,7 +6,14 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { HardwareProfile } from "@cloudless/shared";
 import type { CloudlessPaths, IModelManager } from "../engineTypes.js";
 import { classifyHardwareTier } from "../hardware/profiler.js";
-import { getMlxRepoForModel, MLX_MODEL_MAP, MODEL_CATALOG, recommendModelsForHardware } from "../models/catalog.js";
+import {
+  getMlxRepoForModel,
+  getMlxRevisionForModel,
+  MLX_MODEL_MAP,
+  MLX_MODEL_REVISIONS,
+  MODEL_CATALOG,
+  recommendModelsForHardware,
+} from "../models/catalog.js";
 import { StorageManager } from "../storage/storageManager.js";
 
 const GiB = 1024 ** 3;
@@ -28,8 +35,8 @@ describe("hardware recommendations", () => {
   it.each([
     ["Apple M1", 8, "compact", ["qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b"]],
     ["Intel Core i5", 16, "standard", ["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]],
-    ["Apple M2 Pro", 32, "performance", ["qwen3.5-2b", "qwen3.5-9b", "gemma4-26b-a4b"]],
-    ["Apple M5 Max", 128, "workstation", ["qwen3.5-2b", "gemma4-26b-a4b", "qwen3.5-35b-a3b"]],
+    ["Apple M2 Pro", 32, "performance", ["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]],
+    ["Apple M5 Max", 128, "workstation", ["qwen3.5-2b", "gpt-oss-20b", "inkling-2-mini"]],
   ] as const)("recommends a fitting trio for %s with %i GB", (cpu, ram, tier, ids) => {
     const profile = machine(cpu, ram);
     expect(profile.tier).toBe(tier);
@@ -71,32 +78,40 @@ describe("hardware recommendations", () => {
   });
 });
 
-/** Live-checked on Hugging Face, 2026-11-29: [id, repo, file, bytes, minRamGB, role, mlx repo]. */
+/** Live-checked on Hugging Face, 2026-11-29: [id, family, repo, file, bytes, minRamGB, role, mlx repo]. */
 const EXPECTED = [
-  ["qwen3.5-0.8b", "unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5-0.8B-Q4_K_M.gguf", 532517120, 4, "fast", "mlx-community/Qwen3.5-0.8B-4bit"],
-  ["qwen3.5-2b", "unsloth/Qwen3.5-2B-GGUF", "Qwen3.5-2B-Q4_K_M.gguf", 1280835840, 6, "fast", "mlx-community/Qwen3.5-2B-4bit"],
-  ["gemma4-e2b", "unsloth/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_K_M.gguf", 3106738272, 6, "balanced", "mlx-community/gemma-4-e2b-it-4bit"],
-  ["qwen3.5-4b", "unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf", 2740937888, 8, "balanced", "mlx-community/Qwen3.5-4B-4bit"],
-  ["gemma4-e4b", "unsloth/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q4_K_M.gguf", 4977171584, 10, "balanced", "mlx-community/gemma-4-e4b-it-4bit"],
-  ["qwen3.5-9b", "unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf", 5680522464, 14, "balanced", "mlx-community/Qwen3.5-9B-4bit"],
-  ["gemma4-26b-a4b", "unsloth/gemma-4-26B-A4B-it-GGUF", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", 16947541728, 24, "balanced", "mlx-community/gemma-4-26b-a4b-it-4bit"],
-  ["qwen3.5-27b", "unsloth/Qwen3.5-27B-GGUF", "Qwen3.5-27B-Q4_K_M.gguf", 16740812704, 32, "smart", "mlx-community/Qwen3.5-27B-4bit"],
-  ["gemma4-31b", "unsloth/gemma-4-31B-it-GGUF", "gemma-4-31B-it-Q4_K_M.gguf", 18323733440, 36, "smart", "mlx-community/gemma-4-31b-it-4bit"],
-  ["qwen3.5-35b-a3b", "unsloth/Qwen3.5-35B-A3B-GGUF", "Qwen3.5-35B-A3B-Q4_K_M.gguf", 22016023168, 32, "smart", "mlx-community/Qwen3.5-35B-A3B-4bit"],
+  ["qwen3.5-0.8b", "Qwen", "unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5-0.8B-Q4_K_M.gguf", 532517120, 4, "fast", "mlx-community/Qwen3.5-0.8B-4bit"],
+  ["qwen3.5-2b", "Qwen", "unsloth/Qwen3.5-2B-GGUF", "Qwen3.5-2B-Q4_K_M.gguf", 1280835840, 6, "fast", "mlx-community/Qwen3.5-2B-4bit"],
+  ["gemma4-e2b", "Gemma", "unsloth/gemma-4-E2B-it-GGUF", "gemma-4-E2B-it-Q4_K_M.gguf", 3106738272, 6, "balanced", "mlx-community/gemma-4-e2b-it-4bit"],
+  ["qwen3.5-4b", "Qwen", "unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf", 2740937888, 8, "balanced", "mlx-community/Qwen3.5-4B-4bit"],
+  ["gemma4-e4b", "Gemma", "unsloth/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q4_K_M.gguf", 4977171584, 10, "balanced", "mlx-community/gemma-4-e4b-it-4bit"],
+  ["deepseek-r1-8b", "DeepSeek", "unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF", "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf", 5027785216, 12, "smart", "mlx-community/DeepSeek-R1-0528-Qwen3-8B-4bit"],
+  ["qwen3.5-9b", "Qwen", "unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf", 5680522464, 14, "balanced", "mlx-community/Qwen3.5-9B-4bit"],
+  ["gemma4-12b", "Gemma", "unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf", 7121861440, 16, "balanced", "mlx-community/gemma-4-12B-it-4bit"],
+  ["gpt-oss-20b", "OpenAI", "unsloth/gpt-oss-20b-GGUF", "gpt-oss-20b-Q4_K_M.gguf", 11624759488, 20, "balanced", "mlx-community/gpt-oss-20b-MXFP4-Q4"],
+  ["devstral-small-2507", "Mistral", "unsloth/Devstral-Small-2507-GGUF", "Devstral-Small-2507-Q4_K_M.gguf", 14334433280, 24, "smart", "mlx-community/Devstral-Small-2507-4bit"],
+  ["inkling-2-mini", "Inkling", "unsloth/Inkling-2-Mini-GGUF", "Inkling-2-Mini-UD-Q4_K_M.gguf", 16610544608, 28, "smart", "mlx-community/Inkling-2-Mini-4bit"],
+  ["gemma4-26b-a4b", "Gemma", "unsloth/gemma-4-26B-A4B-it-GGUF", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", 16947541728, 24, "balanced", "mlx-community/gemma-4-26b-a4b-it-4bit"],
+  ["qwen3.8-27b", "Qwen", "unsloth/Qwen3.8-27B-GGUF", "Qwen3.8-27B-UD-Q4_K_M.gguf", 16564259744, 32, "smart", "mlx-community/Qwen3.8-27B-4bit"],
+  ["gemma4-31b", "Gemma", "unsloth/gemma-4-31B-it-GGUF", "gemma-4-31B-it-Q4_K_M.gguf", 18323733440, 36, "smart", "mlx-community/gemma-4-31b-it-4bit"],
+  ["qwen3.5-35b-a3b", "Qwen", "unsloth/Qwen3.5-35B-A3B-GGUF", "Qwen3.5-35B-A3B-Q4_K_M.gguf", 22016023168, 32, "smart", "mlx-community/Qwen3.5-35B-A3B-4bit"],
 ] as const;
 
 describe("model catalog", () => {
-  it("is the Qwen 3.5 and Gemma 4 lineup with live-checked files and sizes", () => {
+  it("is the curated multi-family lineup with live-checked files, sizes, and pinned MLX revisions", () => {
     expect(MODEL_CATALOG.map((m) => m.id)).toEqual(EXPECTED.map(([id]) => id));
-    for (const [id, repo, file, bytes, minRamGB, role, mlx] of EXPECTED) {
+    for (const [id, family, repo, file, bytes, minRamGB, role, mlx] of EXPECTED) {
       const model = MODEL_CATALOG.find((m) => m.id === id)!;
-      expect(model, id).toMatchObject({ hfRepo: repo, hfFile: file, sizeBytes: bytes, minRamGB, role, supportsReasoning: true });
-      expect(model.family).toBe(id.startsWith("gemma") ? "Gemma" : "Qwen");
+      expect(model, id).toMatchObject({ family, hfRepo: repo, hfFile: file, sizeBytes: bytes, minRamGB, role });
       expect(MLX_MODEL_MAP[id]).toBe(mlx);
       expect(getMlxRepoForModel(id)).toBe(mlx);
+      expect(MLX_MODEL_REVISIONS[id], id).toMatch(/^[a-f0-9]{40}$/);
+      expect(getMlxRevisionForModel(id), id).toBe(MLX_MODEL_REVISIONS[id]);
     }
     expect(Object.keys(MLX_MODEL_MAP).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
+    expect(Object.keys(MLX_MODEL_REVISIONS).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
     expect(MODEL_CATALOG.find((m) => m.id === "gemma4-26b-a4b")!.quantization).toBe("UD-Q4_K_M");
+    expect(MODEL_CATALOG.find((m) => m.id === "inkling-2-mini")!.quantization).toBe("UD-Q4_K_M");
     expect(new Set(MODEL_CATALOG.map((m) => m.shortName)).size).toBe(MODEL_CATALOG.length);
   });
 

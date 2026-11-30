@@ -1,7 +1,6 @@
 import type { ChatAttachment, ChatMessage, ModelState } from "@cloudless/shared";
 import {
   ArrowDownIcon,
-  ArrowUpRightIcon,
   ChartSplineIcon,
   CodeXmlIcon,
   FilePlus2Icon,
@@ -93,35 +92,33 @@ function EmptyState({
   imageReady: boolean;
   installedCount: number;
 }) {
+  void imageAvailable;
+  const readiness = installedCount === 1 ? "1 local model ready" : `${installedCount} local models ready`;
   return (
-    <div className="relative mx-auto flex w-full max-w-[36rem] flex-1 flex-col justify-center px-6 py-12 narrow:px-4">
-      <div className="flex w-full animate-rise flex-col">
-        <div className="flex items-center gap-3">
-          <CloudlessMark className="text-foreground" size={28} variant="glyph" />
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground tabular-nums">
-            <span className="inline-flex items-center gap-1.5 text-foreground/80">
-              <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
-              On this machine
-            </span>
-            <span>{installedCount === 1 ? "1 local model" : `${installedCount} local models`}</span>
-            {imageReady && <span>Image studio ready</span>}
-          </p>
+    <div className="relative mx-auto flex w-full max-w-[42rem] flex-1 flex-col justify-center px-6 py-10 narrow:px-4">
+      <div className="flex w-full flex-col">
+        <div className="flex items-center gap-2.5">
+          <CloudlessMark className="text-foreground" size={22} variant="glyph" />
+          <h1 className="text-display text-[1.375rem] text-foreground leading-[1.2]">
+            New conversation
+          </h1>
         </div>
-        <h1 className="text-display mt-5 text-balance text-[2.5rem] text-foreground leading-[1.06] narrow:text-[2rem]">
-          Clear sky, private mind.
-        </h1>
-        {/* Quiet hairline list of local workflows, no numbered badges or 2x2 SaaS card grid. */}
-        <ul className="mt-8 w-full divide-y divide-border border-y border-border">
+        <p className="mt-1.5 text-[0.8125rem] text-muted-foreground leading-5 tabular-nums">
+          {readiness}
+          {imageReady ? " · Image studio available" : " · Runs locally with no cloud account"}
+        </p>
+
+        <ul aria-label="Example prompts" className="mt-6 grid grid-cols-2 gap-2 narrow:grid-cols-1">
           {STARTERS.map((starter) => {
             const Icon = starter.icon;
             const detail =
               starter.image && imageReady
-                ? "Painted locally by your on-device image studio"
+                ? "Painted locally by your image studio"
                 : starter.detail;
             return (
               <li className="min-w-0" key={starter.label}>
                 <button
-                  className="group/row flex w-full items-center gap-3.5 px-2 py-3 text-left outline-none transition-[background-color,color,scale] duration-150 ease-snap hover:bg-accent active:scale-[0.99] focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60"
+                  className="group/row flex h-full w-full items-start gap-2.5 rounded-[8px] border border-border bg-muted/45 px-3 py-2.5 text-left outline-none transition-[background-color,border-color,scale] duration-150 ease-snap hover:border-input hover:bg-muted/85 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
                   disabled={disabled}
                   onClick={() => {
                     if (starter.image && imageReady) onPick(starter.image.prompt, { mode: "image" });
@@ -131,22 +128,17 @@ function EmptyState({
                 >
                   <Icon
                     aria-hidden="true"
-                    className="size-4 shrink-0 text-muted-foreground transition-colors duration-150 group-hover/row:text-foreground"
-                    strokeWidth={1.6}
+                    className="mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-colors duration-150 group-hover/row:text-foreground"
+                    strokeWidth={1.65}
                   />
                   <span className="min-w-0 flex-1">
-                    <span className="block font-medium text-[0.875rem] text-foreground leading-5">
+                    <span className="block font-medium text-[0.8125rem] text-foreground leading-[1.35]">
                       {starter.label}
                     </span>
-                    <span className="mt-0.5 block text-pretty text-[0.78125rem] text-muted-foreground leading-[1.4]">
+                    <span className="mt-0.5 block text-pretty text-[0.75rem] text-muted-foreground leading-[1.35]">
                       {detail}
                     </span>
                   </span>
-                  <ArrowUpRightIcon
-                    aria-hidden="true"
-                    className="size-3.5 shrink-0 text-secondary-label opacity-0 transition-[opacity,translate] duration-150 ease-snap group-hover/row:translate-x-0.5 group-hover/row:-translate-y-0.5 group-hover/row:opacity-100"
-                    strokeWidth={1.5}
-                  />
                 </button>
               </li>
             );
@@ -531,7 +523,7 @@ export function ChatView({
         </div>
       </div>
 
-      <div className="mx-auto w-full max-w-[46rem] shrink-0 px-6 pb-3 narrow:px-3">
+      <div className={cn("mx-auto w-full max-w-[46rem] shrink-0 px-6 pb-4 narrow:px-3", !empty && "pt-2")}>
         <Composer
           canSend={historyReady && Boolean(selectedModel)}
           imageAvailable={imageAvailable}
@@ -544,9 +536,6 @@ export function ChatView({
           streaming={streaming}
           warmingLabel={warmingLabel}
         />
-        <p className="mt-2 truncate text-center text-[11px] text-secondary-label">
-          Private on this machine. Verify critical figures and code.
-        </p>
       </div>
     </div>
   );

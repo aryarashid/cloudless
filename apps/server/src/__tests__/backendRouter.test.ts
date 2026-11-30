@@ -197,9 +197,9 @@ describe("sdReleaseAssetCandidates", () => {
 
 describe("MLX_MODEL_MAP", () => {
   it("has an mlx-community 4-bit build for every catalog model", () => {
-    expect(MODEL_CATALOG).toHaveLength(10);
+    expect(MODEL_CATALOG).toHaveLength(15);
     for (const model of MODEL_CATALOG) {
-      expect(getMlxRepoForModel(model.id)).toMatch(/^mlx-community\/.+-4bit$/);
+      expect(getMlxRepoForModel(model.id)).toMatch(/^mlx-community\/.+-(?:4bit|MXFP4-Q4)$/);
     }
     expect(Object.keys(MLX_MODEL_MAP).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
     expect(getMlxRepoForModel("not-a-model")).toBeNull();

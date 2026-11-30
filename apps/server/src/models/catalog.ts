@@ -25,11 +25,11 @@ function define(seed: CatalogSeed): ModelDefinition {
 }
 
 /**
- * Qwen 3.5 and Gemma 4, Q4_K_M GGUF builds from unsloth. Every commit SHA, byte
- * size, and LFS SHA-256 digest was verified live on Hugging Face (2026-11-29).
- * Qwen 3.5 was also run on the bundled llama-server (build 12849): it loads,
- * streams, and honors `chat_template_kwargs.enable_thinking`. `contextLength` is
- * the model's native window; llamaRuntime caps it per hardware tier.
+ * Curated multi-family open-weight catalog (Qwen, Gemma 4, OpenAI gpt-oss,
+ * Thinking Machines Inkling 2, Mistral Devstral, and DeepSeek R1). Every
+ * commit SHA, byte size, and LFS SHA-256 digest was verified live on Hugging
+ * Face (2026-11-29). `contextLength` is the model's native window;
+ * llamaRuntime caps it per hardware tier.
  */
 export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   define({
@@ -133,6 +133,27 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sha256: "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
   }),
   define({
+    id: "deepseek-r1-8b",
+    displayName: "DeepSeek R1 8B",
+    shortName: "DeepSeek R1",
+    family: "DeepSeek",
+    role: "smart",
+    specialty: "reasoning",
+    tagline: "Dedicated step-by-step math and logic on 12–16 GB laptops.",
+    description:
+      "DeepSeek's R1-0528 reasoning model distilled into a compact 8B footprint. Optional specialist: once installed, Auto routes math, proofs, and multi-step logic here.",
+    supportsReasoning: true,
+    contextLength: 131072,
+    parameterLabel: "8B",
+    minRamGB: 12,
+    recommendedRamGB: 16,
+    sizeBytes: 5027785216,
+    hfRepo: "unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF",
+    hfFile: "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf",
+    hfRevision: "eb48357c179d34dbf515983f798dfb8752a0f261",
+    sha256: "a86349a4180c4e6bb43f874c29c404fa2be3f90b15509bd6d86f697dba724ec1",
+  }),
+  define({
     id: "qwen3.5-9b",
     displayName: "Qwen 3.5 Plus",
     shortName: "Plus",
@@ -151,6 +172,88 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "Qwen3.5-9B-Q4_K_M.gguf",
     hfRevision: "3885219b6810b007914f3a7950a8d1b469d598a5",
     sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+  }),
+  define({
+    id: "gemma4-12b",
+    displayName: "Gemma 4 12B",
+    shortName: "Gemma 12B",
+    family: "Gemma",
+    role: "balanced",
+    tagline: "High-craft writing and analysis for 16 GB machines.",
+    description:
+      "Google's 12B Gemma 4 sits right in the 16 GB laptop sweet spot. Stronger nuance, long-document synthesis, and clean structured outputs.",
+    supportsReasoning: true,
+    contextLength: 262144,
+    parameterLabel: "12B",
+    minRamGB: 16,
+    recommendedRamGB: 24,
+    sizeBytes: 7121861440,
+    hfRepo: "unsloth/gemma-4-12b-it-GGUF",
+    hfFile: "gemma-4-12b-it-Q4_K_M.gguf",
+    hfRevision: "fc034cfff751157913579611efad8462ac1be606",
+    sha256: "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42",
+  }),
+  define({
+    id: "gpt-oss-20b",
+    displayName: "OpenAI gpt-oss 20B",
+    shortName: "gpt-oss 20B",
+    family: "OpenAI",
+    role: "balanced",
+    tagline: "Fast open-weight reasoning with only 3.6B active parameters.",
+    description:
+      "OpenAI's Apache 2.0 mixture-of-experts model. Activates just 3.6B parameters per token so it streams rapidly on 24 GB laptops while reasoning sharply through code and analysis.",
+    supportsReasoning: true,
+    contextLength: 131072,
+    parameterLabel: "21B (3.6B active)",
+    minRamGB: 20,
+    recommendedRamGB: 24,
+    sizeBytes: 11624759488,
+    hfRepo: "unsloth/gpt-oss-20b-GGUF",
+    hfFile: "gpt-oss-20b-Q4_K_M.gguf",
+    hfRevision: "d449b42d93e1c2c7bda5312f5c25c8fb91dfa9b4",
+    sha256: "c27536640e410032865dc68781d80a08b98f8db5e93575919af8ccc0568aeb4f",
+  }),
+  define({
+    id: "devstral-small-2507",
+    displayName: "Mistral Devstral Small",
+    shortName: "Devstral",
+    family: "Mistral",
+    role: "smart",
+    specialty: "coding",
+    tagline: "Dedicated software engineering and repository coding specialist.",
+    description:
+      "Mistral's 24B model tuned specifically for codebase editing, refactoring, and debugging. Optional specialist: once installed, Auto routes coding tasks here.",
+    supportsReasoning: false,
+    contextLength: 131072,
+    parameterLabel: "24B",
+    minRamGB: 24,
+    recommendedRamGB: 32,
+    sizeBytes: 14334433280,
+    hfRepo: "unsloth/Devstral-Small-2507-GGUF",
+    hfFile: "Devstral-Small-2507-Q4_K_M.gguf",
+    hfRevision: "8d0c7eb7bf0142cc3b94c88450eddcc7720e4488",
+    sha256: "5578b1cd073399d837d7ff7e80f27a1eb02bc8db601408469f2f7c1f9c888122",
+  }),
+  define({
+    id: "inkling-2-mini",
+    displayName: "Inkling 2 Mini",
+    shortName: "Inkling 2",
+    family: "Inkling",
+    role: "smart",
+    tagline: "Looped-layer frontier reasoning and coding at laptop speed.",
+    description:
+      "Thinking Machines Lab's Apache 2.0 looped-layer MoE (~4B active, 1M native context). Delivers top-tier software engineering and agentic reasoning on 32–48 GB+ machines.",
+    supportsReasoning: true,
+    contextLength: 1048576,
+    parameterLabel: "26B (~4B active)",
+    minRamGB: 28,
+    recommendedRamGB: 36,
+    sizeBytes: 16610544608,
+    hfRepo: "unsloth/Inkling-2-Mini-GGUF",
+    hfFile: "Inkling-2-Mini-UD-Q4_K_M.gguf",
+    hfRevision: "8078d149286eec7193795413b9e0643da6d11fa1",
+    sha256: "78fcedcf93c5d1bfe83e225513b71392bb52259be0eaa5f8899c856a2e5834ae",
+    quantization: "UD-Q4_K_M",
   }),
   define({
     id: "gemma4-26b-a4b",
@@ -174,24 +277,25 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     quantization: "UD-Q4_K_M",
   }),
   define({
-    id: "qwen3.5-27b",
-    displayName: "Qwen 3.5 Pro",
-    shortName: "Pro",
+    id: "qwen3.8-27b",
+    displayName: "Qwen 3.8 Pro",
+    shortName: "Qwen 3.8",
     family: "Qwen",
     role: "smart",
-    tagline: "Deep thinking for hard problems.",
+    tagline: "Deep dense reasoning for hard code and research.",
     description:
-      "A large model that reasons carefully through difficult questions. Great for coding, research, detailed analysis and long documents.",
+      "Qwen's latest 27B hybrid-thinking dense flagship. Careful, thorough reasoning across software engineering, technical writing, and long-context analysis.",
     supportsReasoning: true,
     contextLength: 262144,
     parameterLabel: "27B",
     minRamGB: 32,
     recommendedRamGB: 48,
-    sizeBytes: 16740812704,
-    hfRepo: "unsloth/Qwen3.5-27B-GGUF",
-    hfFile: "Qwen3.5-27B-Q4_K_M.gguf",
-    hfRevision: "3221f178a6b842d04f1fb42f1c413534adcc0a6a",
-    sha256: "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
+    sizeBytes: 16564259744,
+    hfRepo: "unsloth/Qwen3.8-27B-GGUF",
+    hfFile: "Qwen3.8-27B-UD-Q4_K_M.gguf",
+    hfRevision: "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+    sha256: "1bce504dfecd84153666928a41d8a66706f0158d3a317bc5196b72819d7dc529",
+    quantization: "UD-Q4_K_M",
   }),
   define({
     id: "gemma4-31b",
@@ -199,7 +303,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     shortName: "Gemma Max",
     family: "Gemma",
     role: "smart",
-    tagline: "Google's most capable open model.",
+    tagline: "Google's most capable dense open model.",
     description:
       "The largest Gemma 4. Excellent writing, broad knowledge and nuanced, carefully reasoned answers. Needs a powerful computer with plenty of memory.",
     supportsReasoning: true,
@@ -216,12 +320,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   define({
     id: "qwen3.5-35b-a3b",
     displayName: "Qwen 3.5 Max",
-    shortName: "Max",
+    shortName: "Qwen Max",
     family: "Qwen",
     role: "smart",
-    tagline: "The most powerful model here.",
+    tagline: "Large sparse MoE for broad knowledge and long context.",
     description:
-      "The biggest, smartest model in Cloudless. It only wakes a small part of itself for each word, so it stays quick while thinking deeply through complex problems, code and research.",
+      "A 35B mixture-of-experts model that activates only 3B parameters per token, staying quick while drawing on deep multilingual and analytical capacity.",
     supportsReasoning: true,
     contextLength: 262144,
     parameterLabel: "35B (3B active)",
@@ -247,8 +351,8 @@ const ROLE_ORDER: readonly ModelRole[] = ["fast", "balanced", "smart"];
 const TIER_TRIOS: Record<HardwareTier, readonly [string, string, string]> = {
   compact: ["qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b"],
   standard: ["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"],
-  performance: ["qwen3.5-2b", "qwen3.5-9b", "gemma4-26b-a4b"],
-  workstation: ["qwen3.5-2b", "gemma4-26b-a4b", "qwen3.5-35b-a3b"],
+  performance: ["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"],
+  workstation: ["qwen3.5-2b", "gpt-oss-20b", "inkling-2-mini"],
 };
 
 const TIER_ORDER: readonly HardwareTier[] = ["compact", "standard", "performance", "workstation"];
@@ -302,8 +406,8 @@ export function recommendModelsForHardware(
 
 /**
  * Apple MLX builds of each catalog model, for the MLX engine on Apple silicon.
- * Every repo was checked live on Hugging Face (2026-11-29). Same weights family
- * and 4-bit size class as the GGUF, so a model keeps its character across engines.
+ * Every repo and 40-char commit revision was checked live on Hugging Face (2026-11-29).
+ * Same weights family and 4-bit size class as the GGUF, so a model keeps its character across engines.
  */
 export const MLX_MODEL_MAP: Readonly<Record<string, string>> = Object.freeze({
   "qwen3.5-0.8b": "mlx-community/Qwen3.5-0.8B-4bit",
@@ -311,13 +415,41 @@ export const MLX_MODEL_MAP: Readonly<Record<string, string>> = Object.freeze({
   "gemma4-e2b": "mlx-community/gemma-4-e2b-it-4bit",
   "qwen3.5-4b": "mlx-community/Qwen3.5-4B-4bit",
   "gemma4-e4b": "mlx-community/gemma-4-e4b-it-4bit",
+  "deepseek-r1-8b": "mlx-community/DeepSeek-R1-0528-Qwen3-8B-4bit",
   "qwen3.5-9b": "mlx-community/Qwen3.5-9B-4bit",
+  "gemma4-12b": "mlx-community/gemma-4-12B-it-4bit",
+  "gpt-oss-20b": "mlx-community/gpt-oss-20b-MXFP4-Q4",
+  "devstral-small-2507": "mlx-community/Devstral-Small-2507-4bit",
+  "inkling-2-mini": "mlx-community/Inkling-2-Mini-4bit",
   "gemma4-26b-a4b": "mlx-community/gemma-4-26b-a4b-it-4bit",
-  "qwen3.5-27b": "mlx-community/Qwen3.5-27B-4bit",
+  "qwen3.8-27b": "mlx-community/Qwen3.8-27B-4bit",
   "gemma4-31b": "mlx-community/gemma-4-31b-it-4bit",
   "qwen3.5-35b-a3b": "mlx-community/Qwen3.5-35B-A3B-4bit",
 });
 
+/** Immutable 40-char Hugging Face commit revisions for every MLX repo above (verified 2026-11-29). */
+export const MLX_MODEL_REVISIONS: Readonly<Record<string, string>> = Object.freeze({
+  "qwen3.5-0.8b": "da28692b5f139cb0ec58a356b437486b7dac7462",
+  "qwen3.5-2b": "674aaa7240b91e8012fcad5d791b7dfe5ba90207",
+  "gemma4-e2b": "238767527555cb75a05732a84dff5d6ba0dd6809",
+  "qwen3.5-4b": "0e7ffd5c629ef7719d4cbc04069232580bfa9d9c",
+  "gemma4-e4b": "475b9088d29754a3379866cf5aeb6b41acd313c2",
+  "deepseek-r1-8b": "b9b5af4fa18feb8cdbccdadf3aad2c83d0abbe51",
+  "qwen3.5-9b": "8b2b98c00a6b4d291155e4890773ca8f769aee53",
+  "gemma4-12b": "73bcf09092aa277861d5a191b989b666f7f32e8f",
+  "gpt-oss-20b": "f356f2747216d7e98fee755df25987459fc19089",
+  "devstral-small-2507": "6682fbe637d71e568137b06512e5dc0fbbbd73b9",
+  "inkling-2-mini": "9c0e2960609ba7cb40daf92c6f7bf8ed56e1dd62",
+  "gemma4-26b-a4b": "0d77464eeb233a2da68ebf9d7dc4edaac7db956d",
+  "qwen3.8-27b": "b935172e4bb5dcd0543774a34748fb92422e3027",
+  "gemma4-31b": "696d436c404745a59f30e4939a658162b0a9e57f",
+  "qwen3.5-35b-a3b": "1e20fd8d42056f870933bf98ca6211024744f7ec",
+});
+
 export function getMlxRepoForModel(modelId: string): string | null {
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_MAP, modelId) ? MLX_MODEL_MAP[modelId]! : null;
+}
+
+export function getMlxRevisionForModel(modelId: string): string | null {
+  return Object.prototype.hasOwnProperty.call(MLX_MODEL_REVISIONS, modelId) ? MLX_MODEL_REVISIONS[modelId]! : null;
 }

@@ -61,9 +61,11 @@ export interface ModelDefinition {
   id: string;
   displayName: string;
   shortName: string;
-  family: "Qwen" | "Gemma" | "Llama";
+  family: "Qwen" | "Gemma" | "OpenAI" | "Inkling" | "Mistral" | "DeepSeek" | "Llama";
   role: ModelRole;
   roleLabel: string;
+  /** Optional intent specialty: when manually installed, Auto prefers this model for matching turns. */
+  specialty?: "coding" | "reasoning";
   tagline: string;
   description: string;
   supportsReasoning: boolean;

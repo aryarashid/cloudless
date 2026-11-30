@@ -15,10 +15,9 @@ interface MarkProps extends Omit<SVGProps<SVGSVGElement>, "children"> {
 }
 
 /**
- * The Cloudless optical aperture monogram: a precision viewfinder frame containing
- * an open sky arc rising from an unbroken lower-third horizon plane, topped by a
- * quiet zenith point in clear open sky. Built on a 32-unit grid; switches to pure
- * monochrome strokes at <=18px for crisp chrome rendering.
+ * The Cloudless open-sky C mark: a crisp architectural aperture ring opening toward
+ * the upper right, paired with a warm brass sun orb in the gap. Zero frame, zero
+ * horizon bar, zero avatar silhouette; scales cleanly from 16px chrome to 1024px icon.
  */
 export function CloudlessMark({
   size = 32,
@@ -29,9 +28,9 @@ export function CloudlessMark({
 }: MarkProps) {
   const tile = variant === "tile";
   const compact = !tile && size <= 18;
-  const stroke = tile ? "#F5F6F4" : "currentColor";
-  const strokeWidth = compact ? 2.25 : 2;
-  const zenithFill = tile ? "#D9A154" : compact ? "currentColor" : "var(--highlight)";
+  const stroke = tile ? "#184687" : "currentColor";
+  const strokeWidth = compact ? 3.5 : 3.2;
+  const sunFill = tile ? "#C98324" : "var(--highlight)";
 
   return (
     <svg
@@ -48,30 +47,30 @@ export function CloudlessMark({
     >
       {tile && (
         <>
-          <rect fill="#141618" height="32" rx="8" width="32" />
+          <rect fill="#F6F8FB" height="32" rx="7.5" width="32" />
           <rect
             height="31"
-            rx="7.5"
-            stroke="#ffffff"
-            strokeOpacity="0.14"
+            rx="7"
+            stroke="#0F1C2E"
+            strokeOpacity="0.12"
             width="31"
             x="0.5"
             y="0.5"
           />
         </>
       )}
-      <rect
-        height="23"
-        rx="6"
+      <path
+        d={tile ? "M17.4 8.2A8 8 0 1 0 23.8 14.6" : "M17.2 6.4A9.6 9.6 0 1 0 25.6 14.8"}
         stroke={stroke}
-        strokeWidth={strokeWidth}
-        width="23"
-        x="4.5"
-        y="4.5"
+        strokeLinecap="butt"
+        strokeWidth={tile ? 3.4 : strokeWidth}
       />
-      <path d="M4.5 18.75Q16 12.25 27.5 18.75" stroke={stroke} strokeWidth={strokeWidth} />
-      <path d="M4.5 21.75h23" stroke={stroke} strokeWidth={strokeWidth} />
-      <circle cx="20.25" cy="10.25" fill={zenithFill} r={compact ? 1.8 : 1.95} />
+      <circle
+        cx={tile ? 22.8 : 23.4}
+        cy={tile ? 9.2 : 8.6}
+        fill={sunFill}
+        r={tile ? 2.8 : compact ? 2.85 : 3}
+      />
     </svg>
   );
 }

@@ -1,5 +1,5 @@
 import type { ChatAttachment } from "@cloudless/shared";
-import { ArrowUpIcon, FileTextIcon, ImageIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, FileTextIcon, PaletteIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
 import {
   useEffect,
   useImperativeHandle,
@@ -223,7 +223,7 @@ export function Composer({
       <div className="flex items-center justify-between gap-2 px-2 pt-1 pb-2">
         <div className="flex min-w-0 items-center gap-0.5">
           <IconButton
-            className="rounded-[12px] before:rounded-[12px] active:scale-[0.96]"
+            className="rounded-[6px] before:rounded-[6px] active:scale-[0.96]"
             disabled={full}
             label={full ? `Up to ${MAX_ATTACHMENTS} files per message` : "Attach text or code files"}
             onClick={() => picker.current?.click()}
@@ -242,7 +242,7 @@ export function Composer({
                 aria-label="Create an image"
                 aria-pressed={imageMode}
                 className={cn(
-                  "flex h-8 shrink-0 animate-fade items-center gap-1.5 rounded-[12px] ps-2 pe-2.5 font-medium text-sm outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
+                  "flex h-7 shrink-0 animate-fade items-center gap-1.5 rounded-[6px] px-2 font-medium text-[0.8125rem] outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
                   imageMode
                     ? "bg-highlight-soft text-highlight-foreground hover:bg-highlight/18"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -252,7 +252,7 @@ export function Composer({
                   field.current?.focus();
                 }}
               >
-                <ImageIcon aria-hidden="true" className="size-4" />
+                <PaletteIcon aria-hidden="true" className="size-3.5" />
                 Image
               </TooltipTrigger>
               <TooltipPopup side="top">
@@ -276,7 +276,7 @@ export function Composer({
           <Tooltip>
             <TooltipTrigger
               aria-label="Stop"
-              className="flex size-8 shrink-0 items-center justify-center rounded-[12px] bg-foreground text-background outline-none transition-[scale,opacity] duration-150 hover:opacity-85 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-50"
+              className="flex size-7 shrink-0 items-center justify-center rounded-[6px] bg-foreground text-background outline-none transition-[scale,opacity] duration-150 hover:opacity-85 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-50"
               disabled={stopping}
               onClick={onStop}
             >
@@ -293,16 +293,16 @@ export function Composer({
           <button
             aria-label="Send"
             className={cn(
-              "flex size-8 shrink-0 items-center justify-center rounded-[12px] outline-none transition-[background-color,color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
+              "flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
               ready
-                ? "bg-primary text-primary-foreground shadow-[inset_0_1px_0_rgb(255_255_255/0.18)] hover:bg-primary-hover active:scale-[0.96]"
+                ? "bg-primary text-primary-foreground hover:bg-primary-hover active:scale-[0.96]"
                 : "bg-foreground/7 text-muted-foreground/65",
             )}
             disabled={!ready}
             onClick={() => void submit()}
             type="button"
           >
-            <ArrowUpIcon aria-hidden="true" className="size-4" strokeWidth={2.25} />
+            <ArrowUpIcon aria-hidden="true" className="size-3.5" strokeWidth={2.25} />
           </button>
         )}
       </div>

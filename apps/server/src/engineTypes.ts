@@ -138,6 +138,7 @@ export interface IStorageManager extends EventEmitter {
     },
   ): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
   reserveDownloadBytes?(id: string, bytes: number): void;
+  setReservationReconciler?(id: string, getRemainingBytes: () => Promise<number> | number): void;
   releaseDownloadBytes?(id: string): void;
 }
 

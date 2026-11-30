@@ -14,7 +14,7 @@ import type {
   StreamCompletionResult,
 } from "../engineTypes.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
-import { getModelDefinition, getMlxRepoForModel } from "../models/catalog.js";
+import { getModelDefinition, getMlxRepoForModel, getMlxRevisionForModel } from "../models/catalog.js";
 import {
   buildTitleMessages,
   cleanTitle,
@@ -42,6 +42,11 @@ const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
 /** Runs the server module directly; works on old and new mlx-lm releases alike. */
 const SERVER_BOOTSTRAP =
   "import sys; sys.argv[0] = 'mlx_lm.server'; from mlx_lm.server import main; main()";
+/** Resolves an immutable 40-char Hugging Face snapshot into HF_HOME before mlx_lm.server loads it. */
+const PINNED_SNAPSHOT_BOOTSTRAP =
+  "import sys; from huggingface_hub import snapshot_download; print(snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2]))";
+/** Pinned mlx-lm release installed into Cloudless's managed venv. */
+const PINNED_MLX_LM_SPEC = "mlx-lm==0.32.2";
 /** No browser origin may call the local server. */
 const NO_BROWSER_ORIGIN = "http://127.0.0.1:1";
 
@@ -289,7 +294,7 @@ export class MlxRuntime extends EventEmitter {
       const stagingPython = path.join(staging, "bin", "python");
       await runCancellable(
         uv,
-        ["pip", "install", "--python", stagingPython, "mlx-lm>=0.24,<1"],
+        ["pip", "install", "--python", stagingPython, PINNED_MLX_LM_SPEC],
         env,
         signal,
         20 * 60 * 1000,
@@ -393,6 +398,12 @@ export class MlxRuntime extends EventEmitter {
         if (!space.ok) {
           throw new Error(space.message ?? "Not enough storage budget to cache Apple MLX weights.");
         }
+        // Reconcile the live reservation against bytes written to mlxRepoCacheDir
+        // so concurrent downloads never double-count MLX cache growth.
+        this.storageManager.setReservationReconciler?.(reservationId, async () => {
+          const onDisk = await directoryBytes(mlxRepoCacheDir);
+          return Math.max(0, estimatedBytes - onDisk);
+        });
         reservedMlx = true;
       }
     }
@@ -403,6 +414,30 @@ export class MlxRuntime extends EventEmitter {
 
       await this.stopServer();
       this.setModelState(null, modelId);
+
+      const childEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        PYTHONUNBUFFERED: "1",
+        HF_HUB_DISABLE_TELEMETRY: "1",
+        HF_HOME: mlxCacheDir,
+      };
+      await mkdir(mlxCacheDir, { recursive: true });
+      assertNotStopped();
+
+      // Resolve pinned 40-char Hugging Face commit into HF_HOME so MLX never tracks a floating branch.
+      let modelTarget = repo;
+      const revision = getMlxRevisionForModel(modelId);
+      if (revision) {
+        try {
+          const snapshotPath = await this.resolvePinnedSnapshot(command.cmd, repo, revision, childEnv, signal);
+          if (snapshotPath) modelTarget = snapshotPath;
+        } catch (error) {
+          this.setModelState(null, null);
+          if (signal?.aborted) throw abortError();
+          throw error;
+        }
+        assertNotStopped();
+      }
 
       let port: number;
       try {
@@ -416,7 +451,7 @@ export class MlxRuntime extends EventEmitter {
       const args = [
         ...command.args,
         "--model",
-        repo,
+        modelTarget,
         "--host",
         "127.0.0.1",
         "--port",
@@ -430,20 +465,13 @@ export class MlxRuntime extends EventEmitter {
 
       this.stderrTail = "";
       await this.openLog();
-      this.writeLog(`\n[${new Date().toISOString()}] starting ${command.cmd} mlx_lm.server ${repo} :${port}\n`);
+      this.writeLog(`\n[${new Date().toISOString()}] starting ${command.cmd} mlx_lm.server ${repo} (${revision ?? "unpinned"}) :${port}\n`);
 
       let child: ChildProcess;
       try {
-        await mkdir(mlxCacheDir, { recursive: true });
-        assertNotStopped();
         child = spawn(command.cmd, args, {
           stdio: ["ignore", "pipe", "pipe"],
-          env: {
-            ...process.env,
-            PYTHONUNBUFFERED: "1",
-            HF_HUB_DISABLE_TELEMETRY: "1",
-            HF_HOME: mlxCacheDir,
-          },
+          env: childEnv,
         });
       } catch (error) {
         this.setModelState(null, null);
@@ -500,6 +528,27 @@ export class MlxRuntime extends EventEmitter {
     } finally {
       if (reservedMlx) this.storageManager?.releaseDownloadBytes?.(reservationId);
     }
+  }
+
+  private async resolvePinnedSnapshot(
+    pythonCmd: string,
+    repo: string,
+    revision: string,
+    env: NodeJS.ProcessEnv,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const output = await runCancellableOutput(
+      pythonCmd,
+      ["-c", PINNED_SNAPSHOT_BOOTSTRAP, repo, revision],
+      env,
+      signal,
+      this.loadTimeoutMs,
+    );
+    const lines = output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return lines.at(-1) ?? "";
   }
 
   private async waitForHealth(port: number, signal: AbortSignal): Promise<void> {
@@ -887,26 +936,30 @@ function delay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-/** Runs a command that the caller can cancel; rejects with the tail of its output. */
-function runCancellable(
+/** Runs a command that the caller can cancel; resolves with stdout or rejects with tail output. */
+function runCancellableOutput(
   cmd: string,
   args: string[],
   env: NodeJS.ProcessEnv,
   signal: AbortSignal | undefined,
   timeoutMs: number,
-): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
     if (signal?.aborted) {
       reject(abortError());
       return;
     }
     const child = spawn(cmd, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
     let tail = "";
-    const collect = (data: Buffer) => {
+    child.stdout?.on("data", (data: Buffer) => {
+      const chunk = data.toString("utf8");
+      stdout = (stdout + chunk).slice(-4000);
+      tail = (tail + chunk).slice(-2000);
+    });
+    child.stderr?.on("data", (data: Buffer) => {
       tail = (tail + data.toString("utf8")).slice(-2000);
-    };
-    child.stdout?.on("data", collect);
-    child.stderr?.on("data", collect);
+    });
     const kill = () => child.kill("SIGTERM");
     const timer = setTimeout(kill, timeoutMs);
     signal?.addEventListener("abort", kill, { once: true });
@@ -919,10 +972,20 @@ function runCancellable(
       clearTimeout(timer);
       signal?.removeEventListener("abort", kill);
       if (signal?.aborted) reject(abortError());
-      else if (code === 0) resolve();
+      else if (code === 0) resolve(stdout);
       else reject(new Error(`${path.basename(cmd)} ${args[0]} failed (${exitSignal ?? `code ${code}`}): ${lastLines(tail, 2)}`));
     });
   });
+}
+
+function runCancellable(
+  cmd: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<void> {
+  return runCancellableOutput(cmd, args, env, signal, timeoutMs).then(() => undefined);
 }
 
 async function directoryBytes(dir: string, depth = 6): Promise<number> {

@@ -177,8 +177,12 @@ function ModelRow({
             {model.recommended ? (
               <span className="truncate text-secondary-label text-xs">{fullName}</span>
             ) : (
-              <span className="rounded-full bg-foreground/6 px-1.5 text-[11px] text-muted-foreground leading-4">
-                {ROLE_LABEL[role]}
+              <span className="rounded-[4px] bg-foreground/6 px-1.5 text-[11px] text-muted-foreground leading-4">
+                {definition.specialty === "coding"
+                  ? "Coding"
+                  : definition.specialty === "reasoning"
+                    ? "Reasoning"
+                    : ROLE_LABEL[role]}
               </span>
             )}
             {model.isActive && (
@@ -456,10 +460,10 @@ const SEGMENT_TONE: Record<UsageSegmentId, string> = {
 
 function LegendRow({ swatch, label, value }: { swatch: ReactNode; label: string; value: string }) {
   return (
-    <div className="flex items-center gap-2 text-xs">
+    <div className="flex items-center gap-2.5 py-1.5 text-[0.8125rem]">
       {swatch}
-      <dt className="min-w-0 flex-1 truncate text-muted-foreground">{label}</dt>
-      <dd className="shrink-0 font-mono text-[11px] text-foreground tabular-nums">{value}</dd>
+      <dt className="min-w-0 flex-1 truncate text-foreground/85">{label}</dt>
+      <dd className="shrink-0 text-muted-foreground tabular-nums">{value}</dd>
     </div>
   );
 }
@@ -470,48 +474,41 @@ function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settin
   const scale = usageScale(storage, settingGB);
   const widths = segmentWidths(segments, scale.capacityBytes);
   const used = usedBytes(storage);
-  const left = Math.max(0, scale.capacityBytes - used);
   const limit = limitLabel(scale.limitGB);
 
-  let caption: ReactNode = "kept on this computer";
+  let caption: ReactNode = "used locally";
   if (scale.overBytes > 0) {
     caption = (
       <span className="text-highlight-foreground">
-        {formatBytes(scale.overBytes)} over the {limit} limit
+        {formatBytes(scale.overBytes)} over {limit} limit
       </span>
     );
-  } else if (scale.againstLimit) caption = `of your ${limit} limit`;
+  } else if (scale.againstLimit) caption = `of ${limit} limit`;
 
   const described = segments
     .filter((segment) => segment.bytes > 0)
     .map((segment) => `${segment.label} ${formatBytes(segment.bytes)}`)
     .join(", ");
 
-  const [usedAmount, usedUnit] = formatBytes(used).split(" ");
-
   return (
-    <Card className="px-4 pt-4 pb-3.5">
-      <div className="flex items-end justify-between gap-4">
+    <Card className="px-4 pt-3.5 pb-2.5">
+      <div className="flex items-baseline justify-between gap-4">
         <p className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-          <span className="inline-flex items-baseline gap-1 font-medium font-mono text-[1.75rem] text-foreground leading-none tracking-[-0.04em] tabular-nums">
-            <span>{usedAmount}</span>
-            {usedUnit && <span className="text-[1.0625rem] text-muted-foreground tracking-[-0.01em]">{usedUnit}</span>}
+          <span className="font-semibold text-[1.25rem] text-foreground leading-none tracking-[-0.02em] tabular-nums">
+            {formatBytes(used)}
           </span>
-          <span className="text-muted-foreground text-sm">{caption}</span>
+          <span className="text-[0.8125rem] text-muted-foreground">{caption}</span>
         </p>
         {storage.freeDiskBytes > 0 && (
-          <p className="shrink-0 text-right text-muted-foreground text-xs leading-snug">
-            <span className="block font-medium font-mono text-foreground text-sm tabular-nums">
-              {formatBytes(storage.freeDiskBytes)}
-            </span>
-            free on this computer
+          <p className="shrink-0 text-[0.75rem] text-muted-foreground tabular-nums">
+            {formatBytes(storage.freeDiskBytes)} free
           </p>
         )}
       </div>
 
       <div
         aria-label={`${formatBytes(used)} used. ${described || "Nothing stored yet"}.`}
-        className="mt-4 flex h-2.5 w-full gap-px overflow-hidden rounded-full bg-foreground/[0.07]"
+        className="mt-3 flex h-2 w-full gap-px overflow-hidden rounded-full bg-foreground/[0.08]"
         role="img"
       >
         {segments.map((segment, index) =>
@@ -528,29 +525,19 @@ function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settin
         )}
       </div>
 
-      <dl className="mt-3.5 grid grid-cols-2 gap-x-8 gap-y-1.5 narrow:grid-cols-1">
+      <dl className="mt-3 divide-y divide-border/70 border-t border-border/70">
         {segments
-          .filter((segment) => segment.id !== "history" || segment.bytes > 0)
+          .filter((segment) => segment.bytes > 0 || segment.id === "chat" || segment.id === "studio")
           .map((segment) => (
             <LegendRow
               key={segment.id}
               label={segment.label}
               swatch={
-                <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-[3px]", SEGMENT_TONE[segment.id])} />
+                <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", SEGMENT_TONE[segment.id])} />
               }
               value={formatBytes(segment.bytes)}
             />
           ))}
-        <LegendRow
-          label={scale.againstLimit ? "Remaining" : "Free disk"}
-          swatch={
-            <span
-              aria-hidden="true"
-              className="size-2 shrink-0 rounded-[3px] bg-foreground/[0.07] ring-1 ring-border ring-inset"
-            />
-          }
-          value={formatBytes(left)}
-        />
       </dl>
     </Card>
   );

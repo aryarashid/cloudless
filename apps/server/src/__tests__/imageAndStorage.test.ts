@@ -488,4 +488,71 @@ describe("StorageManager", () => {
       spy.mockRestore();
     }
   });
+
+  it("reconciles live MLX cache reservations so growing disk usage is never double-counted", async () => {
+    const paths = await tempPaths();
+    const manager = new StorageManager(paths, hardware(16, 500), { modelManager: new FakeModelManager([]) as unknown as IModelManager });
+    await manager.initialize();
+    const baseSummary = await manager.getSummary({ budgetGB: 15 });
+    let mlxWrittenBytes = 0;
+    const spy = vi.spyOn(manager, "getSummary").mockImplementation(async () => ({
+      ...baseSummary,
+      totalUsedBytes: 9 * GB + mlxWrittenBytes,
+      budgetGB: 15,
+      budgetBytes: 15 * GB,
+    }));
+    try {
+      // Reserve 4 GiB for MLX warm-up on top of 9 GiB used (13 GiB total <= 15 GiB).
+      const mlx = await manager.ensureSpaceForDownload(4 * GB, { budgetGB: 15, reservationId: "mlx:test" });
+      expect(mlx.ok).toBe(true);
+      manager.setReservationReconciler("mlx:test", () => Math.max(0, 4 * GB - mlxWrittenBytes));
+      // Simulate MLX writing 3 GiB to cache on disk; remaining uncached is 1 GiB (9 + 3 on disk + 1 reserved = 13 GiB).
+      mlxWrittenBytes = 3 * GB;
+      // A 2 GiB concurrent download fits the 15 GiB limit exactly (13 + 2 = 15) with zero eviction!
+      const other = await manager.ensureSpaceForDownload(2 * GB, { budgetGB: 15, reservationId: "gguf:other" });
+      expect(other.ok).toBe(true);
+      manager.releaseDownloadBytes("mlx:test");
+      manager.releaseDownloadBytes("gguf:other");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("re-checks full image size against the storage budget when a partial download restarts after 416 or ignored Range", async () => {
+    const paths = await tempPaths();
+    const storage = new StorageManager(paths, hardware(16, 500), { modelManager: new FakeModelManager([]) as unknown as IModelManager });
+    await storage.initialize();
+    storage.setSettingsProvider(() => ({ budgetGB: 15, autoCleanupEnabled: false }));
+    const runtime = new ImageRuntime(paths, hardware(16, 500), { storageManager: storage });
+    const model = IMAGE_MODEL_CATALOG[0]!; // sd-turbo (~4.86 GiB)
+    const partPath = join(paths.imageModelsDir, `${model.hfFile}.part`);
+
+    // Seed a 3 GiB sparse partial file (1.86 GiB left to fetch).
+    const { open } = await import("node:fs/promises");
+    const fh = await open(partPath, "w");
+    await fh.truncate(3 * GB);
+    await fh.close();
+    await runtime.initialize();
+
+    const baseSummary = await storage.getSummary({ budgetGB: 15 });
+    let otherUsed = 9 * GB;
+    const summarySpy = vi.spyOn(storage, "getSummary").mockImplementation(async () => ({
+      ...baseSummary,
+      totalUsedBytes: otherUsed,
+      budgetGB: 15,
+      budgetBytes: 15 * GB,
+    }));
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+      // Simulate another download consuming 3 GiB while the initial 1.86 GiB reservation was held.
+      otherUsed = 12 * GB;
+      return new Response(null, { status: 416 });
+    });
+    try {
+      // Initial check fits (9 + 1.86 <= 15), but on 416 restart full 4.86 GiB exceeds 15 GiB (12 + 4.86 > 15) and must fail!
+      await expect(runtime.ensureImageModel(model.id)).rejects.toThrow(/storage limit|space/i);
+    } finally {
+      fetchSpy.mockRestore();
+      summarySpy.mockRestore();
+    }
+  });
 });

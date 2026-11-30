@@ -186,10 +186,10 @@ function ConversationRow({
       <button
         aria-current={active ? "page" : undefined}
         className={cn(
-          "flex h-8 w-full items-center gap-2 rounded-lg ps-2.5 pe-8 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          "flex h-7 w-full items-center gap-2 rounded-[6px] ps-2.5 pe-7 text-left text-[0.8125rem] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
           active
-            ? "bg-foreground/[0.07] font-medium text-foreground"
-            : "text-foreground/80 hover:bg-accent hover:text-foreground",
+            ? "bg-foreground/[0.08] font-medium text-foreground"
+            : "text-foreground/82 hover:bg-accent hover:text-foreground",
           menuOpen && !active && "bg-accent text-foreground",
         )}
         onClick={onSelect}
@@ -392,10 +392,7 @@ function Footer({
         {updating ? (
           <UpdatePill onInstall={onInstallUpdate} update={update} />
         ) : (
-          <>
-            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-success" />
-            <span className="truncate">On this device</span>
-          </>
+          <span className="truncate text-[0.75rem] text-secondary-label">Local inference</span>
         )}
       </span>
       <IconButton label="Settings" onClick={onOpenSettings} shortcut={shortcutLabel(",")} tooltipSide="top">
@@ -532,13 +529,13 @@ export function Sidebar({
           </div>
         </div>
 
-        <div className="shrink-0 space-y-2 px-2.5 pt-1 pb-2">
+        <div className="shrink-0 space-y-1.5 px-2.5 pt-1 pb-2">
           <button
-            className="group/new flex h-9 w-full items-center gap-2 rounded-lg border bg-card px-2.5 font-medium text-foreground text-sm shadow-xs/5 outline-none transition-[border-color,background-color,scale] duration-150 hover:border-input active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring"
+            className="group/new flex h-7 w-full items-center gap-2 rounded-[6px] px-2 font-medium text-[0.8125rem] text-foreground outline-none transition-[background-color,scale] duration-150 hover:bg-accent active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring"
             onClick={onNewChat}
             type="button"
           >
-            <SquarePenIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+            <SquarePenIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
             <span className="flex-1 text-left">New chat</span>
             <Kbd className="bg-transparent text-secondary-label">{shortcutLabel("N")}</Kbd>
           </button>
@@ -547,10 +544,10 @@ export function Sidebar({
             <span className="sr-only">Search conversations</span>
             <SearchIcon
               aria-hidden="true"
-              className="pointer-events-none absolute start-2.5 top-2 size-4 text-muted-foreground/70"
+              className="pointer-events-none absolute start-2 top-1.5 size-3.5 text-muted-foreground/70"
             />
             <input
-              className="peer h-8 w-full rounded-lg bg-foreground/[0.045] ps-8 pe-7 text-foreground text-sm outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-placeholder focus:bg-background focus:ring-2 focus:ring-ring/40 dark:bg-foreground/[0.05] dark:focus:bg-background/60"
+              className="peer h-7 w-full rounded-[6px] bg-foreground/[0.05] ps-7 pe-7 text-[0.8125rem] text-foreground outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-placeholder focus:bg-background focus:ring-2 focus:ring-ring/40 dark:bg-foreground/[0.06] dark:focus:bg-background/70"
               onChange={(event) => onSearchChange(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key !== "Escape") return;

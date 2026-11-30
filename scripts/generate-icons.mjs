@@ -1,132 +1,170 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("..", import.meta.url));
-const resources = join(root, "apps/desktop/resources");
-const publicDir = join(root, "apps/web/public");
-const siteDir = join(root, "apps/site");
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const outDir = path.join(root, "apps/desktop/resources");
+const iconPng = path.join(outDir, "icon.png");
+const iconIcns = path.join(outDir, "icon.icns");
 
-// Shared aperture artwork centered cleanly inside the 824x824 safe area:
-// precision optical aperture frame, wide edge-to-edge open sky vault arc,
-// unbroken lower-third horizon plane, and off-center machined brass sun point.
-const apertureArtwork = `
-    <g clip-path="url(#apertureClip)">
-      <rect x="212" y="212" width="600" height="456" fill="#1C2025" fill-opacity="0.52"/>
-      <rect x="212" y="668" width="600" height="144" fill="#08090B" fill-opacity="0.68"/>
-      <path d="M212 586Q512 406 812 586" stroke="#F5F6F4" stroke-width="32" fill="none"/>
-      <path d="M212 668h600" stroke="#F5F6F4" stroke-width="32"/>
-      <circle cx="644" cy="364" r="52" fill="url(#brass)"/>
-    </g>
-    <rect x="212" y="212" width="600" height="600" rx="148" stroke="#F5F6F4" stroke-width="32"/>`;
-
-// Full-bleed 1024x1024 PNG for Windows & Linux installers.
+/**
+ * Full-bleed 1024x1024 master for Windows & Linux (icon.png).
+ * Luminous porcelain-white plate, deep ultramarine open C aperture ring,
+ * and a warm machined brass sun orb nestled in the upper-right opening.
+ */
 const fullBleedSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
-  <title>Cloudless</title>
   <defs>
-    <clipPath id="apertureClip"><rect x="212" y="212" width="600" height="600" rx="148"/></clipPath>
-    <linearGradient id="metal" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#22252A"/>
-      <stop offset="0.52" stop-color="#15171A"/>
-      <stop offset="1" stop-color="#0D0F12"/>
+    <linearGradient id="plate" x1="512" y1="0" x2="512" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCFDFF"/>
+      <stop offset="55%" stop-color="#F3F5F8"/>
+      <stop offset="100%" stop-color="#E6EAF0"/>
     </linearGradient>
-    <radialGradient id="skyTint" cx="644" cy="364" r="340" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#D9A154" stop-opacity="0.16"/>
-      <stop offset="1" stop-color="#D9A154" stop-opacity="0"/>
+    <linearGradient id="ring" x1="250" y1="220" x2="760" y2="820" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E529B"/>
+      <stop offset="100%" stop-color="#12366B"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="0.36" cy="0.32" r="0.72">
+      <stop offset="0%" stop-color="#ECC06E"/>
+      <stop offset="58%" stop-color="#CE8929"/>
+      <stop offset="100%" stop-color="#A86814"/>
     </radialGradient>
-    <linearGradient id="brass" x1="644" y1="310" x2="644" y2="418" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#F0C882"/>
-      <stop offset="0.55" stop-color="#D9A154"/>
-      <stop offset="1" stop-color="#AD6F21"/>
-    </linearGradient>
   </defs>
-  <rect width="1024" height="1024" fill="url(#metal)"/>
-  <rect width="1024" height="1024" fill="url(#skyTint)"/>${apertureArtwork}
+  <rect width="1024" height="1024" fill="url(#plate)"/>
+  <!-- Open architectural C-ring: 270° sweep centered at (504, 520), radius 258, gap facing upper-right -->
+  <path d="M 552 266 A 258 258 0 1 0 758 472" stroke="url(#ring)" stroke-width="104" stroke-linecap="butt"/>
+  <!-- Warm machined brass sun orb floating in the open upper-right aperture -->
+  <circle cx="716" cy="308" r="88" fill="url(#sun)"/>
 </svg>
 `;
 
-// Apple HIG 824x824 padded squircle with transparent margins for macOS 13-15+ icon.icns.
-const macIcnsSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
-  <title>Cloudless</title>
+/**
+ * Apple HIG macOS 13-15+ padded squircle master (824x824 tile centered on 1024x1024
+ * transparent canvas with soft Dock shadow) for 128px through 1024px .icns reps.
+ */
+const macLargeSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
   <defs>
-    <path id="squircle" d="M512 100C704 100 794 100 859 165S924 320 924 512s0 282-65 347-155 65-347 65-282 0-347-65S100 704 100 512s0-282 65-347S320 100 512 100Z"/>
-    <clipPath id="tile"><use href="#squircle"/></clipPath>
-    <clipPath id="apertureClip"><rect x="248" y="248" width="528" height="528" rx="126"/></clipPath>
-    <filter id="drop" x="40" y="56" width="944" height="944" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="20" stdDeviation="22" flood-color="#000000" flood-opacity="0.30"/>
+    <linearGradient id="tile" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCFDFF"/>
+      <stop offset="55%" stop-color="#F3F5F8"/>
+      <stop offset="100%" stop-color="#E5E9F0"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="300" y1="260" x2="720" y2="760" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E529B"/>
+      <stop offset="100%" stop-color="#12366B"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="0.36" cy="0.32" r="0.72">
+      <stop offset="0%" stop-color="#ECC06E"/>
+      <stop offset="58%" stop-color="#CE8929"/>
+      <stop offset="100%" stop-color="#A86814"/>
+    </radialGradient>
+    <filter id="dockShadow" x="50" y="65" width="924" height="924" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="18" stdDeviation="20" flood-color="#0D1726" flood-opacity="0.22"/>
     </filter>
-    <linearGradient id="metal" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#22252A"/>
-      <stop offset="0.52" stop-color="#15171A"/>
-      <stop offset="1" stop-color="#0D0F12"/>
-    </linearGradient>
-    <radialGradient id="skyTint" cx="628" cy="382" r="290" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#D9A154" stop-opacity="0.16"/>
-      <stop offset="1" stop-color="#D9A154" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="brass" x1="628" y1="336" x2="628" y2="430" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#F0C882"/>
-      <stop offset="0.55" stop-color="#D9A154"/>
-      <stop offset="1" stop-color="#AD6F21"/>
-    </linearGradient>
   </defs>
-  <use href="#squircle" fill="#0E1012" filter="url(#drop)"/>
-  <g clip-path="url(#tile)">
-    <rect width="1024" height="1024" fill="url(#metal)"/>
-    <rect width="1024" height="1024" fill="url(#skyTint)"/>
-    <g clip-path="url(#apertureClip)">
-      <rect x="248" y="248" width="528" height="402" fill="#1C2025" fill-opacity="0.52"/>
-      <rect x="248" y="650" width="528" height="126" fill="#08090B" fill-opacity="0.68"/>
-      <path d="M248 578Q512 418 776 578" stroke="#F5F6F4" stroke-width="28" fill="none"/>
-      <path d="M248 650h528" stroke="#F5F6F4" stroke-width="28"/>
-      <circle cx="628" cy="382" r="46" fill="url(#brass)"/>
-    </g>
-    <rect x="248" y="248" width="528" height="528" rx="126" stroke="#F5F6F4" stroke-width="28"/>
-    <use href="#squircle" stroke="#FFFFFF" stroke-opacity="0.15" stroke-width="8"/>
+  <g filter="url(#dockShadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#tile)"/>
   </g>
+  <rect x="102" y="102" width="820" height="820" rx="183" stroke="#0F1C2E" stroke-opacity="0.08" stroke-width="4"/>
+  <rect x="104" y="104" width="816" height="816" rx="181" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="3"/>
+  <!-- Open architectural C-ring centered optically inside the 824px squircle -->
+  <path d="M 544 306 A 210 210 0 1 0 718 480" stroke="url(#ring)" stroke-width="86" stroke-linecap="butt"/>
+  <circle cx="684" cy="340" r="72" fill="url(#sun)"/>
 </svg>
 `;
 
-const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect width="32" height="32" rx="8" fill="#141618"/>
-  <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" stroke="#ffffff" stroke-opacity="0.14"/>
-  <rect x="4.5" y="4.5" width="23" height="23" rx="6" stroke="#F5F6F4" stroke-width="2"/>
-  <path d="M4.5 18.75Q16 12.25 27.5 18.75" stroke="#F5F6F4" stroke-width="2"/>
-  <path d="M4.5 21.75h23" stroke="#F5F6F4" stroke-width="2"/>
-  <circle cx="20.25" cy="10.25" r="2" fill="#D9A154"/>
+/**
+ * Dedicated pixel-snapped 64x64 mid-size master (rendered at 1024px from 64-unit grid then integer-downscaled).
+ */
+const mac64Svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 64 64" fill="none">
+  <rect x="6" y="6" width="52" height="52" rx="12" fill="#F6F8FB"/>
+  <rect x="6.5" y="6.5" width="51" height="51" rx="11.5" stroke="#0F1C2E" stroke-opacity="0.16" stroke-width="1"/>
+  <path d="M 34.5 18.5 A 13.5 13.5 0 1 0 45.5 29.5" stroke="#184687" stroke-width="6" stroke-linecap="butt"/>
+  <circle cx="43.5" cy="20.5" r="5" fill="#C98324"/>
 </svg>
 `;
 
-if (process.platform !== "darwin") throw new Error("Icon generation needs macOS sips and iconutil.");
-mkdirSync(resources, { recursive: true });
-mkdirSync(publicDir, { recursive: true });
-mkdirSync(siteDir, { recursive: true });
-writeFileSync(join(publicDir, "favicon.svg"), faviconSvg);
-writeFileSync(join(siteDir, "favicon.svg"), faviconSvg);
+/**
+ * Dedicated hand-tuned pixel-snapped 32x32 master (flat crisp colors, bold optical stroke).
+ */
+const mac32Svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 32 32" fill="none">
+  <rect x="2" y="2" width="28" height="28" rx="7" fill="#F6F8FB"/>
+  <rect x="2.5" y="2.5" width="27" height="27" rx="6.5" stroke="#0F1C2E" stroke-opacity="0.2" stroke-width="1"/>
+  <path d="M 17.5 8.5 A 7.5 7.5 0 1 0 23.5 14.5" stroke="#184687" stroke-width="3.8" stroke-linecap="butt"/>
+  <circle cx="22.5" cy="9.5" r="3.1" fill="#C98324"/>
+</svg>
+`;
 
-const pngPath = join(resources, "icon.png");
-const temp = mkdtempSync(join(tmpdir(), "cloudless-icons-"));
-try {
-  const fullSvgPath = join(temp, "icon-full.svg");
-  const macSvgPath = join(temp, "icon-mac.svg");
-  const macPngPath = join(temp, "icon-mac.png");
-  writeFileSync(fullSvgPath, fullBleedSvg);
-  writeFileSync(macSvgPath, macIcnsSvg);
-  const iconset = join(temp, "Cloudless.iconset");
-  mkdirSync(iconset);
-  execFileSync("sips", ["-s", "format", "png", fullSvgPath, "--out", pngPath]);
-  execFileSync("sips", ["-s", "format", "png", macSvgPath, "--out", macPngPath]);
-  for (const size of [16, 32, 128, 256, 512]) {
-    for (const scale of [1, 2]) {
-      const resolved = String(size * scale);
-      const name = `icon_${size}x${size}${scale === 2 ? "@2x" : ""}.png`;
-      execFileSync("sips", ["-z", resolved, resolved, macPngPath, "--out", join(iconset, name)]);
-    }
+/**
+ * Dedicated hand-tuned pixel-snapped 16x16 master (zero muddiness, bold high-contrast geometry).
+ */
+const mac16Svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 16 16" fill="none">
+  <rect x="1" y="1" width="14" height="14" rx="3.5" fill="#F6F8FB"/>
+  <rect x="1.5" y="1.5" width="13" height="13" rx="3" stroke="#0F1C2E" stroke-opacity="0.22" stroke-width="1"/>
+  <path d="M 8.8 4.2 A 4 4 0 1 0 11.8 7.2" stroke="#184687" stroke-width="2.4" stroke-linecap="butt"/>
+  <circle cx="11.4" cy="4.6" r="1.9" fill="#C98324"/>
+</svg>
+`;
+
+function renderSvg(svgPath, targetSize, outPath, scratchDir) {
+  execFileSync("qlmanage", ["-t", "-s", "1024", "-o", scratchDir, svgPath], { stdio: "ignore" });
+  const produced = path.join(scratchDir, `${path.basename(svgPath)}.png`);
+  if (targetSize === 1024) {
+    copyFileSync(produced, outPath);
+  } else {
+    execFileSync("sips", ["-z", String(targetSize), String(targetSize), produced, "--out", outPath], { stdio: "ignore" });
   }
-  execFileSync("iconutil", ["-c", "icns", iconset, "-o", join(resources, "icon.icns")]);
-} finally {
-  rmSync(temp, { recursive: true, force: true });
 }
-console.log("Generated Cloudless PNG, ICNS, and SVG icons.");
+
+mkdirSync(outDir, { recursive: true });
+const work = mkdtempSync(path.join(tmpdir(), "cloudless-icons-"));
+try {
+  const fullSvgPath = path.join(work, "full.svg");
+  const largeSvgPath = path.join(work, "mac-large.svg");
+  const s64Path = path.join(work, "mac-64.svg");
+  const s32Path = path.join(work, "mac-32.svg");
+  const s16Path = path.join(work, "mac-16.svg");
+  writeFileSync(fullSvgPath, fullBleedSvg, "utf8");
+  writeFileSync(largeSvgPath, macLargeSvg, "utf8");
+  writeFileSync(s64Path, mac64Svg, "utf8");
+  writeFileSync(s32Path, mac32Svg, "utf8");
+  writeFileSync(s16Path, mac16Svg, "utf8");
+
+  // Full-bleed 1024x1024 PNG for Windows & Linux
+  renderSvg(fullSvgPath, 1024, iconPng, work);
+
+  // Build macOS .iconset with dedicated hand-tuned small masters (16, 32, 64) + HIG 824px large master
+  const iconset = path.join(work, "Cloudless.iconset");
+  mkdirSync(iconset, { recursive: true });
+
+  const render16 = path.join(work, "r16.png");
+  const render32 = path.join(work, "r32.png");
+  const render64 = path.join(work, "r64.png");
+  const render1024 = path.join(work, "r1024.png");
+  renderSvg(s16Path, 16, render16, work);
+  renderSvg(s32Path, 32, render32, work);
+  renderSvg(s64Path, 64, render64, work);
+  renderSvg(largeSvgPath, 1024, render1024, work);
+
+  copyFileSync(render16, path.join(iconset, "icon_16x16.png"));
+  copyFileSync(render32, path.join(iconset, "icon_16x16@2x.png"));
+  copyFileSync(render32, path.join(iconset, "icon_32x32.png"));
+  copyFileSync(render64, path.join(iconset, "icon_32x32@2x.png"));
+  for (const [name, size] of [
+    ["icon_128x128.png", 128],
+    ["icon_128x128@2x.png", 256],
+    ["icon_256x256.png", 256],
+    ["icon_256x256@2x.png", 512],
+    ["icon_512x512.png", 512],
+    ["icon_512x512@2x.png", 1024],
+  ]) {
+    const target = path.join(iconset, name);
+    if (size === 1024) copyFileSync(render1024, target);
+    else execFileSync("sips", ["-z", String(size), String(size), render1024, "--out", target], { stdio: "ignore" });
+  }
+  execFileSync("iconutil", ["-c", "icns", iconset, "-o", iconIcns], { stdio: "inherit" });
+  console.log(`Generated ${iconPng} (full-bleed 1024px) and ${iconIcns} (HIG squircle + hand-tuned 16/32/64px masters).`);
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}
