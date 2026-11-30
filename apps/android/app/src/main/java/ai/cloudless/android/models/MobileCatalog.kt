@@ -1,0 +1,385 @@
+package ai.cloudless.android.models
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+enum class ModelRole(val label: String, val barCount: Int) {
+    FAST("Fast", 1),
+    BALANCED("Balanced", 2),
+    SMART("Smart", 3)
+}
+
+enum class AppearancePreference(val label: String) {
+    SYSTEM("System"),
+    LIGHT("Daylight"),
+    DARK("Twilight");
+
+    companion object {
+        fun fromStored(value: String?): AppearancePreference =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
+sealed class ModelSelection {
+    data object Auto : ModelSelection()
+    data class Specific(val modelId: String) : ModelSelection()
+
+    fun displayName(): String = when (this) {
+        Auto -> "Auto"
+        is Specific -> MobileCatalog.model(modelId)?.shortName ?: modelId
+    }
+}
+
+data class MobileModelDefinition(
+    val id: String,
+    val displayName: String,
+    val shortName: String,
+    val family: String,
+    val role: ModelRole,
+    val tagline: String,
+    val description: String,
+    val parameterLabel: String,
+    val quantization: String,
+    val minRamGB: Int,
+    val recommendedRamGB: Int,
+    val sizeBytes: Long,
+    val contextLength: Int,
+    val hfRepo: String,
+    val hfFile: String,
+    val hfRevision: String,
+    val sha256: String
+) {
+    val downloadUrl: String
+        get() = "https://huggingface.co/$hfRepo/resolve/$hfRevision/$hfFile"
+
+    val formattedSize: String
+        get() = formatBytes(sizeBytes)
+}
+
+object MobileCatalog {
+    val all: List<MobileModelDefinition> = listOf(
+        MobileModelDefinition(
+            id = "qwen3.5-0.8b",
+            displayName = "Qwen 3.5 Mini",
+            shortName = "Mini",
+            family = "Qwen",
+            role = ModelRole.FAST,
+            tagline = "Instant replies on any Android phone.",
+            description = "Compact 0.8B model that loads in seconds and stays responsive on every phone with 4 GB RAM or more.",
+            parameterLabel = "0.8B",
+            quantization = "Q4_K_M",
+            minRamGB = 4,
+            recommendedRamGB = 6,
+            sizeBytes = 532_517_120L,
+            contextLength = 4096,
+            hfRepo = "unsloth/Qwen3.5-0.8B-GGUF",
+            hfFile = "Qwen3.5-0.8B-Q4_K_M.gguf",
+            hfRevision = "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+            sha256 = "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
+        ),
+        MobileModelDefinition(
+            id = "qwen3.5-2b",
+            displayName = "Qwen 3.5 Swift",
+            shortName = "Swift",
+            family = "Qwen",
+            role = ModelRole.FAST,
+            tagline = "Snappy everyday assistant for 6 GB+ devices.",
+            description = "Balanced speed and clarity for daily writing, summaries, and quick step-by-step reasoning.",
+            parameterLabel = "2B",
+            quantization = "Q4_K_M",
+            minRamGB = 6,
+            recommendedRamGB = 8,
+            sizeBytes = 1_280_835_840L,
+            contextLength = 4096,
+            hfRepo = "unsloth/Qwen3.5-2B-GGUF",
+            hfFile = "Qwen3.5-2B-Q4_K_M.gguf",
+            hfRevision = "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+            sha256 = "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"
+        ),
+        MobileModelDefinition(
+            id = "qwen3.5-4b",
+            displayName = "Qwen 3.5 Everyday",
+            shortName = "Everyday",
+            family = "Qwen",
+            role = ModelRole.SMART,
+            tagline = "Deep reasoning for code, math, and analysis.",
+            description = "A capable 4B model that reasons step by step on 8 GB+ phones and tablets.",
+            parameterLabel = "4B",
+            quantization = "Q4_K_M",
+            minRamGB = 8,
+            recommendedRamGB = 8,
+            sizeBytes = 2_740_937_888L,
+            contextLength = 8192,
+            hfRepo = "unsloth/Qwen3.5-4B-GGUF",
+            hfFile = "Qwen3.5-4B-Q4_K_M.gguf",
+            hfRevision = "e87f176479d0855a907a41277aca2f8ee7a09523",
+            sha256 = "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+        ),
+        MobileModelDefinition(
+            id = "gemma4-e2b",
+            displayName = "Gemma 4 Light",
+            shortName = "Gemma Light",
+            family = "Gemma",
+            role = ModelRole.BALANCED,
+            tagline = "Natural writing and clear explanations.",
+            description = "Google's compact Gemma 4 model tuned for warm prose, multilingual clarity, and structured answers.",
+            parameterLabel = "E2B",
+            quantization = "Q4_K_M",
+            minRamGB = 6,
+            recommendedRamGB = 8,
+            sizeBytes = 3_106_738_272L,
+            contextLength = 4096,
+            hfRepo = "unsloth/gemma-4-E2B-it-GGUF",
+            hfFile = "gemma-4-E2B-it-Q4_K_M.gguf",
+            hfRevision = "0314792d7f1f7e229411f620751375812bb9faf2",
+            sha256 = "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8"
+        )
+    )
+
+    fun model(id: String): MobileModelDefinition? = all.firstOrNull { it.id == id }
+
+    fun recommendedModelIds(ramGB: Int): List<String> = when {
+        ramGB >= 8 -> listOf("qwen3.5-2b", "qwen3.5-4b")
+        ramGB >= 6 -> listOf("qwen3.5-0.8b", "qwen3.5-2b")
+        else -> listOf("qwen3.5-0.8b")
+    }
+
+    fun defaultStarterModel(ramGB: Int): MobileModelDefinition =
+        if (ramGB >= 6) model("qwen3.5-2b") ?: all.first() else all.first()
+}
+
+data class PromptRouteDecision(
+    val role: ModelRole,
+    val enableThinking: Boolean,
+    val wantsChart: Boolean,
+    val reason: String
+)
+
+object PromptRouter {
+    private val reasoningHints = listOf(
+        "prove", "proof", "algorithm", "complexity", "debug", "refactor", "architecture",
+        "derive", "calculate", "equation", "integral", "probability", "step by step",
+        "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
+        "typescript", "swift", "kotlin", "python", "rust", "c++", "bug", "error", "fix"
+    )
+    private val chartVerbs = listOf(
+        "plot", "chart", "graph", "visualize", "visualise", "bar chart",
+        "line chart", "donut chart", "area chart", "kpi"
+    )
+    private val proseOverrides = listOf(
+        "thank-you note", "thank you note", "email", "letter", "poem",
+        "what is a ", "explain what a ", "define "
+    )
+    private val arithmeticRegex = Regex("""\d+\s*[\*\+\-\/\^×÷]\s*\d+""")
+
+    fun classify(prompt: String): PromptRouteDecision {
+        val trimmed = prompt.trim()
+        val lower = trimmed.lowercase()
+
+        val hasProseOverride = proseOverrides.any { lower.contains(it) }
+        val wantsChart = !hasProseOverride && chartVerbs.any { lower.contains(it) }
+        if (wantsChart) {
+            return PromptRouteDecision(ModelRole.BALANCED, false, true, "Structured chart")
+        }
+
+        val hasCodeFence = trimmed.contains("```")
+        val hasReasoningCue = reasoningHints.any { lower.contains(it) }
+        val hasArithmetic = arithmeticRegex.containsMatchIn(lower)
+        if (hasCodeFence || hasReasoningCue || hasArithmetic || trimmed.length > 420) {
+            return PromptRouteDecision(ModelRole.SMART, true, false, "Deep reasoning")
+        }
+
+        if (trimmed.length < 85 && !lower.contains("write ") && !lower.contains("draft ")) {
+            return PromptRouteDecision(ModelRole.FAST, false, false, "Quick answer")
+        }
+
+        return PromptRouteDecision(ModelRole.BALANCED, false, false, "Everyday writing")
+    }
+
+    fun pickInstalledModel(
+        decision: PromptRouteDecision,
+        installedIds: Collection<String>
+    ): MobileModelDefinition? {
+        val installed = installedIds.mapNotNull { MobileCatalog.model(it) }
+        if (installed.isEmpty()) return null
+        installed.firstOrNull { it.role == decision.role }?.let { return it }
+        return when (decision.role) {
+            ModelRole.SMART -> installed.maxByOrNull { it.sizeBytes }
+            ModelRole.FAST -> installed.minByOrNull { it.sizeBytes }
+            ModelRole.BALANCED -> installed.sortedBy { it.sizeBytes }[installed.size / 2]
+        }
+    }
+}
+
+data class ParsedAssistantReply(
+    val reasoning: String,
+    val content: String,
+    val isThinking: Boolean
+)
+
+object ThinkParser {
+    fun parse(raw: String): ParsedAssistantReply {
+        val openIdx = raw.indexOf("<think>")
+        if (openIdx < 0) {
+            return ParsedAssistantReply("", raw, false)
+        }
+        val afterOpenStart = openIdx + "<think>".length
+        val closeIdx = raw.indexOf("</think>", afterOpenStart)
+        return if (closeIdx >= 0) {
+            val reasoning = raw.substring(afterOpenStart, closeIdx).trim()
+            val before = raw.substring(0, openIdx)
+            val after = raw.substring(closeIdx + "</think>".length)
+            ParsedAssistantReply(reasoning, (before + after).trim(), false)
+        } else {
+            val reasoning = raw.substring(afterOpenStart).trim()
+            val before = raw.substring(0, openIdx).trim()
+            ParsedAssistantReply(reasoning, before, true)
+        }
+    }
+}
+
+enum class MessageRole { USER, ASSISTANT }
+
+data class ChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val role: MessageRole,
+    val content: String,
+    val reasoning: String = "",
+    val thinkingSeconds: Double? = null,
+    val modelLabel: String? = null,
+    val tokensPerSecond: Double? = null,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+data class Conversation(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "New chat",
+    val messages: List<ChatMessage> = emptyList(),
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+data class CloudlessChartSeries(val name: String, val values: List<Double>)
+data class CloudlessChartMetric(val label: String, val value: String, val delta: String?)
+
+data class CloudlessChartSpec(
+    val type: String,
+    val title: String,
+    val subtitle: String?,
+    val unit: String?,
+    val labels: List<String>,
+    val series: List<CloudlessChartSeries>,
+    val metrics: List<CloudlessChartMetric>,
+    val takeaway: String?
+)
+
+sealed class MessageSegment {
+    data class Markdown(val text: String) : MessageSegment()
+    data class Chart(val spec: CloudlessChartSpec) : MessageSegment()
+    data object ChartBuilding : MessageSegment()
+}
+
+object CloudlessChartParser {
+    private val trailingCommaRegex = Regex(""",\s*([}\]])""")
+
+    fun splitSegments(text: String): List<MessageSegment> {
+        val fence = "```cloudless-chart"
+        if (!text.contains(fence)) {
+            return if (text.isBlank()) emptyList() else listOf(MessageSegment.Markdown(text))
+        }
+        val out = mutableListOf<MessageSegment>()
+        var cursor = 0
+        while (cursor < text.length) {
+            val start = text.indexOf(fence, cursor)
+            if (start < 0) break
+            val prefix = text.substring(cursor, start).trim()
+            if (prefix.isNotEmpty()) out.add(MessageSegment.Markdown(prefix))
+            val bodyStart = start + fence.length
+            val end = text.indexOf("```", bodyStart)
+            if (end < 0) {
+                out.add(MessageSegment.ChartBuilding)
+                cursor = text.length
+                break
+            }
+            val raw = text.substring(bodyStart, end).trim()
+            val spec = parseSpec(raw)
+            if (spec != null) {
+                out.add(MessageSegment.Chart(spec))
+            } else {
+                out.add(MessageSegment.Markdown("```json\n$raw\n```"))
+            }
+            cursor = end + 3
+        }
+        if (cursor < text.length) {
+            val suffix = text.substring(cursor).trim()
+            if (suffix.isNotEmpty()) out.add(MessageSegment.Markdown(suffix))
+        }
+        return out
+    }
+
+    fun parseSpec(raw: String): CloudlessChartSpec? {
+        val cleaned = raw
+            .replace('\u201C', '"')
+            .replace('\u201D', '"')
+            .replace('\u2018', '\'')
+            .replace('\u2019', '\'')
+            .replace(trailingCommaRegex, "$1")
+            .trim()
+        return runCatching {
+            val obj = JSONObject(cleaned)
+            val type = obj.optString("type", "line")
+            val title = obj.optString("title", "").ifBlank { return null }
+            val subtitle = obj.optString("subtitle", "").ifBlank { null }
+            val unit = obj.optString("unit", "").ifBlank { null }
+            val takeaway = obj.optString("takeaway", "").ifBlank { null }
+
+            val labels = mutableListOf<String>()
+            obj.optJSONArray("labels")?.let { arr ->
+                for (i in 0 until arr.length()) labels.add(arr.optString(i))
+            }
+
+            val series = mutableListOf<CloudlessChartSeries>()
+            obj.optJSONArray("series")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val name = item.optString("name", "Series ${i + 1}")
+                    val vals = mutableListOf<Double>()
+                    item.optJSONArray("values")?.let { vArr ->
+                        for (j in 0 until vArr.length()) vals.add(vArr.optDouble(j, 0.0))
+                    }
+                    series.add(CloudlessChartSeries(name, vals))
+                }
+            }
+
+            val metrics = mutableListOf<CloudlessChartMetric>()
+            obj.optJSONArray("metrics")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    metrics.add(
+                        CloudlessChartMetric(
+                            label = item.optString("label", ""),
+                            value = item.optString("value", ""),
+                            delta = item.optString("delta", "").ifBlank { null }
+                        )
+                    )
+                }
+            }
+
+            CloudlessChartSpec(type, title, subtitle, unit, labels, series, metrics, takeaway)
+        }.getOrNull()
+    }
+}
+
+fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 B"
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes >= gb -> String.format("%.2f GB", bytes / gb)
+        bytes >= mb -> String.format("%.1f MB", bytes / mb)
+        bytes >= kb -> String.format("%.0f KB", bytes / kb)
+        else -> "$bytes B"
+    }
+}

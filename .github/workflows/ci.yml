@@ -25,3 +25,33 @@ jobs:
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm test
+      - run: node --check apps/site/app.js
+      - run: node scripts/smoke-test-e2e.mjs
+
+  android-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Run Android unit tests
+        working-directory: apps/android
+        run: ./gradlew testDebugUnitTest --no-daemon
+
+  ios-check:
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fetch pinned llama.xcframework
+        run: sh apps/ios/scripts/fetch-llama-xcframework.sh
+      - name: Build iOS device target (links llama.framework)
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          xcodebuild -project Cloudless.xcodeproj -scheme Cloudless \
+            -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO build | tail -n 60

@@ -1,0 +1,240 @@
+import SwiftUI
+
+public struct SettingsView: View {
+    @Bindable var vm: CloudlessViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    private let limitOptions: [(label: String, gb: Int?)] = [
+        ("4 GB", 4),
+        ("8 GB", 8),
+        ("16 GB", 16),
+        ("Unlimited", nil),
+    ]
+
+    public init(vm: CloudlessViewModel) {
+        self.vm = vm
+    }
+
+    public var body: some View {
+        NavigationStack {
+            List {
+                modelsSection
+                storageSection
+                appearanceSection
+                deviceSection
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
+    }
+
+    private var modelsSection: some View {
+        Section {
+            ForEach(MobileCatalog.all) { model in
+                modelRow(model)
+            }
+        } header: {
+            Text("Local Models")
+        } footer: {
+            Text("Every weight downloads from a pinned 40-character Hugging Face commit and is verified against its SHA-256 digest before loading.")
+        }
+    }
+
+    private func modelRow(_ model: MobileModelDefinition) -> some View {
+        let isInstalled = vm.installedModelIDs.contains(model.id)
+        let isRecommended = vm.recommendedModelIDs.contains(model.id)
+        let download = vm.activeDownloads[model.id]
+        let fitsRam = vm.hardware.totalMemoryGB >= model.minRamGB
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 10) {
+                RoleGlyph(role: model.role, size: 15)
+                    .padding(.top, 2)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(model.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(CloudlessTheme.inkPrimary)
+                        if isRecommended {
+                            Text("Recommended")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(CloudlessTheme.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(CloudlessTheme.accent.opacity(0.12))
+                                .clipShape(Capsule())
+                        }
+                    }
+
+                    Text(model.tagline)
+                        .font(.caption)
+                        .foregroundStyle(CloudlessTheme.inkSecondary)
+
+                    HStack(spacing: 8) {
+                        Text("\(model.parameterLabel) · \(model.quantization)")
+                        Text("·")
+                        Text(model.formattedSize)
+                        if !fitsRam {
+                            Text("· Needs \(model.minRamGB) GB RAM")
+                                .foregroundStyle(CloudlessTheme.sunGold)
+                        }
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(CloudlessTheme.inkMuted)
+                }
+
+                Spacer(minLength: 8)
+
+                if isInstalled {
+                    Button(role: .destructive) {
+                        vm.deleteModel(model)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.subheadline)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Delete \(model.displayName)")
+                } else if download != nil {
+                    Button("Cancel") {
+                        vm.cancelDownload(model)
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.borderless)
+                } else {
+                    Button {
+                        vm.startDownload(model)
+                    } label: {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.title3)
+                            .foregroundStyle(CloudlessTheme.accent)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Download \(model.displayName)")
+                }
+            }
+
+            if let download {
+                VStack(alignment: .leading, spacing: 4) {
+                    ProgressView(value: download.fraction)
+                        .tint(CloudlessTheme.accent)
+                    HStack {
+                        Text(download.phase == .verifying ? "Verifying SHA-256…" : "\(Int(download.fraction * 100))%")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                        Spacer()
+                        if download.speedBytesPerSecond > 0 && download.phase == .downloading {
+                            let mbps = download.speedBytesPerSecond / 1_048_576.0
+                            Text(String(format: "%.1f MB/s", mbps))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(CloudlessTheme.inkMuted)
+                        }
+                    }
+                }
+            }
+
+            if let err = vm.downloadErrors[model.id] {
+                Text(err)
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var storageSection: some View {
+        let usage = vm.storageUsage
+        let totalStr = ByteCountFormatter.string(fromByteCount: usage.totalBytes, countStyle: .file)
+        let freeStr = ByteCountFormatter.string(fromByteCount: usage.freeDiskBytes, countStyle: .file)
+        let limitRatio: Double = {
+            guard let limit = usage.limitBytes, limit > 0 else { return 0 }
+            return min(1.0, Double(usage.totalBytes) / Double(limit))
+        }()
+
+        return Section("Storage") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(totalStr)
+                        .font(.title3.weight(.semibold).monospacedDigit())
+                    if let gb = vm.settings.storageLimitGB {
+                        Text("of \(gb) GB limit")
+                            .font(.caption)
+                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                    }
+                    Spacer()
+                    Text("\(freeStr) free")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CloudlessTheme.inkMuted)
+                }
+
+                if usage.limitBytes != nil {
+                    ProgressView(value: limitRatio)
+                        .tint(limitRatio > 0.85 ? CloudlessTheme.sunGold : CloudlessTheme.accent)
+                }
+
+                HStack {
+                    Text("Models").font(.caption).foregroundStyle(CloudlessTheme.inkSecondary)
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: usage.modelsBytes, countStyle: .file))
+                        .font(.caption.monospacedDigit())
+                }
+                HStack {
+                    Text("Chat history").font(.caption).foregroundStyle(CloudlessTheme.inkSecondary)
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: usage.historyBytes, countStyle: .file))
+                        .font(.caption.monospacedDigit())
+                }
+                HStack {
+                    Text("Temporary cache").font(.caption).foregroundStyle(CloudlessTheme.inkSecondary)
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: usage.cacheBytes, countStyle: .file))
+                        .font(.caption.monospacedDigit())
+                }
+            }
+            .padding(.vertical, 4)
+
+            Picker("Storage limit", selection: Binding(
+                get: { vm.settings.storageLimitGB ?? -1 },
+                set: { newValue in
+                    vm.updateSettings { $0.storageLimitGB = newValue < 0 ? nil : newValue }
+                }
+            )) {
+                ForEach(limitOptions, id: \.label) { opt in
+                    Text(opt.label).tag(opt.gb ?? -1)
+                }
+            }
+
+            Button("Clean up temporary cache") {
+                vm.clearCache()
+            }
+        }
+    }
+
+    private var appearanceSection: some View {
+        Section("Appearance") {
+            Picker("Theme", selection: Binding(
+                get: { vm.settings.appearance },
+                set: { pref in vm.updateSettings { $0.appearance = pref } }
+            )) {
+                ForEach(AppearancePreference.allCases, id: \.self) { pref in
+                    Text(pref.label).tag(pref)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    private var deviceSection: some View {
+        Section("This Device") {
+            LabeledContent("Engine", value: vm.hardware.engineLabel)
+            LabeledContent("Memory", value: "\(vm.hardware.totalMemoryGB) GB")
+            LabeledContent("Privacy", value: "Local only · Zero telemetry")
+        }
+    }
+}

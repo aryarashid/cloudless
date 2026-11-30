@@ -1,0 +1,348 @@
+package ai.cloudless.android.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import ai.cloudless.android.models.CloudlessChartSpec
+import kotlin.math.max
+
+@Composable
+fun CloudlessChartCard(spec: CloudlessChartSpec) {
+    val palette = LocalCloudlessPalette.current
+    val colors = listOf(palette.chartCobalt, palette.chartAmber, palette.chartTeal, palette.chartSlate)
+    var showTable by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.hairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = spec.title,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.inkPrimary
+                    )
+                    if (!spec.subtitle.isNullOrBlank()) {
+                        Text(
+                            text = spec.subtitle,
+                            fontSize = 12.sp,
+                            color = palette.inkSecondary
+                        )
+                    }
+                }
+                if (!spec.type.equals("kpi", ignoreCase = true)) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.surfaceElevated)
+                            .padding(2.dp)
+                    ) {
+                        ToggleChip("Chart", !showTable) { showTable = false }
+                        ToggleChip("Table", showTable) { showTable = true }
+                    }
+                }
+            }
+
+            if (spec.series.isNotEmpty() && !spec.type.equals("kpi", ignoreCase = true)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    spec.series.forEachIndexed { idx, s ->
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(colors[idx % colors.size])
+                            )
+                            Text(s.name, fontSize = 12.sp, color = palette.inkSecondary)
+                        }
+                    }
+                }
+            }
+
+            when {
+                spec.type.equals("kpi", ignoreCase = true) && spec.metrics.isNotEmpty() -> {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        spec.metrics.take(3).forEach { metric ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = palette.canvas,
+                                border = BorderStroke(1.dp, palette.hairline),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(metric.label, fontSize = 11.sp, color = palette.inkSecondary)
+                                    Text(metric.value, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                                    if (!metric.delta.isNullOrBlank()) {
+                                        Text(metric.delta, fontSize = 11.sp, fontWeight = FontWeight.Medium, color = palette.accent)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                showTable -> ChartTable(spec)
+                spec.type.equals("donut", ignoreCase = true) || spec.type.equals("pie", ignoreCase = true) -> {
+                    DonutCanvas(spec, colors)
+                }
+                spec.type.equals("bar", ignoreCase = true) -> {
+                    BarCanvas(spec, colors)
+                }
+                else -> {
+                    LineCanvas(spec, colors, filled = spec.type.equals("area", ignoreCase = true))
+                }
+            }
+
+            if (!spec.takeaway.isNullOrBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(16.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(palette.sunGold)
+                    )
+                    Text(spec.takeaway, fontSize = 12.sp, color = palette.inkSecondary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToggleChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val palette = LocalCloudlessPalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (selected) palette.canvas else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) palette.inkPrimary else palette.inkSecondary
+        )
+    }
+}
+
+@Composable
+private fun LineCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.ui.graphics.Color>, filled: Boolean) {
+    val palette = LocalCloudlessPalette.current
+    val finiteVals = spec.series.flatMap { it.values }.filter { it.isFinite() }
+    val minVal = (finiteVals.minOrNull() ?: 0.0).coerceAtMost(0.0)
+    val maxVal = (finiteVals.maxOrNull() ?: 1.0).coerceAtLeast(0.0)
+    val span = (maxVal - minVal).takeIf { it > 0.0 } ?: 1.0
+    val count = max(2, spec.labels.size.coerceAtLeast(spec.series.maxOfOrNull { it.values.size } ?: 2))
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(160.dp)
+        ) {
+            val padTop = 10f
+            val padBottom = 10f
+            val chartH = size.height - padTop - padBottom
+            fun yFor(v: Double): Float {
+                val safe = if (v.isFinite()) v else 0.0
+                val norm = ((safe - minVal) / span).toFloat().coerceIn(0f, 1f)
+                return padTop + chartH * (1f - norm)
+            }
+            val zeroY = yFor(0.0)
+            for (g in 0..2) {
+                val y = padTop + chartH * (g / 2f)
+                drawLine(palette.hairline, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5f)
+            }
+            if (minVal < 0.0) {
+                drawLine(palette.inkMuted.copy(alpha = 0.45f), Offset(0f, zeroY), Offset(size.width, zeroY), strokeWidth = 2f)
+            }
+            spec.series.forEachIndexed { sIdx, s ->
+                val color = colors[sIdx % colors.size]
+                val path = Path()
+                val fillPath = Path()
+                s.values.forEachIndexed { i, v ->
+                    val x = if (count <= 1) size.width / 2f else size.width * (i.toFloat() / (count - 1).toFloat())
+                    val y = yFor(v)
+                    if (i == 0) {
+                        path.moveTo(x, y)
+                        fillPath.moveTo(x, zeroY)
+                        fillPath.lineTo(x, y)
+                    } else {
+                        path.lineTo(x, y)
+                        fillPath.lineTo(x, y)
+                    }
+                    drawCircle(color, radius = 5f, center = Offset(x, y))
+                }
+                if (filled && s.values.isNotEmpty()) {
+                    val lastX = size.width * ((s.values.size - 1).toFloat() / (count - 1).toFloat())
+                    fillPath.lineTo(lastX, zeroY)
+                    fillPath.close()
+                    drawPath(fillPath, color.copy(alpha = 0.16f))
+                }
+                drawPath(path, color, style = Stroke(width = 4.5f, cap = StrokeCap.Round))
+            }
+        }
+        if (spec.labels.isNotEmpty()) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                spec.labels.forEach { label ->
+                    Text(label, fontSize = 11.sp, color = palette.inkMuted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BarCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.ui.graphics.Color>) {
+    val palette = LocalCloudlessPalette.current
+    val finiteVals = spec.series.flatMap { it.values }.filter { it.isFinite() }
+    val minVal = (finiteVals.minOrNull() ?: 0.0).coerceAtMost(0.0)
+    val maxVal = (finiteVals.maxOrNull() ?: 1.0).coerceAtLeast(0.0)
+    val span = (maxVal - minVal).takeIf { it > 0.0 } ?: 1.0
+    val groups = max(1, spec.labels.size.coerceAtLeast(spec.series.maxOfOrNull { it.values.size } ?: 1))
+    val seriesCount = max(1, spec.series.size)
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(160.dp)
+        ) {
+            val padTop = 8f
+            val padBottom = 8f
+            val chartH = size.height - padTop - padBottom
+            fun yFor(v: Double): Float {
+                val safe = if (v.isFinite()) v else 0.0
+                val norm = ((safe - minVal) / span).toFloat().coerceIn(0f, 1f)
+                return padTop + chartH * (1f - norm)
+            }
+            val zeroY = yFor(0.0)
+            val groupW = size.width / groups
+            val barW = (groupW * 0.66f) / seriesCount
+            val groupPad = (groupW - barW * seriesCount) / 2f
+            drawLine(palette.hairline, Offset(0f, zeroY), Offset(size.width, zeroY), strokeWidth = 1.8f)
+            for (g in 0 until groups) {
+                spec.series.forEachIndexed { sIdx, s ->
+                    val v = s.values.getOrElse(g) { 0.0 }
+                    val valY = yFor(v)
+                    val top = minOf(zeroY, valY)
+                    val h = kotlin.math.abs(zeroY - valY).coerceAtLeast(2f)
+                    val x = g * groupW + groupPad + sIdx * barW
+                    drawRect(
+                        color = colors[sIdx % colors.size],
+                        topLeft = Offset(x, top),
+                        size = Size((barW - 4f).coerceAtLeast(4f), h)
+                    )
+                }
+            }
+        }
+        if (spec.labels.isNotEmpty()) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                spec.labels.forEach { label ->
+                    Text(label, fontSize = 11.sp, color = palette.inkMuted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DonutCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.ui.graphics.Color>) {
+    val vals = spec.series.firstOrNull()?.values ?: emptyList()
+    val total = max(1.0, vals.sumOf { max(0.0, it) })
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(150.dp)) {
+            var startAngle = -90f
+            vals.forEachIndexed { i, v ->
+                val sweep = (max(0.0, v) / total * 360.0).toFloat()
+                drawArc(
+                    color = colors[i % colors.size],
+                    startAngle = startAngle,
+                    sweepAngle = (sweep - 2f).coerceAtLeast(1f),
+                    useCenter = false,
+                    style = Stroke(width = 34f, cap = StrokeCap.Butt)
+                )
+                startAngle += sweep
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChartTable(spec: CloudlessChartSpec) {
+    val palette = LocalCloudlessPalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Text("Item", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary, modifier = Modifier.weight(1f))
+            spec.series.forEach { s ->
+                Text(s.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
+                Spacer(Modifier.width(12.dp))
+            }
+        }
+        HorizontalDivider(color = palette.hairline)
+        spec.labels.forEachIndexed { idx, label ->
+            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                Text(label, fontSize = 12.sp, color = palette.inkPrimary, modifier = Modifier.weight(1f))
+                spec.series.forEach { s ->
+                    val v = s.values.getOrElse(idx) { 0.0 }
+                    val formatted = when {
+                        !v.isFinite() -> "—"
+                        v % 1.0 == 0.0 && kotlin.math.abs(v) < 1e15 -> String.format("%.0f", v)
+                        else -> String.format("%.1f", v)
+                    }
+                    Text(formatted, fontSize = 12.sp, color = palette.inkPrimary)
+                    Spacer(Modifier.width(12.dp))
+                }
+            }
+        }
+    }
+}

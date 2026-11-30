@@ -798,4 +798,29 @@ describe("MLX pinned snapshot helpers", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("credits resumable .incomplete MLX blobs matching the pinned revision ETags even when an older snapshot exists", async () => {
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-inc-"));
+    try {
+      const blobsDir = path.join(repoDir, "blobs");
+      const targetRev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const oldRev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+      const matchingEtag = "f5a0d9dd3efa73510542a8023d610ff26be2b4b020d181cfc4bedaa1fcc5dd9e";
+      const staleEtag = "0000000000000000000000000000000000000000000000000000000000000000";
+      await mkdir(blobsDir, { recursive: true });
+      await mkdir(path.join(repoDir, "snapshots", oldRev), { recursive: true });
+      await writeFile(path.join(blobsDir, `${matchingEtag}.incomplete`), Buffer.alloc(2048));
+      await writeFile(path.join(blobsDir, `${matchingEtag}.extra.incomplete`), Buffer.alloc(8192));
+      await writeFile(path.join(blobsDir, `${staleEtag}.incomplete`), Buffer.alloc(4096));
+
+      // With an older snapshot present, ONLY the exact canonical `<etag>.incomplete` (2048) is credited,
+      // ignoring non-canonical suffixes (8192) and unrelated ETags (4096).
+      expect(await cachedMlxRevisionBytes(repoDir, targetRev, new Set([matchingEtag]))).toBe(2048);
+
+      // Without an ETag set, an older sibling snapshot conservatively prevents crediting ambiguous partials.
+      expect(await cachedMlxRevisionBytes(repoDir, targetRev)).toBe(0);
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
+  });
 });

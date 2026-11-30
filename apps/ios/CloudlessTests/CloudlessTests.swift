@@ -1,0 +1,97 @@
+import XCTest
+@testable import Cloudless
+
+final class CloudlessTests: XCTestCase {
+    func testCatalogPinsAndDigestsAreValidHex() {
+        XCTAssertGreaterThanOrEqual(MobileCatalog.all.count, 4)
+        for model in MobileCatalog.all {
+            XCTAssertEqual(model.hfRevision.count, 40, "\(model.id) revision must be 40-char git SHA")
+            XCTAssertEqual(model.sha256.count, 64, "\(model.id) sha256 must be 64 hex chars")
+            XCTAssertTrue(model.downloadURL.absoluteString.contains(model.hfRevision))
+            XCTAssertGreaterThan(model.sizeBytes, 100_000_000)
+        }
+    }
+
+    func testHardwareRecommendationsScaleWithRAM() {
+        XCTAssertEqual(MobileCatalog.recommendedModelIDs(ramGB: 4), ["qwen3.5-0.8b"])
+        XCTAssertEqual(MobileCatalog.recommendedModelIDs(ramGB: 6), ["qwen3.5-0.8b", "qwen3.5-2b"])
+        XCTAssertEqual(MobileCatalog.recommendedModelIDs(ramGB: 8), ["qwen3.5-2b", "qwen3.5-4b"])
+    }
+
+    func testPromptRouterClassifiesQuickReasoningAndCharts() {
+        XCTAssertEqual(PromptRouter.classify("What is the capital of Japan?").role, .fast)
+        XCTAssertEqual(PromptRouter.classify("Compute 17 * 23 and explain").role, .smart)
+        XCTAssertTrue(PromptRouter.classify("Plot quarterly solar output as a line chart").wantsChart)
+        XCTAssertFalse(PromptRouter.classify("Write a thank-you note to Alex for making the chart.").wantsChart)
+        XCTAssertFalse(PromptRouter.classify("What is a pie chart?").wantsChart)
+    }
+
+    func testThinkParserExtractsReasoningAndFinalReply() {
+        let complete = ThinkParser.parse("<think>17 * 23 = 391</think>The answer is 391.")
+        XCTAssertEqual(complete.reasoning, "17 * 23 = 391")
+        XCTAssertEqual(complete.content, "The answer is 391.")
+        XCTAssertFalse(complete.isThinking)
+
+        let streaming = ThinkParser.parse("<think>Working through steps")
+        XCTAssertEqual(streaming.reasoning, "Working through steps")
+        XCTAssertEqual(streaming.content, "")
+        XCTAssertTrue(streaming.isThinking)
+    }
+
+    func testChartParserRepairsTrailingCommasAndSplitsSegments() {
+        let reply = """
+        Here is the quarterly trend:
+
+        ```cloudless-chart
+        {
+          "type": "line",
+          "title": "Renewable Capacity",
+          "labels": ["Q1", "Q2",],
+          "series": [{"name": "Solar", "values": [82, 104,]}],
+          "takeaway": "Steady climb."
+        }
+        ```
+
+        Solar grew 27% in Q2.
+        """
+        let segments = CloudlessChartParser.splitSegments(reply)
+        XCTAssertEqual(segments.count, 3)
+        if case .chart(let spec) = segments[1] {
+            XCTAssertEqual(spec.title, "Renewable Capacity")
+            XCTAssertEqual(spec.labels, ["Q1", "Q2"])
+            XCTAssertEqual(spec.series?.first?.values, [82, 104])
+        } else {
+            XCTFail("Expected chart segment")
+        }
+    }
+
+    func testChatStorePersistsAndSearchesConversations() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-ios-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = ChatStore(baseDirectory: tmp)
+        let conv = Conversation(
+            title: "Solar planning",
+            messages: [ChatMessage(role: .user, content: "Compare lithium iron phosphate batteries")]
+        )
+        store.saveConversations([conv])
+        let loaded = store.loadConversations()
+        XCTAssertEqual(loaded.count, 1)
+        XCTAssertEqual(store.search(conversations: loaded, query: "phosphate").count, 1)
+        XCTAssertEqual(store.search(conversations: loaded, query: "nonexistent").count, 0)
+        let values = try store.baseDirectory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+    }
+
+    func testUTF8DrainingPreservesSplitMultiByteEmoji() {
+        let emojiBytes = Array("Hi 🚀".utf8)
+        // Split right inside the 4-byte rocket scalar (U+1F680).
+        var buf = Data(emojiBytes.prefix(emojiBytes.count - 1))
+        let first = LlamaEngine.drainValidUTF8(&buf)
+        XCTAssertEqual(first, "Hi ")
+        XCTAssertEqual(buf.count, 3)
+        buf.append(emojiBytes.last!)
+        let second = LlamaEngine.drainValidUTF8(&buf)
+        XCTAssertEqual(second, "🚀")
+        XCTAssertTrue(buf.isEmpty)
+    }
+}

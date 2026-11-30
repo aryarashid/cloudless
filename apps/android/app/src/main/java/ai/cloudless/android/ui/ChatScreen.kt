@@ -1,0 +1,699 @@
+package ai.cloudless.android.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import ai.cloudless.android.CloudlessUiState
+import ai.cloudless.android.CloudlessViewModel
+import ai.cloudless.android.engine.DownloadPhase
+import ai.cloudless.android.models.ChatMessage
+import ai.cloudless.android.models.CloudlessChartParser
+import ai.cloudless.android.models.Conversation
+import ai.cloudless.android.models.MessageRole
+import ai.cloudless.android.models.MessageSegment
+import ai.cloudless.android.models.MobileCatalog
+import ai.cloudless.android.models.ModelSelection
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private data class StarterPrompt(val title: String, val detail: String, val prompt: String)
+
+private val STARTER_PROMPTS = listOf(
+    StarterPrompt(
+        "Chart quarterly output",
+        "Native chart from Q1–Q4 data",
+        "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW): Q1 24, Q2 29, Q3 31, Q4 38."
+    ),
+    StarterPrompt(
+        "Summarize meeting notes",
+        "Decisions and action items",
+        "Help me turn raw meeting notes into three crisp sections: Decisions, Action Items, and Open Questions."
+    ),
+    StarterPrompt(
+        "Draft a concise note",
+        "Plain prose without filler",
+        "Draft a short, direct thank-you note to a teammate who stayed late to fix a release blocker."
+    ),
+    StarterPrompt(
+        "Explain SHA-256 verification",
+        "Clear three-paragraph guide",
+        "Explain how cryptographic SHA-256 verification protects downloaded model weights in three concise paragraphs."
+    )
+)
+
+@Composable
+fun ChatScreen(
+    state: CloudlessUiState,
+    vm: CloudlessViewModel
+) {
+    val palette = LocalCloudlessPalette.current
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            HistoryDrawer(
+                state = state,
+                vm = vm,
+                onClose = { scope.launch { drawerState.close() } }
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.canvas)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            TopBar(
+                title = state.activeConversation?.title ?: "Cloudless",
+                onOpenHistory = { scope.launch { drawerState.open() } },
+                onNewChat = { vm.newChat() },
+                onOpenSettings = { vm.setShowSettings(true) }
+            )
+            HorizontalDivider(color = palette.hairline)
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val conv = state.activeConversation
+                if (conv != null && conv.messages.isNotEmpty()) {
+                    ConversationTimeline(conv, state.isGenerating, onRegenerate = { vm.regenerateLastReply() })
+                } else {
+                    EmptyState(state, vm)
+                }
+            }
+
+            if (!state.activeError.isNullOrBlank()) {
+                Surface(color = palette.surface, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            state.activeError,
+                            fontSize = 12.sp,
+                            color = palette.inkPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { vm.dismissError() }) {
+                            Text("Dismiss", fontSize = 12.sp, color = palette.inkSecondary)
+                        }
+                    }
+                }
+            }
+
+            ComposerBar(state, vm)
+        }
+    }
+
+    if (state.showSettings) {
+        SettingsSheet(state = state, vm = vm, onDismiss = { vm.setShowSettings(false) })
+    }
+}
+
+@Composable
+private fun TopBar(
+    title: String,
+    onOpenHistory: () -> Unit,
+    onNewChat: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val palette = LocalCloudlessPalette.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .padding(horizontal = 8.dp)
+    ) {
+        IconButton(onClick = onOpenHistory) {
+            Icon(Icons.Outlined.Menu, contentDescription = "Conversations", tint = palette.inkPrimary)
+        }
+        Spacer(Modifier.width(4.dp))
+        BrandMark(size = 18.dp)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = title,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.inkPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = onNewChat) {
+            Icon(Icons.Outlined.EditNote, contentDescription = "New chat", tint = palette.inkPrimary)
+        }
+        IconButton(onClick = onOpenSettings) {
+            Icon(Icons.Outlined.Tune, contentDescription = "Settings", tint = palette.inkPrimary)
+        }
+    }
+}
+
+@Composable
+private fun EmptyState(state: CloudlessUiState, vm: CloudlessViewModel) {
+    val palette = LocalCloudlessPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 26.dp),
+        verticalArrangement = Arrangement.spacedBy(22.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BrandMark(size = 26.dp)
+                Text("New conversation", fontSize = 24.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+            }
+            Text(state.statusCaption, fontSize = 14.sp, color = palette.inkSecondary)
+        }
+
+        if (!state.isReadyToChat) {
+            SetupCard(state, vm)
+        }
+
+        Column {
+            HorizontalDivider(color = palette.hairline)
+            STARTER_PROMPTS.forEachIndexed { idx, item ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { vm.sendPrompt(item.prompt) }
+                        .padding(vertical = 14.dp)
+                ) {
+                    Text(
+                        item.title,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.inkPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        item.detail,
+                        fontSize = 12.sp,
+                        color = palette.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (idx < STARTER_PROMPTS.lastIndex) {
+                    HorizontalDivider(color = palette.hairline)
+                }
+            }
+            HorizontalDivider(color = palette.hairline)
+        }
+    }
+}
+
+@Composable
+private fun SetupCard(state: CloudlessUiState, vm: CloudlessViewModel) {
+    val palette = LocalCloudlessPalette.current
+    val starter = MobileCatalog.defaultStarterModel(state.deviceRamGB)
+    val progress = state.activeDownloads[starter.id]
+    val err = state.downloadErrors[starter.id]
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.hairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RoleGlyph(role = starter.role, size = 14.dp)
+                    Text("Recommended for this device", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
+                }
+                Text("${state.deviceRamGB} GB RAM", fontSize = 11.sp, color = palette.inkMuted)
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("${starter.displayName} · ${starter.parameterLabel}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                Text("${starter.formattedSize} · Pinned Hugging Face commit with SHA-256 verification.", fontSize = 12.sp, color = palette.inkSecondary)
+            }
+
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress.fraction },
+                    color = palette.accent,
+                    trackColor = palette.surfaceElevated,
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                )
+                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    val label = if (progress.phase == DownloadPhase.VERIFYING) "Verifying SHA-256…" else "${(progress.fraction * 100).toInt()}% downloaded"
+                    Text(label, fontSize = 11.sp, color = palette.inkSecondary)
+                    Text("Cancel", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = palette.inkSecondary, modifier = Modifier.clickable { vm.cancelDownload(starter) })
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { vm.startDownload(starter) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.inkPrimary, contentColor = palette.canvas),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Download ${starter.shortName}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    OutlinedButton(
+                        onClick = { vm.setShowSettings(true) },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, palette.hairline)
+                    ) {
+                        Text("All models", fontSize = 14.sp, color = palette.inkPrimary)
+                    }
+                }
+            }
+
+            if (!err.isNullOrBlank()) {
+                Text(err, fontSize = 12.sp, color = androidx.compose.ui.graphics.Color(0xFFDC2626))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConversationTimeline(
+    conversation: Conversation,
+    isGenerating: Boolean,
+    onRegenerate: () -> Unit
+) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(conversation.messages.size, conversation.messages.lastOrNull()?.content?.length) {
+        if (conversation.messages.isNotEmpty()) {
+            listState.animateScrollToItem(conversation.messages.lastIndex)
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        items(conversation.messages, key = { it.id }) { msg ->
+            val isLast = msg.id == conversation.messages.lastOrNull()?.id
+            MessageRow(
+                message = msg,
+                isLastAssistant = isLast && msg.role == MessageRole.ASSISTANT,
+                isStreaming = isGenerating && isLast,
+                onRegenerate = onRegenerate
+            )
+        }
+    }
+}
+
+@Composable
+private fun MessageRow(
+    message: ChatMessage,
+    isLastAssistant: Boolean,
+    isStreaming: Boolean,
+    onRegenerate: () -> Unit
+) {
+    val palette = LocalCloudlessPalette.current
+    val clipboard = LocalClipboardManager.current
+    var showThinking by remember(message.id) { mutableStateOf(false) }
+
+    if (message.role == MessageRole.USER) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = palette.userBubble,
+                modifier = Modifier.padding(start = 44.dp)
+            ) {
+                Text(
+                    text = message.content,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
+                    color = palette.inkPrimary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
+        }
+    } else {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            if (message.reasoning.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.hairline),
+                    modifier = Modifier.fillMaxWidth().clickable { showThinking = !showThinking }
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val sec = (message.thinkingSeconds ?: 1.0).roundToInt().coerceAtLeast(1)
+                            Text(
+                                if (isStreaming && message.content.isEmpty()) "Thinking…" else "Thought for ${sec}s",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.inkSecondary
+                            )
+                            Icon(
+                                if (showThinking) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = null,
+                                tint = palette.inkMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (showThinking) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(message.reasoning, fontSize = 12.sp, lineHeight = 18.sp, color = palette.inkSecondary)
+                        }
+                    }
+                }
+            }
+
+            if (message.content.isEmpty() && isStreaming) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(14.dp))
+                    Text("Generating locally…", fontSize = 13.sp, color = palette.inkSecondary)
+                }
+            } else {
+                val segments = remember(message.content) { CloudlessChartParser.splitSegments(message.content) }
+                segments.forEach { seg ->
+                    when (seg) {
+                        is MessageSegment.Markdown -> {
+                            Text(seg.text, fontSize = 15.sp, lineHeight = 23.sp, color = palette.inkPrimary)
+                        }
+                        is MessageSegment.Chart -> {
+                            CloudlessChartCard(seg.spec)
+                        }
+                        MessageSegment.ChartBuilding -> {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = palette.surface,
+                                border = BorderStroke(1.dp, palette.hairline),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(12.dp)
+                                ) {
+                                    CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(14.dp))
+                                    Text("Building chart…", fontSize = 12.sp, color = palette.inkSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!isStreaming && message.content.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(
+                        Icons.Outlined.ContentCopy,
+                        contentDescription = "Copy reply",
+                        tint = palette.inkMuted,
+                        modifier = Modifier.size(16.dp).clickable { clipboard.setText(AnnotatedString(message.content)) }
+                    )
+                    if (isLastAssistant) {
+                        Icon(
+                            Icons.Outlined.Refresh,
+                            contentDescription = "Regenerate reply",
+                            tint = palette.inkMuted,
+                            modifier = Modifier.size(16.dp).clickable(onClick = onRegenerate)
+                        )
+                    }
+                    if (!message.modelLabel.isNullOrBlank()) {
+                        Text(message.modelLabel, fontSize = 11.sp, color = palette.inkMuted)
+                    }
+                    message.tokensPerSecond?.let { tps ->
+                        if (tps > 0) Text("${tps.roundToInt()} tok/s", fontSize = 11.sp, color = palette.inkMuted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
+    val palette = LocalCloudlessPalette.current
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.hairline),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                if (state.composerText.isEmpty()) {
+                    Text("Ask anything", fontSize = 15.sp, color = palette.inkMuted)
+                }
+                BasicTextField(
+                    value = state.composerText,
+                    onValueChange = { vm.setComposerText(it) },
+                    textStyle = TextStyle(fontSize = 15.sp, color = palette.inkPrimary),
+                    cursorBrush = SolidColor(palette.accent),
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Box {
+                    val selectedRole = when (val sel = state.modelSelection) {
+                        ModelSelection.Auto -> null
+                        is ModelSelection.Specific -> MobileCatalog.model(sel.modelId)?.role
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = palette.canvas,
+                        border = BorderStroke(1.dp, palette.hairline),
+                        modifier = Modifier.clickable { menuExpanded = true }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            RoleGlyph(role = selectedRole, size = 13.dp)
+                            Text(state.modelSelection.displayName(), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.inkPrimary)
+                            Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = palette.inkMuted, modifier = Modifier.size(14.dp))
+                        }
+                    }
+
+                    DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Auto (picks best local model)") },
+                            onClick = {
+                                vm.setModelSelection(ModelSelection.Auto)
+                                menuExpanded = false
+                            }
+                        )
+                        MobileCatalog.all.filter { state.installedModelIds.contains(it.id) }.forEach { model ->
+                            DropdownMenuItem(
+                                text = { Text("${model.displayName} (${model.role.label})") },
+                                onClick = {
+                                    vm.setModelSelection(ModelSelection.Specific(model.id))
+                                    menuExpanded = false
+                                }
+                            )
+                        }
+                        HorizontalDivider(color = palette.hairline)
+                        DropdownMenuItem(
+                            text = { Text("Manage models & storage…") },
+                            onClick = {
+                                menuExpanded = false
+                                vm.setShowSettings(true)
+                            }
+                        )
+                    }
+                }
+
+                if (state.isGenerating) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(palette.inkPrimary)
+                            .clickable { vm.stopGeneration() }
+                    ) {
+                        Icon(Icons.Outlined.Stop, contentDescription = "Stop generating", tint = palette.canvas, modifier = Modifier.size(16.dp))
+                    }
+                } else {
+                    val canSend = state.composerText.isNotBlank()
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) palette.inkPrimary else palette.surfaceElevated)
+                            .clickable(enabled = canSend) { vm.sendPrompt() }
+                    ) {
+                        Icon(
+                            Icons.Outlined.ArrowUpward,
+                            contentDescription = "Send message",
+                            tint = if (canSend) palette.canvas else palette.inkMuted,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryDrawer(
+    state: CloudlessUiState,
+    vm: CloudlessViewModel,
+    onClose: () -> Unit
+) {
+    val palette = LocalCloudlessPalette.current
+    ModalDrawerSheet(drawerContainerColor = palette.surface) {
+        Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BrandMark(size = 20.dp)
+                    Text("Cloudless", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                }
+                IconButton(onClick = {
+                    vm.newChat()
+                    onClose()
+                }) {
+                    Icon(Icons.Outlined.EditNote, contentDescription = "New chat", tint = palette.inkPrimary)
+                }
+            }
+
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = { vm.setSearchQuery(it) },
+                placeholder = { Text("Search local history", fontSize = 13.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            val filtered = state.filteredConversations
+            if (filtered.isEmpty()) {
+                Text(
+                    if (state.searchQuery.isBlank()) "No conversations yet. Everything stays on this device." else "No matching chats.",
+                    fontSize = 13.sp,
+                    color = palette.inkMuted,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                    items(filtered, key = { it.id }) { conv ->
+                        val active = conv.id == state.activeConversationId
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) palette.surfaceElevated else androidx.compose.ui.graphics.Color.Transparent)
+                                .clickable {
+                                    vm.selectConversation(conv.id)
+                                    onClose()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                conv.title,
+                                fontSize = 14.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = palette.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { vm.deleteConversation(conv.id) }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete chat", tint = palette.inkMuted, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

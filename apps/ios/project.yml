@@ -1,0 +1,101 @@
+# XcodeGen specification for Cloudless iOS & iPadOS.
+# Regenerate after editing:
+#   cd apps/ios && xcodegen generate
+# Cloudless.xcodeproj is committed so Xcode and Xcode Cloud open it directly.
+# Xcode Cloud runs apps/ios/ci_scripts/ci_post_clone.sh to fetch and SHA-256 verify llama.xcframework.
+name: Cloudless
+options:
+  bundleIdPrefix: ai.cloudless
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_PREVIEWS: NO
+
+targets:
+  Cloudless:
+    type: application
+    platform: iOS
+    sources:
+      - path: Cloudless
+    postCompileScripts:
+      - name: Embed llama.framework (device)
+        script: 'sh "$SRCROOT/scripts/embed-llama-framework.sh"'
+        basedOnDependencyAnalysis: false
+    info:
+      path: Cloudless/Info.plist
+      properties:
+        CFBundleDisplayName: Cloudless
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationCategoryType: public.app-category.productivity
+        NSHumanReadableCopyright: "Copyright © 2026 Arya Rashid"
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_NAME: Cloudless
+        PRODUCT_BUNDLE_IDENTIFIER: ai.cloudless.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: N2UQ9LCAR6
+        CODE_SIGN_IDENTITY: "Apple Development"
+        "FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]":
+          - "$(inherited)"
+          - "$(SRCROOT)/Frameworks/llama.xcframework/ios-arm64"
+        "OTHER_LDFLAGS[sdk=iphoneos*]":
+          - "$(inherited)"
+          - "-framework"
+          - "llama"
+        "LD_RUNPATH_SEARCH_PATHS[sdk=iphoneos*]":
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+
+  CloudlessTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: CloudlessTests
+    dependencies:
+      - target: Cloudless
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ai.cloudless.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: N2UQ9LCAR6
+
+schemes:
+  Cloudless:
+    build:
+      targets:
+        Cloudless: all
+        CloudlessTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - name: CloudlessTests
+    archive:
+      config: Release

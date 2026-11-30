@@ -16,6 +16,7 @@ import type {
 import { effectiveContextLength } from "../hardware/profiler.js";
 import {
   getModelDefinition,
+  getMlxBlobEtagsForModel,
   getMlxFilesForModel,
   getMlxRepoForModel,
   getMlxRevisionForModel,
@@ -459,9 +460,10 @@ export class MlxRuntime extends EventEmitter {
     if (this.storageManager) {
       // Reserve against the pinned MLX repo's actual total bytes, never the smaller GGUF file size.
       const estimatedBytes = getMlxSizeBytesForModel(modelId) ?? getModelDefinition(modelId)?.sizeBytes ?? 0;
-      // Count only bytes belonging to the target pinned revision so an older cached revision never skips admission.
+      // Count only bytes belonging to the target pinned revision (including exact-ETag resumable partials).
+      const expectedBlobs = getMlxBlobEtagsForModel(modelId);
       const [cachedBytes, baselineRepoBytes] = await Promise.all([
-        cachedMlxRevisionBytes(mlxRepoCacheDir, revision),
+        cachedMlxRevisionBytes(mlxRepoCacheDir, revision, expectedBlobs ? new Set(expectedBlobs) : null),
         directoryBytes(mlxRepoCacheDir),
       ]);
       const remainingMlx = Math.max(0, estimatedBytes - cachedBytes);
@@ -1148,10 +1150,18 @@ export async function resolvePythonForExecutable(
  * Measures bytes already cached specifically for `revision` inside a Hugging Face
  * `models--*` repo cache directory. Follows snapshot symlinks (deduplicating by
  * realpath) so an unrelated older revision in `snapshots/<old>` contributes 0 bytes.
+ * For resumable `blobs/<etag>.incomplete` partials, matches exact blob ETags from
+ * `expectedBlobEtags` when supplied (even if an older snapshot directory is present),
+ * avoiding both false credits for stale partials and false refusals on tight budgets.
  */
-export async function cachedMlxRevisionBytes(mlxRepoCacheDir: string, revision: string | null): Promise<number> {
+export async function cachedMlxRevisionBytes(
+  mlxRepoCacheDir: string,
+  revision: string | null,
+  expectedBlobEtags?: ReadonlySet<string> | null,
+): Promise<number> {
   if (!revision) return directoryBytes(mlxRepoCacheDir);
-  const snapshotDir = path.join(mlxRepoCacheDir, "snapshots", revision);
+  const snapshotsRoot = path.join(mlxRepoCacheDir, "snapshots");
+  const snapshotDir = path.join(snapshotsRoot, revision);
   const seen = new Set<string>();
   const walk = async (dir: string, depth: number): Promise<number> => {
     if (depth < 0) return 0;
@@ -1176,7 +1186,44 @@ export async function cachedMlxRevisionBytes(mlxRepoCacheDir: string, revision: 
     }
     return total;
   };
-  return walk(snapshotDir, 6);
+  let total = await walk(snapshotDir, 6);
+
+  const blobsDir = path.join(mlxRepoCacheDir, "blobs");
+  const blobEntries = await readdir(blobsDir, { withFileTypes: true }).catch(() => []);
+  if (expectedBlobEtags && expectedBlobEtags.size > 0) {
+    for (const entry of blobEntries) {
+      if (!entry.isFile() || !entry.name.endsWith(".incomplete")) continue;
+      // Match ONLY the exact canonical Hugging Face Hub partial filename `<etag>.incomplete`.
+      const etag = entry.name.slice(0, -".incomplete".length);
+      if (!expectedBlobEtags.has(etag)) continue;
+      // Skip if the completed blob for this ETag is already counted via snapshots/<revision>.
+      const completedPath = await realpath(path.join(blobsDir, etag)).catch(() => path.join(blobsDir, etag));
+      if (seen.has(completedPath)) continue;
+      const full = path.join(blobsDir, entry.name);
+      const target = await realpath(full).catch(() => full);
+      if (seen.has(target)) continue;
+      seen.add(target);
+      const info = await stat(target).catch(() => null);
+      if (info?.isFile()) total += info.size;
+    }
+  } else {
+    // Fallback when no ETag list was supplied: only credit `.incomplete` if no other snapshot exists.
+    const siblingRevisions = await readdir(snapshotsRoot, { withFileTypes: true }).catch(() => []);
+    const hasOtherRevision = siblingRevisions.some((entry) => entry.isDirectory() && entry.name !== revision);
+    if (!hasOtherRevision) {
+      for (const entry of blobEntries) {
+        if (!entry.isFile() || !entry.name.endsWith(".incomplete")) continue;
+        const full = path.join(blobsDir, entry.name);
+        const target = await realpath(full).catch(() => full);
+        if (seen.has(target)) continue;
+        seen.add(target);
+        const info = await stat(target).catch(() => null);
+        if (info?.isFile()) total += info.size;
+      }
+    }
+  }
+
+  return total;
 }
 
 async function directoryBytes(dir: string, depth = 6): Promise<number> {

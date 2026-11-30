@@ -1,0 +1,2 @@
+-keep class ai.cloudless.android.models.** { *; }
+-dontwarn org.json.**
