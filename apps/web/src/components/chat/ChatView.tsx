@@ -18,14 +18,24 @@ import {
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
-import type { ApprovalDecision, ChatSession } from "~/lib/chatStore";
-import { isLocalMessage, resolveApproval, sendQueued, takeQueued } from "~/lib/chatStore";
+import type { ApprovalDecision, ChatSession, MemoryEvent } from "~/lib/chatStore";
+import {
+  answerClarification,
+  isLocalMessage,
+  resolveApproval,
+  sendQueued,
+  takeQueued,
+  undoMemoryUpdate,
+} from "~/lib/chatStore";
 import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { findModel, isAutoModel, modelLabel } from "~/lib/models";
+import { showToast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
 
+import { ClarifyCard } from "./ClarifyCard";
 import { Composer, type ComposerHandle, type SendOptions } from "./Composer";
 import { MessageBubble, StreamingBubble } from "./MessageBubble";
+import { MemoryChips } from "./TurnActivity";
 
 // ───────────────────────────────── Empty state ─────────────────────────────────
 
@@ -365,6 +375,24 @@ export function ChatView({
     [conversationId],
   );
 
+  const answerQuestion = useCallback(
+    (requestId: string, answer: string): Promise<void> =>
+      conversationId ? answerClarification(conversationId, requestId, answer) : Promise.resolve(),
+    [conversationId],
+  );
+
+  // Stable, so the finished replies it is handed to stay memoised while a new one streams in.
+  const undoMemory = useCallback(
+    (event: MemoryEvent): Promise<void> =>
+      conversationId
+        ? undoMemoryUpdate(conversationId, event.eventId).then((result) => {
+            // Nothing was overwritten. The chip is marked too; this says why Undo went away.
+            if (result === "conflict") showToast("That memory has changed since, so it was left as it is.");
+          })
+        : Promise.resolve(),
+    [conversationId],
+  );
+
   // A message the person sends is shown at once under a temporary id, then swapped for the saved
   // one. Keep aliases in state updated in a layout effect (never mutating refs during render) and
   // reset when switching conversations.
@@ -464,6 +492,7 @@ export function ChatView({
                           ? onRegenerate
                           : undefined
                       }
+                      onUndoMemory={message.role === "assistant" ? undoMemory : undefined}
                     />
                   </li>
                 ))}
@@ -472,11 +501,34 @@ export function ChatView({
                     <StreamingBubble
                       modelName={streamModel ? modelLabel(streamModel) : null}
                       onDecideApproval={decideApproval}
+                      onUndoMemory={undoMemory}
+                      question={
+                        stream.pendingClarify && (
+                          // A new question starts clean: nothing typed for the last one carries over.
+                          <ClarifyCard
+                            key={stream.pendingClarify.id}
+                            onAnswer={answerQuestion}
+                            request={stream.pendingClarify}
+                          />
+                        )
+                      }
                       stream={stream}
                     />
                   </li>
                 )}
               </ol>
+
+              {/* What a stopped, failed or replaced reply remembered is still saved, so it can still be undone. */}
+              {session.strandedMemory.length > 0 && (
+                <div className="mt-5 animate-fade">
+                  <p className="mb-1.5 text-secondary-label text-xs">Memory changes from a reply that stopped or was replaced</p>
+                  <MemoryChips
+                    events={session.strandedMemory}
+                    label="Memory changes from a reply that stopped or was replaced"
+                    onUndo={undoMemory}
+                  />
+                </div>
+              )}
 
               {session.error && !streaming && (
                 <div

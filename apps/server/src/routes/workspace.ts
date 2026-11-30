@@ -7,6 +7,8 @@ import {
 import { devNull } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { WorkspaceApplyResult, WorkspaceEntry, WorkspaceGitStatus, WorkspaceInfo } from "@cloudless/shared";
+import type { WorkspaceIdentity } from "../runtime/agentTools.js";
+import { dropTrailingPartialToken, redactSecrets } from "../runtime/secretRedactor.js";
 
 const maxFileBytes = 512 * 1024;
 const maxGitDiffBytes = 200 * 1024;
@@ -351,10 +353,136 @@ async function gitInfo(root: string): Promise<{ isGitRepo: boolean; branch: stri
   return { isGitRepo: true, branch: name && name !== "HEAD" ? name : null, hasHead };
 }
 
+/** Instruction files checked at the workspace root, highest priority first. */
+export const WORKSPACE_INSTRUCTION_FILES = Object.freeze(["AGENTS.md", "CLAUDE.md", ".cursorrules"]);
+/** Most UTF-8 bytes of an instruction file that are ever put into the prompt. */
+export const MAX_INSTRUCTION_FILE_BYTES = 4096;
+/**
+ * Bytes read before redacting. Redaction runs on this larger window, and only then is the text
+ * cut to MAX_INSTRUCTION_FILE_BYTES, so a secret straddling the 4 KB mark is still recognized.
+ */
+export const MAX_INSTRUCTION_READ_BYTES = 16_384;
+const lenientUtf8 = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false });
+
+/** True when `expected.path` is still the pinned folder: a real directory, same canonical path, device and inode. */
+function isSameRoot(expected: Pick<WorkspaceIdentity, "path" | "dev" | "ino">): boolean {
+  try {
+    const info = lstatSync(expected.path, { bigint: true });
+    return !info.isSymbolicLink() && info.isDirectory() && realpathSync(expected.path) === expected.path &&
+      info.dev.toString() === expected.dev && info.ino.toString() === expected.ino;
+  } catch {
+    return false;
+  }
+}
+
+/** Removes replacement characters left at the end by a cut multi-byte sequence (no regex, so no rescans). */
+function dropTrailingReplacementChars(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 0xfffd) end--;
+  return end === text.length ? text : text.slice(0, end);
+}
+
+/** Cuts redacted text to at most `maxBytes` UTF-8 bytes, dropping a split character and a split token. */
+function cutRedactedToBytes(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) return text;
+  return dropTrailingPartialToken(dropTrailingReplacementChars(lenientUtf8.decode(bytes.subarray(0, maxBytes))));
+}
+
+/** Reads the first MAX_INSTRUCTION_READ_BYTES of one root-level instruction file, never through a link. */
+function readInstructionFile(file: string): string | null {
+  let preStat: ReturnType<typeof lstatSync>;
+  try {
+    preStat = lstatSync(file, { bigint: true });
+    if (!preStat.isFile() || preStat.nlink !== 1n) return null;
+  } catch {
+    return null;
+  }
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== preStat.dev || stat.ino !== preStat.ino) return null;
+    // One extra byte tells whether the read stopped short of the end of the file.
+    const bytes = Buffer.alloc(MAX_INSTRUCTION_READ_BYTES + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const count = readSync(fd, bytes, size, bytes.length - size, null);
+      if (!count) break;
+      size += count;
+    }
+    const cutByRead = size > MAX_INSTRUCTION_READ_BYTES;
+    let text = dropTrailingReplacementChars(lenientUtf8.decode(bytes.subarray(0, Math.min(size, MAX_INSTRUCTION_READ_BYTES))));
+    // A token cut by the read edge is too short for its secret pattern to match, so drop it.
+    if (cutByRead) text = dropTrailingPartialToken(text);
+    return text.replace(/\u0000/g, "");
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Finds the first instruction file (AGENTS.md, CLAUDE.md, .cursorrules) at the workspace root.
+ * Only regular, singly linked files are read, never through a symlink. Up to 16 KB is read and
+ * redacted as a whole, then cut to 4 KB (dropping any token split by a cut). NUL bytes are
+ * stripped. Returns null when none is usable.
+ *
+ * With `identity`, the root must still be exactly that pinned folder (same canonical path, device
+ * and inode) both before and after the read, so a folder swapped in meanwhile is never used.
+ */
+export function detectWorkspaceInstructionFile(
+  dirPath: string,
+  identity?: Pick<WorkspaceIdentity, "path" | "dev" | "ino">,
+): { name: string; content: string } | null {
+  let root: string;
+  if (identity) {
+    if (identity.path !== dirPath || !isSameRoot(identity)) return null;
+    root = identity.path;
+  } else {
+    try { root = rootDirectory(dirPath); } catch { return null; }
+  }
+  // Hold a verified directory handle across the read so Linux opens via /proc/self/fd/<dirFd>/<name>
+  // (openat semantics) and POSIX platforms verify the open handle's dev/ino matches the pinned root.
+  let dirFd: number | null = null;
+  if (process.platform !== "win32") {
+    try {
+      dirFd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      const dirStat = fstatSync(dirFd, { bigint: true });
+      if (identity && (String(dirStat.dev) !== identity.dev || String(dirStat.ino) !== identity.ino)) {
+        closeSync(dirFd);
+        return null;
+      }
+    } catch {
+      if (dirFd !== null) closeSync(dirFd);
+      return null;
+    }
+  }
+  try {
+    const baseDir = process.platform === "linux" && dirFd !== null ? `/proc/self/fd/${dirFd}` : root;
+    for (const name of WORKSPACE_INSTRUCTION_FILES) {
+      const raw = readInstructionFile(join(baseDir, name));
+      if (raw === null) continue;
+      if (identity && !isSameRoot(identity)) return null;
+      const content = cutRedactedToBytes(redactSecrets(raw).text, MAX_INSTRUCTION_FILE_BYTES).trim();
+      if (!content) continue;
+      return { name, content };
+    }
+    return null;
+  } finally {
+    if (dirFd !== null) closeSync(dirFd);
+  }
+}
+
 export async function inspectWorkspace(dirPath: string): Promise<WorkspaceInfo> {
   const path = rootDirectory(dirPath);
   const { isGitRepo, branch } = await gitInfo(path);
-  return { path, name: basename(path) || path, isGitRepo, branch };
+  return { path, name: basename(path) || path, isGitRepo, branch, instructionFile: detectWorkspaceInstructionFile(path)?.name ?? null };
 }
 
 export async function getWorkspaceGitStatus(dirPath: string): Promise<WorkspaceGitStatus> {

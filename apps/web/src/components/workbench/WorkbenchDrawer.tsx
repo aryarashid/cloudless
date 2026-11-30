@@ -8,6 +8,7 @@ import {
   DownloadIcon,
   EyeIcon,
   FileIcon,
+  FileTextIcon,
   FolderIcon,
   FolderInputIcon,
   FolderOpenIcon,
@@ -78,6 +79,10 @@ export interface WorkbenchProps {
   onDisconnectFolder: () => void;
   /** Adds a file from the folder to the message being written. */
   onAttach: (file: File) => void;
+  /** The person asked this chat to leave the folder's instruction file alone. Left out, the server's word stands. */
+  ignoreInstructionFile?: boolean;
+  /** Switches the folder's instruction file off or back on for this chat. */
+  onIgnoreInstructionFile?: (ignore: boolean) => void;
 }
 
 // ─────────────────────────────────── Pieces ───────────────────────────────────
@@ -653,6 +658,58 @@ function ConnectFolder({ onConnect }: { onConnect: (path: string) => Promise<boo
   );
 }
 
+/**
+ * Says whether the folder's own instruction file is being followed, and switches that with a click.
+ * It is only there when the folder has such a file.
+ */
+function InstructionFilePill({
+  file,
+  ignored,
+  onToggle,
+}: {
+  file: string;
+  ignored: boolean;
+  onToggle?: (ignore: boolean) => void;
+}) {
+  const label = `${ignored ? "Ignoring" : "Using"} ${file}`;
+  const className = cn(
+    "flex h-5 min-w-0 shrink items-center gap-1 rounded-full border ps-1.5 pe-2 text-[11px] leading-none outline-none transition-[background-color,border-color,color] duration-150",
+    ignored ? "border-dashed text-secondary-label" : "bg-background/70 text-muted-foreground",
+  );
+  const body = (
+    <>
+      <FileTextIcon aria-hidden="true" className="size-3 shrink-0" />
+      <span className="min-w-0 truncate">
+        {ignored ? "Ignoring " : "Using "}
+        <span className="font-mono">{file}</span>
+      </span>
+    </>
+  );
+  if (!onToggle) {
+    return (
+      <span className={className} title={label}>
+        {body}
+      </span>
+    );
+  }
+  return (
+    <button
+      aria-label={label}
+      aria-pressed={!ignored}
+      className={cn(className, "cursor-pointer hover:border-input hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring")}
+      onClick={() => onToggle(!ignored)}
+      title={
+        ignored
+          ? `Cloudless is not reading ${file} in this chat. Click to use it again.`
+          : `Cloudless follows the instructions in ${file} for this chat. Click to ignore it.`
+      }
+      type="button"
+    >
+      {body}
+    </button>
+  );
+}
+
 interface OpenFile {
   path: string;
   file: WorkspaceFile | null;
@@ -666,6 +723,8 @@ function FolderTab({
   onConnect,
   onDisconnect,
   onAttach,
+  ignoreInstructionFile,
+  onIgnoreInstructionFile,
 }: {
   conversationId: string | null;
   workspacePath: string | null;
@@ -673,6 +732,8 @@ function FolderTab({
   onConnect: (path: string) => Promise<boolean>;
   onDisconnect: () => void;
   onAttach: (file: File) => void;
+  ignoreInstructionFile?: boolean;
+  onIgnoreInstructionFile?: (ignore: boolean) => void;
 }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [openFile, setOpenFile] = useState<OpenFile | null>(null);
@@ -774,6 +835,14 @@ function FolderTab({
           <p className="flex items-center gap-2">
             <span className="min-w-0 truncate font-medium text-foreground text-sm">{folderName(workspacePath)}</span>
             <BranchBadge git={workspace.git} />
+            {workspace.info?.instructionFile && (
+              <InstructionFilePill
+                file={workspace.info.instructionFile}
+                // The chat's own setting is the newest word. Until it has one, the server's stands.
+                ignored={ignoreInstructionFile ?? workspace.info.ignoreInstructionFile === true}
+                onToggle={conversationId ? onIgnoreInstructionFile : undefined}
+              />
+            )}
           </p>
           <p className="truncate text-[11px] text-secondary-label" dir="rtl" title={workspacePath}>
             {/* Right-to-left clipping keeps the end of a long path, which is the part that tells folders apart. */}
@@ -858,6 +927,8 @@ function WorkbenchPanel({
   onConnectFolder,
   onDisconnectFolder,
   onAttach,
+  ignoreInstructionFile,
+  onIgnoreInstructionFile,
 }: Omit<WorkbenchProps, "open">) {
   const workspace = useWorkspace(conversationId, workspacePath, true);
   const selected = artifacts.find((artifact) => artifact.id === artifactId) ?? artifacts.at(-1);
@@ -948,8 +1019,10 @@ function WorkbenchPanel({
       {active === "folder" && (
         <FolderTab
           conversationId={conversationId}
+          ignoreInstructionFile={ignoreInstructionFile}
           onAttach={onAttach}
           onConnect={onConnectFolder}
+          onIgnoreInstructionFile={onIgnoreInstructionFile}
           onDisconnect={onDisconnectFolder}
           workspace={workspace}
           workspacePath={workspacePath}

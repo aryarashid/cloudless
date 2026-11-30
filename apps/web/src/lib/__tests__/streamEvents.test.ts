@@ -89,18 +89,18 @@ it("lists tool calls waiting for an answer and clears each one as it is resolved
   expect(session().stream?.pendingApprovals.map((entry) => entry.detail)).toEqual(["pnpm test"]);
 
   // Answering from the card posts the decision and puts the card away without waiting for the echo.
-  await resolveApproval(id, "ap1", "allow_session");
+  await resolveApproval(id, "ap1", "allow");
   const [path, init] = fetch.mock.calls.find(([called]) => called.includes("/approvals/"))! as unknown as [
     string,
     { method: string; body: string },
   ];
   expect(path).toBe("/api/conversations/events-chat/approvals/ap1");
   expect(init.method).toBe("POST");
-  expect(JSON.parse(init.body)).toEqual({ decision: "allow_session" });
+  expect(JSON.parse(init.body)).toEqual({ decision: "allow" });
   expect(session().stream?.pendingApprovals).toEqual([]);
 
   // The echo of an approval that is already gone changes nothing.
-  stream.emit({ type: "approval_resolved", approvalId: "ap1", decision: "allow_session" });
+  stream.emit({ type: "approval_resolved", approvalId: "ap1", decision: "allow" });
   stream.emit({ type: "done", message: reply });
   stream.close();
   await turn;

@@ -10,7 +10,7 @@ import type {
 } from "../engineTypes.js";
 import { gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
 import { getMlxRepoForModel } from "../models/catalog.js";
-import { LlamaRuntime } from "./llamaRuntime.js";
+import { InferenceStallError, LlamaRuntime } from "./llamaRuntime.js";
 import { MlxRuntime, type MlxDetection } from "./mlxRuntime.js";
 
 export type EnginePreference = "auto" | "mlx" | "llama";
@@ -248,8 +248,9 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
         this.emitAcceleration();
         return result;
       } catch (error) {
-        // A reply already under way can't be replayed through another engine.
-        if (streamed) throw error;
+        // A reply already under way can't be replayed through another engine, and a watchdog stall
+        // already restarted MLX so surface its recovery message instead of failing over.
+        if (streamed || error instanceof InferenceStallError) throw error;
         if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
         this.noteMlxFailure(options.modelId, error);
         await this.mlx.stop().catch(() => undefined);

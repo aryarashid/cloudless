@@ -16,6 +16,7 @@ import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engine
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer, createRuntimeScheduler, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, parseImageHeader } from "../routes/api.js";
 import { buildCapabilityGuidance } from "../runtime/agentTools.js";
+import { buildLayeredSystemPrompt, routingHintFrom } from "../runtime/agentOrchestrator.js";
 import { SYSTEM_GUIDANCE } from "../runtime/promptRouter.js";
 import { CloudlessDatabase } from "../storage/database.js";
 
@@ -345,10 +346,14 @@ async function useJsonFallback() {
 // General chat and attachment turns receive only clean prose guidance (never chart/code/CSS prompts).
 const defaultCapabilities = buildCapabilityGuidance({
   imageAvailable: false, webAccessEnabled: true, workspacePath: null, subagentsAvailable: true,
+  memoryAvailable: true, pastChatsAvailable: true, workflowsAvailable: false, planAvailable: true, clarifyAvailable: true,
 });
-const systemPromptFor = (intent: keyof typeof SYSTEM_GUIDANCE) => ({
+// Stable layer (identity, tools, custom instructions) first, the per-turn routing hint last.
+const systemPromptFor = (intent: keyof typeof SYSTEM_GUIDANCE, customInstructions = "") => ({
   role: "system",
-  content: `${SYSTEM_GUIDANCE[intent]}\n\n${defaultCapabilities}`,
+  content: buildLayeredSystemPrompt({
+    capabilityGuidance: defaultCapabilities, customInstructions, routingHint: routingHintFrom(SYSTEM_GUIDANCE[intent]),
+  }),
 });
 const guidance = systemPromptFor("chat");
 
@@ -512,7 +517,7 @@ describe("chat contracts", () => {
     expect(input.contextLength).toBe(4096);
     expect(input.messages[0]).toEqual({
       role: "system",
-      content: builtIn.content + "\n\nremember system\n\n[Earlier conversation summary]\nIt is four.",
+      content: systemPromptFor("chat", "remember system").content + "\n\n[Earlier conversation summary]\nIt is four.",
     });
     expect(input.messages[1]?.role).toBe("user");
     expect(input.messages.at(-1)).toEqual({ role: "user", content: "latest" });

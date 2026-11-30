@@ -184,7 +184,59 @@ export interface ToolApprovalRequest {
   workspacePath?: string;
   /** Complete proposed file content or diff so the user can inspect the full change before deciding. */
   fullContent?: string;
+  /** True for destructive shell patterns (e.g. rm -rf, git reset --hard, curl | sh); never inherits session grants. */
+  highRisk?: boolean;
+  /** Plain-language explanation of why this action is high risk. */
+  highRiskReason?: string;
   risk: "write" | "command";
+}
+
+export type MemoryCategory = "preferences" | "notes";
+
+export interface MemoryEntry {
+  id: string;
+  category: MemoryCategory;
+  content: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MemorySnapshot {
+  preferences: MemoryEntry[];
+  notes: MemoryEntry[];
+  preferencesChars: number;
+  preferencesLimit: number;
+  notesChars: number;
+  notesLimit: number;
+  enabled: boolean;
+}
+
+export interface SavedWorkflow {
+  id: string;
+  name: string;
+  description: string;
+  instructions: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PlanStep {
+  id: string;
+  label: string;
+  status: "pending" | "in_progress" | "done" | "skipped";
+}
+
+export interface ClarifyOption {
+  label: string;
+  description?: string;
+}
+
+export interface ClarifyQuestionRequest {
+  id: string;
+  conversationId: string;
+  question: string;
+  options: ClarifyOption[];
+  allowCustom?: boolean;
 }
 
 export interface SubagentUpdate {
@@ -236,11 +288,18 @@ export interface Conversation {
   title: string;
   modelId: string;
   workspacePath?: string | null;
+  /** When true, Cloudless ignores any root AGENTS.md / CLAUDE.md / .cursorrules in this conversation's workspace. */
+  ignoreInstructionFile?: boolean;
   createdAt: number;
   updatedAt: number;
   pinned: boolean;
   messageCount: number;
   lastMessagePreview: string;
+}
+
+export interface ClarificationRecord {
+  question: string;
+  answer: string;
 }
 
 export interface ChatMessage {
@@ -250,6 +309,7 @@ export interface ChatMessage {
   content: string;
   attachments?: ChatAttachment[] | null;
   images?: GeneratedImage[] | null;
+  clarifications?: ClarificationRecord[] | null;
   reasoning: string | null;
   reasoningDurationMs: number | null;
   modelId: string | null;
@@ -302,6 +362,10 @@ export interface WorkspaceInfo {
   name: string;
   isGitRepo: boolean;
   branch: string | null;
+  /** Detected project instruction file at the workspace root (AGENTS.md, CLAUDE.md, or .cursorrules), if any. */
+  instructionFile?: string | null;
+  /** True when the user toggled off auto-loading the detected instruction file for this conversation. */
+  ignoreInstructionFile?: boolean;
 }
 
 export interface WorkspaceEntry {
@@ -334,6 +398,8 @@ export interface AppSettings {
   localApiEnabled: boolean;
   /** Lets Cloudless use local web search and page-reading tools when needed. Turn off for strict offline mode. */
   webAccessEnabled?: boolean;
+  /** Lets Cloudless remember concise user preferences and project notes across chats (frozen per chat for KV cache). */
+  memoryEnabled?: boolean;
   temperature: number;
   storageBudgetGB?: number;
   autoCleanupEnabled?: boolean;
@@ -358,6 +424,15 @@ export type ChatStreamEvent =
   | { type: "subagent_update"; subagent: SubagentUpdate }
   | { type: "preview_updated"; snapshot: BrowserPreviewSnapshot }
   | { type: "context_compacted"; summarizedMessages: number; summaryPreview: string }
+  | {
+      type: "memory_updated";
+      action: "add" | "patch" | "remove";
+      entry: MemoryEntry;
+      previousContent?: string;
+    }
+  | { type: "plan_updated"; steps: PlanStep[] }
+  | { type: "clarify_required"; request: ClarifyQuestionRequest }
+  | { type: "clarify_resolved"; requestId: string; answer: string }
   | {
       type: "image_status";
       stage: "preparing_engine" | "downloading_model" | "generating";

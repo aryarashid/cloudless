@@ -34,6 +34,9 @@ import {
   cleanTitle,
   errorMessageFrom,
   getFreePort,
+  InferenceWatchdog,
+  isTextDelta,
+  isToolCallDelta,
   lastLines,
   ThinkStreamParser,
 } from "./llamaRuntime.js";
@@ -818,8 +821,9 @@ export class MlxRuntime extends EventEmitter {
       }
     };
 
+    const watchdog = new InferenceWatchdog(options.signal);
     try {
-      const response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+      const response = await watchdog.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
         body: JSON.stringify({
@@ -835,7 +839,6 @@ export class MlxRuntime extends EventEmitter {
             ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
             : {}),
         }),
-        signal: options.signal,
       });
       if (!response.ok || !response.body) {
         const text = await response.text().catch(() => "");
@@ -847,6 +850,7 @@ export class MlxRuntime extends EventEmitter {
       let done = false;
       let sawFinish = false;
       for await (const raw of response.body as unknown as AsyncIterable<Uint8Array>) {
+        if (raw.byteLength) watchdog.receivedBytes();
         pending += decoder.decode(raw, { stream: true });
         let newline: number;
         while ((newline = pending.indexOf("\n")) !== -1) {
@@ -857,6 +861,7 @@ export class MlxRuntime extends EventEmitter {
           const data = line.slice(5).trim();
           if (!data) continue;
           if (data === "[DONE]") {
+            watchdog.receivedProgress();
             done = true;
             sawFinish = true;
             break;
@@ -867,41 +872,54 @@ export class MlxRuntime extends EventEmitter {
           } catch {
             continue;
           }
+          if (!parsed) continue;
           if (parsed.error) throw new Error(errorMessageFrom(JSON.stringify(parsed)));
           const usageTokens = parsed.usage?.completion_tokens;
           if (typeof usageTokens === "number" && usageTokens > 0) completionTokens = usageTokens;
-          const choice = parsed.choices?.[0];
-          if (choice?.finish_reason) {
+          const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
+          if (isTextDelta(choice?.finish_reason) && choice.finish_reason.trim()) {
+            watchdog.receivedTerminal();
             sawFinish = true;
             finishReason = choice.finish_reason;
           }
           const delta = choice?.delta;
           if (!delta) continue;
-          if (delta.tool_calls?.length) {
+          const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls.filter(isToolCallDelta) : undefined;
+          if (toolCalls?.length) {
+            watchdog.receivedProgress();
             firstTokenAt ??= Date.now();
             tokenCount += 1;
-            toolAcc.push(delta.tool_calls);
+            toolAcc.push(toolCalls);
           }
           const reasoningDelta = delta.reasoning ?? delta.reasoning_content;
           const contentDelta = delta.content;
-          if (reasoningDelta || contentDelta) {
+          if (isTextDelta(reasoningDelta) || isTextDelta(contentDelta)) {
+            watchdog.receivedProgress();
             firstTokenAt ??= Date.now();
             tokenCount += 1;
           }
-          if (reasoningDelta) handle({ type: "reasoning", delta: reasoningDelta });
-          if (contentDelta) for (const piece of parser.push(contentDelta)) handle(piece);
+          if (isTextDelta(reasoningDelta)) handle({ type: "reasoning", delta: reasoningDelta });
+          if (isTextDelta(contentDelta)) for (const piece of parser.push(contentDelta)) handle(piece);
         }
         if (done) break;
       }
+      watchdog.signal.throwIfAborted();
       flushContent();
       if (!sawFinish) aborted = true;
     } catch (error) {
+      if (watchdog.stallError) {
+        // A model switch may already have replaced the worker for this turn.
+        if (this.server === server) await this.stop();
+        throw watchdog.stallError;
+      }
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
         flushContent();
         aborted = true;
         return finish();
       }
       throw error;
+    } finally {
+      watchdog.clear();
     }
     return finish();
   }

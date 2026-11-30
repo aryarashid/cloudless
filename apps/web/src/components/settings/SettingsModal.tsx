@@ -13,6 +13,7 @@ import type {
 import {
   ArchiveIcon,
   ArrowUpCircleIcon,
+  BookmarkIcon,
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
@@ -31,6 +32,7 @@ import {
   RotateCwIcon,
   SunIcon,
   WindIcon,
+  WorkflowIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -86,33 +88,22 @@ import { showError, showToast, type ToastOptions } from "~/lib/toast";
 import { updateStatusLine } from "~/lib/updates";
 import { cn, copyText, desktopBridge, errorMessage, isDesktop } from "~/lib/utils";
 
-export type SettingsTab = "models" | "storage" | "appearance" | "computer";
+import { MemorySection } from "./MemorySection";
+import { Card, SectionHeading } from "./pieces";
+import { WorkflowsSection } from "./WorkflowsSection";
+
+export type SettingsTab = "models" | "storage" | "appearance" | "memory" | "workflows" | "computer";
 
 const TABS: readonly { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "models", label: "Models", icon: LayersIcon },
   { id: "storage", label: "Storage", icon: HardDriveIcon },
   { id: "appearance", label: "Appearance", icon: PaletteIcon },
+  { id: "memory", label: "Memory", icon: BookmarkIcon },
+  { id: "workflows", label: "Workflows", icon: WorkflowIcon },
   { id: "computer", label: "This computer", icon: LaptopIcon },
 ];
 
 // ─────────────────────────────── Shared pieces ───────────────────────────────
-
-function SectionHeading({ title, description }: { title: string; description?: ReactNode }) {
-  return (
-    <div className="mb-3">
-      <h3 className="font-semibold text-foreground text-sm">{title}</h3>
-      {description && (
-        <p className="mt-0.5 text-pretty text-muted-foreground text-[0.8125rem] leading-relaxed">
-          {description}
-        </p>
-      )}
-    </div>
-  );
-}
-
-function Card({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={cn("overflow-hidden rounded-xl border bg-card", className)}>{children}</div>;
-}
 
 // ───────────────────────────────── Models tab ─────────────────────────────────
 
@@ -1306,6 +1297,15 @@ export function SettingsModal({
   // In a narrow window the sections sit in a row along the top, leaving the full width for content.
   const narrow = useIsNarrow();
   const contentRef = useRef<HTMLDivElement>(null);
+  const tabList = useRef<HTMLDivElement>(null);
+
+  // The row of sections scrolls in a narrow window, so the open one is brought into view.
+  useEffect(() => {
+    if (!narrow || !open) return;
+    tabList.current
+      ?.querySelector<HTMLElement>(`[data-section="${tab}"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [narrow, open, tab]);
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -1326,17 +1326,22 @@ export function SettingsModal({
               Settings
             </DialogTitle>
             <DialogDescription className="sr-only">
-              Manage models, storage, appearance and details about this computer.
+              Manage models, storage, appearance, memory, workflows and details about this computer.
             </DialogDescription>
-            <Tabs.List className="flex flex-col gap-px narrow:flex-row narrow:gap-1">
+            {/* Six sections don't fit across a narrow window, so the row scrolls sideways there. */}
+            <Tabs.List
+              className="flex flex-col gap-px narrow:-mx-3 narrow:flex-row narrow:gap-1 narrow:overflow-x-auto narrow:px-3 narrow:[scrollbar-width:none]"
+              ref={tabList}
+            >
               {TABS.map((entry) => (
                 <Tabs.Tab
                   className={cn(
-                    "flex h-8 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    "flex h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     entry.id === tab
                       ? "bg-foreground/[0.07] font-medium text-foreground"
                       : "text-foreground/80 hover:bg-accent hover:text-foreground",
                   )}
+                  data-section={entry.id}
                   key={entry.id}
                   value={entry.id}
                 >
@@ -1392,6 +1397,13 @@ export function SettingsModal({
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="appearance">
                     <AppearanceTab onUpdate={onUpdateSettings} settings={settings} />
+                  </Tabs.Panel>
+                  {/* Read from the server each time they are opened, so they show what a chat just changed. */}
+                  <Tabs.Panel className="outline-none" value="memory">
+                    <MemorySection onUpdate={onUpdateSettings} settings={settings} />
+                  </Tabs.Panel>
+                  <Tabs.Panel className="outline-none" value="workflows">
+                    <WorkflowsSection />
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="computer">
                     <ComputerTab

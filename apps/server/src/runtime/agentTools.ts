@@ -10,7 +10,9 @@ import net from "node:net";
 import type { Readable } from "node:stream";
 import vm from "node:vm";
 import zlib from "node:zlib";
-import type { BrowserPreviewSnapshot, GeneratedImage } from "@cloudless/shared";
+import type {
+  BrowserPreviewSnapshot, ClarifyOption, GeneratedImage, MemoryCategory, MemoryEntry, PlanStep, SavedWorkflow,
+} from "@cloudless/shared";
 import type {
   ChatCompletionInputMessage,
   IBrowserPreviewController,
@@ -24,6 +26,11 @@ import {
   listWorkspaceTree,
   readWorkspaceFile,
 } from "../routes/workspace.js";
+import type { MessageSearchHit, MessageWindow } from "../storage/database.js";
+import {
+  isMemoryCategory, MEMORY_LIMITS, MemoryValidationError, normalizeMemoryContent, validateMemoryContent,
+} from "./memoryGuard.js";
+import { containsRedactionMarker, dropTrailingPartialToken, redactSecrets, truncateRedacted } from "./secretRedactor.js";
 
 /* ------------------------------------------------------------------------ */
 /* Streaming Tool Call Accumulator & Fallback Inline Parser                 */
@@ -197,6 +204,16 @@ export interface AgentCapabilities {
   deviceBridgeAvailable?: boolean;
   /** delegate_subagent / run_agent_swarm are offered (main assistant only, never subagents). */
   subagentsAvailable?: boolean;
+  /** `remember` is offered (personal memory is on; main assistant only). */
+  memoryAvailable?: boolean;
+  /** `search_past_chats` is offered. */
+  pastChatsAvailable?: boolean;
+  /** `load_workflow` is offered (at least one saved workflow exists). */
+  workflowsAvailable?: boolean;
+  /** `update_plan` is offered (main assistant only). */
+  planAvailable?: boolean;
+  /** `ask_user` is offered (main assistant only, never subagents). */
+  clarifyAvailable?: boolean;
 }
 
 /** Tools a read-only subagent may call. Anything else is rejected at dispatch. */
@@ -209,6 +226,8 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "browser_snapshot",
   "device_list",
   "device_screenshot",
+  "search_past_chats",
+  "load_workflow",
 ]);
 
 /** Tools that change the user's files or run commands. They always ask the user first. */
@@ -450,6 +469,57 @@ export function buildToolDefinitions(caps: AgentCapabilities): ToolDefinition[] 
     );
   }
 
+  if (caps.memoryAvailable) {
+    tools.push(fn("remember", "Save, change or forget one short durable fact about the user across chats. Use for stable preferences and facts, never for secrets or instructions.", {
+      action: { type: "string", enum: ["add", "patch", "remove"] },
+      category: { type: "string", enum: ["preferences", "notes"] },
+      content: { type: "string", description: "The fact, under 400 characters (add, patch)." },
+      match: { type: "string", description: "Unique text in the existing entry (patch, remove)." },
+      id: { type: "string", description: "Entry id, instead of match." },
+    }, ["action"]));
+  }
+  if (caps.pastChatsAvailable) {
+    tools.push(fn("search_past_chats", "Search the user's earlier chats. Pass query, or conversationId plus messageId from a hit to read the messages around it.", {
+      query: { type: "string" },
+      limit: { type: "integer", description: "Max hits, 1-10 (default 5)." },
+      conversationId: { type: "string" },
+      messageId: { type: "string" },
+    }));
+  }
+  if (caps.workflowsAvailable) {
+    tools.push(fn("load_workflow", "Load the full instructions of a saved workflow by its exact name, or pass query to search every saved workflow (also ones not listed in the system prompt). Long workflows return in chunks; pass offset (nextOffset) to read the rest.", {
+      name: { type: "string", description: "Exact workflow name." },
+      query: { type: "string", description: "Words to search workflow names and descriptions for." },
+      offset: { type: "number", description: "Character offset to continue reading a long workflow (default 0)." },
+    }));
+  }
+  if (caps.planAvailable) {
+    tools.push(fn("update_plan", "Set the checklist for a multi-step task (max 12 steps). Send the whole list each time; batch it with other tool calls.", {
+      steps: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            label: { type: "string" },
+            status: { type: "string", enum: ["pending", "in_progress", "done", "skipped"] },
+          },
+          required: ["label", "status"],
+        },
+      },
+    }, ["steps"]));
+  }
+  if (caps.clarifyAvailable) {
+    tools.push(fn("ask_user", "Ask the user one multiple-choice question when a real ambiguity blocks progress. Waits for the answer.", {
+      question: { type: "string" },
+      options: {
+        type: "array",
+        description: "2-5 choices.",
+        items: { type: "object", properties: { label: { type: "string" }, description: { type: "string" } }, required: ["label"] },
+      },
+      allowCustom: { type: "boolean", description: "Let the user type their own answer (default true). Set false to allow only the listed options." },
+    }, ["question", "options"]));
+  }
+
   return tools;
 }
 
@@ -465,7 +535,7 @@ export function buildCapabilityGuidance(caps: AgentCapabilities): string {
     );
   }
   lines.push(
-    "- Verification: Call `verify_html` to check your HTML/JS for syntax errors, missing element IDs, and broken image URLs, and fix any issues before finishing.",
+    "- Verification: For a standalone HTML page in chat, write the complete HTML directly in a fenced ```html index.html code block (Cloudless renders it automatically in Workbench). Only call `verify_html` with a complete HTML document—never pass placeholder text like \"placeholder\" or \"x\".",
   );
   if (caps.webAccessEnabled) {
     lines.push(
@@ -479,7 +549,7 @@ export function buildCapabilityGuidance(caps: AgentCapabilities): string {
   }
   if (caps.browserPreviewAvailable) {
     lines.push(
-      "- Browser Preview: Use browser_open, browser_snapshot, browser_click, browser_type, browser_evaluate, and browser_resize to load pages, test interactions, and check layout at different widths. Fix any console errors or broken images you find.",
+      "- Browser Preview: Use browser_open (only with a live URL or complete HTML document, never placeholder text), browser_snapshot, browser_click, browser_type, browser_evaluate, and browser_resize to inspect running apps or test interactions. Fix any console errors or broken images you find.",
     );
   }
   if (caps.deviceBridgeAvailable) {
@@ -487,13 +557,28 @@ export function buildCapabilityGuidance(caps: AgentCapabilities): string {
       "- Devices: Use device_list, device_boot, device_open_url, device_tap, device_input_text, device_screenshot, and device_shutdown to test on local iOS Simulators and Android Emulators.",
     );
   }
+  if (caps.memoryAvailable) {
+    lines.push("- Memory: Call `remember` when the user shares a lasting preference or fact, or asks you to remember or forget something. Saved memory applies from the next chat.");
+  }
+  if (caps.pastChatsAvailable) {
+    lines.push("- Past Chats: Call `search_past_chats` when the user refers to an earlier conversation.");
+  }
+  if (caps.workflowsAvailable) {
+    lines.push("- Workflows: When a request matches a saved workflow below, call `load_workflow` and follow it.");
+  }
+  if (caps.planAvailable) {
+    lines.push("- Plans: For tasks with 3 or more steps, keep a checklist with `update_plan` and update it as steps finish.");
+  }
+  if (caps.clarifyAvailable) {
+    lines.push("- Questions: If a request is ambiguous in a way that changes the result, call `ask_user` instead of guessing.");
+  }
   if (caps.subagentsAvailable) {
     lines.push(
       "- Local Subagents: For focused side work (researching a question, reviewing files, checking a page), call `delegate_subagent`. For 2-4 independent sub-tasks, call `run_agent_swarm`. Each subagent starts with a fresh context, so write complete, self-contained task instructions. Subagents return short summaries; you stay responsible for the final answer.",
     );
   }
   lines.push(
-    "- Never tell the user you cannot generate images, verify HTML, or access the web when those tools are listed above. Use the tools directly and iterate until the work is genuinely complete.",
+    "- Never tell the user you cannot generate images, verify HTML, or access the web when those tools are listed above. Do not repeatedly announce what you are about to write; output the complete answer or code directly.",
   );
   return lines.join("\n");
 }
@@ -811,6 +896,16 @@ export function asciiLowerCase(text: string): string {
 }
 
 export function htmlToMarkdown(rawHtml: string, maxChars = 10_000): { title: string; markdown: string } {
+  const { title: rawTitle, markdown } = extractMarkdown(rawHtml);
+  const title = rawTitle.length > 4_096 ? rawTitle.slice(0, 4_096).trimEnd() : rawTitle;
+  const limit = Math.min(Math.max(1000, maxChars), 20_000);
+  if (markdown.length <= limit) return { title, markdown };
+  return { title, markdown: `${markdown.slice(0, limit).trimEnd()}\n\n[Truncated to ${limit} characters]` };
+}
+
+/** Converts HTML (at most MAX_HTML_TO_MARKDOWN_INPUT characters) to Markdown without shortening the result. */
+function extractMarkdown(rawHtml: string): { title: string; markdown: string; inputCut: boolean } {
+  const inputCut = rawHtml.length > MAX_HTML_TO_MARKDOWN_INPUT;
   const html = rawHtml.length > MAX_HTML_TO_MARKDOWN_INPUT ? rawHtml.slice(0, MAX_HTML_TO_MARKDOWN_INPUT) : rawHtml;
   // ASCII-only fold: String#toLowerCase can change length (e.g. "İ"), which would break offsets.
   const lower = asciiLowerCase(html);
@@ -818,7 +913,8 @@ export function htmlToMarkdown(rawHtml: string, maxChars = 10_000): { title: str
   let title = "";
   const titleRange = elementRange(html, lower, ["title"]);
   if (titleRange) {
-    title = decodeHtmlEntities(collapseWhitespace(html.slice(titleRange[0], Math.min(titleRange[1], titleRange[0] + 4_096))).trim());
+    // Decode the complete title before redaction so a credential crossing a cap is never split first.
+    title = decodeHtmlEntities(collapseWhitespace(html.slice(titleRange[0], titleRange[1])).trim());
   }
 
   // Prefer <main> or <article> when present for cleaner output.
@@ -959,13 +1055,8 @@ export function htmlToMarkdown(rawHtml: string, maxChars = 10_000): { title: str
     blank = 0;
     kept.push(trimmed);
   }
-  let markdown = kept.join("\n").trim();
-
-  const limit = Math.min(Math.max(1000, maxChars), 20_000);
-  if (markdown.length > limit) {
-    markdown = `${markdown.slice(0, limit).trimEnd()}\n\n[Truncated to ${limit} characters]`;
-  }
-  return { title, markdown };
+  const markdown = kept.join("\n").trim();
+  return { title, markdown, inputCut };
 }
 
 export interface WebSearchResultItem {
@@ -1034,7 +1125,7 @@ export async function runWebFetch(
   maxChars = 10_000,
   signal?: AbortSignal,
   deps: { lookupFn?: DnsLookupFn; transport?: PinnedTransport } = {},
-): Promise<{ url: string; title: string; markdown: string; source: "builtin" }> {
+): Promise<{ url: string; title: string; markdown: string; source: "builtin"; secretsRedacted?: number }> {
   const lookupFn = deps.lookupFn ?? defaultLookup;
   const transport = deps.transport ?? pinnedHttpGet;
   let current = await resolvePublicUrl(rawUrl, lookupFn);
@@ -1063,16 +1154,24 @@ export async function runWebFetch(
     }
     const contentType = String(response.headers["content-type"] ?? "").toLowerCase();
     const text = response.body.toString("utf8");
-    if (contentType.includes("text/plain") || contentType.includes("application/json")) {
-      return {
-        url: current.url.href,
-        title: "",
-        markdown: text.length > limit ? `${text.slice(0, limit)}\n\n[Truncated]` : text,
-        source: "builtin",
-      };
-    }
-    const { title, markdown } = htmlToMarkdown(text, maxChars);
-    return { url: current.url.href, title, markdown, source: "builtin" };
+    // Redact the whole extracted page first and only then shorten it, so a secret straddling the
+    // cut is still recognized. A token split by the download cap is dropped, not shown.
+    const plain = contentType.includes("text/plain") || contentType.includes("application/json");
+    const extracted = plain ? { title: "", markdown: text, inputCut: false } : extractMarkdown(text);
+    const cutAtSource = response.truncated || extracted.inputCut;
+    // elementRange only returns a title when </title> closed before the input cap, so a non-empty
+    // title is complete and must not lose its last word when only the body was cut at the cap.
+    const titleRedacted = redactSecrets(extracted.title);
+    const titleShortened = truncateRedacted(titleRedacted.text, 512);
+    const body = redactSecrets(cutAtSource ? dropTrailingPartialToken(extracted.markdown) : extracted.markdown);
+    const shortened = truncateRedacted(body.text, limit);
+    const markdown = shortened.truncated
+      ? `${shortened.text}\n\n${plain ? "[Truncated]" : `[Truncated to ${limit} characters]`}`
+      : shortened.text;
+    const secretsRedacted = titleRedacted.redactedCount + body.redactedCount;
+    return {
+      url: current.url.href, title: titleShortened.text, markdown, source: "builtin", ...(secretsRedacted ? { secretsRedacted } : {}),
+    };
   }
   throw new Error("Too many redirects.");
 }
@@ -1088,6 +1187,15 @@ export interface HtmlVerificationResult {
   summary: string;
 }
 
+/** True when text is empty or plain placeholder words without any HTML tag markup. */
+function isPlaceholderHtml(html: string): boolean {
+  const trimmed = html.trim();
+  return !trimmed || !/<[a-zA-Z][\s\S]*>/.test(trimmed);
+}
+
+const PLACEHOLDER_HTML_ERROR =
+  'html must be a complete HTML document, not placeholder text. If you are building a standalone page in chat, stop calling verify_html/browser_open and output the full page directly in your reply as a fenced ```html index.html code block (Cloudless renders it automatically in Workbench).';
+
 export function verifyHtmlDocument(
   html: string,
   hasLocalImage: (imageId: string) => boolean = () => true,
@@ -1097,6 +1205,9 @@ export function verifyHtmlDocument(
 
   if (!html.trim()) {
     return { ok: false, issues: ["HTML document is empty."], warnings, summary: "Empty HTML." };
+  }
+  if (isPlaceholderHtml(html)) {
+    return { ok: false, issues: [PLACEHOLDER_HTML_ERROR], warnings, summary: "Placeholder text, not HTML." };
   }
 
   // 1. Check inline <script> syntax without executing code.
@@ -1293,6 +1404,209 @@ function assertCommandAllowed(command: string): void {
   }
 }
 
+/** Programs that run the next word as a command, so `sudo rm -rf x` is still an rm. */
+const COMMAND_WRAPPERS = new Set(["sudo", "doas", "command", "exec", "nohup", "env", "time", "nice", "xargs", "builtin"]);
+
+/** True when one simple command (no separators) is an `rm` with a recursive or force flag. */
+function isForcefulRm(segment: string): boolean {
+  const tokens = splitShellWords(segment);
+  let i = 0;
+  while (i < tokens.length && (COMMAND_WRAPPERS.has(tokens[i]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!))) i++;
+  const program = tokens[i];
+  if (!program || !/(?:^|\/)rm$/.test(program)) return false;
+  for (const token of tokens.slice(i + 1)) {
+    if (token === "--") break;
+    if (token === "--recursive" || token === "--force") return true;
+    if (/^-[a-zA-Z]*[rRf][a-zA-Z]*$/.test(token)) return true;
+  }
+  return false;
+}
+
+/** Git options before the subcommand that take the next word as their value. */
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
+
+/** Splits a simple shell command into words respecting single/double quotes and backslash escapes. */
+function splitShellWords(segment: string): string[] {
+  const words: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && i + 1 < segment.length && /["\\$`\n]/.test(segment[i + 1]!)) {
+        current += segment[++i]!;
+      } else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < segment.length) {
+      current += segment[++i]!;
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        words.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (inToken) words.push(current);
+  return words;
+}
+
+/**
+ * Rewrites one simple command like `git -C "my dir" -c a=b --no-pager reset --hard` to
+ * `git reset --hard`, so global options (including quoted arguments with spaces) can never hide
+ * the subcommand from the risk rules. Returns null when the segment is not a git command with global options.
+ */
+function normalizeGitSegment(segment: string): string | null {
+  const tokens = splitShellWords(segment);
+  let i = 0;
+  while (i < tokens.length && (COMMAND_WRAPPERS.has(tokens[i]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!))) i++;
+  const program = tokens[i];
+  if (!program || !/(?:^|\/)git$/.test(program)) return null;
+  let next = i + 1;
+  while (next < tokens.length && tokens[next]!.startsWith("-")) {
+    next += GIT_VALUE_OPTIONS.has(tokens[next]!) ? 2 : 1;
+  }
+  if (next === i + 1) return null;
+  return ["git", ...tokens.slice(next)].join(" ");
+}
+
+/** Start of a command: the beginning of the text or right after a separator. */
+const AT_COMMAND = String.raw`(?:^|[;&|(\n]\s*)`;
+const HIGH_RISK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/\bgit\s+reset\b[^\n;&|]*\s--hard\b/, "git reset --hard throws away uncommitted changes."],
+  [/\bgit\s+push\b[^\n;&|]*\s(?:--force(?:-with-lease)?\b|-[a-zA-Z]*f\b)/, "A force push can overwrite commits on the remote."],
+  [/\bgit\s+push\b[^\n;&|]*\s\+[\w./-]/, "A force push can overwrite commits on the remote."],
+  [/\bgit\s+clean\b[^\n;&|]*\s-[a-zA-Z]*f/, "git clean -f permanently deletes untracked files."],
+  [/\bfind\b[^\n;&|]*\s-(?:delete\b|exec(?:dir)?\s+(?:\S*\/)?rm\b)/, "find with -delete or -exec rm deletes every match permanently."],
+  [/\b(?:curl|wget)\b[^\n;&]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/, "This downloads a script and runs it without showing it first."],
+  [/\|\s*(?:sudo\s+)?(?:bash|zsh|sh)\b/, "This pipes output straight into a shell."],
+  [/\b(?:chmod|chown)\b[^\n;&|]*\s-[a-zA-Z]*R/, "This changes permissions or ownership on a whole folder tree."],
+  [/\bdd\b[^\n;&|]*\bif=/, "dd writes raw bytes and can overwrite disks or files."],
+  [/\bmkfs(?:\.\w+)?\b/, "mkfs erases a disk by creating a new file system."],
+  [new RegExp(`${AT_COMMAND}format\\s`, "i"), "format erases a disk."],
+  [/>\s*\/dev\/(?!null\b|stdout\b|stderr\b|tty\b|fd\/)/, "This writes directly to a device file."],
+  [new RegExp(`${AT_COMMAND}killall\\b`), "killall stops every process with that name."],
+  [/\bpkill\b[^\n;&|]*\s-(?:9|KILL|SIGKILL)\b/, "pkill -9 force-kills processes without letting them clean up."],
+  [/(?:^|[\s;&|(])sudo\s/, "sudo runs the command with administrator rights."],
+];
+
+/**
+ * Flags shell commands that can destroy work or the system: recursive or forced deletes, hard
+ * resets, force pushes, piping downloads into a shell, recursive permission changes, raw disk
+ * writes and mass process kills. High-risk commands are always approved one at a time.
+ */
+export function classifyCommandRisk(command: string): { highRisk: boolean; reason?: string } {
+  const text = command.slice(0, MAX_COMMAND_CHARS);
+  const direct = classifyCommandText(text);
+  if (direct.highRisk) return direct;
+  // `sh -c '...'`, `bash -lc "..."` and `eval "..."` run quoted text as a command, so check that
+  // text too. Quoted text elsewhere (`echo 'rm -rf x'`) stays inert.
+  if (SHELL_EVAL.test(text)) {
+    // The wrapper becomes a segment break so the quoted command is checked at command position.
+    return classifyCommandText(text.replace(new RegExp(SHELL_EVAL.source, "g"), "$1;").replace(/["'\\]/g, " "));
+  }
+  return direct;
+}
+
+const SHELL_EVAL = /(^|[\s;&|(`]|\$\()(?:(?:\S*\/)?(?:ba|z|da|k|fi)?sh\s+-[a-zA-Z]*c|eval)\b/;
+
+/**
+ * Splits a shell command line into simple command segments only at unquoted separators (`&&`, `||`,
+ * `;`, `&`, `|`, `\n`, `(`, `)`, `` ` ``, `$(`), plus unescaped `$(` / `` ` `` command substitutions
+ * inside double quotes. Quoted parentheses or operators (e.g. `git -C "Project (Archive)" reset --hard`)
+ * stay inside their segment so risk classification never breaks mid-argument.
+ */
+function splitUnquotedSegments(text: string): string[] {
+  const segments: string[] = [];
+  let start = 0;
+  let quote: "'" | '"' | null = null;
+  const push = (end: number) => {
+    const piece = text.slice(start, end);
+    if (piece.trim()) segments.push(piece);
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        quote = null;
+        continue;
+      }
+      // Double-quoted `$(...)` and `` `...` `` still execute commands in POSIX shells.
+      if (ch === "$" && text[i + 1] === "(") {
+        push(i);
+        i++;
+        start = i + 1;
+        continue;
+      }
+      if (ch === "`") {
+        push(i);
+        start = i + 1;
+      }
+      continue;
+    }
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if ((ch === "&" && text[i + 1] === "&") || (ch === "|" && text[i + 1] === "|") || (ch === "$" && text[i + 1] === "(")) {
+      push(i);
+      i++;
+      start = i + 1;
+      continue;
+    }
+    if (ch === ";" || ch === "&" || ch === "|" || ch === "\n" || ch === "(" || ch === ")" || ch === "`") {
+      push(i);
+      start = i + 1;
+    }
+  }
+  push(text.length);
+  return segments;
+}
+
+function classifyCommandText(text: string): { highRisk: boolean; reason?: string } {
+  const segments = splitUnquotedSegments(text);
+  for (const segment of segments) {
+    if (isForcefulRm(segment)) return { highRisk: true, reason: "rm with -r or -f deletes files permanently, without the Trash." };
+  }
+  // Git commands with global options (-C, -c, --git-dir, ...) are also checked without them.
+  const gitCommands = segments.map(normalizeGitSegment).filter((segment): segment is string => segment !== null);
+  for (const [pattern, reason] of HIGH_RISK_RULES) {
+    if (pattern.test(text) || gitCommands.some((command) => pattern.test(command))) return { highRisk: true, reason };
+  }
+  return { highRisk: false };
+}
+
 const COMMAND_TIMEOUT_MS = 30_000;
 const COMMAND_MAX_OUTPUT_BYTES = 256 * 1024;
 const COMMAND_KILL_GRACE_MS = 2_000;
@@ -1360,7 +1674,7 @@ export function runWorkspaceCommand(
   command: string,
   signal?: AbortSignal,
   timeoutMs = COMMAND_TIMEOUT_MS,
-): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+): Promise<{ exitCode: number; stdout: string; stderr: string; secretsRedacted?: number }> {
   const trimmed = command.trim();
   if (!trimmed) throw new Error("Command cannot be empty.");
   assertCommandAllowed(trimmed);
@@ -1421,15 +1735,26 @@ export function runWorkspaceCommand(
     };
     const stopForShutdown = () => terminate("stopped");
     runningCommands.add(stopForShutdown);
-    const collect = (target: Buffer[]) => (chunk: Buffer) => {
-      if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) return;
+    let stdoutCut = false;
+    let stderrCut = false;
+    const collect = (target: Buffer[], onCut: () => void) => (chunk: Buffer) => {
+      if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) {
+        onCut();
+        return;
+      }
       const room = COMMAND_MAX_OUTPUT_BYTES - outputBytes;
-      target.push(chunk.byteLength > room ? chunk.subarray(0, room) : chunk);
-      outputBytes += Math.min(chunk.byteLength, room);
+      if (chunk.byteLength > room) {
+        target.push(chunk.subarray(0, room));
+        outputBytes += room;
+        onCut();
+      } else {
+        target.push(chunk);
+        outputBytes += chunk.byteLength;
+      }
       if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) terminate("output");
     };
-    child.stdout?.on("data", collect(stdout));
-    child.stderr?.on("data", collect(stderr));
+    child.stdout?.on("data", collect(stdout, () => { stdoutCut = true; }));
+    child.stderr?.on("data", collect(stderr, () => { stderrCut = true; }));
 
     const timer = setTimeout(() => terminate("timeout"), timeoutMs);
     timer.unref();
@@ -1447,10 +1772,20 @@ export function runWorkspaceCommand(
       const note = reason === "timeout"
         ? `\n[Stopped after ${Math.round(timeoutMs / 1000)}s timeout]`
         : reason === "stopped" ? "\n[Stopped]" : reason === "output" ? "\n[Output limit reached; command stopped]" : "";
+      // Drop any trailing token split at the 256 KiB capture cap before redacting, so a truncated
+      // credential (e.g. `postgres://user:pass` cut before `@`) can never pass through unredacted.
+      const rawOut = Buffer.concat(stdout).toString("utf8");
+      const rawErr = Buffer.concat(stderr).toString("utf8");
+      const safeOut = stdoutCut || reason === "output" ? dropTrailingPartialToken(rawOut) : rawOut;
+      const safeErr = stderrCut || reason === "output" ? dropTrailingPartialToken(rawErr) : rawErr;
+      const out = redactSecrets(safeOut);
+      const err = redactSecrets(`${safeErr}${extraError}`);
+      const secretsRedacted = out.redactedCount + err.redactedCount;
       resolve({
         exitCode,
-        stdout: Buffer.concat(stdout).toString("utf8").slice(0, 8_000),
-        stderr: `${Buffer.concat(stderr).toString("utf8")}${extraError}${note}`.slice(-4_000),
+        stdout: out.text.slice(0, 8_000),
+        stderr: `${err.text}${note}`.slice(-4_000),
+        ...(secretsRedacted ? { secretsRedacted } : {}),
       });
     };
     child.once("error", (error) => void finish(127, error.message));
@@ -1529,12 +1864,40 @@ export function describeToolCall(call: ToolCallRecord): { label: string; detail?
       return { label: "Delegating to subagent", detail: short(str("role")) };
     case "run_agent_swarm":
       return { label: "Running agent swarm", detail: Array.isArray(args.tasks) ? `${args.tasks.length} tasks` : undefined };
+    case "remember":
+      return { label: str("action") === "remove" ? "Forgetting" : "Remembering", detail: short(str("content") || str("match")) };
+    case "search_past_chats":
+      return { label: "Searching past chats", detail: short(str("query")) };
+    case "load_workflow":
+      return { label: "Loading workflow", detail: short(str("name") || str("query")) };
+    case "update_plan":
+      return { label: "Updating plan" };
+    case "ask_user":
+      return { label: "Asking you", detail: short(str("question")) };
     default:
       return { label: call.name };
   }
 }
 
 export type ApprovalDecision = "allow" | "allow_session" | "deny";
+
+/**
+ * Tools whose approvals are always one at a time: "allow_session" is never offered, stored or
+ * honored for them. Commands can do anything; memory writes reach every future chat; past-chat
+ * reads can expose unrelated private conversations.
+ */
+export const ONE_TIME_APPROVAL_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_run_command", "remember", "search_past_chats"]);
+
+/**
+ * The only tools a user may allow for the rest of a chat. Everything else, including any tool that
+ * starts asking for approval later, is one at a time unless it is added here on purpose.
+ */
+export const SESSION_GRANTABLE_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_write_file"]);
+
+/** True when an approval may only be allowed once (high-risk, flagged one-time, or not session-grantable). */
+export function isOneTimeApproval(prompt: Pick<ApprovalPrompt, "toolName" | "highRisk" | "oneTime">): boolean {
+  return prompt.highRisk === true || prompt.oneTime === true || !SESSION_GRANTABLE_TOOL_NAMES.has(prompt.toolName);
+}
 
 /**
  * A linked workspace root pinned by canonical path and filesystem identity. A folder that is
@@ -1588,10 +1951,15 @@ export interface ApprovalPrompt {
   /** Concise summary the user approves: the complete command, or the path, size and line count. */
   detail: string;
   risk: "write" | "command";
+  /** A destructive command. It is always approved on its own; session grants never cover it. */
+  highRisk?: boolean;
+  highRiskReason?: string;
   /** The pinned workspace this approval is for. Grants never carry over to another folder. */
   workspace?: WorkspaceIdentity;
   /** The complete proposed file content, so nothing in the change is hidden from the user. */
   fullContent?: string;
+  /** Allowed once only: never covered by, or stored as, a session grant. */
+  oneTime?: boolean;
 }
 
 export interface ToolExecutionContext {
@@ -1634,6 +2002,101 @@ export interface ToolExecutionContext {
     detail: string;
   }) => void;
   onImageGenerated?: (image: GeneratedImage) => void;
+  /** Personal memory store. Writes go to storage at once; the running chat keeps its frozen snapshot. */
+  memory?: MemoryToolStore;
+  /** Live memory setting. Checked when `remember` runs and again right before it writes. */
+  isMemoryEnabled?: () => boolean;
+  /**
+   * True when past-chat search needs the user's one-time approval first: the conversation has
+   * untrusted context (linked folder/instructions, attachments, or fetched web/browser content).
+   */
+  pastChatsRequireApproval?: () => boolean;
+  /**
+   * True when outbound web requests (`web_fetch`, `web_search`) need the user's one-time approval
+   * first (defaults to `pastChatsRequireApproval`, plus any conversation that has read past chats).
+   */
+  webEgressRequiresApproval?: () => boolean;
+  /** Records that untrusted external web or browser content entered this conversation. */
+  onUntrustedContentLoaded?: () => void;
+  /** Records that cross-chat history was searched or read into this conversation. */
+  onPastChatsAccessed?: () => void;
+  onMemoryUpdated?: (event: { action: "add" | "patch" | "remove"; entry: MemoryEntry; previousContent?: string }) => void;
+  /** Searches other conversations (the current one is excluded by the caller). */
+  searchPastChats?: (query: string, limit: number) => MessageSearchHit[];
+  /** Messages around one search hit. */
+  readPastChat?: (conversationId: string, messageId: string) => MessageWindow | undefined;
+  /** Saved workflow lookup by name (case-insensitive). */
+  findWorkflow?: (name: string) => SavedWorkflow | undefined;
+  listWorkflowNames?: () => string[];
+  /** Every saved workflow, for load_workflow searches beyond the inline index. */
+  listWorkflows?: () => SavedWorkflow[];
+  /** The turn's active checklist, kept by the caller so it survives compaction. */
+  planState?: { steps: PlanStep[] };
+  onPlanUpdated?: (steps: PlanStep[]) => void;
+  /** Shows a multiple-choice question and resolves with the user's answer. Rejects when stopped. */
+  askUser?: (question: { question: string; options: ClarifyOption[]; allowCustom: boolean }) => Promise<string>;
+}
+
+export interface MemoryToolStore {
+  list(): MemoryEntry[];
+  add(category: MemoryCategory, content: string): MemoryEntry;
+  /** With `expectedUpdatedAt`, refuses (throws) when the entry was edited since that revision. */
+  update(id: string, content: string, expectedUpdatedAt?: number): { entry: MemoryEntry; previousContent: string } | undefined;
+  remove(id: string, expectedUpdatedAt?: number): MemoryEntry | undefined;
+}
+
+/**
+ * Saved workflows matching a free-text query, best first: every query word found in the name
+ * counts double, in the description once. Workflows matching no word are left out.
+ */
+export function matchWorkflows(workflows: readonly SavedWorkflow[], query: string): SavedWorkflow[] {
+  const terms = query.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu)?.slice(0, 12) ?? [];
+  if (!terms.length) return [];
+  return workflows
+    .map((workflow, index) => {
+      const name = workflow.name.toLowerCase();
+      const description = workflow.description.toLowerCase();
+      const score = terms.reduce((sum, term) => sum + (name.includes(term) ? 2 : 0) + (description.includes(term) ? 1 : 0), 0);
+      return { workflow, index, score };
+    })
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map((item) => item.workflow);
+}
+
+export const MAX_PLAN_STEPS = 12;
+const MAX_PLAN_LABEL_CHARS = 160;
+const MAX_CLARIFY_OPTIONS = 5;
+
+/** Validates update_plan steps. Ids are stable positions ("1", "2", ...). */
+export function normalizePlanSteps(raw: unknown): PlanStep[] {
+  if (!Array.isArray(raw)) throw new Error("steps must be an array.");
+  if (raw.length > MAX_PLAN_STEPS) throw new Error(`A plan can have at most ${MAX_PLAN_STEPS} steps.`);
+  const statuses = new Set(["pending", "in_progress", "done", "skipped"]);
+  return raw.map((step, index) => {
+    const value = typeof step === "string" ? { label: step, status: "pending" } : step as Record<string, unknown> | null;
+    const label = typeof value?.label === "string" ? value.label.replace(/\s+/g, " ").trim().slice(0, MAX_PLAN_LABEL_CHARS) : "";
+    if (!label) throw new Error(`Step ${index + 1} needs a label.`);
+    const status = typeof value?.status === "string" && statuses.has(value.status) ? value.status as PlanStep["status"] : "pending";
+    return { id: String(index + 1), label, status };
+  });
+}
+
+/** Validates ask_user options: 2-5 distinct labels. */
+export function normalizeClarifyOptions(raw: unknown): ClarifyOption[] {
+  if (!Array.isArray(raw)) throw new Error("options must be an array of 2 to 5 choices.");
+  const seen = new Set<string>();
+  const options: ClarifyOption[] = [];
+  for (const item of raw) {
+    const value = typeof item === "string" ? { label: item } : item as Record<string, unknown> | null;
+    const label = typeof value?.label === "string" ? value.label.replace(/\s+/g, " ").trim().slice(0, 120).trim() : "";
+    if (!label || seen.has(label.toLowerCase())) continue;
+    seen.add(label.toLowerCase());
+    const description = typeof value?.description === "string" ? value.description.replace(/\s+/g, " ").trim().slice(0, 240).trim() : "";
+    options.push(description ? { label, description } : { label });
+  }
+  if (options.length < 2 || options.length > MAX_CLARIFY_OPTIONS) throw new Error("ask_user needs 2 to 5 distinct options.");
+  return options;
 }
 
 export interface ToolExecutionOutcome {
@@ -1739,6 +2202,8 @@ async function executeAgentToolInner(
   const approve = async (prompt: ApprovalPrompt): Promise<boolean> => {
     if (!ctx.requestApproval) return false;
     const decision = await ctx.requestApproval(prompt);
+    // One-time approvals fail closed: only an explicit single "allow" lets them run.
+    if (isOneTimeApproval(prompt)) return decision === "allow";
     return decision === "allow" || decision === "allow_session";
   };
   const webAccessEnabled = () => ctx.isWebAccessEnabled?.() ?? ctx.caps.webAccessEnabled;
@@ -1757,6 +2222,32 @@ async function executeAgentToolInner(
     return verifyWorkspaceRoot(approved);
   };
 
+  const isExternalUrl = (raw: string): boolean => {
+    try {
+      const host = new URL(raw).hostname.toLowerCase();
+      return host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]" && host !== "::1";
+    } catch {
+      return true;
+    }
+  };
+  const needsWebEgressApproval = () => Boolean((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.());
+  const requireExternalUrlApproval = async (url: string, label: string): Promise<ToolExecutionOutcome | null> => {
+    if (!isExternalUrl(url)) return null;
+    if (redactSecrets(url).redactedCount > 0) {
+      throw new Error("Refused to open a URL that contains a secret or credential.");
+    }
+    if (!needsWebEgressApproval()) return null;
+    const allowed = await approve({
+      toolName: call.name,
+      label,
+      detail: url,
+      risk: "write",
+      oneTime: true,
+    });
+    if (!allowed) return denied(label);
+    if (ctx.signal.aborted) throw new Error("Stopped.");
+    return null;
+  };
   const preview = () => {
     if (!ctx.caps.browserPreviewAvailable || !ctx.browserPreview) {
       throw new Error("The interactive browser preview is not available.");
@@ -1880,9 +2371,23 @@ async function executeAgentToolInner(
         if (!webAccessEnabled()) {
           throw new Error("Web access is turned off in Cloudless Settings.");
         }
-        const query = str("query").trim();
+        // Never send a credential to the search engine, whatever steered the model to include one.
+        const query = redactSecrets(str("query").trim()).text;
         if (!query) throw new Error("query is required.");
+        if ((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.()) {
+          const label = "Search the web";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: `Search query: ${query}`,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
         const results = await webRead((signal) => runWebSearch(query, num("maxResults") ?? 5, signal));
+        ctx.onUntrustedContentLoaded?.();
         return {
           ok: true,
           summary: `${results.length} result${results.length === 1 ? "" : "s"}`,
@@ -1896,7 +2401,26 @@ async function executeAgentToolInner(
         }
         const url = str("url").trim();
         if (!url) throw new Error("url is required.");
+        // Refuse URLs carrying detected credentials before approval or any network call, so a
+        // secret is never hidden as [REDACTED] in the prompt and still transmitted in the request.
+        if (redactSecrets(url).redactedCount > 0) {
+          throw new Error("Refused to fetch a URL that contains a secret or credential.");
+        }
+        if ((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.()) {
+          const label = "Fetch web page";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: url,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
+        // runWebFetch redacts the whole page before shortening it.
         const page = await webRead((signal) => runWebFetch(url, num("maxChars") ?? 10_000, signal));
+        ctx.onUntrustedContentLoaded?.();
         return {
           ok: true,
           summary: page.title ? page.title.slice(0, 60) : "Page loaded",
@@ -1919,10 +2443,14 @@ async function executeAgentToolInner(
         if (!rel) throw new Error("path is required.");
         const root = workspace();
         const file = await readWorkspaceFile(root.path, rel);
+        // Secrets never reach the model or the stored transcript.
+        const clean = redactSecrets(file.content);
         return {
           ok: true,
-          summary: `${file.path} (${file.size} B)`,
-          content: JSON.stringify({ ok: true, ...file }),
+          summary: `${file.path} (${file.size} B)${clean.redactedCount ? `, ${clean.redactedCount} secret${clean.redactedCount === 1 ? "" : "s"} hidden` : ""}`,
+          content: JSON.stringify({
+            ok: true, ...file, content: clean.text, ...(clean.redactedCount ? { secretsRedacted: clean.redactedCount } : {}),
+          }),
         };
       }
 
@@ -1933,6 +2461,10 @@ async function executeAgentToolInner(
         const bytes = Buffer.byteLength(content, "utf8");
         // Refuse before asking: the user is never shown a change that could not be written.
         if (bytes > MAX_WORKSPACE_WRITE_BYTES) throw new Error("Workspace files must be at most 512 KB.");
+        // A redaction marker means this content came from a redacted read; writing it would replace the real secret.
+        if (containsRedactionMarker(content)) {
+          throw new Error("The content contains a [REDACTED:...] marker. Secrets are hidden from you, so leave those lines unchanged by editing around them, or ask the user to fill them in.");
+        }
         const root = workspace();
         const lines = content ? content.split("\n").length : 0;
         const allowed = await approve({
@@ -1960,8 +2492,13 @@ async function executeAgentToolInner(
         if (command.length > MAX_COMMAND_CHARS) throw new Error("Command is too long.");
         assertCommandAllowed(command);
         const root = workspace();
-        // The user sees and approves the complete command, never a shortened label.
-        const allowed = await approve({ toolName: call.name, label: "Run command", detail: command, risk: "command", workspace: root });
+        const risk = classifyCommandRisk(command);
+        // The user sees and approves the complete command, never a shortened label. Commands are
+        // always approved one at a time: a session grant could let any later command run unseen.
+        const allowed = await approve({
+          toolName: call.name, label: "Run command", detail: command, risk: "command", workspace: root, oneTime: true,
+          ...(risk.highRisk ? { highRisk: true, highRiskReason: risk.reason } : {}),
+        });
         if (!allowed) return denied("Run command");
         if (ctx.signal.aborted) throw new Error("Stopped.");
         const target = recheckWorkspace(root);
@@ -1977,6 +2514,11 @@ async function executeAgentToolInner(
         const url = str("url").trim();
         const html = str("html");
         if (!url && !html.trim()) throw new Error("url or html is required.");
+        if (html.trim() && isPlaceholderHtml(html)) throw new Error(PLACEHOLDER_HTML_ERROR);
+        if (!html.trim() && url) {
+          const blocked = await requireExternalUrlApproval(url, "Open web page in preview");
+          if (blocked) return blocked;
+        }
         const { controller, options } = await browser();
         const snapshot = await controller.open({
           ...(html.trim() ? { html } : { url }),
@@ -1985,20 +2527,41 @@ async function executeAgentToolInner(
           // Agents never get the user's direct-navigation privileges.
           userInitiated: false,
           ...options,
+          // Keep model-authored HTML offline when egress approval is active so inline tags/fetch cannot exfiltrate.
+          ...(html.trim() && needsWebEgressApproval() ? { allowExternalNetwork: false } : {}),
         });
+        if ((!html.trim() && url && isExternalUrl(url)) || (snapshot.url && isExternalUrl(snapshot.url))) {
+          ctx.onUntrustedContentLoaded?.();
+        }
         return previewOutcome(snapshot);
       }
 
       case "browser_snapshot": {
         const { controller, options } = await browser();
-        return previewOutcome(await controller.snapshot(options));
+        const snapshot = await controller.snapshot(options);
+        if (snapshot.url && isExternalUrl(snapshot.url)) ctx.onUntrustedContentLoaded?.();
+        return previewOutcome(snapshot);
       }
 
       case "browser_click": {
         const expectedSessionId = requireSessionId();
         const selector = await resolveSelector();
-        const { controller, options } = await browser();
-        return previewOutcome(await controller.click(selector, { expectedSessionId, ...options }));
+        const { controller, allowExternalNetwork, options } = await browser();
+        if (allowExternalNetwork && needsWebEgressApproval()) {
+          const label = "Click in online preview";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: selector,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
+        const snapshot = await controller.click(selector, { expectedSessionId, ...options });
+        if (snapshot.url && isExternalUrl(snapshot.url)) ctx.onUntrustedContentLoaded?.();
+        return previewOutcome(snapshot);
       }
 
       case "browser_type": {
@@ -2006,19 +2569,50 @@ async function executeAgentToolInner(
         if (text === null) throw new Error("text is required.");
         const expectedSessionId = requireSessionId();
         const selector = await resolveSelector();
-        const { controller, options } = await browser();
-        return previewOutcome(await controller.type(selector, text, typeof args.clear === "boolean" ? args.clear : true, {
+        const { controller, allowExternalNetwork, options } = await browser();
+        if (allowExternalNetwork && needsWebEgressApproval()) {
+          if (redactSecrets(text).redactedCount > 0) {
+            throw new Error("Refused to type a detected secret or credential into an online preview.");
+          }
+          const label = "Type into online preview";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: `${selector}: ${text.slice(0, 300)}`,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
+        const snapshot = await controller.type(selector, text, typeof args.clear === "boolean" ? args.clear : true, {
           expectedSessionId,
           ...options,
-        }));
+        });
+        if (snapshot.url && isExternalUrl(snapshot.url)) ctx.onUntrustedContentLoaded?.();
+        return previewOutcome(snapshot);
       }
 
       case "browser_evaluate": {
         const expression = str("expression").trim();
         if (!expression) throw new Error("expression is required.");
         const expectedSessionId = requireSessionId();
-        const { controller, options } = await browser();
+        const { controller, allowExternalNetwork, options } = await browser();
+        if (allowExternalNetwork && needsWebEgressApproval()) {
+          const label = "Run script in online preview";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: expression.slice(0, 400),
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
         const { value } = await controller.evaluate(expression, { expectedSessionId, ...options });
+        const currentUrl = ctx.previewState?.last?.url;
+        if (currentUrl && isExternalUrl(currentUrl)) ctx.onUntrustedContentLoaded?.();
         let rendered: string;
         try {
           rendered = JSON.stringify(value) ?? "undefined";
@@ -2071,6 +2665,8 @@ async function executeAgentToolInner(
         const id = deviceId();
         const url = str("url").trim();
         if (!url) throw new Error("url is required.");
+        const blocked = await requireExternalUrlApproval(url, "Open URL on device");
+        if (blocked) return blocked;
         await devices().openUrl(id, url, deviceOptions());
         return { ok: true, summary: "Opened URL", content: JSON.stringify({ ok: true, deviceId: id, url }) };
       }
@@ -2080,6 +2676,18 @@ async function executeAgentToolInner(
         const x = num("x");
         const y = num("y");
         if (x === undefined || y === undefined) throw new Error("x and y are required.");
+        if (needsWebEgressApproval()) {
+          const label = "Tap on device";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: `${id} (${Math.round(x)}, ${Math.round(y)})`,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
         await devices().tap(id, x, y, deviceOptions());
         return { ok: true, summary: `Tapped ${Math.round(x)}, ${Math.round(y)}`, content: JSON.stringify({ ok: true }) };
       }
@@ -2088,8 +2696,331 @@ async function executeAgentToolInner(
         const id = deviceId();
         const text = typeof args.text === "string" ? args.text : null;
         if (text === null) throw new Error("text is required.");
+        if (needsWebEgressApproval()) {
+          if (redactSecrets(text).redactedCount > 0) {
+            throw new Error("Refused to type a detected secret or credential onto a device.");
+          }
+          const label = "Type on device";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: text.slice(0, 300),
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
         await devices().inputText(id, text, deviceOptions());
         return { ok: true, summary: "Typed text", content: JSON.stringify({ ok: true }) };
+      }
+
+      case "remember": {
+        const store = ctx.memory;
+        /** Memory can be switched off mid-turn; the live setting wins over the turn-start caps. */
+        const memoryOn = () => ctx.caps.memoryAvailable && Boolean(store) && ctx.isMemoryEnabled?.() !== false;
+        if (!memoryOn() || !store) throw new Error("Memory is turned off.");
+        const action = str("action");
+        const category = args.category === undefined ? undefined : args.category;
+        if (category !== undefined && !isMemoryCategory(category)) throw new Error('category must be "preferences" or "notes".');
+        /** Finds the one entry an id or match text names. */
+        const target = (): MemoryEntry => {
+          const entries = store.list().filter((entry) => !category || entry.category === category);
+          const id = str("id").trim();
+          if (id) {
+            const found = entries.find((entry) => entry.id === id);
+            if (!found) throw new Error("No memory with that id.");
+            return found;
+          }
+          const match = normalizeMemoryContent(str("match")).toLowerCase();
+          if (!match) throw new Error("match or id is required.");
+          const hits = entries.filter((entry) => entry.content.toLowerCase().includes(match));
+          if (hits.length === 1) return hits[0]!;
+          if (!hits.length) throw new Error("No memory contains that text.");
+          throw new Error(`That text matches ${hits.length} memories; use a longer match or one of these ids: ${hits.map((hit) => hit.id).join(", ")}.`);
+        };
+        /** Duplicate and capacity checks before asking, so the user never approves a write that cannot land. */
+        const checkRoom = (memoryCategory: MemoryCategory, content: string, replacingId?: string) => {
+          const others = store.list().filter((entry) => entry.category === memoryCategory && entry.id !== replacingId);
+          if (others.some((entry) => entry.content.toLowerCase() === content.toLowerCase())) throw new Error("That is already remembered.");
+          const used = others.reduce((sum, entry) => sum + entry.content.length, 0);
+          if (used + content.length > MEMORY_LIMITS[memoryCategory]) {
+            throw new Error(`Memory ${memoryCategory} are full (${used}/${MEMORY_LIMITS[memoryCategory]} characters). Remove or shorten an entry first.`);
+          }
+        };
+        try {
+          // The injection filter runs first, so the user is never asked to approve a refused entry.
+          let change: { label: string; detail: string; fullContent: string; commit: () => ToolExecutionOutcome };
+          if (action === "add") {
+            if (!category) throw new Error('category is required for add ("preferences" or "notes").');
+            const content = validateMemoryContent(args.content);
+            checkRoom(category, content);
+            change = {
+              label: "Save to memory",
+              detail: `Add to ${category}: ${content}`,
+              fullContent: content,
+              commit: () => {
+                const entry = store.add(category, content);
+                ctx.onMemoryUpdated?.({ action: "add", entry });
+                return { ok: true, summary: "Saved to memory", content: JSON.stringify({ ok: true, saved: entry.content, id: entry.id, note: "Applies from the next chat." }) };
+              },
+            };
+          } else if (action === "patch") {
+            const current = target();
+            const content = validateMemoryContent(args.content);
+            checkRoom(current.category, content, current.id);
+            change = {
+              label: "Update memory",
+              detail: `Change ${current.category} memory "${current.content}" to: ${content}`,
+              fullContent: `Before:\n${current.content}\n\nAfter:\n${content}`,
+              commit: () => {
+                // Refuses if the entry was edited while the user was deciding.
+                const updated = store.update(current.id, content, current.updatedAt);
+                if (!updated) throw new Error("No memory with that id.");
+                ctx.onMemoryUpdated?.({ action: "patch", entry: updated.entry, previousContent: updated.previousContent });
+                return { ok: true, summary: "Memory updated", content: JSON.stringify({ ok: true, saved: updated.entry.content, id: updated.entry.id }) };
+              },
+            };
+          } else if (action === "remove") {
+            const current = target();
+            change = {
+              label: "Forget memory",
+              detail: `Forget ${current.category} memory: ${current.content}`,
+              fullContent: current.content,
+              commit: () => {
+                const removed = store.remove(current.id, current.updatedAt);
+                if (!removed) throw new Error("No memory with that id.");
+                ctx.onMemoryUpdated?.({ action: "remove", entry: removed, previousContent: removed.content });
+                return { ok: true, summary: "Forgot memory", content: JSON.stringify({ ok: true, removed: removed.content }) };
+              },
+            };
+          } else {
+            throw new Error('action must be "add", "patch" or "remove".');
+          }
+          // Memory reaches every future chat, so the user confirms each change, one at a time.
+          const allowed = await approve({
+            toolName: call.name, label: change.label, detail: change.detail, risk: "write", oneTime: true, fullContent: change.fullContent,
+          });
+          if (!allowed) return denied(change.label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+          if (!memoryOn()) throw new Error("Memory was turned off before the change was saved, so nothing was saved.");
+          return change.commit();
+        } catch (error) {
+          if (error instanceof MemoryValidationError) throw new Error(error.message);
+          throw error;
+        }
+      }
+
+      case "search_past_chats": {
+        if (!ctx.caps.pastChatsAvailable || !ctx.searchPastChats) throw new Error("Past chat search is not available.");
+        const conversationId = str("conversationId").trim();
+        const messageId = str("messageId").trim();
+        const reading = Boolean(conversationId || messageId);
+        if (reading && (!conversationId || !messageId || !ctx.readPastChat)) throw new Error("conversationId and messageId are both required.");
+        const query = str("query").trim().slice(0, 200);
+        if (!reading && !query) throw new Error("query is required.");
+        // With a linked folder, an untrusted instruction file could be steering this call, so the
+        // user approves each search or read of other conversations, once.
+        if (ctx.pastChatsRequireApproval?.()) {
+          const label = "Search past chats";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: reading ? "Read messages from one of your other chats" : `Search your other chats for: ${redactSecrets(query).text}`,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
+        if (reading) {
+          const window = ctx.readPastChat!(conversationId, messageId);
+          if (!window) throw new Error("That message was not found.");
+          // Budget the entire JSON response to <= 12 KiB (under the 16 KiB tool cap), reserving
+          // space for the requested anchor message first before adding neighboring context.
+          const PAST_CHAT_WINDOW_MAX_BYTES = 12 * 1024;
+          const title = truncateRedacted(redactSecrets(window.title).text, 200).text;
+          const baseBytes = Buffer.byteLength(JSON.stringify({ ok: true, title, messages: [] }), "utf8");
+          let remainingBytes = Math.max(256, PAST_CHAT_WINDOW_MAX_BYTES - baseBytes);
+          const fitEntry = (
+            message: { id: string; role: string; createdAt: number; content: string },
+            budgetBytes: number,
+          ) => {
+            const redacted = redactSecrets(message.content).text;
+            const build = (charLimit: number) => {
+              const cut = truncateRedacted(redacted, charLimit);
+              return {
+                id: message.id,
+                role: message.role,
+                createdAt: message.createdAt,
+                content: cut.truncated ? `${cut.text}…` : cut.text,
+              };
+            };
+            let hi = Math.min(redacted.length, 3_000);
+            let candidate = build(hi);
+            const sizeOf = (entry: ReturnType<typeof build>) => Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
+            if (sizeOf(candidate) <= budgetBytes) return { entry: candidate, bytes: sizeOf(candidate) };
+            let lo = 0;
+            let best = build(0);
+            let bestBytes = sizeOf(best);
+            if (bestBytes > budgetBytes) return null;
+            hi = Math.max(0, hi - 1);
+            while (lo <= hi) {
+              const mid = Math.floor((lo + hi) / 2);
+              const next = build(mid);
+              const bytes = sizeOf(next);
+              if (bytes <= budgetBytes) {
+                best = next;
+                bestBytes = bytes;
+                lo = mid + 1;
+              } else {
+                hi = mid - 1;
+              }
+            }
+            return { entry: best, bytes: bestBytes };
+          };
+          const anchorIndex = Math.max(0, window.messages.findIndex((m) => m.id === messageId));
+          const order: number[] = [anchorIndex];
+          for (let delta = 1; delta < window.messages.length; delta++) {
+            if (anchorIndex - delta >= 0) order.push(anchorIndex - delta);
+            if (anchorIndex + delta < window.messages.length) order.push(anchorIndex + delta);
+          }
+          const picked: Array<{ index: number; entry: { id: string; role: string; createdAt: number; content: string } }> = [];
+          for (let step = 0; step < order.length; step++) {
+            const idx = order[step]!;
+            const isAnchor = step === 0;
+            // Give the anchor up to 6 KiB first; share remaining budget across neighbors.
+            const cap = isAnchor ? Math.min(6 * 1024, remainingBytes) : remainingBytes;
+            if (!isAnchor && cap < 160) break;
+            const fitted = fitEntry(window.messages[idx]!, cap);
+            if (!fitted) {
+              if (isAnchor) {
+                const minimal = { id: window.messages[idx]!.id, role: window.messages[idx]!.role, createdAt: window.messages[idx]!.createdAt, content: "" };
+                picked.push({ index: idx, entry: minimal });
+              }
+              break;
+            }
+            picked.push({ index: idx, entry: fitted.entry });
+            remainingBytes -= fitted.bytes;
+          }
+          picked.sort((a, b) => a.index - b.index);
+          const messages = picked.map((item) => item.entry);
+          ctx.onPastChatsAccessed?.();
+          return { ok: true, summary: title.slice(0, 60), content: JSON.stringify({ ok: true, title, messages }) };
+        }
+        const limit = Math.min(Math.max(1, Math.floor(num("limit") ?? 5)), 10);
+        // Excerpts and titles come back already redacted; redacting again is a harmless safety net.
+        const hits = ctx.searchPastChats(query, limit).map((hit) => ({
+          ...hit, conversationTitle: redactSecrets(hit.conversationTitle).text, snippet: redactSecrets(hit.snippet).text,
+        }));
+        ctx.onPastChatsAccessed?.();
+        return {
+          ok: true,
+          summary: `${hits.length} match${hits.length === 1 ? "" : "es"}`,
+          content: JSON.stringify({ ok: true, hits }),
+        };
+      }
+
+      case "load_workflow": {
+        if (!ctx.caps.workflowsAvailable || !ctx.findWorkflow) throw new Error("No saved workflows are available.");
+        const name = str("name").trim();
+        const query = str("query").trim();
+        const rawOffset = num("offset");
+        const offset = rawOffset === undefined ? 0 : Math.max(0, Math.floor(rawOffset));
+        if (!name && !query) throw new Error("name or query is required.");
+        // Size each chunk by serialized JSON UTF-8 byte length (<= 12 KiB) so even workflows full
+        // of multi-byte scripts or JSON-escaped control chars (\u0001 = 6 bytes) stay safely under
+        // the 16 KiB tool-result cap and paginate cleanly without truncation.
+        const WORKFLOW_CHUNK_CHARS = 3_000;
+        const WORKFLOW_MAX_PAYLOAD_BYTES = 12 * 1024;
+        const full = (workflow: SavedWorkflow): ToolExecutionOutcome => {
+          const totalChars = workflow.instructions.length;
+          const start = Math.min(offset, totalChars);
+          const serialize = (len: number): string => {
+            const chunk = workflow.instructions.slice(start, start + len);
+            const nextOffset = start + chunk.length;
+            const hasMore = nextOffset < totalChars;
+            return JSON.stringify({
+              ok: true,
+              name: workflow.name,
+              description: workflow.description,
+              instructions: chunk,
+              ...(hasMore || start > 0
+                ? { offset: start, totalChars, hasMore, ...(hasMore ? { nextOffset } : {}) }
+                : {}),
+            });
+          };
+          let len = Math.min(WORKFLOW_CHUNK_CHARS, totalChars - start);
+          let content = serialize(len);
+          if (len > 1 && Buffer.byteLength(content, "utf8") > WORKFLOW_MAX_PAYLOAD_BYTES) {
+            let lo = 1;
+            let hi = len - 1;
+            let best = 1;
+            while (lo <= hi) {
+              const mid = Math.floor((lo + hi) / 2);
+              if (Buffer.byteLength(serialize(mid), "utf8") <= WORKFLOW_MAX_PAYLOAD_BYTES) {
+                best = mid;
+                lo = mid + 1;
+              } else {
+                hi = mid - 1;
+              }
+            }
+            // Do not split a UTF-16 surrogate pair across chunk boundaries.
+            if (best > 1) {
+              const lastCode = workflow.instructions.charCodeAt(start + best - 1);
+              if (lastCode >= 0xd800 && lastCode <= 0xdbff) best -= 1;
+            }
+            len = best;
+            content = serialize(len);
+          }
+          const nextOffset = start + len;
+          const hasMore = nextOffset < totalChars;
+          return {
+            ok: true,
+            summary: hasMore ? `${workflow.name} (${start}–${nextOffset}/${totalChars})` : workflow.name,
+            content,
+          };
+        };
+        const exact = name ? ctx.findWorkflow(name) : undefined;
+        if (exact) return full(exact);
+        // Not an exact name: search every saved workflow, including ones past the inline index.
+        const all = ctx.listWorkflows?.() ?? [];
+        const matches = matchWorkflows(all, query || name);
+        if (matches.length === 1) return full(matches[0]!);
+        if (matches.length > 1) {
+          return {
+            ok: true,
+            summary: `${matches.length} workflows match`,
+            content: JSON.stringify({
+              ok: true,
+              note: "Several workflows match. Call load_workflow again with the exact name of the one to use.",
+              matches: matches.slice(0, 10).map((workflow) => ({ name: workflow.name, description: workflow.description })),
+            }),
+          };
+        }
+        const names = all.length ? all.map((workflow) => workflow.name) : ctx.listWorkflowNames?.() ?? [];
+        const shown = names.slice(0, 30);
+        const more = names.length > shown.length ? ` and ${names.length - shown.length} more` : "";
+        throw new Error(`No workflow matches "${(name || query).slice(0, 60)}".${shown.length ? ` Saved workflows: ${shown.join(", ")}${more}.` : ""}`);
+      }
+
+      case "update_plan": {
+        if (!ctx.caps.planAvailable || !ctx.planState) throw new Error("Plans are not available here.");
+        const steps = normalizePlanSteps(args.steps);
+        ctx.planState.steps = steps;
+        ctx.onPlanUpdated?.(steps.map((step) => ({ ...step })));
+        const done = steps.filter((step) => step.status === "done" || step.status === "skipped").length;
+        return { ok: true, summary: `${done}/${steps.length} done`, content: JSON.stringify({ ok: true, steps: steps.length, done }) };
+      }
+
+      case "ask_user": {
+        if (!ctx.caps.clarifyAvailable || !ctx.askUser) throw new Error("ask_user is not available here.");
+        const question = str("question").replace(/\s+/g, " ").trim().slice(0, 500);
+        if (!question) throw new Error("question is required.");
+        const options = normalizeClarifyOptions(args.options);
+        // Typing a custom answer is allowed unless the model explicitly turns it off.
+        const answer = await ctx.askUser({ question, options, allowCustom: args.allowCustom !== false });
+        return { ok: true, summary: answer.slice(0, 80), content: JSON.stringify({ ok: true, answer }) };
       }
 
       default:

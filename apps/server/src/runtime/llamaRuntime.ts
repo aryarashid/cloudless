@@ -495,6 +495,89 @@ export function cleanTitle(raw: string): string | null {
 /* Runtime                                                                  */
 /* ------------------------------------------------------------------------ */
 
+export class InferenceStallError extends Error {
+  constructor() {
+    super("The local model stopped responding. Try sending your message again.");
+    this.name = "InferenceStallError";
+  }
+}
+
+function timeoutFromEnv(value: string | undefined, fallback: number): number {
+  const ms = Number(value);
+  return Number.isInteger(ms) && ms > 0 && ms <= 2_147_483_647 ? ms : fallback;
+}
+
+/** Tracks silence on one completion request, including the wait for response headers. */
+export class InferenceWatchdog {
+  private readonly controller = new AbortController();
+  readonly signal: AbortSignal;
+  private readonly firstTokenMs = timeoutFromEnv(process.env.CLOUDLESS_FIRST_TOKEN_TIMEOUT_MS, 90_000);
+  private readonly interTokenMs = timeoutFromEnv(process.env.CLOUDLESS_STALL_TIMEOUT_MS, 45_000);
+  private transportTimer?: NodeJS.Timeout;
+  private progressTimer?: NodeJS.Timeout;
+  private terminalTimer?: NodeJS.Timeout;
+  private terminalSeen = false;
+
+  constructor(userSignal?: AbortSignal) {
+    this.signal = userSignal ? AbortSignal.any([userSignal, this.controller.signal]) : this.controller.signal;
+  }
+
+  fetch(url: string, init: RequestInit): Promise<Response> {
+    const request = fetch(url, { ...init, signal: this.signal });
+    this.clear();
+    this.terminalSeen = false;
+    this.transportTimer = this.arm(this.firstTokenMs);
+    this.progressTimer = this.arm(this.firstTokenMs);
+    return request;
+  }
+
+  receivedBytes(): void {
+    clearTimeout(this.transportTimer);
+    this.transportTimer = this.arm(this.interTokenMs);
+  }
+
+  receivedProgress(): void {
+    if (this.terminalSeen) return;
+    clearTimeout(this.progressTimer);
+    this.progressTimer = this.arm(this.interTokenMs);
+  }
+
+  /** Starts a non-extendable finish deadline once the first terminal frame arrives. */
+  receivedTerminal(): void {
+    if (this.terminalSeen) return;
+    this.terminalSeen = true;
+    clearTimeout(this.progressTimer);
+    this.terminalTimer = this.arm(this.interTokenMs);
+  }
+
+  get stallError(): InferenceStallError | undefined {
+    return this.controller.signal.reason;
+  }
+
+  private arm(ms: number): NodeJS.Timeout {
+    return setTimeout(() => {
+      if (!this.signal.aborted) this.controller.abort(new InferenceStallError());
+    }, ms).unref();
+  }
+
+  clear(): void {
+    clearTimeout(this.transportTimer);
+    clearTimeout(this.progressTimer);
+    clearTimeout(this.terminalTimer);
+  }
+}
+
+export function isTextDelta(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+export function isToolCallDelta(call: ToolCallDeltaChunk | null): boolean {
+  if (!call || typeof call !== "object") return false;
+  const { id, function: fn } = call;
+  const fields = [id, fn?.name, fn?.arguments];
+  return fields.every((field) => field == null || typeof field === "string") && fields.some(isTextDelta);
+}
+
 interface ServerProcess {
   child: ChildProcess;
   port: number;
@@ -1200,8 +1283,9 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       }
     };
 
+    const watchdog = new InferenceWatchdog(options.signal);
     try {
-      const send = (messages: StreamCompletionOptions["messages"]) => fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+      const send = (messages: StreamCompletionOptions["messages"]) => watchdog.fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1221,7 +1305,6 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
             ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
             : {}),
         }),
-        signal: options.signal,
       });
       let response = await send(options.messages);
       if (!response.ok && messagesHaveImages(options.messages)) {
@@ -1240,6 +1323,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       let done = false;
       let sawFinish = false;
       for await (const raw of response.body as unknown as AsyncIterable<Uint8Array>) {
+        if (raw.byteLength) watchdog.receivedBytes();
         pending += decoder.decode(raw, { stream: true });
         let newline: number;
         while ((newline = pending.indexOf("\n")) !== -1) {
@@ -1249,6 +1333,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           const data = line.slice(5).trim();
           if (!data) continue;
           if (data === "[DONE]") {
+            watchdog.receivedProgress();
             done = true;
             sawFinish = true;
             break;
@@ -1259,41 +1344,54 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           } catch {
             continue;
           }
+          if (!parsed) continue;
           if (parsed.error) throw new Error(errorMessageFrom(JSON.stringify(parsed)));
           const tps = parsed.timings?.predicted_per_second;
           if (typeof tps === "number" && Number.isFinite(tps) && tps > 0) serverTps = tps;
-          const choice = parsed.choices?.[0];
-          if (choice?.finish_reason) {
+          const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
+          if (isTextDelta(choice?.finish_reason) && choice.finish_reason.trim()) {
+            watchdog.receivedTerminal();
             sawFinish = true;
             finishReason = choice.finish_reason;
           }
           const delta = choice?.delta;
           if (!delta) continue;
-          if (delta.tool_calls?.length) {
+          const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls.filter(isToolCallDelta) : undefined;
+          if (toolCalls?.length) {
+            watchdog.receivedProgress();
             firstTokenAt ??= Date.now();
             tokenCount += 1;
-            toolAcc.push(delta.tool_calls);
+            toolAcc.push(toolCalls);
           }
           const reasoningDelta = delta.reasoning_content ?? delta.reasoning;
           const contentDelta = delta.content;
-          if (reasoningDelta || contentDelta) {
+          if (isTextDelta(reasoningDelta) || isTextDelta(contentDelta)) {
+            watchdog.receivedProgress();
             firstTokenAt ??= Date.now();
             tokenCount += 1;
           }
-          if (reasoningDelta) handle({ type: "reasoning", delta: reasoningDelta });
-          if (contentDelta) for (const piece of parser.push(contentDelta)) handle(piece);
+          if (isTextDelta(reasoningDelta)) handle({ type: "reasoning", delta: reasoningDelta });
+          if (isTextDelta(contentDelta)) for (const piece of parser.push(contentDelta)) handle(piece);
         }
         if (done) break;
       }
+      watchdog.signal.throwIfAborted();
       flushContent();
       if (!sawFinish) aborted = true;
     } catch (error) {
+      if (watchdog.stallError) {
+        // A model switch may already have replaced the worker for this turn.
+        if (this.server === server) await this.stop();
+        throw watchdog.stallError;
+      }
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
         flushContent();
         aborted = true;
         return finish();
       }
       throw error;
+    } finally {
+      watchdog.clear();
     }
     return finish();
   }

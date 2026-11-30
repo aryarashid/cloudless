@@ -7,7 +7,11 @@ import type {
   ConversationWithMessages,
   HardwareProfile,
   ImageModelState,
+  MemoryCategory,
+  MemoryEntry,
+  MemorySnapshot,
   ModelState,
+  SavedWorkflow,
   ServerEvent,
   SetupStatus,
   SimulatorDevice,
@@ -16,6 +20,7 @@ import type {
   WorkspaceApplyResult,
   WorkspaceEntry,
   WorkspaceGitStatus,
+  WorkspaceInfo,
 } from "@cloudless/shared";
 
 import { desktopBridge } from "./utils";
@@ -258,6 +263,8 @@ const CHAT_EVENT_KEYS: Record<string, string> = {
   approval_required: "approval",
   subagent_update: "subagent",
   preview_updated: "snapshot",
+  plan_updated: "steps",
+  clarify_required: "request",
   reasoning_delta: "delta",
   content_delta: "delta",
   error: "error",
@@ -364,6 +371,92 @@ export function readWorkspacePath(value: unknown, requested: string | null): str
     if (candidate && typeof candidate.path === "string" && candidate.path) return candidate.path;
   }
   return requested;
+}
+
+/**
+ * What the server knows about a linked folder, read from the same answer that lists its files.
+ * Null when the server sent only the list, as older ones do.
+ */
+export function readWorkspaceInfo(value: unknown): WorkspaceInfo | null {
+  const outer = asRecord(value);
+  const record = asRecord(outer?.workspace) ?? asRecord(outer?.info);
+  if (!record || typeof record.path !== "string" || !record.path) return null;
+  const instructionFile = typeof record.instructionFile === "string" ? record.instructionFile.trim() : "";
+  return {
+    path: record.path,
+    name: typeof record.name === "string" && record.name ? record.name : record.path,
+    isGitRepo: record.isGitRepo === true,
+    branch: typeof record.branch === "string" && record.branch ? record.branch : null,
+    instructionFile: instructionFile || null,
+    ignoreInstructionFile: record.ignoreInstructionFile === true,
+  };
+}
+
+/** How much each kind of memory may hold when the server does not say. */
+export const MEMORY_LIMITS: Record<MemoryCategory, number> = { preferences: 1500, notes: 2000 };
+
+function memoryEntries(value: unknown, category: MemoryCategory): MemoryEntry[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry) => {
+    const record = asRecord(entry);
+    if (!record || typeof record.id !== "string" || !record.id || typeof record.content !== "string") return [];
+    const createdAt = typeof record.createdAt === "number" ? record.createdAt : 0;
+    return [
+      {
+        id: record.id,
+        category,
+        content: record.content,
+        createdAt,
+        updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : createdAt,
+      },
+    ];
+  });
+}
+
+/** Everything Cloudless remembers. Whatever the server left out is filled in from what it did send. */
+export function readMemorySnapshot(value: unknown): MemorySnapshot {
+  const outer = asRecord(value);
+  const record = asRecord(outer?.memory) ?? outer ?? {};
+  const preferences = memoryEntries(record.preferences, "preferences");
+  const notes = memoryEntries(record.notes, "notes");
+  const count = (entry: unknown, entries: MemoryEntry[]) =>
+    typeof entry === "number" && Number.isFinite(entry) && entry >= 0
+      ? entry
+      : entries.reduce((total, item) => total + item.content.length, 0);
+  const limit = (entry: unknown, fallback: number) =>
+    typeof entry === "number" && Number.isFinite(entry) && entry > 0 ? entry : fallback;
+  return {
+    preferences,
+    notes,
+    preferencesChars: count(record.preferencesChars, preferences),
+    preferencesLimit: limit(record.preferencesLimit, MEMORY_LIMITS.preferences),
+    notesChars: count(record.notesChars, notes),
+    notesLimit: limit(record.notesLimit, MEMORY_LIMITS.notes),
+    enabled: record.enabled !== false,
+  };
+}
+
+/** One saved workflow, or null for an entry that cannot be used. */
+export function readWorkflow(value: unknown): SavedWorkflow | null {
+  const outer = asRecord(value);
+  const record = asRecord(outer?.workflow) ?? outer;
+  if (!record || typeof record.id !== "string" || !record.id || typeof record.name !== "string") return null;
+  const createdAt = typeof record.createdAt === "number" ? record.createdAt : 0;
+  return {
+    id: record.id,
+    name: record.name,
+    description: typeof record.description === "string" ? record.description : "",
+    instructions: typeof record.instructions === "string" ? record.instructions : "",
+    createdAt,
+    updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : createdAt,
+  };
+}
+
+/** What a workflow is made of. The server adds the rest. */
+export interface WorkflowDraft {
+  name: string;
+  description: string;
+  instructions: string;
 }
 
 const stringsIn = (value: unknown): string[] =>
@@ -477,7 +570,7 @@ export const api = {
     request<ConversationWithMessages>(`/api/conversations/${id(conversationId)}`, { signal }),
   updateConversation: (
     conversationId: string,
-    body: { title?: string; modelId?: string; pinned?: boolean },
+    body: { title?: string; modelId?: string; pinned?: boolean; ignoreInstructionFile?: boolean },
   ) =>
     request<Conversation>(`/api/conversations/${id(conversationId)}`, { method: "PATCH", body }),
   deleteConversation: (conversationId: string) =>
@@ -496,6 +589,13 @@ export const api = {
     request<unknown>(`/api/conversations/${id(conversationId)}/approvals/${id(approvalId)}`, {
       method: "POST",
       body: { decision },
+    }),
+
+  /** Answers a question the reply stopped to ask. The reply carries on once the server has it. */
+  answerClarification: (conversationId: string, requestId: string, answer: string) =>
+    request<unknown>(`/api/conversations/${id(conversationId)}/clarify/${id(requestId)}`, {
+      method: "POST",
+      body: { answer },
     }),
 
   // Attachments
@@ -636,12 +736,14 @@ export const api = {
       }),
       path,
     ),
-  getWorkspaceTree: async (conversationId: string, signal?: AbortSignal) =>
-    asList<WorkspaceEntry>(
-      await request<unknown>(`/api/conversations/${id(conversationId)}/workspace/tree`, { signal }),
-      "entries",
-      "tree",
-    ),
+  /** The folder's files together with what the server knows about the folder itself. */
+  getWorkspace: async (
+    conversationId: string,
+    signal?: AbortSignal,
+  ): Promise<{ info: WorkspaceInfo | null; entries: WorkspaceEntry[] }> => {
+    const result = await request<unknown>(`/api/conversations/${id(conversationId)}/workspace/tree`, { signal });
+    return { info: readWorkspaceInfo(result), entries: asList<WorkspaceEntry>(result, "entries", "tree") };
+  },
   getWorkspaceFile: (conversationId: string, path: string, signal?: AbortSignal) =>
     request<WorkspaceFile>(
       `/api/conversations/${id(conversationId)}/workspace/file?path=${encodeURIComponent(path)}`,
@@ -659,6 +761,41 @@ export const api = {
     ),
   getWorkspaceGit: (conversationId: string, signal?: AbortSignal) =>
     request<WorkspaceGitStatus>(`/api/conversations/${id(conversationId)}/workspace/git`, { signal }),
+
+  // Memory: short things Cloudless keeps about the person and their work, on this computer only
+  getMemory: async (signal?: AbortSignal): Promise<MemorySnapshot> =>
+    readMemorySnapshot(await request<unknown>("/api/memory", { signal })),
+  addMemory: async (category: MemoryCategory, content: string): Promise<void> => {
+    await request<unknown>("/api/memory", { method: "POST", body: { category, content } });
+  },
+  /**
+   * `expectedUpdatedAt` is the revision the caller last saw. With it, the server refuses with a 409
+   * when the entry has changed since, so a newer edit is never overwritten or removed unseen.
+   */
+  updateMemory: async (entryId: string, content: string, expectedUpdatedAt?: number): Promise<void> => {
+    await request<unknown>(`/api/memory/${id(entryId)}`, {
+      method: "PATCH",
+      body: expectedUpdatedAt === undefined ? { content } : { content, expectedUpdatedAt },
+    });
+  },
+  deleteMemory: async (entryId: string, expectedUpdatedAt?: number): Promise<void> => {
+    const query = expectedUpdatedAt === undefined ? "" : `?expectedUpdatedAt=${encodeURIComponent(expectedUpdatedAt)}`;
+    await request<unknown>(`/api/memory/${id(entryId)}${query}`, { method: "DELETE" });
+  },
+
+  // Workflows: instructions the person saved to use again
+  listWorkflows: async (signal?: AbortSignal): Promise<SavedWorkflow[]> =>
+    asList<unknown>(await request<unknown>("/api/workflows", { signal }), "workflows").flatMap(
+      (entry) => readWorkflow(entry) ?? [],
+    ),
+  /** Resolves to the saved workflow when the server sends it back, and to null when it does not. */
+  createWorkflow: async (draft: WorkflowDraft): Promise<SavedWorkflow | null> =>
+    readWorkflow(await request<unknown>("/api/workflows", { method: "POST", body: draft })),
+  updateWorkflow: async (workflowId: string, patch: Partial<WorkflowDraft>): Promise<SavedWorkflow | null> =>
+    readWorkflow(await request<unknown>(`/api/workflows/${id(workflowId)}`, { method: "PATCH", body: patch })),
+  deleteWorkflow: async (workflowId: string): Promise<void> => {
+    await request<unknown>(`/api/workflows/${id(workflowId)}`, { method: "DELETE" });
+  },
 
   // Settings
   getSettings: (signal?: AbortSignal) => request<AppSettings>("/api/settings", { signal }),

@@ -152,7 +152,7 @@ const CODE_BROKEN_FOLLOW_UP =
   /\b(?:(?:it|this|that|the\s+[\w-]+|a\s+lot\s+of\s+stuff|some\s+stuff|things)\s+(?:doesn't|does\s+not|don't|do\s+not|isn't|is\s+not|aren't|are\s+not|won't|will\s+not|didn't|can't|cannot)\s+(?:work|working|run|start|stop|pause|reset|click|respond|update|save|load|render|compile|open|close|show|hide|toggle|submit|scroll)|(?:nothing\s+happens|it\s+freezes|it\s+crashes|throws?\s+an?\s+error)\b)/;
 /** Continuation / multi-step polish asks after a coding turn ("great now continue", "keep going until you improve it"). */
 const CODE_ITERATE_FOLLOW_UP =
-  /\b(?:keep\s+(?:going|iterating|improving|working|building|refining)|(?:great\s+)?(?:now\s+)?continue\b|finish\s+(?:it|this|building|the\s+(?:site|page|app|design))|improve\s+(?:it|this|the\s+design)|more\s+complete|polish\s+(?:it|this|the\s+design))\b/;
+  /\b(?:keep\s+(?:going|iterating|improving|working|building|refining)|(?:great\s+)?(?:now\s+)?continue\b|finish\s+(?:it|this|building|the\s+(?:site|page|app|design))|did\s+you\s+finish|are\s+you\s+done|improve\s+(?:it|this|the\s+design)|more\s+complete|polish\s+(?:it|this|the\s+design))\b/;
 /** Signals that an ask mentioning images is actually a broader build/design/iteration task for the LLM + generate_image tool. */
 const MULTI_STEP_BUILD_WITH_IMAGES =
   /\b(?:needed\s+images?|missing\s+images?|placeholder\s+images?|doesn't\s+work|does\s+not\s+work|keep\s+going|improve\s+it|design\s+is|still\s+(?:very\s+)?basic|more\s+complete|and\s+tested|for\s+(?:the|my|this)\s+(?:website|site|page|portfolio|app|landing\s+page|hero|cards?))\b/;
