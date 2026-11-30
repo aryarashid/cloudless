@@ -4,6 +4,17 @@
 /* The theme is a class on <html>, so the Light / Dark / System setting wins over the OS preference. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* The window is too narrow for the sidebar to sit beside the chat. Keep in step with NARROW_QUERY in lib/hooks.ts. */
+@custom-variant narrow (@media (width < 45rem));
+
+/*
+ * The window never gets narrower than 520px, so the compact "sm" control sizes always apply.
+ * Without this, controls and dialogs swell to their touch layout between 520px and 640px.
+ */
+@theme {
+  --breakpoint-sm: 30rem;
+}
+
 /* ───────────────────────────── Cloudless tokens ───────────────────────────── */
 
 :root {
@@ -61,15 +72,20 @@
   --control-radius: var(--radius-lg);
   --ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
 
-  /* Syntax colours, tuned to sit quietly on the code surface. */
-  --hl-comment: #8a8a95;
+  --inset-surface: rgb(17 17 19 / 2.5%);
+
+  /* Syntax colours. Every one clears 4.5:1 against the code surface. */
+  --hl-comment: #6c6c78;
   --hl-keyword: #7c3aed;
-  --hl-string: #0f7b53;
-  --hl-number: #b45309;
+  --hl-string: #0b7350;
+  --hl-number: #a3480a;
   --hl-title: #1d4ed8;
-  --hl-type: #0e7490;
+  --hl-type: #0b6b86;
   --hl-attr: #9d174d;
-  --hl-meta: #6b6b76;
+  --hl-meta: #5c5c67;
+  --hl-deletion: #b91c1c;
+  --hl-addition-surface: rgb(22 163 74 / 10%);
+  --hl-deletion-surface: rgb(220 38 38 / 9%);
 }
 
 .dark {
@@ -124,14 +140,19 @@
   --app-scrollbar-thumb: rgb(255 255 255 / 14%);
   --app-scrollbar-thumb-hover: rgb(255 255 255 / 26%);
 
-  --hl-comment: #7c7d88;
+  --inset-surface: rgb(255 255 255 / 3%);
+
+  --hl-comment: #8d8e9a;
   --hl-keyword: #c4b5fd;
-  --hl-string: #86efac;
-  --hl-number: #fcd34d;
+  --hl-string: #86e0a8;
+  --hl-number: #f5c66b;
   --hl-title: #93c5fd;
-  --hl-type: #67e8f9;
-  --hl-attr: #f9a8d4;
-  --hl-meta: #9a9ba6;
+  --hl-type: #6fdcec;
+  --hl-attr: #f5a3cd;
+  --hl-meta: #a6a7b2;
+  --hl-deletion: #fca5a5;
+  --hl-addition-surface: rgb(74 222 128 / 10%);
+  --hl-deletion-surface: rgb(248 113 113 / 11%);
 }
 
 @theme inline {
@@ -175,6 +196,7 @@
   --color-user-bubble: var(--user-bubble);
   --color-code-surface: var(--code-surface);
   --color-code-header: var(--code-header);
+  --color-inset: var(--inset-surface);
 
   --ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
   --default-transition-duration: 160ms;
@@ -186,6 +208,7 @@
   --animate-caret: caret-blink 1.1s steps(1, end) infinite;
   --animate-rise: rise-in 220ms cubic-bezier(0.32, 0.72, 0, 1) both;
   --animate-fade: fade-in 180ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  --animate-drop: drop-in 220ms cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
 @keyframes caret-blink {
@@ -210,6 +233,17 @@
   }
 }
 
+@keyframes drop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes fade-in {
   from {
     opacity: 0;
@@ -217,6 +251,12 @@
   to {
     opacity: 1;
   }
+}
+
+/* A dialog already covers the message box, so toasts move to the bottom, clear of its close button. */
+body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
+  top: auto;
+  bottom: 1.25rem;
 }
 
 /* ───────────────────────────────── Utilities ───────────────────────────────── */
@@ -561,6 +601,14 @@
 
   /* ───────────────────────────── Code highlighting ───────────────────────────── */
 
+  /* Plain code, and the parts of it that read best in the text colour. */
+  .hljs-subst,
+  .hljs-params,
+  .hljs-property,
+  .hljs-variable {
+    color: var(--foreground);
+  }
+
   .hljs-comment,
   .hljs-quote {
     color: var(--hl-comment);
@@ -571,13 +619,16 @@
   .hljs-selector-tag,
   .hljs-literal,
   .hljs-doctag,
-  .hljs-formula {
+  .hljs-formula,
+  .hljs-variable.language_,
+  .hljs-meta .hljs-keyword {
     color: var(--hl-keyword);
   }
 
   .hljs-string,
   .hljs-regexp,
   .hljs-addition,
+  .hljs-code,
   .hljs-meta .hljs-string {
     color: var(--hl-string);
   }
@@ -586,6 +637,8 @@
   .hljs-symbol,
   .hljs-bullet,
   .hljs-link,
+  .hljs-char.escape_,
+  .hljs-template-variable,
   .hljs-variable.constant_ {
     color: var(--hl-number);
   }
@@ -601,30 +654,55 @@
   .hljs-type,
   .hljs-built_in,
   .hljs-title.class_,
-  .hljs-class .hljs-title {
+  .hljs-class .hljs-title,
+  .hljs-selector-attr,
+  .hljs-selector-pseudo {
     color: var(--hl-type);
   }
 
   .hljs-attr,
   .hljs-attribute,
-  .hljs-name,
-  .hljs-tag,
-  .hljs-template-variable,
-  .hljs-deletion {
+  .hljs-name {
     color: var(--hl-attr);
   }
 
   .hljs-meta,
+  .hljs-tag,
   .hljs-punctuation,
   .hljs-operator {
     color: var(--hl-meta);
+  }
+
+  .hljs-deletion {
+    color: var(--hl-deletion);
+  }
+
+  /* Changed lines in a diff get a soft band as well as a colour. */
+  .hljs-addition,
+  .hljs-deletion {
+    display: inline-block;
+    width: 100%;
+  }
+
+  .hljs-addition {
+    background: var(--hl-addition-surface);
+  }
+
+  .hljs-deletion {
+    background: var(--hl-deletion-surface);
+  }
+
+  .hljs-link {
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
 
   .hljs-emphasis {
     font-style: italic;
   }
 
-  .hljs-strong {
+  .hljs-strong,
+  .hljs-section {
     font-weight: 600;
   }
 }

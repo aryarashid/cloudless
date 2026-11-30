@@ -232,22 +232,35 @@ export const DISK_HEADROOM_BYTES = 4 * 1024 ** 3;
 export function recommendModelsForHardware(
   profile: HardwareProfile,
 ): Array<{ model: ModelDefinition; role: ModelRole }> {
-  const budgetBytes = profile.freeDiskGB * 1024 ** 3 - DISK_HEADROOM_BYTES;
+  // Prefer exact bytes; the rounded GB figure can be off by up to 50 MB.
+  const freeBytes =
+    Number.isFinite(profile.freeDiskBytes) && profile.freeDiskBytes > 0
+      ? profile.freeDiskBytes
+      : Math.max(0, profile.freeDiskGB || 0) * 1024 ** 3;
+  const budgetBytes = freeBytes - DISK_HEADROOM_BYTES;
   const tierIndex = Math.max(0, TIER_ORDER.indexOf(profile.tier));
   const tiersDown = TIER_ORDER.slice(0, tierIndex + 1).reverse();
+  const ramGB = profile.totalMemoryGB;
 
-  const toPicks = (ids: readonly string[]) =>
-    ids.map((id, index) => ({ model: CATALOG_BY_ID.get(id)!, role: ROLE_ORDER[index]! }));
-  const fits = (ids: readonly string[]) =>
-    ids.reduce((sum, id) => sum + CATALOG_BY_ID.get(id)!.sizeBytes, 0) <= budgetBytes;
+  type Slot = { id: string; role: ModelRole };
+  // Keep each model's role from its trio position, and drop any model this
+  // machine doesn't have the memory to run (a 4 GB laptop is still "compact").
+  const slotsFor = (tier: HardwareTier): Slot[] =>
+    TIER_TRIOS[tier]
+      .map((id, index) => ({ id, role: ROLE_ORDER[index]! }))
+      .filter(({ id }) => CATALOG_BY_ID.get(id)!.minRamGB <= ramGB);
+  const toPicks = (slots: readonly Slot[]) =>
+    slots.map(({ id, role }) => ({ model: CATALOG_BY_ID.get(id)!, role }));
+  const fits = (slots: readonly Slot[]) =>
+    slots.reduce((sum, { id }) => sum + CATALOG_BY_ID.get(id)!.sizeBytes, 0) <= budgetBytes;
 
   for (const count of [3, 2, 1]) {
     for (const tier of tiersDown) {
-      const ids = TIER_TRIOS[tier].slice(0, count);
-      if (fits(ids)) return toPicks(ids);
+      const slots = slotsFor(tier).slice(0, count);
+      if (slots.length === count && fits(slots)) return toPicks(slots);
     }
   }
   // Not even the smallest model fits with headroom. Still recommend it; the
   // download's own disk check reports a clear "free up space" error.
-  return toPicks(TIER_TRIOS.compact.slice(0, 1));
+  return toPicks(slotsFor("compact").slice(0, 1));
 }

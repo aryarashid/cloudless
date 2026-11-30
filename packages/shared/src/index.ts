@@ -22,6 +22,8 @@ export type RuntimeSource = "bundled" | "managed" | "system" | "downloading" | "
 
 export type ThemePreference = "system" | "light" | "dark";
 
+export type DesktopMenuAction = "new-chat" | "open-settings" | "toggle-sidebar" | "export-chat";
+
 export interface HardwareProfile {
   platform: "darwin" | "win32" | "linux";
   arch: "arm64" | "x64";
@@ -87,11 +89,29 @@ export interface SetupStatus {
   recommendedModelIds: string[];
   readyForChat: boolean;
   backgroundDownloadsActive: boolean;
+  backgroundDownloadsPaused?: boolean;
   activeModelId: string | null;
   loadingModelId: string | null;
   headline: string;
   detail: string;
   error: string | null;
+}
+
+export const MAX_CHAT_ATTACHMENTS = 5;
+export const MAX_CHAT_ATTACHMENT_BYTES = 250_000;
+
+export function markdownFilename(title: string): string {
+  const stem = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/gi, "-").slice(0, 80).replace(/^-+|-+$/g, "") || "cloudless-chat";
+  const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem);
+  return `${reserved ? "_" : ""}${stem}.md`;
+}
+
+export interface ChatAttachment {
+  name: string;
+  size: number;
+  content: string;
+  mimeType?: string;
 }
 
 export interface Conversation {
@@ -110,6 +130,7 @@ export interface ChatMessage {
   conversationId: string;
   role: "user" | "assistant" | "system";
   content: string;
+  attachments?: ChatAttachment[] | null;
   reasoning: string | null;
   reasoningDurationMs: number | null;
   modelId: string | null;
@@ -157,6 +178,7 @@ export interface DesktopBridge {
   setTheme: (theme: ThemePreference) => Promise<void>;
   showItemInFolder: (path: string) => Promise<void>;
   getModelsDir: () => Promise<string>;
+  onMenuAction?: (listener: (action: DesktopMenuAction) => void) => () => void;
 }
 
 export function formatBytes(bytes: number): string {

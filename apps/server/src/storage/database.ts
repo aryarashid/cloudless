@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type { AppSettings, ChatMessage, Conversation } from "@cloudless/shared";
+import type { AppSettings, ChatAttachment, ChatMessage, Conversation } from "@cloudless/shared";
 
 const defaultSettings: AppSettings = {
   theme: "system",
@@ -20,7 +20,8 @@ type NewMessage = Pick<ChatMessage, "conversationId" | "role" | "content"> &
   Partial<Omit<ChatMessage, "conversationId" | "role" | "content">>;
 type JsonStore = { conversations: StoredConversation[]; messages: ChatMessage[]; settings: AppSettings };
 type ConversationRow = Omit<Conversation, "pinned"> & { pinned: number };
-type MessageRow = Omit<ChatMessage, "aborted"> & { aborted: number };
+type MessageRow = Omit<ChatMessage, "aborted" | "attachments"> & { aborted: number; attachments: string | null };
+type MessagePosition = { rowid: number; createdAt: number };
 
 const conversationSelect = `
   SELECT c.*,
@@ -32,6 +33,14 @@ const conversationSelect = `
 function fromConversationRow(row: unknown): Conversation {
   const conversation = row as ConversationRow;
   return { ...conversation, pinned: Boolean(conversation.pinned), lastMessagePreview: preview(conversation.lastMessagePreview) };
+}
+
+function fromMessageRow({ attachments, aborted, ...row }: MessageRow): ChatMessage {
+  return { ...row, aborted: Boolean(aborted), attachments: attachments === null ? null : JSON.parse(attachments) as ChatAttachment[] };
+}
+
+function cloneMessage(message: ChatMessage): ChatMessage {
+  return { ...message, attachments: message.attachments?.map((attachment) => ({ ...attachment })) ?? null };
 }
 
 function preview(content: string): string {
@@ -75,9 +84,13 @@ export class CloudlessDatabase {
     this.sqlite = new SQLite(dbPath);
     try {
       this.sqlite.exec(`
+        PRAGMA busy_timeout = 5000;
         PRAGMA foreign_keys = ON;
         PRAGMA journal_mode = WAL;
-        PRAGMA busy_timeout = 5000;
+        PRAGMA synchronous = NORMAL;
+      `);
+      this.transaction(() => {
+        this.sqlite!.exec(`
         CREATE TABLE IF NOT EXISTS conversations (
           id TEXT PRIMARY KEY, title TEXT NOT NULL, modelId TEXT NOT NULL,
           createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, pinned INTEGER NOT NULL
@@ -86,12 +99,19 @@ export class CloudlessDatabase {
           id TEXT PRIMARY KEY, conversationId TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
           role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')), content TEXT NOT NULL,
           reasoning TEXT, reasoningDurationMs REAL, modelId TEXT, createdAt INTEGER NOT NULL,
-          tokensPerSecond REAL, aborted INTEGER NOT NULL
+          tokensPerSecond REAL, aborted INTEGER NOT NULL, attachments TEXT
         ) STRICT;
         CREATE INDEX IF NOT EXISTS messages_conversation_created ON messages(conversationId, createdAt);
+        CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(updatedAt DESC);
+        CREATE INDEX IF NOT EXISTS conversations_pinned_updated ON conversations(pinned, updatedAt);
         CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL) STRICT;
-      `);
-      this.sqlite.prepare("INSERT OR IGNORE INTO settings VALUES (1, ?)").run(JSON.stringify(defaultSettings));
+        `);
+        const columns = this.sqlite!.prepare("PRAGMA table_info(messages)").all();
+        if (!columns.some((column) => column.name === "attachments")) {
+          this.sqlite!.exec("ALTER TABLE messages ADD COLUMN attachments TEXT");
+        }
+        this.sqlite!.prepare("INSERT OR IGNORE INTO settings VALUES (1, ?)").run(JSON.stringify(defaultSettings));
+      });
     } catch (error) {
       this.sqlite.close();
       throw error;
@@ -129,11 +149,17 @@ export class CloudlessDatabase {
   }
 
   private describe(conversation: StoredConversation): Conversation {
-    const messages = this.listMessages(conversation.id);
+    let count = 0;
+    let last: ChatMessage | undefined;
+    for (const message of this.state.messages) {
+      if (message.conversationId !== conversation.id) continue;
+      count++;
+      if (!last || message.createdAt >= last.createdAt) last = message;
+    }
     return {
       ...conversation,
-      messageCount: messages.length,
-      lastMessagePreview: preview(messages.at(-1)?.content ?? ""),
+      messageCount: count,
+      lastMessagePreview: preview(last?.content ?? ""),
     };
   }
 
@@ -147,13 +173,29 @@ export class CloudlessDatabase {
         ORDER BY c.pinned DESC, c.updatedAt DESC, c.rowid DESC`);
       return (query ? statement.all(query, query) : statement.all()).map(fromConversationRow);
     }
+    const summaries = new Map<string, { count: number; last: ChatMessage; matches: boolean }>();
+    for (const message of this.state.messages) {
+      const summary = summaries.get(message.conversationId);
+      const matches = Boolean(query && message.content.toLowerCase().includes(query));
+      if (!summary) summaries.set(message.conversationId, { count: 1, last: message, matches });
+      else {
+        summary.count++;
+        if (message.createdAt >= summary.last.createdAt) summary.last = message;
+        summary.matches ||= matches;
+      }
+    }
     return this.state.conversations
       .slice().reverse()
       .filter((conversation) => !query || conversation.title.toLowerCase().includes(query) ||
-        this.state.messages.some((message) => message.conversationId === conversation.id &&
-          message.content.toLowerCase().includes(query)))
+        summaries.get(conversation.id)?.matches)
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
-      .map((conversation) => this.describe(conversation));
+      .map((conversation) => {
+        const summary = summaries.get(conversation.id);
+        return {
+          ...conversation, messageCount: summary?.count ?? 0,
+          lastMessagePreview: preview(summary?.last.content ?? ""),
+        };
+      });
   }
 
   getConversation(id: string): Conversation | undefined {
@@ -215,16 +257,25 @@ export class CloudlessDatabase {
     if (this.sqlite) {
       const rows = this.sqlite.prepare("SELECT * FROM messages WHERE conversationId = ? ORDER BY createdAt, rowid")
         .all(conversationId) as unknown as MessageRow[];
-      return rows.map((row) => ({ ...row, aborted: Boolean(row.aborted) }));
+      return rows.map(fromMessageRow);
     }
     return this.state.messages.filter((item) => item.conversationId === conversationId)
-      .sort((a, b) => a.createdAt - b.createdAt).map((item) => ({ ...item }));
+      .sort((a, b) => a.createdAt - b.createdAt).map(cloneMessage);
+  }
+
+  hasMessage(conversationId: string, messageId: string): boolean {
+    if (this.sqlite) {
+      return Boolean(this.sqlite.prepare("SELECT 1 FROM messages WHERE conversationId = ? AND id = ?")
+        .get(conversationId, messageId));
+    }
+    return this.jsonPosition(conversationId, messageId) !== -1;
   }
 
   addMessage(input: NewMessage): ChatMessage {
     const message: ChatMessage = {
       id: input.id ?? randomUUID(), conversationId: input.conversationId, role: input.role,
-      content: input.content, reasoning: input.reasoning ?? null,
+      content: input.content, attachments: input.attachments?.map((attachment) => ({ ...attachment })) ?? null,
+      reasoning: input.reasoning ?? null,
       reasoningDurationMs: input.reasoningDurationMs ?? null, modelId: input.modelId ?? null,
       createdAt: input.createdAt ?? Date.now(), tokensPerSecond: input.tokensPerSecond ?? null,
       aborted: input.aborted ?? false,
@@ -232,9 +283,12 @@ export class CloudlessDatabase {
     const now = Date.now();
     if (this.sqlite) {
       this.transaction(() => {
-        this.sqlite!.prepare("INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        this.sqlite!.prepare(`INSERT INTO messages
+          (id, conversationId, role, content, reasoning, reasoningDurationMs, modelId, createdAt, tokensPerSecond, aborted, attachments)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(message.id, message.conversationId, message.role, message.content, message.reasoning,
-            message.reasoningDurationMs, message.modelId, message.createdAt, message.tokensPerSecond, Number(message.aborted));
+            message.reasoningDurationMs, message.modelId, message.createdAt, message.tokensPerSecond,
+            Number(message.aborted), message.attachments ? JSON.stringify(message.attachments) : null);
         this.sqlite!.prepare("UPDATE conversations SET updatedAt = ? WHERE id = ?").run(now, message.conversationId);
       });
     } else {
@@ -249,29 +303,76 @@ export class CloudlessDatabase {
         messages: [...this.state.messages, message],
       });
     }
-    return message;
+    return this.sqlite ? message : cloneMessage(message);
+  }
+
+  private deleteSqliteMessagesAfter(conversationId: string, { rowid, createdAt }: MessagePosition): number | bigint {
+    return this.sqlite!.prepare("DELETE FROM messages WHERE conversationId = ? AND (createdAt, rowid) > (?, ?)")
+      .run(conversationId, createdAt, rowid).changes;
+  }
+
+  private jsonPosition(conversationId: string, messageId: string): number {
+    return this.state.messages.findIndex((message) => message.conversationId === conversationId && message.id === messageId);
+  }
+
+  private jsonMessagesThrough(conversationId: string, index: number): ChatMessage[] {
+    const { messages } = this.state;
+    const { createdAt } = messages[index]!;
+    return messages.filter((message, i) => message.conversationId !== conversationId ||
+      message.createdAt < createdAt || (message.createdAt === createdAt && i <= index));
   }
 
   /** Retain the anchor message and delete every later message in its conversation. */
   deleteMessagesAfter(conversationId: string, messageId: string): void {
-    const messages = this.listMessages(conversationId);
-    const anchor = messages.findIndex((message) => message.id === messageId);
-    if (anchor < 0 || anchor === messages.length - 1) return;
-    const later = new Set(messages.slice(anchor + 1).map((message) => message.id));
     const now = Date.now();
     if (this.sqlite) {
       this.transaction(() => {
-        const remove = this.sqlite!.prepare("DELETE FROM messages WHERE conversationId = ? AND id = ?");
-        for (const id of later) remove.run(conversationId, id);
-        this.sqlite!.prepare("UPDATE conversations SET updatedAt = ? WHERE id = ?").run(now, conversationId);
+        const anchor = this.sqlite!.prepare("SELECT rowid, createdAt FROM messages WHERE conversationId = ? AND id = ?")
+          .get(conversationId, messageId) as MessagePosition | undefined;
+        if (anchor && this.deleteSqliteMessagesAfter(conversationId, anchor)) {
+          this.sqlite!.prepare("UPDATE conversations SET updatedAt = ? WHERE id = ?").run(now, conversationId);
+        }
       });
     } else {
+      const index = this.jsonPosition(conversationId, messageId);
+      if (index < 0) return;
+      const messages = this.jsonMessagesThrough(conversationId, index);
+      if (messages.length === this.state.messages.length) return;
       this.writeJson({
-        ...this.state, messages: this.state.messages.filter((message) => !later.has(message.id)),
+        ...this.state, messages,
         conversations: this.state.conversations.map((item) =>
           item.id === conversationId ? { ...item, updatedAt: now } : item),
       });
     }
+  }
+
+  replaceMessageAndTruncateAfter(
+    conversationId: string, messageId: string, content: string, attachments?: ChatAttachment[] | null,
+  ): ChatMessage | undefined {
+    const now = Date.now();
+    if (this.sqlite) {
+      return this.transaction(() => {
+        const anchor = this.sqlite!.prepare(`SELECT rowid, createdAt FROM messages
+          WHERE conversationId = ? AND id = ? AND role = 'user'`).get(conversationId, messageId) as MessagePosition | undefined;
+        if (!anchor) return;
+        const row = this.sqlite!.prepare("UPDATE messages SET content = ?, attachments = ? WHERE rowid = ? RETURNING *")
+          .get(content, attachments ? JSON.stringify(attachments) : null, anchor.rowid) as unknown as MessageRow;
+        this.deleteSqliteMessagesAfter(conversationId, anchor);
+        this.sqlite!.prepare("UPDATE conversations SET updatedAt = ? WHERE id = ?").run(now, conversationId);
+        return fromMessageRow(row);
+      });
+    }
+    const index = this.jsonPosition(conversationId, messageId);
+    const anchor = this.state.messages[index];
+    if (anchor?.role !== "user") return;
+    const message = cloneMessage({ ...anchor, content, attachments });
+    this.writeJson({
+      ...this.state,
+      messages: this.jsonMessagesThrough(conversationId, index).map((item) => item === anchor ? message : item),
+      conversations: this.state.conversations.map((item) =>
+        item.id === conversationId ? { ...item, updatedAt: now } : item),
+    });
+    return cloneMessage(message);
   }
 
   getSettings(): AppSettings {

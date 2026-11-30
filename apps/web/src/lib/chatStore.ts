@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatStreamEvent } from "@cloudless/shared";
+import type { ChatAttachment, ChatMessage, ChatStreamEvent } from "@cloudless/shared";
 import { useSyncExternalStore } from "react";
 
 import { api, isAbortError } from "./api";
@@ -211,6 +211,11 @@ export interface SendOptions {
   modelId?: string;
   /** Replace the last reply instead of adding a new message. */
   regenerate?: boolean;
+  /** Rewrite this earlier question. Everything after it is dropped and answered afresh. */
+  editMessageId?: string;
+  attachments?: ChatAttachment[];
+  /** Whether the model thinks before answering. Left out, the server decides. */
+  enableThinking?: boolean;
   hooks?: SendHooks;
 }
 
@@ -225,9 +230,21 @@ export async function sendMessage(
   const controller = new AbortController();
   controllers.set(conversationId, controller);
 
+  const attachments = options.attachments?.length ? options.attachments : undefined;
   let messages = [...session.messages];
+  const editIndex = options.editMessageId
+    ? messages.findIndex((message) => message.id === options.editMessageId && message.role === "user")
+    : -1;
+  // A question the server never saved, or one no longer on screen, is sent as a new message.
+  const editMessageId =
+    editIndex === -1 || isLocalMessage(messages[editIndex] as ChatMessage)
+      ? undefined
+      : options.editMessageId;
   if (options.regenerate) {
     while (messages.at(-1)?.role === "assistant") messages = messages.slice(0, -1);
+  } else if (editIndex !== -1) {
+    const edited = messages[editIndex] as ChatMessage;
+    messages = [...messages.slice(0, editIndex), { ...edited, content, attachments: attachments ?? null }];
   } else {
     // Anything still local at the end never reached the server, so the new message replaces it.
     while (messages.length > 0 && isLocalMessage(messages[messages.length - 1] as ChatMessage)) {
@@ -238,6 +255,7 @@ export async function sendMessage(
       conversationId,
       role: "user",
       content,
+      attachments: attachments ?? null,
       reasoning: null,
       reasoningDurationMs: null,
       modelId: null,
@@ -264,23 +282,23 @@ export async function sendMessage(
   });
 
   // Written from the stream callback, so kept on an object the compiler does not narrow.
+  let acknowledged = false;
   const outcome: { finished: boolean; failure: string | null } = { finished: false, failure: null };
 
   const handle = (event: ChatStreamEvent) => {
     switch (event.type) {
       case "user_message": {
+        acknowledged = true;
         const current = getSession(conversationId).messages;
         let index = current.findLastIndex(
           (message) =>
             message.role === "user" && (isLocalMessage(message) || message.id === event.message.id),
         );
         // A regenerated turn reuses the last question, so it replaces that one and adds nothing.
-        if (index === -1 && options.regenerate) {
+        if (index === -1 && (options.regenerate || editMessageId)) {
           index = current.findLastIndex((message) => message.role === "user");
         }
-        const next = [...current];
-        if (index === -1) next.push(event.message);
-        else next[index] = event.message;
+        const next = [...(index === -1 ? current : current.slice(0, index)), event.message];
         setSession(conversationId, { messages: next });
         break;
       }
@@ -325,7 +343,15 @@ export async function sendMessage(
   try {
     await api.streamMessage(
       conversationId,
-      { content, modelId: options.modelId, regenerate: options.regenerate || undefined },
+      {
+        content,
+        modelId: options.modelId,
+        regenerate: options.regenerate || undefined,
+        enableThinking: options.enableThinking,
+        // A regenerated turn reuses the saved question, files included.
+        attachments: options.regenerate ? undefined : attachments,
+        editMessageId,
+      },
       handle,
       controller.signal,
     );
@@ -345,7 +371,8 @@ export async function sendMessage(
       const stopped = current.stream.stopping || controller.signal.aborted;
       const partial = partialReply(conversationId, current.stream);
       setSession(conversationId, {
-        messages: partial ? [...current.messages, partial] : current.messages,
+        messages: !acknowledged && (options.regenerate || editMessageId) ? session.messages :
+          partial ? [...current.messages, partial] : current.messages,
         stream: null,
         error: outcome.failure ?? (stopped || partial ? null : REPLY_FAILED),
       });
@@ -358,10 +385,10 @@ export async function sendMessage(
 
 /** After an interrupted reply, adopt the server's saved copy when it has caught up. */
 async function reconcile(conversationId: string): Promise<void> {
+  const current = getSession(conversationId);
   try {
     const { messages } = await api.getConversation(conversationId);
-    const current = getSession(conversationId);
-    if (current.stream) return;
+    if (getSession(conversationId) !== current) return;
     const saved = messages.filter((message) => message.role !== "system");
     const localOnly = current.messages.some(isLocalMessage);
     if (saved.length >= current.messages.length || !localOnly) {

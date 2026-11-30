@@ -1,18 +1,19 @@
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell } from "electron";
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
-import type { ThemePreference } from "@cloudless/shared";
+import type { DesktopMenuAction, ThemePreference } from "@cloudless/shared";
 
 const isMac = process.platform === "darwin";
 const devUrl = !app.isPackaged ? process.env.CLOUDLESS_DEV_URL : undefined;
 const appName = "Cloudless";
 
 let window: BrowserWindow | undefined;
-let opening: Promise<void> | undefined;
+let opening: Promise<BrowserWindow> | undefined;
 let serverChild: ChildProcess | undefined;
 let serverUrl: string | undefined;
 let rendererUrl: string | undefined;
@@ -20,18 +21,37 @@ let shutdown: Promise<void> | undefined;
 let mayQuit = false;
 
 function setMenu(): void {
+  const command = (label: string, accelerator: string, action: DesktopMenuAction): MenuItemConstructorOptions => ({
+    label, accelerator,
+    click: () => {
+      if (shutdown) return;
+      void showWindow().then((target) => {
+        if (!shutdown && !target.isDestroyed()) target.webContents.send("cloudless:menu-action", action);
+      }).catch(fatal);
+    },
+  });
+  const settings = command("Settings…", "CmdOrCtrl+,", "open-settings");
   const menu: MenuItemConstructorOptions[] = [];
   if (isMac) {
     menu.push({
       label: appName,
       submenu: [
-        { role: "about" }, { type: "separator" }, { role: "services" },
+        { role: "about" }, { type: "separator" }, settings, { type: "separator" }, { role: "services" },
         { type: "separator" }, { role: "hide" }, { role: "hideOthers" },
         { role: "unhide" }, { type: "separator" }, { role: "quit" },
       ],
     });
   }
   menu.push({
+    label: "File",
+    submenu: [
+      command("New Chat", "CmdOrCtrl+N", "new-chat"),
+      command("Export Chat…", "CmdOrCtrl+Shift+E", "export-chat"),
+      { type: "separator" },
+      ...(!isMac ? [settings, { type: "separator" as const }] : []),
+      { role: isMac ? "close" : "quit" },
+    ],
+  }, {
     label: "Edit",
     submenu: [
       { role: "undo" }, { role: "redo" }, { type: "separator" },
@@ -42,6 +62,8 @@ function setMenu(): void {
   }, {
     label: "View",
     submenu: [
+      command("Toggle Sidebar", "CmdOrCtrl+B", "toggle-sidebar"),
+      { type: "separator" },
       ...(devUrl ? [{ role: "reload" as const }, { role: "toggleDevTools" as const }, { type: "separator" as const }] : []),
       { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" },
       { type: "separator" }, { role: "togglefullscreen" },
@@ -49,7 +71,7 @@ function setMenu(): void {
   }, {
     label: "Window",
     submenu: isMac
-      ? [{ role: "minimize" }, { role: "zoom" }, { type: "separator" }, { role: "front" }, { role: "close" }]
+      ? [{ role: "minimize" }, { role: "zoom" }, { type: "separator" }, { role: "front" }]
       : [{ role: "minimize" }, { role: "close" }],
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
@@ -107,7 +129,10 @@ function loadBundledServer(): Promise<string> {
   if (process.platform === "darwin" && process.arch === "arm64" && existsSync(bundledRuntime)) {
     env.CLOUDLESS_LLAMA_SERVER_PATH = bundledRuntime;
   }
-  const child = spawn(process.execPath, [serverModule], { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+  // The Unix process group lets the forced-shutdown path also stop llama-server.
+  const child = spawn(process.execPath, [serverModule], {
+    env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32",
+  });
   serverChild = child;
   child.stdin.on("error", () => {});
   return new Promise((resolve, reject) => {
@@ -150,9 +175,23 @@ function stopServer(): Promise<void> {
   const child = serverChild;
   if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
-    const timeout = setTimeout(() => child.kill("SIGKILL"), 6_000);
+    const term = setTimeout(() => child.kill("SIGTERM"), 750);
+    const force = setTimeout(() => {
+      if (process.platform !== "win32" && child.pid) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+          return;
+        } catch {
+          // If the group has already exited, killing just the child is harmless.
+        }
+      }
+      child.kill("SIGKILL");
+    }, 7_000);
+    const deadline = setTimeout(resolve, 8_000);
     child.once("close", () => {
-      clearTimeout(timeout);
+      clearTimeout(term);
+      clearTimeout(force);
+      clearTimeout(deadline);
       resolve();
     });
     child.stdin?.end();
@@ -201,17 +240,22 @@ function installIpc(): void {
     authorized(event);
     if (theme !== "system" && theme !== "light" && theme !== "dark") throw new Error("Invalid theme.");
     nativeTheme.themeSource = theme;
-    window?.setBackgroundColor(background());
+    syncBackground();
   });
   ipcMain.handle("cloudless:show-in-folder", async (event, item: unknown) => {
     authorized(event);
     if (typeof item !== "string" || !path.isAbsolute(item)) throw new Error("Expected a local file path.");
     const { dataDir } = await systemPaths();
-    const local = path.relative(dataDir, item);
-    if (path.isAbsolute(local) || local === ".." || local.startsWith(`..${path.sep}`)) {
+    const inside = (root: string, candidate: string) => {
+      const local = path.relative(root, candidate);
+      return !path.isAbsolute(local) && local !== ".." && !local.startsWith(`..${path.sep}`);
+    };
+    if (!inside(dataDir, item)) {
       throw new Error("Only Cloudless data can be revealed.");
     }
-    shell.showItemInFolder(item);
+    const [root, target] = await Promise.all([realpath(dataDir), realpath(item)]);
+    if (!inside(root, target)) throw new Error("Only Cloudless data can be revealed.");
+    shell.showItemInFolder(target);
   });
   ipcMain.handle("cloudless:get-models-dir", async (event) => {
     authorized(event);
@@ -223,7 +267,11 @@ function background(): string {
   return nativeTheme.shouldUseDarkColors ? "#0e0f12" : "#fafafa";
 }
 
-async function createWindow(): Promise<void> {
+function syncBackground(): void {
+  if (window && !window.isDestroyed()) window.setBackgroundColor(background());
+}
+
+async function createWindow(): Promise<BrowserWindow> {
   if (!rendererUrl) throw new Error("The Cloudless renderer is unavailable.");
   const origin = new URL(rendererUrl).origin;
   const target = new BrowserWindow({
@@ -268,17 +316,20 @@ async function createWindow(): Promise<void> {
   });
   target.on("close", () => saveBounds(target));
   target.on("closed", () => { if (window === target) window = undefined; });
-  target.once("ready-to-show", () => target.show());
   await target.loadURL(rendererUrl);
+  return target;
 }
 
-function showWindow(): Promise<void> {
-  if (window && !window.isDestroyed()) {
-    if (window.isMinimized()) window.restore();
-    window.focus();
-    return Promise.resolve();
+async function showWindow(): Promise<BrowserWindow> {
+  const target = opening ? await opening : window && !window.isDestroyed() ? window :
+    await (opening = createWindow().finally(() => { opening = undefined; }));
+  if (!shutdown && !target.isDestroyed()) {
+    if (isMac && app.isHidden()) app.show();
+    if (target.isMinimized()) target.restore();
+    if (!target.isVisible()) target.show();
+    target.focus();
   }
-  return opening ??= createWindow().finally(() => { opening = undefined; });
+  return target;
 }
 
 async function fatal(error: unknown): Promise<void> {
@@ -289,7 +340,6 @@ async function fatal(error: unknown): Promise<void> {
 }
 
 async function launch(): Promise<void> {
-  setMenu();
   installIpc();
   if (devUrl) {
     serverUrl = process.env.CLOUDLESS_DEV_SERVER_URL ?? "http://127.0.0.1:4317";
@@ -305,7 +355,9 @@ async function launch(): Promise<void> {
   } catch {
     // A failed settings request should not prevent the window from opening.
   }
-  nativeTheme.on("updated", () => window?.setBackgroundColor(background()));
+  if (shutdown) return;
+  nativeTheme.on("updated", syncBackground);
+  setMenu();
   await showWindow();
   app.on("activate", () => { if (!shutdown) void showWindow().catch(fatal); });
 }

@@ -1,9 +1,12 @@
 import { EventEmitter, once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { ModelManager } from "../models/manager.js";
+import { SetupOrchestrator } from "../runtime/setupOrchestrator.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatMessage, ChatStreamEvent, HardwareProfile, ModelState, SetupStatus } from "@cloudless/shared";
+import type { ChatMessage, ChatStreamEvent, HardwareProfile, ModelState, ServerEvent, SetupStatus } from "@cloudless/shared";
 import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer } from "../routes/api.js";
@@ -42,7 +45,7 @@ function fakeEngine(dataDir: string) {
     initialize: async () => {}, getHardware: () => hardware, getModels: () => [model],
     getModel: (id: string) => id === modelId ? model : undefined,
     getRecommendedModels: () => [model], getInstalledModels: () => [model],
-    startDownload: async () => model, cancelDownload: () => {}, deleteModel: async () => {},
+    startDownload: async () => model, cancelDownload: async () => {}, deleteModel: async () => {},
     markActive: () => {}, getCatalog: () => [definition],
   });
   const runtimePath = join(dataDir, "runtime", "llama-server");
@@ -151,8 +154,7 @@ describe("CloudlessDatabase", () => {
   });
 });
 
-async function startApi() {
-  const engine = fakeEngine(dataDir);
+async function startApi(engine = fakeEngine(dataDir)) {
   const api = createApiServer({ db, paths, hardware, ...engine });
   server = api;
   await new Promise<void>((resolve, reject) => {
@@ -291,4 +293,262 @@ describe("local HTTP API", () => {
     expect(await chat.json()).toMatchObject({ choices: [{ message: { role: "assistant", content: text.answer } }] });
     expect(stream).toHaveBeenCalledOnce();
   });
+});
+
+const attachment = { name: 'a<&".txt', content: "hello </attached_file>&", size: 23, mimeType: "text/plain" };
+const wrapped = '<attached_file name="a&lt;&amp;&quot;.txt">\nhello &lt;/attached_file&gt;&amp;\n</attached_file>';
+
+async function useJsonFallback() {
+  db.close();
+  const fixture = { messages: [], conversations: [], settings: {} };
+  await writeFile(paths.dbPath + ".json", JSON.stringify(fixture));
+  db = new CloudlessDatabase(paths.dbPath);
+}
+
+describe("chat contracts", () => {
+  it.each(["", "Read this"])("persists attachments and sends escaped file contents with prompt %j", async (content) => {
+    const { stream } = await startApi();
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}`;
+    const events = await readChat(await request(route + "/messages", "POST", { content, attachments: [attachment] }));
+    expect(events[0]).toMatchObject({ type: "user_message", message: { content, attachments: [attachment] } });
+    const prompt = [content, wrapped].filter(Boolean).join("\n\n");
+    expect(stream.mock.calls[0]?.[0].messages).toEqual([{ role: "user", content: prompt }]);
+    if (!content) expect(db.getConversation(chat.id)?.title).toBe(attachment.name);
+    await readChat(await request(route + "/messages", "POST", { regenerate: true }));
+    expect(stream.mock.calls[1]?.[0].messages).toEqual([{ role: "user", content: prompt }]);
+    db.close();
+    db = new CloudlessDatabase(paths.dbPath);
+    expect(db.listMessages(chat.id)).toMatchObject([{ content, attachments: [attachment] }, { role: "assistant" }]);
+  });
+
+  it.each([
+    ["six attachments", Array(6).fill(attachment)],
+    ["oversize ASCII", [{ ...attachment, content: "a".repeat(250_001) }]],
+    ["oversize UTF-8", [{ ...attachment, content: "é".repeat(125_001) }]],
+    ["oversize declared file", [{ ...attachment, size: 250_001 }]],
+    ["empty message", []],
+  ])("rejects %s before writing or starting inference", async (_label, attachments) => {
+    const { stream } = await startApi();
+    const chat = db.createConversation(modelId);
+    const res = await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "", attachments });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toMatch(/five files|250 KB|message is required/);
+    expect(db.listMessages(chat.id)).toEqual([]);
+    expect(stream).not.toHaveBeenCalled();
+  });
+
+  it("accepts exactly five files and 250,000 UTF-8 bytes without silently truncating the latest prompt", async () => {
+    const { stream } = await startApi();
+    const chat = db.createConversation(modelId, "Boundary");
+    const content = "é".repeat(125_000);
+    const attachments = [{ name: "limit.txt", content, size: 250_000 }, ...Array(4).fill(attachment)];
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "", attachments }));
+    expect(db.listMessages(chat.id)[0]?.attachments).toEqual(attachments);
+    expect(stream.mock.calls[0]?.[0].messages.at(-1)?.content).toContain(content);
+  });
+
+  it.each(["sqlite", "json"])("edits a files-only turn atomically with %s storage", async (backend) => {
+    if (backend === "json") await useJsonFallback();
+    const { stream } = await startApi();
+    const chat = db.createConversation(modelId, "Editing");
+    const route = `/api/conversations/${chat.id}/messages`;
+    const other = db.createConversation(modelId);
+    const otherUser = db.addMessage(message(other.id, "other", "private", 1));
+    const prefix = db.addMessage(message(chat.id, "before", "Keep", 1));
+    const anchor = db.addMessage(message(chat.id, "anchor", "Old", 2));
+    const tail = db.addMessage({ ...message(chat.id, "reply", "Drop", 2), role: "assistant" });
+    db.addMessage(message(chat.id, "later", "Also drop", 3));
+    const original = db.listMessages(chat.id);
+    for (const [body, status] of [
+      [{ editMessageId: tail.id }, 404], [{ editMessageId: otherUser.id }, 404],
+      [{ editMessageId: anchor.id, regenerate: true }, 400],
+      [{ editMessageId: anchor.id, attachments: [{ ...attachment, size: 250_001 }] }, 400],
+    ] as const) {
+      const response = await request(route, "POST", { content: "revision", ...body });
+      expect(response.status).toBe(status);
+      expect(db.listMessages(chat.id)).toEqual(original);
+    }
+    expect(stream).not.toHaveBeenCalled();
+    const events = await readChat(await request(route, "POST", {
+      content: "", editMessageId: anchor.id, attachments: [attachment],
+    }));
+    const edited = { ...anchor, content: "", attachments: [attachment] };
+    expect(events[0]).toEqual({ type: "user_message", message: edited });
+    expect(stream.mock.calls[0]?.[0].messages).toEqual([
+      { role: "user", content: "Keep" }, { role: "user", content: wrapped },
+    ]);
+    db.close();
+    db = new CloudlessDatabase(paths.dbPath);
+    expect(db.listMessages(chat.id)).toEqual([prefix, edited, expect.objectContaining({ role: "assistant", content: text.answer })]);
+    expect(db.listMessages(other.id)).toEqual([otherUser]);
+  });
+
+  it.each(["sqlite", "json"])("rolls back an edit after a %s write failure", async (backend) => {
+    if (backend === "json") await useJsonFallback();
+    const chat = db.createConversation(modelId);
+    const anchor = db.addMessage(message(chat.id, "first", "original", 1));
+    db.addMessage(message(chat.id, "second", "later", 1));
+    const original = db.listMessages(chat.id);
+    const file = paths.dbPath + ".json";
+    if (backend === "sqlite") {
+      const handle = new DatabaseSync(paths.dbPath);
+      try {
+        handle.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON messages BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+      } finally {
+        handle.close();
+      }
+    } else {
+      await rename(file, file + ".bak");
+      await mkdir(file);
+    }
+    expect(() => db.replaceMessageAndTruncateAfter(chat.id, anchor.id, "new", [attachment])).toThrow();
+    expect(db.listMessages(chat.id)).toEqual(original);
+    if (backend === "json") {
+      await rm(file, { recursive: true });
+      await rename(file + ".bak", file);
+    }
+    db.close();
+    db = new CloudlessDatabase(paths.dbPath);
+    expect(db.listMessages(chat.id)).toEqual(original);
+  });
+
+  it.each([
+    ["fast", undefined, false], ["smart", undefined, true],
+    ["fast", true, true], ["smart", false, false],
+  ] as const)("applies %s thinking with override %s", async (role, enableThinking, expected) => {
+    const engine = fakeEngine(dataDir);
+    engine.modelManager.getModel(modelId)!.recommendedRole = role;
+    await startApi(engine);
+    const chat = db.createConversation(modelId);
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Hi", enableThinking }));
+    expect(engine.stream.mock.calls[0]?.[0].enableThinking).toBe(expected);
+  });
+
+  it("keeps the system prompt and recent complete turns within the running model's context", async () => {
+    const engine = fakeEngine(dataDir);
+    const model = engine.modelManager.getModel(modelId)!;
+    model.definition = { ...definition, contextLength: 32768 };
+    await startApi(engine);
+    db.updateSettings({ systemPrompt: "remember system" });
+    const chat = db.createConversation(modelId);
+    for (let i = 0; i < 6; i++) {
+      db.addMessage({ conversationId: chat.id, role: "user", content: i + "question".repeat(400) });
+      db.addMessage({ conversationId: chat.id, role: "assistant", content: i + "answer".repeat(400) });
+    }
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "latest" }));
+    const input = engine.stream.mock.calls[0]![0];
+    expect(input.contextLength).toBe(4096);
+    expect(input.messages).toEqual([
+      { role: "system", content: "remember system" },
+      { role: "user", content: "5" + "question".repeat(400) },
+      { role: "assistant", content: "5" + "answer".repeat(400) },
+      { role: "user", content: "latest" },
+    ]);
+    expect(db.listMessages(chat.id)).toHaveLength(14);
+  });
+
+  it.each([["Café / plans!", "Cafe-plans.md"], ["空", "cloudless-chat.md"], ["CON", "_CON.md"]])(
+    "exports %s with safe headers and fenced files", async (title, filename) => {
+      await startApi();
+      const chat = db.createConversation(modelId, title);
+      db.addMessage({ conversationId: chat.id, role: "user", content: "", attachments: [
+        { name: "sample.md", size: 3, content: "```" },
+      ] });
+      db.addMessage({ conversationId: chat.id, role: "assistant", content: "Answer", reasoning: "private reasoning" });
+      const response = await request(`/api/conversations/${chat.id}/export`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
+      expect(response.headers.get("content-disposition")).toBe(`attachment; filename="${filename}"`);
+      expect(await response.text()).toBe([
+        `# ${title}`, "", "**You**", "", "", "**Attachment: sample.md**", "",
+        "````", "```", "````", "", "**Cloudless (Fixture Fast)**", "", "Answer", "",
+      ].join("\n"));
+    },
+  );
+});
+
+it("pauses background downloads over HTTP, broadcasts durable bytes, resumes by Range, and cancels cleanly", async () => {
+  const engine = fakeEngine(dataDir);
+  const manager = new ModelManager(paths, hardware);
+  const [first, second, third] = manager.getCatalog();
+  for (const model of [first!, third!]) {
+    const file = join(paths.modelsDir, model.hfFile);
+    await writeFile(file, "GGUF");
+    await truncate(file, model.sizeBytes);
+  }
+  await manager.initialize();
+  const next = second!;
+  const part = join(paths.modelsDir, next.hfFile + ".part");
+  const chunk = Buffer.from("GGUFpartial");
+  const ranges: (string | null)[] = [];
+  const fetchLocal = globalThis.fetch;
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation((url, init) => {
+    if (String(url).startsWith("http://127.0.0.1:")) return fetchLocal(url, init);
+    if (url !== next.downloadUrl) throw new Error("Unexpected download");
+    const range = new Headers(init?.headers).get("range");
+    ranges.push(range);
+    const headers = new Headers();
+    if (range) headers.set("content-range", `bytes ${chunk.length}-${next.sizeBytes - 1}/${next.sizeBytes}`);
+    // Hold the connection open after one chunk so the real pipeline must abort and close its file.
+    const body = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(chunk); } });
+    return Promise.resolve(new Response(body, { status: range ? 206 : 200, headers }));
+  });
+  const setup = new SetupOrchestrator(hardware, manager, engine.runtime);
+  const stop = new AbortController();
+  let readEvents: Promise<void> | undefined;
+  try {
+    await startApi({ ...engine, setup, modelManager: manager });
+    const response = await fetch(base + "/api/events", { signal: stop.signal });
+    const events: ServerEvent[] = [];
+    readEvents = (async () => {
+      let buffer = "";
+      for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
+        buffer += chunk;
+        const frames = buffer.split("\n\n");
+        buffer = frames.pop()!;
+        for (const frame of frames) events.push(JSON.parse(frame.slice(5)) as ServerEvent);
+      }
+    })().catch(error => { if (!stop.signal.aborted) throw error; });
+    await json("/api/setup/start", "POST", {});
+    await vi.waitFor(async () => expect(await readFile(part)).toEqual(chunk));
+    const paused = await json("/api/setup/pause", "POST");
+    expect(paused).toMatchObject({ backgroundDownloadsPaused: true, backgroundDownloadsActive: false });
+    await vi.waitFor(() => {
+      expect(events).toContainEqual({ type: "setup_update", status: expect.objectContaining({ backgroundDownloadsPaused: true }) });
+      expect(events).toContainEqual({ type: "model_update", model: expect.objectContaining({
+        definition: next, status: "not_installed", downloadedBytes: chunk.length,
+      }) });
+    });
+    expect(await readFile(part)).toEqual(chunk);
+    const resumeStart = events.length;
+    expect((await json("/api/setup/resume", "POST")).backgroundDownloadsPaused).toBe(false);
+    await vi.waitFor(async () => expect((await stat(part)).size).toBe(2 * chunk.length));
+    expect(ranges).toEqual([null, `bytes=${chunk.length}-`]);
+    await json(`/api/models/${next.id}/cancel`, "POST");
+    expect(manager.getModel(next.id)).toMatchObject({ status: "not_installed", downloadedBytes: 0 });
+    await expect(stat(part)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(events.slice(resumeStart).some(e => e.type === "setup_update" && !e.status.backgroundDownloadsPaused &&
+      e.status.backgroundDownloadsActive)).toBe(true);
+  } finally {
+    stop.abort();
+    await readEvents;
+    setup.pauseBackgroundDownloads();
+    await manager.deleteModel(next.id);
+    fetchMock.mockRestore();
+  }
+});
+
+it("cancels a partial download left by a previous session before acknowledging the request", async () => {
+  const engine = fakeEngine(dataDir);
+  const manager = new ModelManager(paths, hardware);
+  const model = manager.getCatalog()[0]!;
+  const part = join(paths.modelsDir, model.hfFile + ".part");
+  await writeFile(part, "GGUFprevious");
+  await manager.initialize();
+  expect(manager.getModel(model.id)?.downloadedBytes).toBe(12);
+  await startApi({ ...engine, modelManager: manager });
+  await json(`/api/models/${model.id}/cancel`, "POST");
+  await expect(stat(part)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(manager.getModel(model.id)).toMatchObject({ status: "not_installed", downloadedBytes: 0 });
 });

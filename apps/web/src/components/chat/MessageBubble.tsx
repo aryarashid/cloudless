@@ -1,11 +1,22 @@
-import type { ChatMessage } from "@cloudless/shared";
-import { CheckIcon, ChevronRightIcon, CopyIcon, RotateCwIcon } from "lucide-react";
-import { memo, useEffect, useRef, useState } from "react";
+import type { ChatAttachment, ChatMessage } from "@cloudless/shared";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  ChevronUpIcon,
+  CopyIcon,
+  FileTextIcon,
+  PencilIcon,
+  RotateCwIcon,
+} from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { IconButton } from "~/components/ui/icon-button";
+import { Kbd } from "~/components/ui/kbd";
+import { formatFileSize } from "~/lib/attachments";
 import type { StreamState } from "~/lib/chatStore";
-import { cn, copyText } from "~/lib/utils";
+import { cn, copyText, isMac } from "~/lib/utils";
 
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
@@ -73,10 +84,12 @@ function ReasoningBlock({
   const [choice, setChoice] = useState<boolean | null>(null);
   const open = choice ?? live;
   const elapsed = useElapsedSeconds(startedAt, live);
-  const liveScroller = useRef<HTMLDivElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
 
+  // While thinking, the newest lines stay in view inside the inset.
   useEffect(() => {
-    const element = liveScroller.current;
+    const element = scroller.current;
     if (live && element) element.scrollTop = element.scrollHeight;
   }, [live, reasoning]);
 
@@ -86,23 +99,43 @@ function ReasoningBlock({
 
   return (
     <Collapsible className="mb-3" onOpenChange={(next) => setChoice(next)} open={open}>
-      <CollapsibleTrigger className="group/think -ms-1.5 flex h-7 items-center gap-1 rounded-md ps-1 pe-2 text-muted-foreground text-sm outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+      <CollapsibleTrigger
+        ref={trigger}
+        className="group/think -ms-1.5 flex h-7 items-center gap-1 rounded-md ps-1 pe-2 text-muted-foreground text-sm outline-none transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[panel-open]:text-foreground"
+      >
         <ChevronRightIcon
           aria-hidden="true"
           className="size-3.5 transition-transform duration-200 ease-snap group-data-[panel-open]/think:rotate-90"
         />
-        <span className="tabular-nums">{label}</span>
+        <span className={cn("tabular-nums", live && "animate-pulse")}>{label}</span>
       </CollapsibleTrigger>
       <CollapsiblePanel>
-        <div
-          className={cn(
-            "scroll-quiet mt-1 ms-[5px] select-text whitespace-pre-wrap border-s-2 ps-3.5 text-[0.8125rem] text-muted-foreground leading-[1.6] [overflow-wrap:anywhere]",
-            // While thinking, the newest lines stay in view inside a short window.
-            live ? "max-h-40 overflow-y-auto" : "max-h-96 overflow-y-auto",
+        {/* A tinted inset with its own scrolling, so long thinking never pushes the question away. */}
+        <div className="mt-1.5 overflow-hidden rounded-xl border bg-inset">
+          <div
+            className="scroll-quiet max-h-72 select-text overflow-y-auto whitespace-pre-wrap px-3.5 py-3 text-[0.8125rem] text-muted-foreground leading-[1.6] outline-none [overflow-wrap:anywhere] [cursor:auto] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            ref={scroller}
+            // Reachable by keyboard so the text can be scrolled without a mouse.
+            tabIndex={0}
+          >
+            {reasoning.trim()}
+          </div>
+          {!live && (
+            <div className="flex justify-end border-t px-1.5 py-1">
+              <button
+                className="flex h-6 items-center gap-1 rounded-md px-1.5 text-muted-foreground text-xs outline-none transition-colors duration-150 hover:bg-foreground/6 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                onClick={() => {
+                  // Hide leaves with the panel, so focus goes back to the toggle that reopens it.
+                  trigger.current?.focus({ preventScroll: true });
+                  setChoice(false);
+                }}
+                type="button"
+              >
+                <ChevronUpIcon aria-hidden="true" className="size-3.5" />
+                Hide
+              </button>
+            </div>
           )}
-          ref={liveScroller}
-        >
-          {reasoning.trim()}
         </div>
       </CollapsiblePanel>
     </Collapsible>
@@ -111,15 +144,153 @@ function ReasoningBlock({
 
 // ──────────────────────────────── User message ────────────────────────────────
 
-function UserMessage({ message }: { message: ChatMessage }) {
+function AttachmentPills({ files }: { files: readonly ChatAttachment[] }) {
+  return (
+    <ul aria-label="Attached files" className="mb-1.5 flex max-w-[min(85%,36rem)] flex-wrap justify-end gap-1.5">
+      {files.map((file, index) => (
+        <li
+          className="flex h-7 max-w-full items-center gap-1.5 rounded-lg border bg-card px-2 text-xs"
+          // Two files can share a name, so the position keeps the keys apart.
+          key={`${index}:${file.name}`}
+        >
+          <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+          <span className="min-w-0 max-w-48 truncate font-medium text-foreground" title={file.name}>
+            {file.name}
+          </span>
+          <span className="shrink-0 text-secondary-label tabular-nums">{formatFileSize(file.size)}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const EDIT_MAX_HEIGHT = 320;
+
+/** The question, opened for rewriting in place. */
+function MessageEditor({
+  initial,
+  canBeEmpty,
+  onSave,
+  onCancel,
+}: {
+  initial: string;
+  /** Attached files alone are enough to send. */
+  canBeEmpty: boolean;
+  onSave: (text: string) => void;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState(initial);
+  const field = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    element.focus();
+    element.setSelectionRange(element.value.length, element.value.length);
+  }, []);
+
+  useLayoutEffect(() => {
+    const element = field.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, EDIT_MAX_HEIGHT)}px`;
+    element.style.overflowY = element.scrollHeight > EDIT_MAX_HEIGHT ? "auto" : "hidden";
+  }, [value]);
+
+  const text = value.trim();
+  const canSave = text.length > 0 || canBeEmpty;
+  const save = () => {
+    if (canSave) onSave(text);
+  };
+
+  return (
+    <div className="w-full max-w-[36rem] animate-fade rounded-[1.25rem] border border-input bg-card shadow-elevated transition-[border-color,box-shadow] duration-150 focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/20">
+      <textarea
+        aria-label="Edit message"
+        className="scroll-quiet block w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[0.9375rem] text-foreground leading-[1.55] outline-none"
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            onCancel();
+          } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            save();
+          }
+        }}
+        ref={field}
+        rows={1}
+        value={value}
+      />
+      <div className="flex items-center justify-between gap-2 px-2 pt-1 pb-2">
+        <p className="min-w-0 truncate ps-2 text-secondary-label text-xs">
+          Replies after this message will be replaced.
+        </p>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <Button onClick={onCancel} size="sm" variant="ghost">
+            Cancel
+          </Button>
+          <Button disabled={!canSave} onClick={save} size="sm">
+            Save &amp; send
+            <Kbd className="-me-1 h-4.5 min-w-0 bg-white/16 px-1 text-[11px] text-current opacity-80 dark:bg-black/12">
+              {isMac ? "⌘↵" : "Ctrl ↵"}
+            </Kbd>
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function UserMessage({
+  message,
+  onEdit,
+}: {
+  message: ChatMessage;
+  onEdit?: (message: ChatMessage, text: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const files = message.attachments ?? [];
+  // A reply that starts while the editor is open closes it: the conversation has moved on.
+  const open = editing && Boolean(onEdit);
+
   return (
     <div className="group/message flex flex-col items-end">
-      <div className="max-w-[min(85%,36rem)] select-text whitespace-pre-wrap rounded-[1.25rem] rounded-br-md bg-user-bubble px-4 py-2.5 text-[0.9375rem] text-foreground leading-[1.55] [overflow-wrap:anywhere] [cursor:auto]">
-        {message.content}
-      </div>
-      <div className="mt-1 flex h-6 items-center opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/message:opacity-100">
-        <CopyAction label="Copy message" text={message.content} />
-      </div>
+      {files.length > 0 && <AttachmentPills files={files} />}
+      {open ? (
+        <MessageEditor
+          canBeEmpty={files.length > 0}
+          initial={message.content}
+          onCancel={() => setEditing(false)}
+          onSave={(text) => {
+            setEditing(false);
+            onEdit?.(message, text);
+          }}
+        />
+      ) : (
+        <>
+          {message.content && (
+            <div className="max-w-[min(85%,36rem)] select-text whitespace-pre-wrap rounded-[1.25rem] rounded-br-md bg-user-bubble px-4 py-2.5 text-[0.9375rem] text-foreground leading-[1.55] [overflow-wrap:anywhere] [cursor:auto]">
+              {message.content}
+            </div>
+          )}
+          <div className="mt-1 flex h-6 items-center gap-0.5 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/message:opacity-100">
+            {onEdit && (
+              <IconButton
+                label="Edit message"
+                onClick={() => setEditing(true)}
+                size="icon-xs"
+                variant="ghost-muted"
+              >
+                <PencilIcon />
+              </IconButton>
+            )}
+            {message.content && <CopyAction label="Copy message" text={message.content} />}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -182,6 +353,8 @@ export interface MessageBubbleProps {
   isLast?: boolean;
   /** Offered on the latest reply only. */
   onRegenerate?: () => void;
+  /** Rewrites a question and answers it again. Absent while a reply is being written. */
+  onEdit?: (message: ChatMessage, text: string) => void;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -189,8 +362,9 @@ export const MessageBubble = memo(function MessageBubble({
   modelName = null,
   isLast = false,
   onRegenerate,
+  onEdit,
 }: MessageBubbleProps) {
-  if (message.role === "user") return <UserMessage message={message} />;
+  if (message.role === "user") return <UserMessage message={message} onEdit={onEdit} />;
   return (
     <AssistantMessage
       isLast={isLast}

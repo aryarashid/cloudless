@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import type { SetupStatus } from "@cloudless/shared";
+import type { IModelManager, ISetupOrchestrator } from "./engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
 import { detectHardware } from "./hardware/profiler.js";
 import { ModelManager } from "./models/manager.js";
@@ -19,36 +20,64 @@ async function main(): Promise<void> {
   await ensureCloudlessDirs(paths);
   const hardware = await detectHardware(paths.dataDir);
   const db = new CloudlessDatabase(paths.dbPath);
-  const modelManager = new ModelManager(paths, hardware);
+  const modelManager: IModelManager = new ModelManager(paths, hardware);
   const runtime = new LlamaRuntime(paths, hardware);
   let server: ReturnType<typeof createApiServer> | undefined;
+  let setup: ISetupOrchestrator | undefined;
   let stopping = false;
 
-  async function shutdown(): Promise<void> {
+  async function shutdown(exitCode = 0): Promise<void> {
     if (stopping) return;
     stopping = true;
+    // Keep this deadline inside the desktop parent's hard-kill window.
+    const deadline = setTimeout(() => process.exit(exitCode || 1), 5_500);
     const listenerClosed = new Promise<void>((resolve) => {
       if (server?.listening) server.close(() => resolve());
       else resolve();
     });
-    const forceClose = setTimeout(() => server?.closeAllConnections(), 3_000);
+    const forceClose = setTimeout(() => server?.closeAllConnections(), 2_500);
     forceClose.unref();
     try {
-      await Promise.allSettled([server?.closeAll(), runtime.stop(), listenerClosed]);
+      const requestsClosed = server?.closeAll();
+      setup?.pauseBackgroundDownloads?.();
+      for (const model of modelManager.getModels()) {
+        if (model.status === "downloading" || model.status === "queued" || model.status === "verifying") {
+          modelManager.pauseDownload?.(model.definition.id);
+        }
+      }
+      await Promise.allSettled([requestsClosed, runtime.stop(), listenerClosed]);
+      // A model startup may already have passed its first async boundary.
       await runtime.stop();
-    } finally {
-      clearTimeout(forceClose);
-      db.close();
-      // Stop background downloads without discarding their resumable partial files.
-      process.exit(0);
+    } catch (error) {
+      console.error("Cloudless shutdown failed:", error);
+      exitCode = 1;
     }
+    try {
+      db.close();
+    } catch (error) {
+      console.error("Cloudless database could not close:", error);
+      exitCode = 1;
+    }
+    clearTimeout(forceClose);
+    clearTimeout(deadline);
+    // Stop remaining downloads without discarding their resumable partial files.
+    process.exit(exitCode);
+  }
+
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+  if (process.env.CLOUDLESS_PARENT_PIPE === "1") {
+    process.stdin.once("end", () => void shutdown());
+    process.stdin.once("error", () => void shutdown());
+    process.stdin.resume();
   }
 
   try {
     await modelManager.initialize();
+    if (stopping) return;
     const initialSettings = db.getSettings();
     // A later launch can accept chats without rerunning the downloads or warming a model.
-    const setup = new class extends SetupOrchestrator {
+    setup = new class extends SetupOrchestrator {
       override getStatus(): SetupStatus {
         const status = super.getStatus();
         if (status.phase !== "idle" && status.phase !== "ready") return status;
@@ -62,6 +91,7 @@ async function main(): Promise<void> {
       if (!stopping) db.updateSettings({ autoSetupCompleted: true });
     });
     await setup.refresh();
+    if (stopping) return;
 
     server = createApiServer({
       db, hardware, modelManager, runtime, setup, paths,
@@ -69,19 +99,13 @@ async function main(): Promise<void> {
     });
     server.listen(port, host);
     await once(server, "listening");
+    if (stopping) return;
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Cloudless has no HTTP address.");
 
-    process.on("SIGINT", () => void shutdown());
-    process.on("SIGTERM", () => void shutdown());
-    if (process.env.CLOUDLESS_PARENT_PIPE === "1") {
-      process.stdin.once("end", () => void shutdown());
-      process.stdin.once("error", () => void shutdown());
-      process.stdin.resume();
-    }
     server.on("error", (error) => {
       console.error("Cloudless HTTP server failed:", error.message);
-      void shutdown();
+      void shutdown(1);
     });
     console.log(`CLOUDLESS_SERVER_READY:http://${host}:${address.port}`);
 
@@ -90,9 +114,11 @@ async function main(): Promise<void> {
       void setup.startAutoSetup().catch((error: unknown) => console.error("Cloudless setup failed:", error));
     }
   } catch (error) {
+    if (stopping) return;
     await runtime.stop().catch(() => {});
     db.close();
     if (server?.listening) server.close();
+    process.stdin.pause();
     throw error;
   }
 }

@@ -1,8 +1,10 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { constants as fsConstants, createWriteStream, type WriteStream } from "node:fs";
 import { access, chmod, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import net from "node:net";
+import { effectiveContextLength } from "../hardware/profiler.js";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -24,6 +26,7 @@ const RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?p
 const FALLBACK_TAG = "b12847";
 const HEALTH_TIMEOUT_MS = 5 * 60 * 1000;
 const STOP_GRACE_MS = 3000;
+const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
 
 /* ------------------------------------------------------------------------ */
 /* <think> tag stream parser                                                */
@@ -118,12 +121,56 @@ export class ThinkStreamParser {
 /* Helpers                                                                  */
 /* ------------------------------------------------------------------------ */
 
-const CONTEXT_CAP_BY_TIER: Record<HardwareTier, number> = {
-  compact: 4096,
-  standard: 8192,
-  performance: 16384,
-  workstation: 32768,
+/**
+ * Host RAM for llama-server's prompt cache. With one slot, this is what keeps a
+ * conversation's prefix warm across title requests and chat switches
+ * (measured: 2813 of 2843 prompt tokens reused vs 3 with the cache off).
+ * The server default is 8 GiB, too much for an 8 GB laptop.
+ */
+const PROMPT_CACHE_MIB_BY_TIER: Record<HardwareTier, number> = {
+  compact: 512,
+  standard: 1024,
+  performance: 2048,
+  workstation: 4096,
 };
+
+/** Optional llama-server flags, probed per binary so a system or newer build never fails on an unknown flag. */
+interface RuntimeFeatures {
+  flashAttnMode: boolean;
+  parallel: boolean;
+  cacheReuse: boolean;
+  cacheRam: boolean;
+  noUiFlag: "--no-ui" | "--no-webui" | null;
+  apiKey: boolean;
+}
+
+async function probeRuntimeFeatures(binary: string): Promise<RuntimeFeatures> {
+  let text = "";
+  try {
+    const { stdout, stderr } = await execFileAsync(binary, ["--help"], {
+      cwd: path.dirname(binary),
+      timeout: 15_000,
+      maxBuffer: 8 * 1024 * 1024,
+      windowsHide: true,
+    });
+    text = `${stdout}\n${stderr}`;
+  } catch (error) {
+    // Some builds exit non-zero after printing help.
+    const failed = error as { stdout?: string; stderr?: string };
+    text = `${failed.stdout ?? ""}\n${failed.stderr ?? ""}`;
+  }
+  const has = (flag: string) =>
+    new RegExp(`(^|[\\s,])${flag.replace(/[-]/g, "\\-")}(?=[\\s,=]|$)`, "m").test(text);
+  return {
+    // Older builds take a bare boolean `-fa`; only pass `on` when the help says so.
+    flashAttnMode: /--flash-attn\s+\[on\|off\|auto\]/.test(text),
+    parallel: has("--parallel"),
+    cacheReuse: has("--cache-reuse"),
+    cacheRam: has("--cache-ram"),
+    noUiFlag: has("--no-ui") ? "--no-ui" : has("--no-webui") ? "--no-webui" : null,
+    apiKey: has("--api-key"),
+  };
+}
 
 async function isExecutable(filePath: string): Promise<boolean> {
   try {
@@ -216,6 +263,12 @@ interface ServerProcess {
   port: number;
   modelId: string;
   exited: boolean;
+  /** Per-launch secret, so other local apps and web pages can't drive the model. */
+  apiKey: string | null;
+}
+
+function authHeaders(server: ServerProcess): Record<string, string> {
+  return server.apiKey ? { Authorization: `Bearer ${server.apiKey}` } : {};
 }
 
 /**
@@ -237,6 +290,9 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   private logStream: WriteStream | null = null;
   private stderrTail = "";
   private exitHookInstalled = false;
+  private readonly features = new Map<string, Promise<RuntimeFeatures>>();
+  /** Bumped by stop(); loads queued before a stop give up instead of spawning. */
+  private stopEpoch = 0;
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -371,6 +427,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           () => undefined,
         );
       }
+      this.features.delete(binary);
       report(1, "AI engine ready");
       return this.setRuntime(binary, "managed").path;
     } catch (error) {
@@ -456,7 +513,8 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   }
 
   ensureModelLoaded(modelId: string, modelPath: string, contextLength: number): Promise<void> {
-    const run = this.switchChain.then(() => this.loadModel(modelId, modelPath, contextLength));
+    const epoch = this.stopEpoch;
+    const run = this.switchChain.then(() => this.loadModel(modelId, modelPath, contextLength, epoch));
     // Keep the chain alive after a failure so the next request can try again.
     this.switchChain = run.catch(() => undefined);
     return run;
@@ -468,9 +526,34 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     );
   }
 
-  private async loadModel(modelId: string, modelPath: string, contextLength: number): Promise<void> {
+  private getFeatures(binary: string): Promise<RuntimeFeatures> {
+    let probe = this.features.get(binary);
+    if (!probe) {
+      const pending = probeRuntimeFeatures(binary).then((features) => {
+        // A failed probe (timeout, crash) must not pin "no optional flags" for the session.
+        if (!features.parallel && this.features.get(binary) === pending) this.features.delete(binary);
+        return features;
+      });
+      probe = pending;
+      this.features.set(binary, probe);
+    }
+    return probe;
+  }
+
+  private async loadModel(
+    modelId: string,
+    modelPath: string,
+    contextLength: number,
+    epoch: number,
+  ): Promise<void> {
+    const assertNotStopped = () => {
+      if (epoch !== this.stopEpoch) throw new Error("The AI engine was stopped.");
+    };
+    assertNotStopped();
     if (this.isServing(modelId)) return;
     const binary = await this.ensureRuntime();
+    const features = await this.getFeatures(binary);
+    assertNotStopped();
 
     await this.stopServer();
     this.setModelState(null, modelId);
@@ -482,8 +565,16 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       throw new Error("This model's file is missing. Try downloading it again.");
     }
 
-    const port = await getFreePort();
-    const ctx = Math.max(2048, Math.min(contextLength, CONTEXT_CAP_BY_TIER[this.hardware.tier]));
+    let port: number;
+    try {
+      port = await getFreePort();
+      assertNotStopped();
+    } catch (error) {
+      this.setModelState(null, null);
+      throw error;
+    }
+    const tier = this.hardware.tier;
+    const ctx = effectiveContextLength(contextLength, tier);
     const args = [
       "--model",
       modelPath,
@@ -496,23 +587,47 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       "--jinja",
     ];
     if (this.hardware.gpuAcceleration !== "cpu") args.push("-ngl", "99");
+    // Flash Attention: faster prefill and a smaller KV cache. Metal and CUDA
+    // support it for every catalog model (verified on Qwen3 and Gemma 3 with
+    // b12847); elsewhere the server's own `auto` decides.
+    const gpu = this.hardware.gpuAcceleration;
+    if (features.flashAttnMode && (gpu === "metal" || gpu === "cuda")) args.push("--flash-attn", "on");
+    // One chat at a time: one slot gets the whole context instead of a
+    // quarter of it, and the KV cache stays sized to --ctx-size.
+    if (features.parallel) args.push("--parallel", "1");
+    // Reuse cached chunks of a shifted prompt (long chats past the window).
+    if (features.cacheReuse) args.push("--cache-reuse", "256");
+    if (features.cacheRam) args.push("--cache-ram", String(PROMPT_CACHE_MIB_BY_TIER[tier]));
+    // We never use the built-in web chat; skip serving it.
+    if (features.noUiFlag) args.push(features.noUiFlag);
+
+    // Passed by environment so it never shows in `ps` output or the log.
+    const apiKey = features.apiKey ? randomBytes(24).toString("hex") : null;
 
     this.stderrTail = "";
     await this.openLog();
-    this.logStream?.write(`\n[${new Date().toISOString()}] starting ${binary} ${args.join(" ")}\n`);
+    this.writeLog(`\n[${new Date().toISOString()}] starting ${binary} ${args.join(" ")}\n`);
 
-    const child = spawn(binary, args, {
-      cwd: path.dirname(binary),
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    const server: ServerProcess = { child, port, modelId, exited: false };
+    let child: ChildProcess;
+    try {
+      assertNotStopped();
+      child = spawn(binary, args, {
+        cwd: path.dirname(binary),
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        env: apiKey ? { ...process.env, LLAMA_API_KEY: apiKey } : process.env,
+      });
+    } catch (error) {
+      this.setModelState(null, null);
+      throw error;
+    }
+    const server: ServerProcess = { child, port, modelId, exited: false, apiKey };
     this.server = server;
     this.installExitHook();
 
     const onOutput = (data: Buffer) => {
       const text = data.toString("utf8");
-      this.logStream?.write(text);
+      this.writeLog(text);
       this.stderrTail = (this.stderrTail + text).slice(-4000);
     };
     child.stdout?.on("data", onOutput);
@@ -541,30 +656,45 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     });
     exited.catch(() => undefined);
 
+    // Stops the health poll as soon as the race settles, so a server that
+    // crashed while loading doesn't leave a loop polling a dead port for minutes.
+    const healthAbort = new AbortController();
     try {
-      await Promise.race([this.waitForHealth(port), exited]);
+      await Promise.race([this.waitForHealth(port, healthAbort.signal), exited]);
+      assertNotStopped();
     } catch (error) {
       if (this.server === server) await this.stopServer();
       this.setModelState(null, null);
       throw error;
+    } finally {
+      healthAbort.abort();
     }
     this.setModelState(modelId, null);
   }
 
-  private async waitForHealth(port: number): Promise<void> {
+  private async waitForHealth(port: number, signal: AbortSignal): Promise<void> {
     const deadline = Date.now() + HEALTH_TIMEOUT_MS;
     while (Date.now() < deadline) {
+      if (signal.aborted) throw new Error("Stopped waiting for the AI model.");
       try {
         const response = await fetch(`http://127.0.0.1:${port}/health`, {
-          signal: AbortSignal.timeout(2000),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]),
         });
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => undefined);
         if (response.status === 200) return;
         // 503 means the model is still loading.
       } catch {
-        // server not listening yet
+        // server not listening yet, or aborted (checked at the top)
       }
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, 250);
+        function done() {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", done);
+          resolve();
+        }
+        signal.addEventListener("abort", done, { once: true });
+      });
     }
     throw new Error("The AI model took too long to load.");
   }
@@ -619,6 +749,10 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     if (needsLoad) options.onModelLoading?.();
     await this.ensureModelLoaded(options.modelId, options.modelPath, options.contextLength);
     if (needsLoad) options.onModelReady?.();
+    if (options.signal?.aborted) {
+      aborted = true;
+      return finish();
+    }
     const server = this.server;
     if (!server) throw new Error("The AI engine isn't running.");
 
@@ -647,13 +781,22 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     try {
       const response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+          ...authHeaders(server),
+        },
         body: JSON.stringify({
           model: options.modelId,
           messages: options.messages,
           stream: true,
           temperature: options.temperature ?? 0.7,
           cache_prompt: true,
+          // Qwen3 reads this to skip (or force) its thinking block; templates
+          // without the variable ignore it (verified with Gemma 3 on b12847).
+          ...(typeof options.enableThinking === "boolean"
+            ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
+            : {}),
         }),
         signal: options.signal,
       });
@@ -720,13 +863,14 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     assistantMessage: string,
   ): Promise<string | null> {
     // A title is never worth swapping models for.
-    if (!this.isServing(modelId) || !this.server) return null;
+    const server = this.server;
+    if (!this.isServing(modelId) || !server) return null;
     const clip = (text: string, max: number) =>
       text.length > max ? `${text.slice(0, max)}…` : text;
     try {
-      const response = await fetch(`http://127.0.0.1:${this.server.port}/v1/chat/completions`, {
+      const response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders(server) },
         signal: AbortSignal.timeout(15_000),
         body: JSON.stringify({
           model: modelId,
@@ -763,11 +907,29 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
 
   /* ------------------------------- shutdown ------------------------------ */
 
+  /**
+   * Stops the model server now, including one that is still loading, and
+   * cancels loads queued before this call. The runtime stays usable: the next
+   * ensureModelLoaded() starts a fresh server.
+   */
   async stop(): Promise<void> {
+    this.stopEpoch += 1;
+    // Kill right away: a loading server must not hold the queue for minutes.
     await this.stopServer();
+    // Then run once more behind anything already queued, so nothing that was
+    // mid-spawn survives the stop.
+    const queued = this.switchChain.then(() => this.stopServer());
+    this.switchChain = queued.catch(() => undefined);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      queued.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, STOP_GRACE_MS * 2);
+      }),
+    ]);
+    clearTimeout(timer);
     this.setModelState(null, null);
-    this.logStream?.end();
-    this.logStream = null;
+    this.closeLog();
   }
 
   private async stopServer(): Promise<void> {
@@ -798,18 +960,34 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   }
 
   private async openLog(): Promise<void> {
-    if (this.logStream) return;
+    if (this.logStream && !this.logStream.destroyed && !this.logStream.writableEnded) return;
+    this.logStream = null;
     try {
       await mkdir(this.paths.logsDir, { recursive: true });
-      this.logStream = createWriteStream(path.join(this.paths.logsDir, "llama-server.log"), {
-        flags: "a",
+      const logPath = path.join(this.paths.logsDir, "llama-server.log");
+      // Keep one previous log; never let it grow without bound.
+      const size = await stat(logPath).then((info) => info.size, () => 0);
+      if (size > LOG_ROTATE_BYTES) await rename(logPath, `${logPath}.1`).catch(() => undefined);
+      const stream = createWriteStream(logPath, { flags: "a" });
+      stream.on("error", () => {
+        stream.destroy();
+        if (this.logStream === stream) this.logStream = null;
       });
-      this.logStream.on("error", () => {
-        this.logStream = null;
-      });
+      this.logStream = stream;
     } catch {
       this.logStream = null;
     }
+  }
+
+  private writeLog(text: string): void {
+    const stream = this.logStream;
+    if (stream && !stream.destroyed && !stream.writableEnded) stream.write(text);
+  }
+
+  private closeLog(): void {
+    const stream = this.logStream;
+    this.logStream = null;
+    stream?.end();
   }
 
   private emitRuntime(): void {

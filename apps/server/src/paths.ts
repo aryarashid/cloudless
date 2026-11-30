@@ -9,7 +9,12 @@ import type { CloudlessPaths } from "./engineTypes.js";
  */
 export function resolveCloudlessPaths(): CloudlessPaths {
   const fromEnv = process.env.CLOUDLESS_DATA_DIR?.trim();
-  const dataDir = path.resolve(fromEnv || path.join(os.homedir(), ".cloudless"));
+  // Shells expand "~", but env files and launchers often pass it through literally.
+  const expanded =
+    fromEnv && (fromEnv === "~" || /^~[\\/]/.test(fromEnv))
+      ? path.join(os.homedir(), fromEnv.slice(1))
+      : fromEnv;
+  const dataDir = path.resolve(expanded || path.join(os.homedir(), ".cloudless"));
   return {
     dataDir,
     modelsDir: path.join(dataDir, "models"),

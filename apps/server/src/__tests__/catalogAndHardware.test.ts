@@ -34,6 +34,16 @@ describe("hardware recommendations", () => {
     for (const { model } of picks) expect(model.minRamGB).toBeLessThanOrEqual(ram);
   });
 
+  it.each([4, 5.9, 8, 12, 16, 23, 23.9, 32, 128])("only picks models that fit %i GB of RAM", (ram) => {
+    const picks = recommendModelsForHardware(machine("Apple Silicon", ram));
+    expect(picks[0]?.role).toBe("fast");
+    expect(picks.every(({ model }) => model.minRamGB <= ram)).toBe(true);
+  });
+
+  it("returns no recommendations below the smallest model’s minimum RAM", () => {
+    expect(recommendModelsForHardware(machine("Intel", 3))).toEqual([]);
+  });
+
   it("still offers a usable model with 5 GB free and reserves 4 GB for the machine", () => {
     const profile = machine("Apple M5 Max", 128, 5);
     const picks = recommendModelsForHardware(profile);

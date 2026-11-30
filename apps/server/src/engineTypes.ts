@@ -31,6 +31,7 @@ export interface StreamCompletionOptions {
   contextLength: number;
   messages: ChatCompletionInputMessage[];
   temperature?: number;
+  enableThinking?: boolean;
   signal?: AbortSignal;
   onModelLoading?: () => void;
   onModelReady?: () => void;
@@ -52,7 +53,8 @@ export interface IModelManager extends EventEmitter {
   getRecommendedModels(): ModelState[];
   getInstalledModels(): ModelState[];
   startDownload(modelId: string): Promise<ModelState>;
-  cancelDownload(modelId: string): void;
+  pauseDownload?(modelId: string): void;
+  cancelDownload(modelId: string): Promise<void>;
   deleteModel(modelId: string): Promise<void>;
   markActive(modelId: string | null, loadingModelId?: string | null): void;
   getCatalog(): ModelDefinition[];
@@ -82,5 +84,7 @@ export interface ILlamaRuntime extends EventEmitter {
 export interface ISetupOrchestrator extends EventEmitter {
   getStatus(): SetupStatus;
   startAutoSetup(options?: { force?: boolean }): Promise<void>;
+  pauseBackgroundDownloads?(): void;
+  resumeBackgroundDownloads?(): void;
   refresh(): Promise<SetupStatus>;
 }

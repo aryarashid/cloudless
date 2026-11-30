@@ -1,4 +1,5 @@
-import { ArrowUpIcon, SquareIcon } from "lucide-react";
+import type { ChatAttachment } from "@cloudless/shared";
+import { ArrowUpIcon, BrainIcon, FileTextIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
 import {
   useEffect,
   useImperativeHandle,
@@ -9,20 +10,33 @@ import {
   type Ref,
 } from "react";
 
+import { IconButton } from "~/components/ui/icon-button";
 import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { ATTACHMENT_ACCEPT, formatFileSize, MAX_ATTACHMENTS, readAttachments } from "~/lib/attachments";
+import { showToast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
 
 const MAX_HEIGHT = 224;
 
 export interface ComposerHandle {
   focus: () => void;
+  /** Attaches files that were dropped onto the window. */
+  addFiles: (files: readonly File[]) => void;
+}
+
+export interface ThinkControl {
+  enabled: boolean;
+  onToggle: () => void;
 }
 
 export interface ComposerProps {
   ref?: Ref<ComposerHandle>;
-  /** Sends the text. Return false to keep the draft, for example when the send could not start. */
-  onSend: (text: string) => Promise<boolean | void> | boolean | void;
+  /** Sends the message. Return false to keep the draft, for example when the send could not start. */
+  onSend: (
+    text: string,
+    attachments: ChatAttachment[],
+  ) => Promise<boolean | void> | boolean | void;
   onStop: () => void;
   /** A reply is being written. The send button becomes Stop. */
   streaming: boolean;
@@ -34,6 +48,28 @@ export interface ComposerProps {
   placeholder?: string;
   /** The model pill, bottom-left. */
   modelSelector: ReactNode;
+  /** Present when the chosen model can think before it answers. */
+  think?: ThinkControl | null;
+}
+
+function FileChip({ file, onRemove }: { file: ChatAttachment; onRemove: () => void }) {
+  return (
+    <li className="flex h-7 max-w-full animate-fade items-center gap-1.5 rounded-lg border bg-background ps-2 pe-0.5 text-xs">
+      <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 max-w-44 truncate font-medium text-foreground" title={file.name}>
+        {file.name}
+      </span>
+      <span className="shrink-0 text-secondary-label tabular-nums">{formatFileSize(file.size)}</span>
+      <button
+        aria-label={`Remove ${file.name}`}
+        className="flex size-5.5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors duration-150 hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={onRemove}
+        type="button"
+      >
+        <XIcon aria-hidden="true" className="size-3" strokeWidth={2.25} />
+      </button>
+    </li>
+  );
 }
 
 /** The message box: grows with the text, Enter sends, Shift+Enter adds a line. */
@@ -47,12 +83,32 @@ export function Composer({
   warmingLabel,
   placeholder = "Ask anything",
   modelSelector,
+  think,
 }: ComposerProps) {
   const [value, setValue] = useState("");
+  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  // Read by `addFiles`, which can run again before the first batch has been read.
+  const attached = useRef(attachments);
+  attached.current = attachments;
 
-  useImperativeHandle(ref, () => ({ focus: () => field.current?.focus() }), []);
+  const addFiles = (files: readonly File[]) => {
+    if (files.length === 0) return;
+    void readAttachments(files, attached.current).then(({ attachments: added, problems }) => {
+      for (const problem of problems) showToast(problem);
+      if (added.length === 0) return;
+      setAttachments((current) => {
+        const names = new Set(current.map((file) => `${file.name}:${file.size}`));
+        const fresh = added.filter((file) => !names.has(`${file.name}:${file.size}`));
+        return [...current, ...fresh].slice(0, MAX_ATTACHMENTS);
+      });
+      field.current?.focus();
+    });
+  };
+
+  useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }));
 
   // Fit the field to its text, up to a limit, after which it scrolls.
   useLayoutEffect(() => {
@@ -68,17 +124,24 @@ export function Composer({
     field.current?.focus();
   }, []);
 
-  const ready = value.trim().length > 0 && canSend && !streaming && !sending;
+  const hasDraft = value.trim().length > 0 || attachments.length > 0;
+  const ready = hasDraft && canSend && !streaming && !sending;
+  const full = attachments.length >= MAX_ATTACHMENTS;
 
   const submit = async () => {
     if (!ready) return;
     const text = value.trim();
+    const files = attachments;
     setValue("");
+    setAttachments([]);
     setSending(true);
     try {
-      const accepted = await onSend(text);
-      // Put the words back if nothing was sent, unless the person has started typing again.
-      if (accepted === false) setValue((current) => current || text);
+      const accepted = await onSend(text, files);
+      // Put everything back if nothing was sent, unless the person has started a new draft.
+      if (accepted === false) {
+        setValue((current) => current || text);
+        setAttachments((current) => (current.length > 0 ? current : files));
+      }
     } finally {
       setSending(false);
       field.current?.focus();
@@ -93,6 +156,21 @@ export function Composer({
         if (event.target === event.currentTarget) field.current?.focus();
       }}
     >
+      {attachments.length > 0 && (
+        <ul aria-label="Attached files" className="flex flex-wrap gap-1.5 px-3 pt-3">
+          {attachments.map((file) => (
+            <FileChip
+              file={file}
+              key={`${file.name}:${file.size}`}
+              onRemove={() => {
+                setAttachments((current) => current.filter((entry) => entry !== file));
+                field.current?.focus();
+              }}
+            />
+          ))}
+        </ul>
+      )}
+
       <label className="sr-only" htmlFor="composer-field">
         Message
       </label>
@@ -106,19 +184,76 @@ export function Composer({
           event.preventDefault();
           void submit();
         }}
+        onPaste={(event) => {
+          // A file copied in Finder or Explorer attaches. Pasted text goes into the field as usual.
+          const files = Array.from(event.clipboardData.files);
+          if (files.length === 0) return;
+          event.preventDefault();
+          addFiles(files);
+        }}
         placeholder={placeholder}
         ref={field}
         rows={1}
         value={value}
       />
 
+      <input
+        accept={ATTACHMENT_ACCEPT}
+        aria-hidden="true"
+        className="hidden"
+        multiple
+        onChange={(event) => {
+          addFiles(Array.from(event.target.files ?? []));
+          // Cleared so choosing the same file again still counts as a change.
+          event.target.value = "";
+        }}
+        ref={picker}
+        tabIndex={-1}
+        type="file"
+      />
+
       <div className="flex items-center justify-between gap-2 px-2 pt-1 pb-2">
-        <div className="flex min-w-0 items-center gap-1">
+        <div className="flex min-w-0 items-center gap-0.5">
+          <IconButton
+            className="rounded-full before:rounded-full"
+            disabled={full}
+            label={full ? `Up to ${MAX_ATTACHMENTS} files per message` : "Attach text or code files"}
+            onClick={() => picker.current?.click()}
+            size="icon"
+            tooltipSide="top"
+            variant="ghost-muted"
+          >
+            <PaperclipIcon />
+          </IconButton>
+
           {modelSelector}
+
+          {think && (
+            <Tooltip>
+              <TooltipTrigger
+                aria-label="Think before replying"
+                aria-pressed={think.enabled}
+                className={cn(
+                  "flex h-8 shrink-0 animate-fade items-center gap-1.5 rounded-full ps-2 pe-2.5 font-medium text-sm outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring",
+                  think.enabled
+                    ? "bg-primary-soft text-primary hover:bg-primary/14 dark:hover:bg-primary/18"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+                onClick={think.onToggle}
+              >
+                <BrainIcon aria-hidden="true" className="size-4" />
+                Think
+              </TooltipTrigger>
+              <TooltipPopup side="top">
+                Spend a moment thinking before replying
+              </TooltipPopup>
+            </Tooltip>
+          )}
+
           {warmingLabel && (
             <span
               aria-live="polite"
-              className="flex min-w-0 animate-fade items-center gap-1.5 text-muted-foreground text-xs"
+              className="ms-1.5 flex min-w-0 animate-fade items-center gap-1.5 text-muted-foreground text-xs"
             >
               <Spinner size="xs" />
               <span className="truncate">{warmingLabel}…</span>
@@ -136,7 +271,12 @@ export function Composer({
             >
               <SquareIcon aria-hidden="true" className="size-3 fill-current" strokeWidth={0} />
             </TooltipTrigger>
-            <TooltipPopup side="top">Stop</TooltipPopup>
+            <TooltipPopup side="top">
+              <span className="flex items-center gap-2">
+                Stop
+                <kbd className="-me-1 font-medium font-sans text-[11px] text-muted-foreground">Esc</kbd>
+              </span>
+            </TooltipPopup>
           </Tooltip>
         ) : (
           <button

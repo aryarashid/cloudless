@@ -1,5 +1,19 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { DesktopBridge } from "@cloudless/shared";
+import type { DesktopBridge, DesktopMenuAction } from "@cloudless/shared";
+
+const menuListeners = new Set<(action: DesktopMenuAction) => void>();
+const pendingMenuActions: DesktopMenuAction[] = [];
+ipcRenderer.on("cloudless:menu-action", (_event, action: unknown) => {
+  if (action !== "new-chat" && action !== "open-settings" &&
+    action !== "toggle-sidebar" && action !== "export-chat") return;
+  if (menuListeners.size === 0) {
+    // A newly reopened window may still be mounting its renderer.
+    if (pendingMenuActions.length === 16) pendingMenuActions.shift();
+    pendingMenuActions.push(action);
+  } else {
+    for (const listener of menuListeners) listener(action);
+  }
+});
 
 const bridge: DesktopBridge = {
   platform: process.platform,
@@ -10,6 +24,11 @@ const bridge: DesktopBridge = {
   setTheme: (theme) => ipcRenderer.invoke("cloudless:set-theme", theme),
   showItemInFolder: (path) => ipcRenderer.invoke("cloudless:show-in-folder", path),
   getModelsDir: () => ipcRenderer.invoke("cloudless:get-models-dir"),
+  onMenuAction: (listener) => {
+    menuListeners.add(listener);
+    for (const action of pendingMenuActions.splice(0)) listener(action);
+    return () => { menuListeners.delete(listener); };
+  },
 };
 
 contextBridge.exposeInMainWorld("cloudless", bridge);

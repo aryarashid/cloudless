@@ -102,7 +102,8 @@ function CopyButton({ text, className }: { text: string; className?: string }) {
     <button
       aria-label={copied ? "Copied" : "Copy code"}
       className={cn(
-        "flex h-6 items-center gap-1.5 rounded-md px-1.5 text-muted-foreground text-xs outline-none transition-colors duration-150 hover:bg-foreground/6 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring",
+        "flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs tabular-nums outline-none transition-[background-color,color,scale] duration-150 hover:bg-foreground/6 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring",
+        copied ? "text-success-foreground" : "text-muted-foreground hover:text-foreground",
         className,
       )}
       onClick={() => {
@@ -116,7 +117,7 @@ function CopyButton({ text, className }: { text: string; className?: string }) {
       type="button"
     >
       {copied ? (
-        <CheckIcon aria-hidden="true" className="size-3.5 text-success-foreground" strokeWidth={2.5} />
+        <CheckIcon aria-hidden="true" className="size-3.5 animate-fade" strokeWidth={2.5} />
       ) : (
         <CopyIcon aria-hidden="true" className="size-3.5" />
       )}
@@ -145,11 +146,17 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
 
   return (
     <div className="not-prose my-4 overflow-hidden rounded-xl border bg-code-surface">
-      <div className="flex h-9 select-none items-center justify-between border-b bg-code-header ps-3.5 pe-1.5">
-        <span className="font-medium text-muted-foreground text-xs">{languageName(language, engine)}</span>
-        <CopyButton text={code} />
+      <div className="flex h-9 select-none items-center justify-between gap-2 border-b bg-code-header ps-2 pe-1.5">
+        <span className="flex h-5.5 min-w-0 items-center truncate rounded-md border bg-background/70 px-1.5 font-medium text-[11px] text-muted-foreground tracking-[0.01em] dark:bg-white/[0.04]">
+          {languageName(language, engine)}
+        </span>
+        <CopyButton className="shrink-0" text={code} />
       </div>
-      <pre className="scroll-quiet m-0 overflow-x-auto px-3.5 py-3 font-mono text-[0.8125rem] text-foreground leading-[1.6] [tab-size:2]">
+      <pre
+        className="scroll-quiet m-0 overflow-x-auto px-3.5 py-3 font-mono text-[0.8125rem] text-foreground leading-[1.6] outline-none [tab-size:2] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+        // Wide code scrolls sideways, so the keyboard needs a way in.
+        tabIndex={0}
+      >
         {html === null ? (
           <code className="select-text">{code}</code>
         ) : (

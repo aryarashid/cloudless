@@ -12,6 +12,8 @@ import {
   MonitorIcon,
   MoonIcon,
   PaletteIcon,
+  PauseIcon,
+  PlayIcon,
   RotateCwIcon,
   SunIcon,
 } from "lucide-react";
@@ -31,8 +33,10 @@ import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "~/components/ui/dialog";
 import { ProgressBar } from "~/components/ui/progress";
+import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
 import { getLocalApiUrl } from "~/lib/api";
+import { useIsNarrow } from "~/lib/hooks";
 import {
   downloadDetail,
   downloadFraction,
@@ -82,12 +86,15 @@ function Card({ className, children }: { className?: string; children: ReactNode
 function ModelRow({
   model,
   memoryGB,
+  paused,
   onDownload,
   onCancel,
   onRemove,
 }: {
   model: ModelState;
   memoryGB: number;
+  /** Background downloads are on hold. */
+  paused: boolean;
   onDownload: (modelId: string) => void;
   onCancel: (modelId: string) => void;
   onRemove: (model: ModelState) => void;
@@ -101,14 +108,16 @@ function ModelRow({
 
   let meta: ReactNode = modelSizeLabel(model);
   if (installed) meta = `${modelSizeLabel(model)} · On this computer`;
-  else if (model.status === "queued") meta = `${modelSizeLabel(model)} · Up next`;
+  else if (paused && !busy && model.downloadedBytes > 0 && model.status !== "error") {
+    meta = `${modelSizeLabel(model)} · Paused at ${percentLabel(downloadFraction(model))}`;
+  } else if (model.status === "queued") meta = `${modelSizeLabel(model)} · Up next`;
   else if (model.status === "error") {
     meta = <span className="text-destructive-foreground">The download didn't finish</span>;
   } else if (tight) meta = `${modelSizeLabel(model)} · May run slowly here`;
 
   return (
     <li className="px-3.5 py-3">
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 narrow:gap-2.5">
         <span
           className={cn(
             "flex size-8 shrink-0 items-center justify-center rounded-full",
@@ -154,7 +163,11 @@ function ModelRow({
           {!installed && !busy && (
             <Button onClick={() => onDownload(definition.id)} size="sm" variant="outline">
               {model.status === "error" ? <RotateCwIcon /> : null}
-              {model.status === "error" ? "Try again" : "Download"}
+              {model.status === "error"
+                ? "Try again"
+                : paused && model.downloadedBytes > 0
+                  ? "Continue"
+                  : "Download"}
             </Button>
           )}
         </div>
@@ -175,6 +188,67 @@ function ModelRow({
   );
 }
 
+/** Shown while models download in the background, or while that is on hold. */
+function BackgroundDownloads({
+  paused,
+  onPause,
+  onResume,
+}: {
+  paused: boolean;
+  onPause: () => Promise<void> | void;
+  onResume: () => Promise<void> | void;
+}) {
+  const [working, setWorking] = useState(false);
+  const run = async (action: () => Promise<void> | void) => {
+    setWorking(true);
+    try {
+      await action();
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <Card className="mb-3 animate-fade">
+      <div className="flex items-center gap-3 px-3.5 py-3">
+        <span
+          className={cn(
+            "flex size-8 shrink-0 items-center justify-center rounded-full",
+            paused ? "bg-foreground/6 text-muted-foreground" : "bg-primary-soft text-primary",
+          )}
+        >
+          {paused ? (
+            <PauseIcon aria-hidden="true" className="size-3.5 fill-current" strokeWidth={0} />
+          ) : (
+            <Spinner size="sm" />
+          )}
+        </span>
+        <div aria-live="polite" className="min-w-0 flex-1">
+          <p className="font-medium text-foreground text-sm">
+            {paused ? "Downloads paused" : "Downloading in the background"}
+          </p>
+          <p className="text-pretty text-muted-foreground text-xs leading-relaxed">
+            {paused
+              ? "Everything downloaded so far is saved. Resume whenever you like."
+              : "You can keep chatting. Pause any time to free up your connection."}
+          </p>
+        </div>
+        {paused ? (
+          <Button disabled={working} onClick={() => void run(onResume)} size="sm">
+            <PlayIcon className="size-3 fill-current" strokeWidth={0} />
+            Resume
+          </Button>
+        ) : (
+          <Button disabled={working} onClick={() => void run(onPause)} size="sm" variant="outline">
+            <PauseIcon className="size-3 fill-current" strokeWidth={0} />
+            Pause
+          </Button>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 function ModelsTab({
   setup,
   models,
@@ -182,6 +256,8 @@ function ModelsTab({
   onCancel,
   onDelete,
   onRerunSetup,
+  onPauseDownloads,
+  onResumeDownloads,
 }: {
   setup: SetupStatus;
   models: ModelState[];
@@ -189,9 +265,12 @@ function ModelsTab({
   onCancel: (modelId: string) => void;
   onDelete: (modelId: string) => Promise<void> | void;
   onRerunSetup: () => Promise<void> | void;
+  onPauseDownloads: () => Promise<void> | void;
+  onResumeDownloads: () => Promise<void> | void;
 }) {
   const [pendingRemove, setPendingRemove] = useState<ModelState | null>(null);
   const [rerunning, setRerunning] = useState(false);
+  const paused = Boolean(setup.backgroundDownloadsPaused);
   const trio = recommendedModels(models, setup);
   const library = otherModels(models, setup);
   const memoryGB = setup.hardware?.totalMemoryGB ?? 0;
@@ -212,7 +291,7 @@ function ModelsTab({
     }
   };
 
-  const rowProps = { memoryGB, onCancel, onDownload, onRemove: setPendingRemove };
+  const rowProps = { memoryGB, onCancel, onDownload, onRemove: setPendingRemove, paused };
 
   return (
     <div className="space-y-7">
@@ -221,6 +300,10 @@ function ModelsTab({
           description="Cloudless picked these to suit this computer. Switch between them any time from the message box."
           title="Chosen for this computer"
         />
+        {(setup.backgroundDownloadsActive ||
+          (paused && trio.some((model) => !isInstalled(model) && !isInProgress(model)))) && (
+          <BackgroundDownloads onPause={onPauseDownloads} onResume={onResumeDownloads} paused={paused} />
+        )}
         <Card>
           <ul className="divide-y">
             {trio.map((model) => (
@@ -267,8 +350,8 @@ function ModelsTab({
               </p>
             )}
           </div>
-          <div className="flex items-center gap-3 px-3.5 py-3">
-            <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-3 px-3.5 py-3 narrow:flex-wrap">
+            <div className="min-w-0 flex-1 narrow:basis-full">
               <p className="text-foreground text-sm">Run setup again</p>
               <p className="text-muted-foreground text-xs leading-relaxed">
                 Checks this computer again and fetches the best models for it.
@@ -656,6 +739,8 @@ export interface SettingsModalProps {
   onCancelDownload: (modelId: string) => void;
   onDeleteModel: (modelId: string) => Promise<void> | void;
   onRerunSetup: () => Promise<void> | void;
+  onPauseDownloads: () => Promise<void> | void;
+  onResumeDownloads: () => Promise<void> | void;
 }
 
 export function SettingsModal({
@@ -671,8 +756,12 @@ export function SettingsModal({
   onCancelDownload,
   onDeleteModel,
   onRerunSetup,
+  onPauseDownloads,
+  onResumeDownloads,
 }: SettingsModalProps) {
   const current = TABS.find((entry) => entry.id === tab) ?? TABS[0];
+  // In a narrow window the sections sit in a row along the top, leaving the full width for content.
+  const narrow = useIsNarrow();
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -682,21 +771,23 @@ export function SettingsModal({
         closeButtonSize="icon-sm"
       >
         <Tabs.Root
-          className="flex min-h-0 flex-1"
+          className="flex min-h-0 flex-1 narrow:flex-col"
           onValueChange={(value) => onTabChange(value as SettingsTab)}
-          orientation="vertical"
+          orientation={narrow ? "horizontal" : "vertical"}
           value={tab}
         >
-          <div className="flex w-48 shrink-0 flex-col border-r bg-sidebar px-2.5 py-4">
-            <DialogTitle className="px-2.5 pb-3 text-base tracking-[-0.015em]">Settings</DialogTitle>
+          <div className="flex w-48 shrink-0 flex-col border-r bg-sidebar px-2.5 py-4 narrow:w-full narrow:border-r-0 narrow:border-b narrow:px-3 narrow:pt-3 narrow:pb-2.5">
+            <DialogTitle className="px-2.5 pb-3 text-base tracking-[-0.015em] narrow:px-1 narrow:pb-2.5">
+              Settings
+            </DialogTitle>
             <DialogDescription className="sr-only">
               Manage models, appearance and details about this computer.
             </DialogDescription>
-            <Tabs.List className="flex flex-col gap-px">
+            <Tabs.List className="flex flex-col gap-px narrow:flex-row narrow:gap-1">
               {TABS.map((entry) => (
                 <Tabs.Tab
                   className={cn(
-                    "flex h-8 items-center gap-2 rounded-lg px-2.5 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+                    "flex h-8 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     entry.id === tab
                       ? "bg-foreground/[0.07] font-medium text-foreground dark:bg-white/[0.08]"
                       : "text-foreground/80 hover:bg-accent hover:text-foreground",
@@ -715,12 +806,12 @@ export function SettingsModal({
           </div>
 
           <div className="flex min-w-0 flex-1 flex-col bg-background">
-            <div className="flex h-13 shrink-0 items-center border-b ps-6 pe-12">
+            <div className="flex h-13 shrink-0 items-center border-b ps-6 pe-12 narrow:hidden">
               <h2 className="font-semibold text-[0.9375rem] text-foreground tracking-[-0.015em]">
                 {current?.label}
               </h2>
             </div>
-            <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-6 py-5">
+            <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-6 py-5 narrow:px-4 narrow:py-4">
               {setup && settings ? (
                 <>
                   <Tabs.Panel className="outline-none" value="models">
@@ -729,7 +820,9 @@ export function SettingsModal({
                       onCancel={onCancelDownload}
                       onDelete={onDeleteModel}
                       onDownload={onDownloadModel}
+                      onPauseDownloads={onPauseDownloads}
                       onRerunSetup={onRerunSetup}
+                      onResumeDownloads={onResumeDownloads}
                       setup={setup}
                     />
                   </Tabs.Panel>

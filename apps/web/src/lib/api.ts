@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  ChatAttachment,
   ChatStreamEvent,
   Conversation,
   ConversationWithMessages,
@@ -281,6 +282,11 @@ export interface SendMessageBody {
   content: string;
   modelId?: string;
   regenerate?: boolean;
+  /** Whether the model thinks before answering. Left out, the server decides from the model. */
+  enableThinking?: boolean;
+  attachments?: ChatAttachment[];
+  /** Rewrites this earlier question and drops everything that came after it. */
+  editMessageId?: string;
 }
 
 export const api = {
@@ -288,6 +294,9 @@ export const api = {
   getSetupStatus: (signal?: AbortSignal) => request<SetupStatus>("/api/setup/status", { signal }),
   startSetup: (force = false) =>
     request<SetupStatus>("/api/setup/start", { method: "POST", body: { force } }),
+  /** Holds the background downloads. What has arrived so far is kept. */
+  pauseSetup: () => request<SetupStatus>("/api/setup/pause", { method: "POST", body: {} }),
+  resumeSetup: () => request<SetupStatus>("/api/setup/resume", { method: "POST", body: {} }),
 
   // Models
   listModels: (signal?: AbortSignal) => request<ModelState[]>("/api/models", { signal }),
@@ -324,6 +333,16 @@ export const api = {
       method: "POST",
       body: {},
     }),
+
+  /** The whole conversation as Markdown, ready to save as a file. */
+  exportConversation: async (conversationId: string, signal?: AbortSignal) => {
+    const response = await open(`/api/conversations/${id(conversationId)}/export`, {
+      headers: { Accept: "text/markdown" },
+      signal,
+    });
+    const filename = /filename="([a-z0-9_-]+\.md)"/i.exec(response.headers.get("content-disposition") ?? "")?.[1];
+    return { markdown: await response.text(), filename };
+  },
 
   /**
    * Sends a message and reports the reply as it is written. Resolves when the stream closes,

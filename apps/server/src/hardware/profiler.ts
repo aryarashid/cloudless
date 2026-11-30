@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { statfs } from "node:fs/promises";
+import { readFile, statfs } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -8,6 +8,17 @@ import type { GpuAcceleration, HardwareProfile, HardwareTier } from "@cloudless/
 
 const execFileAsync = promisify(execFile);
 const GB = 1024 ** 3;
+
+const CONTEXT_CAP_BY_TIER: Record<HardwareTier, number> = {
+  compact: 4096,
+  standard: 8192,
+  performance: 16384,
+  workstation: 32768,
+};
+
+export function effectiveContextLength(contextLength: number, tier: HardwareTier): number {
+  return Math.max(2048, Math.min(contextLength, CONTEXT_CAP_BY_TIER[tier]));
+}
 
 const TIER_LABELS: Record<HardwareTier, string> = {
   compact: "Everyday",
@@ -85,7 +96,18 @@ async function detectAvailableMemoryBytes(totalBytes: number): Promise<number> {
       if (bytes > 0 && bytes <= totalBytes) return bytes;
     }
   }
-  return os.freemem();
+  // os.freemem() on Linux is MemFree, which also ignores reclaimable page cache.
+  if (process.platform === "linux") {
+    try {
+      const meminfo = await readFile("/proc/meminfo", "utf8");
+      const kb = Number(/^MemAvailable:\s+(\d+)\s*kB/m.exec(meminfo)?.[1] ?? 0);
+      const bytes = kb * 1024;
+      if (bytes > 0 && bytes <= totalBytes) return bytes;
+    } catch {
+      // fall back below
+    }
+  }
+  return Math.min(os.freemem(), totalBytes);
 }
 
 function nearestExistingDir(target: string): string {
@@ -101,7 +123,8 @@ function nearestExistingDir(target: string): string {
 export async function getFreeDiskBytes(dir: string): Promise<number> {
   try {
     const stats = await statfs(nearestExistingDir(dir));
-    return Number(stats.bavail) * Number(stats.bsize);
+    const bytes = Number(stats.bavail) * Number(stats.bsize);
+    return Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
   } catch {
     return 0;
   }
@@ -138,7 +161,9 @@ async function detectGpu(
       ?.split(/\r?\n/)
       .map((line) => line.trim())
       .find((line) => line && !/basic display|remote/i.test(line));
-    if (name && /radeon|nvidia|geforce|arc|iris xe/i.test(name)) {
+    // Word boundaries: a bare "arc" would also match names like "Search" or "Parcel".
+    // Windows names it "Intel(R) Iris(R) Xe Graphics".
+    if (name && /\b(radeon|nvidia|geforce|arc|iris(\(r\))?\s*xe)\b/i.test(name)) {
       return { gpuAcceleration: "vulkan", gpuName: name };
     }
   }

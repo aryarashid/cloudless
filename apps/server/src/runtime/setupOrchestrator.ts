@@ -6,13 +6,14 @@ import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engine
 type DownloadOutcome = "installed" | "error" | "cancelled";
 
 const READY_DETAIL = "Everything runs privately on this computer.";
+const PAUSED_DETAIL = "Background downloads are paused. Resume them any time.";
 
 /**
  * Zero-touch first run:
  *   1. make sure llama-server exists (download it if needed)
  *   2. if no model is installed, download the Fast model first
  *   3. load it and open chat
- *   4. quietly download the rest of the recommended trio
+ *   4. quietly download the rest of the recommended trio (pausable)
  *
  * Emits `setup_update` with a fresh SetupStatus whenever anything changes.
  */
@@ -22,6 +23,10 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
   private completedOnce = false;
   private foregroundModelId: string | null = null;
   private backgroundModelId: string | null = null;
+  private backgroundPass: Promise<void> | null = null;
+  private backgroundPaused = false;
+  /** Bumped on every pause, so a pass can tell its own pause from a user's cancel. */
+  private pauseGeneration = 0;
 
   constructor(
     private readonly hardware: HardwareProfile,
@@ -41,6 +46,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
       recommendedModelIds: [],
       readyForChat: false,
       backgroundDownloadsActive: false,
+      backgroundDownloadsPaused: false,
       activeModelId: runtime.getActiveModelId(),
       loadingModelId: runtime.getLoadingModelId(),
       headline: "Getting things ready",
@@ -73,7 +79,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
 
   startAutoSetup(options: { force?: boolean } = {}): Promise<void> {
     if (this.running) return this.running;
-    if (this.completedOnce && !options.force && this.status.phase !== "error") {
+    if (this.completedOnce && !options.force && this.getStatus().readyForChat && this.status.phase !== "error") {
       return Promise.resolve();
     }
     this.running = this.run().finally(() => {
@@ -82,10 +88,45 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     return this.running;
   }
 
+  /**
+   * Pauses the background trio downloads. The in-flight one keeps its `.part`
+   * file, and no further queued model starts until resumeBackgroundDownloads().
+   * The first-model download during setup is not affected.
+   */
+  pauseBackgroundDownloads(): void {
+    if (!this.backgroundPaused) {
+      this.backgroundPaused = true;
+      this.pauseGeneration += 1;
+    }
+    const inFlight = this.backgroundModelId;
+    if (inFlight) this.modelManager.pauseDownload?.(inFlight);
+    this.update({
+      backgroundDownloadsPaused: true,
+      backgroundDownloadsActive: false,
+      ...(this.status.phase === "ready" ? { detail: PAUSED_DETAIL } : {}),
+    });
+  }
+
+  /** Resumes the remaining recommended models, continuing any `.part` from its last byte. */
+  resumeBackgroundDownloads(): void {
+    const wasPaused = this.backgroundPaused;
+    this.backgroundPaused = false;
+    this.update({ backgroundDownloadsPaused: false });
+    if (this.status.phase === "ready" && this.status.detail === PAUSED_DETAIL) {
+      this.update({ detail: READY_DETAIL });
+    }
+    // Before chat is ready, run() starts the pass itself once it gets there.
+    // Without a prior pause (say after a relaunch) this still picks up any
+    // unfinished recommended models; the pass is single-flight.
+    if (this.status.phase === "ready" && (wasPaused || this.completedOnce)) {
+      void this.startBackgroundPass();
+    }
+  }
+
   /* --------------------------------------------------------------------- */
 
   private async run(): Promise<void> {
-    this.update({ phase: "detecting", error: null, headline: "Getting things ready", detail: "Checking your computer" });
+    this.update({ phase: "detecting", readyForChat: this.getStatus().readyForChat, error: null, headline: "Getting things ready", detail: "Checking your computer" });
 
     const recommended = this.modelManager.getRecommendedModels();
     this.update({ recommendedModelIds: recommended.map((m) => m.definition.id) });
@@ -114,7 +155,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     if (!hadModelOnBoot) {
       const first = recommended[0];
       if (!first) {
-        this.fail(new Error("No model fits this computer."), "No model fits the free space on this computer.");
+        this.fail(new Error("No model fits this computer."), "This computer does not have enough memory for a supported model.");
         return;
       }
       this.foregroundModelId = first.definition.id;
@@ -126,9 +167,16 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
       const outcome = await this.downloadAndWait(first.definition.id);
       this.foregroundModelId = null;
       if (outcome !== "installed") {
-        const message =
-          this.modelManager.getModel(first.definition.id)?.error ?? "The download didn't finish.";
-        this.fail(new Error(message), message);
+        const model = this.modelManager.getModel(first.definition.id);
+        let message = model?.error ?? "The download didn't finish.";
+        if (outcome === "cancelled") {
+          // Paused or cancelled from the model list. Try again resumes from the `.part`.
+          message =
+            (model?.downloadedBytes ?? 0) > 0
+              ? "The download was paused. Choose Try again to pick up where it left off."
+              : "The download was stopped. Choose Try again to start it.";
+        }
+        this.fail(new Error(message), message, outcome === "cancelled" ? "Download paused" : undefined);
         return;
       }
       installed = this.modelManager.getInstalledModels();
@@ -155,26 +203,65 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
       this.markReady();
     }
 
-    // 4. The rest of the trio, quietly
-    const remaining = this.modelManager
-      .getRecommendedModels()
-      .filter((m) => m.status !== "installed");
-    if (remaining.length > 0) {
-      this.update({ backgroundDownloadsActive: true });
-      for (const model of remaining) {
-        this.backgroundModelId = model.definition.id;
-        this.update({ detail: backgroundDetail(model) });
-        await this.downloadAndWait(model.definition.id);
-      }
-      this.backgroundModelId = null;
-      this.update({ backgroundDownloadsActive: false, detail: READY_DETAIL });
-    }
+    // 4. The rest of the trio, quietly. A pause ends this pass (so a later
+    // force retry is never stuck behind it); resume starts a fresh one.
+    await this.startBackgroundPass();
 
     this.completedOnce = true;
+    // A paused pass is not "complete": the pause lasts this session only, so
+    // the next launch picks the remaining downloads up again, as it does after
+    // quitting mid-download.
+    if (!this.backgroundPaused) this.notifyComplete();
+  }
+
+  private notifyComplete(): void {
     try {
       this.onAutoSetupComplete?.();
     } catch {
       // the callback's own problem
+    }
+  }
+
+  private startBackgroundPass(): Promise<void> {
+    if (this.backgroundPass) return this.backgroundPass;
+    if (this.backgroundPaused) return Promise.resolve();
+    this.backgroundPass = this.runBackgroundPass().finally(() => {
+      this.backgroundPass = null;
+    });
+    return this.backgroundPass;
+  }
+
+  private async runBackgroundPass(): Promise<void> {
+    // Models the user cancelled, or that failed, are left alone for this pass
+    // so the loop always ends. A force retry gives them another go.
+    const skipped = new Set<string>();
+    try {
+      for (;;) {
+        if (this.backgroundPaused) break;
+        const next = this.modelManager
+          .getRecommendedModels()
+          .find((m) => m.status !== "installed" && !skipped.has(m.definition.id));
+        if (!next) break;
+        const id = next.definition.id;
+        this.backgroundModelId = id;
+        this.update({ backgroundDownloadsActive: true, detail: backgroundDetail(next) });
+        const generation = this.pauseGeneration;
+        const outcome = await this.downloadAndWait(id);
+        if (outcome === "installed") continue;
+        // Stopped by our own pause (possibly already resumed): the loop top decides.
+        if (outcome === "cancelled" && generation !== this.pauseGeneration) continue;
+        skipped.add(id);
+      }
+      // A pass resumed after setup finished completes setup when it runs dry.
+      if (!this.backgroundPaused && this.completedOnce) this.notifyComplete();
+    } finally {
+      this.backgroundModelId = null;
+      this.update({
+        backgroundDownloadsActive: false,
+        ...(this.status.phase === "ready"
+          ? { detail: this.backgroundPaused ? PAUSED_DETAIL : READY_DETAIL }
+          : {}),
+      });
     }
   }
 
@@ -197,11 +284,11 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     });
   }
 
-  private fail(error: unknown, friendly: string): void {
+  private fail(error: unknown, friendly: string, headline = "Something went wrong"): void {
     const raw = error instanceof Error ? error.message : String(error);
     this.update({
       phase: "error",
-      headline: "Something went wrong",
+      headline,
       detail: friendly,
       error: raw || friendly,
       backgroundDownloadsActive: false,

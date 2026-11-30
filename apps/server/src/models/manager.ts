@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
-import { createWriteStream } from "node:fs";
-import { mkdir, readdir, rename, rm, stat, truncate } from "node:fs/promises";
+import { createWriteStream, rmSync } from "node:fs";
+import { mkdir, open, readdir, rename, rm, stat, truncate, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -16,11 +16,18 @@ const PROGRESS_THROTTLE_MS = 150;
 const INSTALLED_MIN_RATIO = 0.9;
 const DISK_SAFETY_BYTES = 512 * 1024 ** 2;
 const MAX_NETWORK_RETRIES = 4;
+/** No bytes for this long (headers included) counts as a dropped connection. */
+const STALL_TIMEOUT_MS = 45_000;
 const USER_AGENT = "Cloudless/1.0 (local model downloader)";
+
+type StopMode = "pause" | "cancel";
 
 interface ActiveDownload {
   controller: AbortController;
-  cancelled: boolean;
+  /** Why the download was aborted: pause keeps the `.part`, cancel deletes it. */
+  stopMode: StopMode | null;
+  /** Set when Download/Resume is pressed while a pause is still winding down. */
+  restartAfter: boolean;
   promise: Promise<void>;
 }
 
@@ -32,6 +39,27 @@ class DownloadCancelled extends Error {
 
 class FatalDownloadError extends Error {}
 
+const GGUF_MAGIC = Buffer.from("GGUF", "ascii"); // 0x47 0x47 0x55 0x46
+
+/**
+ * True when the file is readable, at least 4 bytes long and starts with the
+ * GGUF magic. Catches HTML error pages, captive-portal pages and empty or
+ * foreign files saved under a model's name.
+ */
+export async function verifyGgufHeader(filePath: string): Promise<boolean> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(filePath, "r");
+    const header = Buffer.alloc(GGUF_MAGIC.length);
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    return bytesRead === GGUF_MAGIC.length && header.equals(GGUF_MAGIC);
+  } catch {
+    return false;
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
 async function fileSize(filePath: string): Promise<number> {
   try {
     const info = await stat(filePath);
@@ -41,9 +69,16 @@ async function fileSize(filePath: string): Promise<number> {
   }
 }
 
-function parseTotalFromContentRange(header: string | null): number | null {
-  const match = header ? /\/(\d+)\s*$/.exec(header) : null;
-  return match ? Number(match[1]) : null;
+/** Download progress on one scale: 0..0.999 while partial, 1 only once complete. */
+function partialProgress(bytes: number, total: number): number {
+  if (!(total > 0) || !(bytes > 0)) return 0;
+  return Math.min(bytes / total, 0.999);
+}
+
+function parseContentRange(header: string | null): { start: number | null; total: number | null } {
+  const match = header ? /bytes\s+(\d+)-\d+\/(\d+|\*)/i.exec(header) : null;
+  if (!match) return { start: null, total: null };
+  return { start: Number(match[1]), total: match[2] === "*" ? null : Number(match[2]) };
 }
 
 function isAbortError(error: unknown): boolean {
@@ -55,15 +90,19 @@ function isAbortError(error: unknown): boolean {
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        reject(new DownloadCancelled());
-      },
-      { once: true },
-    );
+    if (signal.aborted) {
+      reject(new DownloadCancelled());
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DownloadCancelled());
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -72,6 +111,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private readonly downloads = new Map<string, ActiveDownload>();
   private readonly lastEmit = new Map<string, number>();
   private initialized = false;
+  private initPromise: Promise<void> | null = null;
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -105,7 +145,15 @@ export class ModelManager extends EventEmitter implements IModelManager {
     return `${this.finalPath(definition)}.part`;
   }
 
-  async initialize(): Promise<void> {
+  initialize(): Promise<void> {
+    // Concurrent callers (boot plus a first startDownload) share one scan.
+    this.initPromise ??= this.scanModelsDir().finally(() => {
+      this.initPromise = null;
+    });
+    return this.initPromise;
+  }
+
+  private async scanModelsDir(): Promise<void> {
     await mkdir(this.paths.modelsDir, { recursive: true });
     let entries: string[] = [];
     try {
@@ -117,35 +165,51 @@ export class ModelManager extends EventEmitter implements IModelManager {
     let bytesOnDisk = 0;
 
     for (const state of this.states.values()) {
-      if (this.downloads.has(state.definition.id)) continue;
       const { definition } = state;
       const finalPath = this.finalPath(definition);
       const partPath = this.partPath(definition);
       const finalBytes = present.has(definition.hfFile) ? await fileSize(finalPath) : 0;
-      const partBytes = present.has(`${definition.hfFile}.part`) ? await fileSize(partPath) : 0;
+      let partBytes = present.has(`${definition.hfFile}.part`) ? await fileSize(partPath) : 0;
+      if (this.downloads.has(definition.id)) {
+        bytesOnDisk += Math.max(finalBytes, partBytes);
+        continue;
+      }
 
-      if (finalBytes >= definition.sizeBytes * INSTALLED_MIN_RATIO) {
+      if (
+        finalBytes >= definition.sizeBytes * INSTALLED_MIN_RATIO &&
+        (await verifyGgufHeader(finalPath))
+      ) {
         bytesOnDisk += finalBytes;
         Object.assign(state, {
           status: "installed",
           downloadedBytes: finalBytes,
           totalBytes: finalBytes,
           progress: 1,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
           localPath: finalPath,
           error: null,
         } satisfies Partial<ModelState>);
         continue;
       }
       if (finalBytes > 0) {
-        // A truncated file with the final name is not trustworthy. Remove it.
+        // Truncated, or not a GGUF at all (an HTML error page, say). Never load it.
         await rm(finalPath, { force: true });
+      }
+      if (partBytes > 0 && !(await verifyGgufHeader(partPath))) {
+        // Resuming would append gigabytes to garbage. Start that model over.
+        await rm(partPath, { force: true });
+        partBytes = 0;
       }
       bytesOnDisk += partBytes;
       Object.assign(state, {
         status: "not_installed",
         downloadedBytes: partBytes,
         totalBytes: definition.sizeBytes,
-        progress: Math.min(partBytes / definition.sizeBytes, 0.999),
+        progress: partialProgress(partBytes, definition.sizeBytes),
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        error: null,
         localPath: null,
       } satisfies Partial<ModelState>);
     }
@@ -212,19 +276,27 @@ export class ModelManager extends EventEmitter implements IModelManager {
   }
 
   /**
-   * Starts (or resumes) a download and resolves as soon as it is under way.
-   * Listen for `model_update` to follow it to `installed` or `error`.
+   * Starts (or resumes from the `.part` file) a download and resolves as soon
+   * as it is under way. Listen for `model_update` to follow it to `installed`
+   * or `error`. Calling it again while a download runs is a no-op.
    */
   async startDownload(modelId: string): Promise<ModelState> {
     const state = this.states.get(modelId);
     if (!state) throw new Error(`Unknown model: ${modelId}`);
     if (!this.initialized) await this.initialize();
-    if (state.status === "installed" || this.downloads.has(modelId)) return { ...state };
+    if (state.status === "installed") return { ...state };
+    const existing = this.downloads.get(modelId);
+    if (existing) {
+      // A pause or cancel is still winding down. Start again once it has, so
+      // a quick Pause -> Resume click is never lost.
+      if (existing.stopMode !== null) existing.restartAfter = true;
+      return { ...state };
+    }
 
-    const controller = new AbortController();
     const download: ActiveDownload = {
-      controller,
-      cancelled: false,
+      controller: new AbortController(),
+      stopMode: null,
+      restartAfter: false,
       promise: Promise.resolve(),
     };
     this.downloads.set(modelId, download);
@@ -234,26 +306,68 @@ export class ModelManager extends EventEmitter implements IModelManager {
       speedBytesPerSec: 0,
       etaSeconds: null,
     });
-    download.promise = this.runDownload(state, download).finally(() => {
-      if (this.downloads.get(modelId) === download) this.downloads.delete(modelId);
-    });
+    download.promise = this.runDownload(state, download)
+      .catch(
+        (error: unknown): Partial<ModelState> => ({
+          status: "error",
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          error: friendlyError(error instanceof Error ? error.message : String(error)),
+        }),
+      )
+      .then((terminal) => {
+        // Leave the map before announcing the outcome, so a listener that
+        // starts this model again on that event is not swallowed.
+        if (this.downloads.get(modelId) === download) this.downloads.delete(modelId);
+        this.update(state, terminal);
+        if (download.restartAfter && state.status !== "installed") {
+          void this.startDownload(modelId).catch(() => undefined);
+        }
+      });
     return { ...state };
   }
 
-  cancelDownload(modelId: string): void {
+  /** Stops the transfer but keeps the `.part` file, so Resume continues from the same byte. */
+  pauseDownload(modelId: string): void {
     const download = this.downloads.get(modelId);
     if (!download) return;
-    download.cancelled = true;
+    if (download.stopMode !== "cancel") download.stopMode = "pause";
+    download.restartAfter = false;
     download.controller.abort();
+  }
+
+  /** Stops the transfer and deletes the `.part` file. Also discards a paused download's bytes. */
+  async cancelDownload(modelId: string): Promise<void> {
+    const download = this.downloads.get(modelId);
+    if (download) {
+      download.stopMode = "cancel";
+      download.restartAfter = false;
+      download.controller.abort();
+      await download.promise;
+      return;
+    }
+    const state = this.states.get(modelId);
+    if (!state || state.status === "installed" || !state.downloadedBytes) return;
+    // Remove the paused file before another request can start resuming it.
+    rmSync(this.partPath(state.definition), { force: true });
+    this.update(state, {
+      status: "not_installed",
+      downloadedBytes: 0,
+      totalBytes: state.definition.sizeBytes,
+      progress: 0,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      error: null,
+    });
   }
 
   async deleteModel(modelId: string): Promise<void> {
     const state = this.states.get(modelId);
     if (!state) throw new Error(`Unknown model: ${modelId}`);
-    const download = this.downloads.get(modelId);
-    if (download) {
-      this.cancelDownload(modelId);
-      await download.promise.catch(() => undefined);
+    // Loop: a Download click during the cancel can start a fresh download,
+    // which must not keep writing into files we are about to remove.
+    for (let download = this.downloads.get(modelId); download; download = this.downloads.get(modelId)) {
+      await this.cancelDownload(modelId);
     }
     const finalPath = this.finalPath(state.definition);
     const partPath = this.partPath(state.definition);
@@ -276,160 +390,220 @@ export class ModelManager extends EventEmitter implements IModelManager {
     });
   }
 
-  private async runDownload(state: ModelState, download: ActiveDownload): Promise<void> {
+  /** Runs the download with retries and returns the terminal state patch. */
+  private async runDownload(
+    state: ModelState,
+    download: ActiveDownload,
+  ): Promise<Partial<ModelState>> {
     const { definition } = state;
     const { signal } = download.controller;
+    const partPath = this.partPath(definition);
     let attempt = 0;
-    let lastPartBytes = await fileSize(this.partPath(definition));
+    let lastPartBytes = await fileSize(partPath);
     for (;;) {
+      if (signal.aborted) return this.stoppedPatch(state, download);
       try {
-        await this.downloadOnce(state, signal);
-        return;
+        const finalPath = await this.downloadOnce(state, signal);
+        return {
+          status: "installed",
+          localPath: finalPath,
+          progress: 1,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          error: null,
+        };
       } catch (error) {
-        if (download.cancelled || error instanceof DownloadCancelled || signal.aborted) {
-          await rm(this.partPath(definition), { force: true });
-          this.update(state, {
-            status: "not_installed",
-            downloadedBytes: 0,
-            progress: 0,
-            speedBytesPerSec: 0,
-            etaSeconds: null,
-            error: null,
-          });
-          return;
+        if (signal.aborted || error instanceof DownloadCancelled) {
+          return this.stoppedPatch(state, download);
         }
         // A drop after real progress starts a fresh retry budget, so a long
         // download on a flaky connection keeps going.
-        const partBytes = await fileSize(this.partPath(definition));
+        const partBytes = await fileSize(partPath);
         if (partBytes > lastPartBytes) attempt = 0;
         lastPartBytes = partBytes;
         attempt += 1;
         const message = error instanceof Error ? error.message : String(error);
-        if (error instanceof FatalDownloadError || attempt > MAX_NETWORK_RETRIES) {
-          this.update(state, {
+        const diskFull = (error as { code?: string } | null)?.code === "ENOSPC";
+        if (error instanceof FatalDownloadError || diskFull || attempt > MAX_NETWORK_RETRIES) {
+          return {
             status: "error",
+            downloadedBytes: partBytes,
+            progress: partialProgress(partBytes, state.totalBytes || definition.sizeBytes),
             speedBytesPerSec: 0,
             etaSeconds: null,
-            error: friendlyError(message),
-          });
-          return;
+            error: friendlyError(diskFull ? "ENOSPC" : message),
+          };
         }
         // Transient failure: wait and resume from the partial file.
         this.update(state, { speedBytesPerSec: 0, etaSeconds: null });
         try {
           await sleep(Math.min(1000 * 2 ** (attempt - 1), 15000), signal);
         } catch {
-          continue; // the abort is handled at the top of the loop
+          // aborted while waiting; handled at the top of the loop
         }
       }
     }
   }
 
-  private async downloadOnce(state: ModelState, signal: AbortSignal): Promise<void> {
+  /** State after a pause (keep the `.part`) or a cancel (delete it). */
+  private async stoppedPatch(
+    state: ModelState,
+    download: ActiveDownload,
+  ): Promise<Partial<ModelState>> {
+    const { definition } = state;
+    const partPath = this.partPath(definition);
+    const idle = { status: "not_installed", speedBytesPerSec: 0, etaSeconds: null, error: null } as const;
+    if (download.stopMode === "pause") {
+      // Read the bytes from disk, not the in-memory counter: that is where Resume starts.
+      const bytes = await fileSize(partPath);
+      const total = state.totalBytes > 0 ? state.totalBytes : definition.sizeBytes;
+      if (download.stopMode === "pause") {
+        return { ...idle, downloadedBytes: bytes, totalBytes: total, progress: partialProgress(bytes, total) };
+      }
+    }
+    await rm(partPath, { force: true });
+    return { ...idle, downloadedBytes: 0, totalBytes: definition.sizeBytes, progress: 0 };
+  }
+
+  /** One HTTP attempt. Resolves with the installed file path. */
+  private async downloadOnce(state: ModelState, signal: AbortSignal): Promise<string> {
     const { definition } = state;
     const partPath = this.partPath(definition);
     const finalPath = this.finalPath(definition);
     await mkdir(this.paths.modelsDir, { recursive: true });
 
-    let offset = await fileSize(partPath);
-    const headers: Record<string, string> = { "User-Agent": USER_AGENT };
-    if (offset > 0) headers.Range = `bytes=${offset}-`;
+    // Per-attempt watchdog: a connection that goes silent is dropped and
+    // retried from the `.part`, instead of hanging forever.
+    const attempt = new AbortController();
+    const attemptSignal = AbortSignal.any([signal, attempt.signal]);
+    let stallTimer: NodeJS.Timeout | undefined;
+    const armStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => attempt.abort(), STALL_TIMEOUT_MS);
+    };
 
-    const response = await fetch(definition.downloadUrl, { headers, redirect: "follow", signal });
-
-    if (response.status === 416) {
-      await response.body?.cancel();
-      // The partial file already covers the whole range.
-      if (offset >= definition.sizeBytes * 0.99) {
-        await this.finalize(state, partPath, finalPath, offset);
-        return;
-      }
-      await rm(partPath, { force: true });
-      throw new Error("Download restarted after a mismatch");
-    }
-    if (response.status !== 200 && response.status !== 206) {
-      await response.body?.cancel();
-      const fatal = response.status === 404 || response.status === 401 || response.status === 403;
-      const err = `Download server replied ${response.status}`;
-      throw fatal ? new FatalDownloadError(err) : new Error(err);
-    }
-    if (!response.body) throw new Error("Download returned no data");
-
+    let written: number;
     let totalBytes: number;
-    if (response.status === 206) {
-      totalBytes =
-        parseTotalFromContentRange(response.headers.get("content-range")) ??
-        offset + Number(response.headers.get("content-length") ?? 0);
-    } else {
-      // The server ignored our range request; start over.
-      if (offset > 0) await truncate(partPath, 0).catch(() => undefined);
-      offset = 0;
-      totalBytes = Number(response.headers.get("content-length") ?? 0);
-    }
-    if (!totalBytes || totalBytes < offset) totalBytes = definition.sizeBytes;
+    try {
+      armStall();
+      let offset = await fileSize(partPath);
+      const headers: Record<string, string> = { "User-Agent": USER_AGENT };
+      if (offset > 0) headers.Range = `bytes=${offset}-`;
 
-    const remaining = totalBytes - offset;
-    const freeBytes = await getFreeDiskBytes(this.paths.modelsDir);
-    if (freeBytes > 0 && freeBytes < remaining + DISK_SAFETY_BYTES) {
-      await response.body.cancel();
-      throw new FatalDownloadError(
-        `Not enough disk space. ${definition.displayName} needs ${formatBytes(
-          remaining + DISK_SAFETY_BYTES,
-        )} free, but only ${formatBytes(freeBytes)} is available.`,
-      );
-    }
+      const response = await fetch(definition.downloadUrl, {
+        headers,
+        redirect: "follow",
+        signal: attemptSignal,
+      });
 
-    let downloaded = offset;
-    const startedAt = Date.now();
-    let windowStart = startedAt;
-    let windowBytes = 0;
-    let speed = 0;
-    this.update(state, {
-      status: "downloading",
-      downloadedBytes: downloaded,
-      totalBytes,
-      progress: totalBytes > 0 ? downloaded / totalBytes : 0,
-      error: null,
-    });
-
-    const counter = new Transform({
-      transform: (chunk: Buffer, _encoding, callback) => {
-        downloaded += chunk.length;
-        windowBytes += chunk.length;
-        const now = Date.now();
-        const elapsed = now - windowStart;
-        if (elapsed >= 500) {
-          const instant = (windowBytes * 1000) / elapsed;
-          speed = speed === 0 ? instant : speed * 0.7 + instant * 0.3;
-          windowStart = now;
-          windowBytes = 0;
+      if (response.status === 416) {
+        await response.body?.cancel().catch(() => undefined);
+        // The partial file already covers the whole range.
+        if (offset >= definition.sizeBytes * 0.99) {
+          clearTimeout(stallTimer);
+          await this.finalize(state, partPath, finalPath, offset, signal);
+          return finalPath;
         }
-        const left = totalBytes - downloaded;
-        this.update(
-          state,
-          {
-            downloadedBytes: downloaded,
-            progress: Math.min(downloaded / totalBytes, 0.999),
-            speedBytesPerSec: Math.round(speed),
-            etaSeconds: speed > 0 ? Math.max(0, Math.round(left / speed)) : null,
-          },
-          true,
-        );
-        callback(null, chunk);
-      },
-    });
+        await rm(partPath, { force: true });
+        throw new Error("Download restarted after a mismatch");
+      }
+      if (response.status !== 200 && response.status !== 206) {
+        await response.body?.cancel().catch(() => undefined);
+        const fatal = response.status === 404 || response.status === 401 || response.status === 403;
+        const err = `Download server replied ${response.status}`;
+        throw fatal ? new FatalDownloadError(err) : new Error(err);
+      }
+      if (!response.body) throw new Error("Download returned no data");
+      if (/text\/html/i.test(response.headers.get("content-type") ?? "")) {
+        // Captive portals and error pages answer 200 with HTML. Don't save it as a model.
+        await response.body.cancel().catch(() => undefined);
+        throw new Error("The download server sent a web page instead of the model file");
+      }
 
-    await pipeline(
-      Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>),
-      counter,
-      createWriteStream(partPath, { flags: offset > 0 ? "a" : "w" }),
-      { signal },
-    ).catch((error: unknown) => {
+      if (response.status === 206) {
+        const range = parseContentRange(response.headers.get("content-range"));
+        if (range.start !== null && range.start !== offset) {
+          await response.body.cancel().catch(() => undefined);
+          await rm(partPath, { force: true });
+          throw new Error("Download restarted after a range mismatch");
+        }
+        totalBytes = range.total ?? offset + Number(response.headers.get("content-length") ?? 0);
+      } else {
+        // The server ignored our range request; start over.
+        if (offset > 0) await truncate(partPath, 0).catch(() => undefined);
+        offset = 0;
+        totalBytes = Number(response.headers.get("content-length") ?? 0);
+      }
+      if (!totalBytes || totalBytes < offset) totalBytes = definition.sizeBytes;
+
+      const remaining = totalBytes - offset;
+      const freeBytes = await getFreeDiskBytes(this.paths.modelsDir);
+      if (freeBytes > 0 && freeBytes < remaining + DISK_SAFETY_BYTES) {
+        await response.body.cancel().catch(() => undefined);
+        throw new FatalDownloadError(
+          `Not enough disk space. ${definition.displayName} needs ${formatBytes(
+            remaining + DISK_SAFETY_BYTES,
+          )} free, but only ${formatBytes(freeBytes)} is available.`,
+        );
+      }
+
+      let downloaded = offset;
+      let windowStart = Date.now();
+      let windowBytes = 0;
+      let speed = 0;
+      const total = totalBytes;
+      this.update(state, {
+        status: "downloading",
+        downloadedBytes: downloaded,
+        totalBytes: total,
+        progress: partialProgress(downloaded, total),
+        error: null,
+      });
+
+      const counter = new Transform({
+        transform: (chunk: Buffer, _encoding, callback) => {
+          armStall();
+          downloaded += chunk.length;
+          windowBytes += chunk.length;
+          const now = Date.now();
+          const elapsed = now - windowStart;
+          if (elapsed >= 500) {
+            const instant = (windowBytes * 1000) / elapsed;
+            speed = speed === 0 ? instant : speed * 0.7 + instant * 0.3;
+            windowStart = now;
+            windowBytes = 0;
+          }
+          const left = total - downloaded;
+          this.update(
+            state,
+            {
+              downloadedBytes: downloaded,
+              progress: partialProgress(downloaded, total),
+              speedBytesPerSec: Math.round(speed),
+              etaSeconds: speed > 0 ? Math.max(0, Math.round(left / speed)) : null,
+            },
+            true,
+          );
+          callback(null, chunk);
+        },
+      });
+
+      await pipeline(
+        Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>),
+        counter,
+        createWriteStream(partPath, { flags: offset > 0 ? "a" : "w" }),
+        { signal: attemptSignal },
+      );
+      written = await fileSize(partPath);
+    } catch (error) {
+      if (signal.aborted) throw new DownloadCancelled();
+      if (attempt.signal.aborted) throw new Error("The connection stalled");
       if (isAbortError(error)) throw new DownloadCancelled();
       throw error;
-    });
+    } finally {
+      clearTimeout(stallTimer);
+    }
 
-    const written = await fileSize(partPath);
     if (written < totalBytes) {
       throw new Error(`Connection dropped at ${formatBytes(written)} of ${formatBytes(totalBytes)}`);
     }
@@ -437,14 +611,17 @@ export class ModelManager extends EventEmitter implements IModelManager {
       await rm(partPath, { force: true });
       throw new Error("Downloaded file was larger than expected; restarting");
     }
-    await this.finalize(state, partPath, finalPath, written);
+    await this.finalize(state, partPath, finalPath, written, signal);
+    return finalPath;
   }
 
+  /** Checks the finished `.part` and moves it into place. The caller announces `installed`. */
   private async finalize(
     state: ModelState,
     partPath: string,
     finalPath: string,
     size: number,
+    signal: AbortSignal,
   ): Promise<void> {
     this.update(state, {
       status: "verifying",
@@ -458,8 +635,14 @@ export class ModelManager extends EventEmitter implements IModelManager {
       await rm(partPath, { force: true });
       throw new FatalDownloadError("The downloaded file looks incomplete. Please try again.");
     }
+    if (!(await verifyGgufHeader(partPath))) {
+      await rm(partPath, { force: true });
+      throw new FatalDownloadError(
+        "The downloaded file isn't a valid model. Please try the download again.",
+      );
+    }
+    if (signal.aborted) throw new DownloadCancelled();
     await rename(partPath, finalPath);
-    this.update(state, { status: "installed", localPath: finalPath, error: null });
   }
 
   private update(state: ModelState, patch: Partial<ModelState>, throttle = false): void {

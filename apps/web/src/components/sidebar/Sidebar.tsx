@@ -1,18 +1,21 @@
 import type { Conversation, ModelState, SetupStatus } from "@cloudless/shared";
 import {
   EllipsisIcon,
+  FileDownIcon,
   LockIcon,
   PanelLeftIcon,
+  PauseIcon,
   PencilLineIcon,
   PinIcon,
   PinOffIcon,
+  PlayIcon,
   SearchIcon,
   SettingsIcon,
   SquarePenIcon,
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 
 import { CloudlessWordmark } from "~/components/brand/CloudlessMark";
 import {
@@ -29,7 +32,15 @@ import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "~/components/ui/menu";
 import { ProgressBar } from "~/components/ui/progress";
-import { activeDownload, downloadFraction, modelLabel, percentLabel, recommendedModels } from "~/lib/models";
+import {
+  activeDownload,
+  downloadFraction,
+  isInProgress,
+  isInstalled,
+  modelLabel,
+  percentLabel,
+  recommendedModels,
+} from "~/lib/models";
 import { cn, isMacDesktop, shortcutLabel, TRAFFIC_LIGHT_INSET } from "~/lib/utils";
 
 export const SIDEBAR_WIDTH = 268;
@@ -143,6 +154,7 @@ function ConversationRow({
   onRename,
   onCancelRename,
   onTogglePin,
+  onExport,
   onRequestDelete,
 }: {
   conversation: Conversation;
@@ -154,6 +166,7 @@ function ConversationRow({
   onRename: (title: string) => void;
   onCancelRename: () => void;
   onTogglePin: () => void;
+  onExport: () => void;
   onRequestDelete: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -199,7 +212,7 @@ function ConversationRow({
         >
           <EllipsisIcon className="size-4" />
         </MenuTrigger>
-        <MenuPopup align="start" className="min-w-40" side="bottom">
+        <MenuPopup align="start" className="min-w-44" side="bottom">
           <MenuItem onClick={onStartRename}>
             <PencilLineIcon />
             Rename
@@ -207,6 +220,10 @@ function ConversationRow({
           <MenuItem onClick={onTogglePin}>
             {conversation.pinned ? <PinOffIcon /> : <PinIcon />}
             {conversation.pinned ? "Unpin" : "Pin"}
+          </MenuItem>
+          <MenuItem onClick={onExport}>
+            <FileDownIcon />
+            Export as Markdown
           </MenuItem>
           <MenuSeparator />
           <MenuItem onClick={onRequestDelete} variant="destructive">
@@ -221,52 +238,118 @@ function ConversationRow({
 
 // ──────────────────────────────── Footer ────────────────────────────────
 
-function Footer({
+const CARD_ACTION =
+  "flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-medium text-xs outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60";
+
+/** The background-setup card: what is downloading, with a way to hold it and carry on later. */
+function DownloadsCard({
   setup,
   models,
-  onOpenSettings,
   onOpenModels,
+  onPause,
+  onResume,
 }: {
   setup: SetupStatus;
   models: ModelState[];
-  onOpenSettings: () => void;
   onOpenModels: () => void;
+  onPause: () => Promise<void> | void;
+  onResume: () => Promise<void> | void;
 }) {
-  const downloading = setup.backgroundDownloadsActive
-    ? (activeDownload(recommendedModels(models, setup)) ?? activeDownload(models))
-    : undefined;
+  const [working, setWorking] = useState(false);
+  const paused = Boolean(setup.backgroundDownloadsPaused);
+  const trio = recommendedModels(models, setup);
+  const downloading =
+    !paused && setup.backgroundDownloadsActive
+      ? (activeDownload(trio) ?? activeDownload(models))
+      : undefined;
+  // While paused nothing is in progress, so show the model that will carry on first.
+  // A model the person started by hand while paused is not waiting on Resume.
+  const held = paused ? trio.filter((model) => !isInstalled(model) && !isInProgress(model)) : [];
+  const waiting = held.find((model) => model.downloadedBytes > 0) ?? held[0];
+
+  // Paused with nothing left to fetch means there is nothing to resume, so the card goes away.
+  if (paused ? !waiting : !downloading) return null;
+
+  const run = async (action: () => Promise<void> | void) => {
+    setWorking(true);
+    try {
+      await action();
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const model = downloading ?? waiting;
+  const fraction = model ? downloadFraction(model) : 0;
 
   return (
-    <div className="flex items-center gap-1.5 border-t px-2.5 py-2.5">
-      {downloading ? (
-        <button
-          className="min-w-0 flex-1 rounded-lg border bg-card px-2.5 py-2 text-left outline-none transition-colors duration-150 hover:border-input focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={onOpenModels}
-          title="See your models"
-          type="button"
-        >
-          <span className="flex items-baseline justify-between gap-2 text-xs">
-            <span className="truncate text-foreground">
-              Setting up <span className="font-medium">{modelLabel(downloading)}</span>
-            </span>
-            <span className="shrink-0 text-muted-foreground tabular-nums">
-              {downloading.status === "queued"
-                ? "Up next"
-                : percentLabel(downloadFraction(downloading))}
-            </span>
+    <div className="mx-2.5 mt-2.5 animate-fade rounded-xl border bg-card px-2.5 pt-2 pb-2.5">
+      <div className="flex items-center gap-1.5">
+        {paused ? (
+          <span className="flex h-5 min-w-0 items-center gap-1 rounded-full bg-foreground/6 ps-1.5 pe-2 font-medium text-[11px] text-muted-foreground">
+            <PauseIcon aria-hidden="true" className="size-3 shrink-0 fill-current" strokeWidth={0} />
+            <span className="truncate">Downloads paused</span>
           </span>
-          <ProgressBar
-            className="mt-2 h-1"
-            label={`Setting up ${modelLabel(downloading)}`}
-            value={downloadFraction(downloading)}
-          />
-        </button>
-      ) : (
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 ps-1.5 text-muted-foreground text-xs">
-          <LockIcon aria-hidden="true" className="size-3 shrink-0" />
-          <span className="truncate">Private · On this device</span>
+        ) : (
+          <button
+            className="min-w-0 flex-1 truncate rounded-md text-left text-foreground text-xs outline-none transition-colors duration-150 hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={onOpenModels}
+            title="See your models"
+            type="button"
+          >
+            Setting up <span className="font-medium">{model ? modelLabel(model) : "your models"}</span>
+          </button>
+        )}
+        {paused ? (
+          <button
+            className={cn(CARD_ACTION, "ms-auto bg-primary-soft text-primary hover:bg-primary/14 dark:hover:bg-primary/20")}
+            disabled={working}
+            onClick={() => void run(onResume)}
+            type="button"
+          >
+            <PlayIcon aria-hidden="true" className="size-3 fill-current" strokeWidth={0} />
+            Resume
+          </button>
+        ) : (
+          <button
+            aria-label="Pause downloads"
+            className={cn(CARD_ACTION, "text-muted-foreground hover:bg-accent hover:text-foreground")}
+            disabled={working}
+            onClick={() => void run(onPause)}
+            type="button"
+          >
+            <PauseIcon aria-hidden="true" className="size-3 fill-current" strokeWidth={0} />
+            Pause
+          </button>
+        )}
+      </div>
+
+      <div className="mt-2 flex items-center gap-2">
+        <ProgressBar
+          className={cn("h-1 flex-1", paused && "[&>div]:bg-foreground/30")}
+          label={model ? `${paused ? "Paused" : "Setting up"} ${modelLabel(model)}` : "Downloads"}
+          value={fraction}
+        />
+        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+          {!paused && model?.status === "queued" ? "Up next" : percentLabel(fraction)}
         </span>
+      </div>
+      {paused && (
+        <p className="mt-1.5 text-[11px] text-secondary-label leading-snug">
+          {model ? `${modelLabel(model)} will carry on from here.` : "Your progress is saved."}
+        </p>
       )}
+    </div>
+  );
+}
+
+function Footer({ onOpenSettings }: { onOpenSettings: () => void }) {
+  return (
+    <div className="flex items-center gap-1.5 px-2.5 py-2">
+      <span className="flex min-w-0 flex-1 items-center gap-1.5 ps-1.5 text-muted-foreground text-xs">
+        <LockIcon aria-hidden="true" className="size-3 shrink-0" />
+        <span className="truncate">Private · On this device</span>
+      </span>
       <IconButton label="Settings" onClick={onOpenSettings} shortcut={shortcutLabel(",")} tooltipSide="top">
         <SettingsIcon />
       </IconButton>
@@ -276,8 +359,15 @@ function Footer({
 
 // ──────────────────────────────── Sidebar ────────────────────────────────
 
+export interface SidebarHandle {
+  focusSearch: () => void;
+}
+
 export interface SidebarProps {
+  ref?: Ref<SidebarHandle>;
   open: boolean;
+  /** The window is narrow, so the sidebar floats over the chat with a backdrop behind it. */
+  overlay: boolean;
   conversations: Conversation[];
   activeId: string | null;
   streamingIds: ReadonlySet<string>;
@@ -291,12 +381,17 @@ export interface SidebarProps {
   onRename: (conversationId: string, title: string) => void;
   onTogglePin: (conversationId: string, pinned: boolean) => void;
   onDelete: (conversationId: string) => Promise<unknown> | void;
+  onExport: (conversation: Conversation) => void;
+  onPauseDownloads: () => Promise<void> | void;
+  onResumeDownloads: () => Promise<void> | void;
   onOpenSettings: () => void;
   onOpenModels: () => void;
 }
 
 export function Sidebar({
+  ref,
   open,
+  overlay,
   conversations,
   activeId,
   streamingIds,
@@ -310,9 +405,19 @@ export function Sidebar({
   onRename,
   onTogglePin,
   onDelete,
+  onExport,
+  onPauseDownloads,
+  onResumeDownloads,
   onOpenSettings,
   onOpenModels,
 }: SidebarProps) {
+  const searchField = useRef<HTMLInputElement>(null);
+  useImperativeHandle(ref, () => ({
+    focusSearch: () => {
+      searchField.current?.focus();
+      searchField.current?.select();
+    },
+  }));
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -333,11 +438,29 @@ export function Sidebar({
   };
 
   return (
+    <>
+      {overlay && (
+        // Drag regions ignore stacking, so the backdrop opts out to stay clickable over the titlebar.
+        <div
+          aria-hidden="true"
+          className={cn(
+            "app-no-drag fixed inset-0 z-30 bg-[var(--overlay)] transition-opacity duration-200 ease-snap",
+            open ? "opacity-100" : "pointer-events-none opacity-0",
+          )}
+          onClick={onToggle}
+        />
+      )}
     <aside
       aria-label="Conversations"
-      className="h-full shrink-0 overflow-hidden transition-[width] duration-200 ease-snap"
+      className={cn(
+        "h-full shrink-0 overflow-hidden ease-snap",
+        overlay
+          ? "fixed inset-y-0 start-0 z-40 transition-[translate,box-shadow] duration-200"
+          : "transition-[width] duration-200",
+        overlay && (open ? "translate-x-0 shadow-dialog" : "-translate-x-full"),
+      )}
       inert={!open}
-      style={{ width: open ? SIDEBAR_WIDTH : 0 }}
+      style={{ width: overlay || open ? SIDEBAR_WIDTH : 0 }}
     >
       <div className="flex h-full flex-col border-r bg-sidebar" style={{ width: SIDEBAR_WIDTH }}>
         {/* Titlebar: drags the window, and leaves room for the macOS traffic lights. */}
@@ -374,19 +497,26 @@ export function Sidebar({
               className="pointer-events-none absolute start-2.5 top-2 size-4 text-muted-foreground/70"
             />
             <input
-              className="h-8 w-full rounded-lg bg-foreground/[0.045] ps-8 pe-7 text-foreground text-sm outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-placeholder focus:bg-background focus:ring-2 focus:ring-ring/40 dark:bg-white/[0.05] dark:focus:bg-black/20"
+              className="peer h-8 w-full rounded-lg bg-foreground/[0.045] ps-8 pe-7 text-foreground text-sm outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-placeholder focus:bg-background focus:ring-2 focus:ring-ring/40 dark:bg-white/[0.05] dark:focus:bg-black/20"
               onChange={(event) => onSearchChange(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === "Escape" && search) {
-                  event.preventDefault();
-                  onSearchChange("");
-                }
+                if (event.key !== "Escape") return;
+                // The first press clears the search. The next one hands focus back to the page.
+                event.preventDefault();
+                if (search) onSearchChange("");
+                else event.currentTarget.blur();
               }}
               placeholder="Search"
+              ref={searchField}
               spellCheck={false}
               type="text"
               value={search}
             />
+            {!search && (
+              <Kbd className="pointer-events-none absolute end-1.5 top-1.5 bg-transparent text-secondary-label peer-focus:opacity-0">
+                {shortcutLabel("K")}
+              </Kbd>
+            )}
             {search && (
               <button
                 aria-label="Clear search"
@@ -429,6 +559,7 @@ export function Sidebar({
                         setRenamingId(null);
                         onRename(conversation.id, title);
                       }}
+                      onExport={() => onExport(conversation)}
                       onRequestDelete={() => setPendingDelete(conversation)}
                       onSelect={() => onSelect(conversation.id)}
                       onStartRename={() => setRenamingId(conversation.id)}
@@ -442,12 +573,16 @@ export function Sidebar({
           )}
         </nav>
 
-        <Footer
-          models={models}
-          onOpenModels={onOpenModels}
-          onOpenSettings={onOpenSettings}
-          setup={setup}
-        />
+        <div className="shrink-0 border-t">
+          <DownloadsCard
+            models={models}
+            onOpenModels={onOpenModels}
+            onPause={onPauseDownloads}
+            onResume={onResumeDownloads}
+            setup={setup}
+          />
+          <Footer onOpenSettings={onOpenSettings} />
+        </div>
       </div>
 
       <AlertDialog
@@ -473,5 +608,6 @@ export function Sidebar({
         </AlertDialogPopup>
       </AlertDialog>
     </aside>
+    </>
   );
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Run after building @cloudless/shared and @cloudless/server.
-// --live-model downloads the smallest GGUF that fits the detected RAM into the temporary install.
+// --live-model downloads the recommended Fast GGUF into the temporary install.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { access, mkdtemp, rm } from "node:fs/promises";
@@ -18,7 +18,8 @@ await access(bundle).catch(() => {
   throw new Error("Build @cloudless/shared and @cloudless/server before running the smoke test.");
 });
 
-async function readAnswer(response) {
+async function readAnswer(response, started) {
+  let firstContentMs;
   assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/);
   let answer = "";
   let finalMessage;
@@ -33,15 +34,21 @@ async function readAnswer(response) {
       if (!lines.length) continue;
       const event = JSON.parse(lines.map(line => line.slice(5)).join("\n"));
       if (event.type === "error") throw new Error(event.error);
-      if (event.type === "content_delta") answer += event.delta;
+      if (event.type === "content_delta" && event.delta) {
+        firstContentMs ??= performance.now() - started;
+        answer += event.delta;
+      }
+      assert.notEqual(event.type, "reasoning_delta", "Fast mode emitted reasoning");
       if (event.type === "done") finalMessage = event.message;
     }
   }
   assert.equal(buffer.trim(), "", "Stream ended inside an SSE frame");
   assert(answer.trim(), "No assistant content was streamed");
   assert.equal(finalMessage?.aborted, false, "The stream must finish normally");
-  assert.equal(finalMessage.content, answer);
-  return finalMessage;
+  assert.equal(finalMessage.content, answer.trim());
+  assert.equal(finalMessage.reasoning, null);
+  assert(firstContentMs > 0);
+  return { finalMessage, firstContentMs };
 }
 
 function deadline(promise, ms, message) {
@@ -71,10 +78,8 @@ async function exercise(base, dataDir, signal) {
   assert(typeof status.readyForChat === "boolean");
   const models = await json("/api/models");
   assert(models.length > 0, "Empty model catalog");
-  const model = models.map(item => item.definition)
-    .filter(item => item.minRamGB <= system.hardware.totalMemoryGB)
-    .sort((a, b) => a.sizeBytes - b.sizeBytes)[0];
-  assert(model, "No catalog model fits detected RAM");
+  const model = models.find(item => item.recommendedRole === "fast")?.definition;
+  assert(model && model.minRamGB <= system.hardware.totalMemoryGB, "No fitting recommended Fast model");
   const chat = await json("/api/conversations", { title: "Smoke test", modelId: model.id });
   assert(chat.id);
   const route = `/api/conversations/${encodeURIComponent(chat.id)}`;
@@ -94,18 +99,36 @@ async function exercise(base, dataDir, signal) {
     assert(Date.now() < expires, "Timed out waiting for model installation");
     await delay(500, undefined, { signal });
   }
-  const result = await readAnswer(await request(route + "/messages", {
-    modelId: model.id, content: "Reply with the single word Hello. /no_think",
-  }, 5 * 60_000));
-  assert.deepEqual((await json(route)).messages.at(-1), result);
-  console.log(`Passed live model streaming and persistence (${result.content.length} characters).`);
+  if (runtimePath) assert.equal(system.runtime.path, runtimePath, "Expected the selected llama-server binary");
+  console.log(`Benchmark: ${system.hardware.cpuModel}, ${system.hardware.totalMemoryGB} GiB, ${model.id}, ${system.runtime.source} runtime (${system.runtime.path}).`);
+  for (const run of ["cold", "warm 1", "warm 2"]) {
+    const fresh = run === "cold" ? chat : await json("/api/conversations", { title: "Smoke test", modelId: model.id });
+    const chatRoute = `/api/conversations/${encodeURIComponent(fresh.id)}`;
+    const started = performance.now();
+    const response = await request(chatRoute + "/messages", {
+      modelId: model.id, enableThinking: false,
+      content: "Write one paragraph of about 80 words explaining why leaves change color in autumn.",
+    }, 5 * 60_000);
+    const { finalMessage, firstContentMs } = await readAnswer(response, started);
+    assert.deepEqual((await json(chatRoute)).messages.at(-1), finalMessage);
+    assert(finalMessage.tokensPerSecond > 0, "Missing generation throughput");
+    console.log(`${run}: ${firstContentMs.toFixed(1)} ms to first content, ${finalMessage.tokensPerSecond} tokens/s, ${finalMessage.content.length} characters.`);
+  }
+  console.log("Passed live Fast-mode streaming and persistence.");
 }
+
+const bundledBinary = fileURLToPath(new URL(
+  `../apps/desktop/resources/runtime/${process.arch}/${process.platform === "win32" ? "llama-server.exe" : "llama-server"}`,
+  import.meta.url,
+));
+const runtimePath = process.env.CLOUDLESS_LLAMA_SERVER_PATH ||
+  (live && await access(bundledBinary).then(() => true, () => false) ? bundledBinary : undefined);
 
 const dataDir = await mkdtemp(join(tmpdir(), "cloudless-smoke-"));
 const posix = process.platform !== "win32";
 const child = spawn(process.execPath, [bundle], {
   env: {
-    ...process.env, CLOUDLESS_DATA_DIR: dataDir, CLOUDLESS_PORT: "0",
+    ...process.env, ...(runtimePath ? { CLOUDLESS_LLAMA_SERVER_PATH: runtimePath } : {}), CLOUDLESS_DATA_DIR: dataDir, CLOUDLESS_PORT: "0",
     CLOUDLESS_DISABLE_AUTO_SETUP: "1", CLOUDLESS_PARENT_PIPE: "1",
   },
   detached: posix, stdio: ["pipe", "pipe", "inherit"],

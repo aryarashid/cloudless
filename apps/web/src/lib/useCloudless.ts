@@ -68,24 +68,23 @@ export function useCloudless() {
     let cancelled = false;
     let retryTimer: number | undefined;
 
+    let generation = 0;
     const refresh = async () => {
+      const attempt = ++generation;
+      const query = searchRef.current;
       window.clearTimeout(retryTimer);
       try {
-        const [nextSetup, nextModels, nextSettings, list] = await Promise.all([
-          api.getSetupStatus(),
-          api.listModels(),
+        const [nextSettings, list] = await Promise.all([
           api.getSettings(),
-          api.listConversations(searchRef.current),
+          api.listConversations(query),
         ]);
-        if (cancelled) return;
+        if (cancelled || attempt !== generation) return;
         remember(list);
-        setSetup(nextSetup);
-        setModels(nextModels);
         setSettings(nextSettings);
-        setConversations(list);
+        if (searchRef.current === query) setConversations(list);
         setConnection("online");
       } catch {
-        if (cancelled) return;
+        if (cancelled || attempt !== generation) return;
         retryTimer = window.setTimeout(() => void refresh(), RETRY_MS);
       }
     };
@@ -110,6 +109,8 @@ export function useCloudless() {
       onEvent,
       onOpen: () => void refresh(),
       onDisconnect: () => {
+        ++generation;
+        window.clearTimeout(retryTimer);
         setConnection((current) => (current === "online" ? "reconnecting" : current));
       },
     });
@@ -160,7 +161,7 @@ export function useCloudless() {
   }, []);
 
   const updateConversation = useCallback(
-    async (conversationId: string, patch: { title?: string; pinned?: boolean }) => {
+    async (conversationId: string, patch: { title?: string; pinned?: boolean; modelId?: string }) => {
       patchConversation(conversationId, patch);
       try {
         const saved = await api.updateConversation(conversationId, patch);
@@ -204,16 +205,31 @@ export function useCloudless() {
 
   const startSetup = useCallback(async (force = false) => {
     try {
-      setSetup(await api.startSetup(force));
+      await api.startSetup(force);
     } catch (error) {
       showError(errorMessage(error, "Setup couldn't start. Please try again."));
     }
   }, []);
 
+  const pauseDownloads = useCallback(async () => {
+    try {
+      await api.pauseSetup();
+    } catch (error) {
+      showError(errorMessage(error, "The downloads couldn't be paused."));
+    }
+  }, []);
+
+  const resumeDownloads = useCallback(async () => {
+    try {
+      await api.resumeSetup();
+    } catch (error) {
+      showError(errorMessage(error, "The downloads couldn't be resumed."));
+    }
+  }, []);
+
   const downloadModel = useCallback(async (modelId: string) => {
     try {
-      const model = await api.downloadModel(modelId);
-      if (model?.definition) setModels((current) => mergeModel(current, model));
+      await api.downloadModel(modelId);
     } catch (error) {
       showError(errorMessage(error, "That download couldn't start."));
     }
@@ -230,7 +246,6 @@ export function useCloudless() {
   const deleteModel = useCallback(async (modelId: string) => {
     try {
       await api.deleteModel(modelId);
-      setModels(await api.listModels());
     } catch (error) {
       showError(errorMessage(error, "That model couldn't be removed."));
     }
@@ -260,6 +275,8 @@ export function useCloudless() {
     removeConversation,
     updateSettings,
     startSetup,
+    pauseDownloads,
+    resumeDownloads,
     downloadModel,
     cancelDownload,
     deleteModel,

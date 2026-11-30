@@ -23,10 +23,11 @@ mac:
         - arm64
         - x64
   extraResources:
-    - from: resources
-      to: .
+    # Keep the runtime and its relative dylib aliases together, outside app.asar.
+    - from: resources/runtime/${arch}
+      to: runtime/${arch}
       filter:
-        - runtime/${arch}/**
+        - "**/*"
 dmg:
   artifactName: Cloudless-${version}-mac-${arch}.${ext}
 win:
