@@ -10,6 +10,7 @@ import type {
   RuntimeSource,
   SetupStatus,
   SimulatorDevice,
+  SpeechStatus,
   StorageCleanupResult,
   StorageSummary,
 } from "@cloudless/shared";
@@ -65,6 +66,8 @@ export interface StreamChunk {
 export interface StreamCompletionOptions {
   modelId: string;
   modelPath: string;
+  /** Optional verified `--mmproj` vision projector path for multimodal turns. */
+  mmprojPath?: string | null;
   contextLength: number;
   messages: ChatCompletionInputMessage[];
   tools?: ToolDefinition[];
@@ -112,6 +115,10 @@ export interface IModelManager extends EventEmitter {
   deleteModel(modelId: string): Promise<void>;
   markActive(modelId: string | null, loadingModelId?: string | null): void;
   getCatalog(): ModelDefinition[];
+  /** Returns the verified local `--mmproj` path if already on disk, else null. */
+  getMmprojPath?(modelId: string): string | null;
+  /** Ensures a multimodal model's verified `--mmproj` projector is downloaded on disk. */
+  ensureMmproj?(modelId: string, signal?: AbortSignal): Promise<string | null>;
 }
 
 export interface ILlamaRuntime extends EventEmitter {
@@ -120,7 +127,14 @@ export interface ILlamaRuntime extends EventEmitter {
   getRuntimeInfo(): { ready: boolean; source: RuntimeSource; path: string | null; progress: number };
   getActiveModelId(): string | null;
   getLoadingModelId(): string | null;
-  ensureModelLoaded(modelId: string, modelPath: string, contextLength: number, signal?: AbortSignal): Promise<void>;
+  supportsVision?(): boolean;
+  ensureModelLoaded(
+    modelId: string,
+    modelPath: string,
+    contextLength: number,
+    signal?: AbortSignal,
+    mmprojPath?: string | null,
+  ): Promise<void>;
   streamChatCompletion(
     options: StreamCompletionOptions,
     onChunk: (chunk: StreamChunk) => void,
@@ -133,6 +147,14 @@ export interface ILlamaRuntime extends EventEmitter {
     assistantMessage: string,
   ): Promise<string | null>;
   stop(): Promise<void>;
+}
+
+export interface ISpeechRuntime {
+  getStatus(): Promise<SpeechStatus>;
+  transcribeWav(
+    wavBuffer: Buffer,
+    options?: { language?: string; signal?: AbortSignal },
+  ): Promise<{ text: string; engine: string; durationMs: number }>;
 }
 
 export interface IImageRuntime extends EventEmitter {

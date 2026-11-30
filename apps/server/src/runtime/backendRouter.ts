@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import type { HardwareProfile, RuntimeSource } from "@cloudless/shared";
+import type { AccelerationInfo, EnginePreference, HardwareProfile, RuntimeSource } from "@cloudless/shared";
 import type {
   CloudlessPaths,
   ILlamaRuntime,
@@ -10,20 +10,11 @@ import type {
 } from "../engineTypes.js";
 import { gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
 import { getMlxRepoForModel } from "../models/catalog.js";
+import { messagesHaveImages } from "./agentTools.js";
 import { InferenceStallError, LlamaRuntime } from "./llamaRuntime.js";
 import { MlxRuntime, type MlxDetection } from "./mlxRuntime.js";
 
-export type EnginePreference = "auto" | "mlx" | "llama";
-
-export interface AccelerationInfo {
-  activeEngine: "mlx" | "llama.cpp";
-  backend: "mlx" | "metal" | "cuda" | "vulkan" | "cpu";
-  label: string;
-  detail: string;
-  mlxAvailable: boolean;
-  canInstallMlx: boolean;
-  preference: EnginePreference;
-}
+export type { AccelerationInfo, EnginePreference };
 
 /** The parts of {@link MlxRuntime} the router uses. Tests pass a fake. */
 export interface MlxEngine extends EventEmitter {
@@ -31,6 +22,7 @@ export interface MlxEngine extends EventEmitter {
   canInstallMlx(): boolean;
   detectMlx(): Promise<MlxDetection>;
   installMlx(onProgress?: (progress: number, detail: string) => void, signal?: AbortSignal): Promise<MlxDetection>;
+  getInstallState?(): { installing: boolean; progress: number; detail: string };
   isServing(modelId: string): boolean;
   getActiveModelId(): string | null;
   getLoadingModelId(): string | null;
@@ -50,6 +42,8 @@ export interface AdaptiveInferenceRouterDeps {
   llama?: LlamaEngine;
   mlx?: MlxEngine;
   preference?: EnginePreference;
+  /** Optional check so `/api/system` reports vision available only when a multimodal model is installed. */
+  hasVisionModel?: () => boolean;
 }
 
 const BACKEND_LABELS: Record<GpuBackend, string> = {
@@ -93,6 +87,8 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
   private lastFallback: { modelId: string; reason: string } | null = null;
   private stopEpoch = 0;
   private detectPromise: Promise<void> | null = null;
+  private autoOptimizePromise: Promise<boolean> | null = null;
+  private readonly hasVisionModel?: () => boolean;
   private lastModelState = { activeModelId: null as string | null, loadingModelId: null as string | null };
 
   constructor(
@@ -104,6 +100,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     this.llama = deps.llama ?? new LlamaRuntime(paths, hardware);
     this.mlx = deps.mlx ?? new MlxRuntime(paths, hardware);
     this.preference = deps.preference ?? "auto";
+    this.hasVisionModel = deps.hasVisionModel;
 
     const syncModelState = () => this.emitModelState();
     this.llama.on("active_model_changed", syncModelState);
@@ -179,11 +176,22 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     return this.mlx.getLoadingModelId() ?? this.llama.getLoadingModelId();
   }
 
-  async ensureModelLoaded(modelId: string, modelPath: string, contextLength: number, signal?: AbortSignal): Promise<void> {
+  supportsVision(): boolean {
+    if (!this.llama.supportsVision?.()) return false;
+    return this.hasVisionModel ? this.hasVisionModel() : true;
+  }
+
+  async ensureModelLoaded(
+    modelId: string,
+    modelPath: string,
+    contextLength: number,
+    signal?: AbortSignal,
+    mmprojPath?: string | null,
+  ): Promise<void> {
     const epoch = this.stopEpoch;
     await this.ensureDetected();
     if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
-    if (this.shouldUseMlx(modelId)) {
+    if (!mmprojPath && this.shouldUseMlx(modelId)) {
       try {
         await this.releaseLlama();
         if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
@@ -202,7 +210,8 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
     await this.releaseMlx();
     if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
-    if (signal) await this.llama.ensureModelLoaded(modelId, modelPath, contextLength, signal);
+    if (mmprojPath) await this.llama.ensureModelLoaded(modelId, modelPath, contextLength, signal, mmprojPath);
+    else if (signal) await this.llama.ensureModelLoaded(modelId, modelPath, contextLength, signal);
     else await this.llama.ensureModelLoaded(modelId, modelPath, contextLength);
     this.lastEngine = "llama";
     this.emitAcceleration();
@@ -234,7 +243,9 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
       },
     };
 
-    if (this.shouldUseMlx(options.modelId)) {
+    // Vision turns require llama.cpp with `--mmproj`; mlx_lm.server is text-only.
+    const needsVision = Boolean(options.mmprojPath) || messagesHaveImages(options.messages);
+    if (!needsVision && this.shouldUseMlx(options.modelId)) {
       let streamed = false;
       try {
         await this.releaseLlama();
@@ -316,8 +327,40 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     return this.getAccelerationInfo();
   }
 
+  /**
+   * Quietly installs Apple MLX in the background on Apple Silicon when `uv` is
+   * available and the user has not locked the engine to llama.cpp. Never throws
+   * or blocks startup/chat; chat runs on llama.cpp Metal until MLX is ready.
+   */
+  autoOptimizeMlx(): Promise<boolean> {
+    if (
+      !this.hardware.isAppleSilicon ||
+      this.preference === "llama" ||
+      process.env.CLOUDLESS_DISABLE_AUTO_MLX === "1"
+    ) {
+      return Promise.resolve(false);
+    }
+    this.autoOptimizePromise ??= (async () => {
+      try {
+        await this.ensureDetected();
+        if (this.preference === "llama" || this.mlx.isAvailable() || !this.mlx.canInstallMlx()) {
+          return this.mlx.isAvailable();
+        }
+        await this.enableMlx();
+        return this.mlx.isAvailable();
+      } catch {
+        return false;
+      } finally {
+        this.autoOptimizePromise = null;
+      }
+    })();
+    return this.autoOptimizePromise;
+  }
+
   getAccelerationInfo(): AccelerationInfo {
     const mlxAvailable = this.hardware.isAppleSilicon && this.mlx.isAvailable();
+    const installState = this.mlx.getInstallState?.();
+    const mlxInstalling = Boolean(installState?.installing);
     const canInstallMlx = this.hardware.isAppleSilicon && !mlxAvailable && this.mlx.canInstallMlx();
     const servingModel = this.getActiveModelId() ?? this.getLoadingModelId();
 
@@ -331,7 +374,18 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
       engine = "llama";
     }
 
-    const base = { mlxAvailable, canInstallMlx, preference: this.preference };
+    const base = {
+      mlxAvailable,
+      canInstallMlx,
+      preference: this.preference,
+      ...(mlxInstalling
+        ? {
+            mlxInstalling: true,
+            mlxInstallProgress: installState?.progress ?? 0,
+            mlxInstallDetail: installState?.detail ?? "Setting up Apple MLX",
+          }
+        : {}),
+    };
     if (engine === "mlx") {
       return {
         ...base,

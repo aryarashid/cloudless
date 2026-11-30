@@ -1,10 +1,12 @@
 import type {
+  AccelerationInfo,
   AppSettings,
   BrowserPreviewSnapshot,
   ChatAttachment,
   ChatStreamEvent,
   Conversation,
   ConversationWithMessages,
+  EnginePreference,
   HardwareProfile,
   ImageModelState,
   MemoryCategory,
@@ -15,6 +17,7 @@ import type {
   ServerEvent,
   SetupStatus,
   SimulatorDevice,
+  SpeechStatus,
   StorageCleanupResult,
   StorageSummary,
   WorkspaceApplyResult,
@@ -254,6 +257,7 @@ const SERVER_EVENT_KEYS: Record<string, string> = {
   model_update: "model",
   image_models_update: "models",
   storage_update: "summary",
+  acceleration_update: "acceleration",
 };
 
 const CHAT_EVENT_KEYS: Record<string, string> = {
@@ -508,13 +512,7 @@ const device = (action: string, body: object) =>
   request<unknown>(`/api/devices/${action}`, { method: "POST", body });
 
 /** What runs the models on this computer, as `GET /api/system` reports it. */
-export interface AccelerationInfo {
-  activeEngine: string;
-  backend: string;
-  /** A short name people can read, such as "Apple Metal" or "Apple MLX". */
-  label: string;
-  detail?: string;
-}
+export type { AccelerationInfo };
 
 export interface SystemInfo {
   hardware: HardwareProfile;
@@ -724,6 +722,33 @@ export const api = {
   deleteStorageItem: (itemId: string) =>
     request<{ ok: true }>(`/api/storage/item/${id(itemId)}`, { method: "DELETE" }),
   getSystem: (signal?: AbortSignal) => request<SystemInfo>("/api/system", { signal }),
+  setInferenceEngine: (preference: EnginePreference) =>
+    request<{ ok: true; acceleration: AccelerationInfo }>("/api/system/engine", {
+      method: "POST",
+      body: { preference },
+    }),
+  installMlx: () =>
+    request<{ ok: true; acceleration: AccelerationInfo }>("/api/system/engine/mlx/install", {
+      method: "POST",
+      body: {},
+    }),
+  getSpeechStatus: (signal?: AbortSignal) => request<SpeechStatus>("/api/speech/status", { signal }),
+  transcribeAudio: async (
+    wavBytes: Uint8Array,
+    language?: string,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; engine: string; durationMs: number }> => {
+    const query = language ? `?language=${encodeURIComponent(language)}` : "";
+    const copy = new Uint8Array(wavBytes.byteLength);
+    copy.set(wavBytes);
+    const response = await open(`/api/speech/transcribe${query}`, {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "audio/wav" },
+      body: new Blob([copy.buffer], { type: "audio/wav" }),
+      signal,
+    });
+    return (await response.json()) as { text: string; engine: string; durationMs: number };
+  },
   cleanupStorage: (aggressive = false) =>
     request<StorageCleanupResult>("/api/storage/cleanup", { method: "POST", body: { aggressive } }),
 

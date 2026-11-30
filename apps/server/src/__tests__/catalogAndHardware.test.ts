@@ -11,6 +11,7 @@ import {
   getMlxRepoForModel,
   getMlxRevisionForModel,
   getMlxSizeBytesForModel,
+  getMmprojLocalFileName,
   MLX_MODEL_BYTES,
   MLX_MODEL_FILES,
   MLX_MODEL_MAP,
@@ -82,7 +83,7 @@ describe("hardware recommendations", () => {
   });
 });
 
-/** Live-checked on Hugging Face, 2026-11-29: [id, family, repo, file, bytes, minRamGB, role, mlx repo]. */
+/** Live-checked on Hugging Face: [id, family, repo, file, bytes, minRamGB, role, mlx repo]. */
 const EXPECTED = [
   ["qwen3.5-0.8b", "Qwen", "unsloth/Qwen3.5-0.8B-GGUF", "Qwen3.5-0.8B-Q4_K_M.gguf", 532517120, 4, "fast", "mlx-community/Qwen3.5-0.8B-4bit"],
   ["qwen3.5-2b", "Qwen", "unsloth/Qwen3.5-2B-GGUF", "Qwen3.5-2B-Q4_K_M.gguf", 1280835840, 6, "fast", "mlx-community/Qwen3.5-2B-4bit"],
@@ -92,13 +93,19 @@ const EXPECTED = [
   ["deepseek-r1-8b", "DeepSeek", "unsloth/DeepSeek-R1-0528-Qwen3-8B-GGUF", "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf", 5027785216, 12, "smart", "mlx-community/DeepSeek-R1-0528-Qwen3-8B-4bit"],
   ["qwen3.5-9b", "Qwen", "unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf", 5680522464, 14, "balanced", "mlx-community/Qwen3.5-9B-4bit"],
   ["gemma4-12b", "Gemma", "unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf", 7121861440, 16, "balanced", "mlx-community/gemma-4-12B-it-4bit"],
+  ["hermes-4-14b", "Hermes", "bartowski/NousResearch_Hermes-4-14B-GGUF", "NousResearch_Hermes-4-14B-Q4_K_M.gguf", 9001753536, 16, "balanced", "mlx-community/Hermes-4-14B-4bit"],
+  ["phi-4-reasoning-plus", "Phi", "unsloth/Phi-4-reasoning-plus-GGUF", "Phi-4-reasoning-plus-Q4_K_M.gguf", 9053117120, 16, "smart", "mlx-community/Phi-4-reasoning-plus-4bit"],
   ["gpt-oss-20b", "OpenAI", "unsloth/gpt-oss-20b-GGUF", "gpt-oss-20b-Q4_K_M.gguf", 11624759488, 20, "balanced", "mlx-community/gpt-oss-20b-MXFP4-Q4"],
   ["devstral-small-2507", "Mistral", "unsloth/Devstral-Small-2507-GGUF", "Devstral-Small-2507-Q4_K_M.gguf", 14333918432, 24, "smart", "mlx-community/Devstral-Small-2507-4bit"],
+  ["mistral-small-3.2-24b", "Mistral", "unsloth/Mistral-Small-3.2-24B-Instruct-2506-GGUF", "Mistral-Small-3.2-24B-Instruct-2506-Q4_K_M.gguf", 14333922848, 24, "smart", "mlx-community/Mistral-Small-3.2-24B-Instruct-2506-4bit"],
   ["inkling-2-mini", "Inkling", "unsloth/Inkling-2-Mini-GGUF", "Inkling-2-Mini-UD-Q4_K_M.gguf", 16610544608, 28, "smart", "mlx-community/Inkling-2-Mini-4bit"],
   ["gemma4-26b-a4b", "Gemma", "unsloth/gemma-4-26B-A4B-it-GGUF", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", 16947541728, 24, "balanced", "mlx-community/gemma-4-26b-a4b-it-4bit"],
   ["qwen3.8-27b", "Qwen", "unsloth/Qwen3.8-27B-GGUF", "Qwen3.8-27B-UD-Q4_K_M.gguf", 16564259744, 32, "smart", "mlx-community/Qwen3.8-27B-4bit"],
+  ["glm-4.7-flash", "GLM", "unsloth/GLM-4.7-Flash-GGUF", "GLM-4.7-Flash-Q4_K_M.gguf", 18312339808, 28, "balanced", "mlx-community/GLM-4.7-Flash-4bit"],
+  ["qwen3-coder-30b-a3b", "Qwen", "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", 18556689568, 28, "smart", "mlx-community/Qwen3-Coder-30B-A3B-Instruct-4bit"],
   ["gemma4-31b", "Gemma", "unsloth/gemma-4-31B-it-GGUF", "gemma-4-31B-it-Q4_K_M.gguf", 18323733440, 36, "smart", "mlx-community/gemma-4-31b-it-4bit"],
   ["qwen3.5-35b-a3b", "Qwen", "unsloth/Qwen3.5-35B-A3B-GGUF", "Qwen3.5-35B-A3B-Q4_K_M.gguf", 22016023168, 32, "smart", "mlx-community/Qwen3.5-35B-A3B-4bit"],
+  ["nemotron-3.5-lightning-30b", "NVIDIA", "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF", "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q4_K_M.gguf", 25266255936, 32, "smart", "mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-4bit"],
 ] as const;
 
 describe("model catalog", () => {
@@ -139,7 +146,19 @@ describe("model catalog", () => {
       expect(model.sizeBytes).toBeGreaterThan(0);
       expect(model.displayName.trim()).not.toBe("");
       expect(model.tagline.trim()).not.toBe("");
+      if (model.mmproj) {
+        const mmUrl = new URL(model.mmproj.downloadUrl);
+        expect(mmUrl.origin, `${model.id} mmproj`).toBe("https://huggingface.co");
+        expect(model.mmproj.sha256, `${model.id} mmproj`).toMatch(/^[a-f0-9]{64}$/);
+        expect(decodeURIComponent(mmUrl.pathname)).toBe(`/${model.hfRepo}/resolve/${model.hfRevision}/${model.mmproj.hfFile}`);
+        expect(model.mmproj.hfFile).toMatch(/\.gguf$/i);
+        expect(Number.isSafeInteger(model.mmproj.sizeBytes)).toBe(true);
+        expect(model.mmproj.sizeBytes).toBeGreaterThan(0);
+      }
     }
+    const mmprojLocalNames = MODEL_CATALOG.map((m) => getMmprojLocalFileName(m)).filter((n): n is string => n !== null);
+    expect(mmprojLocalNames.length).toBeGreaterThanOrEqual(12);
+    expect(new Set(mmprojLocalNames).size).toBe(mmprojLocalNames.length);
   });
 });
 
@@ -172,6 +191,7 @@ describe("legacy model files in storage", () => {
     await write("Qwen3-1.7B-Q4_K_M.gguf", 300);
     await write("gemma-3-12b-it-Q4_K_M.gguf", 200);
     await write("Qwen3.5-2B-Q4_K_M.gguf", 100); // current catalog file
+    await write("qwen3.5-2b--mmproj-F16.gguf", 120); // current catalog vision projector
     await write("Qwen3.5-9B-Q4_K_M.gguf.part", 50); // unfinished download
     await writeFile(path.join(root, "outside.gguf"), "x");
     const manager = new StorageManager(paths, machine("Apple M4", 16), {

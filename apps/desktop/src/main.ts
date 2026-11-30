@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell } from "electron";
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell, systemPreferences } from "electron";
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless/shared";
@@ -570,8 +570,55 @@ async function createWindow(): Promise<BrowserWindow> {
       );
     }
   }
-  target.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  target.webContents.session.setPermissionCheckHandler(() => false);
+  const sameOrigin = (url: string): boolean => {
+    try {
+      const activeOrigin = rendererUrl ? new URL(rendererUrl).origin : origin;
+      return new URL(url).origin === activeOrigin;
+    } catch { return false; }
+  };
+  const isAudioOnlyMedia = (details?: { mediaTypes?: string[]; mediaType?: string }): boolean => {
+    if (Array.isArray(details?.mediaTypes)) {
+      return details.mediaTypes.length > 0 && details.mediaTypes.every((kind) => kind === "audio");
+    }
+    if (typeof details?.mediaType === "string") return details.mediaType === "audio";
+    return false;
+  };
+  // Allow audio-only microphone access strictly for Cloudless's own main frame (on-device dictation).
+  // Iframes (including same-origin /api/visual-frame previews), camera, and the isolated preview partition remain denied.
+  target.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    const reqDetails = details as { isMainFrame?: boolean; requestingUrl?: string; mediaTypes?: string[] } | undefined;
+    if (
+      permission === "media" &&
+      contents === target.webContents &&
+      reqDetails?.isMainFrame === true &&
+      sameOrigin(reqDetails.requestingUrl || contents.getURL()) &&
+      isAudioOnlyMedia(reqDetails)
+    ) {
+      if (isMac && typeof systemPreferences.askForMediaAccess === "function") {
+        void systemPreferences.askForMediaAccess("microphone").then(
+          (granted) => callback(granted),
+          () => callback(false),
+        );
+        return;
+      }
+      callback(true);
+      return;
+    }
+    callback(false);
+  });
+  target.webContents.session.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => {
+    const checkDetails = details as { isMainFrame?: boolean; mediaType?: string } | undefined;
+    if (
+      permission === "media" &&
+      contents === target.webContents &&
+      checkDetails?.isMainFrame === true &&
+      sameOrigin(requestingOrigin || contents?.getURL() || "") &&
+      isAudioOnlyMedia(checkDetails)
+    ) {
+      return true;
+    }
+    return false;
+  });
   const openExternal = (url: string) => {
     try {
       void shell.openExternal(externalUrl(url).href).catch(() => {});
@@ -583,12 +630,6 @@ async function createWindow(): Promise<BrowserWindow> {
     openExternal(url);
     return { action: "deny" };
   });
-  const sameOrigin = (url: string): boolean => {
-    try {
-      const activeOrigin = rendererUrl ? new URL(rendererUrl).origin : origin;
-      return new URL(url).origin === activeOrigin;
-    } catch { return false; }
-  };
   target.webContents.on("will-navigate", (event, url) => {
     if (!sameOrigin(url)) {
       event.preventDefault();

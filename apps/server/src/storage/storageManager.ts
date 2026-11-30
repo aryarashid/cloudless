@@ -12,7 +12,7 @@ import type {
 import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
-import { getMlxRepoForModel, MODEL_CATALOG } from "../models/catalog.js";
+import { getMlxRepoForModel, getMmprojLocalFileName, MODEL_CATALOG } from "../models/catalog.js";
 
 const GB = 1024 ** 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -32,9 +32,15 @@ const IMAGE_FILE = /^([A-Za-z0-9][A-Za-z0-9_-]{0,127})\.png$/;
 export const LEGACY_MODEL_PREFIX = "legacy:";
 const GGUF_FILE = /\.gguf$/i;
 
-/** GGUF file names the current catalog owns. Anything else in modelsDir is left over. */
+/** GGUF file names the current catalog owns (weights + mmproj vision projectors). Anything else in modelsDir is left over. */
 function catalogFileNames(): Set<string> {
-  return new Set(MODEL_CATALOG.map((model) => model.hfFile));
+  const owned = new Set<string>();
+  for (const model of MODEL_CATALOG) {
+    owned.add(model.hfFile);
+    const mmproj = getMmprojLocalFileName(model);
+    if (mmproj) owned.add(mmproj);
+  }
+  return owned;
 }
 
 /** Legacy display name: "Qwen3-1.7B-Q4_K_M.gguf" becomes "Qwen3 1.7B Q4_K_M (older model)". */
@@ -356,11 +362,15 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const sizeByPath = new Map(allFiles.map((file) => [path.resolve(file.path), file.bytes]));
     for (const model of this.modelManager.getModels()) {
       if (model.status !== "installed" || !model.localPath) continue;
+      const modelPath = path.resolve(model.localPath);
+      const mmprojFile = getMmprojLocalFileName(model.definition);
+      const mmprojPath = mmprojFile ? path.resolve(this.paths.modelsDir, mmprojFile) : null;
+      const mmprojBytes = mmprojPath ? (sizeByPath.get(mmprojPath) ?? (await sizeOf(mmprojPath))) : 0;
       items.push({
         id: model.definition.id,
         label: model.definition.displayName,
         kind: "chat_model",
-        bytes: sizeByPath.get(path.resolve(model.localPath)) ?? (await sizeOf(model.localPath)),
+        bytes: (sizeByPath.get(modelPath) ?? (await sizeOf(modelPath))) + mmprojBytes,
         lastUsedAt: this.getLastUsedAt(model.definition.id) ?? model.lastUsedAt ?? null,
         deletable: !model.isActive && !model.isLoading,
       });

@@ -1,7 +1,9 @@
 import { Tabs } from "@base-ui/react/tabs";
 import { formatBytes } from "@cloudless/shared";
 import type {
+  AccelerationInfo,
   AppSettings,
+  EnginePreference,
   ImageModelState,
   ModelState,
   SetupStatus,
@@ -33,6 +35,7 @@ import {
   SunIcon,
   WindIcon,
   WorkflowIcon,
+  ZapIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -53,7 +56,7 @@ import { ProgressBar } from "~/components/ui/progress";
 import { Segmented } from "~/components/ui/segmented";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
-import { api, getLocalApiUrl, type AccelerationInfo } from "~/lib/api";
+import { api, getLocalApiUrl } from "~/lib/api";
 import { useIsNarrow } from "~/lib/hooks";
 import {
   downloadDetail,
@@ -176,6 +179,11 @@ function ModelRow({
                     : ROLE_LABEL[role]}
               </span>
             )}
+            {definition.mmproj && (
+              <span className="rounded-[4px] bg-foreground/6 px-1.5 text-[11px] text-muted-foreground leading-4">
+                Vision
+              </span>
+            )}
             {model.isActive && (
               <span className="rounded-full bg-primary-soft px-1.5 font-medium text-[11px] text-primary leading-4">
                 In use
@@ -291,6 +299,7 @@ function BackgroundDownloads({
 function ModelsTab({
   setup,
   models,
+  acceleration,
   onDownload,
   onCancel,
   onDelete,
@@ -298,9 +307,11 @@ function ModelsTab({
   onPauseDownloads,
   onResumeDownloads,
   onOpenStorage,
+  onOpenComputer,
 }: {
   setup: SetupStatus;
   models: ModelState[];
+  acceleration: AccelerationInfo | null;
   onDownload: (modelId: string) => void;
   onCancel: (modelId: string) => void;
   onDelete: (modelId: string) => Promise<unknown> | void;
@@ -308,6 +319,7 @@ function ModelsTab({
   onPauseDownloads: () => Promise<void> | void;
   onResumeDownloads: () => Promise<void> | void;
   onOpenStorage: () => void;
+  onOpenComputer: () => void;
 }) {
   const [pendingRemove, setPendingRemove] = useState<ModelState | null>(null);
   const [rerunning, setRerunning] = useState(false);
@@ -377,6 +389,28 @@ function ModelsTab({
       <section>
         <SectionHeading title="Setup and storage" />
         <Card className="divide-y">
+          {acceleration && (
+            <div className="flex items-center gap-3 px-3.5 py-3">
+              <ZapIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
+              <div className="min-w-0 flex-1">
+                <p className="flex items-center gap-2 text-foreground text-sm">
+                  <span>{acceleration.label}</span>
+                  <span className="rounded-full bg-primary-soft px-1.5 font-medium text-[11px] text-primary leading-4">
+                    {acceleration.activeEngine === "mlx" ? "MLX" : "llama.cpp"}
+                  </span>
+                </p>
+                <p className="truncate text-muted-foreground text-xs">
+                  {acceleration.mlxInstalling
+                    ? acceleration.mlxInstallDetail || "Optimizing Apple MLX in the background…"
+                    : acceleration.detail}
+                </p>
+              </div>
+              <Button onClick={onOpenComputer} size="sm" variant="ghost">
+                Engine
+                <ChevronRightIcon />
+              </Button>
+            </div>
+          )}
           <div className="flex items-center gap-3 px-3.5 py-3">
             <HardDriveIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
             <p className="min-w-0 flex-1 text-foreground text-sm tabular-nums">
@@ -1043,36 +1077,66 @@ function UpdatesRow({ update, onInstall }: { update: UpdateState | null; onInsta
 function ComputerTab({
   setup,
   settings,
+  acceleration: liveAcceleration,
   update,
   onInstallUpdate,
+  onSetInferenceEngine,
+  onInstallMlx,
   onUpdate,
 }: {
   setup: SetupStatus;
   settings: AppSettings;
+  acceleration: AccelerationInfo | null;
   update: UpdateState | null;
   onInstallUpdate: () => void;
+  onSetInferenceEngine?: (preference: EnginePreference) => Promise<void> | void;
+  onInstallMlx?: () => Promise<void> | void;
   onUpdate: (patch: Partial<AppSettings>) => Promise<void> | void;
 }) {
   const hardware = setup.hardware;
   const [apiUrl, setApiUrl] = useState("");
-  const [acceleration, setAcceleration] = useState<AccelerationInfo | null>(null);
+  const [fetchedAcceleration, setFetchedAcceleration] = useState<AccelerationInfo | null>(null);
+  const [switchingEngine, setSwitchingEngine] = useState(false);
+  const [installingMlx, setInstallingMlx] = useState(false);
 
-  // Which engine runs the models can change when a different model loads, so it is asked for again then.
+  // Ask /api/system on mount and model change as fallback if SSE hasn't delivered acceleration yet.
   const activeModelId = setup.activeModelId;
   useEffect(() => {
     const controller = new AbortController();
     api
       .getSystem(controller.signal)
-      .then((system) => setAcceleration(system.acceleration ?? null))
+      .then((system) => setFetchedAcceleration(system.acceleration ?? null))
       .catch(() => {
         // The row is simply left out when the server can't say.
       });
     return () => controller.abort();
   }, [activeModelId]);
+
+  const acceleration = liveAcceleration ?? fetchedAcceleration;
   const engine = acceleration?.label?.trim();
   const canCheckUpdates = Boolean(desktopBridge()?.checkForUpdates);
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<number | undefined>(undefined);
+
+  const handleEnginePreference = async (next: EnginePreference) => {
+    if (!onSetInferenceEngine || switchingEngine) return;
+    setSwitchingEngine(true);
+    try {
+      await onSetInferenceEngine(next);
+    } finally {
+      setSwitchingEngine(false);
+    }
+  };
+
+  const handleInstallMlx = async () => {
+    if (!onInstallMlx || installingMlx) return;
+    setInstallingMlx(true);
+    try {
+      await onInstallMlx();
+    } finally {
+      setInstallingMlx(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -1099,6 +1163,11 @@ function ComputerTab({
   const accelerated = hardware ? hardware.gpuAcceleration !== "cpu" : false;
   const headline =
     hardware?.summary?.trim() || [hardware?.cpuModel, memory].filter(Boolean).join(", ") || "This computer";
+  const enginePreference: EnginePreference = acceleration?.preference ?? settings.inferenceEngine ?? "auto";
+  const showMlxControls = Boolean(
+    hardware?.isAppleSilicon && (acceleration?.mlxAvailable || acceleration?.canInstallMlx || acceleration?.mlxInstalling),
+  );
+  const mlxBusy = Boolean(acceleration?.mlxInstalling || installingMlx);
 
   return (
     <div className="space-y-7">
@@ -1149,6 +1218,72 @@ function ComputerTab({
           on this computer.
         </p>
       </section>
+
+      {acceleration && (
+        <section>
+          <SectionHeading
+            description="Cloudless automatically picks the fastest local engine for your hardware. Vision turns always use llama.cpp with a local projector."
+            title="Inference engine"
+          />
+          <Card className="divide-y">
+            <div className="flex items-start gap-3 px-3.5 py-3">
+              <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary">
+                <ZapIcon aria-hidden="true" className="size-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-medium text-foreground text-sm">{acceleration.label}</p>
+                  <span className="rounded-full bg-primary-soft px-2 py-0.5 font-medium text-[11px] text-primary leading-none">
+                    {acceleration.activeEngine === "mlx" ? "Apple MLX active" : "llama.cpp active"}
+                  </span>
+                </div>
+                <p className="mt-1 text-pretty text-muted-foreground text-xs leading-relaxed">
+                  {acceleration.detail}
+                </p>
+              </div>
+              {acceleration.canInstallMlx && !mlxBusy && onInstallMlx && (
+                <Button onClick={() => void handleInstallMlx()} size="sm" variant="outline">
+                  Enable Apple MLX
+                </Button>
+              )}
+            </div>
+
+            {mlxBusy && (
+              <div className="px-3.5 py-3">
+                <ProgressBar
+                  label="Setting up Apple MLX"
+                  value={Math.max(0.05, Math.min(1, acceleration.mlxInstallProgress ?? 0.15))}
+                />
+                <p className="mt-1.5 flex items-center gap-1.5 text-muted-foreground text-xs">
+                  <Spinner size="xs" />
+                  <span>{acceleration.mlxInstallDetail || "Setting up Apple MLX in the background…"}</span>
+                </p>
+              </div>
+            )}
+
+            {showMlxControls && onSetInferenceEngine && (
+              <div className="flex items-center justify-between gap-3 px-3.5 py-3 narrow:flex-wrap">
+                <div className="min-w-0 flex-1 narrow:basis-full">
+                  <p className="text-foreground text-sm">Engine preference</p>
+                  <p className="text-muted-foreground text-xs leading-relaxed">
+                    Automatic uses Apple MLX for text on Apple Silicon and falls back to llama.cpp Metal seamlessly.
+                  </p>
+                </div>
+                <Segmented<EnginePreference>
+                  label="Inference engine preference"
+                  onChange={(value) => void handleEnginePreference(value)}
+                  options={[
+                    { value: "auto", label: "Automatic" },
+                    { value: "mlx", label: "Apple MLX" },
+                    { value: "llama", label: "llama.cpp" },
+                  ]}
+                  value={enginePreference}
+                />
+              </div>
+            )}
+          </Card>
+        </section>
+      )}
 
       {isDesktop && (
         <section>
@@ -1253,8 +1388,12 @@ export interface SettingsModalProps {
   imageModels: ImageModelState[];
   /** What Cloudless keeps on disk. Null until the first report arrives. */
   storage: StorageSummary | null;
+  /** Live acceleration / engine status from the server. */
+  acceleration?: AccelerationInfo | null;
   settings: AppSettings | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void> | void;
+  onSetInferenceEngine?: (preference: EnginePreference) => Promise<void> | void;
+  onInstallMlx?: () => Promise<void> | void;
   onDownloadModel: (modelId: string) => void;
   onCancelDownload: (modelId: string) => void;
   /** Resolves to false when the model could not be removed. */
@@ -1279,8 +1418,11 @@ export function SettingsModal({
   models,
   imageModels,
   storage,
+  acceleration = null,
   settings,
   onUpdateSettings,
+  onSetInferenceEngine,
+  onInstallMlx,
   onDownloadModel,
   onCancelDownload,
   onDeleteModel,
@@ -1370,10 +1512,12 @@ export function SettingsModal({
                 <>
                   <Tabs.Panel className="outline-none" value="models">
                     <ModelsTab
+                      acceleration={acceleration}
                       models={models}
                       onCancel={onCancelDownload}
                       onDelete={onDeleteModel}
                       onDownload={onDownloadModel}
+                      onOpenComputer={() => onTabChange("computer")}
                       onOpenStorage={() => onTabChange("storage")}
                       onPauseDownloads={onPauseDownloads}
                       onRerunSetup={onRerunSetup}
@@ -1407,7 +1551,10 @@ export function SettingsModal({
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="computer">
                     <ComputerTab
+                      acceleration={acceleration}
+                      onInstallMlx={onInstallMlx}
                       onInstallUpdate={() => onInstallUpdate?.()}
+                      onSetInferenceEngine={onSetInferenceEngine}
                       onUpdate={onUpdateSettings}
                       settings={settings}
                       setup={setup}

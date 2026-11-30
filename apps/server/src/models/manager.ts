@@ -10,7 +10,7 @@ import type { HardwareProfile, ModelDefinition, ModelRole, ModelState } from "@c
 import { formatBytes } from "@cloudless/shared";
 import type { CloudlessPaths, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
-import { getMlxRepoForModel, MODEL_CATALOG, recommendModelsForHardware } from "./catalog.js";
+import { getMlxRepoForModel, getMmprojLocalFileName, MODEL_CATALOG, recommendModelsForHardware } from "./catalog.js";
 
 const GB = 1024 ** 3;
 const PROGRESS_THROTTLE_MS = 150;
@@ -110,6 +110,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export class ModelManager extends EventEmitter implements IModelManager {
   private readonly states = new Map<string, ModelState>();
   private readonly downloads = new Map<string, ActiveDownload>();
+  private readonly mmprojDownloads = new Map<string, { controller: AbortController; promise: Promise<string | null> }>();
   private readonly lastEmit = new Map<string, number>();
   private initialized = false;
   private initPromise: Promise<void> | null = null;
@@ -146,6 +147,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         isActive: false,
         isLoading: false,
         localPath: null,
+        visionReady: false,
       });
     }
   }
@@ -156,6 +158,16 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
   private partPath(definition: ModelDefinition): string {
     return `${this.finalPath(definition)}.part`;
+  }
+
+  private mmprojFinalPath(definition: ModelDefinition): string | null {
+    const fileName = getMmprojLocalFileName(definition);
+    return fileName ? path.join(this.paths.modelsDir, fileName) : null;
+  }
+
+  private mmprojPartPath(definition: ModelDefinition): string | null {
+    const finalPath = this.mmprojFinalPath(definition);
+    return finalPath ? `${finalPath}.part` : null;
   }
 
   initialize(): Promise<void> {
@@ -183,6 +195,18 @@ export class ModelManager extends EventEmitter implements IModelManager {
       const partPath = this.partPath(definition);
       const finalBytes = present.has(definition.hfFile) ? await fileSize(finalPath) : 0;
       let partBytes = present.has(`${definition.hfFile}.part`) ? await fileSize(partPath) : 0;
+      const mmprojName = getMmprojLocalFileName(definition);
+      const mmprojPath = this.mmprojFinalPath(definition);
+      let visionReady = false;
+      if (definition.mmproj && mmprojName && mmprojPath && !this.mmprojDownloads.has(definition.id)) {
+        const mmprojBytes = present.has(mmprojName) ? await fileSize(mmprojPath) : 0;
+        if (mmprojBytes >= definition.mmproj.sizeBytes * INSTALLED_MIN_RATIO && (await verifyGgufHeader(mmprojPath))) {
+          bytesOnDisk += mmprojBytes;
+          visionReady = true;
+        } else if (mmprojBytes > 0) {
+          await rm(mmprojPath, { force: true });
+        }
+      }
       if (this.downloads.has(definition.id)) {
         bytesOnDisk += Math.max(finalBytes, partBytes);
         continue;
@@ -201,6 +225,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
           speedBytesPerSec: 0,
           etaSeconds: null,
           localPath: finalPath,
+          visionReady,
           error: null,
         } satisfies Partial<ModelState>);
         continue;
@@ -224,6 +249,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         etaSeconds: null,
         error: null,
         localPath: null,
+        visionReady,
       } satisfies Partial<ModelState>);
     }
 
@@ -281,6 +307,178 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
   getInstalledModels(): ModelState[] {
     return this.getModels().filter((state) => state.status === "installed");
+  }
+
+  /** Returns the verified local `--mmproj` path if already downloaded on disk, else null. */
+  getMmprojPath(modelId: string): string | null {
+    const state = this.states.get(modelId);
+    if (!state?.definition.mmproj || !state.visionReady) return null;
+    return this.mmprojFinalPath(state.definition);
+  }
+
+  /**
+   * Ensures a multimodal model's verified `--mmproj` vision projector is downloaded
+   * on disk. Safe to call concurrently (single-flight per model) and aborts cleanly.
+   */
+  async ensureMmproj(modelId: string, signal?: AbortSignal): Promise<string | null> {
+    const state = this.states.get(modelId);
+    if (!state?.definition.mmproj) return null;
+    if (signal?.aborted) throw new DownloadCancelled();
+    const mmproj = state.definition.mmproj;
+    const finalPath = this.mmprojFinalPath(state.definition)!;
+    const partPath = this.mmprojPartPath(state.definition)!;
+
+    const existingBytes = await fileSize(finalPath);
+    if (existingBytes >= mmproj.sizeBytes * INSTALLED_MIN_RATIO && (await verifyGgufHeader(finalPath))) {
+      if (!state.visionReady) this.update(state, { visionReady: true });
+      return finalPath;
+    }
+
+    let inFlight = this.mmprojDownloads.get(modelId);
+    if (!inFlight) {
+      const controller = new AbortController();
+      const promise = this.downloadMmproj(state, finalPath, partPath, controller.signal).finally(() => {
+        if (this.mmprojDownloads.get(modelId)?.controller === controller) {
+          this.mmprojDownloads.delete(modelId);
+        }
+      });
+      inFlight = { controller, promise };
+      this.mmprojDownloads.set(modelId, inFlight);
+    }
+
+    if (!signal) return inFlight.promise;
+    return new Promise<string | null>((resolve, reject) => {
+      const onAbort = () => reject(new DownloadCancelled());
+      signal.addEventListener("abort", onAbort, { once: true });
+      inFlight!.promise.then(
+        (result) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(result);
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  private async downloadMmproj(
+    state: ModelState,
+    finalPath: string,
+    partPath: string,
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    const { definition } = state;
+    const mmproj = definition.mmproj;
+    if (!mmproj) return null;
+    await mkdir(this.paths.modelsDir, { recursive: true });
+
+    const reservationId = `mmproj:${definition.id}`;
+    const existingPart = await fileSize(partPath);
+    if (existingPart > 0 && !(await verifyGgufHeader(partPath))) {
+      await rm(partPath, { force: true });
+    }
+    const offset = await fileSize(partPath);
+    const needed = Math.max(0, mmproj.sizeBytes - offset);
+
+    if (this.storageManager) {
+      const protectedModelIds = new Set<string>([definition.id]);
+      for (const m of this.states.values()) {
+        if (m.isActive || m.isLoading) protectedModelIds.add(m.definition.id);
+      }
+      const space = await this.storageManager.ensureSpaceForDownload(needed, {
+        protectedModelIds,
+        reservationId,
+      });
+      if (!space.ok) {
+        throw new Error(
+          space.message ?? `Not enough space to download the vision projector for ${definition.displayName}.`,
+        );
+      }
+      this.storageManager.reserveDownloadBytes?.(reservationId, needed);
+    }
+
+    const attempt = new AbortController();
+    const attemptSignal = AbortSignal.any([signal, attempt.signal]);
+    let stallTimer: NodeJS.Timeout | undefined;
+    const armStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => attempt.abort(), STALL_TIMEOUT_MS);
+    };
+
+    try {
+      armStall();
+      const headers: Record<string, string> = { "User-Agent": USER_AGENT };
+      if (offset > 0) headers.Range = `bytes=${offset}-`;
+      const response = await fetch(mmproj.downloadUrl, {
+        headers,
+        redirect: "follow",
+        signal: attemptSignal,
+      });
+      if (response.status === 416) {
+        await response.body?.cancel().catch(() => undefined);
+        if (offset < mmproj.sizeBytes * INSTALLED_MIN_RATIO) {
+          await rm(partPath, { force: true });
+          throw new Error("Vision projector partial file mismatch; please retry.");
+        }
+      } else {
+        if (response.status !== 200 && response.status !== 206) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new Error(`Vision projector download failed (${response.status})`);
+        }
+        if (!response.body) throw new Error("Vision projector download returned no data");
+        if (/text\/html/i.test(response.headers.get("content-type") ?? "")) {
+          await response.body.cancel().catch(() => undefined);
+          throw new Error("The download server sent a web page instead of the vision projector file");
+        }
+
+        let resumeOffset = offset;
+        if (response.status === 206) {
+          const range = parseContentRange(response.headers.get("content-range"));
+          if (range.start !== null && range.start !== offset) {
+            await response.body.cancel().catch(() => undefined);
+            await rm(partPath, { force: true });
+            throw new Error("Vision projector download range mismatch");
+          }
+        } else {
+          if (resumeOffset > 0) await truncate(partPath, 0).catch(() => undefined);
+          resumeOffset = 0;
+        }
+
+        const watchdog = new Transform({
+          transform: (chunk: Buffer, _encoding, callback) => {
+            armStall();
+            callback(null, chunk);
+          },
+        });
+        await pipeline(
+          Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>),
+          watchdog,
+          createWriteStream(partPath, { flags: resumeOffset > 0 ? "a" : "w" }),
+          { signal: attemptSignal },
+        );
+      }
+
+      clearTimeout(stallTimer);
+      const written = await fileSize(partPath);
+      if (written < mmproj.sizeBytes * INSTALLED_MIN_RATIO || !(await verifyGgufHeader(partPath))) {
+        await rm(partPath, { force: true });
+        throw new Error("The downloaded vision projector is incomplete or invalid.");
+      }
+      const actualSha = await sha256File(partPath, signal);
+      if (actualSha !== mmproj.sha256.toLowerCase()) {
+        await rm(partPath, { force: true });
+        throw new Error("The downloaded vision projector failed its SHA-256 integrity check.");
+      }
+      if (signal.aborted) throw new DownloadCancelled();
+      await rename(partPath, finalPath);
+      this.update(state, { visionReady: true });
+      return finalPath;
+    } finally {
+      clearTimeout(stallTimer);
+      this.storageManager?.releaseDownloadBytes?.(reservationId);
+    }
   }
 
   markActive(modelId: string | null, loadingModelId: string | null = null): void {
@@ -390,12 +588,19 @@ export class ModelManager extends EventEmitter implements IModelManager {
     for (let download = this.downloads.get(modelId); download; download = this.downloads.get(modelId)) {
       await this.cancelDownload(modelId);
     }
+    const inFlightMmproj = this.mmprojDownloads.get(modelId);
+    if (inFlightMmproj) {
+      inFlightMmproj.controller.abort();
+      await inFlightMmproj.promise.catch(() => undefined);
+    }
     const finalPath = this.finalPath(state.definition);
     const partPath = this.partPath(state.definition);
+    const mmprojFinal = this.mmprojFinalPath(state.definition);
+    const mmprojPart = this.mmprojPartPath(state.definition);
     // Only ever touch our own files inside the models folder.
     const modelsDir = path.resolve(this.paths.modelsDir) + path.sep;
-    for (const target of [finalPath, partPath]) {
-      if (path.resolve(target).startsWith(modelsDir)) await rm(target, { force: true });
+    for (const target of [finalPath, partPath, mmprojFinal, mmprojPart]) {
+      if (target && path.resolve(target).startsWith(modelsDir)) await rm(target, { force: true });
     }
     const mlxRepo = getMlxRepoForModel(modelId);
     if (mlxRepo) {
@@ -414,6 +619,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
       etaSeconds: null,
       error: null,
       localPath: null,
+      visionReady: false,
       isActive: false,
       isLoading: false,
     });

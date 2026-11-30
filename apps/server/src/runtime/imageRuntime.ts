@@ -132,9 +132,9 @@ const WEAK_VERBS =
 /** Things the chat model should answer (charts, code, markup), never the image engine. */
 const NON_IMAGE_OBJECT =
   /\b(?:charts?|graphs?|diagrams?|plots?|flow\s?charts?|histograms?|scatter\s?plots?|mind\s?maps?|timelines?|org(?:anization(?:al)?)?\s+charts?|wireframes?|schematics?|tables?|spreadsheets?|infographics?|venn|gantt|erds?|outlines?|uml|dashboards?)\b/i;
-/** Markup and tooling: a request mentioning these anywhere is for the chat model. */
+/** Markup, code, and interactive 3D/graphics tooling: requests mentioning these are for the chat model. */
 const TECH_SIGNAL =
-  /\b(?:svg|html|css|ascii|mermaid|plantuml|uml|tikz|latex|matplotlib|seaborn|plotly|d3(?:\.js)?|javascript|typescript|c\+\+|golang|sql|regex|json|yaml|xml|jsx|tsx|opengl|webgl|three\.js|shader)\b|\b(?:in|using|with)\s+(?:python|java|rust|swift|go|react|vue|kotlin|ruby|php|pillow|pil|opencv|node)\b|\bpython\s+(?:code|script|program)\b|\bhow\s+(?:do|can|to|would|should)\b/i;
+  /\b(?:svg|html|css|ascii|mermaid|plantuml|uml|tikz|latex|matplotlib|seaborn|plotly|d3(?:\.js)?|javascript|typescript|c\+\+|golang|sql|regex|json|yaml|xml|jsx|tsx|opengl|webgl|webgpu|three\s*\.?\s*js|threejs|3js|r3f|react[-\s]?three|babylon(?:\.?js)?|p5(?:\.?js)?|pixi(?:\.?js)?|phaser|a-frame|playcanvas|html5?\s+canvas|canvas\s+(?:api|element|game|animation|demo|app|scene|code|render(?:ing)?)|shader|glsl|wgsl|unity|unreal|godot|blender|interactive|playable|simulation)\b|\b(?:in|using|with)\s+(?:python|java|rust|swift|go|react|vue|kotlin|ruby|php|pillow|pil|opencv|node|3d)\b|\b3d\s+(?:scene|world|city|app|demo|viewer|game|model|environment|canvas)\b|\bpython\s+(?:code|script|program)\b|\bhow\s+(?:do|can|to|would|should)\b/i;
 /**
  * Words that only rule out an image when they are part of the request itself,
  * not the subject: "write a script that draws..." vs "an image of a programmer writing code".

@@ -602,14 +602,21 @@ export function Composer({
           {dictation.support !== "none" && (
             <Tooltip>
               <TooltipTrigger
-                aria-label={dictation.listening ? "Stop dictating" : "Dictate"}
+                aria-label={
+                  dictation.transcribing
+                    ? "Transcribing voice"
+                    : dictation.listening
+                      ? "Stop dictating"
+                      : "Dictate"
+                }
                 aria-pressed={dictation.listening}
                 className={cn(
-                  "relative flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
+                  "relative flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
                   dictation.listening
                     ? "bg-highlight-soft text-highlight-foreground"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
+                disabled={dictation.transcribing}
                 onClick={toggleDictation}
               >
                 {dictation.listening && (
@@ -618,14 +625,20 @@ export function Composer({
                     className="pointer-events-none absolute inset-0 animate-pulse rounded-[6px] ring-2 ring-highlight/45"
                   />
                 )}
-                <MicIcon aria-hidden="true" className="size-3.5" />
+                {dictation.transcribing ? (
+                  <Spinner size="xs" />
+                ) : (
+                  <MicIcon aria-hidden="true" className="size-3.5" />
+                )}
               </TooltipTrigger>
               <TooltipPopup side="top">
-                {dictation.listening
-                  ? "Listening. Click to stop"
-                  : dictation.support === "local"
-                    ? "Dictate"
-                    : "Dictate with your browser's speech service"}
+                {dictation.transcribing
+                  ? "Transcribing locally…"
+                  : dictation.listening
+                    ? "Listening. Click to stop"
+                    : dictation.support === "local"
+                      ? "Dictate privately on this computer"
+                      : "Dictate with your browser's speech service"}
               </TooltipPopup>
             </Tooltip>
           )}

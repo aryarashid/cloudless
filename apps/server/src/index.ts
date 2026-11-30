@@ -11,6 +11,7 @@ import { DeviceBridgeService } from "./runtime/deviceBridge.js";
 import { ImageRuntime } from "./runtime/imageRuntime.js";
 import { AdaptiveInferenceRouter } from "./runtime/backendRouter.js";
 import { SetupOrchestrator } from "./runtime/setupOrchestrator.js";
+import { SpeechRuntime } from "./runtime/speechRuntime.js";
 import { CloudlessDatabase } from "./storage/database.js";
 import { StorageManager } from "./storage/storageManager.js";
 
@@ -27,9 +28,14 @@ async function main(): Promise<void> {
   await ensureCloudlessDirs(paths);
   const hardware = await detectHardware(paths.dataDir);
   const db = new CloudlessDatabase(paths.dbPath);
+  const savedEnginePreference = db.getSettings().inferenceEngine ?? "auto";
   const modelManager = new ModelManager(paths, hardware);
-  const runtime = new AdaptiveInferenceRouter(paths, hardware);
+  const runtime = new AdaptiveInferenceRouter(paths, hardware, {
+    preference: savedEnginePreference,
+    hasVisionModel: () => modelManager.getInstalledModels().some((model) => Boolean(model.definition.mmproj)),
+  });
   const imageRuntime = new ImageRuntime(paths, hardware, { llamaRuntime: runtime });
+  const speechRuntime = new SpeechRuntime(paths, hardware);
   let boundPort = port;
   const browserPreview = new BrowserPreviewService({
     imagesDir: paths.imagesDir,
@@ -152,7 +158,7 @@ async function main(): Promise<void> {
 
     server = createApiServer({
       db, hardware, modelManager, runtime, setup, paths, imageRuntime, storageManager,
-      browserPreview, deviceBridge, runtimeScheduler,
+      browserPreview, deviceBridge, speechRuntime, runtimeScheduler,
       webDistDir: process.env.CLOUDLESS_WEB_DIST,
     });
     server.listen(port, host);
@@ -175,6 +181,13 @@ async function main(): Promise<void> {
     if (process.env.CLOUDLESS_DISABLE_AUTO_SETUP !== "1" &&
       (!initialSettings.autoSetupCompleted || !hadInstalledModels)) {
       void setup.startAutoSetup().catch((error: unknown) => console.error("Cloudless setup failed:", error));
+    }
+    if (
+      process.env.CLOUDLESS_DISABLE_AUTO_SETUP !== "1" &&
+      initialSettings.webAccessEnabled !== false &&
+      savedEnginePreference !== "llama"
+    ) {
+      void runtime.autoOptimizeMlx().catch(() => undefined);
     }
   } catch (error) {
     if (stopping) return;

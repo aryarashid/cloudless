@@ -1,6 +1,8 @@
 import type {
+  AccelerationInfo,
   AppSettings,
   Conversation,
+  EnginePreference,
   ImageModelState,
   ModelState,
   ServerEvent,
@@ -46,6 +48,7 @@ export function useCloudless() {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [imageModels, setImageModels] = useState<ImageModelState[]>([]);
   const [storage, setStorage] = useState<StorageSummary | null>(null);
+  const [acceleration, setAcceleration] = useState<AccelerationInfo | null>(null);
   const [search, setSearch] = useState("");
   const storageRevision = useRef(0);
 
@@ -80,13 +83,15 @@ export function useCloudless() {
       const query = searchRef.current;
       window.clearTimeout(retryTimer);
       try {
-        const [nextSettings, list] = await Promise.all([
+        const [nextSettings, list, system] = await Promise.all([
           api.getSettings(),
           api.listConversations(query),
+          api.getSystem().catch(() => null),
         ]);
         if (cancelled || attempt !== generation) return;
         remember(list);
         setSettings(nextSettings);
+        if (system?.acceleration) setAcceleration(system.acceleration);
         if (searchRef.current === query) setConversations(list);
         setConnection("online");
       } catch {
@@ -114,6 +119,9 @@ export function useCloudless() {
             ++storageRevision.current;
             setStorage(event.summary);
           }
+          break;
+        case "acceleration_update":
+          if (event.acceleration) setAcceleration(event.acceleration);
           break;
         default:
           break;
@@ -314,6 +322,25 @@ export function useCloudless() {
     }
   }, []);
 
+  const setInferenceEngine = useCallback(async (preference: EnginePreference) => {
+    try {
+      const result = await api.setInferenceEngine(preference);
+      if (result?.acceleration) setAcceleration(result.acceleration);
+      setSettings((current) => (current ? { ...current, inferenceEngine: preference } : current));
+    } catch (error) {
+      showError(errorMessage(error, "Couldn't switch the AI engine. Please try again."));
+    }
+  }, []);
+
+  const installMlx = useCallback(async () => {
+    try {
+      const result = await api.installMlx();
+      if (result?.acceleration) setAcceleration(result.acceleration);
+    } catch (error) {
+      showError(errorMessage(error, "Apple MLX couldn't be installed right now."));
+    }
+  }, []);
+
   return {
     connection,
     setup,
@@ -322,6 +349,7 @@ export function useCloudless() {
     conversations,
     imageModels,
     storage,
+    acceleration,
     search,
     setSearch,
     findConversation,
@@ -341,6 +369,8 @@ export function useCloudless() {
     refreshStorage,
     cleanupStorage,
     activateModel,
+    setInferenceEngine,
+    installMlx,
   };
 }
 
