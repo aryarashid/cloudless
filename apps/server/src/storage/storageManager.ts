@@ -360,6 +360,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         : smartBudgetGB(freeDiskBytes / GB, totalUsedBytes / GB);
     const items: StorageUsageItem[] = [];
     const sizeByPath = new Map(allFiles.map((file) => [path.resolve(file.path), file.bytes]));
+    const busyChatModels = this.modelManager.getBusyModelIds?.() ?? new Set<string>();
     for (const model of this.modelManager.getModels()) {
       if (model.status !== "installed" || !model.localPath) continue;
       const modelPath = path.resolve(model.localPath);
@@ -372,7 +373,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         kind: "chat_model",
         bytes: (sizeByPath.get(modelPath) ?? (await sizeOf(modelPath))) + mmprojBytes,
         lastUsedAt: this.getLastUsedAt(model.definition.id) ?? model.lastUsedAt ?? null,
-        deletable: !model.isActive && !model.isLoading,
+        deletable: !model.isActive && !model.isLoading && !busyChatModels.has(model.definition.id),
       });
     }
     for (const file of this.legacyModelFiles(modelFiles)) {
@@ -636,15 +637,26 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       const reserveBytes = Math.max(0, (options as { reserveBytes?: number }).reserveBytes ?? 0);
       let overBy = before.totalUsedBytes + reserveBytes - before.budgetBytes;
       if (overBy > 0) {
-        const busy = this.imageRuntime?.getBusyModelIds?.() ?? new Set<string>();
+        const busy = new Set([
+          ...(this.imageRuntime?.getBusyModelIds?.() ?? []),
+          ...(this.modelManager.getBusyModelIds?.() ?? []),
+        ]);
         const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
         for (const candidate of await this.evictionCandidates(protectedIds)) {
           if (overBy <= 0) break;
           try {
             if (candidate.kind === "chat_model") {
-              // Re-check right before deleting: never the active, loading or last chat model.
+              // Re-check right before deleting: never the active, loading, projector-busy, or last chat model.
               const live = this.modelManager.getModel(candidate.id);
-              if (!live || live.isActive || live.isLoading || live.status !== "installed") continue;
+              if (
+                !live ||
+                live.isActive ||
+                live.isLoading ||
+                live.status !== "installed" ||
+                this.modelManager.getBusyModelIds?.().has(candidate.id)
+              ) {
+                continue;
+              }
               if (this.modelManager.getInstalledModels().length <= 1) continue;
               await this.modelManager.deleteModel(candidate.id);
             } else {

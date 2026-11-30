@@ -2282,6 +2282,7 @@ export function createApiServer({
         throw new HttpError(503, "Apple MLX setup is unavailable.");
       }
       const acceleration = await router.enableMlx();
+      db.updateSettings({ inferenceEngine: acceleration.preference });
       return json(res, { ok: true, acceleration });
     }
     if (route === "/api/speech/status" && method === "GET") {

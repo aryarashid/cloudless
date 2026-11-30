@@ -331,6 +331,11 @@ export class ModelManager extends EventEmitter implements IModelManager {
     return active;
   }
 
+  /** Model IDs with an active weight or vision-projector download that must not be evicted. */
+  getBusyModelIds(): ReadonlySet<string> {
+    return new Set([...this.downloads.keys(), ...this.mmprojDownloads.keys()]);
+  }
+
   /**
    * Ensures a multimodal model's verified `--mmproj` vision projector is downloaded
    * on disk. Safe to call concurrently (single-flight per model) and aborts cleanly.

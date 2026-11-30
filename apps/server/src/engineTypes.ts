@@ -121,6 +121,8 @@ export interface IModelManager extends EventEmitter {
   ensureMmproj?(modelId: string, signal?: AbortSignal): Promise<string | null>;
   /** Resolved `.part` file paths currently being written (weights + vision projectors). */
   getActivePartPaths?(): ReadonlySet<string>;
+  /** Model IDs with an active weight or vision-projector download that must not be evicted. */
+  getBusyModelIds?(): ReadonlySet<string>;
 }
 
 export interface ILlamaRuntime extends EventEmitter {
