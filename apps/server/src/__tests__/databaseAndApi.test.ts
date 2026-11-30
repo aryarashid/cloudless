@@ -591,8 +591,10 @@ describe("v3 HTTP contracts", () => {
     const repo = join(dataDir, "project");
     await mkdir(join(repo, "node_modules"), { recursive: true });
     await writeFile(join(repo, "node_modules", "ignored.txt"), "dependency");
+    const emptyHooks = join(dataDir, "no-hooks");
+    await mkdir(emptyHooks, { recursive: true });
     const file = join(repo, "hello.txt");
-    const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=" + devNull,
+    const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=" + emptyHooks,
       "-c", "commit.gpgSign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args],
       { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_SYSTEM: devNull } });
     git("init", "-q", "-b", "main");

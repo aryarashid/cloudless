@@ -8,7 +8,26 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: node --check apps/site/app.js
+      - run: node scripts/smoke-test-e2e.mjs
+
   build:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
@@ -37,8 +56,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm typecheck
-      - run: pnpm test
       - name: Bundle Apple Silicon inference runtime
         if: matrix.platform == 'mac'
         env:
