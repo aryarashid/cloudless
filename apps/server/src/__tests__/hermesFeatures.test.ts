@@ -1703,4 +1703,100 @@ describe("untrusted-input gates", () => {
     expect(opts[0]!.label).toBe("x".repeat(119));
     expect(opts[0]!.label.endsWith(" ")).toBe(false);
   });
+
+  it("S1/S2/S4/S11/S16: closes Sol Round 3 edge cases", async () => {
+    // S1: quoted parentheses or operators in git/rm arguments do not split the command mid-argument.
+    expect(classifyCommandRisk('git -C "Project (Archive)" reset --hard')).toMatchObject({ highRisk: true });
+    expect(classifyCommandRisk("git -C 'Client (2026) && Docs' push --force")).toMatchObject({ highRisk: true });
+    expect(classifyCommandRisk('rm -rf "Project (Archive)"')).toMatchObject({ highRisk: true });
+    expect(classifyCommandRisk('echo "$(rm -rf /tmp/x)"')).toMatchObject({ highRisk: true });
+    expect(classifyCommandRisk('git -C "Project (Archive)" status')).toMatchObject({ highRisk: false });
+
+    // S2: web_fetch rejects URLs carrying detected credentials before asking for approval or fetching.
+    const prompts: ApprovalPrompt[] = [];
+    const fetchCtx: ToolExecutionContext = {
+      caps: { imageAvailable: false, webAccessEnabled: true, workspacePath: "/tmp/ws" },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      pastChatsRequireApproval: () => true,
+      requestApproval: async (prompt) => { prompts.push(prompt); return "allow"; },
+    };
+    const rejected = await executeAgentTool(call("web_fetch", { url: `https://example.com/hook?token=${FAKE.github}` }), fetchCtx);
+    expect(rejected.ok).toBe(false);
+    expect(prompts).toHaveLength(0);
+
+    // S4: complete <title> is preserved even when the response body hits the download cap.
+    const truncatedBodyHtml = `<html><head><title>Cloudless</title></head><body>${"hello ".repeat(500)}</body></html>`;
+    const page = await runWebFetch("https://example.com/truncated", 4_000, undefined, {
+      lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
+      transport: async () => ({
+        status: 200,
+        headers: { "content-type": "text/html; charset=utf-8" },
+        body: Buffer.from(truncatedBodyHtml, "utf8"),
+        truncated: true,
+      }),
+    });
+    expect(page.title).toBe("Cloudless");
+
+    // S11: compaction never drops unsummarized messages or mismatches cache.coveredCount.
+    const bodyMessages = [
+      { role: "user" as const, content: "turn 1 " + "a".repeat(600) },
+      { role: "assistant" as const, content: "reply 1 " + "b".repeat(600) },
+      { role: "user" as const, content: "turn 2 " + "c".repeat(600) },
+      { role: "assistant" as const, content: "reply 2 " + "d".repeat(600) },
+      { role: "user" as const, content: "turn 3 UNIQUE_MIDDLE_MARKER " + "e".repeat(600) },
+      { role: "assistant" as const, content: "reply 3 " + "f".repeat(600) },
+      { role: "user" as const, content: "turn 4 " + "g".repeat(600) },
+    ];
+    const messages = [{ role: "system" as const, content: "s".repeat(1_200) }, ...bodyMessages];
+    const keys = bodyMessages.map((_, idx) => `k${idx}`);
+    let summarizedTranscript = "";
+    const compacted = await compactHistoryIfNeeded({
+      messages,
+      keys,
+      contextLength: 1_800,
+      summarize: async (transcript) => {
+        summarizedTranscript = transcript;
+        return "Summary of earlier turns.";
+      },
+      thrash: { backoffTurns: 0, lastAttemptAt: 0, lastSavedTokens: 0 },
+    });
+    expect(summarizedTranscript.length).toBeGreaterThan(0);
+    if (compacted.cache) {
+      // Every non-system message before cache.coveredCount was passed to summarize,
+      // and every message from cache.coveredCount onward is still present in compacted.messages.
+      const retained = compacted.messages.slice(1);
+      expect(retained).toEqual(bodyMessages.slice(compacted.cache.coveredCount));
+      const middleRetained = retained.some((m) => String(m.content).includes("UNIQUE_MIDDLE_MARKER"));
+      const middleSummarized = summarizedTranscript.includes("UNIQUE_MIDDLE_MARKER");
+      expect(middleRetained || middleSummarized).toBe(true);
+    }
+
+    // S16: workflow instructions full of JSON-escaped control chars stay under 12 KiB per chunk.
+    const escapedInstructions = "\u0001".repeat(3_500);
+    const escapedWf = {
+      id: "wf-esc", name: "Escaped Guide", description: "", instructions: escapedInstructions, createdAt: 1, updatedAt: 1,
+    };
+    const wfCtx: ToolExecutionContext = {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: null, workflowsAvailable: true },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      findWorkflow: (name) => (name === escapedWf.name ? escapedWf : undefined),
+    };
+    let rebuilt = "";
+    let offset: number | undefined = 0;
+    let chunks = 0;
+    while (offset !== undefined) {
+      const out = await executeAgentTool(call("load_workflow", { name: escapedWf.name, offset }), wfCtx);
+      expect(Buffer.byteLength(out.content, "utf8")).toBeLessThanOrEqual(12 * 1024);
+      const parsed = JSON.parse(out.content) as { ok: boolean; instructions?: string; hasMore?: boolean; nextOffset?: number };
+      expect(parsed.ok).toBe(true);
+      rebuilt += parsed.instructions ?? "";
+      offset = parsed.hasMore ? parsed.nextOffset : undefined;
+      chunks++;
+      expect(chunks).toBeLessThan(10);
+    }
+    expect(rebuilt).toBe(escapedInstructions);
+    expect(chunks).toBeGreaterThan(1);
+  });
 });

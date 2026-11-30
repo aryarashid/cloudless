@@ -1159,7 +1159,9 @@ export async function runWebFetch(
     const plain = contentType.includes("text/plain") || contentType.includes("application/json");
     const extracted = plain ? { title: "", markdown: text, inputCut: false } : extractMarkdown(text);
     const cutAtSource = response.truncated || extracted.inputCut;
-    const titleRedacted = redactSecrets(cutAtSource ? dropTrailingPartialToken(extracted.title) : extracted.title);
+    // elementRange only returns a title when </title> closed before the input cap, so a non-empty
+    // title is complete and must not lose its last word when only the body was cut at the cap.
+    const titleRedacted = redactSecrets(extracted.title);
     const titleShortened = truncateRedacted(titleRedacted.text, 512);
     const body = redactSecrets(cutAtSource ? dropTrailingPartialToken(extracted.markdown) : extracted.markdown);
     const shortened = truncateRedacted(body.text, limit);
@@ -1395,11 +1397,11 @@ const COMMAND_WRAPPERS = new Set(["sudo", "doas", "command", "exec", "nohup", "e
 
 /** True when one simple command (no separators) is an `rm` with a recursive or force flag. */
 function isForcefulRm(segment: string): boolean {
-  const tokens = segment.trim().split(/\s+/).filter(Boolean);
+  const tokens = splitShellWords(segment);
   let i = 0;
   while (i < tokens.length && (COMMAND_WRAPPERS.has(tokens[i]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!))) i++;
   const program = tokens[i];
-  if (!program || !/(?:^|\/)rm$/.test(program.replace(/^["']|["']$/g, ""))) return false;
+  if (!program || !/(?:^|\/)rm$/.test(program)) return false;
   for (const token of tokens.slice(i + 1)) {
     if (token === "--") break;
     if (token === "--recursive" || token === "--force") return true;
@@ -1515,8 +1517,73 @@ export function classifyCommandRisk(command: string): { highRisk: boolean; reaso
 
 const SHELL_EVAL = /(^|[\s;&|(`]|\$\()(?:(?:\S*\/)?(?:ba|z|da|k|fi)?sh\s+-[a-zA-Z]*c|eval)\b/;
 
+/**
+ * Splits a shell command line into simple command segments only at unquoted separators (`&&`, `||`,
+ * `;`, `&`, `|`, `\n`, `(`, `)`, `` ` ``, `$(`), plus unescaped `$(` / `` ` `` command substitutions
+ * inside double quotes. Quoted parentheses or operators (e.g. `git -C "Project (Archive)" reset --hard`)
+ * stay inside their segment so risk classification never breaks mid-argument.
+ */
+function splitUnquotedSegments(text: string): string[] {
+  const segments: string[] = [];
+  let start = 0;
+  let quote: "'" | '"' | null = null;
+  const push = (end: number) => {
+    const piece = text.slice(start, end);
+    if (piece.trim()) segments.push(piece);
+  };
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        quote = null;
+        continue;
+      }
+      // Double-quoted `$(...)` and `` `...` `` still execute commands in POSIX shells.
+      if (ch === "$" && text[i + 1] === "(") {
+        push(i);
+        i++;
+        start = i + 1;
+        continue;
+      }
+      if (ch === "`") {
+        push(i);
+        start = i + 1;
+      }
+      continue;
+    }
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if ((ch === "&" && text[i + 1] === "&") || (ch === "|" && text[i + 1] === "|") || (ch === "$" && text[i + 1] === "(")) {
+      push(i);
+      i++;
+      start = i + 1;
+      continue;
+    }
+    if (ch === ";" || ch === "&" || ch === "|" || ch === "\n" || ch === "(" || ch === ")" || ch === "`") {
+      push(i);
+      start = i + 1;
+    }
+  }
+  push(text.length);
+  return segments;
+}
+
 function classifyCommandText(text: string): { highRisk: boolean; reason?: string } {
-  const segments = text.split(/&&|\|\||[;&|\n()`]|\$\(/);
+  const segments = splitUnquotedSegments(text);
   for (const segment of segments) {
     if (isForcefulRm(segment)) return { highRisk: true, reason: "rm with -r or -f deletes files permanently, without the Trash." };
   }
@@ -2270,12 +2337,17 @@ async function executeAgentToolInner(
         }
         const url = str("url").trim();
         if (!url) throw new Error("url is required.");
+        // Refuse URLs carrying detected credentials before approval or any network call, so a
+        // secret is never hidden as [REDACTED] in the prompt and still transmitted in the request.
+        if (redactSecrets(url).redactedCount > 0) {
+          throw new Error("Refused to fetch a URL that contains a secret or credential.");
+        }
         if (ctx.pastChatsRequireApproval?.()) {
           const label = "Fetch web page";
           const allowed = await approve({
             toolName: call.name,
             label,
-            detail: redactSecrets(url).text,
+            detail: url,
             risk: "write",
             oneTime: true,
           });
@@ -2640,27 +2712,57 @@ async function executeAgentToolInner(
         const rawOffset = num("offset");
         const offset = rawOffset === undefined ? 0 : Math.max(0, Math.floor(rawOffset));
         if (!name && !query) throw new Error("name or query is required.");
-        // 3,000 chars stays safely under the 16 KiB tool-result cap even for 3-byte/4-byte UTF-8
-        // scripts (e.g. Korean/CJK/emoji), so every saved workflow up to 8,000 chars loads intact.
+        // Size each chunk by serialized JSON UTF-8 byte length (<= 12 KiB) so even workflows full
+        // of multi-byte scripts or JSON-escaped control chars (\u0001 = 6 bytes) stay safely under
+        // the 16 KiB tool-result cap and paginate cleanly without truncation.
         const WORKFLOW_CHUNK_CHARS = 3_000;
+        const WORKFLOW_MAX_PAYLOAD_BYTES = 12 * 1024;
         const full = (workflow: SavedWorkflow): ToolExecutionOutcome => {
           const totalChars = workflow.instructions.length;
           const start = Math.min(offset, totalChars);
-          const chunk = workflow.instructions.slice(start, start + WORKFLOW_CHUNK_CHARS);
-          const nextOffset = start + chunk.length;
-          const hasMore = nextOffset < totalChars;
-          return {
-            ok: true,
-            summary: hasMore ? `${workflow.name} (${start}–${nextOffset}/${totalChars})` : workflow.name,
-            content: JSON.stringify({
+          const serialize = (len: number): string => {
+            const chunk = workflow.instructions.slice(start, start + len);
+            const nextOffset = start + chunk.length;
+            const hasMore = nextOffset < totalChars;
+            return JSON.stringify({
               ok: true,
               name: workflow.name,
               description: workflow.description,
               instructions: chunk,
-              ...(totalChars > WORKFLOW_CHUNK_CHARS || start > 0
+              ...(hasMore || start > 0
                 ? { offset: start, totalChars, hasMore, ...(hasMore ? { nextOffset } : {}) }
                 : {}),
-            }),
+            });
+          };
+          let len = Math.min(WORKFLOW_CHUNK_CHARS, totalChars - start);
+          let content = serialize(len);
+          if (len > 1 && Buffer.byteLength(content, "utf8") > WORKFLOW_MAX_PAYLOAD_BYTES) {
+            let lo = 1;
+            let hi = len - 1;
+            let best = 1;
+            while (lo <= hi) {
+              const mid = Math.floor((lo + hi) / 2);
+              if (Buffer.byteLength(serialize(mid), "utf8") <= WORKFLOW_MAX_PAYLOAD_BYTES) {
+                best = mid;
+                lo = mid + 1;
+              } else {
+                hi = mid - 1;
+              }
+            }
+            // Do not split a UTF-16 surrogate pair across chunk boundaries.
+            if (best > 1) {
+              const lastCode = workflow.instructions.charCodeAt(start + best - 1);
+              if (lastCode >= 0xd800 && lastCode <= 0xdbff) best -= 1;
+            }
+            len = best;
+            content = serialize(len);
+          }
+          const nextOffset = start + len;
+          const hasMore = nextOffset < totalChars;
+          return {
+            ok: true,
+            summary: hasMore ? `${workflow.name} (${start}–${nextOffset}/${totalChars})` : workflow.name,
+            content,
           };
         };
         const exact = name ? ctx.findWorkflow(name) : undefined;

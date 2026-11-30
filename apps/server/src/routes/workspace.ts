@@ -391,8 +391,10 @@ function cutRedactedToBytes(text: string, maxBytes: number): string {
 
 /** Reads the first MAX_INSTRUCTION_READ_BYTES of one root-level instruction file, never through a link. */
 function readInstructionFile(file: string): string | null {
+  let preStat: ReturnType<typeof lstatSync>;
   try {
-    if (!lstatSync(file).isFile()) return null;
+    preStat = lstatSync(file, { bigint: true });
+    if (!preStat.isFile() || preStat.nlink !== 1n) return null;
   } catch {
     return null;
   }
@@ -403,8 +405,8 @@ function readInstructionFile(file: string): string | null {
     return null;
   }
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.nlink !== 1) return null;
+    const stat = fstatSync(fd, { bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || stat.dev !== preStat.dev || stat.ino !== preStat.ino) return null;
     // One extra byte tells whether the read stopped short of the end of the file.
     const bytes = Buffer.alloc(MAX_INSTRUCTION_READ_BYTES + 1);
     let size = 0;

@@ -22,6 +22,7 @@ function MemoryDraft({
   placeholder,
   busy,
   over,
+  disableSave = false,
   onChange,
   onSave,
   onCancel,
@@ -32,6 +33,8 @@ function MemoryDraft({
   busy: boolean;
   /** What is typed would not fit, so it cannot be saved yet. */
   over: boolean;
+  /** True when a concurrent conflict requires an explicit resolution choice instead of plain Save. */
+  disableSave?: boolean;
   /** Reports each keystroke, so the meter above can count along. */
   onChange: (value: string) => void;
   onSave: (value: string) => void;
@@ -40,7 +43,7 @@ function MemoryDraft({
   const [value, setValue] = useState(initial);
   const field = useRef<HTMLTextAreaElement>(null);
   const text = value.trim();
-  const canSave = text.length > 0 && text !== initial.trim() && !over && !busy;
+  const canSave = text.length > 0 && text !== initial.trim() && !over && !busy && !disableSave;
 
   useEffect(() => {
     const element = field.current;
@@ -102,8 +105,15 @@ function MemoryDraft({
   );
 }
 
-/** What is open for writing in one list: a new entry, or one being reworded. */
-type Editing = { kind: "new" } | { kind: "entry"; id: string } | null;
+/**
+ * What is open for writing in one list: a new entry, or one being reworded.
+ * `baseUpdatedAt` and `baseContent` are pinned when editing starts so a refresh never silently
+ * rebases the draft onto a concurrent edit from another turn or window.
+ */
+type Editing =
+  | { kind: "new" }
+  | { kind: "entry"; id: string; baseUpdatedAt: number; baseContent: string; conflict: boolean }
+  | null;
 
 function MemoryList({
   category,
@@ -126,6 +136,9 @@ function MemoryList({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const edited = editing?.kind === "entry" ? entries.find((entry) => entry.id === editing.id) : undefined;
+  const hasConflict = Boolean(
+    editing?.kind === "entry" && (editing.conflict || !edited || edited.updatedAt !== editing.baseUpdatedAt),
+  );
   const meter = memoryMeter(snapshot, category, editing ? draft : "", edited);
 
   const close = () => {
@@ -133,33 +146,62 @@ function MemoryList({
     setDraft("");
   };
 
-  const run = async (change: () => Promise<void>, failure: string): Promise<boolean> => {
+  const run = async (change: () => Promise<void>, failure: string): Promise<"ok" | "conflict" | "error"> => {
     setBusy(true);
     try {
       await change();
       await onChanged();
-      return true;
+      return "ok";
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         await onChanged().catch(() => {});
+        showError(errorMessage(error, failure));
+        return "conflict";
       }
       showError(errorMessage(error, failure));
-      return false;
+      return "error";
     } finally {
       setBusy(false);
     }
   };
 
   const save = async (text: string) => {
-    const ok = edited
-      ? await run(() => api.updateMemory(edited.id, text, edited.updatedAt), "That couldn't be saved. Try again.")
-      : await run(() => api.addMemory(category, text), "That couldn't be saved. Try again.");
-    if (ok) close();
+    if (editing?.kind === "entry") {
+      // Always send the revision pinned when editing started, never the refreshed entry's timestamp.
+      const result = await run(
+        () => api.updateMemory(editing.id, text, editing.baseUpdatedAt),
+        "That couldn't be saved. Try again.",
+      );
+      if (result === "ok") close();
+      else if (result === "conflict") setEditing((current) => (current?.kind === "entry" ? { ...current, conflict: true } : current));
+      return;
+    }
+    const result = await run(() => api.addMemory(category, text), "That couldn't be saved. Try again.");
+    if (result === "ok") close();
+  };
+
+  const overwriteWithMine = async () => {
+    if (editing?.kind !== "entry" || !edited) return;
+    const text = draft.trim();
+    if (!text || meter.over) return;
+    const result = await run(
+      () => api.updateMemory(edited.id, text, edited.updatedAt),
+      "That couldn't be saved. Try again.",
+    );
+    if (result === "ok") close();
+    else if (result === "conflict") setEditing((current) => (current?.kind === "entry" ? { ...current, conflict: true } : current));
+  };
+
+  const saveConflictAsNew = async () => {
+    const text = draft.trim();
+    if (!text || meter.over) return;
+    const result = await run(() => api.addMemory(category, text), "That couldn't be saved. Try again.");
+    if (result === "ok") close();
   };
 
   const remove = async (entry: MemoryEntry) => {
-    const ok = await run(() => api.deleteMemory(entry.id, entry.updatedAt), "That couldn't be removed. Try again.");
-    if (!ok) return;
+    const result = await run(() => api.deleteMemory(entry.id, entry.updatedAt), "That couldn't be removed. Try again.");
+    if (result !== "ok") return;
     showToast("Removed from memory", {
       action: {
         label: "Undo",
@@ -192,17 +234,55 @@ function MemoryList({
       </div>
       <Card className="divide-y">
         {entries.map((entry) =>
-          edited?.id === entry.id ? (
-            <MemoryDraft
-              busy={busy}
-              initial={entry.content}
-              key={entry.id}
-              label={`Edit: ${entry.content}`}
-              onCancel={close}
-              onChange={setDraft}
-              onSave={(text) => void save(text)}
-              over={meter.over}
-            />
+          editing?.kind === "entry" && editing.id === entry.id ? (
+            <div key={entry.id}>
+              {hasConflict && (
+                <div className="mx-3.5 mt-2.5 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-xs">
+                  <p className="font-medium text-warning-foreground">Changed elsewhere since you started editing.</p>
+                  <p className="mt-1 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+                    Latest saved: {entry.content}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    <Button
+                      disabled={busy}
+                      onClick={() => {
+                        setEditing({
+                          kind: "entry",
+                          id: entry.id,
+                          baseUpdatedAt: entry.updatedAt,
+                          baseContent: entry.content,
+                          conflict: false,
+                        });
+                        setDraft(entry.content);
+                      }}
+                      size="xs"
+                      variant="secondary"
+                    >
+                      Use latest
+                    </Button>
+                    <Button
+                      disabled={busy || !draft.trim() || meter.over}
+                      onClick={() => void overwriteWithMine()}
+                      size="xs"
+                      variant="outline"
+                    >
+                      Replace with mine
+                    </Button>
+                  </div>
+                </div>
+              )}
+              <MemoryDraft
+                busy={busy}
+                disableSave={hasConflict}
+                initial={editing.baseContent}
+                key={`${entry.id}:${editing.baseUpdatedAt}`}
+                label={`Edit: ${editing.baseContent}`}
+                onCancel={close}
+                onChange={setDraft}
+                onSave={(text) => void save(text)}
+                over={meter.over}
+              />
+            </div>
           ) : (
             <div className="group/entry flex items-start gap-2 py-2 ps-3.5 pe-2" key={entry.id}>
               <p className="min-w-0 flex-1 select-text whitespace-pre-wrap py-0.5 text-foreground text-sm leading-relaxed [overflow-wrap:anywhere]">
@@ -213,7 +293,13 @@ function MemoryList({
                   disabled={busy}
                   label="Edit"
                   onClick={() => {
-                    setEditing({ kind: "entry", id: entry.id });
+                    setEditing({
+                      kind: "entry",
+                      id: entry.id,
+                      baseUpdatedAt: entry.updatedAt,
+                      baseContent: entry.content,
+                      conflict: false,
+                    });
                     setDraft(entry.content);
                   }}
                   size="icon-xs"
@@ -233,6 +319,24 @@ function MemoryList({
               </div>
             </div>
           ),
+        )}
+        {editing?.kind === "entry" && !edited && (
+          <div className="px-3.5 py-2.5 text-xs">
+            <div className="rounded-lg border border-warning/30 bg-warning/8 px-3 py-2">
+              <p className="font-medium text-warning-foreground">This memory was removed elsewhere.</p>
+              <p className="mt-1 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
+                Your draft: {draft}
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <Button disabled={busy || !draft.trim() || meter.over} onClick={() => void saveConflictAsNew()} size="xs" variant="secondary">
+                  Save as new
+                </Button>
+                <Button disabled={busy} onClick={close} size="xs" variant="ghost">
+                  Discard
+                </Button>
+              </div>
+            </div>
+          </div>
         )}
         {editing?.kind === "new" ? (
           <MemoryDraft

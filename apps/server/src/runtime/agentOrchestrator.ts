@@ -553,11 +553,18 @@ export async function compactHistoryIfNeeded(options: {
     return { messages: fits ? candidate! : messages, backedOff: true, ...prunedInfo, ...(fits ? { cache } : {}) };
   }
 
-  // Keep a recent tail of about 40% of the window so later turns can reuse this summary.
+  // Keep a recent tail of about 40% of the window so later turns can reuse this summary, while
+  // leaving room for the system prompt and summary so the retained tail fits without dropping
+  // unsummarized messages after summarization.
   const lastUser = body.findLastIndex((message) => message.role === "user");
   if (lastUser <= 0) return { messages };
-  // Never more than about half the message budget, so the summary plus the tail always fits.
-  const tailBudget = Math.min(Math.floor(contextLength * 0.4), Math.floor(threshold * 0.55));
+  const systemCost = system ? messageTokenCost(system) : 0;
+  const minSummaryCost = Math.ceil((SUMMARY_HEADER.length + 400) / CHARS_PER_TOKEN) + 16;
+  const tailBudget = Math.min(
+    Math.floor(contextLength * 0.4),
+    Math.floor(threshold * 0.55),
+    Math.max(0, threshold - systemCost - minSummaryCost),
+  );
   let tailStart = lastUser;
   let tailCost = total(body.slice(lastUser));
   for (let i = lastUser - 1; i > 0; i--) {
@@ -586,21 +593,16 @@ export async function compactHistoryIfNeeded(options: {
   }
   if (summary.length > SUMMARY_MAX_CHARS) summary = `${summary.slice(0, SUMMARY_MAX_CHARS).trimEnd()} …`;
 
+  // Never move tailStart after summarization: doing so would drop unsummarized messages while
+  // claiming they were covered by nextCache. Only trim the summary to fit the remaining budget,
+  // or back off without caching if the active tail alone leaves no room.
   let compactedMessages = withSummary(system, summary, body.slice(tailStart));
   if (total(compactedMessages) > threshold) {
-    // Shrink the retained tail to the active user turn and clamp the summary if needed so the
-    // assembled prompt is guaranteed to fit the message budget before being returned or cached.
-    if (tailStart < lastUser) {
-      tailStart = lastUser;
+    const restCost = total(body.slice(tailStart)) + systemCost + 16;
+    const summaryBudgetChars = Math.max(0, Math.floor((threshold - restCost) * CHARS_PER_TOKEN) - SUMMARY_HEADER.length - 16);
+    if (summaryBudgetChars >= 120) {
+      summary = `${summary.slice(0, summaryBudgetChars).trimEnd()} …`;
       compactedMessages = withSummary(system, summary, body.slice(tailStart));
-    }
-    if (total(compactedMessages) > threshold) {
-      const restCost = total(body.slice(tailStart)) + (system ? messageTokenCost(system) : 0) + 16;
-      const summaryBudgetChars = Math.max(0, Math.floor((threshold - restCost) * CHARS_PER_TOKEN) - SUMMARY_HEADER.length - 16);
-      if (summaryBudgetChars >= 120) {
-        summary = `${summary.slice(0, summaryBudgetChars).trimEnd()} …`;
-        compactedMessages = withSummary(system, summary, body.slice(tailStart));
-      }
     }
     if (total(compactedMessages) > threshold) {
       if (thrash) thrash.backoffTurns = COMPACTION_BACKOFF_TURNS;
