@@ -203,8 +203,22 @@ export class DeviceBridgeService implements IDeviceBridgeController {
   private async launchDevice(device: SimulatorDevice, caller: AbortSignal): Promise<SimulatorDevice> {
     const signal = AbortSignal.any([caller, AbortSignal.timeout(120_000)]);
     if (device.platform === "ios") {
-      await run("xcrun", ["simctl", "bootstatus", device.id, "-b"], signal, 120000);
-      return { ...device, state: "booted" };
+      // select() observed Shutdown. An explicit boot reports a conflict if another owner won the race.
+      signal.throwIfAborted();
+      let bootAccepted = false;
+      try {
+        await run("xcrun", ["simctl", "boot", device.id], signal, 125_000);
+        bootAccepted = true;
+        await run("xcrun", ["simctl", "bootstatus", device.id], signal, 125_000);
+        signal.throwIfAborted();
+        return { ...device, state: "booted" };
+      } catch (error) {
+        // Cancellation can interrupt simctl after CoreSimulator accepted its boot request.
+        if (bootAccepted || signal.aborted) {
+          await run("xcrun", ["simctl", "shutdown", device.id], undefined, 10_000).catch(() => {});
+        }
+        throw error;
+      }
     }
     const child = spawn(binary("emulator"), ["-avd", device.name], { windowsHide: true, stdio: "ignore" });
     const launchFailed = new AbortController();

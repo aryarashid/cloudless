@@ -20,19 +20,27 @@ const defaultSettings: StoredSettings = {
   autoCleanupEnabled: true,
 };
 
-type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePreview">;
-type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinned" | "workspacePath">>;
+/** `workspaceIdentity` is server-only: it is stored but never returned with a conversation. */
+type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePreview"> & { workspaceIdentity?: string | null };
+type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinned" | "workspacePath">> & {
+  /** Identity of the linked folder (path, device and inode). Cleared whenever the path changes without one. */
+  workspaceIdentity?: string | null;
+};
+/** A stored message may carry the client's idempotency key; it is never returned to clients. */
+type StoredMessage = ChatMessage & { clientMessageId?: string | null };
 type NewMessage = Pick<ChatMessage, "conversationId" | "role" | "content"> &
   Partial<Omit<ChatMessage, "conversationId" | "role" | "content">>;
-type JsonStore = { conversations: StoredConversation[]; messages: ChatMessage[]; settings: StoredSettings };
+type JsonStore = { conversations: StoredConversation[]; messages: StoredMessage[]; settings: StoredSettings };
 
 function normalizeSettings(settings?: Partial<AppSettings>): StoredSettings {
   const ids = settings?.dismissedModelIds;
   return { ...defaultSettings, ...settings, dismissedModelIds: Array.isArray(ids) ? [...ids] : [] };
 }
-type ConversationRow = Omit<Conversation, "pinned" | "workspacePath"> & { pinned: number; workspace_path: string | null };
+type ConversationRow = Omit<Conversation, "pinned" | "workspacePath"> & {
+  pinned: number; workspace_path: string | null; workspace_identity?: string | null;
+};
 type MessageRow = Omit<ChatMessage, "aborted" | "attachments" | "images"> & {
-  aborted: number; attachments: string | null; images: string | null;
+  aborted: number; attachments: string | null; images: string | null; client_message_id?: string | null;
 };
 type MessagePosition = { rowid: number; createdAt: number };
 
@@ -44,11 +52,11 @@ const conversationSelect = `
   FROM conversations c`;
 
 function fromConversationRow(row: unknown): Conversation {
-  const { workspace_path: workspacePath, pinned, ...conversation } = row as ConversationRow;
+  const { workspace_path: workspacePath, workspace_identity: _identity, pinned, ...conversation } = row as ConversationRow;
   return { ...conversation, workspacePath, pinned: Boolean(pinned), lastMessagePreview: preview(conversation.lastMessagePreview) };
 }
 
-function fromMessageRow({ attachments, images, aborted, ...row }: MessageRow): ChatMessage {
+function fromMessageRow({ attachments, images, aborted, client_message_id: _clientId, ...row }: MessageRow): ChatMessage {
   return {
     ...row, aborted: Boolean(aborted),
     attachments: attachments === null ? null : JSON.parse(attachments) as ChatAttachment[],
@@ -56,7 +64,7 @@ function fromMessageRow({ attachments, images, aborted, ...row }: MessageRow): C
   };
 }
 
-function cloneMessage(message: ChatMessage): ChatMessage {
+function cloneMessage({ clientMessageId: _clientId, ...message }: StoredMessage): ChatMessage {
   return {
     ...message,
     attachments: message.attachments?.map((attachment) => ({ ...attachment })) ?? null,
@@ -138,8 +146,15 @@ export class CloudlessDatabase {
         if (!columns.some((column) => column.name === "images")) {
           this.sqlite!.exec("ALTER TABLE messages ADD COLUMN images TEXT");
         }
-        if (!this.sqlite!.prepare("PRAGMA table_info(conversations)").all().some((column) => column.name === "workspace_path")) {
+        if (!columns.some((column) => column.name === "client_message_id")) {
+          this.sqlite!.exec("ALTER TABLE messages ADD COLUMN client_message_id TEXT");
+        }
+        const conversationColumns = this.sqlite!.prepare("PRAGMA table_info(conversations)").all();
+        if (!conversationColumns.some((column) => column.name === "workspace_path")) {
           this.sqlite!.exec("ALTER TABLE conversations ADD COLUMN workspace_path TEXT");
+        }
+        if (!conversationColumns.some((column) => column.name === "workspace_identity")) {
+          this.sqlite!.exec("ALTER TABLE conversations ADD COLUMN workspace_identity TEXT");
         }
         this.sqlite!.prepare("INSERT OR IGNORE INTO settings VALUES (1, ?)").run(JSON.stringify(defaultSettings));
       });
@@ -179,7 +194,7 @@ export class CloudlessDatabase {
     }
   }
 
-  private describe(conversation: StoredConversation): Conversation {
+  private describe({ workspaceIdentity: _identity, ...conversation }: StoredConversation): Conversation {
     let count = 0;
     let last: ChatMessage | undefined;
     for (const message of this.state.messages) {
@@ -220,7 +235,7 @@ export class CloudlessDatabase {
       .filter((conversation) => !query || conversation.title.toLowerCase().includes(query) ||
         summaries.get(conversation.id)?.matches)
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt)
-      .map((conversation) => {
+      .map(({ workspaceIdentity: _identity, ...conversation }) => {
         const summary = summaries.get(conversation.id);
         return {
           ...conversation, messageCount: summary?.count ?? 0,
@@ -263,14 +278,57 @@ export class CloudlessDatabase {
       workspacePath: patch.workspacePath === undefined ? current.workspacePath ?? null : patch.workspacePath,
       updatedAt: Date.now(),
     };
+    // A new path never inherits the old folder's identity.
+    const identity = patch.workspaceIdentity !== undefined
+      ? patch.workspaceIdentity
+      : patch.workspacePath !== undefined && patch.workspacePath !== current.workspacePath
+        ? null
+        : this.getWorkspaceIdentity(id);
     if (this.sqlite) {
-      this.sqlite.prepare("UPDATE conversations SET title = ?, modelId = ?, pinned = ?, workspace_path = ?, updatedAt = ? WHERE id = ?")
-        .run(next.title, next.modelId, Number(next.pinned), next.workspacePath, next.updatedAt, id);
+      this.sqlite.prepare(`UPDATE conversations SET title = ?, modelId = ?, pinned = ?, workspace_path = ?,
+        workspace_identity = ?, updatedAt = ? WHERE id = ?`)
+        .run(next.title, next.modelId, Number(next.pinned), next.workspacePath, identity === null ? null : JSON.stringify(identity),
+          next.updatedAt, id);
     } else {
       const { messageCount: _count, lastMessagePreview: _preview, ...stored } = next;
-      this.writeJson({ ...this.state, conversations: this.state.conversations.map((item) => item.id === id ? stored : item) });
+      this.writeJson({
+        ...this.state,
+        conversations: this.state.conversations.map((item) => item.id === id ? { ...stored, workspaceIdentity: identity } : item),
+      });
     }
     return next;
+  }
+
+  /**
+   * The identity (path, device and inode) recorded when the conversation's folder was linked,
+   * or null for folders linked before identities were stored. Survives restarts.
+   */
+  /** Records the linked folder's identity without touching anything else (used for older links). */
+  setWorkspaceIdentity(id: string, identity: string | null): void {
+    if (this.sqlite) {
+      this.sqlite.prepare("UPDATE conversations SET workspace_identity = ? WHERE id = ?")
+        .run(identity === null ? null : JSON.stringify(identity), id);
+      return;
+    }
+    this.writeJson({
+      ...this.state,
+      conversations: this.state.conversations.map((item) => item.id === id ? { ...item, workspaceIdentity: identity } : item),
+    });
+  }
+
+  getWorkspaceIdentity(id: string): string | null {
+    if (this.sqlite) {
+      const row = this.sqlite.prepare("SELECT workspace_identity FROM conversations WHERE id = ?").get(id) as
+        { workspace_identity: string | null } | undefined;
+      if (!row?.workspace_identity) return null;
+      try {
+        const parsed: unknown = JSON.parse(row.workspace_identity);
+        return typeof parsed === "string" ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+    return this.state.conversations.find((item) => item.id === id)?.workspaceIdentity ?? null;
   }
 
   deleteConversation(id: string): void {
@@ -295,6 +353,74 @@ export class CloudlessDatabase {
       .sort((a, b) => a.createdAt - b.createdAt).map(cloneMessage);
   }
 
+  getMessage(conversationId: string, messageId: string): ChatMessage | undefined {
+    if (this.sqlite) {
+      const row = this.sqlite.prepare("SELECT * FROM messages WHERE conversationId = ? AND id = ?")
+        .get(conversationId, messageId) as unknown as MessageRow | undefined;
+      return row ? fromMessageRow(row) : undefined;
+    }
+    const message = this.state.messages[this.jsonPosition(conversationId, messageId)];
+    return message ? cloneMessage(message) : undefined;
+  }
+
+  /**
+   * The conversation's latest user message, if it was saved with this client message id. A
+   * client retrying a send it never got an answer for reuses it instead of adding a duplicate.
+   */
+  findLatestUserMessageByClientId(conversationId: string, clientMessageId: string): ChatMessage | undefined {
+    if (this.sqlite) {
+      const row = this.sqlite.prepare(`SELECT * FROM messages WHERE conversationId = ? AND role = 'user'
+        ORDER BY createdAt DESC, rowid DESC LIMIT 1`).get(conversationId) as unknown as MessageRow | undefined;
+      return row && row.client_message_id === clientMessageId ? fromMessageRow(row) : undefined;
+    }
+    let latest: StoredMessage | undefined;
+    for (const message of this.state.messages) {
+      if (message.conversationId !== conversationId || message.role !== "user") continue;
+      if (!latest || message.createdAt >= latest.createdAt) latest = message;
+    }
+    return latest && latest.clientMessageId === clientMessageId ? cloneMessage(latest) : undefined;
+  }
+
+  /**
+   * Replaces one message's attachments (used to move legacy inline images to disk), but only if
+   * they still equal `expected`, so an edit made in the meantime is never overwritten. False if
+   * the message is gone or changed.
+   */
+  updateMessageAttachments(
+    conversationId: string, messageId: string, attachments: ChatAttachment[] | null, expected: ChatAttachment[] | null,
+  ): boolean {
+    const before = expected ? JSON.stringify(expected) : null;
+    if (this.sqlite) {
+      return Number(this.sqlite.prepare("UPDATE messages SET attachments = ? WHERE conversationId = ? AND id = ? AND attachments IS ?")
+        .run(attachments ? JSON.stringify(attachments) : null, conversationId, messageId, before).changes) > 0;
+    }
+    const index = this.jsonPosition(conversationId, messageId);
+    if (index < 0) return false;
+    const current = this.state.messages[index]!.attachments;
+    if ((current ? JSON.stringify(current) : null) !== before) return false;
+    const copy = attachments?.map((attachment) => ({ ...attachment })) ?? null;
+    this.writeJson({ ...this.state, messages: this.state.messages.map((item, i) => i === index ? { ...item, attachments: copy } : item) });
+    return true;
+  }
+
+  /** Which of these stored image URLs (/api/images/attach_...) some message still references. */
+  referencedAttachmentUrls(imageUrls: Iterable<string>): Set<string> {
+    const wanted = new Set(imageUrls);
+    const found = new Set<string>();
+    if (!wanted.size) return found;
+    const visit = (attachments: readonly ChatAttachment[] | null | undefined) => {
+      for (const file of attachments ?? []) if (file.imageUrl && wanted.has(file.imageUrl)) found.add(file.imageUrl);
+    };
+    if (this.sqlite) {
+      for (const row of this.sqlite.prepare("SELECT attachments FROM messages WHERE instr(attachments, '/api/images/attach_') > 0").iterate()) {
+        visit(JSON.parse(row.attachments as string) as ChatAttachment[]);
+      }
+    } else {
+      for (const message of this.state.messages) visit(message.attachments);
+    }
+    return found;
+  }
+
   hasMessage(conversationId: string, messageId: string): boolean {
     if (this.sqlite) {
       return Boolean(this.sqlite.prepare("SELECT 1 FROM messages WHERE conversationId = ? AND id = ?")
@@ -303,7 +429,8 @@ export class CloudlessDatabase {
     return this.jsonPosition(conversationId, messageId) !== -1;
   }
 
-  addMessage(input: NewMessage): ChatMessage {
+  addMessage(input: NewMessage, options: { clientMessageId?: string } = {}): ChatMessage {
+    const clientMessageId = options.clientMessageId ?? null;
     const message: ChatMessage = {
       id: input.id ?? randomUUID(), conversationId: input.conversationId, role: input.role,
       content: input.content, attachments: input.attachments?.map((attachment) => ({ ...attachment })) ?? null,
@@ -317,12 +444,13 @@ export class CloudlessDatabase {
     if (this.sqlite) {
       this.transaction(() => {
         this.sqlite!.prepare(`INSERT INTO messages
-          (id, conversationId, role, content, reasoning, reasoningDurationMs, modelId, createdAt, tokensPerSecond, aborted, attachments, images)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          (id, conversationId, role, content, reasoning, reasoningDurationMs, modelId, createdAt, tokensPerSecond, aborted, attachments, images,
+            client_message_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(message.id, message.conversationId, message.role, message.content, message.reasoning,
             message.reasoningDurationMs, message.modelId, message.createdAt, message.tokensPerSecond,
             Number(message.aborted), message.attachments ? JSON.stringify(message.attachments) : null,
-            message.images ? JSON.stringify(message.images) : null);
+            message.images ? JSON.stringify(message.images) : null, clientMessageId);
         this.sqlite!.prepare("UPDATE conversations SET updatedAt = ? WHERE id = ?").run(now, message.conversationId);
       });
     } else {
@@ -334,7 +462,7 @@ export class CloudlessDatabase {
         ...this.state,
         conversations: this.state.conversations.map((item) =>
           item.id === message.conversationId ? { ...item, updatedAt: now } : item),
-        messages: [...this.state.messages, message],
+        messages: [...this.state.messages, clientMessageId ? { ...message, clientMessageId } : message],
       });
     }
     return this.sqlite ? message : cloneMessage(message);
@@ -389,7 +517,7 @@ export class CloudlessDatabase {
         const anchor = this.sqlite!.prepare(`SELECT rowid, createdAt FROM messages
           WHERE conversationId = ? AND id = ? AND role = 'user'`).get(conversationId, messageId) as MessagePosition | undefined;
         if (!anchor) return;
-        const row = this.sqlite!.prepare("UPDATE messages SET content = ?, attachments = ? WHERE rowid = ? RETURNING *")
+        const row = this.sqlite!.prepare("UPDATE messages SET content = ?, attachments = ?, client_message_id = NULL WHERE rowid = ? RETURNING *")
           .get(content, attachments ? JSON.stringify(attachments) : null, anchor.rowid) as unknown as MessageRow;
         this.deleteSqliteMessagesAfter(conversationId, anchor);
         this.sqlite!.prepare("UPDATE conversations SET updatedAt = ? WHERE id = ?").run(now, conversationId);
@@ -399,7 +527,7 @@ export class CloudlessDatabase {
     const index = this.jsonPosition(conversationId, messageId);
     const anchor = this.state.messages[index];
     if (anchor?.role !== "user") return;
-    const message = cloneMessage({ ...anchor, content, attachments });
+    const message = cloneMessage({ ...anchor, content, attachments: attachments ?? null });
     this.writeJson({
       ...this.state,
       messages: this.jsonMessagesThrough(conversationId, index).map((item) => item === anchor ? message : item),

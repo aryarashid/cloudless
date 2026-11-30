@@ -289,14 +289,66 @@ function* xmlTokens(xml: string): Generator<XmlToken> {
 /** Real Office attribute lists are short; anything longer is junk and is not worth scanning. */
 const MAX_ATTRIBUTE_TEXT = 4_096;
 
-function xmlAttribute(fullAttrs: string, name: string): string | undefined {
+function isXmlSpace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
+/**
+ * Walks `name="value"` / `name='value'` pairs in one forward pass with no regex, so hostile
+ * attribute lists can never backtrack. Every step moves forward; junk is skipped a character at a
+ * time. `visit` returns true to stop early. Values are passed raw (entities still encoded).
+ */
+export function scanXmlAttributes(fullAttrs: string, visit: (name: string, rawValue: string) => boolean | void): void {
   const attrs = fullAttrs.length > MAX_ATTRIBUTE_TEXT ? fullAttrs.slice(0, MAX_ATTRIBUTE_TEXT) : fullAttrs;
-  if (!attrs.includes(name)) return undefined;
-  const pattern = /([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  for (let match = pattern.exec(attrs); match; match = pattern.exec(attrs)) {
-    if (match[1] === name) return decodeXmlEntities(match[2] ?? match[3] ?? "");
+  const length = attrs.length;
+  let at = 0;
+  while (at < length) {
+    while (at < length && isXmlSpace(attrs.charCodeAt(at))) at += 1;
+    const nameStart = at;
+    while (at < length) {
+      const code = attrs.charCodeAt(at);
+      if (isXmlSpace(code) || code === 0x3d || code === 0x22 || code === 0x27) break;
+      at += 1;
+    }
+    const nameEnd = at;
+    while (at < length && isXmlSpace(attrs.charCodeAt(at))) at += 1;
+    if (at >= length) return;
+    if (attrs.charCodeAt(at) !== 0x3d) {
+      // Not an attribute assignment: step past one character and look again.
+      if (at === nameStart) at += 1;
+      continue;
+    }
+    at += 1;
+    while (at < length && isXmlSpace(attrs.charCodeAt(at))) at += 1;
+    const quote = attrs.charCodeAt(at);
+    if (quote !== 0x22 && quote !== 0x27) continue;
+    const close = attrs.indexOf(quote === 0x22 ? '"' : "'", at + 1);
+    if (close < 0) return;
+    if (nameEnd > nameStart && visit(attrs.slice(nameStart, nameEnd), attrs.slice(at + 1, close))) return;
+    at = close + 1;
   }
-  return undefined;
+}
+
+function xmlAttribute(fullAttrs: string, name: string): string | undefined {
+  if (!fullAttrs.includes(name)) return undefined;
+  let value: string | undefined;
+  scanXmlAttributes(fullAttrs, (attrName, raw) => {
+    if (attrName !== name) return false;
+    value = decodeXmlEntities(raw);
+    return true;
+  });
+  return value;
+}
+
+/** The value of an attribute by local name (`r:id`, `id`, ...), for namespaced relationship ids. */
+function xmlAttributeByLocalName(fullAttrs: string, local: string): string | undefined {
+  let value: string | undefined;
+  scanXmlAttributes(fullAttrs, (attrName, raw) => {
+    if (localName(attrName).toLowerCase() !== local) return false;
+    value = decodeXmlEntities(raw);
+    return true;
+  });
+  return value;
 }
 
 const NAMED_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
@@ -527,6 +579,14 @@ export function extractDocxText(data: Buffer): string {
 const MAX_SHEET_ROWS = 500;
 const MAX_SHEET_COLUMNS = 50;
 const MAX_SHEETS = 100;
+/** Workbook relationships kept (sheets, styles, themes...). Real workbooks have a handful. */
+export const MAX_WORKBOOK_RELATIONSHIPS = 1_000;
+/** Shared strings kept; later ones read as empty cells. */
+export const MAX_SHARED_STRINGS = 200_000;
+/** Characters held across all shared strings together. */
+export const MAX_SHARED_STRING_CHARS = 8 * 1024 * 1024;
+/** Largest workbook.xml or workbook.xml.rels text parsed. Real ones are a few KB. */
+const MAX_WORKBOOK_METADATA_CHARS = 4 * 1024 * 1024;
 
 function readSharedStrings(xml: string | undefined): string[] {
   if (xml === undefined) return [];
@@ -534,7 +594,10 @@ function readSharedStrings(xml: string | undefined): string[] {
   let current: string | null = null;
   let textDepth = 0;
   let phoneticDepth = 0;
+  let chars = 0;
   for (const token of xmlTokens(xml)) {
+    // Limits apply while parsing, so a hostile table never builds a huge list first.
+    if (strings.length >= MAX_SHARED_STRINGS) break;
     if (token.type === "open") {
       const name = localName(token.name);
       if (name === "si") {
@@ -550,7 +613,11 @@ function readSharedStrings(xml: string | undefined): string[] {
       } else if (name === "rPh") phoneticDepth = Math.max(0, phoneticDepth - 1);
       else if (name === "t") textDepth = Math.max(0, textDepth - 1);
     } else if (current !== null && textDepth > 0 && phoneticDepth === 0) {
-      current = appendCapped(current, token.text);
+      const room = Math.min(COLLECT_LIMIT - current.length, MAX_SHARED_STRING_CHARS - chars);
+      if (room <= 0) continue;
+      const text = token.text.length > room ? token.text.slice(0, room) : token.text;
+      current += text;
+      chars += text.length;
     }
   }
   return strings;
@@ -575,26 +642,39 @@ function listSheets(entries: Map<string, () => Buffer>): { name: string; path: s
   const sheets: { name: string; path: string }[] = [];
   const workbook = readZipText(entries, "xl/workbook.xml");
   const relsXml = readZipText(entries, "xl/_rels/workbook.xml.rels");
+  if ((workbook?.length ?? 0) > MAX_WORKBOOK_METADATA_CHARS || (relsXml?.length ?? 0) > MAX_WORKBOOK_METADATA_CHARS) {
+    throw new DocumentExtractionError("This workbook's sheet list is too large to read.");
+  }
   if (workbook !== undefined && relsXml !== undefined) {
     const targets = new Map<string, string>();
     for (const token of xmlTokens(relsXml)) {
+      if (targets.size >= MAX_WORKBOOK_RELATIONSHIPS) break;
       if (token.type !== "open" || localName(token.name) !== "Relationship") continue;
       const id = xmlAttribute(token.attrs, "Id");
       const target = xmlAttribute(token.attrs, "Target");
-      if (id && target) targets.set(id, resolveZipPath("xl/", target));
+      if (id && target && id.length <= 256 && target.length <= 1_024) targets.set(id, resolveZipPath("xl/", target));
     }
     for (const token of xmlTokens(workbook)) {
+      // Stop at the sheet limit while parsing, never after building the whole list.
+      if (sheets.length >= MAX_SHEETS) break;
       if (token.type !== "open" || localName(token.name) !== "sheet") continue;
-      const idMatch = /(?:^|\s)[A-Za-z0-9_]*:?id\s*=\s*["']([^"']*)["']/.exec(token.attrs.slice(0, MAX_ATTRIBUTE_TEXT));
-      const path = idMatch?.[1] ? targets.get(idMatch[1]) : undefined;
-      if (path && entries.has(path)) sheets.push({ name: xmlAttribute(token.attrs, "name") ?? `Sheet ${sheets.length + 1}`, path });
+      const id = xmlAttributeByLocalName(token.attrs, "id");
+      const path = id ? targets.get(id) : undefined;
+      if (path && entries.has(path)) {
+        const name = xmlAttribute(token.attrs, "name")?.slice(0, 200) ?? `Sheet ${sheets.length + 1}`;
+        sheets.push({ name, path });
+      }
     }
   }
   if (sheets.length > 0) return sheets;
-  return [...entries.keys()]
-    .map((path) => ({ path, number: /^xl\/worksheets\/sheet(\d+)\.xml$/.exec(path)?.[1] }))
-    .filter((item): item is { path: string; number: string } => item.number !== undefined)
-    .sort((left, right) => Number(left.number) - Number(right.number))
+  const numbered: { path: string; number: number }[] = [];
+  for (const path of entries.keys()) {
+    const match = /^xl\/worksheets\/sheet(\d{1,6})\.xml$/.exec(path);
+    if (match) numbered.push({ path, number: Number(match[1]) });
+  }
+  return numbered
+    .sort((left, right) => left.number - right.number)
+    .slice(0, MAX_SHEETS)
     .map((item) => ({ name: `Sheet ${item.number}`, path: item.path }));
 }
 
@@ -1036,6 +1116,8 @@ class PdfTextCollector {
       case "TJ":
         if (Array.isArray(last)) {
           for (const item of last) {
+            // One TJ array can hold thousands of strings: stop as soon as the collector is full.
+            if (this.length >= COLLECT_LIMIT) break;
             if (Buffer.isBuffer(item)) this.show(item);
             else if (typeof item === "number" && item < -200 && this.inText) this.append(" ");
           }
@@ -1057,14 +1139,19 @@ class PdfTextCollector {
 
   /** Separators and single-byte text also go to the sample; UTF-16 text is known to be decoded right. */
   private append(text: string, sample = true): void {
-    this.parts.push(text);
-    this.length += text.length;
-    if (sample && this.singleByteSample.length < PDF_SAMPLE_CHARS) this.singleByteSample += text;
+    // Never store more than the collector can return.
+    const room = COLLECT_LIMIT - this.length;
+    if (room <= 0) return;
+    const kept = text.length > room ? text.slice(0, room) : text;
+    this.parts.push(kept);
+    this.length += kept.length;
+    const sampleRoom = PDF_SAMPLE_CHARS - this.singleByteSample.length;
+    if (sample && sampleRoom > 0) this.singleByteSample += kept.length > sampleRoom ? kept.slice(0, sampleRoom) : kept;
   }
 
   private show(bytes: Buffer): void {
     // Text outside BT/ET is invalid; ignoring it keeps stray binary data from leaking in.
-    if (!this.inText) return;
+    if (!this.inText || this.length >= COLLECT_LIMIT) return;
     const text = decodePdfString(bytes);
     if (text === null) {
       this.undecodable += 1;

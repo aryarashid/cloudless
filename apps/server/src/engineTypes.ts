@@ -195,19 +195,32 @@ export interface IBrowserPreviewController {
     userInitiated?: boolean;
     /** False in strict offline mode: blocks public HTTPS navigations and external subresources. */
     allowExternalNetwork?: boolean;
+    /** Authoritative monotonically increasing offline-policy revision from the server. */
+    policyRevision?: number;
+    signal?: AbortSignal;
   }): Promise<BrowserPreviewSnapshot>;
-  snapshot(options?: { allowExternalNetwork?: boolean }): Promise<BrowserPreviewSnapshot>;
-  click(selector: string, options?: { expectedSessionId?: string; allowExternalNetwork?: boolean }): Promise<BrowserPreviewSnapshot>;
+  snapshot(options?: { allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal }): Promise<BrowserPreviewSnapshot>;
+  click(
+    selector: string,
+    options?: { expectedSessionId?: string; allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal },
+  ): Promise<BrowserPreviewSnapshot>;
   type(
     selector: string,
     text: string,
     clear?: boolean,
-    options?: { expectedSessionId?: string; allowExternalNetwork?: boolean },
+    options?: { expectedSessionId?: string; allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal },
   ): Promise<BrowserPreviewSnapshot>;
-  evaluate(expression: string, options?: { expectedSessionId?: string; allowExternalNetwork?: boolean }): Promise<{ value: unknown }>;
-  resize(width: number, height: number, options?: { allowExternalNetwork?: boolean }): Promise<BrowserPreviewSnapshot>;
-  reload(options?: { allowExternalNetwork?: boolean }): Promise<BrowserPreviewSnapshot>;
-  closeIfExternal?(): Promise<void>;
+  evaluate(
+    expression: string,
+    options?: { expectedSessionId?: string; allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal },
+  ): Promise<{ value: unknown }>;
+  resize(
+    width: number,
+    height: number,
+    options?: { allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal },
+  ): Promise<BrowserPreviewSnapshot>;
+  reload(options?: { allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal }): Promise<BrowserPreviewSnapshot>;
+  closeIfExternal?(options?: { policyRevision?: number; signal?: AbortSignal }): Promise<void>;
   close?(): Promise<void>;
   isChromiumAvailable?(): boolean;
 }

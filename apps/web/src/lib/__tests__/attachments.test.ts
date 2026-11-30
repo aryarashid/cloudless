@@ -200,10 +200,55 @@ describe("document attachments", () => {
       { name: "budget.xlsx", size: 19, content: "Text of budget.xlsx", mimeType: "text/plain", kind: "document" },
     ]);
 
-    // The same document is not read a second time.
+    // The same document is read again, found to say the same thing, and not attached twice.
     const again = await readAttachments([pdf], attachments, { extract });
     expect(again).toEqual({ attachments: [], problems: [] });
-    expect(extract).toHaveBeenCalledTimes(3);
+    expect(extract).toHaveBeenCalledTimes(4);
+  });
+
+  it("attaches two different documents that share a name, and skips only a true repeat", async () => {
+    const pdf = (...body: number[]) =>
+      new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, ...body])], "report.pdf", { type: "application/pdf", lastModified: 1 });
+    // The text that comes back depends on what is inside the file, as it does for real.
+    const extract = vi.fn<DocumentExtractor>(async ({ base64 }) => extracted(`Report ${base64}`));
+    const spring = pdf(1);
+    const autumn = pdf(2, 2);
+
+    // Chosen together.
+    const together = await readAttachments([spring, autumn], [], { extract });
+    expect(together.problems).toEqual([]);
+    expect(together.attachments.map((entry) => entry.name)).toEqual(["report.pdf", "report.pdf"]);
+    expect(new Set(together.attachments.map((entry) => entry.content)).size).toBe(2);
+
+    // Chosen one after the other.
+    const first = await readAttachments([spring], [], { extract });
+    const second = await readAttachments([autumn], first.attachments, { extract });
+    expect(second.problems).toEqual([]);
+    expect(second.attachments).toHaveLength(1);
+    expect(second.attachments[0]).toMatchObject({ name: "report.pdf", kind: "document" });
+    expect(second.attachments[0]?.content).not.toBe(first.attachments[0]?.content);
+
+    // The same name, size and date is still not the same file. It is kept when the words differ.
+    const sameSize = await readAttachments([pdf(9)], first.attachments, { extract });
+    expect(sameSize.attachments).toHaveLength(1);
+    expect(sameSize.attachments[0]?.content).not.toBe(first.attachments[0]?.content);
+
+    // The same file again, or a copy of it, says the same thing and is left out without a fuss.
+    expect(await readAttachments([spring], first.attachments, { extract })).toEqual({ attachments: [], problems: [] });
+    expect(await readAttachments([pdf(1)], first.attachments, { extract })).toEqual({ attachments: [], problems: [] });
+    // Twice in one go counts once.
+    expect((await readAttachments([spring, pdf(1)], [], { extract })).attachments).toHaveLength(1);
+  });
+
+  it("does not mention the length of a long document that turns out to be a repeat", async () => {
+    const long = "word ".repeat(200_000);
+    const extract = vi.fn<DocumentExtractor>(async () => extracted(long));
+    const pdf = (stamp: number) =>
+      new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], "long.pdf", { type: "application/pdf", lastModified: stamp });
+    const first = await readAttachments([pdf(1)], [], { extract });
+    expect(first.attachments).toHaveLength(1);
+    expect(first.problems).toEqual(["“long.pdf” is long, so only the first part was attached."]);
+    expect(await readAttachments([pdf(2)], first.attachments, { extract })).toEqual({ attachments: [], problems: [] });
   });
 
   it("explains a document that is too large, unreadable or empty, and trims one that is too long", async () => {

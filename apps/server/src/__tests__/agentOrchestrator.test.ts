@@ -95,6 +95,31 @@ describe("group-aware context trimming", () => {
     expect(sawCompacted).toBe(true);
   });
 
+  it("S17: reserves room for tool schemas and compacts tool-call arguments before clamping the request", () => {
+    const request = `Please ${"carefully ".repeat(400)}refactor the module`;
+    const messages: ChatCompletionInputMessage[] = [
+      { role: "system", content: "You are helpful." },
+      { role: "user", content: request },
+      { role: "assistant", content: "", tool_calls: [{ id: "w", type: "function", function: { name: "workspace_write_file", arguments: JSON.stringify({ path: "a.ts", content: "q".repeat(12_000) }) } }] },
+      { role: "tool", tool_call_id: "w", content: JSON.stringify({ ok: true }) },
+    ];
+    const total = (list: ChatCompletionInputMessage[]) => list.reduce((sum, m) => sum + messageTokenCost(m), 0);
+    // The request fits once the bulky arguments go: it stays whole and the arguments are compacted.
+    const trimmed = trimMessagesToContext(messages, 4096);
+    expect(trimmed.find((m) => m.role === "user")?.content).toBe(request);
+    expect(trimmed.find((m) => m.tool_calls)?.tool_calls?.[0]?.function.arguments).toContain("_compacted");
+    expect(total(trimmed)).toBeLessThanOrEqual(3072);
+
+    // Reserved tokens come out of the budget.
+    const reserved = trimMessagesToContext(messages, 8192, 5_000);
+    expect(total(reserved)).toBeLessThanOrEqual(6144 - 5_000);
+    expect(total(trimMessagesToContext(messages, 8192))).toBeGreaterThan(6144 - 5_000);
+    // Absurd reservations still leave a small, valid prompt.
+    const tiny = trimMessagesToContext(messages, 2048, 1_000_000);
+    expect(total(tiny)).toBeLessThanOrEqual(256);
+    expect(tiny.some((m) => m.role === "user")).toBe(true);
+  });
+
   it("never drops the user request or the active tool exchange when a tool result is huge", () => {
     const huge = JSON.stringify({ ok: true, markdown: "x".repeat(200_000) });
     const messages: ChatCompletionInputMessage[] = [
@@ -667,13 +692,15 @@ describe("agent HTTP contracts", () => {
     const clicked: string[] = [];
     const opened: unknown[] = [];
     let closedExternal = 0;
+    const closeOptions: unknown[] = [];
+    const clickOptions: unknown[] = [];
     const deviceCalls: unknown[] = [];
     const browserPreview: IBrowserPreviewController = {
       open: async (options) => { opened.push(options); return snapshot; }, snapshot: async () => snapshot,
-      click: async (selector) => { clicked.push(selector); return snapshot; },
+      click: async (selector, options) => { clicked.push(selector); clickOptions.push(options); return snapshot; },
       type: async () => snapshot, evaluate: async () => ({ value: 42 }),
       resize: async (width, height) => ({ ...snapshot, width, height }), reload: async () => snapshot,
-      closeIfExternal: async () => { closedExternal += 1; },
+      closeIfExternal: async (options) => { closedExternal += 1; closeOptions.push(options); },
     };
     const deviceBridge = {
       listDevices: async () => [], boot: async (_id: string, options?: { signal?: AbortSignal }) => { deviceCalls.push(options?.signal); },
@@ -681,7 +708,9 @@ describe("agent HTTP contracts", () => {
       tap: async () => {}, inputText: async () => {},
     };
     const h = await startHarness(async (_opts, onChunk, call) => {
-      if (call === 1) return result("", { toolCalls: [{ id: "b1", name: "browser_click", arguments: JSON.stringify({ ref: "e1" }) }] });
+      // S23: the agent inspects the page in this turn before it may click.
+      if (call === 1) return result("", { toolCalls: [{ id: "b0", name: "browser_snapshot", arguments: "{}" }] });
+      if (call === 2) return result("", { toolCalls: [{ id: "b1", name: "browser_click", arguments: JSON.stringify({ ref: "e1" }) }] });
       onChunk({ type: "content", delta: "clicked" });
       return result("clicked");
     }, { browserPreview, deviceBridge });
@@ -694,13 +723,16 @@ describe("agent HTTP contracts", () => {
       expect((await h.post("/api/preview/click", {})).status).toBe(400);
 
       // S7 routes: a Browser-tab open is user-initiated; going offline closes public pages.
+      // S7: every preview call carries the policy revision and an abort signal.
       await h.post("/api/preview/open", { url: "https://example.com" });
-      expect(opened.at(-1)).toMatchObject({ userInitiated: true, allowExternalNetwork: true });
+      expect(opened.at(-1)).toMatchObject({ userInitiated: true, allowExternalNetwork: true, policyRevision: 0 });
+      expect((opened.at(-1) as { signal?: unknown }).signal).toBeInstanceOf(AbortSignal);
       expect(closedExternal).toBe(0);
       expect((await h.send("PATCH", "/api/settings", { webAccessEnabled: false })).status).toBe(200);
       expect(closedExternal).toBe(1);
+      expect(closeOptions.at(-1)).toMatchObject({ policyRevision: 1 });
       await h.post("/api/preview/open", { url: "http://127.0.0.1:5173" });
-      expect(opened.at(-1)).toMatchObject({ userInitiated: true, allowExternalNetwork: false });
+      expect(opened.at(-1)).toMatchObject({ userInitiated: true, allowExternalNetwork: false, policyRevision: 1 });
       expect(closedExternal).toBe(2);
       await h.send("PATCH", "/api/settings", { webAccessEnabled: true });
       expect((await h.post("/api/devices/boot", { deviceId: "d" })).status).toBe(200);
@@ -709,10 +741,47 @@ describe("agent HTTP contracts", () => {
       const id = await h.conversation();
       const events = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "click go" }));
       expect(clicked).toEqual(["#go"]);
+      expect(clickOptions.at(-1)).toMatchObject({ expectedSessionId: "s", allowExternalNetwork: true, policyRevision: 2 });
+      expect((clickOptions.at(-1) as { signal?: unknown }).signal).toBeInstanceOf(AbortSignal);
       expect(events.some((e) => e.type === "preview_updated")).toBe(true);
       expect(h.calls[0]?.tools?.some((t) => t.function.name === "browser_click")).toBe(true);
       expect(h.calls[0]?.tools?.some((t) => t.function.name === "run_agent_swarm")).toBe(true);
     } finally {
+      await h.close();
+    }
+  });
+
+  it("S7: switching web access off aborts an agent web search that is already in flight", async () => {
+    const realFetch = globalThis.fetch;
+    let searchStarted!: () => void;
+    const started = new Promise<void>((resolve) => { searchStarted = resolve; });
+    let searchSignal: AbortSignal | undefined;
+    // Only the search engine request hangs; the test's own HTTP calls go through.
+    globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (!String(input instanceof Request ? input.url : input).includes("duckduckgo")) return realFetch(input, init);
+      searchSignal = init?.signal ?? undefined;
+      searchStarted();
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+      });
+    }) as typeof fetch;
+    let toolResult = "";
+    const h = await startHarness(async (opts, onChunk, call) => {
+      if (call === 1) return result("", { toolCalls: [{ id: "w1", name: "web_search", arguments: JSON.stringify({ query: "news" }) }] });
+      toolResult = String(opts.messages.at(-1)?.content ?? "");
+      onChunk({ type: "content", delta: "done" });
+      return result("done");
+    });
+    try {
+      const id = await h.conversation();
+      const chat = readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "search the web for news", mode: "chat" }));
+      await started;
+      expect((await h.send("PATCH", "/api/settings", { webAccessEnabled: false })).status).toBe(200);
+      await chat;
+      expect(searchSignal?.aborted).toBe(true);
+      expect(toolResult).toMatch(/turned off/);
+    } finally {
+      globalThis.fetch = realFetch;
       await h.close();
     }
   });

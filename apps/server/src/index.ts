@@ -5,6 +5,7 @@ import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
 import { detectHardware } from "./hardware/profiler.js";
 import { ModelManager } from "./models/manager.js";
 import { createApiServer, createRuntimeScheduler } from "./routes/api.js";
+import { stopActiveCommands } from "./runtime/agentTools.js";
 import { BrowserPreviewService } from "./runtime/browserPreview.js";
 import { DeviceBridgeService } from "./runtime/deviceBridge.js";
 import { ImageRuntime } from "./runtime/imageRuntime.js";
@@ -88,7 +89,11 @@ async function main(): Promise<void> {
           modelManager.pauseDownload?.(model.definition.id);
         }
       }
-      await Promise.allSettled([requestsClosed, browserPreview.close(), runtime.stop(), imageRuntime.stop(), listenerClosed, hygiene]);
+      await Promise.allSettled([
+        requestsClosed, browserPreview.close(), runtime.stop(), imageRuntime.stop(), listenerClosed, hygiene,
+        // No workspace command (or anything it started) may outlive Cloudless.
+        stopActiveCommands(),
+      ]);
       // A model startup may already have passed its first async boundary.
       await Promise.all([runtime.stop(), imageRuntime.stop(), storageManager.stop()]);
     } catch (error) {

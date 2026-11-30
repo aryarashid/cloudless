@@ -362,8 +362,6 @@ export async function readAttachments(
   // Compared whole once read: two different files can share a name and a size.
   const alreadyAttached = (file: ChatAttachment) =>
     existing.some((entry) => sameAttachment(entry, file)) || attachments.some((entry) => sameAttachment(entry, file));
-  // A document is listed at the size of its text, so the same one is recognised by name.
-  const documents = new Set(existing.filter((file) => file.kind === "document").map((file) => file.name));
   let imageBytes = pictureBytes(existing);
   let room = MAX_ATTACHMENTS - existing.length;
 
@@ -448,7 +446,8 @@ export async function readAttachments(
     }
 
     if (isDocumentFile(file)) {
-      if (documents.has(file.name)) continue;
+      // Read before it is judged a repeat. Two documents can share a name, and even a size and a
+      // date, so only the words that come back say whether this one is already attached.
       if (file.size > MAX_DOCUMENT_BYTES) {
         problems.add(`“${file.name}” is over ${megabytes(MAX_DOCUMENT_BYTES)}. Try a smaller file, or paste the part you need.`);
         continue;
@@ -475,17 +474,19 @@ export async function readAttachments(
         continue;
       }
       const { text, clipped } = clampText(extracted.content, MAX_ATTACHMENT_BYTES);
-      if (clipped) problems.add(`“${file.name}” is long, so only the first part was attached.`);
-      documents.add(file.name);
-      room -= 1;
-      attachments.push({
+      const attachment: ChatAttachment = {
         name: file.name,
         // What is sent is the text, so that is the size that counts.
         size: new TextEncoder().encode(text).byteLength,
         content: text,
         mimeType: "text/plain",
         kind: "document",
-      });
+      };
+      // A repeat only when the name and every word match. Two reports with one name both attach.
+      if (alreadyAttached(attachment)) continue;
+      if (clipped) problems.add(`“${file.name}” is long, so only the first part was attached.`);
+      room -= 1;
+      attachments.push(attachment);
       continue;
     }
 

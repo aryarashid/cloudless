@@ -145,6 +145,14 @@ export async function startPreviewBridge() {
   let tunnel: ReturnType<typeof createPreviewTunnel> | undefined;
   const abandonedOnClose = new Set<() => void>();
   let offlineGeneration = 0;
+  let latestPolicyRevision = -1;
+  let revisionIsOffline = false;
+  const policyChanged = "Network policy changed; retry the preview request.";
+  function stalePolicy(body: Body) {
+    if (typeof body.policyRevision === "number" && body.policyRevision < latestPolicyRevision) return true;
+    const revision = body.policyRevision ?? latestPolicyRevision;
+    return revision === latestPolicyRevision && revisionIsOffline && body.allowExternalNetwork === true;
+  }
   let refs: BrowserInteractiveElement[] = [];
   const consoleErrors: string[] = [], pageErrors: string[] = [], failedRequests: string[] = [];
   function record(list: string[], message: string) {
@@ -278,9 +286,13 @@ export async function startPreviewBridge() {
     if (target && !localOrigin) destroy();
   }
 
+  function checkSession(body: Body) {
+    if ((body.requireSessionId === true || body.expectedSessionId !== undefined) &&
+      (!target || !body.expectedSessionId || body.expectedSessionId !== sessionId || target.webContents.isLoadingMainFrame())) throw new Error(stalePage);
+  }
+
   async function handle(route: string, body: Body, online: boolean) {
-    if (body.expectedSessionId !== undefined &&
-      (!target || body.expectedSessionId !== sessionId || target.webContents.isLoadingMainFrame())) throw new Error(stalePage);
+    checkSession(body);
     allowExternalNetwork = online;
     if (!online && target && !localOrigin) destroy();
     if (route === "/close") { destroy(); return { closed: true }; }
@@ -342,6 +354,7 @@ export async function startPreviewBridge() {
   }
 
   let pending = 0;
+  let pendingRevocations = 0;
   let running = false;
   const queue = new Set<() => Promise<void>>();
   let closed = false;
@@ -370,14 +383,11 @@ export async function startPreviewBridge() {
     if (req.method !== "POST") return reply(405, { error: "POST required." });
     if (req.headers["content-type"]?.split(";")[0] !== "application/json") return reply(415, { error: "Expected JSON." });
     const route = req.url ?? "";
-    // A settings change must revoke existing tunnels even if all operation slots are occupied.
-    if (route === "/close-if-external") {
-      req.resume();
-      restrictNetwork();
-      return reply(200, { closed: !target });
-    }
-    if (closed || pending >= 8) return reply(409, { error: "Preview is busy." });
-    pending++;
+    // Revocations read their revision from the body, with capacity independent of the operation queue.
+    const revoke = route === "/close-if-external" || route === "/close-external";
+    if (closed || (revoke ? pendingRevocations : pending) >= 8) return reply(409, { error: "Preview is busy." });
+    if (revoke) pendingRevocations++;
+    else pending++;
     const deadline = Date.now() + 25_000;
     let generation = offlineGeneration;
     let finished = false;
@@ -389,10 +399,11 @@ export async function startPreviewBridge() {
       clearTimeout(timer);
       queue.delete(run);
       abandonedOnClose.delete(onClosed);
-      pending--;
+      if (revoke) pendingRevocations--;
+      else pending--;
     };
     const onClosed = () => {
-      reply(409, { error: body.expectedSessionId !== undefined ? stalePage : "Browser preview closed." });
+      reply(409, { error: body.requireSessionId === true || body.expectedSessionId !== undefined ? stalePage : "Browser preview closed." });
       finish();
     };
     const expire = () => {
@@ -407,13 +418,16 @@ export async function startPreviewBridge() {
       abandonedOnClose.delete(onClosed);
       started = true;
       try {
-        const online = body.allowExternalNetwork !== false && generation === offlineGeneration;
+        // Another request can advance the policy while this one waits for the renderer.
+        if (stalePolicy(body)) return reply(409, { error: policyChanged });
+        const online = !revisionIsOffline && body.allowExternalNetwork !== false &&
+          (body.policyRevision !== undefined || generation === offlineGeneration);
         reply(200, await handle(route, body, online));
       } catch (error) {
         reply(400, { error: error instanceof Error ? error.message.slice(0, 1024) : "Preview failed." });
       } finally { finish(); }
     };
-    abandonedOnClose.add(onClosed);
+    if (!revoke) abandonedOnClose.add(onClosed);
     res.once("close", () => { if (!started) finish(); });
     req.once("close", () => { if (!req.complete && !started) finish(); });
     const chunks: Buffer[] = [];
@@ -430,12 +444,36 @@ export async function startPreviewBridge() {
       const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("Expected a JSON object.");
       body = parsed;
+      if (revoke) body.allowExternalNetwork = false;
+      const revision = body.policyRevision;
+      if (revision !== undefined && (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0)) {
+        throw new Error("Invalid network policy revision.");
+      }
+      if (body.allowExternalNetwork !== undefined && typeof body.allowExternalNetwork !== "boolean") {
+        throw new Error("Invalid network policy.");
+      }
+      if (stalePolicy(body)) {
+        reply(409, { error: policyChanged });
+        finish();
+        return;
+      }
+      if (typeof revision === "number" && revision > latestPolicyRevision) {
+        latestPolicyRevision = revision;
+        revisionIsOffline = body.allowExternalNetwork === false;
+      }
       if (body.allowExternalNetwork === false) {
+        if (latestPolicyRevision >= 0) revisionIsOffline = true;
         abandonedOnClose.delete(onClosed);
         restrictNetwork();
+        if (revoke) {
+          reply(200, { closed: !target });
+          finish();
+          return;
+        }
         abandonedOnClose.add(onClosed);
         generation = offlineGeneration;
       }
+      checkSession(body);
       queue.add(run);
       void drain();
     } catch (error) {

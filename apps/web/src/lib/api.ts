@@ -323,6 +323,11 @@ export interface SendMessageBody {
   editMessageId?: string;
   /** "image" always paints a picture. Left out, the server decides from the wording. */
   mode?: "image";
+  /**
+   * Names this one message, the same on every try. The server keeps a message it has already taken
+   * under this name, so sending it again after a dropped link cannot add it twice.
+   */
+  clientMessageId?: string;
 }
 
 // ─────────────────────────────── Tolerant readers ───────────────────────────────

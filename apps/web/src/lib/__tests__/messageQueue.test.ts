@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import {
   forgetConversation,
+  newClientMessageId,
   primeConversation,
   queueMessage,
   sendMessage,
@@ -53,6 +54,7 @@ const posts = (fetch: ReturnType<typeof vi.fn>) =>
 const bodyOf = (call: unknown[]) => JSON.parse((call[1] as { body: string }).body) as Record<string, unknown>;
 /** Lets the store's own timers and stream reads run. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 beforeEach(() => {
   vi.stubGlobal("window", { setTimeout, clearTimeout });
@@ -84,7 +86,10 @@ it("sends the queued text, files and mode the moment the reply finishes", async 
   await settle();
 
   expect(posts(fetch)).toHaveLength(2);
+  // An ordinary send has no name of its own. Only a queued message, which can be tried twice, does.
+  expect(bodyOf(posts(fetch)[0]!)).not.toHaveProperty("clientMessageId");
   expect(bodyOf(posts(fetch)[1]!)).toEqual({
+    clientMessageId: expect.stringMatching(UUID),
     content: "second", modelId: "smart", attachments: [picture], mode: "image",
   });
   expect(session().queued).toBeNull();
@@ -409,4 +414,92 @@ it("does not bring a queued message back for a conversation deleted while it was
   await settle();
   expect(session().queued).toBeNull();
   expect(session().messages).toEqual([]);
+});
+
+it("sends a queued message under the same name on every try, so the server can tell a repeat", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await holdQueued(fetch);
+  const name = session().queued?.clientMessageId;
+  expect(name).toMatch(UUID);
+  /** The name on each try of the queued message so far, leaving out the first, ordinary send. */
+  const tries = () => posts(fetch).map(bodyOf).filter((body) => body.content === "second").map((body) => body.clientMessageId);
+
+  // First try: the link drops before the server answers, though the server may have the message.
+  const request = pendingRequest();
+  fetch.mockReturnValueOnce(request.promise);
+  sendQueued(id);
+  await settle();
+  expect(session().queued).toMatchObject({ sending: true, clientMessageId: name });
+  fetch.mockRejectedValue(new TypeError("unreachable"));
+  request.reject(new TypeError("unreachable"));
+  await settle();
+  expect(session().queued).toMatchObject({ content: "second", sending: false, clientMessageId: name });
+
+  // Second try fails the same way.
+  sendQueued(id);
+  await settle();
+  expect(session().queued).toMatchObject({ content: "second", sending: false, clientMessageId: name });
+  expect(session().queued?.error).toBeTruthy();
+
+  // Third try gets through.
+  const retry = openReply();
+  fetch.mockImplementation((path: unknown, init?: RequestInit) =>
+    String(path).endsWith("/messages") && init?.method === "POST"
+      ? Promise.resolve(retry.response)
+      : Promise.reject(new TypeError("unreachable")),
+  );
+  sendQueued(id);
+  await settle();
+  retry.emit({ type: "done", message: message("a2", "assistant", "two") });
+  retry.close();
+  await settle();
+
+  // Three tries, one name: the server can keep the first it took and drop the rest.
+  expect(tries()).toEqual([name, name, name]);
+  expect(session().queued).toBeNull();
+});
+
+it("names each queued message once: a join keeps the name, a new message gets a new one", async () => {
+  queueMessage(id, "one");
+  const first = session().queued?.clientMessageId;
+  expect(first).toMatch(UUID);
+  // Joined before anything was sent: still one message, still one name.
+  expect(queueMessage(id, "two")).toEqual({ queued: true });
+  expect(session().queued).toMatchObject({ content: "one\n\ntwo", clientMessageId: first });
+
+  // Taken back to edit and queued afresh: a new message, so a new name.
+  takeQueued(id);
+  queueMessage(id, "three");
+  const second = session().queued?.clientMessageId;
+  expect(second).toMatch(UUID);
+  expect(second).not.toBe(first);
+});
+
+it("will not add words to a message the server may already hold under its name", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await holdQueued(fetch);
+  const name = session().queued?.clientMessageId;
+  fetch.mockRejectedValue(new TypeError("unreachable"));
+  sendQueued(id);
+  await settle();
+  expect(session().queued).toMatchObject({ content: "second", sending: false, clientMessageId: name });
+
+  const refused = queueMessage(id, "and one more thing");
+  expect(refused.queued).toBe(false);
+  expect(refused).toMatchObject({ reason: expect.stringMatching(/didn't send/) });
+  expect(session().queued).toMatchObject({ content: "second", clientMessageId: name });
+});
+
+it("still names messages apart where the window has no random source of its own", () => {
+  const names = new Set<string>();
+  for (const crypto of [undefined, {}, { getRandomValues: (bytes: Uint8Array) => bytes.fill(7) }]) {
+    vi.stubGlobal("crypto", crypto);
+    const made = [newClientMessageId(), newClientMessageId()];
+    for (const name of made) expect(name).toMatch(UUID);
+    if (!crypto || !("getRandomValues" in crypto)) expect(made[0]).not.toBe(made[1]);
+    made.forEach((name) => names.add(name));
+  }
+  expect(names.size).toBeGreaterThanOrEqual(5);
 });

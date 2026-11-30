@@ -84,6 +84,14 @@ export interface QueuedMessage {
   attachments: ChatAttachment[];
   options: SendOptions;
   /**
+   * This message's own name, given when it was queued and sent along on every try. A send can fail
+   * on this side after the server has taken the message. The name lets the server see the next try
+   * for what it is, so the message is never added twice.
+   */
+  clientMessageId: string;
+  /** It has been on the wire at least once, so what it says is now fixed to its name. */
+  attempted?: boolean;
+  /**
    * On its way, and the server has not yet said it arrived. It is shown as a sent message meanwhile,
    * and cannot be edited, joined or sent again. It leaves the queue only once the server has it.
    */
@@ -596,6 +604,7 @@ async function deliver(
         attachments: options.regenerate ? undefined : attachments,
         editMessageId,
         mode: options.mode === "image" ? "image" : undefined,
+        clientMessageId: fromQueue?.clientMessageId,
       },
       handle,
       controller.signal,
@@ -654,6 +663,32 @@ function turnNotesOf(stream: StreamState): TurnNotes | null {
 
 // ─────────────────────────────────── Queue ───────────────────────────────────
 
+let clientMessageCounter = 0;
+
+/**
+ * A name for one message that no other message will share. Shaped like a UUID wherever it is made,
+ * including in a window that offers no random source of its own.
+ */
+export function newClientMessageId(): string {
+  const source = globalThis.crypto as Crypto | undefined;
+  if (typeof source?.randomUUID === "function") return source.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof source?.getRandomValues === "function") {
+    source.getRandomValues(bytes);
+  } else {
+    // No random source at all: the time, a count and Math.random still keep two messages apart.
+    clientMessageCounter += 1;
+    const seed = `${Date.now().toString(16)}${clientMessageCounter.toString(16)}`;
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = (Math.floor(Math.random() * 256) ^ seed.charCodeAt(index % seed.length)) & 0xff;
+    }
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 const cannotJoin = () => "can't join the message that is already waiting. Edit or cancel that one first";
 const cannotFit = () => "can't go in this message. Remove a file and send it again";
 
@@ -666,6 +701,14 @@ export function queueMessage(conversationId: string, content: string, options: S
   const { queued } = getSession(conversationId);
   if (queued?.sending) {
     return { queued: false, reason: "Your last message is still on its way. Send this one in a moment." };
+  }
+  // Once a message has been tried, the server may already hold it under its name. Adding to it
+  // now would send different words under that name, and the server would keep the old ones.
+  if (queued?.attempted) {
+    return {
+      queued: false,
+      reason: "A message that didn't send is still waiting. Send it again, edit it or cancel it first.",
+    };
   }
   if (queued && (queued.options.mode ?? null) !== (options.mode ?? null)) {
     return { queued: false, reason: "Another message is already waiting. Edit or cancel it first." };
@@ -681,6 +724,8 @@ export function queueMessage(conversationId: string, content: string, options: S
       attachments,
       // The newest choice of model and hooks wins. Everything else was checked to match.
       options: { ...queued?.options, ...options, attachments },
+      // Nothing has been sent yet, so the message that grows keeps the name it began with.
+      clientMessageId: queued?.clientMessageId ?? newClientMessageId(),
     },
   });
   return { queued: true };
@@ -705,7 +750,8 @@ export function sendQueued(conversationId: string): void {
   const session = getSession(conversationId);
   const waiting = session.queued;
   if (!waiting || waiting.sending || session.stream) return;
-  const entry: QueuedMessage = { ...waiting, sending: true, error: null };
+  // The same name on every try, so a message the server took before the link dropped stays single.
+  const entry: QueuedMessage = { ...waiting, sending: true, error: null, attempted: true };
   setSession(conversationId, { queued: entry });
   void deliver(conversationId, entry.content, entry.options, entry);
 }

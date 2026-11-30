@@ -31,7 +31,8 @@ const modelId = "fixture-fast";
 const definition = {
   id: modelId, displayName: "Fixture Fast", shortName: "Fast", family: "Qwen", role: "fast",
   roleLabel: "Fast", tagline: "Quick replies", description: "A test model",
-  supportsReasoning: true, contextLength: 2048, parameterLabel: "1B", minRamGB: 4,
+  // Tool schemas share the window with the messages (S17), so the fixture needs room for them.
+  supportsReasoning: true, contextLength: 8192, parameterLabel: "1B", minRamGB: 4,
   recommendedRamGB: 8, sizeBytes: 1000, hfRepo: "fixture/model", hfFile: "fast.gguf",
   downloadUrl: "https://huggingface.co/fixture/model/resolve/main/fast.gguf", quantization: "Q4_K_M",
 } satisfies ModelState["definition"];
@@ -1174,5 +1175,193 @@ describe("v3 HTTP contracts", () => {
     const sentPrompt = engine.stream.mock.calls.at(-1)?.[0].messages.at(-1)?.content ?? "";
     expect(sentPrompt.length).toBeLessThan(40_000);
     expect(sentPrompt).toContain("[Truncated to fit the local model context window]");
+  });
+});
+
+describe("Round 2 hardening", () => {
+  const visionEngine = () => {
+    const engine = fakeEngine(dataDir);
+    return { ...engine, runtime: Object.assign(engine.runtime, { supportsVision: () => true }) };
+  };
+  const pngDataUrl = `data:image/png;base64,${IMAGE_FIXTURES.png}`;
+  const attachmentFiles = async () => {
+    try { return (await import("node:fs/promises")).readdir(join(paths.imagesDir, "attachments")); }
+    catch { return []; }
+  };
+  const fileFor = (imageUrl: string) => join(paths.imagesDir, "attachments", `${imageUrl.slice("/api/images/".length)}.png`);
+  const exists = (file: string) => stat(file).then(() => true, () => false);
+
+  it("S29: claims the conversation before writing attachments, and releases it when validation fails", async () => {
+    const engine = visionEngine();
+    // A slow reply keeps the first run active while the second request arrives.
+    engine.stream.mockImplementation(async (options, emit) => {
+      options.onModelReady?.();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      emit({ type: "content", delta: "ok" });
+      return { ...completion, content: "ok" };
+    });
+    await startApi(engine);
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}/messages`;
+    // A request that fails validation never leaves the conversation claimed.
+    expect((await request(route, "POST", { content: "hi", mode: "bogus" })).status).toBe(400);
+    expect((await request(route, "POST", { content: "hi", clientMessageId: "bad id!" })).status).toBe(400);
+
+    const send = () => request(route, "POST", { content: "look", attachments: [{ name: "a.png", kind: "image", dataUrl: pngDataUrl }] });
+    const responses = await Promise.all([send(), send()]);
+    const statuses = responses.map((response) => response.status).sort();
+    expect(statuses).toEqual([200, 409]);
+    await Promise.all(responses.map((response) => response.text()));
+    // Only the winning request wrote a file and saved a message.
+    expect(db.listMessages(chat.id).filter((message) => message.role === "user")).toHaveLength(1);
+    expect(await attachmentFiles()).toHaveLength(1);
+    // The claim is released afterwards.
+    await readChat(await request(route, "POST", { content: "again" }));
+  });
+
+  it("S25: a retried send with the same clientMessageId reuses the saved user message", async () => {
+    const engine = await startApi();
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}/messages`;
+    await readChat(await request(route, "POST", { content: "hello", clientMessageId: "client-1" }));
+    const retried = await readChat(await request(route, "POST", { content: "hello", clientMessageId: "client-1" }));
+    const users = db.listMessages(chat.id).filter((message) => message.role === "user");
+    expect(users).toHaveLength(1);
+    expect(retried.find((event) => event.type === "user_message")).toMatchObject({ message: { id: users[0]!.id } });
+    // The reply is generated again, replacing the earlier one rather than stacking another.
+    expect(engine.stream).toHaveBeenCalledTimes(2);
+    expect(db.listMessages(chat.id).map((message) => message.role)).toEqual(["user", "assistant"]);
+    // The id is never returned to clients.
+    expect(JSON.stringify(await json(`/api/conversations/${chat.id}`))).not.toContain("client-1");
+    // A new id is a new message, and an old id no longer matches once a newer message exists.
+    await readChat(await request(route, "POST", { content: "next", clientMessageId: "client-2" }));
+    await readChat(await request(route, "POST", { content: "hello", clientMessageId: "client-1" }));
+    expect(db.listMessages(chat.id).filter((message) => message.role === "user").map((message) => message.content))
+      .toEqual(["hello", "next", "hello"]);
+  });
+
+  it("S30: re-sends a stored image only for the message being edited, and deletes files no message references", async () => {
+    await startApi(visionEngine());
+    const a = db.createConversation(modelId);
+    await readChat(await request(`/api/conversations/${a.id}/messages`, "POST", {
+      content: "see", attachments: [{ name: "a.png", kind: "image", dataUrl: pngDataUrl }],
+    }));
+    const original = db.listMessages(a.id)[0]!;
+    const imageUrl = original.attachments![0]!.imageUrl!;
+    expect(await exists(fileFor(imageUrl))).toBe(true);
+    const reuse = { name: "a.png", kind: "image", imageUrl };
+
+    // Not from another conversation, and not as a new message in the same one.
+    const b = db.createConversation(modelId);
+    const stolen = await request(`/api/conversations/${b.id}/messages`, "POST", { content: "mine", attachments: [reuse] });
+    expect(stolen.status).toBe(400);
+    expect((await request(`/api/conversations/${a.id}/messages`, "POST", { content: "again", attachments: [reuse] })).status).toBe(400);
+    expect(db.listMessages(b.id)).toEqual([]);
+
+    // Editing the message it belongs to keeps the image and its file.
+    await readChat(await request(`/api/conversations/${a.id}/messages`, "POST", {
+      content: "see this", editMessageId: original.id, attachments: [reuse],
+    }));
+    expect(db.listMessages(a.id)[0]!.attachments![0]!.imageUrl).toBe(imageUrl);
+    expect(await exists(fileFor(imageUrl))).toBe(true);
+
+    // Another saved message references the same file: deleting one conversation keeps it.
+    const c = db.createConversation(modelId);
+    db.addMessage({ conversationId: c.id, role: "user", content: "copy", attachments: [{ name: "a.png", content: "", size: 1, kind: "image", imageUrl }] });
+    await json(`/api/conversations/${a.id}`, "DELETE");
+    expect(await exists(fileFor(imageUrl))).toBe(true);
+    await json(`/api/conversations/${c.id}`, "DELETE");
+    expect(await exists(fileFor(imageUrl))).toBe(false);
+  });
+
+  it.each(["sqlite", "json"] as const)("S15: moves legacy inline images to attachment files when a conversation opens (%s)", async (backend) => {
+    if (backend === "json") await useJsonFallback();
+    await startApi();
+    const chat = db.createConversation(modelId);
+    const legacy = db.addMessage({
+      conversationId: chat.id, role: "user", content: "old",
+      attachments: [
+        { name: "a.png", content: "", size: 10, kind: "image", mimeType: "image/png", dataUrl: pngDataUrl },
+        { name: "bad.png", content: "", size: 10, kind: "image", mimeType: "image/png", dataUrl: "data:image/png;base64,bm90IGFuIGltYWdl" },
+        { name: "notes.txt", content: "text", size: 4 },
+      ],
+    });
+    const opened = await json(`/api/conversations/${chat.id}`) as { messages: ChatMessage[] };
+    const [image, damaged, notes] = opened.messages[0]!.attachments!;
+    expect(image).toMatchObject({ name: "a.png", kind: "image", mimeType: "image/png", imageUrl: expect.stringMatching(/^\/api\/images\/attach_[a-f0-9]{32}$/) });
+    expect(image!.dataUrl).toBeUndefined();
+    expect(damaged).toMatchObject({ name: "bad.png" });
+    expect(damaged!.dataUrl).toBeUndefined();
+    expect(damaged!.imageUrl).toBeUndefined();
+    expect(notes).toEqual({ name: "notes.txt", content: "text", size: 4 });
+    // The row itself was rewritten: the readable image's base64 is gone from storage. Data that
+    // cannot be migrated is kept as it was rather than destroyed.
+    const stored = db.getMessage(chat.id, legacy.id)!;
+    expect(stored.attachments![0]!.dataUrl).toBeUndefined();
+    expect(stored.attachments![0]!.imageUrl).toBe(image!.imageUrl);
+    expect(JSON.stringify(stored)).not.toContain(IMAGE_FIXTURES.png.slice(0, 40));
+    expect(stored.attachments![1]!.dataUrl).toBe("data:image/png;base64,bm90IGFuIGltYWdl");
+    expect(await readFile(fileFor(image!.imageUrl!))).toEqual(Buffer.from(IMAGE_FIXTURES.png, "base64"));
+    // Opening again does not write another copy.
+    await json(`/api/conversations/${chat.id}`);
+    expect(await attachmentFiles()).toHaveLength(1);
+    // The swap only applies to the attachments it read, so a concurrent edit is never overwritten.
+    expect(db.updateMessageAttachments(chat.id, legacy.id, null, legacy.attachments ?? null)).toBe(false);
+    expect(db.getMessage(chat.id, legacy.id)!.attachments).toHaveLength(3);
+  });
+
+  it.each(["sqlite", "json"] as const)("S2: persists the linked folder's identity and refuses a folder replaced while closed (%s)", async (backend) => {
+    if (backend === "json") await useJsonFallback();
+    requestToken = "identity-token";
+    await startApi(undefined, { apiToken: requestToken });
+    const repo = join(dataDir, `project-${backend}`);
+    await mkdir(repo);
+    await writeFile(join(repo, "a.txt"), "real\n");
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}/workspace`;
+    const linked = await json(route, "POST", { path: repo });
+    expect(JSON.stringify(linked)).not.toContain("\\u0000");
+    const identity = db.getWorkspaceIdentity(chat.id);
+    expect(identity).toContain(await realpath(repo));
+    expect(JSON.stringify(db.getConversation(chat.id))).not.toContain("workspaceIdentity");
+
+    // Restart: a fresh server and a reopened database still know the linked folder.
+    await server?.closeAll();
+    db.close();
+    db = new CloudlessDatabase(paths.dbPath);
+    expect(db.getWorkspaceIdentity(chat.id)).toBe(identity);
+    await startApi(undefined, { apiToken: requestToken });
+    expect((await json(`${route}/file?path=a.txt`)).content).toBe("real\n");
+
+    // The folder is swapped while Cloudless is closed.
+    await server?.closeAll();
+    await rename(repo, `${repo}-old`);
+    await mkdir(repo);
+    await writeFile(join(repo, "a.txt"), "impostor\n");
+    await startApi(undefined, { apiToken: requestToken });
+    const refused = await request(`${route}/file?path=a.txt`);
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toMatch(/replaced while Cloudless was closed/);
+    // An explicit relink accepts the new folder.
+    await json(route, "POST", { path: repo });
+    expect((await json(`${route}/file?path=a.txt`)).content).toBe("impostor\n");
+    // Unlinking clears the identity.
+    await json(route, "POST", { path: null });
+    expect(db.getWorkspaceIdentity(chat.id)).toBeNull();
+  });
+
+  it("S2: records the identity of a folder linked before identities were stored on first use", async () => {
+    requestToken = "legacy-link-token";
+    const repo = join(dataDir, "legacy");
+    await mkdir(repo);
+    await writeFile(join(repo, "a.txt"), "x");
+    const chat = db.createConversation(modelId);
+    db.updateConversation(chat.id, { workspacePath: await realpath(repo) });
+    expect(db.getWorkspaceIdentity(chat.id)).toBeNull();
+    const before = db.getConversation(chat.id)!.updatedAt;
+    await startApi(undefined, { apiToken: requestToken });
+    await json(`/api/conversations/${chat.id}/workspace/file?path=a.txt`);
+    expect(db.getWorkspaceIdentity(chat.id)).toContain(await realpath(repo));
+    expect(db.getConversation(chat.id)!.updatedAt).toBe(before);
   });
 });

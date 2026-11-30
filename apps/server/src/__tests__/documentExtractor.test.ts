@@ -13,6 +13,9 @@ import {
   parsePdfNumber,
   PDF_INFLATE_BUDGET,
   readZipEntries,
+  MAX_SHARED_STRINGS,
+  MAX_WORKBOOK_RELATIONSHIPS,
+  scanXmlAttributes,
 } from "../runtime/documentExtractor.js";
 
 // ---------------------------------------------------------------------------------------------
@@ -563,5 +566,68 @@ describe("Round 1 extraction bounds", () => {
     const content = `BT /F1 12 Tf ${"9".repeat(500_000)} ${"-".repeat(500_000)} 72 700 Td (Readable words here) Tj ET`;
     expect(extractPdfText(buildPdf([{ dictionary: "", body: Buffer.from(content, "latin1") }]))).toContain("Readable words here");
     expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it("S10: scans XML attributes in one linear pass", () => {
+    const seen: Array<[string, string]> = [];
+    scanXmlAttributes(` name="Sales &amp; Costs"  sheetId = '2' r:id="rId3" junk = x bare`, (name, value) => { seen.push([name, value]); });
+    expect(seen).toEqual([["name", "Sales &amp; Costs"], ["sheetId", "2"], ["r:id", "rId3"]]);
+    const stop: string[] = [];
+    scanXmlAttributes(`a="1" b="2"`, (name) => { stop.push(name); return true; });
+    expect(stop).toEqual(["a"]);
+
+    const started = performance.now();
+    for (const adversarial of ["a".repeat(2_000_000), "a=".repeat(1_000_000), 'a="'.repeat(700_000), " =".repeat(1_000_000), "= ".repeat(1_000_000)]) {
+      let count = 0;
+      scanXmlAttributes(adversarial, () => { count += 1; });
+      expect(count).toBeLessThan(5_000);
+    }
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it("S10: caps workbook sheets, relationships and shared strings while parsing", () => {
+    const strings = Array.from({ length: MAX_SHARED_STRINGS + 5 }, (_, index) => index === MAX_SHARED_STRINGS ? "<si><t>BEYOND</t></si>" : "<si><t>s</t></si>");
+    const xml = `<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>${MAX_SHARED_STRINGS}</v></c></row>`;
+    const base = buildXlsx([{ name: "Main", xml }], strings);
+    const started = performance.now();
+    const text = extractXlsxText(base);
+    expect(text).toContain("Main");
+    expect(text).not.toContain("BEYOND");
+
+    // Thousands of sheets and relationships: parsing stops at the caps instead of growing.
+    const many = 20_000;
+    const workbook = `<workbook ${S} ${R}><sheets>${Array.from({ length: many }, (_, index) =>
+      `<sheet name="N${index}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join("")}</sheets></workbook>`;
+    const rels = `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${Array.from({ length: many }, (_, index) =>
+      `<Relationship Id="rId${index + 1}" Type="worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join("")}</Relationships>`;
+    const sheetXml = `<worksheet ${S}><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>cell</t></is></c></row></sheetData></worksheet>`;
+    const wide = buildZip([
+      { name: "xl/workbook.xml", data: workbook },
+      { name: "xl/_rels/workbook.xml.rels", data: rels },
+      ...Array.from({ length: 3 }, (_, index) => ({ name: `xl/worksheets/sheet${index + 1}.xml`, data: sheetXml })),
+    ]);
+    const wideText = extractXlsxText(wide);
+    expect(wideText).toContain("## N0");
+    expect(wideText).not.toContain(`## N${MAX_WORKBOOK_RELATIONSHIPS + 1}`);
+    expect(performance.now() - started).toBeLessThan(5_000);
+
+    // An absurdly large sheet list is refused outright.
+    const huge = buildZip([
+      { name: "xl/workbook.xml", data: `<workbook ${S} ${R}><sheets>${"<x/>".repeat(1_100_000)}</sheets></workbook>` },
+      { name: "xl/worksheets/sheet1.xml", data: sheetXml },
+    ]);
+    expectExtractionError(() => extractXlsxText(huge), /sheet list is too large/);
+  });
+
+  it("S11: stops a huge TJ array as soon as the text budget is full", () => {
+    // Fewer items than the operand cap, each long, so the array alone is far over the text budget.
+    const items = Array.from({ length: 1_000 }, (_, index) => `(${index % 2 ? "word" : "more"}${"x".repeat(1_000)}) -250`).join(" ");
+    const content = `BT /F1 12 Tf 72 700 Td [${items}] TJ (AfterTheArray) Tj ET`;
+    const started = performance.now();
+    const text = extractPdfText(buildPdf([{ dictionary: "", body: Buffer.from(content, "latin1") }]));
+    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(text.length).toBeLessThanOrEqual(MAX_EXTRACTED_CHARS + 8_192);
+    expect(text).toContain("word");
+    expect(text).not.toContain("AfterTheArray");
   });
 });

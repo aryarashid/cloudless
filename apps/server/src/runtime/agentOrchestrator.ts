@@ -119,17 +119,22 @@ function withoutImages(message: ChatCompletionInputMessage): ChatCompletionInput
 /**
  * Keeps the system prompt, the whole active exchange (latest user message and every tool round
  * after it), then as many earlier groups as fit, newest first. Every tool result is capped at
- * 16 KB first; if the active exchange still does not fit, older tool results in it shrink and
- * then the user message is clamped. If it is still over (for example a huge write_file call's
- * arguments), completed tool-call arguments are compacted, then the oldest completed
+ * 16 KB first; if the active exchange still does not fit, older tool results in it shrink, then
+ * bulky arguments of completed tool calls (for example a huge write_file) are compacted, and
+ * only then is the user message clamped. If it is still over, the oldest completed
  * assistant+tool groups are dropped together, then the system prompt is clamped. The result
  * always fits the budget and never contains an orphaned tool result.
+ *
+ * `reservedTokens` is room kept for what is sent beside the messages, such as the tool schemas
+ * (callers pass `estimateTokens(JSON.stringify(tools)) + 256`).
  */
 export function trimMessagesToContext(
   messages: ChatCompletionInputMessage[],
   contextLength: number,
+  reservedTokens = 0,
 ): ChatCompletionInputMessage[] {
-  const budget = Math.max(1024, Math.floor(contextLength * 0.75));
+  const reserved = Number.isFinite(reservedTokens) ? Math.max(0, Math.floor(reservedTokens)) : 0;
+  const budget = Math.max(256, Math.max(1024, Math.floor(contextLength * 0.75)) - reserved);
   let system = messages[0]?.role === "system" ? messages[0] : undefined;
   const body = (system ? messages.slice(1) : messages).map((message) =>
     message.role === "tool" && typeof message.content === "string"
@@ -156,7 +161,17 @@ export function trimMessagesToContext(
       active[i] = shrunk;
       activeCost += messageTokenCost(shrunk) - current;
     }
-    // Then clamp the user request itself so the turn still fits.
+    // Then compact the arguments of completed tool calls, oldest first, before touching the
+    // request. Every assistant tool call in the active exchange is completed, because its
+    // results follow it.
+    for (let i = 0; i < active.length && systemCost + activeCost > budget; i++) {
+      const item = active[i]!;
+      if (item.role !== "assistant" || !item.tool_calls?.length) continue;
+      const compacted = compactToolCallArguments(item);
+      activeCost += messageTokenCost(compacted) - messageTokenCost(item);
+      active[i] = compacted;
+    }
+    // Only then clamp the user request itself so the turn still fits.
     const head = active[0];
     if (head && systemCost + activeCost > budget) {
       const current = messageTokenCost(head);
@@ -167,15 +182,6 @@ export function trimMessagesToContext(
     }
   }
 
-  // Still over: compact the arguments of completed tool calls, oldest first. Every assistant
-  // tool call in the active exchange is completed, because its results follow it.
-  for (let i = 0; i < active.length && systemCost + activeCost > budget; i++) {
-    const item = active[i]!;
-    if (item.role !== "assistant" || !item.tool_calls?.length) continue;
-    const compacted = compactToolCallArguments(item);
-    activeCost += messageTokenCost(compacted) - messageTokenCost(item);
-    active[i] = compacted;
-  }
   // Still over: drop the oldest completed assistant+tool groups together, after the user turn.
   if (systemCost + activeCost > budget && active.length > 1) {
     const head = active[0]!.role === "user" ? [active[0]!] : [];
@@ -501,6 +507,8 @@ export async function runSubagent(
     { role: "user", content: task.task },
   ];
 
+  // Tool schemas share the context window with the messages.
+  const toolReserve = estimateTokens(JSON.stringify(tools)) + 256;
   let finalText = "";
   let toolCallCount = 0;
   try {
@@ -511,7 +519,7 @@ export async function runSubagent(
         modelId: model.modelId,
         modelPath: model.modelPath,
         contextLength: model.contextLength,
-        messages: trimMessagesToContext(messages, model.contextLength),
+        messages: trimMessagesToContext(messages, model.contextLength, finalRound ? 0 : toolReserve),
         ...(finalRound ? {} : { tools }),
         temperature: deps.temperature ?? 0.4,
         // Small tiers answer faster without a thinking block; smart keeps the model default.

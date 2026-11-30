@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { dictationProblem, dictationSupport, joinDictation, transcriptOf } from "../dictation";
-import { bundleHtml, PICTURES_NOT_BUNDLED, saveHtmlFile, selfContainedHtml } from "../download";
+import { bundleHtml, hasUnbundledPictures, PICTURES_NOT_BUNDLED, saveHtmlFile, selfContainedHtml } from "../download";
 import { matchScore, rankMatches } from "../paletteSearch";
 
 describe("command palette search", () => {
@@ -163,6 +163,68 @@ describe("saying so when a saved page could not take its pictures along", () => 
     }
     expect(PICTURES_NOT_BUNDLED.detail).toMatch(/couldn't be bundled/);
     expect(`${PICTURES_NOT_BUNDLED.message} ${PICTURES_NOT_BUNDLED.detail}`).not.toMatch(/—/);
+  });
+
+  it("says so for every way a picture can be left pointing at this app, or left broken", async () => {
+    const notice = [PICTURES_NOT_BUNDLED.message, PICTURES_NOT_BUNDLED.detail];
+    const data = "data:image/png;base64,iVBORw0KGgo=";
+    const left = [
+      // Still pointing at this app, however the address is spelled.
+      '<img src="/api/images/img_1?v=2">',
+      '<img src="//127.0.0.1:4317/api/images/img_1">',
+      '<img src="http://localhost:4317/api/images/img_1.png">',
+      '<div style="background:url(http://[::1]:4317/api/images/img_1)"></div>',
+      '<script>const src = "\\/api\\/images\\/img_1";</script>',
+      // The picture went in, but pieces of the old address are still stuck to it.
+      `<img src="${data}?v=2">`,
+      `<img src="${data}#top">`,
+      `<img src="${data}.png">`,
+      `<img src="//127.0.0.1:4317${data}">`,
+      `<img src="http://example.com${data}">`,
+      `<div style="background:url(${data}?v=2)"></div>`,
+    ];
+    for (const html of left) {
+      expect(hasUnbundledPictures(html), html).toBe(true);
+      // Whatever the packer hands back is what gets checked, and saved.
+      expect(await save(page, async () => html), html).toEqual({
+        bundled: false,
+        saved: [["page.html", html, "text/html"]],
+        told: [notice],
+      });
+    }
+    // A page that arrives with a broken picture and nothing to pack still gets the word.
+    const inline = vi.fn(async () => "unused");
+    expect(await save(left[5]!, inline)).toMatchObject({ bundled: false, told: [notice] });
+    expect(inline).not.toHaveBeenCalled();
+    // An escaped address is sent to be packed like any other.
+    expect(await save(left[4]!, async () => "<p>packed</p>")).toMatchObject({ bundled: true, told: [] });
+  });
+
+  it("stays quiet about pictures that are whole, and about code that only builds one", async () => {
+    const data = "data:image/png;base64,iVBORw0KGgo=";
+    const whole = [
+      `<img src="${data}">`,
+      `<img src='${data}'>`,
+      `<img src=${data}>`,
+      `<img srcset="${data} 1x, ${data} 2x">`,
+      `<div style="background:url(${data})"></div>`,
+      `<div style="background:url(&quot;${data}&quot;)"></div>`,
+      `<style>.a{background:url(${data});}</style>`,
+      `<script>const picture = "${data}";</script>`,
+      `<script>const picture = {"src":"${data}"};</script>`,
+      // Code that puts a picture together as it runs has no picture written in it.
+      '<script>img.src = "data:image/png;base64," + bytes;</script>',
+      "<script>img.src = `data:image/png;base64,${bytes}`;</script>",
+      // A drawing written as plain text may hold any character.
+      `<img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'><path d='M0 0?'/></svg>">`,
+      `<img src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E?">`,
+      "<p>A picture address starts with data:image/ and then names its kind.</p>",
+      "<p>See /api/image/list and /apis/images for the others.</p>",
+    ];
+    for (const html of whole) {
+      expect(hasUnbundledPictures(html), html).toBe(false);
+      expect(await save(page, async () => html), html).toMatchObject({ bundled: true, told: [] });
+    }
   });
 
   it("says so when only some of the pictures were packed in", async () => {

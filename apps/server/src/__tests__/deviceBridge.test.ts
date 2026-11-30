@@ -174,3 +174,60 @@ describe("device work lifetime", () => {
     expect(spawn).not.toHaveBeenCalled();
   });
 });
+
+describe("iOS boot ownership", () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+  function iosFixture(state: "Booted" | "Shutdown", waitFor: "boot" | "bootstatus" = "bootstatus", conflict = false) {
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" } }));
+    let waiting!: () => void;
+    const reached = new Promise<void>(resolve => { waiting = resolve; });
+    const commands: Array<{ args: string[]; signal?: AbortSignal; timeout: number }> = [];
+    vi.mocked(execFile).mockImplementation(((_file: string, args: string[], opts: { signal?: AbortSignal; timeout: number },
+      done: (e: Error | null, data: Buffer) => void) => {
+      commands.push({ args, ...opts });
+      if (args[1] === "list") {
+        done(null, Buffer.from(JSON.stringify({ devices: { "com.apple.CoreSimulator.SimRuntime.iOS-18-4": [
+          { udid: id, name: "Test simulator", state, isAvailable: true },
+        ] } })));
+      } else if (conflict && args[1] === "boot") {
+        done(new Error("Already booted"), Buffer.alloc(0));
+      } else if (args[1] === waitFor) {
+        opts.signal!.addEventListener("abort", () => done(new Error("Canceled"), Buffer.alloc(0)), { once: true });
+        waiting();
+      } else done(null, Buffer.alloc(0));
+    }) as typeof execFile);
+    return { commands, reached };
+  }
+
+  it.each([
+    ["stop", "bootstatus"], ["timeout", "bootstatus"], ["stop", "boot"],
+  ] as const)("cleans up an initiated boot on %s during %s", async (cause, phase) => {
+    const fixture = iosFixture("Shutdown", phase);
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const boot = service.boot(id, { signal: caller.signal });
+    await fixture.reached;
+    expect(timeout).toHaveBeenCalledWith(120_000);
+    (cause === "stop" ? caller : deadline).abort(new Error(cause));
+    await expect(boot).rejects.toThrow(cause);
+    expect(fixture.commands.map(command => command.args[1])).toEqual(
+      phase === "boot" ? ["list", "boot", "shutdown"] : ["list", "boot", "bootstatus", "shutdown"]);
+    expect(fixture.commands.at(-1)).toMatchObject({ args: ["simctl", "shutdown", id], signal: undefined, timeout: 10_000 });
+  });
+
+  it("leaves an already booted simulator alone", async () => {
+    const { commands } = iosFixture("Booted");
+    const caller = new AbortController();
+    expect(await service.boot(id, { signal: caller.signal })).toMatchObject({ state: "booted" });
+    caller.abort();
+    expect(commands.map(command => command.args[1])).toEqual(["list"]);
+  });
+
+  it("leaves a simulator alone when the explicit boot is refused", async () => {
+    const { commands } = iosFixture("Shutdown", "bootstatus", true);
+    await expect(service.boot(id)).rejects.toThrow("could not complete");
+    expect(commands.map(command => command.args[1])).toEqual(["list", "boot"]);
+  });
+});

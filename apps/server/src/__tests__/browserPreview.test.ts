@@ -101,6 +101,28 @@ describe("browser preview", () => {
     await expect(service.open({ url: "file:///tmp/test" })).rejects.toThrow();
   });
 
+  it("cancels visual-frame registration and skips all fetches for a pre-aborted open", async () => {
+    let started!: () => void;
+    const received = new Promise<void>(resolve => { started = resolve; });
+    let disconnected!: () => void;
+    const closed = new Promise<void>(resolve => { disconnected = resolve; });
+    const api = await listen((_req, res) => { started(); res.once("close", disconnected); });
+    const bridgeCall = vi.fn<RequestListener>((_req, res) => res.end("{}"));
+    const bridgeUrl = await listen(bridgeCall);
+    const service = new BrowserPreviewService({ imagesDir: await directory(), serverOriginFn: () => api,
+      bridgeUrl, bridgeToken: "bridge-test-token" });
+    const controller = new AbortController();
+    const open = service.open({ html: "<b>test</b>", signal: controller.signal });
+    await received;
+    controller.abort(new Error("Stopped"));
+    await expect(open).rejects.toThrow("Stopped");
+    await closed;
+    expect(bridgeCall).not.toHaveBeenCalled();
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    await expect(service.open({ html: "<p>stopped</p>", allowExternalNetwork: false, signal: controller.signal })).rejects.toThrow("Stopped");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it("keeps the latest 24 captures across requests and preserves unrelated images", async () => {
     const dir = await directory();
     await writeFile(path.join(dir, "portrait.png"), png);
@@ -191,15 +213,55 @@ describe("desktop preview boundary", () => {
     for (const action of [() => service.click("e1", stale), () => service.type("e1", "txt", false, stale), () => service.evaluate("1", stale)]) {
       await expect(action()).rejects.toThrow("Take a fresh snapshot first");
     }
+    for (const guard of [{ requireSessionId: true }, { expectedSessionId: "" }]) {
+      await expect(service.click("e1", guard)).rejects.toThrow("Take a fresh snapshot first");
+      await expect(service.type("e1", "txt", false, guard)).rejects.toThrow("Take a fresh snapshot first");
+      await expect(service.evaluate("1", guard)).rejects.toThrow("Take a fresh snapshot first");
+    }
     expect(currentWindow.webContents.debugger.sendCommand).toHaveBeenCalledTimes(evalCount);
     expect(currentWindow.webContents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledTimes(scriptCount);
-    expect(await service.evaluate("1", { ...offline, expectedSessionId: next.sessionId })).toEqual({ value: 1 });
+    expect(await service.evaluate("1", { ...offline, requireSessionId: true, expectedSessionId: next.sessionId })).toEqual({ value: 1 });
     await service.open({ url: "https://example.org" });
     await expect(service.snapshot(offline)).rejects.toThrow("Open a browser preview");
     expect(currentWindow.dead).toBe(true);
     await service.open({ url: "https://example.org" });
     await expect(service.open({ url: "https://example.org", ...offline })).rejects.toThrow("offline");
     expect(currentWindow.dead).toBe(true);
+  });
+
+  it("rejects an older online policy both at admission and after waiting in the renderer queue", async () => {
+    const { service, post } = await liveBridge();
+    await service.open({ url: "http://localhost:5173", userInitiated: true, policyRevision: 1 });
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    const win = currentWindow;
+    win.webContents.executeJavaScriptInIsolatedWorld.mockImplementationOnce(async () => {
+      await hold;
+      return { url: win.href, interactiveElements: [] };
+    });
+    const active = service.snapshot({ policyRevision: 1 });
+    await vi.waitFor(() => expect(win.webContents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledTimes(2));
+    const before = win.webContents.debugger.sendCommand.mock.calls.length;
+    const online = { policyRevision: 2, allowExternalNetwork: true };
+    const queued = service.evaluate("1", online).catch(e => e.message);
+    try {
+      // Once the older control request is stale, the bridge has admitted the queued online revision.
+      await vi.waitFor(async () => expect((await post("/close-external", { policyRevision: 1 })).status).toBe(409));
+      await service.closeIfExternal({ policyRevision: 3 });
+      await expect(service.evaluate("1", online)).rejects.toThrow("Network policy changed");
+      await expect(service.open({ url: "https://example.org", ...online })).rejects.toThrow("Network policy changed");
+      expect(canceled("https://example.org/image", "image")).toBe(true);
+    } finally { release(); }
+    await active;
+    expect(await queued).toBe("Network policy changed; retry the preview request.");
+    expect(win.webContents.debugger.sendCommand).toHaveBeenCalledTimes(before);
+    await expect(service.evaluate("1", { policyRevision: 3, allowExternalNetwork: true })).rejects.toThrow("Network policy changed");
+    await expect(service.evaluate("1", { allowExternalNetwork: true })).rejects.toThrow("Network policy changed");
+    await service.snapshot({ policyRevision: 3, allowExternalNetwork: false });
+    expect(canceled("https://example.org/image", "image")).toBe(true);
+    await service.reload({ policyRevision: 4, allowExternalNetwork: true });
+    await expect(service.closeIfExternal({ policyRevision: 3 })).rejects.toThrow("Network policy changed");
+    expect(canceled("https://example.org/image", "image")).toBe(false);
   });
 
   it("authenticates CONNECT, checks every DNS answer, and dials only the pinned address", async () => {
@@ -283,7 +345,9 @@ describe("desktop preview boundary", () => {
     await vi.waitFor(() => expect(win.webContents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledTimes(2));
     const controller = new AbortController();
     const before = win.webContents.debugger.sendCommand.mock.calls.length;
-    const queued = post("/evaluate", { expression: "2", allowExternalNetwork: false }, controller.signal).then(r => r.status, () => 0);
+    const queued = reason === "disconnect"
+      ? service.evaluate("2", { allowExternalNetwork: false, signal: controller.signal }).then(() => 200, e => e.name === "AbortError" ? 0 : -1)
+      : post("/evaluate", { expression: "2", allowExternalNetwork: false }).then(r => r.status);
     // Offline policy takes effect when the body has been accepted, even while snapshot holds the queue.
     await vi.waitFor(() => expect(canceled("https://example.org")).toBe(true));
     if (reason === "disconnect") {

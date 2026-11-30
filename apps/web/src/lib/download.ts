@@ -33,12 +33,48 @@ const INLINE_TIMEOUT_MS = 4000;
 
 type Inline = (html: string, signal?: AbortSignal) => Promise<string>;
 
-/** The address of a picture this app keeps. A saved file that still has one is not self-contained. */
-const LOCAL_PICTURE = "/api/images/";
+/**
+ * The address of a picture this app keeps, in any spelling: after a host, after "//", or with its
+ * slashes escaped in a script. A saved file that still has one is not self-contained.
+ */
+const LOCAL_PICTURE_LEFT = /\\?\/api\\?\/images\\?\//;
+
+const BASE64 = /[A-Za-z0-9+/]*={0,2}/y;
+/** What may come straight after a picture written into the page: the end of whatever holds it. */
+const ENDS_ADDRESS = /["'`)\s<>&\\,;]/;
+/** What an address is made of. A picture's data never starts in the middle of one. */
+const PART_OF_ADDRESS = /[A-Za-z0-9/.:_@%?#-]/;
+
+/**
+ * True when the page still has a picture that will not open on its own: one that points back at
+ * this app by any spelling of its address, or one whose data was written into the middle of an
+ * address and so has pieces of it hanging off either end, such as a host before it or a `?v=2`
+ * after it. Either way the saved file is not whole.
+ */
+export function hasUnbundledPictures(html: string): boolean {
+  if (LOCAL_PICTURE_LEFT.test(html)) return true;
+  const marker = "data:image/";
+  for (let at = html.indexOf(marker); at !== -1; at = html.indexOf(marker, at + marker.length)) {
+    // Something like "//127.0.0.1:4317data:image/png" is the rest of an address, then a picture.
+    if (at > 0 && PART_OF_ADDRESS.test(html.charAt(at - 1))) return true;
+    const comma = html.indexOf(",", at);
+    const header = comma === -1 ? "" : html.slice(at, comma);
+    // Only pictures written as base64 are read to their end. A drawing written as plain text may
+    // hold any character, and a mention of "data:image/" in a sentence is not a picture at all.
+    if (header.length > 96 || !/^data:image\/[a-z0-9.+-]+(;[a-z0-9=_.-]+)*;base64$/i.test(header)) continue;
+    BASE64.lastIndex = comma + 1;
+    BASE64.test(html);
+    const end = BASE64.lastIndex;
+    // Nothing written after the comma: a script that builds the picture itself, not a picture.
+    if (end === comma + 1) continue;
+    if (end < html.length && !ENDS_ADDRESS.test(html.charAt(end))) return true;
+  }
+  return false;
+}
 
 export interface BundledHtml {
   html: string;
-  /** False when the page still points at pictures only this app can serve. */
+  /** False when the page still has a picture that only this app can serve, or one left broken. */
   bundled: boolean;
 }
 
@@ -53,7 +89,8 @@ export async function bundleHtml(
   inline: Inline = api.inlineVisualImages,
   timeoutMs = INLINE_TIMEOUT_MS,
 ): Promise<BundledHtml> {
-  if (!html.includes(LOCAL_PICTURE)) return { html, bundled: true };
+  // Nothing of this app's to fold in. A picture that came broken is still worth a word.
+  if (!LOCAL_PICTURE_LEFT.test(html)) return { html, bundled: !hasUnbundledPictures(html) };
   const request = new AbortController();
   const timer = setTimeout(() => request.abort(), timeoutMs);
   let result = html;
@@ -65,8 +102,9 @@ export async function bundleHtml(
   } finally {
     clearTimeout(timer);
   }
-  // Checked on what is saved, so a reply that packed in only some of the pictures counts too.
-  return { html: result, bundled: !result.includes(LOCAL_PICTURE) };
+  // Checked on what is saved, so a reply that packed in only some of the pictures counts too, and
+  // so does one that left a picture's address half replaced.
+  return { html: result, bundled: !hasUnbundledPictures(result) };
 }
 
 /** The page with its pictures folded in where that could be done. */
@@ -80,8 +118,8 @@ export async function selfContainedHtml(
 
 /** Said when a page was saved with pictures it can only show while this app is running. */
 export const PICTURES_NOT_BUNDLED = {
-  message: "Saved without its pictures packed in",
-  detail: "They couldn't be bundled this time, so they show only while Cloudless is open on this computer.",
+  message: "Saved without all of its pictures packed in",
+  detail: "Some couldn't be bundled into the file, so they may be missing when it is opened elsewhere.",
 } as const;
 
 /**

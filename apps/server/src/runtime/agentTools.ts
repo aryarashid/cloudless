@@ -311,7 +311,7 @@ export function buildToolDefinitions(caps: AgentCapabilities): ToolDefinition[] 
         function: {
           name: "web_fetch",
           description:
-            "Fetch a public web page and convert its main content to clean Markdown (local Firecrawl-style reader).",
+            "Fetch a public web page and convert its main content to clean Markdown (local reader).",
           parameters: {
             type: "object",
             properties: {
@@ -805,9 +805,15 @@ type MarkdownCapture =
  * indexOf from the current position and, when it fails, stops scanning for good, so unclosed
  * tags, comments, quotes or whitespace runs can never cause quadratic work.
  */
+/** Lowercases A-Z only, so the result always has the same length and offsets as the input. */
+export function asciiLowerCase(text: string): string {
+  return text.replace(/[A-Z]+/g, (run) => run.toLowerCase());
+}
+
 export function htmlToMarkdown(rawHtml: string, maxChars = 10_000): { title: string; markdown: string } {
   const html = rawHtml.length > MAX_HTML_TO_MARKDOWN_INPUT ? rawHtml.slice(0, MAX_HTML_TO_MARKDOWN_INPUT) : rawHtml;
-  const lower = html.toLowerCase();
+  // ASCII-only fold: String#toLowerCase can change length (e.g. "İ"), which would break offsets.
+  const lower = asciiLowerCase(html);
 
   let title = "";
   const titleRange = elementRange(html, lower, ["title"]);
@@ -815,7 +821,7 @@ export function htmlToMarkdown(rawHtml: string, maxChars = 10_000): { title: str
     title = decodeHtmlEntities(collapseWhitespace(html.slice(titleRange[0], Math.min(titleRange[1], titleRange[0] + 4_096))).trim());
   }
 
-  // Prefer <main> or <article> when present for cleaner Firecrawl-like output.
+  // Prefer <main> or <article> when present for cleaner output.
   const [from, to] = elementRange(html, lower, ["main", "article"]) ?? elementRange(html, lower, ["body"]) ?? [0, html.length];
 
   const out: string[] = [];
@@ -1023,58 +1029,18 @@ async function runWebSearch(query: string, maxResults = 5, signal?: AbortSignal)
   return parseDuckDuckGoResults(html, maxResults);
 }
 
-/** The loopback Firecrawl URL, only when CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL=1 also opts in. */
-export function unpinnedFirecrawlBase(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const base = env.CLOUDLESS_FIRECRAWL_URL?.trim();
-  if (!base || env.CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL !== "1") return undefined;
-  return base;
-}
-
 export async function runWebFetch(
   rawUrl: string,
   maxChars = 10_000,
   signal?: AbortSignal,
   deps: { lookupFn?: DnsLookupFn; transport?: PinnedTransport } = {},
-): Promise<{ url: string; title: string; markdown: string; source: "firecrawl" | "builtin" }> {
+): Promise<{ url: string; title: string; markdown: string; source: "builtin" }> {
   const lookupFn = deps.lookupFn ?? defaultLookup;
   const transport = deps.transport ?? pinnedHttpGet;
   let current = await resolvePublicUrl(rawUrl, lookupFn);
   const limit = Math.min(Math.max(1000, maxChars), 20_000);
 
-  // Optional self-hosted Firecrawl on loopback. Firecrawl resolves and follows redirects itself,
-  // so it bypasses Cloudless's DNS-pinned destination checks. It is therefore off unless the user
-  // explicitly opts in to that trade-off with both variables.
-  const firecrawlBase = unpinnedFirecrawlBase();
-  if (firecrawlBase) {
-    try {
-      const fcUrl = new URL("/v1/scrape", firecrawlBase);
-      if (fcUrl.hostname === "127.0.0.1" || fcUrl.hostname === "localhost" || fcUrl.hostname === "[::1]") {
-        const timeout = AbortSignal.timeout(12_000);
-        const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-        const fcRes = await fetch(fcUrl, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: current.url.href, formats: ["markdown"] }),
-          signal: combined,
-        });
-        if (fcRes.ok) {
-          const payload = (await fcRes.json()) as { data?: { markdown?: string; metadata?: { title?: string } } };
-          const md = payload.data?.markdown?.trim();
-          if (md) {
-            return {
-              url: current.url.href,
-              title: payload.data?.metadata?.title ?? "",
-              markdown: md.length > limit ? `${md.slice(0, limit).trimEnd()}\n\n[Truncated]` : md,
-              source: "firecrawl",
-            };
-          }
-        }
-      }
-    } catch {
-      // Fall back cleanly to the built-in zero-setup Markdown extractor.
-    }
-  }
-
+  // Every request goes through the DNS-pinned reader; there is no second, unpinned HTTP client.
   for (let redirects = 0; redirects <= 4; redirects++) {
     const response = await transport(current, {
       signal,
@@ -1222,13 +1188,17 @@ export const MAX_INLINED_VISUAL_FRAME_BYTES = 4 * 1024 * 1024;
 const MAX_INLINE_IMAGE_BYTES = 3 * 1024 * 1024;
 
 /**
- * A complete image reference: any origin, the /api/images/<id> path and an optional file
- * extension, so the whole URL is replaced and nothing dangles around the data URI. Only
- * same-origin paths and loopback origins are inlined; another host's /api/images URL is left alone.
+ * A complete image URL as it appears in `src="..."`, `src='...'`, unquoted attributes or CSS
+ * `url(...)`: an optional origin (`http://`, `https://` or protocol-relative `//`), the
+ * /api/images/<id> path, an optional extension, query string and fragment. The whole URL is
+ * replaced, so no origin, `?v=1` or `#frag` is ever left glued to a data URI. It must start at a
+ * URL boundary (a quote, `(`, whitespace or an unquoted `attr=`), so a path inside some other
+ * URL's query string never matches. Only same-origin paths and
+ * loopback origins are inlined; another host's URL is left alone.
  */
 const LOCAL_IMAGE_REF =
-  /(https?:\/\/[^\s"'<>()\/\\]{1,255})?\/api\/images\/([A-Za-z0-9_-]{4,120})(?:\.(?:png|jpe?g|webp))?(?![A-Za-z0-9_-])/g;
-const LOOPBACK_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+  /(?<=^|[\s"'(]|\s[A-Za-z_:][-A-Za-z0-9_:.]{0,40}=)((?:https?:)?\/\/[^\s"'<>()\/\\?#]{1,255})?\/api\/images\/([A-Za-z0-9_-]{4,120})(?:\.(?:png|jpe?g|webp))?(?:\?[^\s"'<>()#]*)?(?:#[^\s"'<>()]*)?(?![A-Za-z0-9_-])/g;
+const LOOPBACK_ORIGIN = /^(?:https?:)?\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
 
 /** Reads one generated image without following symlinks, refusing non-files and oversize files before reading. */
 async function readInlineImage(filePath: string, maxBytes: number): Promise<Buffer | null> {
@@ -1330,24 +1300,59 @@ const COMMAND_KILL_GRACE_MS = 2_000;
 /**
  * Terminates a command and everything it started. On POSIX the command leads its own process
  * group (spawned detached), so a negative pid signals the whole group: build tools, test
- * runners and servers the shell launched all stop. On Windows, taskkill /t walks the tree.
+ * runners and servers the shell launched all stop. On Windows, taskkill /t walks the tree;
+ * the returned promise settles when taskkill exits.
  */
-function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): Promise<void> {
   const pid = child.pid;
-  if (pid === undefined) return;
+  if (pid === undefined) return Promise.resolve();
   if (process.platform === "win32") {
-    try {
-      spawn("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).once("error", () => {});
-    } catch {
-      // The process already exited.
-    }
-    return;
+    return new Promise((resolve) => {
+      try {
+        const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" });
+        killer.once("error", () => resolve());
+        killer.once("exit", () => resolve());
+      } catch {
+        resolve();
+      }
+    });
   }
   try {
     process.kill(-pid, signal);
   } catch {
     try { child.kill(signal); } catch { /* already gone */ }
   }
+  return Promise.resolve();
+}
+
+/** True while any process in the command's group still exists. */
+function processGroupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Group cleanups still in progress. Shutdown waits for all of them. */
+const activeCommandCleanups = new Set<Promise<void>>();
+
+/**
+ * Resolves once every workspace command's process group is confirmed gone (or has been sent
+ * SIGKILL). The server awaits this on shutdown so no command outlives Cloudless.
+ */
+export async function waitForActiveCommands(): Promise<void> {
+  while (activeCommandCleanups.size > 0) await Promise.allSettled([...activeCommandCleanups]);
+}
+
+/** Commands still running, so shutdown can stop them. */
+const runningCommands = new Set<() => void>();
+
+/** Stops every running workspace command (used on shutdown), then waits for their groups to go. */
+export async function stopActiveCommands(): Promise<void> {
+  for (const stop of [...runningCommands]) stop();
+  await waitForActiveCommands();
 }
 
 export function runWorkspaceCommand(
@@ -1377,17 +1382,45 @@ export function runWorkspaceCommand(
     const stderr: Buffer[] = [];
     let outputBytes = 0;
     let reason: "timeout" | "stopped" | "output" | null = null;
-    let killTimer: NodeJS.Timeout | undefined;
     let settled = false;
+    let reaping: Promise<void> | undefined;
 
+    /**
+     * Stops the whole group and resolves only when it is confirmed gone (kill(-pid, 0) reports
+     * ESRCH) or SIGKILL has been sent after the grace period. Runs at most once per command.
+     */
+    const reap = (): Promise<void> => {
+      if (reaping) return reaping;
+      const pid = child.pid;
+      reaping = (async () => {
+        if (pid === undefined) return;
+        if (windows) {
+          if (child.exitCode === null && child.signalCode === null) await killProcessTree(child, "SIGKILL");
+          return;
+        }
+        if (!processGroupAlive(pid)) return;
+        await killProcessTree(child, "SIGTERM");
+        const deadline = Date.now() + COMMAND_KILL_GRACE_MS;
+        while (processGroupAlive(pid)) {
+          if (Date.now() >= deadline) {
+            await killProcessTree(child, "SIGKILL");
+            // SIGKILL cannot be ignored; give the kernel a moment to clear the group.
+            for (let i = 0; i < 20 && processGroupAlive(pid); i++) await new Promise((r) => setTimeout(r, 25));
+            return;
+          }
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      })();
+      activeCommandCleanups.add(reaping);
+      void reaping.finally(() => activeCommandCleanups.delete(reaping!));
+      return reaping;
+    };
     const terminate = (why: "timeout" | "stopped" | "output") => {
       reason ??= why;
-      killProcessTree(child, "SIGTERM");
-      if (!killTimer) {
-        killTimer = setTimeout(() => killProcessTree(child, "SIGKILL"), COMMAND_KILL_GRACE_MS);
-        killTimer.unref();
-      }
+      void reap();
     };
+    const stopForShutdown = () => terminate("stopped");
+    runningCommands.add(stopForShutdown);
     const collect = (target: Buffer[]) => (chunk: Buffer) => {
       if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) return;
       const room = COMMAND_MAX_OUTPUT_BYTES - outputBytes;
@@ -1403,11 +1436,14 @@ export function runWorkspaceCommand(
     const onAbort = () => terminate("stopped");
     signal?.addEventListener("abort", onAbort, { once: true });
 
-    const finish = (exitCode: number, extraError = "") => {
+    // The result is reported only after the process group is confirmed gone.
+    const finish = async (exitCode: number, extraError = "") => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+      runningCommands.delete(stopForShutdown);
+      await reap();
       const note = reason === "timeout"
         ? `\n[Stopped after ${Math.round(timeoutMs / 1000)}s timeout]`
         : reason === "stopped" ? "\n[Stopped]" : reason === "output" ? "\n[Output limit reached; command stopped]" : "";
@@ -1417,21 +1453,14 @@ export function runWorkspaceCommand(
         stderr: `${Buffer.concat(stderr).toString("utf8")}${extraError}${note}`.slice(-4_000),
       });
     };
-    child.once("error", (error) => finish(127, error.message));
+    child.once("error", (error) => void finish(127, error.message));
     // When the shell exits, anything it left running in its group is stopped too, so nothing it
     // started outlives the tool call and the pipes close.
     child.once("exit", () => {
-      if (windows) return;
-      killProcessTree(child, "SIGTERM");
-      if (!killTimer) {
-        killTimer = setTimeout(() => killProcessTree(child, "SIGKILL"), COMMAND_KILL_GRACE_MS);
-        killTimer.unref();
-      }
+      if (!windows) void reap();
     });
-    // The pending SIGKILL (if any) is left armed: a group member that ignored SIGTERM but closed
-    // its pipes still gets stopped.
     child.once("close", (code) => {
-      finish(reason && reason !== "output" ? (code ?? 1) || 1 : code ?? 1);
+      void finish(reason && reason !== "output" ? (code ?? 1) || 1 : code ?? 1);
     });
   });
 }
@@ -1584,6 +1613,13 @@ export interface ToolExecutionContext {
   resolveWorkspace?: () => WorkspaceIdentity;
   /** Live web-access setting. Strict offline mode can switch on mid-run; `caps` is a turn-start snapshot. */
   isWebAccessEnabled?: () => boolean;
+  /** The server's offline-policy revision, bumped on every web-access toggle. Sent with every preview call. */
+  webPolicyRevision?: () => number;
+  /**
+   * Registers one web read (search or fetch). Its signal aborts the moment web access is switched
+   * off. Call `done` when the read finishes.
+   */
+  beginWebRead?: () => { signal: AbortSignal; done: () => void };
   /** Runs work that needs the inference slot (image generation) through the shared runtime queue. */
   runExclusive?: <T>(run: () => Promise<T>) => Promise<T>;
   /** When set, only these tools may run (enforced at dispatch, not just in the schema). */
@@ -1727,14 +1763,38 @@ async function executeAgentToolInner(
     }
     return ctx.browserPreview;
   };
-  /** Browser tools follow the live offline setting; in strict offline mode external pages are closed first. */
+  /**
+   * Browser tools follow the live offline setting and the server's policy revision; in strict
+   * offline mode external pages are closed first. `options` goes on every bridge call.
+   */
   const browser = async () => {
     const controller = preview();
     const allowExternalNetwork = webAccessEnabled();
-    if (!allowExternalNetwork) await controller.closeIfExternal?.();
-    return { controller, allowExternalNetwork };
+    const policyRevision = ctx.webPolicyRevision?.();
+    const revision = policyRevision === undefined ? {} : { policyRevision };
+    if (!allowExternalNetwork) await controller.closeIfExternal?.({ ...revision, signal: ctx.signal });
+    return { controller, allowExternalNetwork, options: { allowExternalNetwork, ...revision, signal: ctx.signal } };
   };
-  const expectedSessionId = () => ctx.previewState?.last?.sessionId;
+  /** Page actions need a page this turn has already opened or inspected. */
+  const requireSessionId = (): string => {
+    const sessionId = ctx.previewState?.last?.sessionId;
+    if (!sessionId) throw new Error("Call browser_open or browser_snapshot first before interacting with the page.");
+    return sessionId;
+  };
+  /** Runs one web read that stops the moment web access is switched off. */
+  const webRead = async <T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const read = ctx.beginWebRead?.();
+    try {
+      // Re-check after registering, so a toggle between the first check and now still wins.
+      if (!webAccessEnabled() || read?.signal.aborted) throw new Error("Web access is turned off in Cloudless Settings.");
+      return await run(read ? AbortSignal.any([ctx.signal, read.signal]) : ctx.signal);
+    } catch (error) {
+      if (read?.signal.aborted) throw new Error("Web access was turned off, so the read was stopped.");
+      throw error;
+    } finally {
+      read?.done();
+    }
+  };
   const deviceOptions = () => ({ signal: ctx.signal });
   const devices = () => {
     if (!ctx.caps.deviceBridgeAvailable || !ctx.deviceBridge) {
@@ -1757,12 +1817,9 @@ async function executeAgentToolInner(
     if (selector) return selector;
     const ref = str("ref").trim();
     if (!ref) throw new Error("selector or ref is required.");
-    const state = ctx.previewState ?? {};
-    if (!state.last) {
-      const { controller, allowExternalNetwork } = await browser();
-      state.last = await controller.snapshot({ allowExternalNetwork });
-    }
-    const element = state.last.interactiveElements.find((item) => item.ref === ref);
+    const last = ctx.previewState?.last;
+    if (!last) throw new Error("Call browser_open or browser_snapshot first before interacting with the page.");
+    const element = last.interactiveElements.find((item) => item.ref === ref);
     if (!element) throw new Error(`No element with ref "${ref}" in the latest snapshot. Call browser_snapshot again.`);
     return element.selector;
   };
@@ -1825,7 +1882,7 @@ async function executeAgentToolInner(
         }
         const query = str("query").trim();
         if (!query) throw new Error("query is required.");
-        const results = await runWebSearch(query, num("maxResults") ?? 5, ctx.signal);
+        const results = await webRead((signal) => runWebSearch(query, num("maxResults") ?? 5, signal));
         return {
           ok: true,
           summary: `${results.length} result${results.length === 1 ? "" : "s"}`,
@@ -1839,7 +1896,7 @@ async function executeAgentToolInner(
         }
         const url = str("url").trim();
         if (!url) throw new Error("url is required.");
-        const page = await runWebFetch(url, num("maxChars") ?? 10_000, ctx.signal);
+        const page = await webRead((signal) => runWebFetch(url, num("maxChars") ?? 10_000, signal));
         return {
           ok: true,
           summary: page.title ? page.title.slice(0, 60) : "Page loaded",
@@ -1920,45 +1977,48 @@ async function executeAgentToolInner(
         const url = str("url").trim();
         const html = str("html");
         if (!url && !html.trim()) throw new Error("url or html is required.");
-        const { controller, allowExternalNetwork } = await browser();
+        const { controller, options } = await browser();
         const snapshot = await controller.open({
           ...(html.trim() ? { html } : { url }),
           width: num("width"),
           height: num("height"),
           // Agents never get the user's direct-navigation privileges.
           userInitiated: false,
-          allowExternalNetwork,
+          ...options,
         });
         return previewOutcome(snapshot);
       }
 
       case "browser_snapshot": {
-        const { controller, allowExternalNetwork } = await browser();
-        return previewOutcome(await controller.snapshot({ allowExternalNetwork }));
+        const { controller, options } = await browser();
+        return previewOutcome(await controller.snapshot(options));
       }
 
       case "browser_click": {
+        const expectedSessionId = requireSessionId();
         const selector = await resolveSelector();
-        const { controller, allowExternalNetwork } = await browser();
-        return previewOutcome(await controller.click(selector, { expectedSessionId: expectedSessionId(), allowExternalNetwork }));
+        const { controller, options } = await browser();
+        return previewOutcome(await controller.click(selector, { expectedSessionId, ...options }));
       }
 
       case "browser_type": {
         const text = typeof args.text === "string" ? args.text : null;
         if (text === null) throw new Error("text is required.");
+        const expectedSessionId = requireSessionId();
         const selector = await resolveSelector();
-        const { controller, allowExternalNetwork } = await browser();
+        const { controller, options } = await browser();
         return previewOutcome(await controller.type(selector, text, typeof args.clear === "boolean" ? args.clear : true, {
-          expectedSessionId: expectedSessionId(),
-          allowExternalNetwork,
+          expectedSessionId,
+          ...options,
         }));
       }
 
       case "browser_evaluate": {
         const expression = str("expression").trim();
         if (!expression) throw new Error("expression is required.");
-        const { controller, allowExternalNetwork } = await browser();
-        const { value } = await controller.evaluate(expression, { expectedSessionId: expectedSessionId(), allowExternalNetwork });
+        const expectedSessionId = requireSessionId();
+        const { controller, options } = await browser();
+        const { value } = await controller.evaluate(expression, { expectedSessionId, ...options });
         let rendered: string;
         try {
           rendered = JSON.stringify(value) ?? "undefined";
@@ -1976,8 +2036,8 @@ async function executeAgentToolInner(
         const width = num("width");
         const height = num("height");
         if (width === undefined || height === undefined) throw new Error("width and height are required.");
-        const { controller, allowExternalNetwork } = await browser();
-        return previewOutcome(await controller.resize(Math.round(width), Math.round(height), { allowExternalNetwork }));
+        const { controller, options } = await browser();
+        return previewOutcome(await controller.resize(Math.round(width), Math.round(height), options));
       }
 
       case "device_list": {
