@@ -446,10 +446,33 @@ export const MLX_MODEL_REVISIONS: Readonly<Record<string, string>> = Object.free
   "qwen3.5-35b-a3b": "1e20fd8d42056f870933bf98ca6211024744f7ec",
 });
 
+/** Total repository bytes at each pinned MLX revision above (verified live via Hugging Face tree API, 2026-11-29). */
+export const MLX_MODEL_BYTES: Readonly<Record<string, number>> = Object.freeze({
+  "qwen3.5-0.8b": 652029391,
+  "qwen3.5-2b": 1749081927,
+  "gemma4-e2b": 3583088661,
+  "qwen3.5-4b": 3061130647,
+  "gemma4-e4b": 5179241512,
+  "deepseek-r1-8b": 4619338530,
+  "qwen3.5-9b": 5977073303,
+  "gemma4-12b": 6773372848,
+  "gpt-oss-20b": 11206563096,
+  "devstral-small-2507": 13277567077,
+  "inkling-2-mini": 17334682159,
+  "gemma4-26b-a4b": 15373588575,
+  "qwen3.8-27b": 16074310928,
+  "gemma4-31b": 18444421751,
+  "qwen3.5-35b-a3b": 20418624545,
+});
+
 export function getMlxRepoForModel(modelId: string): string | null {
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_MAP, modelId) ? MLX_MODEL_MAP[modelId]! : null;
 }
 
 export function getMlxRevisionForModel(modelId: string): string | null {
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_REVISIONS, modelId) ? MLX_MODEL_REVISIONS[modelId]! : null;
+}
+
+export function getMlxSizeBytesForModel(modelId: string): number | null {
+  return Object.prototype.hasOwnProperty.call(MLX_MODEL_BYTES, modelId) ? MLX_MODEL_BYTES[modelId]! : null;
 }

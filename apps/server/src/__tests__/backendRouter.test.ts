@@ -1,21 +1,32 @@
-import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import type { HardwareProfile } from "@cloudless/shared";
 import type {
   CloudlessPaths,
+  IStorageManager,
   StreamChunk,
   StreamCompletionOptions,
   StreamCompletionResult,
 } from "../engineTypes.js";
 import { classifyGpuVendor, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
-import { getMlxRepoForModel, MLX_MODEL_MAP, MODEL_CATALOG } from "../models/catalog.js";
+import { getMlxRepoForModel, getMlxSizeBytesForModel, MLX_MODEL_MAP, MODEL_CATALOG } from "../models/catalog.js";
 import { AdaptiveInferenceRouter, type MlxEngine } from "../runtime/backendRouter.js";
 import { planSdReleaseAssets, sdReleaseAssetCandidates } from "../runtime/imageRuntime.js";
 import { judgeDeviceListing, planReleaseAssets, releaseAssetCandidates } from "../runtime/llamaRuntime.js";
-import { cachedMlxRevisionBytes, resolvePythonForExecutable, type MlxDetection } from "../runtime/mlxRuntime.js";
+import {
+  cachedMlxRevisionBytes,
+  MlxRuntime,
+  PINNED_SNAPSHOT_BOOTSTRAP,
+  resolvePythonForExecutable,
+  type MlxDetection,
+} from "../runtime/mlxRuntime.js";
+
+const execFileAsync = promisify(execFile);
 
 /* ------------------------------------------------------------------------ */
 /* llama.cpp release ladder                                                 */
@@ -551,7 +562,7 @@ describe("AdaptiveInferenceRouter", () => {
 
 describe("MLX pinned snapshot helpers", () => {
   it("resolves the backing Python interpreter from a PATH mlx_lm.server shebang or sibling bin", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-py-"));
+    const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-py-")));
     try {
       const fakePython = path.join(dir, "python3");
       await writeFile(fakePython, "#!/bin/sh\nexit 0\n");
@@ -600,6 +611,159 @@ describe("MLX pinned snapshot helpers", () => {
       expect(await cachedMlxRevisionBytes(repoDir, newRev)).toBe(1024);
     } finally {
       await rm(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reserves the pinned MLX repo's actual byte size rather than the smaller GGUF size", async () => {
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-budget-"));
+    try {
+      const testPaths: CloudlessPaths = {
+        ...paths,
+        dataDir,
+        runtimeDir: path.join(dataDir, "runtime"),
+        logsDir: path.join(dataDir, "logs"),
+      };
+      const runtime = new MlxRuntime(testPaths, hardware());
+      const mlxSize = getMlxSizeBytesForModel("qwen3.5-0.8b")!;
+      expect(mlxSize).toBe(652029391); // > 550 MB budget boundary even though GGUF is 532 MB
+      const budgetRemaining = 550 * 1024 * 1024;
+      let requestedBytes = 0;
+      const storage = {
+        ensureSpaceForDownload: vi.fn(async (bytes: number) => {
+          requestedBytes = bytes;
+          if (bytes > budgetRemaining) return { ok: false, freedBytes: 0, message: "Exceeds storage limit" };
+          return { ok: true, freedBytes: 0 };
+        }),
+        releaseDownloadBytes: vi.fn(),
+        setReservationReconciler: vi.fn(),
+      } as unknown as IStorageManager;
+      runtime.setStorageManager(storage);
+
+      await expect(runtime.ensureModelLoaded("qwen3.5-0.8b", 4096)).rejects.toThrow(/Exceeds storage limit/);
+      expect(requestedBytes).toBe(mlxSize);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects incomplete offline MLX snapshots (config.json only) and accepts complete caches offline", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-snap-"));
+    try {
+      const stubPkg = path.join(dir, "stub");
+      const snapDir = path.join(dir, "snap");
+      await mkdir(stubPkg, { recursive: true });
+      await mkdir(snapDir, { recursive: true });
+
+      // Stub huggingface_hub: records whether online snapshot_download was called.
+      await writeFile(
+        path.join(stubPkg, "huggingface_hub.py"),
+        [
+          "import os",
+          "def snapshot_download(repo_id, revision=None, local_files_only=False):",
+          "    snap = os.environ['TEST_SNAP_DIR']",
+          "    if local_files_only:",
+          "        return snap",
+          "    open(os.environ['TEST_ONLINE_MARKER'], 'w').write('online')",
+          "    return snap",
+        ].join("\n"),
+      );
+
+      // 1. Interrupted snapshot with config.json only -> MUST fall through to online download.
+      await writeFile(path.join(snapDir, "config.json"), "{}");
+      const marker1 = path.join(dir, "online-1");
+      await execFileAsync("python3", ["-c", PINNED_SNAPSHOT_BOOTSTRAP, "mlx-community/test", "a".repeat(40)], {
+        env: { ...process.env, PYTHONPATH: stubPkg, TEST_SNAP_DIR: snapDir, TEST_ONLINE_MARKER: marker1 },
+      });
+      await expect(realpath(marker1)).resolves.toBeTruthy();
+
+      // 2. Complete single-file cache -> MUST succeed offline without calling online download.
+      await writeFile(path.join(snapDir, "tokenizer_config.json"), "{}");
+      await writeFile(path.join(snapDir, "model.safetensors"), Buffer.alloc(64));
+      const marker2 = path.join(dir, "online-2");
+      const { stdout } = await execFileAsync(
+        "python3",
+        ["-c", PINNED_SNAPSHOT_BOOTSTRAP, "mlx-community/test", "a".repeat(40)],
+        { env: { ...process.env, PYTHONPATH: stubPkg, TEST_SNAP_DIR: snapDir, TEST_ONLINE_MARKER: marker2 } },
+      );
+      expect(stdout.trim()).toBe(snapDir);
+      await expect(realpath(marker2)).rejects.toThrow();
+
+      // 3. Sharded index missing one shard -> MUST fall through to online download.
+      await writeFile(
+        path.join(snapDir, "model.safetensors.index.json"),
+        JSON.stringify({ weight_map: { a: "shard-1.safetensors", b: "shard-2.safetensors" } }),
+      );
+      await writeFile(path.join(snapDir, "shard-1.safetensors"), Buffer.alloc(16));
+      const marker3 = path.join(dir, "online-3");
+      await execFileAsync("python3", ["-c", PINNED_SNAPSHOT_BOOTSTRAP, "mlx-community/test", "a".repeat(40)], {
+        env: { ...process.env, PYTHONPATH: stubPkg, TEST_SNAP_DIR: snapDir, TEST_ONLINE_MARKER: marker3 },
+      });
+      await expect(realpath(marker3)).resolves.toBeTruthy();
+
+      // 4. All shards present -> succeeds offline.
+      await writeFile(path.join(snapDir, "shard-2.safetensors"), Buffer.alloc(16));
+      const marker4 = path.join(dir, "online-4");
+      await execFileAsync("python3", ["-c", PINNED_SNAPSHOT_BOOTSTRAP, "mlx-community/test", "a".repeat(40)], {
+        env: { ...process.env, PYTHONPATH: stubPkg, TEST_SNAP_DIR: snapDir, TEST_ONLINE_MARKER: marker4 },
+      });
+      await expect(realpath(marker4)).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels an active manual MLX snapshot subprocess in stop() before it can complete", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-stop-"));
+    const prevEnv = process.env.CLOUDLESS_MLX_PYTHON;
+    try {
+      const startedMarker = path.join(dir, "started");
+      const finishedMarker = path.join(dir, "finished");
+      const fakePython = path.join(dir, "fake-python");
+      // When probed for mlx_lm version, return 0.32.2; when running snapshot bootstrap, sleep 3s then touch finishedMarker.
+      await writeFile(
+        fakePython,
+        [
+          "#!/bin/sh",
+          'if echo "$2" | grep -q "find_spec"; then echo "0.32.2"; exit 0; fi',
+          `touch "${startedMarker}"`,
+          "sleep 3",
+          `touch "${finishedMarker}"`,
+          "exit 0",
+        ].join("\n"),
+      );
+      await chmod(fakePython, 0o755);
+      process.env.CLOUDLESS_MLX_PYTHON = fakePython;
+
+      const testPaths: CloudlessPaths = {
+        ...paths,
+        dataDir: dir,
+        runtimeDir: path.join(dir, "runtime"),
+        logsDir: path.join(dir, "logs"),
+      };
+      const runtime = new MlxRuntime(testPaths, hardware());
+      const loadPromise = runtime.ensureModelLoaded("qwen3.5-0.8b", 4096);
+      loadPromise.catch(() => undefined);
+
+      // Wait until the snapshot subprocess is definitely running.
+      for (let i = 0; i < 40; i++) {
+        const exists = await realpath(startedMarker).then(() => true, () => false);
+        if (exists) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      await expect(realpath(startedMarker)).resolves.toBeTruthy();
+
+      const t0 = Date.now();
+      await runtime.stop();
+      expect(Date.now() - t0).toBeLessThan(2500);
+      await expect(loadPromise).rejects.toThrow(/stopped/i);
+
+      // Give a moment to confirm the terminated subprocess never writes finishedMarker.
+      await new Promise((r) => setTimeout(r, 250));
+      await expect(realpath(finishedMarker)).rejects.toThrow();
+    } finally {
+      if (prevEnv === undefined) delete process.env.CLOUDLESS_MLX_PYTHON;
+      else process.env.CLOUDLESS_MLX_PYTHON = prevEnv;
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

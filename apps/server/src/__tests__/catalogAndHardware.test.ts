@@ -9,6 +9,8 @@ import { classifyHardwareTier } from "../hardware/profiler.js";
 import {
   getMlxRepoForModel,
   getMlxRevisionForModel,
+  getMlxSizeBytesForModel,
+  MLX_MODEL_BYTES,
   MLX_MODEL_MAP,
   MLX_MODEL_REVISIONS,
   MODEL_CATALOG,
@@ -107,9 +109,13 @@ describe("model catalog", () => {
       expect(getMlxRepoForModel(id)).toBe(mlx);
       expect(MLX_MODEL_REVISIONS[id], id).toMatch(/^[a-f0-9]{40}$/);
       expect(getMlxRevisionForModel(id), id).toBe(MLX_MODEL_REVISIONS[id]);
+      expect(Number.isSafeInteger(MLX_MODEL_BYTES[id]), id).toBe(true);
+      expect(MLX_MODEL_BYTES[id], id).toBeGreaterThan(0);
+      expect(getMlxSizeBytesForModel(id), id).toBe(MLX_MODEL_BYTES[id]);
     }
     expect(Object.keys(MLX_MODEL_MAP).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
     expect(Object.keys(MLX_MODEL_REVISIONS).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
+    expect(Object.keys(MLX_MODEL_BYTES).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
     expect(MODEL_CATALOG.find((m) => m.id === "gemma4-26b-a4b")!.quantization).toBe("UD-Q4_K_M");
     expect(MODEL_CATALOG.find((m) => m.id === "inkling-2-mini")!.quantization).toBe("UD-Q4_K_M");
     expect(new Set(MODEL_CATALOG.map((m) => m.shortName)).size).toBe(MODEL_CATALOG.length);

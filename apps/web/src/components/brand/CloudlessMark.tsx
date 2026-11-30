@@ -126,8 +126,8 @@ export function AutoGlyph({ size = 16, className }: { size?: number; className?:
 }
 
 /**
- * A small sign for each model role, drawn from optical instrument geometry:
- * single dot for Fast, open horizon for Balanced, full reticle ring for Smart.
+ * A compact stepped-bar indicator for each model role (1 bar for Fast, 2 for Balanced,
+ * 3 for Smart), visually distinct from the Sun & Horizon Cloudless brand mark.
  */
 export function RoleGlyph({
   role,
@@ -148,12 +148,25 @@ export function RoleGlyph({
       width={size}
       xmlns="http://www.w3.org/2000/svg"
     >
-      {role === "fast" && <circle cx="8" cy="8.25" fill="currentColor" r="2" />}
-      {role === "balanced" && (
-        <path d="M4.5 9.5a3.5 3.5 0 0 1 7 0" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
-      )}
-      {role === "smart" && <circle cx="8" cy="6.25" r="2.8" stroke="currentColor" strokeWidth="1.5" />}
-      <path d="M2.25 12.25h11.5" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
+      <rect fill="currentColor" height="4.5" rx="0.9" width="2.2" x="3.2" y="9" />
+      <rect
+        fill="currentColor"
+        fillOpacity={role === "fast" ? 0.24 : 1}
+        height="7.5"
+        rx="0.9"
+        width="2.2"
+        x="6.9"
+        y="6"
+      />
+      <rect
+        fill="currentColor"
+        fillOpacity={role === "smart" ? 1 : 0.24}
+        height="10.5"
+        rx="0.9"
+        width="2.2"
+        x="10.6"
+        y="3"
+      />
     </svg>
   );
 }

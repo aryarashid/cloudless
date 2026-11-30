@@ -13,9 +13,6 @@
   "dependencies": {
     "@base-ui/react": "^1.9.0",
     "@cloudless/shared": "workspace:*",
-    "@fontsource/ibm-plex-mono": "^5.3.0",
-    "@fontsource/ibm-plex-sans": "^5.3.0",
-    "@fontsource/instrument-serif": "^5.3.0",
     "class-variance-authority": "^0.7.1",
     "highlight.js": "^11.11.1",
     "lucide-react": "^0.511.0",

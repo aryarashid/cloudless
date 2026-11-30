@@ -97,7 +97,6 @@ async function loadPlaywright() {
   const candidates = [
     process.env.PLAYWRIGHT_MODULE,
     path.join(root, "node_modules/playwright/index.mjs"),
-    "/Users/ari/Builds/stratus/node_modules/playwright/index.mjs",
   ].filter(Boolean);
   for (const candidate of candidates) {
     if (existsSync(candidate)) {

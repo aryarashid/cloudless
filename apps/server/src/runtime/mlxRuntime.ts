@@ -14,7 +14,12 @@ import type {
   StreamCompletionResult,
 } from "../engineTypes.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
-import { getModelDefinition, getMlxRepoForModel, getMlxRevisionForModel } from "../models/catalog.js";
+import {
+  getModelDefinition,
+  getMlxRepoForModel,
+  getMlxRevisionForModel,
+  getMlxSizeBytesForModel,
+} from "../models/catalog.js";
 import {
   buildTitleMessages,
   cleanTitle,
@@ -42,13 +47,37 @@ const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
 /** Runs the server module directly; works on old and new mlx-lm releases alike. */
 const SERVER_BOOTSTRAP =
   "import sys; sys.argv[0] = 'mlx_lm.server'; from mlx_lm.server import main; main()";
-/** Resolves an immutable 40-char Hugging Face snapshot into HF_HOME before mlx_lm.server loads it (offline-first). */
-const PINNED_SNAPSHOT_BOOTSTRAP = [
-  "import sys",
+/**
+ * Resolves an immutable 40-char Hugging Face snapshot into HF_HOME before mlx_lm.server loads it.
+ * Checks offline cache first, but only accepts a local snapshot when config.json, tokenizer files,
+ * and every weight file (all shards referenced by model.safetensors.index.json, or a non-empty
+ * *.safetensors/*.npz file) are present on disk so interrupted downloads always recover cleanly.
+ */
+export const PINNED_SNAPSHOT_BOOTSTRAP = [
+  "import glob, json, os, sys",
   "from huggingface_hub import snapshot_download",
   "repo, rev = sys.argv[1], sys.argv[2]",
-  "try:\n    print(snapshot_download(repo_id=repo, revision=rev, local_files_only=True))",
-  "except Exception:\n    print(snapshot_download(repo_id=repo, revision=rev))",
+  "def _nonempty(p): return os.path.isfile(p) and os.path.getsize(p) > 0",
+  "def _complete(snap):",
+  "    if not snap or not _nonempty(os.path.join(snap, 'config.json')): return False",
+  "    if not any(_nonempty(os.path.join(snap, t)) for t in ('tokenizer.json', 'tokenizer.model', 'tokenizer_config.json')): return False",
+  "    idx = os.path.join(snap, 'model.safetensors.index.json')",
+  "    if os.path.isfile(idx):",
+  "        try:",
+  "            wm = json.load(open(idx, 'r', encoding='utf-8')).get('weight_map') or {}",
+  "            shards = set(wm.values())",
+  "            return bool(shards) and all(_nonempty(os.path.join(snap, s)) for s in shards)",
+  "        except Exception:",
+  "            return False",
+  "    weights = glob.glob(os.path.join(snap, '*.safetensors')) + glob.glob(os.path.join(snap, '*.npz'))",
+  "    return any(_nonempty(w) for w in weights)",
+  "local = None",
+  "try:",
+  "    cand = snapshot_download(repo_id=repo, revision=rev, local_files_only=True)",
+  "    if _complete(cand): local = cand",
+  "except Exception:",
+  "    local = None",
+  "print(local if local else snapshot_download(repo_id=repo, revision=rev))",
 ].join("\n");
 /** Pinned mlx-lm release installed into Cloudless's managed venv. */
 const PINNED_MLX_LM_SPEC = "mlx-lm==0.32.2";
@@ -132,6 +161,7 @@ export class MlxRuntime extends EventEmitter {
   private loadingModelId: string | null = null;
   private switchChain: Promise<void> = Promise.resolve();
   private stopEpoch = 0;
+  private activeLoadAbort: AbortController | null = null;
   private stderrTail = "";
   private logStream: WriteStream | null = null;
   private exitHookInstalled = false;
@@ -412,7 +442,8 @@ export class MlxRuntime extends EventEmitter {
     const reservationId = `mlx:${modelId}`;
     let reservedMlx = false;
     if (this.storageManager) {
-      const estimatedBytes = getModelDefinition(modelId)?.sizeBytes ?? 0;
+      // Reserve against the pinned MLX repo's actual total bytes, never the smaller GGUF file size.
+      const estimatedBytes = getMlxSizeBytesForModel(modelId) ?? getModelDefinition(modelId)?.sizeBytes ?? 0;
       // Count only bytes belonging to the target pinned revision so an older cached revision never skips admission.
       const [cachedBytes, baselineRepoBytes] = await Promise.all([
         cachedMlxRevisionBytes(mlxRepoCacheDir, revision),
@@ -437,6 +468,9 @@ export class MlxRuntime extends EventEmitter {
         reservedMlx = true;
       }
     }
+    const stopAbort = new AbortController();
+    this.activeLoadAbort = stopAbort;
+    const effectiveSignal = signal ? AbortSignal.any([signal, stopAbort.signal]) : stopAbort.signal;
     try {
       if (!this.detection.available) await this.detectMlx();
       const command = this.detection.command;
@@ -465,11 +499,12 @@ export class MlxRuntime extends EventEmitter {
           throw new Error("Could not find Python for the installed Apple MLX runtime to resolve pinned weights.");
         }
         try {
-          const snapshotPath = await this.resolvePinnedSnapshot(python, repo, revision, childEnv, signal);
+          const snapshotPath = await this.resolvePinnedSnapshot(python, repo, revision, childEnv, effectiveSignal);
           if (snapshotPath) modelTarget = snapshotPath;
         } catch (error) {
           this.setModelState(null, null);
           if (signal?.aborted) throw abortError();
+          if (epoch !== this.stopEpoch) throw new Error("Apple MLX was stopped.");
           throw error;
         }
         assertNotStopped();
@@ -531,21 +566,21 @@ export class MlxRuntime extends EventEmitter {
           reject(new Error(detail));
         };
         child.once("error", (error) => fail(`Couldn't start Apple MLX: ${error.message}`));
-        child.once("exit", (code, signal) => {
+        child.once("exit", (code, exitSignal) => {
           server.exited = true;
           const unexpected = this.server === server;
           if (unexpected) {
             this.server = null;
             if (this.activeModelId === modelId || this.loadingModelId === modelId) this.setModelState(null, null);
           }
-          this.emit("server_exit", { modelId, code, signal, unexpected });
-          fail(`Apple MLX stopped while loading (${signal ?? `code ${code}`}). ${lastLines(this.stderrTail)}`);
+          this.emit("server_exit", { modelId, code, signal: exitSignal, unexpected });
+          fail(`Apple MLX stopped while loading (${exitSignal ?? `code ${code}`}). ${lastLines(this.stderrTail)}`);
         });
       });
       exited.catch(() => undefined);
 
       const loadAbort = new AbortController();
-      const waitSignal = signal ? AbortSignal.any([loadAbort.signal, signal]) : loadAbort.signal;
+      const waitSignal = AbortSignal.any([loadAbort.signal, effectiveSignal]);
       try {
         await Promise.race([this.waitForHealth(port, waitSignal), exited]);
         assertNotStopped();
@@ -556,12 +591,14 @@ export class MlxRuntime extends EventEmitter {
         if (this.server === server) await this.stopServer();
         this.setModelState(null, null);
         if (signal?.aborted) throw abortError();
+        if (epoch !== this.stopEpoch) throw new Error("Apple MLX was stopped.");
         throw error;
       } finally {
         loadAbort.abort();
       }
       this.setModelState(modelId, null);
     } finally {
+      if (this.activeLoadAbort === stopAbort) this.activeLoadAbort = null;
       if (reservedMlx) this.storageManager?.releaseDownloadBytes?.(reservationId);
     }
   }
@@ -828,6 +865,7 @@ export class MlxRuntime extends EventEmitter {
 
   async stop(): Promise<void> {
     this.stopEpoch += 1;
+    this.activeLoadAbort?.abort();
     await this.stopServer();
     const queued = this.switchChain.then(() => this.stopServer());
     this.switchChain = queued.catch(() => undefined);
@@ -996,16 +1034,26 @@ function runCancellableOutput(
     child.stderr?.on("data", (data: Buffer) => {
       tail = (tail + data.toString("utf8")).slice(-2000);
     });
-    const kill = () => child.kill("SIGTERM");
+    let killTimer: NodeJS.Timeout | undefined;
+    const kill = () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      child.kill("SIGTERM");
+      killTimer ??= setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }, Math.min(1500, STOP_GRACE_MS));
+      killTimer.unref?.();
+    };
     const timer = setTimeout(kill, timeoutMs);
     signal?.addEventListener("abort", kill, { once: true });
     child.once("error", (error) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       signal?.removeEventListener("abort", kill);
       reject(error);
     });
     child.once("exit", (code, exitSignal) => {
       clearTimeout(timer);
+      clearTimeout(killTimer);
       signal?.removeEventListener("abort", kill);
       if (signal?.aborted) reject(abortError());
       else if (code === 0) resolve(stdout);
