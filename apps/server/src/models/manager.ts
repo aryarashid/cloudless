@@ -466,9 +466,17 @@ export class ModelManager extends EventEmitter implements IModelManager {
           resumeOffset = 0;
         }
 
+        let downloaded = resumeOffset;
+        let lastReserveAt = Date.now();
         const watchdog = new Transform({
           transform: (chunk: Buffer, _encoding, callback) => {
             armStall();
+            downloaded += chunk.length;
+            const now = Date.now();
+            if (now - lastReserveAt >= 500) {
+              lastReserveAt = now;
+              this.storageManager?.reserveDownloadBytes?.(reservationId, Math.max(0, mmproj.sizeBytes - downloaded));
+            }
             callback(null, chunk);
           },
         });
