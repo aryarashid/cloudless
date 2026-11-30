@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "productName": "Cloudless",
+  "author": "Cloudless Contributors",
   "description": "Private, dead-simple local AI desktop app",
   "main": "dist-electron/main.cjs",
   "scripts": {

@@ -70,6 +70,34 @@ describe("routePrompt intent", () => {
     expect(route("what does this do?", { hasWorkspace: true }).intent).toBe("coding");
   });
 
+  it("keeps chart and coding guidance on targeted edit follow-ups without hijacking plain questions or prose", () => {
+    expect(route("Add 2025 and switch the colors", { previousAssistantHadChart: true }).intent).toBe("chart");
+    expect(route("Make the title blue", { previousAssistantHadChart: true }).intent).toBe("chart");
+    expect(route("Make it more colorful", { previousAssistantHadChart: true }).intent).toBe("chart");
+    expect(route("Make it less cluttered", { previousAssistantHadChart: true }).intent).toBe("chart");
+    expect(route("Make the reset button smaller", { previousAssistantHadCode: true }).intent).toBe("coding");
+    expect(route("Why isn't the reset button working?", { previousAssistantHadCode: true }).intent).toBe("coding");
+    // Negative cases: plain questions and unrelated prose/notes must NOT inherit chart or coding.
+    expect(route("Thanks!", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("Why did wind change so little after 2020?", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("Can you add some context to this?", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("Which source should I include?", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("Add a thank-you note for the neighbor", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("Update: the meeting moved to 3", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("How do I fix my sleep schedule?", { previousAssistantHadCode: true }).intent).toBe("chat");
+    // "in R&D" must not trigger the "in R" code rule.
+    expect(route("Chart our spending in R&D from 2020 to 2024").intent).toBe("chart");
+  });
+
+  it("keeps the active model sticky on short follow-up edits in Auto mode", () => {
+    const first = route("Add 2025 and switch the colors", {
+      previousAssistantHadChart: true,
+      previousModelId: "qwen3.5-9b",
+    });
+    expect(first.intent).toBe("chart");
+    expect(first.resolvedModelId).toBe("qwen3.5-9b");
+  });
+
   it("forces image mode, and never makes images in chat mode or from attachments", () => {
     const forced = route("a lighthouse at dusk, watercolor", { mode: "image" });
     expect(forced.intent).toBe("image");

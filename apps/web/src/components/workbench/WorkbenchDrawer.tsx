@@ -271,11 +271,13 @@ function CodeTab({
         <p className="flex min-w-0 flex-1 items-baseline gap-1.5 text-muted-foreground text-xs tabular-nums">
           <span
             className="min-w-0 truncate font-mono text-[0.6875rem] text-foreground"
-            title={`${artifact.filename} · ${languageName(artifact.language)}`}
+            title={`${artifact.filename} (${languageName(artifact.language)})`}
           >
             {artifact.filename}
           </span>
-          <span className="shrink-0">· {lineCount(code).toLocaleString()} lines</span>
+          <span className="shrink-0 font-mono text-[0.6875rem] text-secondary-label">
+            {lineCount(code).toLocaleString()} lines
+          </span>
           {isRevised(artifact) && (
             <button
               className="shrink-0 rounded-sm text-primary underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
@@ -608,7 +610,7 @@ function ConnectFolder({ onConnect }: { onConnect: (path: string) => Promise<boo
         <FolderOpenIcon aria-hidden="true" className="size-5.5" />
       </span>
       <div className="max-w-[19rem]">
-        <p className="text-display text-[1.375rem] text-foreground leading-tight">Work in a folder</p>
+        <p className="font-semibold text-[1.0625rem] text-foreground leading-tight tracking-[-0.02em]">Work in a folder</p>
         <p className="mt-2 text-pretty text-muted-foreground text-[0.8125rem] leading-relaxed">
           Connect a project and Cloudless can read its files, attach them to your message, and apply code you
           approve. Every change shows a diff and can be undone. Nothing leaves this computer.

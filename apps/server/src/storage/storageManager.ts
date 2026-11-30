@@ -9,7 +9,7 @@ import type {
   StorageSummary,
   StorageUsageItem,
 } from "@cloudless/shared";
-import { formatBytes } from "@cloudless/shared";
+import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
 import { MODEL_CATALOG } from "../models/catalog.js";
@@ -28,8 +28,6 @@ const SAVE_DEBOUNCE_MS = 500;
 const ACTIVE_DOWNLOAD = new Set(["queued", "downloading", "verifying"]);
 const ROTATED_LOG = /\.log\.\d+$|\.log\.old$|\.old\.log$/i;
 const IMAGE_FILE = /^([A-Za-z0-9][A-Za-z0-9_-]{0,127})\.png$/;
-/** The largest saved budget means Unlimited (matches the Storage tab). */
-const UNLIMITED_STORAGE_BUDGET_GB = 2000;
 /** Storage item ids for model files no catalog entry owns, e.g. `legacy:Qwen3-1.7B-Q4_K_M.gguf`. */
 export const LEGACY_MODEL_PREFIX = "legacy:";
 const GGUF_FILE = /\.gguf$/i;
@@ -258,11 +256,15 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   async getSummary(input: SummaryOptions = {}): Promise<StorageSummary> {
     const options = this.resolve(input);
     const now = Date.now();
-    const [modelFiles, imageModelFiles, imageFiles, logFiles, allFiles, freeDiskBytes] = await Promise.all([
+    const mlxCacheDir = path.join(this.paths.dataDir, "mlx-cache");
+    const [modelFiles, mlxCacheFiles, imageModelFiles, imageFiles, logFiles, runtimeFiles, sdRuntimeFiles, allFiles, freeDiskBytes] = await Promise.all([
       listFiles(this.paths.modelsDir),
+      listFiles(mlxCacheDir, 8),
       listFiles(this.paths.imageModelsDir),
       listFiles(this.paths.imagesDir),
       listFiles(this.paths.logsDir),
+      listFiles(this.paths.runtimeDir, 6),
+      listFiles(this.paths.sdRuntimeDir, 6),
       listFiles(this.paths.dataDir, 8),
       getFreeDiskBytes(this.paths.dataDir),
     ]);
@@ -270,16 +272,22 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const dbBytes = (await Promise.all(dbFiles.map(sizeOf))).reduce((a, b) => a + b, 0);
 
     const isPart = (file: FileEntry) => file.name.endsWith(".part");
+    const isRuntimeScratch = (file: FileEntry) =>
+      file.path.split(path.sep).some((segment) => /^\.(download|staging|mlx-install)-/.test(segment));
     const partFiles = [...modelFiles, ...imageModelFiles].filter(isPart);
     const activeParts = this.activePartPaths();
-    const modelsBytes = sum(modelFiles.filter((file) => !isPart(file)));
+    const modelsBytes = sum(modelFiles.filter((file) => !isPart(file))) + sum(mlxCacheFiles);
     const imageModelsBytes = sum(imageModelFiles.filter((file) => !isPart(file)));
     const generatedImagesBytes = sum(imageFiles);
+    const enginesBytes = sum([...runtimeFiles, ...sdRuntimeFiles].filter((file) => !isRuntimeScratch(file)));
     const logsBytes = sum(logFiles);
     const partialBytes = sum(partFiles);
     const totalUsedBytes = sum(allFiles);
-    // Whatever isn't a model, an image or the chat database: logs, partials, engine binaries.
-    const cacheAndLogsBytes = Math.max(0, totalUsedBytes - modelsBytes - imageModelsBytes - generatedImagesBytes - dbBytes);
+    // Cleanable cache, partials, scratch folders, and logs — excluding installed inference engines.
+    const cacheAndLogsBytes = Math.max(
+      0,
+      totalUsedBytes - modelsBytes - imageModelsBytes - generatedImagesBytes - enginesBytes - dbBytes,
+    );
     const reclaimableBytes =
       sum(partFiles.filter((file) => !activeParts.has(path.resolve(file.path)) && now - file.mtimeMs > STALE_PART_MS)) +
       sum(logFiles.filter((file) => ROTATED_LOG.test(file.name)));
@@ -354,6 +362,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       modelsBytes,
       imageModelsBytes,
       generatedImagesBytes,
+      enginesBytes,
       cacheAndLogsBytes,
       reclaimableBytes,
       items,
@@ -477,7 +486,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         continue;
       }
       for (const entry of entries) {
-        if (!/^\.(download|staging)-/.test(entry.name)) continue;
+        if (!/^\.(download|staging|mlx-install)-/.test(entry.name)) continue;
         const full = path.join(dir, entry.name);
         try {
           const info = await lstat(full);
@@ -525,7 +534,8 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const evictedModelIds: string[] = [];
     if (aggressive && options.autoCleanupEnabled && options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB) {
       const before = await this.getSummary(options);
-      let overBy = before.totalUsedBytes - before.budgetBytes;
+      const reserveBytes = Math.max(0, (options as { reserveBytes?: number }).reserveBytes ?? 0);
+      let overBy = before.totalUsedBytes + reserveBytes - before.budgetBytes;
       if (overBy > 0) {
         const busy = this.imageRuntime?.getBusyModelIds?.() ?? new Set<string>();
         const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
@@ -612,28 +622,63 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     input: Parameters<IStorageManager["ensureSpaceForDownload"]>[1] = {},
   ): Promise<{ ok: boolean; freedBytes: number; message?: string }> {
     const options = this.resolve(input);
-    const needed = Math.max(0, requiredBytes) + SYSTEM_HEADROOM_BYTES;
+    const neededDisk = Math.max(0, requiredBytes) + SYSTEM_HEADROOM_BYTES;
+    const budgetEnforced = options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB;
+
+    const fitsBudget = async (): Promise<{ ok: boolean; usedBytes: number; budgetBytes: number }> => {
+      if (!budgetEnforced) return { ok: true, usedBytes: 0, budgetBytes: Number.POSITIVE_INFINITY };
+      const summary = await this.getSummary(options);
+      return {
+        ok: summary.budgetBytes <= 0 || summary.totalUsedBytes + Math.max(0, requiredBytes) <= summary.budgetBytes,
+        usedBytes: summary.totalUsedBytes,
+        budgetBytes: summary.budgetBytes,
+      };
+    };
+
     let free = await getFreeDiskBytes(this.paths.dataDir);
-    // statfs failed: don't block the download on a number we couldn't read.
-    if (free <= 0 || free >= needed) return { ok: true, freedBytes: 0 };
+    let budget = await fitsBudget();
+    const diskOk = free <= 0 || free >= neededDisk;
+    if (diskOk && budget.ok) return { ok: true, freedBytes: 0 };
 
     let freedBytes = 0;
     const gentle = await this.runHygiene({ ...options, aggressive: false });
     freedBytes += gentle.freedBytes;
     free = await getFreeDiskBytes(this.paths.dataDir);
-    if (free < needed && options.autoCleanupEnabled) {
-      const deep = await this.runHygiene({ ...options, aggressive: true });
-      freedBytes += deep.freedBytes;
-      free = await getFreeDiskBytes(this.paths.dataDir);
+    budget = await fitsBudget();
+
+    if ((free > 0 && free < neededDisk) || !budget.ok) {
+      if (options.autoCleanupEnabled) {
+        const deep = await this.runHygiene({
+          ...options,
+          aggressive: true,
+          reserveBytes: Math.max(0, requiredBytes),
+        } as HygieneOptions);
+        freedBytes += deep.freedBytes;
+        free = await getFreeDiskBytes(this.paths.dataDir);
+        budget = await fitsBudget();
+      }
     }
-    if (free <= 0 || free >= needed) return { ok: true, freedBytes };
-    return {
-      ok: false,
-      freedBytes,
-      message: `This download needs ${formatBytes(requiredBytes)} plus ${formatBytes(
-        SYSTEM_HEADROOM_BYTES,
-      )} kept free for your system, but only ${formatBytes(free)} is available. Remove a model in Storage or free up some disk space.`,
-    };
+
+    if (free > 0 && free < neededDisk) {
+      return {
+        ok: false,
+        freedBytes,
+        message: `This download needs ${formatBytes(requiredBytes)} plus ${formatBytes(
+          SYSTEM_HEADROOM_BYTES,
+        )} kept free for your system, but only ${formatBytes(free)} is available. Remove a model in Storage or free up some disk space.`,
+      };
+    }
+    if (!budget.ok) {
+      const remaining = Math.max(0, budget.budgetBytes - budget.usedBytes);
+      return {
+        ok: false,
+        freedBytes,
+        message: `This download needs ${formatBytes(requiredBytes)}, which exceeds your ${formatBytes(
+          budget.budgetBytes,
+        )} storage limit (${formatBytes(remaining)} left). Raise the limit or remove a model in Settings > Storage.`,
+      };
+    }
+    return { ok: true, freedBytes };
   }
 
   /** Flushes pending metadata. */

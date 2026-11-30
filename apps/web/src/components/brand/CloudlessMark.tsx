@@ -1,5 +1,5 @@
 import type { ModelRole } from "@cloudless/shared";
-import { useId, type SVGProps } from "react";
+import type { SVGProps } from "react";
 
 import { cn } from "~/lib/utils";
 
@@ -7,31 +7,30 @@ interface MarkProps extends Omit<SVGProps<SVGSVGElement>, "children"> {
   /** Rendered width and height in pixels. */
   size?: number;
   /**
-   * `tile` is the app icon: a gold sun on a paper-white horizon, under a cerulean sky.
-   * `glyph` is the bare emblem in the current text colour, for small or monochrome spots.
+   * `tile` is the anodized obsidian app emblem with crisp aperture geometry and a brass zenith point.
+   * `glyph` is the frameless optical aperture monogram in the current ink colour (monochrome at <=18px).
    */
   variant?: "tile" | "glyph";
   title?: string;
 }
 
 /**
- * The Cloudless emblem: a sun resting on a clear horizon, with one shorter line below it as its
- * reflection. Three shapes on a 32-unit grid, every edge on a half pixel, so it stays crisp from
- * 16 pixels up. The colour does the rest: cerulean sky, horizon gold, warm paper.
+ * The Cloudless optical aperture monogram: a precision viewfinder frame, a single unbroken
+ * horizon plane in the lower third, and one quiet zenith point in clear open sky.
+ * Built on a 32-unit grid; switches to pure monochrome strokes at <=18px for crisp chrome rendering.
  */
 export function CloudlessMark({
   size = 32,
-  variant = "tile",
+  variant = "glyph",
   title,
   className,
   ...props
 }: MarkProps) {
-  const id = useId();
-  const sky = `${id}sky`;
-  const glow = `${id}glow`;
-  const sun = `${id}sun`;
   const tile = variant === "tile";
-  const ink = tile ? "#FFFDF9" : "currentColor";
+  const compact = !tile && size <= 18;
+  const stroke = tile ? "#F5F6F4" : "currentColor";
+  const strokeWidth = compact ? 2.25 : 2;
+  const zenithFill = tile ? "#D9A154" : compact ? "currentColor" : "var(--highlight)";
 
   return (
     <svg
@@ -48,46 +47,36 @@ export function CloudlessMark({
     >
       {tile && (
         <>
-          <defs>
-            <linearGradient gradientUnits="userSpaceOnUse" id={sky} x1="16" x2="16" y1="0" y2="32">
-              <stop offset="0" stopColor="#3D8BEA" />
-              <stop offset=".66" stopColor="#1D63C8" />
-              <stop offset="1" stopColor="#164C9E" />
-            </linearGradient>
-            {/* Warm light gathering where the sun meets the horizon. */}
-            <radialGradient cx="16" cy="18.5" gradientUnits="userSpaceOnUse" id={glow} r="13">
-              <stop offset="0" stopColor="#FFD58A" stopOpacity=".5" />
-              <stop offset="1" stopColor="#FFD58A" stopOpacity="0" />
-            </radialGradient>
-            <linearGradient gradientUnits="userSpaceOnUse" id={sun} x1="16" x2="16" y1="10" y2="17.5">
-              <stop offset="0" stopColor="#FFE7B0" />
-              <stop offset="1" stopColor="#F3B04C" />
-            </linearGradient>
-          </defs>
-          <rect fill={`url(#${sky})`} height="32" rx="7.5" width="32" />
-          <rect fill={`url(#${glow})`} height="32" rx="7.5" width="32" />
-          {/* A hairline highlight along the top edge, as on a physical key cap. */}
+          <rect fill="#141618" height="32" rx="8" width="32" />
           <rect
             height="31"
-            rx="7"
-            stroke="#fff"
-            strokeOpacity=".2"
+            rx="7.5"
+            stroke="#ffffff"
+            strokeOpacity="0.14"
             width="31"
-            x=".5"
-            y=".5"
+            x="0.5"
+            y="0.5"
           />
         </>
       )}
-      <path d="M8.5 17.5a7.5 7.5 0 0 1 15 0Z" fill={tile ? `url(#${sun})` : ink} />
-      <path d="M6.5 21.5h19" stroke={ink} strokeLinecap="round" strokeWidth="2" />
-      <path d="M11.5 25.5h9" stroke={ink} strokeLinecap="round" strokeOpacity=".6" strokeWidth="2" />
+      <rect
+        height="21"
+        rx="5"
+        stroke={stroke}
+        strokeWidth={strokeWidth}
+        width="21"
+        x="5.5"
+        y="5.5"
+      />
+      <path d="M5.5 20.5h21" stroke={stroke} strokeWidth={strokeWidth} />
+      <circle cx="16" cy="13" fill={zenithFill} r={compact ? 2.1 : 2.25} />
     </svg>
   );
 }
 
-/** The emblem beside the name, for headers and the sidebar. */
+/** The aperture emblem beside the crisp sans-serif product name, for headers and the sidebar. */
 export function CloudlessWordmark({
-  size = 22,
+  size = 18,
   className,
 }: {
   size?: number;
@@ -95,11 +84,10 @@ export function CloudlessWordmark({
 }) {
   return (
     <span className={cn("inline-flex items-center gap-2", className)}>
-      <CloudlessMark size={size} />
-      {/* The name is set in the serif, a touch larger, since a serif reads smaller than a sans. */}
+      <CloudlessMark size={size} variant="glyph" />
       <span
-        className="text-display text-foreground leading-none"
-        style={{ fontSize: Math.round(size * 0.8), fontWeight: 520 }}
+        className="text-foreground font-semibold leading-none tracking-[-0.02em]"
+        style={{ fontSize: Math.max(14, Math.round(size * 0.84)) }}
       >
         Cloudless
       </span>
@@ -108,8 +96,8 @@ export function CloudlessWordmark({
 }
 
 /**
- * The sign for Auto: the sun on the horizon with the first light around it, in the same hand as
- * the role signs below.
+ * The sign for Auto: a quiet precision selector dial with four cardinal ticks and a center point,
+ * distinct from the Cloudless brand mark.
  */
 export function AutoGlyph({ size = 16, className }: { size?: number; className?: string }) {
   return (
@@ -122,21 +110,21 @@ export function AutoGlyph({ size = 16, className }: { size?: number; className?:
       width={size}
       xmlns="http://www.w3.org/2000/svg"
     >
-      <path d="M5 10.25a3 3 0 0 1 6 0Z" fill="currentColor" />
+      <circle cx="8" cy="8" r="5" stroke="currentColor" strokeWidth="1.4" />
+      <circle cx="8" cy="8" fill="currentColor" r="1.4" />
       <path
-        d="M8 3v1.75M3.4 5.65l1.2 1.2M12.6 5.65l-1.2 1.2"
+        d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5"
         stroke="currentColor"
         strokeLinecap="round"
-        strokeWidth="1.25"
+        strokeWidth="1.4"
       />
-      <path d="M2 12.75h12" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
     </svg>
   );
 }
 
 /**
- * A small sign for each model role, drawn from the emblem: the sun just clearing the horizon for
- * Fast, half risen for Balanced, and fully up for Smart.
+ * A small sign for each model role, drawn from optical instrument geometry:
+ * single dot for Fast, open horizon for Balanced, full reticle ring for Smart.
  */
 export function RoleGlyph({
   role,
@@ -157,10 +145,12 @@ export function RoleGlyph({
       width={size}
       xmlns="http://www.w3.org/2000/svg"
     >
-      {role === "fast" && <path d="M5.25 10.25a2.75 2.75 0 0 1 5.5 0Z" fill="currentColor" />}
-      {role === "balanced" && <path d="M3.75 10.25a4.25 4.25 0 0 1 8.5 0Z" fill="currentColor" />}
-      {role === "smart" && <circle cx="8" cy="6" fill="currentColor" r="3.75" />}
-      <path d="M2 12.75h12" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
+      {role === "fast" && <circle cx="8" cy="8.25" fill="currentColor" r="2" />}
+      {role === "balanced" && (
+        <path d="M4.5 9.5a3.5 3.5 0 0 1 7 0" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
+      )}
+      {role === "smart" && <circle cx="8" cy="6.25" r="2.8" stroke="currentColor" strokeWidth="1.5" />}
+      <path d="M2.25 12.25h11.5" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5" />
     </svg>
   );
 }

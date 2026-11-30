@@ -129,10 +129,34 @@ function Fence({ node, children }: { node?: Element; children?: ReactNode }) {
 // ─────────────────────────────────── Renderer ───────────────────────────────────
 
 const SAFE_LINK = /^(https?:|mailto:)/i;
+const SAFE_LOCAL_IMAGE = /^(?:\/api\/images\/|blob:)/i;
 
 const components: Components = {
   pre({ node, children }) {
     return <Fence node={node}>{children}</Fence>;
+  },
+  img({ src, alt }) {
+    const safeLocal = typeof src === "string" && SAFE_LOCAL_IMAGE.test(src);
+    if (safeLocal) {
+      return <img alt={alt || ""} className="my-3 max-w-full rounded-xl border" loading="lazy" src={src} />;
+    }
+    const label = alt?.trim() || "External image";
+    const external = typeof src === "string" && SAFE_LINK.test(src);
+    if (!external || !src) return <span className="text-muted-foreground text-xs">[{label}]</span>;
+    return (
+      <a
+        href={src}
+        onClick={(event) => {
+          event.preventDefault();
+          openExternal(src);
+        }}
+        rel="noreferrer noopener"
+        target="_blank"
+        title={src}
+      >
+        {label} (open external image)
+      </a>
+    );
   },
   a({ href, children }) {
     const external = typeof href === "string" && SAFE_LINK.test(href);
@@ -164,6 +188,51 @@ const components: Components = {
 const remarkPlugins = [remarkGfm];
 
 /**
+ * Splits streaming Markdown into settled top-level blocks and a growing tail block,
+ * respecting fenced code blocks so completed sections stay memoized at high token rates.
+ */
+function splitStreamingBlocks(content: string): { settled: string[]; tail: string } {
+  const lines = content.split("\n");
+  const blocks: string[] = [];
+  let current: string[] = [];
+  let inFence: { char: string; count: number } | null = null;
+
+  for (const line of lines) {
+    const fenceMatch = /^(?: {0,3})(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!inFence) {
+        inFence = { char: marker[0]!, count: marker.length };
+      } else if (marker[0] === inFence.char && marker.length >= inFence.count && /^[ \t]*$/.test(line.slice(fenceMatch[0].length))) {
+        inFence = null;
+      }
+    }
+    if (!inFence && line.trim() === "" && current.length > 0) {
+      blocks.push(current.join("\n"));
+      current = [];
+    } else {
+      current.push(line);
+    }
+  }
+  const tail = current.join("\n");
+  if (!tail && blocks.length > 0) {
+    const last = blocks.pop()!;
+    return { settled: blocks, tail: last };
+  }
+  return { settled: blocks, tail };
+}
+
+const SettledMarkdownBlock = memo(function SettledMarkdownBlock({ text }: { text: string }) {
+  return (
+    <RenderContext value={SETTLED}>
+      <Markdown components={components} remarkPlugins={remarkPlugins}>
+        {text}
+      </Markdown>
+    </RenderContext>
+  );
+});
+
+/**
  * Renders an assistant reply: prose, lists, tables, quotes, links, highlighted code, and live
  * visuals for the blocks that draw something.
  */
@@ -177,21 +246,29 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   streaming?: boolean;
   className?: string;
 }) {
-  // A visual is only run once its block is whole. While the reply streams, the block at the very
-  // end of the text is the one that may still be growing.
+  // A visual is only run once its block is whole. While the reply streams, completed blocks
+  // stay memoized and only the growing tail re-parses.
+  const split = useMemo(
+    () => (streaming ? splitStreamingBlocks(content) : null),
+    [content, streaming],
+  );
+  const tailText = split ? split.tail : content;
   const state = useMemo<RenderState>(() => {
     if (!streaming) return SETTLED;
-    const length = content.trimEnd().length;
-    const last = content.includes("```") || content.includes("~~~") ? parseFences(content).at(-1) : undefined;
-    const closedAtEnd = last?.closed === true && /(?:`{3,}|~{3,})[ \t]*$/.test(content.trimEnd());
+    const length = tailText.trimEnd().length;
+    const last = tailText.includes("```") || tailText.includes("~~~") ? parseFences(tailText).at(-1) : undefined;
+    const closedAtEnd = last?.closed === true && /(?:`{3,}|~{3,})[ \t]*$/.test(tailText.trimEnd());
     return { streaming: true, openFrom: closedAtEnd ? null : length };
-  }, [content, streaming]);
+  }, [tailText, streaming]);
 
   return (
     <div className={cn("prose-cloudless", streaming && "prose-streaming", className)}>
+      {split?.settled.map((block, index) => (
+        <SettledMarkdownBlock key={index} text={block} />
+      ))}
       <RenderContext value={state}>
         <Markdown components={components} remarkPlugins={remarkPlugins}>
-          {content}
+          {tailText}
         </Markdown>
       </RenderContext>
     </div>

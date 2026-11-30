@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { constants as fsConstants, createWriteStream, type WriteStream } from "node:fs";
 import { access, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -23,8 +23,24 @@ import type {
 const execFileAsync = promisify(execFile);
 const USER_AGENT = "Cloudless/1.0 (local runtime installer)";
 const RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15";
-/** Known-good build, used only when the GitHub API is unreachable or rate limited. */
-const FALLBACK_TAG = "b12847";
+/** Tested pinned build used directly (avoiding unauthenticated GitHub API rate limits) with SHA-256 verification. */
+const FALLBACK_TAG = "b12852";
+const PINNED_ASSET_DIGESTS: Readonly<Record<string, string>> = Object.freeze({
+  "llama-b12852-bin-macos-arm64.tar.gz": "741bf2d77ccf96eebb909c70874874b6e81fae9b2376f8cc91d00f2833e3743d",
+  "llama-b12852-bin-macos-x64.tar.gz": "8b47da4b45dd08e3e034f496b63df9e6b3b52939e77ad926852bcb5ba4dfa034",
+  "llama-b12852-bin-win-cpu-arm64.zip": "dc36b3a0084c975ea21997623e7641190cf5bbcff29bd6794d1fd8a7954896a0",
+  "llama-b12852-bin-win-cpu-x64.zip": "84c8918f2737cc5d4b451cf3c2ca884a8796d39817ab8766665e22135e47b9aa",
+  "llama-b12852-bin-win-vulkan-x64.zip": "ea083ace5525af530ec519b4e4ad540df21827a2f8fcb27397877ffae7b7c648",
+  "llama-b12852-bin-win-cuda-12.4-x64.zip": "0634a8c28de65c71864bf73169b8675c391a87dac3dbdd5b90735d3ef1350cdb",
+  "cudart-llama-bin-win-cuda-12.4-x64.zip": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
+  "llama-b12852-bin-ubuntu-x64.tar.gz": "0ea0befea925712e66ff0cee9fb28fe19d8dfe98f2d656b2a0ade161eac58ed5",
+  "llama-b12852-bin-ubuntu-arm64.tar.gz": "e259404aba0fac79b8252288901bb615b7ffda158f27fb9d92ab51e86368de58",
+  "llama-b12852-bin-ubuntu-vulkan-x64.tar.gz": "bd2709d07da22dafe53942bc3b81118bac9700b4a7f5290470768c8470900837",
+  "llama-b12852-bin-ubuntu-vulkan-arm64.tar.gz": "530cac18f28f217f6e7bbd8fcd7a301ab1307e3b8de71065e989514ce6700938",
+  "llama-b12852-bin-ubuntu-cuda-12.8-x64.tar.gz": "28c75b97468a1b77d395ecdd14814d95532f793dbcb7caec140af19f52b2bb4e",
+  "cudart-llama-b12852-bin-ubuntu-cuda-12.8-x64.tar.gz": "babe2cae006ef136a7df7800212d79cf9714289111e5475c51c214ebcb1e06d2",
+  "llama-b12852-bin-ubuntu-rocm-10.0-x64.tar.gz": "cef9fbb0e5d44d04d74e02d66b5623e12e24d02c55a0181bb50bd21f23c36910",
+});
 const HEALTH_TIMEOUT_MS = 5 * 60 * 1000;
 const STOP_GRACE_MS = 3000;
 const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
@@ -263,15 +279,20 @@ export interface ReleaseAssetPlan {
   suffix: string;
   backend: GpuBackend;
   tag: string;
-  main: { name: string; url: string };
+  main: { name: string; url: string; sha256?: string };
   /** CUDA runtime DLLs/libraries that must sit beside the binary. */
-  cudart: { name: string; url: string } | null;
+  cudart: { name: string; url: string; sha256?: string } | null;
 }
 
 interface GithubReleaseInfo {
   draft?: boolean;
   tag_name?: string;
-  assets?: Array<{ name: string; browser_download_url: string }>;
+  assets?: Array<{ name: string; browser_download_url: string; digest?: string }>;
+}
+
+function sha256Of(name: string, digest?: string): string | undefined {
+  if (digest?.startsWith("sha256:")) return digest.slice("sha256:".length).toLowerCase();
+  return PINNED_ASSET_DIGESTS[name];
 }
 
 /**
@@ -301,25 +322,34 @@ export function planReleaseAssets(
         suffix,
         backend,
         tag: release.tag_name ?? "",
-        main: { name: main.name, url: main.browser_download_url },
-        cudart: cudart ? { name: cudart.name, url: cudart.browser_download_url } : null,
+        main: { name: main.name, url: main.browser_download_url, sha256: sha256Of(main.name, main.digest) },
+        cudart: cudart
+          ? { name: cudart.name, url: cudart.browser_download_url, sha256: sha256Of(cudart.name, cudart.digest) }
+          : null,
       };
       break;
     }
-    if (!found && (!releases || releases.length === 0) && !suffix.includes("*")) {
-      const base = `https://github.com/ggml-org/llama.cpp/releases/download/${fallbackTag}`;
-      const name = `llama-${fallbackTag}-bin-${suffix}`;
-      // Windows CUDA runtimes carry no build tag; Linux ones do.
-      const cudartName = suffix.startsWith("win-")
-        ? `cudart-llama-bin-${suffix}`
-        : `cudart-llama-${fallbackTag}-bin-${suffix}`;
-      found = {
-        suffix,
-        backend,
-        tag: fallbackTag,
-        main: { name, url: `${base}/${name}` },
-        cudart: needsCudart ? { name: cudartName, url: `${base}/${cudartName}` } : null,
-      };
+    if (!found && (!releases || releases.length === 0)) {
+      const concreteSuffix = suffix === "ubuntu-rocm-*-x64.tar.gz" && fallbackTag === "b12852"
+        ? "ubuntu-rocm-10.0-x64.tar.gz"
+        : suffix;
+      if (!concreteSuffix.includes("*")) {
+        const base = `https://github.com/ggml-org/llama.cpp/releases/download/${fallbackTag}`;
+        const name = `llama-${fallbackTag}-bin-${concreteSuffix}`;
+        // Windows CUDA runtimes carry no build tag; Linux ones do.
+        const cudartName = concreteSuffix.startsWith("win-")
+          ? `cudart-llama-bin-${concreteSuffix}`
+          : `cudart-llama-${fallbackTag}-bin-${concreteSuffix}`;
+        found = {
+          suffix,
+          backend,
+          tag: fallbackTag,
+          main: { name, url: `${base}/${name}`, sha256: sha256Of(name) },
+          cudart: needsCudart
+            ? { name: cudartName, url: `${base}/${cudartName}`, sha256: sha256Of(cudartName) }
+            : null,
+        };
+      }
     }
     if (found) plans.push(found);
   }
@@ -516,7 +546,10 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     if (fromEnv) candidates.push({ path: fromEnv, source: "bundled" });
     const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
     if (resourcesPath) {
-      candidates.push({ path: path.join(resourcesPath, "runtime", name), source: "bundled" });
+      candidates.push(
+        { path: path.join(resourcesPath, "runtime", process.arch, name), source: "bundled" },
+        { path: path.join(resourcesPath, "runtime", name), source: "bundled" },
+      );
     }
     candidates.push({ path: path.join(this.paths.runtimeDir, name), source: "managed" });
     if (process.platform !== "win32") {
@@ -645,7 +678,8 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       if (ladder.length === 0) {
         throw new Error(`Cloudless doesn't support ${process.platform} on ${process.arch} yet.`);
       }
-      const plans = planReleaseAssets(ladder, await fetchReleases());
+      const pinnedPlans = planReleaseAssets(ladder, null);
+      const plans = pinnedPlans.length > 0 ? pinnedPlans : planReleaseAssets(ladder, await fetchReleases());
       if (plans.length === 0) throw new Error("No engine build was found for this computer.");
       await mkdir(this.paths.runtimeDir, { recursive: true });
 
@@ -707,10 +741,12 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     try {
       await this.downloadFile(plan.main.url, archivePath, (fraction) =>
         report(fraction * share, "Downloading the AI engine"),
+        plan.main.sha256,
       );
       if (plan.cudart && cudartArchive) {
         await this.downloadFile(plan.cudart.url, cudartArchive, (fraction) =>
           report(share + fraction * (0.9 - share), "Downloading the GPU runtime"),
+          plan.cudart.sha256,
         );
       }
       report(0.92, "Unpacking the AI engine");
@@ -761,6 +797,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     url: string,
     destination: string,
     onProgress: (fraction: number) => void,
+    expectedSha256?: string,
   ): Promise<void> {
     const response = await fetch(url, {
       headers: { "User-Agent": USER_AGENT },
@@ -768,13 +805,18 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       signal: AbortSignal.timeout(15 * 60 * 1000),
     });
     if (!response.ok || !response.body) {
+      if (response.status === 403 || response.status === 429) {
+        throw new Error("GitHub rate-limited the engine download. Wait a few minutes and try again.");
+      }
       throw new Error(`Engine download failed (${response.status})`);
     }
     const total = Number(response.headers.get("content-length") ?? 0);
     let received = 0;
     let lastReport = 0;
+    const hash = expectedSha256 ? createHash("sha256") : null;
     const body = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
     body.on("data", (chunk: Buffer) => {
+      hash?.update(chunk);
       received += chunk.length;
       const now = Date.now();
       if (total > 0 && now - lastReport > 150) {
@@ -783,6 +825,13 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       }
     });
     await pipeline(body, createWriteStream(destination));
+    if (hash && expectedSha256) {
+      const actual = hash.digest("hex");
+      if (actual !== expectedSha256.toLowerCase()) {
+        await rm(destination, { force: true }).catch(() => undefined);
+        throw new Error("The downloaded AI engine failed its integrity check (SHA-256 mismatch).");
+      }
+    }
     onProgress(1);
   }
 
@@ -796,9 +845,14 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     return this.loadingModelId;
   }
 
-  ensureModelLoaded(modelId: string, modelPath: string, contextLength: number): Promise<void> {
+  ensureModelLoaded(
+    modelId: string,
+    modelPath: string,
+    contextLength: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const epoch = this.stopEpoch;
-    const run = this.switchChain.then(() => this.loadModel(modelId, modelPath, contextLength, epoch));
+    const run = this.switchChain.then(() => this.loadModel(modelId, modelPath, contextLength, epoch, signal));
     // Keep the chain alive after a failure so the next request can try again.
     this.switchChain = run.catch(() => undefined);
     return run;
@@ -829,8 +883,14 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     modelPath: string,
     contextLength: number,
     epoch: number,
+    signal?: AbortSignal,
   ): Promise<void> {
     const assertNotStopped = () => {
+      if (signal?.aborted) {
+        const error = new Error("The request was stopped.");
+        error.name = "AbortError";
+        throw error;
+      }
       if (epoch !== this.stopEpoch) throw new Error("The AI engine was stopped.");
     };
     assertNotStopped();
@@ -943,12 +1003,18 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     // Stops the health poll as soon as the race settles, so a server that
     // crashed while loading doesn't leave a loop polling a dead port for minutes.
     const healthAbort = new AbortController();
+    const waitSignal = signal ? AbortSignal.any([healthAbort.signal, signal]) : healthAbort.signal;
     try {
-      await Promise.race([this.waitForHealth(port, healthAbort.signal), exited]);
+      await Promise.race([this.waitForHealth(port, waitSignal), exited]);
       assertNotStopped();
     } catch (error) {
       if (this.server === server) await this.stopServer();
       this.setModelState(null, null);
+      if (signal?.aborted) {
+        const abortErr = new Error("The request was stopped.");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
       throw error;
     } finally {
       healthAbort.abort();
@@ -1031,7 +1097,15 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     // Always go through the switch queue so a request never races a model swap.
     const needsLoad = !this.isServing(options.modelId);
     if (needsLoad) options.onModelLoading?.();
-    await this.ensureModelLoaded(options.modelId, options.modelPath, options.contextLength);
+    try {
+      await this.ensureModelLoaded(options.modelId, options.modelPath, options.contextLength, options.signal);
+    } catch (error) {
+      if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+        aborted = true;
+        return finish();
+      }
+      throw error;
+    }
     if (needsLoad) options.onModelReady?.();
     if (options.signal?.aborted) {
       aborted = true;
@@ -1092,6 +1166,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       const decoder = new TextDecoder();
       let pending = "";
       let done = false;
+      let sawFinish = false;
       for await (const raw of response.body as unknown as AsyncIterable<Uint8Array>) {
         pending += decoder.decode(raw, { stream: true });
         let newline: number;
@@ -1103,6 +1178,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           if (!data) continue;
           if (data === "[DONE]") {
             done = true;
+            sawFinish = true;
             break;
           }
           let parsed: SseChunk;
@@ -1114,7 +1190,9 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           if (parsed.error) throw new Error(errorMessageFrom(JSON.stringify(parsed)));
           const tps = parsed.timings?.predicted_per_second;
           if (typeof tps === "number" && Number.isFinite(tps) && tps > 0) serverTps = tps;
-          const delta = parsed.choices?.[0]?.delta;
+          const choice = parsed.choices?.[0];
+          if (choice?.finish_reason) sawFinish = true;
+          const delta = choice?.delta;
           if (!delta) continue;
           const reasoningDelta = delta.reasoning_content ?? delta.reasoning;
           const contentDelta = delta.content;
@@ -1128,6 +1206,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         if (done) break;
       }
       for (const piece of parser.flush()) handle(piece);
+      if (!sawFinish) aborted = true;
     } catch (error) {
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
         for (const piece of parser.flush()) handle(piece);
@@ -1267,6 +1346,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
 interface SseChunk {
   choices?: Array<{
     delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null };
+    finish_reason?: string | null;
   }>;
   timings?: { predicted_per_second?: number };
   error?: unknown;

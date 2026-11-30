@@ -5,9 +5,9 @@ import {
   ChartSplineIcon,
   CodeXmlIcon,
   FilePlus2Icon,
+  FrameIcon,
   PenLineIcon,
   RotateCwIcon,
-  SunriseIcon,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -36,28 +36,39 @@ import { MessageBubble, StreamingBubble } from "./MessageBubble";
 // ───────────────────────────────── Empty state ─────────────────────────────────
 
 interface Starter {
-  title: string;
-  hint: string;
+  label: string;
+  detail: string;
   prompt: string;
   icon: LucideIcon;
-  /** Which of the two brand colours the icon wears: sky or sun. */
-  tone: "sky" | "sun";
   /** Sent to the image studio when this computer has one. */
   image?: { prompt: string };
 }
 
 const STARTERS: readonly Starter[] = [
   {
-    title: "Visualize",
-    hint: "Chart renewable energy growth",
+    label: "Chart quarterly output",
+    detail: "Line chart with supplied Q1 through Q4 figures",
     prompt:
-      "Chart how solar, wind and hydro power capacity grew worldwide from 2010 to 2024. Make it a cloudless-chart line chart in gigawatts, with one series each and rounded figures for every second year. Give it a short title and a one-line takeaway.",
+      "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW added): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW added): Q1 24, Q2 29, Q3 31, Q4 38.",
     icon: ChartSplineIcon,
-    tone: "sky",
   },
   {
-    title: "Imagine",
-    hint: "A sunlit coastal lighthouse",
+    label: "Build a focus timer",
+    detail: "Single-file HTML countdown with live Workbench preview",
+    prompt:
+      "Build a focus timer app in a single HTML file: a 25 minute countdown with start, pause and reset, a progress ring, and a short break mode. Keep it clean and keyboard friendly.",
+    icon: CodeXmlIcon,
+  },
+  {
+    label: "Draft a thank-you note",
+    detail: "Short and direct, in plain prose",
+    prompt:
+      "Help me write a warm, short thank-you note to a colleague who stayed late to help me finish a project.",
+    icon: PenLineIcon,
+  },
+  {
+    label: "Illustrate a coastal lighthouse",
+    detail: "Drawn locally as an SVG vector scene",
     // Without an image studio the same idea is drawn as an illustration instead.
     prompt:
       "Draw an SVG illustration of a sunlit coastal lighthouse on a cliff at golden hour, with a calm sea and a clear sky.",
@@ -65,24 +76,7 @@ const STARTERS: readonly Starter[] = [
       prompt:
         "A sunlit coastal lighthouse on a cliff at golden hour, calm sea, clear sky, warm light, painterly detail",
     },
-    icon: SunriseIcon,
-    tone: "sun",
-  },
-  {
-    title: "Coding",
-    hint: "Build a focus timer app",
-    prompt:
-      "Build a focus timer app in a single HTML file: a 25 minute countdown with start, pause and reset, a progress ring, and a short break mode. Keep it clean and keyboard friendly.",
-    icon: CodeXmlIcon,
-    tone: "sky",
-  },
-  {
-    title: "Writing",
-    hint: "A warm thank-you note",
-    prompt:
-      "Help me write a warm, short thank-you note to a colleague who stayed late to help me finish a project.",
-    icon: PenLineIcon,
-    tone: "sun",
+    icon: FrameIcon,
   },
 ];
 
@@ -90,63 +84,69 @@ function EmptyState({
   onPick,
   disabled,
   imageAvailable,
+  installedCount,
 }: {
   onPick: (prompt: string, options?: SendOptions) => void;
   disabled: boolean;
   imageAvailable: boolean;
+  installedCount: number;
 }) {
   return (
-    <div className="relative mx-auto flex w-full max-w-[41rem] flex-1 flex-col items-center justify-center px-6 py-10 narrow:px-4">
-      <div className="flex w-full animate-rise flex-col items-center">
-        <CloudlessMark className="rounded-[13px] shadow-elevated" size={52} />
-        <h1 className="text-display mt-6 text-balance text-center text-[2.375rem] text-foreground leading-[1.08] narrow:text-[2rem]">
-          Clear sky, <em className="text-primary">clear mind.</em>
+    <div className="relative mx-auto flex w-full max-w-[36rem] flex-1 flex-col justify-center px-6 py-12 narrow:px-4">
+      <div className="flex w-full animate-rise flex-col">
+        <div className="flex items-center gap-3">
+          <CloudlessMark className="text-foreground" size={28} variant="glyph" />
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+            <span className="inline-flex items-center gap-1.5 text-foreground/80">
+              <span aria-hidden="true" className="size-1.5 rounded-full bg-success" />
+              On this machine
+            </span>
+            <span>{installedCount === 1 ? "1 local model" : `${installedCount} local models`}</span>
+            {imageAvailable && <span>Image studio ready</span>}
+          </p>
+        </div>
+        <h1 className="text-display mt-5 text-balance text-[2.5rem] text-foreground leading-[1.06] narrow:text-[2rem]">
+          What are we working on?
         </h1>
-        <p className="mt-2.5 text-pretty text-center text-[0.9375rem] text-muted-foreground">
-          Ask, draw, build and write. Everything stays on this computer.
-        </p>
-        {/* Equal rows and full-height cards, so all four are the same size whatever their text. */}
-        <ul className="mt-9 grid w-full auto-rows-fr grid-cols-1 gap-2.5 sm:grid-cols-2">
-          {STARTERS.map((starter, index) => (
-            // The cards arrive one after another, a beat behind the greeting.
-            <li
-              className="flex min-w-0 animate-card"
-              key={starter.title}
-              style={{ animationDelay: `${90 + index * 60}ms` }}
-            >
-              <button
-                className="surface-raised group/card flex h-full min-h-[4.5rem] w-full items-center gap-3 rounded-[1.125rem] px-3.5 py-3 text-left outline-none transition-[border-color,box-shadow,translate,scale] duration-150 ease-snap hover:-translate-y-px hover:border-input hover:shadow-surface active:translate-y-0 active:scale-[0.985] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
-                disabled={disabled}
-                onClick={() => {
-                  if (starter.image && imageAvailable) onPick(starter.image.prompt, { mode: "image" });
-                  else onPick(starter.prompt);
-                }}
-                type="button"
-              >
-                <span
-                  className={cn(
-                    "flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors duration-150",
-                    starter.tone === "sky"
-                      ? "bg-primary-soft text-primary group-hover/card:bg-primary/14"
-                      : "bg-highlight-soft text-highlight group-hover/card:bg-highlight/18",
-                  )}
+        {/* Quiet numbered hairline index: specific local workflows, no 2x2 SaaS card grid. */}
+        <ol className="mt-8 w-full divide-y divide-border border-y border-border">
+          {STARTERS.map((starter, index) => {
+            const detail =
+              starter.image && imageAvailable
+                ? "Painted locally by your on-device image studio"
+                : starter.detail;
+            return (
+              <li className="min-w-0" key={starter.label}>
+                <button
+                  className="group/row flex w-full items-center gap-3.5 px-2 py-3 text-left outline-none transition-[background-color,color,scale] duration-150 ease-snap hover:bg-accent active:scale-[0.96] focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60"
+                  disabled={disabled}
+                  onClick={() => {
+                    if (starter.image && imageAvailable) onPick(starter.image.prompt, { mode: "image" });
+                    else onPick(starter.prompt);
+                  }}
+                  type="button"
                 >
-                  <starter.icon aria-hidden="true" className="size-[1.125rem]" />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="block font-medium text-foreground text-sm leading-5">{starter.title}</span>
-                  <span className="mt-px line-clamp-2 text-pretty text-muted-foreground text-[0.8125rem] leading-[1.4]">
-                    {starter.hint}
+                  <span className="w-5 shrink-0 font-mono text-[11px] text-secondary-label tabular-nums">
+                    {String(index + 1).padStart(2, "0")}
                   </span>
-                </span>
-                <ArrowUpRightIcon
-                  aria-hidden="true"
-                  className="size-4 shrink-0 text-secondary-label opacity-0 transition-[opacity,translate] duration-150 ease-snap group-hover/card:translate-x-0.5 group-hover/card:-translate-y-0.5 group-hover/card:opacity-100"
-                />
-              </button>
-            </li>
-          ))}
-        </ul>
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-medium text-[0.875rem] text-foreground leading-5">
+                      {starter.label}
+                    </span>
+                    <span className="mt-0.5 block text-pretty text-[0.78125rem] text-muted-foreground leading-[1.4]">
+                      {detail}
+                    </span>
+                  </span>
+                  <ArrowUpRightIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-secondary-label opacity-0 transition-[opacity,translate] duration-150 ease-snap group-hover/row:translate-x-0.5 group-hover/row:-translate-y-0.5 group-hover/row:opacity-100"
+                    strokeWidth={1.5}
+                  />
+                </button>
+              </li>
+            );
+          })}
+        </ol>
       </div>
     </div>
   );
@@ -257,7 +257,7 @@ const FRESH_MS = 1500;
  * Keeps the newest text in view while a reply is written, and lets go the moment the person
  * scrolls up. Following resumes when they return to the bottom.
  */
-function useStickToBottom(resetKey: string | null) {
+function useStickToBottom(resetKey: string | null, loaded: boolean) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -285,10 +285,10 @@ function useStickToBottom(resetKey: string | null) {
     setShowJump(!following.current && distance > JUMP_DISTANCE);
   }, []);
 
-  // Opening a conversation starts at its latest message.
+  // Opening a conversation starts at its latest message, including once async history arrives.
   useLayoutEffect(() => {
     toBottom();
-  }, [resetKey, toBottom]);
+  }, [resetKey, loaded, toBottom]);
 
   // Any change in size, from new words to a code block reflowing or the window resizing, keeps the
   // bottom in view while following.
@@ -357,7 +357,7 @@ export function ChatView({
     addFiles: (files) => composer.current?.addFiles(files),
   }));
   const dragging = useFileDrop((files) => composer.current?.addFiles(files));
-  const { scroller, content, onScroll, toBottom, showJump } = useStickToBottom(conversationId);
+  const { scroller, content, onScroll, toBottom, showJump } = useStickToBottom(conversationId, session.loaded);
   const streaming = stream !== null;
   const historyReady = !conversationId || session.loaded;
   const empty = historyReady && messages.length === 0 && !streaming && !session.loading && !session.loadError;
@@ -375,19 +375,38 @@ export function ChatView({
   const lastMessage = messages.at(-1);
 
   // A message the person sends is shown at once under a temporary id, then swapped for the saved
-  // one. The row keeps its first key through that swap, so it is not rebuilt halfway into arriving.
-  const keyAliases = useRef(new Map<string, string>());
-  const keyedMessages = useRef<readonly ChatMessage[]>([]);
-  if (keyedMessages.current !== messages) {
+  // one. Keep aliases in state updated in a layout effect (never mutating refs during render) and
+  // reset when switching conversations.
+  const [keyAliases, setKeyAliases] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const prevMessagesRef = useRef<readonly ChatMessage[]>([]);
+  const prevConversationRef = useRef<string | null>(conversationId);
+  useLayoutEffect(() => {
+    if (prevConversationRef.current !== conversationId) {
+      prevConversationRef.current = conversationId;
+      prevMessagesRef.current = messages;
+      setKeyAliases((current) => (current.size === 0 ? current : new Map()));
+      return;
+    }
+    const previous = prevMessagesRef.current;
+    prevMessagesRef.current = messages;
+    if (previous === messages) return;
+    const additions: Array<[string, string]> = [];
     messages.forEach((message, index) => {
-      const before = keyedMessages.current[index];
+      const before = previous[index];
       if (before && before.id !== message.id && isLocalMessage(before) && message.role === "user" && !isLocalMessage(message)) {
-        keyAliases.current.set(message.id, keyAliases.current.get(before.id) ?? before.id);
+        additions.push([message.id, keyAliases.get(before.id) ?? before.id]);
       }
     });
-    keyedMessages.current = messages;
-  }
-  const keyOf = (message: ChatMessage): string => keyAliases.current.get(message.id) ?? message.id;
+    if (additions.length > 0) {
+      setKeyAliases((current) => {
+        const next = new Map(current);
+        for (const [savedId, localKey] of additions) next.set(savedId, localKey);
+        return next;
+      });
+    }
+  }, [conversationId, messages, keyAliases]);
+  const keyOf = (message: ChatMessage): string => keyAliases.get(message.id) ?? message.id;
+  const installedCount = models.filter((model) => model.status === "installed").length;
   const now = Date.now();
   // Under Auto the model is not known until the app has picked one, so none is named before then.
   const streamModel = findModel(models, stream?.modelId) ?? (isAutoModel(stream?.modelId) ? undefined : selectedModel);
@@ -403,7 +422,6 @@ export function ChatView({
     <div className="relative flex min-h-0 flex-1 flex-col">
       <DropOverlay visible={dragging} />
       <div className="relative min-h-0 flex-1">
-        {empty && <div aria-hidden="true" className="horizon-glow animate-fade" />}
         <div
           className="scroll-quiet scrollbar-gutter-stable relative h-full overflow-y-auto [overflow-anchor:none]"
           onScroll={onScroll}
@@ -414,6 +432,7 @@ export function ChatView({
             <EmptyState
               disabled={!selectedModel}
               imageAvailable={imageAvailable}
+              installedCount={installedCount}
               onPick={(prompt, options) => void onSend(prompt, [], options)}
             />
           ) : (
@@ -491,7 +510,7 @@ export function ChatView({
           <button
             aria-label="Jump to latest"
             className={cn(
-              "flex size-8 items-center justify-center rounded-full border border-input bg-card text-muted-foreground shadow-surface outline-none transition-[color,scale] duration-150 hover:text-foreground active:scale-[0.94] focus-visible:ring-2 focus-visible:ring-ring",
+              "flex size-8 items-center justify-center rounded-full border border-input bg-card text-muted-foreground shadow-surface outline-none transition-[color,scale] duration-150 hover:text-foreground active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
               showJump && "pointer-events-auto",
             )}
             onClick={toBottom}

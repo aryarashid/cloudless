@@ -221,7 +221,7 @@ export function CopyButton({
     <button
       aria-label={copied ? "Copied" : `${label} code`}
       className={cn(
-        "flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs tabular-nums outline-none transition-[background-color,color,scale] duration-150 hover:bg-foreground/6 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring",
+        "flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs tabular-nums outline-none transition-[background-color,color,scale] duration-150 hover:bg-foreground/6 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
         copied ? "text-success-foreground" : "text-muted-foreground hover:text-foreground",
         className,
       )}
@@ -264,7 +264,7 @@ export function HeaderAction({
     <button
       aria-label={label}
       className={cn(
-        "flex h-6 shrink-0 items-center gap-1.5 rounded-md text-muted-foreground text-xs outline-none transition-[background-color,color,scale] duration-150 hover:bg-foreground/6 hover:text-foreground active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5",
+        "flex h-6 shrink-0 items-center gap-1.5 rounded-md text-muted-foreground text-xs outline-none transition-[background-color,color,scale] duration-150 hover:bg-foreground/6 hover:text-foreground active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5",
         iconOnly ? "w-6 justify-center" : "px-1.5",
         className,
       )}

@@ -160,7 +160,7 @@ describe("CloudlessDatabase", () => {
   });
 });
 
-async function startApi(engine = fakeEngine(dataDir), extras: Pick<Parameters<typeof createApiServer>[0], "imageRuntime" | "storageManager"> = {}) {
+async function startApi(engine = fakeEngine(dataDir), extras: Pick<Parameters<typeof createApiServer>[0], "imageRuntime" | "storageManager" | "apiToken"> = {}) {
   const api = createApiServer({ db, paths, hardware, ...engine, ...extras });
   server = api;
   await new Promise<void>((resolve, reject) => {
@@ -799,5 +799,57 @@ describe("v3 HTTP contracts", () => {
     }
     expect((await request("/api/system/engine", "POST", { preference: "cuda" })).status).toBe(400);
     expect((await json("/api/system")).acceleration.preference).toBe("auto");
+  });
+
+  it("requires X-Cloudless-Token on /api/* when apiToken is configured", async () => {
+    await startApi(undefined, { apiToken: "secret-launch-token" });
+    expect((await request("/api/health")).status).toBe(401);
+    expect((await fetch(base + "/api/health", { headers: { "X-Cloudless-Token": "wrong" } })).status).toBe(401);
+    const ok = await fetch(base + "/api/health", { headers: { "X-Cloudless-Token": "secret-launch-token" } });
+    expect(ok.status).toBe(200);
+  });
+
+  it("slices prior history before editMessageId, rejects invalid explicit modelId, and skips empty aborted replies", async () => {
+    const engine = fakeEngine(dataDir);
+    await startApi(engine);
+    const chat = db.createConversation("auto");
+    const firstUser = db.addMessage({ conversationId: chat.id, role: "user", content: "Hello" });
+    db.addMessage({ conversationId: chat.id, role: "assistant", content: "Hi there!" });
+    db.addMessage({ conversationId: chat.id, role: "user", content: "Chart solar" });
+    db.addMessage({
+      conversationId: chat.id,
+      role: "assistant",
+      content: '```cloudless-chart\n{"type":"line","labels":["2020"],"series":[{"name":"Solar","values":[10]}]}\n```',
+    });
+
+    // Reject explicit unknown modelId instead of falling back silently.
+    const badModel = await request(`/api/conversations/${chat.id}/messages`, "POST", {
+      content: "Hello",
+      modelId: "nonexistent-model",
+    });
+    expect(badModel.status).toBe(404);
+
+    // Editing the first message must NOT inherit previousAssistantHadChart from the discarded later chart reply.
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", {
+      content: "Add 2025",
+      editMessageId: firstUser.id,
+    }));
+    expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.chat });
+
+    // An empty aborted reply (stopped before first token) must not persist a blank assistant row.
+    engine.stream.mockImplementationOnce(async () => ({
+      content: "",
+      reasoning: null,
+      reasoningDurationMs: null,
+      tokensPerSecond: null,
+      aborted: true,
+    }));
+    const countBefore = db.listMessages(chat.id).length;
+    const stopRes = await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Stop me early" });
+    expect(stopRes.status).toBe(200);
+    await stopRes.text();
+    const afterMessages = db.listMessages(chat.id);
+    expect(afterMessages).toHaveLength(countBefore + 1);
+    expect(afterMessages.at(-1)?.role).toBe("user");
   });
 });

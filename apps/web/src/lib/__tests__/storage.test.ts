@@ -80,8 +80,11 @@ describe("usageScale", () => {
 });
 
 describe("segmentWidths", () => {
-  it("keeps small amounts visible and never exceeds the bar", () => {
-    const segments = usageSegments(summary({ cacheAndLogsBytes: 1024 }));
+  it("keeps megabyte-scale amounts visible without exaggerating tiny byte counts", () => {
+    const tiny = segmentWidths(usageSegments(summary({ cacheAndLogsBytes: 72 })), 30 * GB);
+    expect(tiny[3]).toBeLessThan(0.01);
+
+    const segments = usageSegments(summary({ cacheAndLogsBytes: 5 * 1024 * 1024 }));
     const widths = segmentWidths(segments, 30 * GB);
     expect(widths[3]).toBeGreaterThan(0.5);
     expect(widths.reduce((sum, width) => sum + width, 0)).toBeLessThanOrEqual(100.0001);

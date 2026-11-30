@@ -46,6 +46,7 @@ win:
   target: nsis
 linux:
   icon: resources/icon.png
+  executableName: cloudless
   artifactName: Cloudless-${version}-linux-${arch}.${ext}
   category: Utility
   target: AppImage

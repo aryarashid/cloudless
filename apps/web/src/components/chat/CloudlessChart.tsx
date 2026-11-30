@@ -79,7 +79,7 @@ function TypeIcon({ type, className }: { type: ChartType; className?: string }) 
 }
 
 /** The serif the app uses for headlines, written out for a file that is opened elsewhere. */
-const EXPORT_DISPLAY_FONT = '"Newsreader Variable", Newsreader, "Iowan Old Style", Georgia, "Times New Roman", serif';
+const EXPORT_DISPLAY_FONT = '"Instrument Serif", "Iowan Old Style", Georgia, "Times New Roman", serif';
 
 function exportPalette(): ChartPalette {
   const { tokens } = currentFrameTheme();
@@ -357,7 +357,7 @@ function MetricCards({ spec }: { spec: ChartSpec }) {
           <p className="truncate font-medium text-muted-foreground text-xs" title={metric.label}>
             {metric.label}
           </p>
-          <p className="text-display mt-1 truncate text-[1.75rem] text-foreground leading-[1.15] tabular-nums" title={metric.display}>
+          <p className="mt-1 truncate font-medium font-mono text-[1.5rem] text-foreground leading-[1.15] tracking-[-0.02em] tabular-nums" title={metric.display}>
             {metric.display}
           </p>
           {(metric.delta || metric.note) && (
@@ -473,7 +473,7 @@ function ChartBody({ spec, view, fill = false }: { spec: ChartSpec; view: View; 
       {(spec.title || spec.subtitle) && (
         <header className="px-4 pt-4 pb-3">
           {spec.title && (
-            <h3 className={cn("text-display text-balance text-foreground leading-[1.2]", fill ? "text-[1.625rem]" : "text-[1.3125rem]")}>
+            <h3 className={cn("text-balance font-semibold text-foreground leading-[1.25] tracking-[-0.02em]", fill ? "text-[1.25rem]" : "text-[1rem]")}>
               {spec.title}
             </h3>
           )}

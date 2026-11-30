@@ -214,6 +214,7 @@ export interface StorageSummary {
   modelsBytes: number;
   imageModelsBytes: number;
   generatedImagesBytes: number;
+  enginesBytes?: number;
   cacheAndLogsBytes: number;
   reclaimableBytes: number;
   items: StorageUsageItem[];

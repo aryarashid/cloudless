@@ -316,7 +316,7 @@ function buildSummary(
   const memory = `${totalMemoryGB} GB ${isAppleSilicon ? "unified memory" : "memory"}`;
   const parts = [cpuModel, memory];
   if (!isAppleSilicon && gpuAcceleration !== "cpu") parts.push(gpuName);
-  return parts.join(" · ");
+  return parts.join(", ");
 }
 
 export async function detectHardware(dataDir?: string): Promise<DetectedHardware> {

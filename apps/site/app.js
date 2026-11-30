@@ -1,6 +1,6 @@
 "use strict";
 
-// Mirrors the desktop catalog's four default trios and GGUF download sizes.
+// Mirrors the desktop catalog's four default trios and GGUF download sizes (binary GiB, matching the app).
 const models = {
   mini: { name: "Qwen 3.5", size: "0.8B", bytes: 532517120 },
   swift: { name: "Qwen 3.5", size: "2B", bytes: 1280835840 },
@@ -11,47 +11,79 @@ const models = {
   max: { name: "Qwen 3.5", size: "35B-A3B MoE", bytes: 22016023168 }
 };
 
-const macEngine = "Apple MLX / Metal";
 const profiles = {
-  compact: { trio: ["mini", "swift", "everyday"], engine: macEngine, bandwidth: [15, 35] },
-  standard: { trio: ["swift", "gemma", "plus"], engine: "CUDA / ROCm / Vulkan¹", bandwidth: [12, 48] },
-  performance: { trio: ["swift", "plus", "gemmaMoe"], engine: macEngine, bandwidth: [40, 90] },
-  workstation: { trio: ["swift", "gemmaMoe", "max"], engine: macEngine, bandwidth: [70, 140] }
+  compact: {
+    trio: ["mini", "swift", "everyday"],
+    engine: "Metal / Vulkan / CPU",
+    context: "8,192 tokens",
+    note: "Fits comfortably on 8 GB machines while keeping RAM headroom for your browser and desktop apps."
+  },
+  standard: {
+    trio: ["swift", "gemma", "plus"],
+    engine: "MLX / Metal / CUDA / Vulkan",
+    context: "16,384 tokens",
+    note: "Balances instant replies on the 2B Fast model with Gemma 4 and Qwen 3.5 9B for charts, code, and reasoning."
+  },
+  performance: {
+    trio: ["swift", "plus", "gemmaMoe"],
+    engine: "MLX / Metal / CUDA / ROCm",
+    context: "32,768 tokens",
+    note: "Runs the Gemma 4 26B-A4B mixture-of-experts model locally while activating only 4B parameters per token."
+  },
+  workstation: {
+    trio: ["swift", "gemmaMoe", "max"],
+    engine: "MLX / Metal / CUDA / ROCm",
+    context: "32,768 tokens",
+    note: "Pairs Gemma 4 26B-A4B with Qwen 3.5 35B-A3B MoE for deep multi-file code and long reasoning sessions."
+  }
 };
+
+const GIB = 1024 ** 3;
+const MIB = 1024 ** 2;
+
+function formatGB(bytes) {
+  const gb = bytes / GIB;
+  return gb < 1 ? `${Math.round(bytes / MIB)} MB` : `${gb.toFixed(1)} GB`;
+}
 
 function setupMachineGuide() {
   const group = document.querySelector(".machine-pills");
   const result = document.querySelector("#machine-result");
   const roles = ["Fast", "Balanced", "Smart"];
-  const descriptions = ["Short questions and quick rewrites", "Everyday writing, charts, and code", "Longer reasoning and complex tasks"];
+  const descriptions = [
+    "Short questions and quick rewrites",
+    "Everyday writing, charts, and code",
+    "Longer reasoning and complex tasks"
+  ];
 
   function select(button) {
     const profile = profiles[button.dataset.tier];
     const trio = profile.trio.map(id => models[id]);
-    const diskGB = trio.reduce((total, model) => total + model.bytes, 0) / 1e9;
-    // Illustrative memory-bandwidth model for dense, batch-one Fast decoding.
-    const speed = profile.bandwidth.map(rate => Math.round(rate / (trio[0].bytes / 1e9)));
-    const cards = trio.map((model, i) => `
-      <div class="model ${roles[i].toLowerCase()}">
-        <div class="model-role"><i class="role-glyph" aria-hidden="true"></i>${roles[i]}</div>
-        <h3>${model.name} <span>${model.size}</span></h3>
-        <p>${descriptions[i]}</p>
-      </div>`).join("");
-    const engineNote = button.dataset.tier === "standard"
-      ? "¹ PC acceleration depends on the GPU and driver. Apple Silicon uses MLX or Metal. CPU fallback is available. "
-      : "Cloudless uses MLX when available, with Metal as the fallback. ";
+    const totalBytes = trio.reduce((sum, model) => sum + model.bytes, 0);
+    const rows = trio.map((model, i) => `
+      <li class="spec-row ${roles[i].toLowerCase()}">
+        <span class="spec-role"><i class="spec-dot" aria-hidden="true"></i>${roles[i]}</span>
+        <span class="spec-model">${model.name} <span>${model.size}</span></span>
+        <span class="spec-desc">${descriptions[i]}</span>
+        <span class="spec-size">${formatGB(model.bytes)}</span>
+      </li>`).join("");
+
     result.innerHTML = `
-      <div class="models">${cards}</div>
-      <dl class="specs">
-        <div><dt>Acceleration</dt><dd>${profile.engine}</dd></div>
-        <div><dt>Fast model estimate</dt><dd>~${speed.join("–")} tokens/s</dd></div>
-        <div><dt>Three model files</dt><dd>~${diskGB.toFixed(1)} GB</dd></div>
-      </dl>
-      <p class="estimate">${engineNote}Speed is an illustration using ${profile.bandwidth.join("–")} GB/s of effective bandwidth divided by the Fast model’s file size. Actual speed varies by chip and context. Disk estimates cover GGUF text weights only. Low disk space can change the picks.</p>`;
+      <div class="spec-sheet">
+        <ul class="spec-rows">${rows}</ul>
+        <dl class="spec-summary">
+          <div><dt>Local acceleration</dt><dd>${profile.engine}</dd></div>
+          <div><dt>Context window</dt><dd>${profile.context}</dd></div>
+          <div><dt>Combined weight size</dt><dd>${formatGB(totalBytes)}</dd></div>
+        </dl>
+      </div>
+      <p class="estimate">${profile.note} Apple Silicon uses Apple MLX when installed and falls back to the bundled native Metal engine; Windows and Linux auto-detect CUDA, ROCm, Vulkan, or CPU.</p>`;
+
     for (const option of group.querySelectorAll("button")) {
       option.setAttribute("aria-pressed", String(option === button));
     }
   }
+
   for (const button of group.querySelectorAll("button")) {
     button.addEventListener("click", () => select(button));
   }
@@ -68,78 +100,119 @@ function setupTheme() {
   function apply(value) {
     const night = value === "twilight";
     document.documentElement.dataset.theme = night ? "twilight" : "daylight";
-    themeColor.content = night ? "#0A0E17" : "#FAF7F2";
+    themeColor.content = night ? "#111214" : "#F5F6F4";
     button.setAttribute("aria-pressed", String(night));
-    button.title = night ? "Switch to Daylight" : "Switch to Twilight";
+    button.title = night ? "Switch to Clear Air light theme" : "Switch to Observatory dark theme";
   }
 
-  try { apply(localStorage.getItem(key)); } catch { apply("daylight"); }
+  let saved = null;
+  try { saved = localStorage.getItem(key); } catch { /* ignore storage restrictions */ }
+  if (saved === "twilight" || saved === "daylight") {
+    apply(saved);
+  } else {
+    apply(window.matchMedia("(prefers-color-scheme: dark)").matches ? "twilight" : "daylight");
+  }
+
   button.addEventListener("click", () => {
     const value = document.documentElement.dataset.theme === "daylight" ? "twilight" : "daylight";
     apply(value);
-    try { localStorage.setItem(key, value); } catch { /* Theme still applies for this visit. */ }
+    try { localStorage.setItem(key, value); } catch { /* theme still applies for this visit */ }
   });
+
   window.addEventListener("storage", event => {
-    if (event.key === key || event.key === null) apply(event.newValue);
+    if (event.key === key && (event.newValue === "twilight" || event.newValue === "daylight")) {
+      apply(event.newValue);
+    }
   });
   button.hidden = false;
 }
 
+function setAnchorIcon(anchor, symbolId) {
+  const use = anchor.querySelector("use");
+  if (use) use.setAttribute("href", `#${symbolId}`);
+}
+
 function setupDownload() {
   const link = document.querySelector("#download");
-  const note = document.querySelector("#download-note");
+  const labelEl = link.querySelector("span");
+  const versionEl = document.querySelector("#download-version");
+  const platformEl = document.querySelector("#download-platform");
   const releasesPage = "https://github.com/aryarashid/cloudless/releases/latest";
   const releaseApi = "https://api.github.com/repos/aryarashid/cloudless/releases/latest";
   const platform = navigator.userAgentData?.platform || navigator.platform || "";
   const mobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
     || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1);
 
-  const labelEl = link.querySelector("span");
-  function setButton(href, label, noteText) {
-    link.href = href;
-    labelEl.textContent = label;
-    note.textContent = noteText;
-  }
+  // Exact platform matchers only — never serve an Intel DMG to Apple Silicon or vice versa.
+  const assetMatchers = {
+    "mac-arm64": { pattern: /-mac-arm64\.dmg$/i, cta: "Download .dmg" },
+    "mac-x64": { pattern: /-mac-x64\.dmg$/i, cta: "Download .dmg" },
+    win: { pattern: /\.exe$/i, cta: "Download .exe" },
+    linux: { pattern: /\.AppImage$/i, cta: "Download .AppImage" }
+  };
 
   async function detectTarget() {
-    if (mobile) return { kind: "other", label: "Get Cloudless for desktop", detail: "Desktop installers" };
+    if (mobile) return { kind: "other", label: "Get Cloudless for desktop", detail: "Desktop app" };
     if (/Mac/i.test(platform)) {
-      let arch = "arm64";
+      let arch = "unknown";
       try {
         const data = await navigator.userAgentData?.getHighEntropyValues?.(["architecture"]);
-        if (data?.architecture === "x86") arch = "x64";
-      } catch { /* Safari/Firefox conceal CPU arch; default to Apple Silicon. */ }
-      return arch === "x64"
-        ? { kind: "mac-x64", label: "Download for Mac (Intel)", detail: "Intel Mac", pattern: /-mac-x64\.dmg$/i }
-        : { kind: "mac-arm64", label: "Download for Mac", detail: "Apple Silicon", pattern: /-mac-arm64\.dmg$/i, fallbackPattern: /\.dmg$/i };
+        if (data?.architecture === "arm") arch = "arm64";
+        else if (data?.architecture === "x86") arch = "x64";
+      } catch { /* Safari and Firefox omit CPU architecture */ }
+      if (arch === "x64") return { kind: "mac-x64", label: "Download for Mac (Intel)", detail: "Intel Mac" };
+      if (arch === "arm64") return { kind: "mac-arm64", label: "Download for Mac", detail: "Apple Silicon" };
+      // When CPU arch is hidden, jump to the Downloads section where Apple Silicon and Intel sit side by side.
+      return { kind: "mac-unknown", label: "Download for Mac", detail: "Apple Silicon or Intel" };
     }
-    if (/Win/i.test(platform)) {
-      return { kind: "win", label: "Download for Windows", detail: "Windows", pattern: /\.exe$/i };
-    }
-    if (/Linux/i.test(platform)) {
-      return { kind: "linux", label: "Download for Linux", detail: "Linux", pattern: /\.AppImage$/i };
-    }
-    return { kind: "other", label: "Get Cloudless for desktop", detail: "Desktop installers" };
+    if (/Win/i.test(platform)) return { kind: "win", label: "Download for Windows", detail: "Windows" };
+    if (/Linux/i.test(platform)) return { kind: "linux", label: "Download for Linux", detail: "Linux" };
+    return { kind: "other", label: "Get Cloudless for desktop", detail: "Desktop app" };
+  }
+
+  function findAsset(assets, kind) {
+    const matcher = assetMatchers[kind];
+    if (!matcher) return null;
+    return assets.find(asset => matcher.pattern.test(asset.name || "")) || null;
   }
 
   detectTarget().then(async target => {
-    const baseNote = `${target.detail} · Free · MIT licensed`;
-    setButton(releasesPage, target.label, baseNote);
-    if (!target.pattern) return;
+    link.href = target.kind === "mac-unknown" ? "#releases" : releasesPage;
+    labelEl.textContent = target.label;
+    platformEl.textContent = target.detail;
+
     try {
       const response = await fetch(releaseApi, { headers: { Accept: "application/vnd.github+json" } });
       if (!response.ok) return;
       const release = await response.json();
       const assets = Array.isArray(release.assets) ? release.assets : [];
-      const matched = assets.find(asset => target.pattern.test(asset.name || ""))
-        || (target.fallbackPattern ? assets.find(asset => target.fallbackPattern.test(asset.name || "")) : null);
-      const version = typeof release.tag_name === "string" && release.tag_name ? `${release.tag_name} · ` : "";
-      if (matched?.browser_download_url) {
-        setButton(matched.browser_download_url, target.label, `${version}${baseNote}`);
-      } else {
-        setButton(release.html_url || releasesPage, `View ${target.detail} releases`, `${version}Desktop installers · Free · MIT licensed`);
+      const tag = typeof release.tag_name === "string" ? release.tag_name : "";
+      if (tag) versionEl.textContent = tag;
+
+      if (target.kind !== "mac-unknown") {
+        const primary = findAsset(assets, target.kind);
+        if (primary?.browser_download_url) {
+          link.href = primary.browser_download_url;
+        } else if (release.html_url) {
+          link.href = release.html_url;
+          if (target.kind !== "other") labelEl.textContent = `View ${target.detail} release`;
+        }
       }
-    } catch { /* Offline or rate-limited: keep the /releases/latest fallback. */ }
+
+      for (const anchor of document.querySelectorAll(".platform-link[data-platform]")) {
+        const kind = anchor.dataset.platform;
+        const asset = findAsset(assets, kind);
+        if (asset?.browser_download_url) {
+          anchor.href = asset.browser_download_url;
+          anchor.querySelector("span").textContent = assetMatchers[kind].cta;
+          setAnchorIcon(anchor, "i-download");
+        } else if (release.html_url) {
+          anchor.href = release.html_url;
+          anchor.querySelector("span").textContent = "View release";
+          setAnchorIcon(anchor, "i-arrow");
+        }
+      }
+    } catch { /* Offline or rate-limited: fallback links remain /releases/latest */ }
   });
 }
 
@@ -165,17 +238,16 @@ function setupTour() {
   slides.forEach(slide => {
     slide.setAttribute("role", "tabpanel");
     slide.tabIndex = 0;
-    const image = slide.querySelector(".capture");
-    const update = () => { image.classList.toggle("loaded", image.naturalWidth > 0); };
-    image.addEventListener("load", update);
-    image.addEventListener("error", update);
-    update();
   });
 
   tabs.forEach((tab, i) => tab.addEventListener("click", () => select(i)));
   tablist.addEventListener("keydown", event => {
-    const next = { ArrowRight: (current + 1) % tabs.length,
-      ArrowLeft: (current + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 };
+    const next = {
+      ArrowRight: (current + 1) % tabs.length,
+      ArrowLeft: (current + tabs.length - 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1
+    };
     if (Object.hasOwn(next, event.key)) {
       event.preventDefault();
       select(next[event.key], true);
@@ -190,8 +262,11 @@ function setupTour() {
     const board = slides[current].querySelector(".artboard").cloneNode(true);
     const image = board.querySelector(".capture");
     image.loading = "eager";
-    image.addEventListener("load", () => image.classList.add("loaded"));
-    image.addEventListener("error", () => image.classList.remove("loaded"));
+    if (image.complete && image.naturalWidth > 0) {
+      image.classList.add("loaded");
+    } else {
+      image.addEventListener("load", () => image.classList.add("loaded"), { once: true });
+    }
     document.querySelector("#zoom-title").textContent = slides[current].querySelector("strong").textContent;
     expanded.replaceChildren(board);
     dialog.showModal();

@@ -161,7 +161,7 @@ describe("ImageRuntime.generateImage", () => {
     expect(args[args.indexOf("--cfg-scale") + 1]).toBe("1");
 
     const details = statuses.map((s) => s.detail);
-    expect(details).toContain("Painting · step 4 of 4");
+    expect(details).toContain("Painting, step 4 of 4");
     expect(details.some((d) => /280/.test(d))).toBe(false); // tensor-loading bars aren't steps
     expect(statuses[0]?.stage).toBe("preparing_engine");
     expect(statuses.at(-1)).toMatchObject({ stage: "generating", progress: 1 });

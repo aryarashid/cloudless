@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { constants, createReadStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -31,9 +31,10 @@ interface ApiDeps {
   imageRuntime?: IImageRuntime;
   storageManager?: IStorageManager & { deleteLegacyModelFile?: (id: string) => Promise<boolean> };
   webDistDir?: string;
+  apiToken?: string;
 }
 
-const version = "1.0.0";
+const version = process.env.CLOUDLESS_APP_VERSION || "1.0.1";
 const maxJsonBytes = 4 * 1024 * 1024;
 const maxSseBufferBytes = 8 * 1024 * 1024;
 const maxChatAttachments = 5;
@@ -219,8 +220,17 @@ function applyCors(req: IncomingMessage, res: ServerResponse, allowDevOrigins: b
   }
   res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, PATCH, DELETE, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cloudless-Token");
   res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+}
+
+function validApiToken(req: IncomingMessage, expectedToken: string): boolean {
+  const header = req.headers["x-cloudless-token"];
+  const provided = Array.isArray(header) ? header[0] : header;
+  if (!provided) return false;
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expectedToken, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 function serveWeb(req: IncomingMessage, res: ServerResponse, root: string, route: string): boolean {
@@ -296,11 +306,12 @@ function trimMessagesToContext(
 }
 
 export function createApiServer({
-  db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager,
+  db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, apiToken,
 }: ApiDeps): Server & {
   closeAll: () => Promise<void>;
   runStorageHygiene: (aggressive?: boolean) => Promise<StorageCleanupResult>;
 } {
+  const requiredApiToken = apiToken ?? (process.env.CLOUDLESS_API_TOKEN || undefined);
   const webRoot = webDistDir && existsSync(webDistDir) ? realpathSync(webDistDir) : undefined;
   const connections = new Set<ServerResponse>();
   const eventClients = new Set<ServerResponse>();
@@ -504,29 +515,55 @@ export function createApiServer({
     const requestedThinking = optionalBoolean(body, "enableThinking");
     const mode = optionalString(body, "mode") ?? "auto";
     if (mode !== "auto" && mode !== "chat" && mode !== "image") throw new HttpError(400, "Invalid message mode.");
-    const retryHistory = regenerate ? db.listMessages(id) : [];
+    const history = db.listMessages(id);
+    const retryHistory = regenerate ? history : [];
     const anchorIndex = retryHistory.findLastIndex((message) => message.role === "user");
     const anchor = retryHistory[anchorIndex];
     if (regenerate && !anchor) throw new HttpError(400, "There is no user message to regenerate.");
+    const editIndex = editMessageId !== undefined
+      ? history.findIndex((message) => message.id === editMessageId && message.role === "user")
+      : -1;
+    if (editMessageId !== undefined && editIndex === -1) {
+      throw new HttpError(404, "User message not found in this conversation.");
+    }
     const promptInput = anchor?.content ?? input;
     const promptAttachments = anchor ? anchor.attachments : attachments;
     const retryImage = mode === "auto" && anchor
       ? retryHistory.slice(anchorIndex + 1).findLast((message) => message.role === "assistant")?.images?.[0] : undefined;
+    const priorHistory = anchor
+      ? history.slice(0, anchorIndex)
+      : editIndex !== -1
+        ? history.slice(0, editIndex)
+        : history;
+    const priorAssistant = priorHistory.findLast((message) => message.role === "assistant");
+    const priorContent = priorAssistant?.content ?? "";
+    const previousAssistantHadChart = /```(?:cloudless-chart|cloudless_chart|chart)\b/i.test(priorContent) ||
+      /```json\b[^`]*?"type"\s*:\s*"(?:line|area|bar|donut|pie|comparison|kpi)"[^`]*?"(?:series|metrics|items|values|labels)"\s*:/i.test(priorContent) ||
+      /```json\b[^`]*?"(?:series|metrics|items|values|labels)"\s*:[^`]*?"type"\s*:\s*"(?:line|area|bar|donut|pie|comparison|kpi)"/i.test(priorContent);
+    const previousAssistantHadCode = !previousAssistantHadChart && (
+      /```(?:html|css|scss|less|js|jsx|ts|tsx|javascript|typescript|python|py|rust|rs|go|swift|java|sql|bash|sh|zsh|shell|powershell|svelte|vue|c|cpp|cc|cxx|h|hpp|cs|csharp|ruby|rb|php|kotlin|kt|scala|dart|zig|lua|r|yaml|yml|toml|json|xml|dockerfile|makefile|graphql)\b/i.test(priorContent) ||
+      /```\s*\n[\s\S]*?\b(?:function |const |let |def |class |import |#include|SELECT .+ FROM|return )\b/i.test(priorContent)
+    );
     const selectedModelId = requestedModel ?? (conversation.modelId || "auto");
     const installedModels = modelManager.getInstalledModels();
     const routed = routePrompt({
       content: promptInput, hasAttachments: Boolean(promptAttachments?.length),
-      hasWorkspace: Boolean(conversation.workspacePath), mode, installedModels, selectedModelId,
+      hasWorkspace: Boolean(conversation.workspacePath),
+      previousAssistantHadChart, previousAssistantHadCode,
+      previousModelId: priorAssistant?.modelId ?? null,
+      mode, installedModels, selectedModelId,
     });
     const imagePrompt = imageRuntime && mode !== "chat" && (routed.intent === "image" || retryImage)
       ? (routed.imagePrompt ?? retryImage?.prompt ?? promptInput).trim() : undefined;
     if (imagePrompt === "") throw new HttpError(400, "An image prompt is required.");
     if (mode === "image" && !imageRuntime) throw new HttpError(503, "Local image generation is unavailable.");
+    const explicitRequest = requestedModel !== undefined && requestedModel !== "auto";
     const routedModel = installedModels.find((candidate) => candidate.definition.id === routed.resolvedModelId);
     const conversationModel = installedModels.find((candidate) => candidate.definition.id === selectedModelId);
     const model = imagePrompt === undefined
-      ? requireInstalled(routedModel ?? conversationModel ??
-        selectedModel(requestedModel === "auto" ? undefined : requestedModel))
+      ? explicitRequest
+        ? requireInstalled(selectedModel(requestedModel))
+        : requireInstalled(routedModel ?? conversationModel ?? selectedModel(undefined))
       : undefined;
     const modelId = model?.definition.id ?? null;
     let userMessage;
@@ -625,6 +662,11 @@ export function createApiServer({
         };
       }
       if (!db.hasMessage(id, userMessage.id)) return;
+      // Avoid persisting empty aborted rows when the user stops before the first token arrives.
+      if (result.aborted && !result.content.trim() && !result.reasoning?.trim()) {
+        conversationRuns.delete(id);
+        return;
+      }
       const message = db.addMessage({ ...result, conversationId: id, role: "assistant", modelId });
       if (!result.aborted) recordModelUsed(modelId);
       send({ type: "done", message });
@@ -828,6 +870,11 @@ export function createApiServer({
       throw new HttpError(400, "Malformed URL.");
     }
     const method = req.method;
+    if (requiredApiToken && (route === "/api" || route.startsWith("/api/"))) {
+      if (!validApiToken(req, requiredApiToken)) {
+        throw new HttpError(401, "Missing or invalid Cloudless session token.");
+      }
+    }
     if (route === "/api/health" && method === "GET") {
       return json(res, {
         ok: true, version, readyForChat: setup.getStatus().readyForChat, activeModelId: runtime.getActiveModelId(),
@@ -997,7 +1044,7 @@ export function createApiServer({
           if (theme !== "system" && theme !== "light" && theme !== "dark") throw new HttpError(400, "Invalid theme.");
           patch.theme = theme;
         }
-        if (body.defaultModelId === null) patch.defaultModelId = null;
+        if (body.defaultModelId === null || body.defaultModelId === "auto") patch.defaultModelId = null;
         else if (body.defaultModelId !== undefined) {
           const id = optionalString(body, "defaultModelId")!;
           selectedModel(id);

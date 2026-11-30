@@ -58,7 +58,7 @@ export function modelSizeLabel(model: ModelState): string {
   return formatBytes(model.totalBytes || model.definition.sizeBytes);
 }
 
-/** "1.2 GB of 4.1 GB · 24 MB/s · 2m left", leaving out whatever is not known yet. */
+/** "1.2 GB of 4.1 GB, 24 MB/s, 2m left", leaving out whatever is not known yet. */
 export function downloadDetail(model: ModelState): string {
   const total = model.totalBytes || model.definition.sizeBytes;
   const parts: string[] = [];
@@ -66,7 +66,7 @@ export function downloadDetail(model: ModelState): string {
   if (model.speedBytesPerSec > 0) parts.push(`${formatBytes(model.speedBytesPerSec)}/s`);
   const eta = formatEta(model.etaSeconds);
   if (eta) parts.push(eta);
-  return parts.join(" · ");
+  return parts.join(", ");
 }
 
 function byRole(a: ModelState, b: ModelState): number {

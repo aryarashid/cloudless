@@ -485,6 +485,10 @@ export function useChatSession(conversationId: string | null): ChatSession {
   );
 }
 
+const EMPTY_STREAMING_IDS: ReadonlySet<string> = new Set();
+let cachedStreamingSnapshot = "";
+let cachedStreamingIds: ReadonlySet<string> = EMPTY_STREAMING_IDS;
+
 /** Ids of the conversations that are writing a reply right now. */
 export function useStreamingConversationIds(): ReadonlySet<string> {
   const snapshot = useSyncExternalStore(
@@ -494,7 +498,11 @@ export function useStreamingConversationIds(): ReadonlySet<string> {
     },
     () => streamingSnapshot,
   );
-  return new Set(snapshot ? snapshot.split("\n") : []);
+  if (snapshot !== cachedStreamingSnapshot) {
+    cachedStreamingSnapshot = snapshot;
+    cachedStreamingIds = snapshot ? new Set(snapshot.split("\n")) : EMPTY_STREAMING_IDS;
+  }
+  return cachedStreamingIds;
 }
 
 export function isStreaming(conversationId: string): boolean {

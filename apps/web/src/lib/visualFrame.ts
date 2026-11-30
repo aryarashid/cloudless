@@ -53,28 +53,28 @@ export const FRAME_TOKENS = [
 export type FrameToken = (typeof FRAME_TOKENS)[number];
 
 const FONT_SANS =
-  '"Inter Variable", Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif';
+  '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif';
 const FONT_MONO =
-  '"JetBrains Mono Variable", "JetBrains Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace';
+  '"IBM Plex Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace';
 
 /** Used when the live values cannot be read. Kept in step with index.css. */
 export const FALLBACK_THEMES: { light: FrameTheme; dark: FrameTheme } = {
   light: {
     dark: false,
     tokens: {
-      "--bg": "#fffdf9",
-      "--surface": "#f6f1e9",
-      "--fg": "#1c1814",
-      "--muted": "#6d655c",
-      "--border": "rgb(42 34 24 / 17%)",
-      "--accent": "#1d63c8",
-      "--highlight": "#c97a2b",
-      "--chart-1": "#1d63c8",
-      "--chart-2": "#c97a2b",
-      "--chart-3": "#178a7a",
-      "--chart-4": "#8b4fb0",
-      "--chart-5": "#cf5340",
-      "--chart-6": "#6d7f2a",
+      "--bg": "#ffffff",
+      "--surface": "#f0f1ee",
+      "--fg": "#141618",
+      "--muted": "#525860",
+      "--border": "rgb(20 22 24 / 14%)",
+      "--accent": "#1a4b8c",
+      "--highlight": "#b57626",
+      "--chart-1": "#1a4b8c",
+      "--chart-2": "#b57626",
+      "--chart-3": "#2c6e58",
+      "--chart-4": "#6e5a8a",
+      "--chart-5": "#b44b3c",
+      "--chart-6": "#5d7340",
       "--font-sans": FONT_SANS,
       "--font-mono": FONT_MONO,
     },
@@ -82,19 +82,19 @@ export const FALLBACK_THEMES: { light: FrameTheme; dark: FrameTheme } = {
   dark: {
     dark: true,
     tokens: {
-      "--bg": "#131b2b",
-      "--surface": "#1a2438",
-      "--fg": "#f3efe7",
-      "--muted": "#8f9bb3",
-      "--border": "rgb(218 228 248 / 15%)",
-      "--accent": "#69acff",
-      "--highlight": "#edb25b",
-      "--chart-1": "#69acff",
-      "--chart-2": "#edb25b",
-      "--chart-3": "#4fcdb9",
-      "--chart-4": "#b995f2",
-      "--chart-5": "#f58a75",
-      "--chart-6": "#a9c56a",
+      "--bg": "#181a1d",
+      "--surface": "#1f2226",
+      "--fg": "#eceef0",
+      "--muted": "#9ca3ac",
+      "--border": "rgb(255 255 255 / 12%)",
+      "--accent": "#6ba3e8",
+      "--highlight": "#d9a154",
+      "--chart-1": "#6ba3e8",
+      "--chart-2": "#d9a154",
+      "--chart-3": "#59a98c",
+      "--chart-4": "#a98fd6",
+      "--chart-5": "#df7c6e",
+      "--chart-6": "#9bb46b",
       "--font-sans": FONT_SANS,
       "--font-mono": FONT_MONO,
     },

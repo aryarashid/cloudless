@@ -28,7 +28,7 @@ export function normalizeLimit(budgetGB: number | null | undefined): number {
 export const isUnlimited = (budgetGB: number | null | undefined): boolean =>
   normalizeLimit(budgetGB) === UNLIMITED_LIMIT_GB;
 
-export type UsageSegmentId = "chat" | "studio" | "images" | "cache" | "history";
+export type UsageSegmentId = "chat" | "studio" | "images" | "engines" | "cache" | "history";
 
 export interface UsageSegment {
   id: UsageSegmentId;
@@ -40,22 +40,27 @@ const bytesOf = (value: number | null | undefined): number =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 
 /**
- * What Cloudless keeps on disk, in the order the bar draws it. The four named groups come straight
+ * What Cloudless keeps on disk, in the order the bar draws it. Named groups come straight
  * from the report. Chat history is whatever is left of the total, so the bar always adds up.
  */
 export function usageSegments(summary: StorageSummary): UsageSegment[] {
   const chat = bytesOf(summary.modelsBytes);
   const studio = bytesOf(summary.imageModelsBytes);
   const images = bytesOf(summary.generatedImagesBytes);
+  const engines = bytesOf(summary.enginesBytes);
   const cache = bytesOf(summary.cacheAndLogsBytes);
-  const history = Math.max(0, bytesOf(summary.totalUsedBytes) - chat - studio - images - cache);
-  return [
-    { id: "chat", label: "Chat Models", bytes: chat },
-    { id: "studio", label: "Image Studio", bytes: studio },
-    { id: "images", label: "Generated Images", bytes: images },
-    { id: "cache", label: "Cache & Logs", bytes: cache },
-    { id: "history", label: "Chat History", bytes: history },
+  const history = Math.max(0, bytesOf(summary.totalUsedBytes) - chat - studio - images - engines - cache);
+  const segments: UsageSegment[] = [
+    { id: "chat", label: "Chat models", bytes: chat },
+    { id: "studio", label: "Image studio", bytes: studio },
+    { id: "images", label: "Generated images", bytes: images },
   ];
+  if (engines > 0) segments.push({ id: "engines", label: "AI engines", bytes: engines });
+  segments.push(
+    { id: "cache", label: "Cache and logs", bytes: cache },
+    { id: "history", label: "Chat history", bytes: history },
+  );
+  return segments;
 }
 
 export const usedBytes = (summary: StorageSummary): number =>
@@ -97,12 +102,17 @@ export function usageScale(summary: StorageSummary, settingGB: number | null | u
   };
 }
 
-/** Each segment's share of the bar, as a percentage. Small but real amounts stay visible. */
+const VISUAL_FLOOR_MIN_BYTES = 1024 * 1024;
+
+/** Each segment's share of the bar, as a percentage. Real megabyte-scale amounts stay visible without exaggerating tiny byte counts. */
 export function segmentWidths(segments: readonly UsageSegment[], capacityBytes: number): number[] {
+  const cap = Math.max(capacityBytes, 1);
   const floor = 0.6;
-  const raw = segments.map((segment) =>
-    segment.bytes > 0 ? Math.max(floor, (segment.bytes / Math.max(capacityBytes, 1)) * 100) : 0,
-  );
+  const raw = segments.map((segment) => {
+    if (segment.bytes <= 0) return 0;
+    const exact = (segment.bytes / cap) * 100;
+    return segment.bytes >= VISUAL_FLOOR_MIN_BYTES || exact >= 0.2 ? Math.max(floor, exact) : exact;
+  });
   const total = raw.reduce((sum, width) => sum + width, 0);
   return total > 100 ? raw.map((width) => (width / total) * 100) : raw;
 }

@@ -114,6 +114,21 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private initPromise: Promise<void> | null = null;
   /** Where `lastUsedAt` comes from (the StorageManager), wired after construction. */
   private usageSource: { getLastUsedAt(modelId: string): number | null } | null = null;
+  private storageManager: {
+    ensureSpaceForDownload(
+      requiredBytes: number,
+      options?: { protectedModelIds?: ReadonlySet<string> },
+    ): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
+  } | null = null;
+
+  setStorageManager(manager: {
+    ensureSpaceForDownload(
+      requiredBytes: number,
+      options?: { protectedModelIds?: ReadonlySet<string> },
+    ): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
+  }): void {
+    this.storageManager = manager;
+  }
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -547,14 +562,29 @@ export class ModelManager extends EventEmitter implements IModelManager {
       if (!totalBytes || totalBytes < offset) totalBytes = definition.sizeBytes;
 
       const remaining = totalBytes - offset;
-      const freeBytes = await getFreeDiskBytes(this.paths.modelsDir);
-      if (freeBytes > 0 && freeBytes < remaining + DISK_SAFETY_BYTES) {
-        await response.body.cancel().catch(() => undefined);
-        throw new FatalDownloadError(
-          `Not enough disk space. ${definition.displayName} needs ${formatBytes(
-            remaining + DISK_SAFETY_BYTES,
-          )} free, but only ${formatBytes(freeBytes)} is available.`,
-        );
+      if (this.storageManager) {
+        const protectedModelIds = new Set<string>([definition.id]);
+        for (const m of this.states.values()) {
+          if (m.isActive || m.isLoading) protectedModelIds.add(m.definition.id);
+        }
+        const space = await this.storageManager.ensureSpaceForDownload(remaining, { protectedModelIds });
+        if (!space.ok) {
+          await response.body.cancel().catch(() => undefined);
+          throw new FatalDownloadError(
+            space.message ??
+              `Not enough space for ${definition.displayName}. Raise your storage limit or remove an older model.`,
+          );
+        }
+      } else {
+        const freeBytes = await getFreeDiskBytes(this.paths.modelsDir);
+        if (freeBytes > 0 && freeBytes < remaining + DISK_SAFETY_BYTES) {
+          await response.body.cancel().catch(() => undefined);
+          throw new FatalDownloadError(
+            `Not enough disk space. ${definition.displayName} needs ${formatBytes(
+              remaining + DISK_SAFETY_BYTES,
+            )} free, but only ${formatBytes(freeBytes)} is available.`,
+          );
+        }
       }
 
       let downloaded = offset;

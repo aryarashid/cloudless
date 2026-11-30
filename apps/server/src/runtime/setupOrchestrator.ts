@@ -151,7 +151,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
         await this.runtime.ensureRuntime((progress, detail) => {
           this.update({
             runtimeProgress: progress,
-            detail: `${detail} · ${Math.round(progress * 100)}%`,
+            detail: `${detail} (${Math.round(progress * 100)}%)`,
           });
         });
       }
@@ -189,7 +189,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
       this.update({
         phase: "downloading_first",
         headline: "Downloading your first AI model",
-        detail: `${first.definition.displayName} · ${formatBytes(first.definition.sizeBytes)}`,
+        detail: `${first.definition.displayName}, ${formatBytes(first.definition.sizeBytes)}`,
       });
       const outcome = await this.downloadAndWait(first.definition.id);
       this.foregroundModelId = null;
@@ -391,7 +391,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
       ];
       const eta = formatEta(model.etaSeconds);
       if (eta) parts.push(eta);
-      this.update({ detail: parts.join(" · ") });
+      this.update({ detail: parts.join(", ") });
     } else if (id === this.backgroundModelId && this.status.backgroundDownloadsActive) {
       this.update({ detail: backgroundDetail(model) });
     }
@@ -435,5 +435,5 @@ function backgroundDetail(model: ModelState): string {
     ? `${model.recommendedRole[0]!.toUpperCase()}${model.recommendedRole.slice(1)}`
     : model.definition.roleLabel;
   const pct = Math.round(model.progress * 100);
-  return `Adding the ${role} model (${model.definition.shortName}) in the background · ${pct}%`;
+  return `Adding the ${role} model (${model.definition.shortName}) in the background (${pct}%)`;
 }

@@ -32,7 +32,7 @@ function hardwareSummary(hardware: HardwareProfile | undefined): string {
   if (!hardware) return "";
   if (hardware.summary?.trim()) return hardware.summary.trim();
   const memory = hardware.totalMemoryGB ? `${Math.round(hardware.totalMemoryGB)} GB` : "";
-  return [hardware.cpuModel?.trim(), memory].filter(Boolean).join(" · ");
+  return [hardware.cpuModel?.trim(), memory].filter(Boolean).join(", ");
 }
 
 function normalize(progress: number): number {

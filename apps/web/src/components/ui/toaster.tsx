@@ -33,7 +33,7 @@ export function Toaster() {
           </span>
           {toast.action && (
             <button
-              className="ms-1 h-7 shrink-0 rounded-full bg-primary-soft px-3 font-medium text-primary text-xs outline-none transition-[background-color,scale] duration-150 hover:bg-primary/16 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring"
+              className="ms-1 h-7 shrink-0 rounded-full bg-primary-soft px-3 font-medium text-primary text-xs outline-none transition-[background-color,scale] duration-150 hover:bg-primary/16 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => {
                 toast.action?.onAction();
                 dismissToast(toast.id);

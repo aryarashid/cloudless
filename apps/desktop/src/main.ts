@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
@@ -12,6 +13,8 @@ import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless
 const isMac = process.platform === "darwin";
 const devUrl = !app.isPackaged ? process.env.CLOUDLESS_DEV_URL : undefined;
 const appName = "Cloudless";
+const apiToken = devUrl ? (process.env.CLOUDLESS_API_TOKEN || undefined) : randomBytes(32).toString("hex");
+let sessionHooksInstalled = false;
 
 let window: BrowserWindow | undefined;
 let opening: Promise<BrowserWindow> | undefined;
@@ -44,7 +47,12 @@ function hasMacUpdateSignature(): Promise<boolean> {
 
 async function checkGitHubRelease(): Promise<UpdateState> {
   const response = await fetch("https://api.github.com/repos/aryarashid/cloudless/releases/latest", {
-    headers: { Accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(10_000), redirect: "error",
+    headers: {
+      Accept: "application/vnd.github+json",
+      "User-Agent": `Cloudless/${app.getVersion()}`,
+    },
+    signal: AbortSignal.timeout(10_000),
+    redirect: "error",
   });
   if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}.`);
   const { tag_name: tag, assets } = await response.json() as {
@@ -56,7 +64,8 @@ async function checkGitHubRelease(): Promise<UpdateState> {
   const version = tag.replace(/^v/, "");
   const [platform, extension] = isMac ? ["mac", "dmg"] :
     process.platform === "win32" ? ["win", "exe"] : ["linux", "AppImage"];
-  const installer = `Cloudless-${version}-${platform}-${process.arch}.${extension}`;
+  const arch = process.platform === "linux" && process.arch === "x64" ? "x86_64" : process.arch;
+  const installer = `Cloudless-${version}-${platform}-${arch}.${extension}`;
   const hasInstaller = Array.isArray(assets) && assets.some((asset) => asset?.name === installer);
   const tagPath = encodeURIComponent(tag);
   manualUpdate = true;
@@ -137,8 +146,12 @@ async function installUpdate(): Promise<void> {
   } else if (updateState.status === "ready") {
     installing = true;
     try {
+      mayQuit = true;
+      await (shutdown ??= stopServer());
       autoUpdater.quitAndInstall();
     } catch {
+      mayQuit = false;
+      shutdown = undefined;
       offerManualUpdate();
     }
   }
@@ -271,6 +284,8 @@ function loadBundledServer(): Promise<string> {
     CLOUDLESS_PORT: "0",
     CLOUDLESS_PARENT_PIPE: "1",
     CLOUDLESS_WEB_DIST: webDist,
+    CLOUDLESS_APP_VERSION: app.getVersion(),
+    ...(apiToken ? { CLOUDLESS_API_TOKEN: apiToken } : {}),
   };
   // The packaged runtime is Apple Silicon only. Let the engine find its own runtime elsewhere.
   if (process.platform === "darwin" && process.arch === "arm64" && existsSync(bundledRuntime)) {
@@ -322,7 +337,8 @@ function stopServer(): Promise<void> {
   const child = serverChild;
   if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
-    const term = setTimeout(() => child.kill("SIGTERM"), 750);
+    const termDelayMs = process.platform === "win32" ? 4_000 : 750;
+    const term = setTimeout(() => child.kill("SIGTERM"), termDelayMs);
     const force = setTimeout(() => {
       if (process.platform !== "win32" && child.pid) {
         try {
@@ -364,7 +380,8 @@ function externalUrl(value: unknown): URL {
 
 async function fetchLocal(route: string): Promise<Response> {
   if (!serverUrl) throw new Error("The local server is not running.");
-  const response = await fetch(new URL(route, serverUrl), { signal: AbortSignal.timeout(3_000) });
+  const headers: Record<string, string> = apiToken ? { "X-Cloudless-Token": apiToken } : {};
+  const response = await fetch(new URL(route, serverUrl), { headers, signal: AbortSignal.timeout(3_000) });
   if (!response.ok) throw new Error(`Cloudless HTTP ${response.status}`);
   return response;
 }
@@ -431,7 +448,7 @@ function installIpc(): void {
 }
 
 function background(): string {
-  return nativeTheme.shouldUseDarkColors ? "#0a0e17" : "#faf7f2";
+  return nativeTheme.shouldUseDarkColors ? "#111214" : "#f5f6f4";
 }
 
 function syncBackground(): void {
@@ -459,6 +476,46 @@ async function createWindow(): Promise<BrowserWindow> {
     },
   });
   window = target;
+  if (!sessionHooksInstalled) {
+    sessionHooksInstalled = true;
+    const apiOrigin = serverUrl ? new URL(serverUrl).origin : origin;
+    if (apiToken) {
+      target.webContents.session.webRequest.onBeforeSendHeaders(
+        { urls: [`${apiOrigin}/api/*`] },
+        (details, callback) => {
+          callback({
+            requestHeaders: {
+              ...details.requestHeaders,
+              "X-Cloudless-Token": apiToken,
+            },
+          });
+        },
+      );
+    }
+    if (!devUrl) {
+      const csp = [
+        "default-src 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline'",
+        "img-src 'self' data: blob:",
+        "font-src 'self' data:",
+        "connect-src 'self'",
+        "frame-src 'self' blob: data:",
+        "object-src 'none'",
+        "base-uri 'self'",
+      ].join("; ");
+      target.webContents.session.webRequest.onHeadersReceived(
+        { urls: [`${origin}/*`] },
+        (details, callback) => {
+          const responseHeaders = { ...details.responseHeaders };
+          if (details.resourceType === "mainFrame") {
+            responseHeaders["Content-Security-Policy"] = [csp];
+          }
+          callback({ responseHeaders });
+        },
+      );
+    }
+  }
   target.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   target.webContents.session.setPermissionCheckHandler(() => false);
   const openExternal = (url: string) => {
@@ -472,14 +529,17 @@ async function createWindow(): Promise<BrowserWindow> {
     openExternal(url);
     return { action: "deny" };
   });
+  const sameOrigin = (url: string): boolean => {
+    try { return new URL(url).origin === origin; } catch { return false; }
+  };
   target.webContents.on("will-navigate", (event, url) => {
-    if (new URL(url).origin !== origin) {
+    if (!sameOrigin(url)) {
       event.preventDefault();
       openExternal(url);
     }
   });
   target.webContents.on("will-redirect", (event, url) => {
-    if (new URL(url).origin !== origin) event.preventDefault();
+    if (!sameOrigin(url)) event.preventDefault();
   });
   target.on("close", () => saveBounds(target));
   target.on("closed", () => { if (window === target) window = undefined; });

@@ -14,7 +14,7 @@ Cloudless is a free, open-source, private AI desktop app that runs on the comput
 
 A notebook never asked for your email address. Your AI should feel just as personal.
 
-- **Private by physics.** Prompts and models meet on your own processor. No account, telemetry, or remote API sits in the middle.
+- **Everything stays on your machine.** Prompts, chats, local folder edits, and generated images run over a token-protected loopback server on your own processor. No account, telemetry, or remote API sits in the middle.
 - **Use the machine you already have.** Cloud inference depends on data centers drawing power and cooling water around the clock. Running locally puts the hardware on your desk to work.
 - **No model jargon.** On first launch, Cloudless inspects your chip, memory, GPU, and free disk space, then sets up three right-sized 2026 open-source models (**Fast**, **Balanced**, **Smart**) from the Qwen 3.5 and Gemma 4 families. Chat opens as soon as Fast is ready while the rest finish quietly in the background.
 - **Works offline.** Once your models are downloaded, turn off Wi-Fi and keep working.
@@ -35,9 +35,13 @@ A notebook never asked for your email address. Your AI should feel just as perso
 
 ## Install
 
-Download the latest installer from [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest) (macOS Apple Silicon and Intel DMG; Windows and Linux installers built via GitHub Actions).
+Download the latest installer from [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest) (macOS Apple Silicon and Intel DMG, Windows 64-bit installer, and Linux x86_64 AppImage).
 
-On macOS, open the `.dmg` and drag **Cloudless** into Applications. Cloudless checks GitHub Releases for updates automatically when you open **Cloudless -> Check for Updates...** or from **Settings -> This Computer**.
+> **First launch on unsigned builds:** Community builds published from GitHub Actions are currently unsigned.
+> - **macOS:** Open the `.dmg`, drag **Cloudless** into Applications, then right-click **Cloudless** and choose **Open** (or allow it once under **System Settings -> Privacy & Security**).
+> - **Windows:** If SmartScreen prompts on first run, choose **More info -> Run anyway**.
+
+When online, Cloudless checks GitHub Releases for new versions when you choose **Cloudless -> Check for Updates...** or from **Settings -> This Computer**.
 
 ## Development
 

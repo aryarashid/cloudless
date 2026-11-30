@@ -75,6 +75,7 @@ interface MlxServer {
 interface SseChunk {
   choices?: Array<{
     delta?: { content?: string | null; reasoning?: string | null; reasoning_content?: string | null };
+    finish_reason?: string | null;
   }>;
   usage?: { completion_tokens?: number };
   error?: unknown;
@@ -286,7 +287,7 @@ export class MlxRuntime extends EventEmitter {
       const stagingPython = path.join(staging, "bin", "python");
       await runCancellable(
         uv,
-        ["pip", "install", "--python", stagingPython, "mlx-lm"],
+        ["pip", "install", "--python", stagingPython, "mlx-lm>=0.24,<1"],
         env,
         signal,
         20 * 60 * 1000,
@@ -327,15 +328,21 @@ export class MlxRuntime extends EventEmitter {
     return this.activeModelId === modelId && this.server !== null && !this.server.exited;
   }
 
-  ensureModelLoaded(modelId: string, contextLength: number): Promise<void> {
+  ensureModelLoaded(modelId: string, contextLength: number, signal?: AbortSignal): Promise<void> {
     const epoch = this.stopEpoch;
-    const run = this.switchChain.then(() => this.loadModel(modelId, contextLength, epoch));
+    const run = this.switchChain.then(() => this.loadModel(modelId, contextLength, epoch, signal));
     this.switchChain = run.catch(() => undefined);
     return run;
   }
 
-  private async loadModel(modelId: string, contextLength: number, epoch: number): Promise<void> {
+  private async loadModel(
+    modelId: string,
+    contextLength: number,
+    epoch: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const assertNotStopped = () => {
+      if (signal?.aborted) throw abortError();
       if (epoch !== this.stopEpoch) throw new Error("Apple MLX was stopped.");
     };
     assertNotStopped();
@@ -379,9 +386,17 @@ export class MlxRuntime extends EventEmitter {
 
     let child: ChildProcess;
     try {
+      const mlxCacheDir = path.join(this.paths.dataDir, "mlx-cache");
+      await mkdir(mlxCacheDir, { recursive: true });
+      assertNotStopped();
       child = spawn(command.cmd, args, {
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, PYTHONUNBUFFERED: "1", HF_HUB_DISABLE_TELEMETRY: "1" },
+        env: {
+          ...process.env,
+          PYTHONUNBUFFERED: "1",
+          HF_HUB_DISABLE_TELEMETRY: "1",
+          HF_HOME: mlxCacheDir,
+        },
       });
     } catch (error) {
       this.setModelState(null, null);
@@ -419,15 +434,17 @@ export class MlxRuntime extends EventEmitter {
     exited.catch(() => undefined);
 
     const loadAbort = new AbortController();
+    const waitSignal = signal ? AbortSignal.any([loadAbort.signal, signal]) : loadAbort.signal;
     try {
-      await Promise.race([this.waitForHealth(port, loadAbort.signal), exited]);
+      await Promise.race([this.waitForHealth(port, waitSignal), exited]);
       assertNotStopped();
       // Weights load (and download, the first time) on the first request.
-      await Promise.race([this.warmUp(port, loadAbort.signal), exited]);
+      await Promise.race([this.warmUp(port, waitSignal), exited]);
       assertNotStopped();
     } catch (error) {
       if (this.server === server) await this.stopServer();
       this.setModelState(null, null);
+      if (signal?.aborted) throw abortError();
       throw error;
     } finally {
       loadAbort.abort();
@@ -526,7 +543,15 @@ export class MlxRuntime extends EventEmitter {
     }
     const needsLoad = !this.isServing(options.modelId);
     if (needsLoad) options.onModelLoading?.();
-    await this.ensureModelLoaded(options.modelId, options.contextLength);
+    try {
+      await this.ensureModelLoaded(options.modelId, options.contextLength, options.signal);
+    } catch (error) {
+      if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+        aborted = true;
+        return finish();
+      }
+      throw error;
+    }
     if (needsLoad) options.onModelReady?.();
     if (options.signal?.aborted) {
       aborted = true;
@@ -581,6 +606,7 @@ export class MlxRuntime extends EventEmitter {
       const decoder = new TextDecoder();
       let pending = "";
       let done = false;
+      let sawFinish = false;
       for await (const raw of response.body as unknown as AsyncIterable<Uint8Array>) {
         pending += decoder.decode(raw, { stream: true });
         let newline: number;
@@ -593,6 +619,7 @@ export class MlxRuntime extends EventEmitter {
           if (!data) continue;
           if (data === "[DONE]") {
             done = true;
+            sawFinish = true;
             break;
           }
           let parsed: SseChunk;
@@ -604,7 +631,9 @@ export class MlxRuntime extends EventEmitter {
           if (parsed.error) throw new Error(errorMessageFrom(JSON.stringify(parsed)));
           const usageTokens = parsed.usage?.completion_tokens;
           if (typeof usageTokens === "number" && usageTokens > 0) completionTokens = usageTokens;
-          const delta = parsed.choices?.[0]?.delta;
+          const choice = parsed.choices?.[0];
+          if (choice?.finish_reason) sawFinish = true;
+          const delta = choice?.delta;
           if (!delta) continue;
           const reasoningDelta = delta.reasoning ?? delta.reasoning_content;
           const contentDelta = delta.content;
@@ -618,6 +647,7 @@ export class MlxRuntime extends EventEmitter {
         if (done) break;
       }
       for (const piece of parser.flush()) handle(piece);
+      if (!sawFinish) aborted = true;
     } catch (error) {
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
         for (const piece of parser.flush()) handle(piece);

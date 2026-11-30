@@ -44,6 +44,7 @@ async function main(): Promise<void> {
   });
   imageRuntime.setStorageManager(storageManager);
   modelManager.setUsageSource(storageManager);
+  modelManager.setStorageManager(storageManager);
   let server: ReturnType<typeof createApiServer> | undefined;
   let setup: ISetupOrchestrator | undefined;
   let hygieneTimer: NodeJS.Timeout | undefined;
@@ -108,6 +109,9 @@ async function main(): Promise<void> {
     await Promise.all([modelManager.initialize(), storageManager.initialize(), imageRuntime.initialize()]);
     if (stopping) return;
     const initialSettings = db.getSettings();
+    if (initialSettings.defaultModelId && !modelManager.getModel(initialSettings.defaultModelId)) {
+      db.updateSettings({ defaultModelId: null });
+    }
     const hadInstalledModels = modelManager.getInstalledModels().length > 0;
     // A later launch can accept chats without rerunning the downloads or warming a model.
     setup = new class extends SetupOrchestrator {

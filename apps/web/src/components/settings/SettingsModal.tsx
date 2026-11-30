@@ -139,14 +139,25 @@ function ModelRow({
   const fullName = definition.displayName || definition.shortName;
   const tight = memoryGB > 0 && definition.recommendedRamGB > memoryGB;
 
-  let meta: ReactNode = modelSizeLabel(model);
-  if (installed) meta = `${modelSizeLabel(model)} · On this computer`;
+  const size = modelSizeLabel(model);
+  let statusText: ReactNode = null;
+  if (installed) statusText = "On this computer";
   else if (paused && !busy && model.downloadedBytes > 0 && model.status !== "error") {
-    meta = `${modelSizeLabel(model)} · Paused at ${percentLabel(downloadFraction(model))}`;
-  } else if (model.status === "queued") meta = `${modelSizeLabel(model)} · Up next`;
+    statusText = `Paused at ${percentLabel(downloadFraction(model))}`;
+  } else if (model.status === "queued") statusText = "Up next";
   else if (model.status === "error") {
-    meta = <span className="text-destructive-foreground">The download didn't finish</span>;
-  } else if (tight) meta = `${modelSizeLabel(model)} · May run slowly here`;
+    statusText = <span className="text-destructive-foreground">The download didn't finish</span>;
+  } else if (tight) statusText = "May run slowly here";
+
+  const meta: ReactNode =
+    model.status === "error" ? (
+      statusText
+    ) : (
+      <span className="inline-flex flex-wrap items-center gap-x-2.5">
+        <span className="font-mono tabular-nums">{size}</span>
+        {statusText && <span>{statusText}</span>}
+      </span>
+    );
 
   return (
     <li className="px-3.5 py-3">
@@ -438,8 +449,9 @@ const SEGMENT_TONE: Record<UsageSegmentId, string> = {
   chat: "bg-chart-1",
   studio: "bg-chart-2",
   images: "bg-chart-3",
+  engines: "bg-foreground/45",
   cache: "bg-chart-4",
-  history: "bg-foreground/30",
+  history: "bg-foreground/25",
 };
 
 function LegendRow({ swatch, label, value }: { swatch: ReactNode; label: string; value: string }) {
@@ -447,7 +459,7 @@ function LegendRow({ swatch, label, value }: { swatch: ReactNode; label: string;
     <div className="flex items-center gap-2 text-xs">
       {swatch}
       <dt className="min-w-0 flex-1 truncate text-muted-foreground">{label}</dt>
-      <dd className="shrink-0 text-foreground tabular-nums">{value}</dd>
+      <dd className="shrink-0 font-mono text-[11px] text-foreground tabular-nums">{value}</dd>
     </div>
   );
 }
@@ -468,7 +480,7 @@ function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settin
         {formatBytes(scale.overBytes)} over the {limit} limit
       </span>
     );
-  } else if (scale.againstLimit) caption = `of a ${limit} limit`;
+  } else if (scale.againstLimit) caption = `of your ${limit} limit`;
 
   const described = segments
     .filter((segment) => segment.bytes > 0)
@@ -479,14 +491,14 @@ function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settin
     <Card className="px-4 pt-4 pb-3.5">
       <div className="flex items-end justify-between gap-4">
         <p className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-          <span className="text-display text-[2rem] text-foreground leading-none tabular-nums">
+          <span className="font-medium font-mono text-[1.75rem] text-foreground leading-none tracking-[-0.02em] tabular-nums">
             {formatBytes(used)}
           </span>
           <span className="text-muted-foreground text-sm">{caption}</span>
         </p>
         {storage.freeDiskBytes > 0 && (
           <p className="shrink-0 text-right text-muted-foreground text-xs leading-snug">
-            <span className="block font-medium text-foreground text-sm tabular-nums">
+            <span className="block font-medium font-mono text-foreground text-sm tabular-nums">
               {formatBytes(storage.freeDiskBytes)}
             </span>
             free on this computer
@@ -527,7 +539,7 @@ function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settin
             />
           ))}
         <LegendRow
-          label={scale.againstLimit ? "Left in the limit" : "Free disk"}
+          label={scale.againstLimit ? "Remaining" : "Free disk"}
           swatch={
             <span
               aria-hidden="true"
@@ -597,8 +609,9 @@ function StoredModelRow({
             </span>
           )}
         </p>
-        <p className="mt-0.5 truncate text-secondary-label text-xs tabular-nums">
-          {formatBytes(item.bytes)} · {legacy ? "No longer used by Cloudless" : lastUsedLabel(item.lastUsedAt)}
+        <p className="mt-0.5 flex items-center gap-2 truncate text-secondary-label text-xs tabular-nums">
+          <span className="font-mono text-[11px]">{formatBytes(item.bytes)}</span>
+          <span className="truncate">{legacy ? "No longer used by Cloudless" : lastUsedLabel(item.lastUsedAt)}</span>
         </p>
       </div>
       <Button
@@ -790,7 +803,7 @@ function StorageTab({
           </label>
           <div className="flex items-center gap-3 px-3.5 py-3 narrow:flex-wrap">
             <div className="min-w-0 flex-1 narrow:basis-full">
-              <p className="text-foreground text-sm">Clean up cache</p>
+              <p className="text-foreground text-sm">Temporary cache</p>
               <p className="text-pretty text-muted-foreground text-xs leading-relaxed">
                 {reclaimable > 0
                   ? `About ${formatBytes(reclaimable)} of unfinished downloads and old logs can be cleared.`
@@ -849,24 +862,23 @@ function ThemePreview({ theme }: { theme: ThemePreference }) {
   const pane = (dark: boolean, className?: string) => (
     <span
       className={cn("absolute inset-0 flex", className)}
-      style={{ background: dark ? "#0a0e17" : "#faf7f2" }}
+      style={{ background: dark ? "#111214" : "#f5f6f4" }}
     >
-      <span className="h-full w-[30%]" style={{ background: dark ? "#0f1522" : "#f2ede4" }} />
+      <span className="h-full w-[30%]" style={{ background: dark ? "#0c0d0f" : "#eceeeb" }} />
       <span className="relative flex flex-1 flex-col justify-end gap-1 p-1.5">
-        {/* The sun of the emblem, in each theme's warm accent. */}
         <span
           className="absolute top-1.5 right-1.5 size-1.5 rounded-full"
-          style={{ background: dark ? "#edb25b" : "#c97a2b" }}
+          style={{ background: dark ? "#d9a154" : "#b57626" }}
         />
         <span
           className="h-1.5 w-2/5 self-end rounded-full"
-          style={{ background: dark ? "#1c2538" : "#e9e1d4" }}
+          style={{ background: dark ? "#1f2226" : "#e2e5e0" }}
         />
         <span
           className="h-1.5 w-3/5 rounded-full"
-          style={{ background: dark ? "#2a3550" : "#d8cebe" }}
+          style={{ background: dark ? "#2a2e34" : "#cfd3cc" }}
         />
-        <span className="h-1.5 w-1/3 rounded-full" style={{ background: dark ? "#69acff" : "#1d63c8" }} />
+        <span className="h-1.5 w-1/3 rounded-full" style={{ background: dark ? "#6ba3e8" : "#1a4b8c" }} />
       </span>
     </span>
   );
@@ -1105,7 +1117,7 @@ function ComputerTab({
   const memory = hardware?.totalMemoryGB ? `${Math.round(hardware.totalMemoryGB)} GB` : "";
   const accelerated = hardware ? hardware.gpuAcceleration !== "cpu" : false;
   const headline =
-    hardware?.summary?.trim() || [hardware?.cpuModel, memory].filter(Boolean).join(" · ") || "This computer";
+    hardware?.summary?.trim() || [hardware?.cpuModel, memory].filter(Boolean).join(", ") || "This computer";
 
   return (
     <div className="space-y-7">
@@ -1127,7 +1139,7 @@ function ComputerTab({
               <Fact
                 label="Processor"
                 value={
-                  hardware.cpuCores ? `${hardware.cpuModel} · ${hardware.cpuCores} cores` : hardware.cpuModel
+                  hardware.cpuCores ? `${hardware.cpuModel} (${hardware.cpuCores} cores)` : hardware.cpuModel
                 }
               />
             )}
@@ -1136,8 +1148,8 @@ function ComputerTab({
               label="Graphics"
               value={
                 accelerated
-                  ? `${hardware?.gpuName?.trim() || "Built-in graphics"} · Speeds up replies`
-                  : "Replies run on the processor"
+                  ? hardware?.gpuName?.trim() || "Built-in graphics"
+                  : "Processor only"
               }
             />
             {engine && (
@@ -1291,6 +1303,7 @@ export function SettingsModal({
   const current = TABS.find((entry) => entry.id === tab) ?? TABS[0];
   // In a narrow window the sections sit in a row along the top, leaving the full width for content.
   const narrow = useIsNarrow();
+  const contentRef = useRef<HTMLDivElement>(null);
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
@@ -1298,6 +1311,7 @@ export function SettingsModal({
         bottomStickOnMobile={false}
         className="h-[min(38rem,calc(100dvh-3rem))] max-w-[47rem] overflow-hidden"
         closeButtonSize="icon-sm"
+        initialFocus={contentRef}
       >
         <Tabs.Root
           className="flex min-h-0 flex-1 narrow:flex-col"
@@ -1306,7 +1320,7 @@ export function SettingsModal({
           value={tab}
         >
           <div className="flex w-48 shrink-0 flex-col border-r bg-sidebar px-2.5 py-4 narrow:w-full narrow:border-r-0 narrow:border-b narrow:px-3 narrow:pt-3 narrow:pb-2.5">
-            <DialogTitle className="text-display px-2.5 pb-3 text-[1.3125rem] leading-none narrow:px-1 narrow:pb-2.5">
+            <DialogTitle className="px-2.5 pb-3 font-semibold text-[0.9375rem] text-foreground leading-none tracking-[-0.02em] narrow:px-1 narrow:pb-2.5">
               Settings
             </DialogTitle>
             <DialogDescription className="sr-only">
@@ -1340,7 +1354,11 @@ export function SettingsModal({
                 {current?.label}
               </h2>
             </div>
-            <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-6 py-5 narrow:px-4 narrow:py-4">
+            <div
+              className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-6 py-5 outline-none narrow:px-4 narrow:py-4"
+              ref={contentRef}
+              tabIndex={-1}
+            >
               {setup && settings ? (
                 <>
                   <Tabs.Panel className="outline-none" value="models">

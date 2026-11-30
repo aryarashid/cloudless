@@ -8,6 +8,13 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 const api = "https://api.github.com/repos/ggml-org/llama.cpp/releases";
+const PINNED_RELEASE = {
+  tag: "b12852",
+  name: "llama-b12852-bin-macos-arm64.tar.gz",
+  size: 16966736,
+  digest: "sha256:741bf2d77ccf96eebb909c70874874b6e81fae9b2376f8cc91d00f2833e3743d",
+  browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b12852/llama-b12852-bin-macos-arm64.tar.gz",
+};
 const cache = join(homedir(), ".cloudless", "build-cache");
 const resources = fileURLToPath(new URL("../apps/desktop/resources/", import.meta.url));
 const runtime = join(resources, "runtime", "arm64");
@@ -16,8 +23,14 @@ const repoDownload = "https://github.com/ggml-org/llama.cpp/releases/download/";
 const dynamicBackend = /^libggml-(?:metal|cpu|blas|rpc).*\.dylib$/;
 
 async function getJson(url) {
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "cloudless-build",
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
   const result = await fetch(url, {
-    headers: { Accept: "application/vnd.github+json" },
+    headers,
     signal: AbortSignal.timeout(20_000),
   });
   if (!result.ok) throw new Error(`llama.cpp release lookup returned HTTP ${result.status}.`);
@@ -30,23 +43,14 @@ function findAsset(release) {
 }
 
 async function discoverAsset() {
-  if (process.env.CLOUDLESS_LLAMA_RELEASE) {
-    const release = await getJson(`${api}/tags/${encodeURIComponent(process.env.CLOUDLESS_LLAMA_RELEASE)}`);
-    const asset = findAsset(release);
-    if (asset) return asset;
-    throw new Error(`${release.tag_name} does not have an Apple Silicon runtime archive.`);
+  const requestedTag = process.env.CLOUDLESS_LLAMA_RELEASE?.trim();
+  if (!requestedTag || requestedTag === PINNED_RELEASE.tag) {
+    return PINNED_RELEASE;
   }
-  // Nightly binary releases may be marked prerelease while "latest" is only a tag pointer.
-  const releases = await getJson(`${api}?per_page=15`);
-  for (const release of releases) {
-    if (!release.draft) {
-      const asset = findAsset(release);
-      if (asset) return asset;
-    }
-  }
-  const asset = findAsset(await getJson(`${api}/latest`));
-  if (!asset) throw new Error("No Apple Silicon llama.cpp archive was found in recent upstream releases.");
-  return asset;
+  const release = await getJson(`${api}/tags/${encodeURIComponent(requestedTag)}`);
+  const asset = findAsset(release);
+  if (asset) return asset;
+  throw new Error(`${release.tag_name} does not have an Apple Silicon runtime archive.`);
 }
 
 async function validArchive(path, asset) {

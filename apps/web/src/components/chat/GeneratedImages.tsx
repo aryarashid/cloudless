@@ -23,7 +23,7 @@ function formatPaintTime(milliseconds: number): string {
   return rest > 0 ? `${minutes}m ${rest}s` : `${minutes}m`;
 }
 
-/** "Created locally · Clear Studio · 2.1s" */
+/** "Created locally, Clear Studio, 2.1s" */
 export function imageCaption(image: GeneratedImage): string {
   return [
     "Created locally",
@@ -31,7 +31,7 @@ export function imageCaption(image: GeneratedImage): string {
     image.durationMs !== null && image.durationMs > 0 ? formatPaintTime(image.durationMs) : null,
   ]
     .filter(Boolean)
-    .join(" · ");
+    .join(", ");
 }
 
 const saving = new Set<string>();
@@ -93,14 +93,14 @@ export const ImageCard = memo(function ImageCard({
         ) : (
           <button
             aria-label="View image larger"
-            className="relative block w-full cursor-zoom-in overflow-hidden rounded-xl outline-none transition-[scale] duration-200 ease-snap active:scale-[0.992] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
+            className="relative block w-full cursor-zoom-in overflow-hidden rounded-xl outline-none transition-[scale] duration-200 ease-snap active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card"
             onClick={() => setOpen(true)}
             style={frameStyle(image.width, image.height)}
             type="button"
           >
             <img
               alt={image.prompt}
-              className="studio-sky block size-full object-cover"
+              className="studio-sky block size-full rounded-xl object-cover outline outline-1 -outline-offset-1 outline-black/10 dark:outline-white/10"
               decoding="async"
               draggable={false}
               height={image.height}
@@ -108,8 +108,6 @@ export const ImageCard = memo(function ImageCard({
               src={source}
               width={image.width}
             />
-            {/* A hairline inside the edge, so a pale picture still has a border on pale paper. */}
-            <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-foreground/8 ring-inset" />
           </button>
         )}
       </div>
@@ -150,8 +148,9 @@ export const ImageCard = memo(function ImageCard({
                 <DialogDescription className="line-clamp-2 select-text text-[0.8125rem] text-white/90 leading-snug">
                   {image.prompt}
                 </DialogDescription>
-                <p className="mt-0.5 truncate text-[11px] text-white/55 tabular-nums">
-                  {caption} · {image.width} × {image.height}
+                <p className="mt-0.5 flex items-center gap-2 truncate text-[11px] text-white/55 tabular-nums">
+                  <span>{caption}</span>
+                  <span className="font-mono">{image.width} × {image.height}</span>
                 </p>
               </div>
               <Button
@@ -228,8 +227,9 @@ export function ImagePlaceholder({ progress }: { progress: ImageProgress | null 
           </div>
         </div>
       </div>
-      <figcaption className="mt-1.5 flex min-h-7 items-center ps-1.5 text-secondary-label text-xs">
-        {progress?.modelName ? `Made on this computer · ${progress.modelName}` : "Made on this computer"}
+      <figcaption className="mt-1.5 flex min-h-7 items-center gap-2 ps-1.5 text-secondary-label text-xs">
+        <span>Made on this computer</span>
+        {progress?.modelName && <span className="font-mono text-[11px]">{progress.modelName}</span>}
       </figcaption>
     </figure>
   );

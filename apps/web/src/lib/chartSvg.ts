@@ -584,9 +584,9 @@ function drawMetricCards(spec: ChartSpec, palette: ChartPalette, x: number, y: n
       `<rect x="${n(left)}" y="${n(top)}" width="${n(cardWidth)}" height="${cardHeight}" rx="14" fill="${palette.surface}" stroke="${palette.fg}" stroke-opacity="0.08"/>`,
       `<rect x="${n(left + 20)}" y="${n(top + 22)}" width="18" height="3" rx="1.5" fill="${seriesColor(palette, index)}"/>`,
       `<text x="${n(left + 20)}" y="${n(top + 46)}" font-family="${escapeXml(palette.fontSans)}" font-size="12.5" font-weight="500" fill="${palette.muted}">${escapeXml(fitText(metric.label, inner, 12.5))}</text>`,
-      `<text x="${n(left + 20)}" y="${n(top + 88)}" font-family="${escapeXml(palette.fontDisplay)}" font-size="34" font-weight="500" fill="${palette.fg}">${escapeXml(figure)}</text>`,
+      `<text x="${n(left + 20)}" y="${n(top + 88)}" font-family="${escapeXml(palette.fontMono)}" font-size="28" font-weight="500" fill="${palette.fg}">${escapeXml(figure)}</text>`,
     );
-    const tail = [metric.delta, metric.note].filter(Boolean).join("  ·  ");
+    const tail = [metric.delta, metric.note].filter(Boolean).join("   ");
     if (tail) {
       out.push(
         `<text x="${n(left + 20)}" y="${n(top + 112)}" font-family="${escapeXml(palette.fontSans)}" font-size="12" fill="${palette.muted}">${escapeXml(fitText(tail, inner, 12))}</text>`,
@@ -607,9 +607,9 @@ export function renderStandaloneChart(spec: ChartSpec, palette: ChartPalette): s
   if (spec.title) {
     const lines = wrapText(spec.title, inner, 28, 2);
     lines.forEach((line, index) => {
-      out.push(`<text x="${EXPORT_PAD}" y="${y + 24 + index * 34}" font-family="${escapeXml(palette.fontDisplay)}" font-size="28" font-weight="500" fill="${palette.fg}">${escapeXml(line)}</text>`);
+      out.push(`<text x="${EXPORT_PAD}" y="${y + 22 + index * 30}" font-family="${escapeXml(palette.fontSans)}" font-size="22" font-weight="600" fill="${palette.fg}">${escapeXml(line)}</text>`);
     });
-    y += lines.length * 34 + 4;
+    y += lines.length * 30 + 4;
   }
   if (spec.subtitle) {
     const lines = wrapText(spec.subtitle, inner, 14.5, 2);

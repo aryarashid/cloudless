@@ -155,7 +155,7 @@ export function ModelSelector({
       <MenuTrigger
         aria-label={auto || selected ? `Model: ${pillLabel}. Change model` : "Choose a model"}
         className={cn(
-          "group/pill flex h-8 items-center gap-1.5 rounded-full ps-2 pe-2.5 font-medium text-foreground text-sm outline-none transition-[background-color,scale] duration-150 hover:bg-accent active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring",
+          "group/pill flex h-8 items-center gap-1.5 rounded-[12px] ps-2 pe-2.5 font-medium text-foreground text-sm outline-none transition-[background-color,scale] duration-150 hover:bg-accent active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
           open && "bg-accent",
         )}
       >

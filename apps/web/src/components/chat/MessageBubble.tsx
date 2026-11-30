@@ -356,7 +356,13 @@ function AssistantMessage({
           </IconButton>
         )}
         {details.length > 0 && (
-          <span className="ms-1.5 text-secondary-label text-xs tabular-nums">{details.join(" · ")}</span>
+          <span className="ms-2 flex items-center gap-2.5 text-secondary-label text-xs tabular-nums">
+            {details.map((item) => (
+              <span className={item === speed ? "font-mono text-[11px]" : undefined} key={item}>
+                {item}
+              </span>
+            ))}
+          </span>
         )}
       </div>
     </div>
@@ -419,7 +425,7 @@ export function StreamingBubble({
   }
 
   return (
-    <div aria-busy="true" aria-live="polite">
+    <div aria-busy="true">
       {hasReasoning && (
         <ReasoningBlock
           durationMs={

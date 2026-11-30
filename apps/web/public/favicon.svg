@@ -1,22 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <defs>
-    <linearGradient id="sky" x1="16" y1="0" x2="16" y2="32" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#3D8BEA" />
-      <stop offset=".66" stop-color="#1D63C8" />
-      <stop offset="1" stop-color="#164C9E" />
-    </linearGradient>
-    <radialGradient id="glow" cx="16" cy="18.5" r="13" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFD58A" stop-opacity=".5" />
-      <stop offset="1" stop-color="#FFD58A" stop-opacity="0" />
-    </radialGradient>
-    <linearGradient id="sun" x1="16" y1="10" x2="16" y2="17.5" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFE7B0" />
-      <stop offset="1" stop-color="#F3B04C" />
-    </linearGradient>
-  </defs>
-  <rect width="32" height="32" rx="7.5" fill="url(#sky)" />
-  <rect width="32" height="32" rx="7.5" fill="url(#glow)" />
-  <path d="M8.5 17.5a7.5 7.5 0 0 1 15 0Z" fill="url(#sun)" />
-  <path d="M6.5 21.5h19" stroke="#FFFDF9" stroke-width="2" stroke-linecap="round" />
-  <path d="M11.5 25.5h9" stroke="#FFFDF9" stroke-opacity=".6" stroke-width="2" stroke-linecap="round" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <rect width="32" height="32" rx="8" fill="#141618"/>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" stroke="#ffffff" stroke-opacity="0.14"/>
+  <rect x="6" y="6" width="20" height="20" rx="4.75" stroke="#F5F6F4" stroke-width="2"/>
+  <path d="M6 20.25h20" stroke="#F5F6F4" stroke-width="2"/>
+  <circle cx="16" cy="13.25" r="2.25" fill="#D9A154"/>
 </svg>

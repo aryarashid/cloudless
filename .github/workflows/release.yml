@@ -37,8 +37,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm test
       - name: Bundle Apple Silicon inference runtime
         if: matrix.platform == 'mac'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CLOUDLESS_LLAMA_RELEASE: b12852
         run: node scripts/bundle-llama-runtime.mjs
       - name: Build desktop installers
         env:

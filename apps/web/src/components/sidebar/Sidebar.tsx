@@ -3,7 +3,6 @@ import {
   ArrowUpCircleIcon,
   EllipsisIcon,
   FileDownIcon,
-  LockIcon,
   PanelLeftIcon,
   PauseIcon,
   PencilLineIcon,
@@ -241,7 +240,7 @@ function ConversationRow({
 // ──────────────────────────────── Footer ────────────────────────────────
 
 const CARD_ACTION =
-  "flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-medium text-xs outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60";
+  "flex h-6 shrink-0 items-center gap-1 rounded-md px-1.5 font-medium text-xs outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60";
 
 /** The background-setup card: what is downloading, with a way to hold it and carry on later. */
 function DownloadsCard({
@@ -355,7 +354,7 @@ function UpdatePill({ update, onInstall }: { update: UpdateState | null; onInsta
       className={cn(
         "flex h-6 min-w-0 animate-message items-center gap-1.5 rounded-full border border-primary/20 bg-primary-soft ps-1.5 pe-2.5 font-medium text-primary text-xs outline-none",
         "transition-[background-color,border-color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-        pill.actionable ? "hover:border-primary/35 active:scale-[0.97]" : "cursor-default",
+        pill.actionable ? "hover:border-primary/35 active:scale-[0.96]" : "cursor-default",
       )}
       disabled={!pill.actionable}
       onClick={onInstall}
@@ -394,8 +393,8 @@ function Footer({
           <UpdatePill onInstall={onInstallUpdate} update={update} />
         ) : (
           <>
-            <LockIcon aria-hidden="true" className="size-3 shrink-0" />
-            <span className="truncate">Private · On this device</span>
+            <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-success" />
+            <span className="truncate">On this device</span>
           </>
         )}
       </span>
@@ -535,7 +534,7 @@ export function Sidebar({
 
         <div className="shrink-0 space-y-2 px-2.5 pt-1 pb-2">
           <button
-            className="group/new flex h-9 w-full items-center gap-2 rounded-lg border bg-card px-2.5 font-medium text-foreground text-sm shadow-xs/5 outline-none transition-[border-color,background-color,scale] duration-150 hover:border-input active:scale-[0.99] focus-visible:ring-2 focus-visible:ring-ring"
+            className="group/new flex h-9 w-full items-center gap-2 rounded-lg border bg-card px-2.5 font-medium text-foreground text-sm shadow-xs/5 outline-none transition-[border-color,background-color,scale] duration-150 hover:border-input active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring"
             onClick={onNewChat}
             type="button"
           >

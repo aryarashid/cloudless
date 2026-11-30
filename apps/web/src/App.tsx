@@ -7,13 +7,13 @@ import type {
   UpdateState,
 } from "@cloudless/shared";
 import { FileDownIcon, PanelLeftIcon, PanelRightIcon, SquarePenIcon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CloudlessMark } from "~/components/brand/CloudlessMark";
 import { ChatView } from "~/components/chat/ChatView";
 import type { ComposerHandle, SendOptions as ComposerSendOptions } from "~/components/chat/Composer";
 import { ModelSelector } from "~/components/chat/ModelSelector";
-import { SettingsModal, type SettingsTab } from "~/components/settings/SettingsModal";
+import type { SettingsTab } from "~/components/settings/SettingsModal";
 import { SetupView, WindowDragStrip } from "~/components/setup/SetupView";
 import { Sidebar, type SidebarHandle } from "~/components/sidebar/Sidebar";
 import { IconButton } from "~/components/ui/icon-button";
@@ -22,7 +22,14 @@ import { Toaster } from "~/components/ui/toaster";
 import { TooltipProvider } from "~/components/ui/tooltip";
 import { OpenInWorkbenchContext } from "~/components/workbench/context";
 import { folderName } from "~/components/workbench/useWorkspace";
-import { WorkbenchDrawer, type WorkbenchTab } from "~/components/workbench/WorkbenchDrawer";
+import type { WorkbenchTab } from "~/components/workbench/WorkbenchDrawer";
+
+const SettingsModal = lazy(() =>
+  import("~/components/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
+const WorkbenchDrawer = lazy(() =>
+  import("~/components/workbench/WorkbenchDrawer").then((m) => ({ default: m.WorkbenchDrawer })),
+);
 import { api } from "~/lib/api";
 import {
   artifactsFromMessage,
@@ -610,6 +617,7 @@ export function App() {
           search={data.search}
           setup={setup}
           streamingIds={streamingIds}
+          update={update}
         />
 
         <div className="flex min-w-0 flex-1">
@@ -653,7 +661,7 @@ export function App() {
                 aria-label={bench.open ? "Close Workbench" : "Open Workbench"}
                 aria-pressed={bench.open}
                 className={cn(
-                  "app-no-drag ms-1 flex h-7 shrink-0 animate-glide items-center gap-1.5 rounded-full border ps-2 pe-2.5 font-medium text-xs outline-none transition-[background-color,border-color,color,scale] duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring",
+                  "app-no-drag ms-1 flex h-7 shrink-0 animate-glide items-center gap-1.5 rounded-full border ps-2 pe-2.5 font-medium text-xs outline-none transition-[background-color,border-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
                   bench.open
                     ? "border-primary/30 bg-primary-soft text-foreground"
                     : "bg-card text-foreground shadow-surface hover:border-input",
@@ -664,8 +672,8 @@ export function App() {
                 <PanelRightIcon aria-hidden="true" className="size-3.5 text-primary" />
                 <span className="max-w-36 truncate">{workspacePath ? folderName(workspacePath) : "Workbench"}</span>
                 {artifacts.length > 0 && (
-                  <span className="text-muted-foreground tabular-nums narrow:hidden">
-                    · {artifacts.length} {artifacts.length === 1 ? "file" : "files"}
+                  <span className="rounded-full bg-foreground/[0.07] px-1.5 font-mono text-[11px] text-muted-foreground leading-4 tabular-nums narrow:hidden">
+                    {artifacts.length}
                   </span>
                 )}
                 {bench.fresh && !bench.open && (
@@ -731,21 +739,25 @@ export function App() {
           />
           </OpenInWorkbenchContext>
         </main>
-        <WorkbenchDrawer
-          artifactId={bench.artifactId}
-          artifacts={artifacts}
-          conversationId={activeId}
-          docked={wide}
-          onAttach={attachFromFolder}
-          onClose={() => patchBench(benchKey, { open: false, dismissed: true })}
-          onConnectFolder={connectFolder}
-          onDisconnectFolder={disconnectFolder}
-          onSelectArtifact={(artifactId) => patchBench(benchKey, { artifactId })}
-          onTabChange={(tab) => patchBench(benchKey, { tab })}
-          open={bench.open}
-          tab={bench.tab}
-          workspacePath={workspacePath}
-        />
+        {bench.open && (
+          <Suspense fallback={null}>
+            <WorkbenchDrawer
+              artifactId={bench.artifactId}
+              artifacts={artifacts}
+              conversationId={activeId}
+              docked={wide}
+              onAttach={attachFromFolder}
+              onClose={() => patchBench(benchKey, { open: false, dismissed: true })}
+              onConnectFolder={connectFolder}
+              onDisconnectFolder={disconnectFolder}
+              onSelectArtifact={(artifactId) => patchBench(benchKey, { artifactId })}
+              onTabChange={(tab) => patchBench(benchKey, { tab })}
+              open={bench.open}
+              tab={bench.tab}
+              workspacePath={workspacePath}
+            />
+          </Suspense>
+        )}
         </div>
       </div>
     );
@@ -754,29 +766,33 @@ export function App() {
   return (
     <TooltipProvider delay={350}>
       {screen}
-      <SettingsModal
-        imageModels={imageModels}
-        models={models}
-        onCancelDownload={(modelId) => void data.cancelDownload(modelId)}
-        onCleanupStorage={() => data.cleanupStorage()}
-        onDeleteImageModel={data.deleteImageModel}
-        onDeleteModel={data.deleteModel}
-        onDownloadModel={(modelId) => void data.downloadModel(modelId)}
-        onInstallUpdate={installUpdate}
-        onOpenChange={setSettingsOpen}
-        onPauseDownloads={data.pauseDownloads}
-        onRefreshStorage={data.refreshStorage}
-        onRerunSetup={() => data.startSetup(true)}
-        onResumeDownloads={data.resumeDownloads}
-        onTabChange={setSettingsTab}
-        onUpdateSettings={data.updateSettings}
-        open={settingsOpen && ready}
-        settings={settings}
-        setup={setup}
-        storage={data.storage}
-        tab={settingsTab}
-        update={update}
-      />
+      {settingsOpen && ready && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            imageModels={imageModels}
+            models={models}
+            onCancelDownload={(modelId) => void data.cancelDownload(modelId)}
+            onCleanupStorage={() => data.cleanupStorage()}
+            onDeleteImageModel={data.deleteImageModel}
+            onDeleteModel={data.deleteModel}
+            onDownloadModel={(modelId) => void data.downloadModel(modelId)}
+            onInstallUpdate={installUpdate}
+            onOpenChange={setSettingsOpen}
+            onPauseDownloads={data.pauseDownloads}
+            onRefreshStorage={data.refreshStorage}
+            onRerunSetup={() => data.startSetup(true)}
+            onResumeDownloads={data.resumeDownloads}
+            onTabChange={setSettingsTab}
+            onUpdateSettings={data.updateSettings}
+            open={settingsOpen && ready}
+            settings={settings}
+            setup={setup}
+            storage={data.storage}
+            tab={settingsTab}
+            update={update}
+          />
+        </Suspense>
+      )}
       <Toaster />
     </TooltipProvider>
   );

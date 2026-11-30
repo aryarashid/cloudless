@@ -1086,7 +1086,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
           );
           if (now - lastReport >= PROGRESS_THROTTLE_MS) {
             lastReport = now;
-            report(progress, `Downloading ${definition.displayName} · ${formatBytes(downloaded)} of ${formatBytes(total)}`);
+            report(progress, `Downloading ${definition.displayName} (${formatBytes(downloaded)} of ${formatBytes(total)})`);
           }
           callback(null, chunk);
         },
@@ -1563,7 +1563,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
               if (progress > lastProgress && (now - lastReport >= PROGRESS_THROTTLE_MS || done === total)) {
                 lastProgress = progress;
                 lastReport = now;
-                onProgress(progress, `Painting · step ${done} of ${total}`);
+                onProgress(progress, `Painting, step ${done} of ${total}`);
               }
             }
             continue;
