@@ -32,6 +32,8 @@ interface ApprovalKind {
 const KIND_BY_TOOL: Record<string, ApprovalKind> = {
   remember: { Icon: BookmarkIcon, whole: "full note", note: "This changes what Cloudless remembers." },
   search_past_chats: { Icon: SearchIcon, whole: "full details", note: "This reads your earlier chats." },
+  web_search: { Icon: SearchIcon, whole: "full query", note: "This sends a search query to the web." },
+  web_fetch: { Icon: SearchIcon, whole: "full address", note: "This fetches a page from the web." },
 };
 
 function approvalKind(approval: ToolApprovalRequest): ApprovalKind {

@@ -38,7 +38,7 @@ const PATTERNS: readonly SecretPattern[] = [
   // start with a quote, so a long run of spaces is scanned once instead of once per split point.
   {
     kind: "auth_header",
-    pattern: /\b(authorization[ \t]*[:=][ \t]*(?:["'][ \t]*)?(?:bearer|basic|token)[ \t]+)[A-Za-z0-9._~+/-]{8,}=*/gi,
+    pattern: /\b(authorization[\s\u00a0]*[:=][\s\u00a0]*(?:["'][\s\u00a0]*)?(?:bearer|basic|token)[\s\u00a0]+)[A-Za-z0-9._~+/-]{8,}=*/gi,
     replace: (_match, prefix) => `${prefix}${marker("auth_header")}`,
   },
   // .env style assignments of secret-looking variables. Uppercase names only, so ordinary code

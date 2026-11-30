@@ -203,7 +203,7 @@ const attachmentExtensions = { "image/png": "png", "image/jpeg": "jpg", "image/w
 const PRIVILEGED_TOKEN_REQUIRED =
   "Privileged host actions require an authenticated Cloudless desktop session or CLOUDLESS_API_TOKEN.";
 /** Approvals an unprivileged session may answer: they guard local data, not host capabilities. */
-const UNPRIVILEGED_APPROVAL_TOOLS: ReadonlySet<string> = new Set(["remember", "search_past_chats"]);
+const UNPRIVILEGED_APPROVAL_TOOLS: ReadonlySet<string> = new Set(["remember", "search_past_chats", "web_search", "web_fetch"]);
 const NO_VISION_MESSAGE =
   "The active local model does not support image vision yet. Attach text, code, PDF, Word, or Excel files instead.";
 const visualFrameTtlMs = 30 * 60 * 1000;

@@ -546,10 +546,11 @@ export async function compactHistoryIfNeeded(options: {
   }
   const prunedInfo = pruning.pruned ? { pruned: pruning.pruned } : {};
   if (thrash && thrash.backoffTurns > 0) {
-    // Only a skipped pass uses up a backoff turn.
+    // Only a skipped pass uses up a backoff turn; never reuse a cache that already exceeds budget.
     thrash.backoffTurns -= 1;
-    const fallback = cache && cacheApplies ? withSummary(system, cache.summary, body.slice(cache.coveredCount)) : messages;
-    return { messages: fallback, backedOff: true, ...prunedInfo, ...(cache && cacheApplies ? { cache } : {}) };
+    const candidate = cache && cacheApplies ? withSummary(system, cache.summary, body.slice(cache.coveredCount)) : undefined;
+    const fits = Boolean(candidate && total(candidate) <= threshold);
+    return { messages: fits ? candidate! : messages, backedOff: true, ...prunedInfo, ...(fits ? { cache } : {}) };
   }
 
   // Keep a recent tail of about 40% of the window so later turns can reuse this summary.
@@ -585,8 +586,28 @@ export async function compactHistoryIfNeeded(options: {
   }
   if (summary.length > SUMMARY_MAX_CHARS) summary = `${summary.slice(0, SUMMARY_MAX_CHARS).trimEnd()} …`;
 
+  let compactedMessages = withSummary(system, summary, body.slice(tailStart));
+  if (total(compactedMessages) > threshold) {
+    // Shrink the retained tail to the active user turn and clamp the summary if needed so the
+    // assembled prompt is guaranteed to fit the message budget before being returned or cached.
+    if (tailStart < lastUser) {
+      tailStart = lastUser;
+      compactedMessages = withSummary(system, summary, body.slice(tailStart));
+    }
+    if (total(compactedMessages) > threshold) {
+      const restCost = total(body.slice(tailStart)) + (system ? messageTokenCost(system) : 0) + 16;
+      const summaryBudgetChars = Math.max(0, Math.floor((threshold - restCost) * CHARS_PER_TOKEN) - SUMMARY_HEADER.length - 16);
+      if (summaryBudgetChars >= 120) {
+        summary = `${summary.slice(0, summaryBudgetChars).trimEnd()} …`;
+        compactedMessages = withSummary(system, summary, body.slice(tailStart));
+      }
+    }
+    if (total(compactedMessages) > threshold) {
+      if (thrash) thrash.backoffTurns = COMPACTION_BACKOFF_TURNS;
+      return { messages, ...prunedInfo };
+    }
+  }
   const nextCache: CompactionCache = { coveredKey: keys.slice(0, tailStart).join("|"), coveredCount: tailStart, summary };
-  const compactedMessages = withSummary(system, summary, body.slice(tailStart));
   const saved = total(messages) - total(compactedMessages);
   if (thrash) {
     thrash.lastSavedTokens = saved;

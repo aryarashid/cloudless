@@ -1060,6 +1060,7 @@ async function reconcile(conversationId: string): Promise<void> {
     const localOnly = current.messages.some(isLocalMessage);
     if (saved.length >= current.messages.length || !localOnly) {
       setSession(conversationId, { messages: saved });
+      keepReplacedMemory(conversationId);
     }
   } catch {
     // The local copy stays on screen. It is refreshed the next time the conversation opens.

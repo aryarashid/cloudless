@@ -445,15 +445,36 @@ export function detectWorkspaceInstructionFile(
   } else {
     try { root = rootDirectory(dirPath); } catch { return null; }
   }
-  for (const name of WORKSPACE_INSTRUCTION_FILES) {
-    const raw = readInstructionFile(join(root, name));
-    if (raw === null) continue;
-    if (identity && !isSameRoot(identity)) return null;
-    const content = cutRedactedToBytes(redactSecrets(raw).text, MAX_INSTRUCTION_FILE_BYTES).trim();
-    if (!content) continue;
-    return { name, content };
+  // Hold a verified directory handle across the read so Linux opens via /proc/self/fd/<dirFd>/<name>
+  // (openat semantics) and POSIX platforms verify the open handle's dev/ino matches the pinned root.
+  let dirFd: number | null = null;
+  if (process.platform !== "win32") {
+    try {
+      dirFd = openSync(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      const dirStat = fstatSync(dirFd, { bigint: true });
+      if (identity && (String(dirStat.dev) !== identity.dev || String(dirStat.ino) !== identity.ino)) {
+        closeSync(dirFd);
+        return null;
+      }
+    } catch {
+      if (dirFd !== null) closeSync(dirFd);
+      return null;
+    }
   }
-  return null;
+  try {
+    const baseDir = process.platform === "linux" && dirFd !== null ? `/proc/self/fd/${dirFd}` : root;
+    for (const name of WORKSPACE_INSTRUCTION_FILES) {
+      const raw = readInstructionFile(join(baseDir, name));
+      if (raw === null) continue;
+      if (identity && !isSameRoot(identity)) return null;
+      const content = cutRedactedToBytes(redactSecrets(raw).text, MAX_INSTRUCTION_FILE_BYTES).trim();
+      if (!content) continue;
+      return { name, content };
+    }
+    return null;
+  } finally {
+    if (dirFd !== null) closeSync(dirFd);
+  }
 }
 
 export async function inspectWorkspace(dirPath: string): Promise<WorkspaceInfo> {

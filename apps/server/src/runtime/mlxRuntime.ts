@@ -878,7 +878,7 @@ export class MlxRuntime extends EventEmitter {
           if (typeof usageTokens === "number" && usageTokens > 0) completionTokens = usageTokens;
           const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
           if (isTextDelta(choice?.finish_reason) && choice.finish_reason.trim()) {
-            watchdog.receivedProgress();
+            watchdog.receivedTerminal();
             sawFinish = true;
             finishReason = choice.finish_reason;
           }

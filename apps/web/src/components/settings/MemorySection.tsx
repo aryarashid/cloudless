@@ -6,7 +6,7 @@ import { Button } from "~/components/ui/button";
 import { IconButton } from "~/components/ui/icon-button";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
-import { api, isAbortError } from "~/lib/api";
+import { ApiError, api, isAbortError } from "~/lib/api";
 import { MEMORY_SECTIONS, memoryMeter } from "~/lib/memory";
 import { showError, showToast } from "~/lib/toast";
 import { cn, errorMessage } from "~/lib/utils";
@@ -140,6 +140,9 @@ function MemoryList({
       await onChanged();
       return true;
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        await onChanged().catch(() => {});
+      }
       showError(errorMessage(error, failure));
       return false;
     } finally {
@@ -149,13 +152,13 @@ function MemoryList({
 
   const save = async (text: string) => {
     const ok = edited
-      ? await run(() => api.updateMemory(edited.id, text), "That couldn't be saved. Try again.")
+      ? await run(() => api.updateMemory(edited.id, text, edited.updatedAt), "That couldn't be saved. Try again.")
       : await run(() => api.addMemory(category, text), "That couldn't be saved. Try again.");
     if (ok) close();
   };
 
   const remove = async (entry: MemoryEntry) => {
-    const ok = await run(() => api.deleteMemory(entry.id), "That couldn't be removed. Try again.");
+    const ok = await run(() => api.deleteMemory(entry.id, entry.updatedAt), "That couldn't be removed. Try again.");
     if (!ok) return;
     showToast("Removed from memory", {
       action: {

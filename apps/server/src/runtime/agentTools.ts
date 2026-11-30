@@ -487,9 +487,10 @@ export function buildToolDefinitions(caps: AgentCapabilities): ToolDefinition[] 
     }));
   }
   if (caps.workflowsAvailable) {
-    tools.push(fn("load_workflow", "Load the full instructions of a saved workflow by its exact name, or pass query to search every saved workflow (also ones not listed in the system prompt).", {
+    tools.push(fn("load_workflow", "Load the full instructions of a saved workflow by its exact name, or pass query to search every saved workflow (also ones not listed in the system prompt). Long workflows return in chunks; pass offset (nextOffset) to read the rest.", {
       name: { type: "string", description: "Exact workflow name." },
       query: { type: "string", description: "Words to search workflow names and descriptions for." },
+      offset: { type: "number", description: "Character offset to continue reading a long workflow (default 0)." },
     }));
   }
   if (caps.planAvailable) {
@@ -895,7 +896,8 @@ export function asciiLowerCase(text: string): string {
 }
 
 export function htmlToMarkdown(rawHtml: string, maxChars = 10_000): { title: string; markdown: string } {
-  const { title, markdown } = extractMarkdown(rawHtml);
+  const { title: rawTitle, markdown } = extractMarkdown(rawHtml);
+  const title = rawTitle.length > 4_096 ? rawTitle.slice(0, 4_096).trimEnd() : rawTitle;
   const limit = Math.min(Math.max(1000, maxChars), 20_000);
   if (markdown.length <= limit) return { title, markdown };
   return { title, markdown: `${markdown.slice(0, limit).trimEnd()}\n\n[Truncated to ${limit} characters]` };
@@ -911,7 +913,8 @@ function extractMarkdown(rawHtml: string): { title: string; markdown: string; in
   let title = "";
   const titleRange = elementRange(html, lower, ["title"]);
   if (titleRange) {
-    title = decodeHtmlEntities(collapseWhitespace(html.slice(titleRange[0], Math.min(titleRange[1], titleRange[0] + 4_096))).trim());
+    // Decode the complete title before redaction so a credential crossing a cap is never split first.
+    title = decodeHtmlEntities(collapseWhitespace(html.slice(titleRange[0], titleRange[1])).trim());
   }
 
   // Prefer <main> or <article> when present for cleaner output.
@@ -1156,15 +1159,16 @@ export async function runWebFetch(
     const plain = contentType.includes("text/plain") || contentType.includes("application/json");
     const extracted = plain ? { title: "", markdown: text, inputCut: false } : extractMarkdown(text);
     const cutAtSource = response.truncated || extracted.inputCut;
-    const title = redactSecrets(extracted.title);
+    const titleRedacted = redactSecrets(cutAtSource ? dropTrailingPartialToken(extracted.title) : extracted.title);
+    const titleShortened = truncateRedacted(titleRedacted.text, 512);
     const body = redactSecrets(cutAtSource ? dropTrailingPartialToken(extracted.markdown) : extracted.markdown);
     const shortened = truncateRedacted(body.text, limit);
     const markdown = shortened.truncated
       ? `${shortened.text}\n\n${plain ? "[Truncated]" : `[Truncated to ${limit} characters]`}`
       : shortened.text;
-    const secretsRedacted = title.redactedCount + body.redactedCount;
+    const secretsRedacted = titleRedacted.redactedCount + body.redactedCount;
     return {
-      url: current.url.href, title: title.text, markdown, source: "builtin", ...(secretsRedacted ? { secretsRedacted } : {}),
+      url: current.url.href, title: titleShortened.text, markdown, source: "builtin", ...(secretsRedacted ? { secretsRedacted } : {}),
     };
   }
   throw new Error("Too many redirects.");
@@ -1407,16 +1411,61 @@ function isForcefulRm(segment: string): boolean {
 /** Git options before the subcommand that take the next word as their value. */
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
 
+/** Splits a simple shell command into words respecting single/double quotes and backslash escapes. */
+function splitShellWords(segment: string): string[] {
+  const words: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < segment.length; i++) {
+    const ch = segment[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && i + 1 < segment.length && /["\\$`\n]/.test(segment[i + 1]!)) {
+        current += segment[++i]!;
+      } else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < segment.length) {
+      current += segment[++i]!;
+      inToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        words.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (inToken) words.push(current);
+  return words;
+}
+
 /**
- * Rewrites one simple command like `git -C . -c a=b --no-pager reset --hard` to
- * `git reset --hard`, so global options can never hide the subcommand from the risk rules.
- * Returns null when the segment is not a git command with global options.
+ * Rewrites one simple command like `git -C "my dir" -c a=b --no-pager reset --hard` to
+ * `git reset --hard`, so global options (including quoted arguments with spaces) can never hide
+ * the subcommand from the risk rules. Returns null when the segment is not a git command with global options.
  */
 function normalizeGitSegment(segment: string): string | null {
-  const tokens = segment.trim().split(/\s+/).filter(Boolean);
+  const tokens = splitShellWords(segment);
   let i = 0;
   while (i < tokens.length && (COMMAND_WRAPPERS.has(tokens[i]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!))) i++;
-  const program = tokens[i]?.replace(/^["']|["']$/g, "");
+  const program = tokens[i];
   if (!program || !/(?:^|\/)git$/.test(program)) return null;
   let next = i + 1;
   while (next < tokens.length && tokens[next]!.startsWith("-")) {
@@ -1936,10 +1985,10 @@ export function normalizeClarifyOptions(raw: unknown): ClarifyOption[] {
   const options: ClarifyOption[] = [];
   for (const item of raw) {
     const value = typeof item === "string" ? { label: item } : item as Record<string, unknown> | null;
-    const label = typeof value?.label === "string" ? value.label.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+    const label = typeof value?.label === "string" ? value.label.replace(/\s+/g, " ").trim().slice(0, 120).trim() : "";
     if (!label || seen.has(label.toLowerCase())) continue;
     seen.add(label.toLowerCase());
-    const description = typeof value?.description === "string" ? value.description.replace(/\s+/g, " ").trim().slice(0, 240) : "";
+    const description = typeof value?.description === "string" ? value.description.replace(/\s+/g, " ").trim().slice(0, 240).trim() : "";
     options.push(description ? { label, description } : { label });
   }
   if (options.length < 2 || options.length > MAX_CLARIFY_OPTIONS) throw new Error("ask_user needs 2 to 5 distinct options.");
@@ -2195,6 +2244,18 @@ async function executeAgentToolInner(
         // Never send a credential to the search engine, whatever steered the model to include one.
         const query = redactSecrets(str("query").trim()).text;
         if (!query) throw new Error("query is required.");
+        if (ctx.pastChatsRequireApproval?.()) {
+          const label = "Search the web";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: `Search query: ${query}`,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
         const results = await webRead((signal) => runWebSearch(query, num("maxResults") ?? 5, signal));
         return {
           ok: true,
@@ -2209,6 +2270,18 @@ async function executeAgentToolInner(
         }
         const url = str("url").trim();
         if (!url) throw new Error("url is required.");
+        if (ctx.pastChatsRequireApproval?.()) {
+          const label = "Fetch web page";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: redactSecrets(url).text,
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
         // runWebFetch redacts the whole page before shortening it.
         const page = await webRead((signal) => runWebFetch(url, num("maxChars") ?? 10_000, signal));
         return {
@@ -2564,12 +2637,32 @@ async function executeAgentToolInner(
         if (!ctx.caps.workflowsAvailable || !ctx.findWorkflow) throw new Error("No saved workflows are available.");
         const name = str("name").trim();
         const query = str("query").trim();
+        const rawOffset = num("offset");
+        const offset = rawOffset === undefined ? 0 : Math.max(0, Math.floor(rawOffset));
         if (!name && !query) throw new Error("name or query is required.");
-        const full = (workflow: SavedWorkflow): ToolExecutionOutcome => ({
-          ok: true,
-          summary: workflow.name,
-          content: JSON.stringify({ ok: true, name: workflow.name, description: workflow.description, instructions: workflow.instructions }),
-        });
+        // 3,000 chars stays safely under the 16 KiB tool-result cap even for 3-byte/4-byte UTF-8
+        // scripts (e.g. Korean/CJK/emoji), so every saved workflow up to 8,000 chars loads intact.
+        const WORKFLOW_CHUNK_CHARS = 3_000;
+        const full = (workflow: SavedWorkflow): ToolExecutionOutcome => {
+          const totalChars = workflow.instructions.length;
+          const start = Math.min(offset, totalChars);
+          const chunk = workflow.instructions.slice(start, start + WORKFLOW_CHUNK_CHARS);
+          const nextOffset = start + chunk.length;
+          const hasMore = nextOffset < totalChars;
+          return {
+            ok: true,
+            summary: hasMore ? `${workflow.name} (${start}–${nextOffset}/${totalChars})` : workflow.name,
+            content: JSON.stringify({
+              ok: true,
+              name: workflow.name,
+              description: workflow.description,
+              instructions: chunk,
+              ...(totalChars > WORKFLOW_CHUNK_CHARS || start > 0
+                ? { offset: start, totalChars, hasMore, ...(hasMore ? { nextOffset } : {}) }
+                : {}),
+            }),
+          };
+        };
         const exact = name ? ctx.findWorkflow(name) : undefined;
         if (exact) return full(exact);
         // Not an exact name: search every saved workflow, including ones past the inline index.

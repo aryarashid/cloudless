@@ -515,6 +515,8 @@ export class InferenceWatchdog {
   private readonly interTokenMs = timeoutFromEnv(process.env.CLOUDLESS_STALL_TIMEOUT_MS, 45_000);
   private transportTimer?: NodeJS.Timeout;
   private progressTimer?: NodeJS.Timeout;
+  private terminalTimer?: NodeJS.Timeout;
+  private terminalSeen = false;
 
   constructor(userSignal?: AbortSignal) {
     this.signal = userSignal ? AbortSignal.any([userSignal, this.controller.signal]) : this.controller.signal;
@@ -523,6 +525,7 @@ export class InferenceWatchdog {
   fetch(url: string, init: RequestInit): Promise<Response> {
     const request = fetch(url, { ...init, signal: this.signal });
     this.clear();
+    this.terminalSeen = false;
     this.transportTimer = this.arm(this.firstTokenMs);
     this.progressTimer = this.arm(this.firstTokenMs);
     return request;
@@ -534,8 +537,17 @@ export class InferenceWatchdog {
   }
 
   receivedProgress(): void {
+    if (this.terminalSeen) return;
     clearTimeout(this.progressTimer);
     this.progressTimer = this.arm(this.interTokenMs);
+  }
+
+  /** Starts a non-extendable finish deadline once the first terminal frame arrives. */
+  receivedTerminal(): void {
+    if (this.terminalSeen) return;
+    this.terminalSeen = true;
+    clearTimeout(this.progressTimer);
+    this.terminalTimer = this.arm(this.interTokenMs);
   }
 
   get stallError(): InferenceStallError | undefined {
@@ -551,6 +563,7 @@ export class InferenceWatchdog {
   clear(): void {
     clearTimeout(this.transportTimer);
     clearTimeout(this.progressTimer);
+    clearTimeout(this.terminalTimer);
   }
 }
 
@@ -1337,7 +1350,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           if (typeof tps === "number" && Number.isFinite(tps) && tps > 0) serverTps = tps;
           const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
           if (isTextDelta(choice?.finish_reason) && choice.finish_reason.trim()) {
-            watchdog.receivedProgress();
+            watchdog.receivedTerminal();
             sawFinish = true;
             finishReason = choice.finish_reason;
           }
