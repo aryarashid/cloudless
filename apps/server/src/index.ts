@@ -5,6 +5,8 @@ import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
 import { detectHardware } from "./hardware/profiler.js";
 import { ModelManager } from "./models/manager.js";
 import { createApiServer } from "./routes/api.js";
+import { BrowserPreviewService } from "./runtime/browserPreview.js";
+import { DeviceBridgeService } from "./runtime/deviceBridge.js";
 import { ImageRuntime } from "./runtime/imageRuntime.js";
 import { AdaptiveInferenceRouter } from "./runtime/backendRouter.js";
 import { SetupOrchestrator } from "./runtime/setupOrchestrator.js";
@@ -27,6 +29,13 @@ async function main(): Promise<void> {
   const modelManager = new ModelManager(paths, hardware);
   const runtime = new AdaptiveInferenceRouter(paths, hardware);
   const imageRuntime = new ImageRuntime(paths, hardware, { llamaRuntime: runtime });
+  let boundPort = port;
+  const browserPreview = new BrowserPreviewService({
+    imagesDir: paths.imagesDir,
+    serverOriginFn: () => `http://${host}:${boundPort}`,
+    imageRuntime,
+  });
+  const deviceBridge = new DeviceBridgeService({ imagesDir: paths.imagesDir });
   const storageManager = new class extends StorageManager {
     override ensureSpaceForDownload(
       requiredBytes: number, options?: Parameters<StorageManager["ensureSpaceForDownload"]>[1],
@@ -79,7 +88,7 @@ async function main(): Promise<void> {
           modelManager.pauseDownload?.(model.definition.id);
         }
       }
-      await Promise.allSettled([requestsClosed, runtime.stop(), imageRuntime.stop(), listenerClosed, hygiene]);
+      await Promise.allSettled([requestsClosed, browserPreview.close(), runtime.stop(), imageRuntime.stop(), listenerClosed, hygiene]);
       // A model startup may already have passed its first async boundary.
       await Promise.all([runtime.stop(), imageRuntime.stop(), storageManager.stop()]);
     } catch (error) {
@@ -136,6 +145,7 @@ async function main(): Promise<void> {
 
     server = createApiServer({
       db, hardware, modelManager, runtime, setup, paths, imageRuntime, storageManager,
+      browserPreview, deviceBridge,
       webDistDir: process.env.CLOUDLESS_WEB_DIST,
     });
     server.listen(port, host);
@@ -143,6 +153,7 @@ async function main(): Promise<void> {
     if (stopping) return;
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Cloudless has no HTTP address.");
+    boundPort = address.port;
 
     server.on("error", (error) => {
       console.error("Cloudless HTTP server failed:", error.message);
@@ -161,7 +172,7 @@ async function main(): Promise<void> {
   } catch (error) {
     if (stopping) return;
     clearInterval(hygieneTimer);
-    await Promise.allSettled([runtime.stop(), imageRuntime.stop(), hygiene]);
+    await Promise.allSettled([browserPreview.close(), runtime.stop(), imageRuntime.stop(), hygiene]);
     await storageManager.stop();
     db.close();
     if (server?.listening) server.close();

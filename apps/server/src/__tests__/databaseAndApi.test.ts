@@ -327,7 +327,9 @@ async function useJsonFallback() {
 }
 
 // General chat and attachment turns receive only clean prose guidance (never chart/code/CSS prompts).
-const defaultCapabilities = buildCapabilityGuidance({ imageAvailable: false, webAccessEnabled: true, workspacePath: null });
+const defaultCapabilities = buildCapabilityGuidance({
+  imageAvailable: false, webAccessEnabled: true, workspacePath: null, subagentsAvailable: true,
+});
 const systemPromptFor = (intent: keyof typeof SYSTEM_GUIDANCE) => ({
   role: "system",
   content: `${SYSTEM_GUIDANCE[intent]}\n\n${defaultCapabilities}`,
@@ -486,14 +488,18 @@ describe("chat contracts", () => {
       db.addMessage({ conversationId: chat.id, role: "assistant", content: i + "answer".repeat(400) });
     }
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "latest" }));
-    const input = engine.stream.mock.calls[1]![0];
+    // History passed 75% of the window, so older turns are summarized first, then the turn runs.
+    const summary = engine.stream.mock.calls[1]![0];
+    expect(summary.messages[0]?.content).toContain("You compress chat history");
+    expect(summary.tools).toBeUndefined();
+    const input = engine.stream.mock.calls[2]![0];
     expect(input.contextLength).toBe(4096);
-    expect(input.messages).toEqual([
-      { role: "system", content: builtIn.content + "\n\nremember system" },
-      { role: "user", content: "5" + "question".repeat(400) },
-      { role: "assistant", content: "5" + "answer".repeat(400) },
-      { role: "user", content: "latest" },
-    ]);
+    expect(input.messages[0]).toEqual({
+      role: "system",
+      content: builtIn.content + "\n\nremember system\n\n[Earlier conversation summary]\nIt is four.",
+    });
+    expect(input.messages[1]?.role).toBe("user");
+    expect(input.messages.at(-1)).toEqual({ role: "user", content: "latest" });
     expect(db.listMessages(chat.id)).toHaveLength(14);
   });
 

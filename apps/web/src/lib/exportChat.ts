@@ -42,6 +42,11 @@ function buildMarkdown(title: string, messages: readonly ChatMessage[]): string 
       }
     }
     for (const file of message.attachments ?? []) {
+      // A picture has no text to quote, so it is named and nothing more.
+      if (file.kind === "image") {
+        blocks.push(`*${file.name}* (picture)`);
+        continue;
+      }
       const fence = "`".repeat(longestFence(file.content) + 1);
       blocks.push(`*${file.name}*`, `${fence}\n${file.content.replace(/\n+$/, "")}\n${fence}`);
     }

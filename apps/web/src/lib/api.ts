@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  BrowserPreviewSnapshot,
   ChatAttachment,
   ChatStreamEvent,
   Conversation,
@@ -9,6 +10,7 @@ import type {
   ModelState,
   ServerEvent,
   SetupStatus,
+  SimulatorDevice,
   StorageCleanupResult,
   StorageSummary,
   WorkspaceApplyResult,
@@ -253,6 +255,9 @@ const CHAT_EVENT_KEYS: Record<string, string> = {
   user_message: "message",
   done: "message",
   image_generated: "image",
+  approval_required: "approval",
+  subagent_update: "subagent",
+  preview_updated: "snapshot",
   reasoning_delta: "delta",
   content_delta: "delta",
   error: "error",
@@ -356,6 +361,54 @@ export function readWorkspacePath(value: unknown, requested: string | null): str
   return requested;
 }
 
+const stringsIn = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
+
+/** One look at the browser page. Anything the server left out is filled with a harmless default. */
+export function readPreviewSnapshot(value: unknown): BrowserPreviewSnapshot {
+  const outer = asRecord(value);
+  const record = asRecord(outer?.snapshot) ?? outer;
+  if (!record || typeof record.url !== "string") throw new ApiError("The page couldn't be shown.", 0);
+  const size = (entry: unknown) => (typeof entry === "number" && Number.isFinite(entry) && entry > 0 ? entry : 0);
+  return {
+    sessionId: typeof record.sessionId === "string" ? record.sessionId : "",
+    url: record.url,
+    title: typeof record.title === "string" ? record.title : "",
+    width: size(record.width),
+    height: size(record.height),
+    consoleErrors: stringsIn(record.consoleErrors),
+    pageErrors: stringsIn(record.pageErrors),
+    failedRequests: stringsIn(record.failedRequests),
+    brokenImages: size(record.brokenImages),
+    overflowX: record.overflowX === true,
+    interactiveElements: Array.isArray(record.interactiveElements)
+      ? (record.interactiveElements as BrowserPreviewSnapshot["interactiveElements"])
+      : [],
+    textPreview: typeof record.textPreview === "string" ? record.textPreview : "",
+    ...(typeof record.screenshotUrl === "string" && record.screenshotUrl ? { screenshotUrl: record.screenshotUrl } : {}),
+    mode: record.mode === "static-fallback" ? "static-fallback" : "chromium",
+  };
+}
+
+/** One simulator or emulator, or null for an entry that cannot be used. */
+export function readDevice(value: unknown): SimulatorDevice | null {
+  const record = asRecord(value);
+  if (!record || typeof record.id !== "string" || !record.id) return null;
+  return {
+    id: record.id,
+    name: typeof record.name === "string" && record.name.trim() ? record.name : record.id,
+    platform: record.platform === "android" ? "android" : "ios",
+    runtime: typeof record.runtime === "string" ? record.runtime : "",
+    state: record.state === "booted" ? "booted" : "shutdown",
+  };
+}
+
+const preview = async (action: string, body: object, signal?: AbortSignal) =>
+  readPreviewSnapshot(await request<unknown>(`/api/preview/${action}`, { method: "POST", body, signal }));
+
+const device = (action: string, body: object) =>
+  request<unknown>(`/api/devices/${action}`, { method: "POST", body });
+
 /** What runs the models on this computer, as `GET /api/system` reports it. */
 export interface AccelerationInfo {
   activeEngine: string;
@@ -422,6 +475,36 @@ export const api = {
       method: "POST",
       body: {},
     }),
+  /** Answers a tool that asked before writing a file or running a command. */
+  resolveApproval: (
+    conversationId: string,
+    approvalId: string,
+    decision: "allow" | "allow_session" | "deny",
+  ) =>
+    request<unknown>(`/api/conversations/${id(conversationId)}/approvals/${id(approvalId)}`, {
+      method: "POST",
+      body: { decision },
+    }),
+
+  // Attachments
+  /** Reads the text out of a PDF, Word or Excel file. The file never leaves this computer. */
+  extractAttachment: async (
+    file: { name: string; mimeType: string; base64: string },
+    signal?: AbortSignal,
+  ): Promise<ChatAttachment> => {
+    const result = asRecord(await request<unknown>("/api/attachments/extract", { method: "POST", body: file, signal }));
+    const record = asRecord(result?.attachment) ?? result;
+    if (!record || typeof record.content !== "string") {
+      throw new ApiError("That document couldn't be read.", 0);
+    }
+    return {
+      name: typeof record.name === "string" && record.name ? record.name : file.name,
+      size: typeof record.size === "number" && record.size >= 0 ? record.size : record.content.length,
+      content: record.content,
+      mimeType: typeof record.mimeType === "string" ? record.mimeType : "text/plain",
+      kind: "document",
+    };
+  },
 
   /** The whole conversation as Markdown, ready to save as a file. */
   exportConversation: async (conversationId: string, signal?: AbortSignal) => {
@@ -471,6 +554,53 @@ export const api = {
     }
     if (!response.ok) throw new ApiError("That image couldn't be loaded.", response.status);
     return response.blob();
+  },
+
+  /**
+   * Rewrites a page so the pictures it shows from `/api/images/…` travel inside it. Used before a
+   * page is saved, because a saved file has no Cloudless server to ask.
+   */
+  inlineVisualImages: async (html: string, signal?: AbortSignal): Promise<string> => {
+    const result = asRecord(
+      await request<unknown>("/api/visual-frame/inline", { method: "POST", body: { html }, signal }),
+    );
+    if (typeof result?.html !== "string" || !result.html.trim()) {
+      throw new ApiError("The page's images couldn't be packed in.", 0);
+    }
+    return result.html;
+  },
+
+  // The browser page. There is one for the whole app, shared with whatever a reply opens.
+  previewOpen: (url: string, size: { width: number; height: number }) => preview("open", { url, ...size }),
+  /** Looks at the page again without changing it. */
+  previewSnapshot: (signal?: AbortSignal) => preview("snapshot", {}, signal),
+  previewReload: () => preview("reload", {}),
+  previewResize: (size: { width: number; height: number }) => preview("resize", size),
+
+  // Simulators and emulators on this computer
+  listDevices: async (signal?: AbortSignal): Promise<SimulatorDevice[]> =>
+    asList<unknown>(await request<unknown>("/api/devices", { signal }), "devices").flatMap(
+      (entry) => readDevice(entry) ?? [],
+    ),
+  /** Starts a device. Resolves to the device as it now stands, when the server says. */
+  bootDevice: async (deviceId: string): Promise<SimulatorDevice | null> =>
+    readDevice(asRecord(await device("boot", { deviceId }))?.device),
+  shutdownDevice: async (deviceId: string): Promise<void> => {
+    await device("shutdown", { deviceId });
+  },
+  /** Takes a picture of the device's screen and resolves to where it can be loaded from. */
+  deviceScreenshot: async (deviceId: string): Promise<string> => {
+    const result = asRecord(await device("screenshot", { deviceId }));
+    const url = typeof result?.url === "string" ? result.url : result?.screenshotUrl;
+    if (typeof url !== "string" || !url) throw new ApiError("The screen couldn't be captured.", 0);
+    return url;
+  },
+  openUrlOnDevice: async (deviceId: string, url: string): Promise<void> => {
+    await device("open-url", { deviceId, url });
+  },
+  /** Touches the screen at a point, in the screen's own pixels. Android only. */
+  tapDevice: async (deviceId: string, x: number, y: number): Promise<void> => {
+    await device("tap", { deviceId, x, y });
   },
 
   // Storage

@@ -6,7 +6,15 @@ import type {
   ModelState,
   UpdateState,
 } from "@cloudless/shared";
-import { FileDownIcon, PanelLeftIcon, PanelRightIcon, SquarePenIcon } from "lucide-react";
+import {
+  FileDownIcon,
+  GlobeIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
+  Settings2Icon,
+  SquarePenIcon,
+  SunMoonIcon,
+} from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CloudlessMark } from "~/components/brand/CloudlessMark";
@@ -16,6 +24,7 @@ import { ModelSelector } from "~/components/chat/ModelSelector";
 import type { SettingsTab } from "~/components/settings/SettingsModal";
 import { SetupView, WindowDragStrip } from "~/components/setup/SetupView";
 import { Sidebar, type SidebarHandle } from "~/components/sidebar/Sidebar";
+import { CommandPalette, type PaletteAction } from "~/components/ui/CommandPalette";
 import { IconButton } from "~/components/ui/icon-button";
 import { Spinner } from "~/components/ui/spinner";
 import { Toaster } from "~/components/ui/toaster";
@@ -41,8 +50,10 @@ import {
 import {
   forgetConversation,
   isLocalMessage,
+  isStreaming,
   loadConversation,
   primeConversation,
+  queueMessage,
   sendMessage,
   stopGeneration,
   useChatSession,
@@ -90,6 +101,8 @@ interface BenchState {
   dismissed: boolean;
   /** Something new was written while it was closed. Shown as a dot on the pill. */
   fresh: boolean;
+  /** A reply opened a page while another tab was showing. Shown as a dot on the Browser tab. */
+  browserFresh?: boolean;
 }
 
 const BENCH_CLOSED: BenchState = { open: false, tab: "code", artifactId: null, dismissed: false, fresh: false };
@@ -141,6 +154,7 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(() => readStored(SIDEBAR_KEY) !== "closed");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("models");
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [chosenModelId, setChosenModelId] = useState<string | null>(null);
   const composer = useRef<ComposerHandle>(null);
   const sidebar = useRef<SidebarHandle>(null);
@@ -223,16 +237,14 @@ export function App() {
     });
   }, [narrow]);
 
-  /** Shows the sidebar if it is hidden and puts the cursor in its search field. */
-  const openSearch = useCallback(() => {
-    if (narrow) setOverlayOpen(true);
-    else {
-      setSidebarOpen(true);
-      writeStored(SIDEBAR_KEY, "open");
-    }
-    // The sidebar ignores focus until it has re-rendered as visible.
-    window.requestAnimationFrame(() => sidebar.current?.focusSearch());
-  }, [narrow]);
+  const selectConversation = useCallback(
+    (conversationId: string) => {
+      setActiveId(conversationId);
+      setOverlayOpen(false);
+      focusComposer();
+    },
+    [focusComposer],
+  );
 
   const openSettings = useCallback((tab?: SettingsTab) => {
     if (tab) setSettingsTab(tab);
@@ -282,12 +294,19 @@ export function App() {
     }
     const conversationId = await ensureConversation();
     if (!conversationId) return false;
-    void sendMessage(conversationId, text, {
+    const turn = {
       modelId: selectedModelId,
       attachments,
-      mode: options?.mode === "image" && imageAvailable ? "image" : undefined,
+      mode: options?.mode === "image" && imageAvailable ? ("image" as const) : undefined,
       hooks: sendHooks(),
-    });
+    };
+    // A message written during a reply waits for it, and goes out the moment the reply finishes.
+    if (isStreaming(conversationId)) {
+      const queued = queueMessage(conversationId, text, turn);
+      if (!queued) showToast("Another message is already waiting. Edit or cancel it first.");
+      return queued;
+    }
+    void sendMessage(conversationId, text, turn);
     return true;
   };
 
@@ -365,13 +384,31 @@ export function App() {
     });
   }, [activeId, session.stream, session.messages, artifacts, wide]);
 
+  // A page a reply opens is offered, never pushed: a dot on the pill while the Workbench is closed,
+  // a dot on the Browser tab while another tab is showing.
+  const previewWatch = useRef({ id: activeId, preview: session.preview });
+  useEffect(() => {
+    const previous = previewWatch.current;
+    previewWatch.current = { id: activeId, preview: session.preview };
+    if (!activeId || previous.id !== activeId || !session.preview || previous.preview === session.preview) return;
+    setBenches((all) => {
+      const current = all[activeId] ?? BENCH_CLOSED;
+      if (current.open && current.tab === "browser") return all;
+      const next: BenchState = current.open
+        ? { ...current, browserFresh: true }
+        : { ...current, fresh: true, tab: "browser" };
+      return { ...all, [activeId]: next };
+    });
+  }, [activeId, session.preview]);
+
   const toggleBench = () => {
     if (bench.open) patchBench(benchKey, { open: false, dismissed: true });
     else {
       patchBench(benchKey, {
         open: true,
         fresh: false,
-        tab: artifacts.length === 0 ? "folder" : bench.tab,
+        // With nothing written yet, the folder is the place to start, unless a page or device was showing.
+        tab: artifacts.length === 0 && bench.tab !== "browser" && bench.tab !== "device" ? "folder" : bench.tab,
       });
     }
   };
@@ -526,6 +563,71 @@ export function App() {
     if (ready) return desktopBridge()?.onMenuAction?.((action) => runAction(action, "menu"));
   }, [ready, runAction]);
 
+  /** ⌘K opens the palette and closes it again. It stays out of the way of any other open dialog. */
+  const togglePalette = useStableCallback(() => {
+    if (paletteOpen) setPaletteOpen(false);
+    else if (!document.querySelector('[role="dialog"], [role="alertdialog"]')) setPaletteOpen(true);
+  });
+
+  const webSearchOn = settings?.webAccessEnabled !== false;
+  // Read when the palette opens, so the row names the theme the switch leads to.
+  const twilight = paletteOpen && document.documentElement.classList.contains("dark");
+  const paletteActions: PaletteAction[] = [
+    {
+      id: "new-chat",
+      label: "New Chat",
+      icon: SquarePenIcon,
+      keywords: "start conversation compose",
+      shortcut: shortcutLabel("N"),
+      focus: "composer",
+      run: newChat,
+    },
+    {
+      id: "toggle-theme",
+      label: twilight ? "Switch to Daylight Theme" : "Switch to Twilight Theme",
+      icon: SunMoonIcon,
+      keywords: "toggle theme appearance dark light daylight twilight night day mode",
+      run: () => void data.updateSettings({ theme: twilight ? "light" : "dark" }),
+    },
+    {
+      id: "toggle-workbench",
+      label: bench.open ? "Close Workbench" : "Open Workbench",
+      icon: PanelRightIcon,
+      keywords: "toggle workbench code preview browser device folder files panel",
+      run: toggleBench,
+    },
+    {
+      id: "toggle-web-search",
+      label: webSearchOn ? "Turn Web Search Off" : "Turn Web Search On",
+      icon: GlobeIcon,
+      keywords: "toggle web search internet online access browse",
+      note: webSearchOn ? "On" : "Off",
+      run: () => {
+        void data.updateSettings({ webAccessEnabled: !webSearchOn });
+        showToast(webSearchOn ? "Web search is off" : "Web search is on");
+      },
+    },
+    {
+      id: "export-chat",
+      label: "Export Current Chat",
+      icon: FileDownIcon,
+      keywords: "download save markdown file",
+      shortcut: canExport ? (isMac ? "⇧⌘E" : "Ctrl+Shift+E") : undefined,
+      note: canExport ? undefined : "Nothing to export yet",
+      run: exportActiveChat,
+    },
+    {
+      id: "open-settings",
+      label: "Open Settings",
+      icon: Settings2Icon,
+      keywords: "preferences models storage options",
+      shortcut: shortcutLabel(","),
+      // Settings is a dialog of its own, so it opens once this one has stepped aside.
+      afterClose: true,
+      run: () => openSettings(),
+    },
+  ];
+
   const onEscape = useStableCallback((event: KeyboardEvent, popupWasOpen: boolean) => {
     // Escape belongs first to whatever is open: a dialog, a menu, an input method, a field being edited.
     if (event.defaultPrevented || event.isComposing || popupWasOpen) return;
@@ -563,8 +665,7 @@ export function App() {
       else if (key === ",") action = "open-settings";
       else if (key === "k") {
         event.preventDefault();
-        // Search lives behind any open dialog, so leave the dialog alone.
-        if (!document.querySelector('[role="dialog"], [role="alertdialog"]')) openSearch();
+        togglePalette();
         return;
       }
       if (!action) return;
@@ -577,7 +678,7 @@ export function App() {
       window.removeEventListener("keydown", onCapture, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [ready, onEscape, openSearch, runAction]);
+  }, [ready, onEscape, togglePalette, runAction]);
 
   // ───────────────────────────────── Screens ─────────────────────────────────
 
@@ -606,11 +707,7 @@ export function App() {
           }
           onResumeDownloads={data.resumeDownloads}
           onSearchChange={data.setSearch}
-          onSelect={(conversationId) => {
-            setActiveId(conversationId);
-            setOverlayOpen(false);
-            focusComposer();
-          }}
+          onSelect={selectConversation}
           onToggle={toggleSidebar}
           onTogglePin={(conversationId, pinned) =>
             void data.updateConversation(conversationId, { pinned })
@@ -660,7 +757,7 @@ export function App() {
                 Reconnecting
               </span>
             )}
-            {artifacts.length > 0 || workspacePath ? (
+            {artifacts.length > 0 || workspacePath || session.preview ? (
               <button
                 aria-label={bench.open ? "Close Workbench" : "Open Workbench"}
                 aria-pressed={bench.open}
@@ -749,6 +846,7 @@ export function App() {
             <WorkbenchDrawer
               artifactId={bench.artifactId}
               artifacts={artifacts}
+              browserFresh={bench.browserFresh}
               conversationId={activeId}
               docked={wide}
               onAttach={attachFromFolder}
@@ -756,7 +854,7 @@ export function App() {
               onConnectFolder={connectFolder}
               onDisconnectFolder={disconnectFolder}
               onSelectArtifact={(artifactId) => patchBench(benchKey, { artifactId })}
-              onTabChange={(tab) => patchBench(benchKey, { tab })}
+              onTabChange={(tab) => patchBench(benchKey, tab === "browser" ? { tab, browserFresh: false } : { tab })}
               open={bench.open}
               tab={bench.tab}
               workspacePath={workspacePath}
@@ -797,6 +895,16 @@ export function App() {
             update={update}
           />
         </Suspense>
+      )}
+      {ready && (
+        <CommandPalette
+          actions={paletteActions}
+          activeId={activeId}
+          conversations={conversations}
+          onOpenChange={setPaletteOpen}
+          onSelectConversation={selectConversation}
+          open={paletteOpen}
+        />
       )}
       <Toaster />
     </TooltipProvider>

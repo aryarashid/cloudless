@@ -9,6 +9,10 @@ import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless/shared";
+import { startPreviewBridge } from "./previewBridge";
+
+let previewBridge: ReturnType<typeof startPreviewBridge> | undefined;
+let closePreviewWindow: (() => void) | undefined;
 
 const isMac = process.platform === "darwin";
 const devUrl = !app.isPackaged ? process.env.CLOUDLESS_DEV_URL : undefined;
@@ -299,7 +303,10 @@ function saveBounds(target: BrowserWindow): void {
   }
 }
 
-function loadBundledServer(): Promise<string> {
+async function loadBundledServer(): Promise<string> {
+  const preview = await (previewBridge ??= startPreviewBridge());
+  if (shutdown || mayQuit) throw new Error("Cloudless is shutting down.");
+  closePreviewWindow = preview.closeWindow;
   const serverModule = app.isPackaged
     ? path.join(process.resourcesPath, "server.mjs")
     : path.join(app.getAppPath(), "../server/dist/server.mjs");
@@ -316,6 +323,8 @@ function loadBundledServer(): Promise<string> {
     ELECTRON_RUN_AS_NODE: "1",
     CLOUDLESS_PORT: "0",
     CLOUDLESS_PARENT_PIPE: "1",
+    CLOUDLESS_PREVIEW_BRIDGE_URL: preview.url,
+    CLOUDLESS_PREVIEW_BRIDGE_TOKEN: preview.token,
     CLOUDLESS_WEB_DIST: webDist,
     CLOUDLESS_APP_VERSION: app.getVersion(),
     ...(apiToken ? { CLOUDLESS_API_TOKEN: apiToken } : {}),
@@ -366,7 +375,11 @@ function loadBundledServer(): Promise<string> {
   });
 }
 
-function stopServer(): Promise<void> {
+async function stopServer(): Promise<void> {
+  const bridge = previewBridge;
+  previewBridge = undefined;
+  closePreviewWindow = undefined;
+  if (bridge) await bridge.then(b => b.close(), () => {});
   const child = serverChild;
   if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
@@ -586,7 +599,9 @@ async function createWindow(): Promise<BrowserWindow> {
     if (!sameOrigin(url)) event.preventDefault();
   });
   target.on("close", () => saveBounds(target));
-  target.on("closed", () => { if (window === target) window = undefined; });
+  target.on("closed", () => {
+    if (window === target) { window = undefined; closePreviewWindow?.(); }
+  });
   await target.loadURL(rendererUrl);
   return target;
 }

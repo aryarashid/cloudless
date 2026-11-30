@@ -1,5 +1,6 @@
 import type { EventEmitter } from "node:events";
 import type {
+  BrowserPreviewSnapshot,
   GeneratedImage,
   HardwareProfile,
   ImageModelDefinition,
@@ -8,6 +9,7 @@ import type {
   ModelState,
   RuntimeSource,
   SetupStatus,
+  SimulatorDevice,
   StorageCleanupResult,
   StorageSummary,
 } from "@cloudless/shared";
@@ -38,9 +40,14 @@ export interface ToolCallRecord {
   arguments: string;
 }
 
+export type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 export interface ChatCompletionInputMessage {
   role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
+  /** Plain text, or OpenAI-style multimodal parts when the user attached images. */
+  content: string | null | ChatContentPart[];
   tool_calls?: Array<{
     id: string;
     type: "function";
@@ -172,4 +179,38 @@ export interface ISetupOrchestrator extends EventEmitter {
   pauseBackgroundDownloads?(): void;
   resumeBackgroundDownloads?(): void;
   refresh(): Promise<SetupStatus>;
+}
+
+/**
+ * Optional interactive browser preview (Chromium via the desktop bridge, or a static fallback).
+ * Mirrors `BrowserPreviewService` in runtime/browserPreview.ts so it plugs in directly.
+ */
+export interface IBrowserPreviewController {
+  open(options: { url?: string; html?: string; width?: number; height?: number }): Promise<BrowserPreviewSnapshot>;
+  snapshot(): Promise<BrowserPreviewSnapshot>;
+  click(selector: string): Promise<BrowserPreviewSnapshot>;
+  type(selector: string, text: string, clear?: boolean): Promise<BrowserPreviewSnapshot>;
+  evaluate(expression: string): Promise<{ value: unknown }>;
+  resize(width: number, height: number): Promise<BrowserPreviewSnapshot>;
+  reload(): Promise<BrowserPreviewSnapshot>;
+  close?(): Promise<void>;
+  isChromiumAvailable?(): boolean;
+}
+
+export interface DeviceScreenshot {
+  /** Local URL such as /api/images/<id>, served by the image route. */
+  url: string;
+  width?: number;
+  height?: number;
+}
+
+/** Optional iOS Simulator / Android Emulator bridge. */
+export interface IDeviceBridgeController {
+  listDevices(): Promise<SimulatorDevice[]>;
+  boot(deviceId: string): Promise<SimulatorDevice | void>;
+  shutdown(deviceId: string): Promise<void>;
+  screenshot(deviceId: string): Promise<DeviceScreenshot>;
+  openUrl(deviceId: string, url: string): Promise<void>;
+  tap(deviceId: string, x: number, y: number): Promise<void>;
+  inputText(deviceId: string, text: string): Promise<void>;
 }

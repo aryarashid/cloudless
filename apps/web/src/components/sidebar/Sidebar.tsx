@@ -562,11 +562,6 @@ export function Sidebar({
               type="text"
               value={search}
             />
-            {!search && (
-              <Kbd className="pointer-events-none absolute end-1.5 top-1.5 bg-transparent text-secondary-label peer-focus:opacity-0">
-                {shortcutLabel("K")}
-              </Kbd>
-            )}
             {search && (
               <button
                 aria-label="Clear search"

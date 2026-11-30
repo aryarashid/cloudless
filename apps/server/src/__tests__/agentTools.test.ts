@@ -1,5 +1,7 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { gzipSync } from "node:zlib";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,7 +20,13 @@ import {
   assertPublicUrl,
   buildCapabilityGuidance,
   buildToolDefinitions,
+  capToolResult,
+  describeToolCall,
+  executeAgentTool,
   extractInlineToolCalls,
+  InlineToolCallStreamFilter,
+  pinnedHttpGet,
+  runWebFetch,
   htmlToMarkdown,
   inlineLocalVisualImages,
   isPrivateOrReservedIp,
@@ -384,7 +392,7 @@ describe("agentTools & promptRouter multi-step awareness", () => {
       expect(sseText).toContain('/api/images/hero_1234');
       expect(round).toBe(2);
       // Round 2 received the tool result containing /api/images/hero_1234!
-      expect(seenToolMessages[1]?.some((m) => m.role === "tool" && m.content?.includes("/api/images/hero_1234"))).toBe(true);
+      expect(seenToolMessages[1]?.some((m) => m.role === "tool" && typeof m.content === "string" && m.content.includes("/api/images/hero_1234"))).toBe(true);
 
       // Verify persisted message saved BOTH the HTML content AND the generated image!
       const saved = db.listMessages(conversationId);
@@ -413,5 +421,128 @@ describe("agentTools & promptRouter multi-step awareness", () => {
     expect(buildCapabilityGuidance({ imageAvailable: true, webAccessEnabled: true, workspacePath: "/tmp/proj" })).toContain(
       "generate_image",
     );
+  });
+
+  it("hides <tool_call> blocks from streamed content at every chunk boundary", () => {
+    const stream = 'Let me check.<tool_call>{"name":"verify_html","arguments":{}}</tool_call> Done <tool_ca and <b>bold</b>';
+    for (let split = 0; split <= stream.length; split++) {
+      for (const size of [1, 3, 7]) {
+        const filter = new InlineToolCallStreamFilter();
+        let out = filter.push(stream.slice(0, split));
+        for (let i = split; i < stream.length; i += size) out += filter.push(stream.slice(i, i + size));
+        out += filter.flush();
+        expect(out).toBe("Let me check. Done <tool_ca and <b>bold</b>");
+      }
+    }
+    const unterminated = new InlineToolCallStreamFilter();
+    expect(unterminated.push('Hi <tool_call>{"name":"x"')).toBe("Hi ");
+    expect(unterminated.flush()).toBe("");
+  });
+
+  it("describes tool calls safely when arguments are null, arrays, or scalars", () => {
+    for (const raw of ["null", "[]", "5", '"text"', "{bad"]) {
+      expect(describeToolCall({ id: "1", name: "web_fetch", arguments: raw })).toEqual({ label: "Reading webpage" });
+    }
+    expect(describeToolCall({ id: "1", name: "workspace_run_command", arguments: '{"command":"npm test"}' }).detail).toBe("npm test");
+  });
+
+  it("caps oversized tool results as valid JSON under 16 KB", () => {
+    const capped = capToolResult(JSON.stringify({ ok: true, text: "é".repeat(50_000) }));
+    expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(16 * 1024);
+    expect(JSON.parse(capped).truncated).toBe(true);
+    expect(capToolResult('{"ok":true}')).toBe('{"ok":true}');
+  });
+
+  it("pins web_fetch connections to the validated address while keeping the Host header", async () => {
+    const seenHosts: string[] = [];
+    const server = http.createServer((req, res) => {
+      seenHosts.push(String(req.headers.host));
+      if (req.url === "/gz") {
+        res.writeHead(200, { "Content-Type": "text/html", "Content-Encoding": "gzip" });
+        res.end(gzipSync("<html><head><title>Pinned</title></head><body><main><h1>Hello pinned</h1></main></body></html>"));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("z".repeat(10_000));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      // The hostname does not resolve anywhere; only the pinned address can be reached.
+      const target = { url: new URL(`http://docs.example.invalid:${port}/gz`), address: "127.0.0.1", family: 4 as const };
+      const page = await pinnedHttpGet(target, { maxBytes: 1024 * 1024 });
+      expect(page.status).toBe(200);
+      expect(page.body.toString()).toContain("Hello pinned");
+      expect(seenHosts[0]).toBe(`docs.example.invalid:${port}`);
+
+      const capped = await pinnedHttpGet({ ...target, url: new URL(`http://docs.example.invalid:${port}/big`) }, { maxBytes: 100 });
+      expect(capped.body.byteLength).toBe(100);
+      expect(capped.truncated).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    // Each redirect hop is re-resolved and re-validated before any connection is made.
+    const pinnedTo: string[] = [];
+    const lookups: Record<string, string> = { "start.example": "93.184.216.34", "rebind.example": "10.0.0.7" };
+    await expect(runWebFetch("https://start.example/a", 5_000, undefined, {
+      lookupFn: async (host) => [{ address: lookups[host] ?? "203.0.113.9" }],
+      transport: async (target) => {
+        pinnedTo.push(`${target.url.hostname}@${target.address}`);
+        return { status: 302, headers: { location: "https://rebind.example/secret" }, body: Buffer.alloc(0), truncated: false };
+      },
+    })).rejects.toThrow(/private or reserved/);
+    expect(pinnedTo).toEqual(["start.example@93.184.216.34"]);
+  });
+
+  it("gates workspace writes and commands on approval and serializes image generation", async () => {
+    const dir = makeTmpDir("cloudless-approval-");
+    const prompts: string[] = [];
+    const base = { signal: new AbortController().signal, generatedImages: [] as GeneratedImage[] };
+    const caps = { imageAvailable: true, webAccessEnabled: false, workspacePath: dir };
+    const write = { id: "w", name: "workspace_write_file", arguments: JSON.stringify({ path: "out.txt", content: "hello" }) };
+
+    const noApprover = await executeAgentTool(write, { ...base, caps });
+    expect(noApprover.denied).toBe(true);
+    expect(existsSync(path.join(dir, "out.txt"))).toBe(false);
+
+    const deniedRun = await executeAgentTool(write, { ...base, caps, requestApproval: async (p) => { prompts.push(p.detail); return "deny"; } });
+    expect(deniedRun.ok).toBe(false);
+    expect(JSON.parse(deniedRun.content)).toMatchObject({ ok: false, denied: true });
+    expect(existsSync(path.join(dir, "out.txt"))).toBe(false);
+
+    const allowed = await executeAgentTool(write, { ...base, caps, requestApproval: async () => "allow" });
+    expect(allowed.ok).toBe(true);
+    expect(existsSync(path.join(dir, "out.txt"))).toBe(true);
+
+    let asked = false;
+    const blocked = await executeAgentTool(
+      { id: "c", name: "workspace_run_command", arguments: JSON.stringify({ command: "sudo rm -rf /" }) },
+      { ...base, caps, requestApproval: async () => { asked = true; return "allow"; } },
+    );
+    expect(blocked.ok).toBe(false);
+    expect(asked).toBe(false);
+
+    const longCommand = `echo ${"a".repeat(200)} && echo tail-visible`;
+    await executeAgentTool(
+      { id: "c2", name: "workspace_run_command", arguments: JSON.stringify({ command: longCommand }) },
+      { ...base, caps, requestApproval: async (p) => { prompts.push(p.detail); return "deny"; } },
+    );
+    expect(prompts.at(-1)).toBe(longCommand);
+
+    const order: string[] = [];
+    const image: GeneratedImage = {
+      id: "img_x", prompt: "p", modelId: "m", modelName: "M", width: 512, height: 512, url: "/api/images/img_x", createdAt: 1, durationMs: 1,
+    };
+    const imageRuntime = { generateImage: async () => { order.push("generate"); return image; }, getImagePath: () => null } as unknown as IImageRuntime;
+    const out = await executeAgentTool({ id: "g", name: "generate_image", arguments: '{"prompt":"p"}' }, {
+      ...base, caps, imageRuntime,
+      runExclusive: async (run) => { order.push("queued"); const r = await run(); order.push("released"); return r; },
+    });
+    expect(out.ok).toBe(true);
+    expect(order).toEqual(["queued", "generate", "released"]);
+
+    const restricted = await executeAgentTool(write, { ...base, caps, allowedTools: new Set(["workspace_read_file"]), requestApproval: async () => "allow" });
+    expect(restricted.content).toContain("not available here");
   });
 });

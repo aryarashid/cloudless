@@ -6,6 +6,7 @@ import {
   ChevronUpIcon,
   CopyIcon,
   FileTextIcon,
+  ImageIcon,
   PencilIcon,
   RotateCwIcon,
 } from "lucide-react";
@@ -16,12 +17,14 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/
 import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
 import { Spinner } from "~/components/ui/spinner";
-import { formatFileSize } from "~/lib/attachments";
-import type { StreamState } from "~/lib/chatStore";
+import { formatFileSize, isImageAttachment } from "~/lib/attachments";
+import type { ApprovalDecision, StreamState, TurnNotes } from "~/lib/chatStore";
 import { cn, copyText, isMac } from "~/lib/utils";
 
+import { ApprovalCard } from "./ApprovalCard";
 import { ImageCard, ImagePlaceholder } from "./GeneratedImages";
 import { MarkdownRenderer } from "./MarkdownRenderer";
+import { CompactionPill, SubagentCard } from "./TurnActivity";
 
 // ─────────────────────────────────── Helpers ───────────────────────────────────
 
@@ -148,22 +151,54 @@ function ReasoningBlock({
 // ──────────────────────────────── User message ────────────────────────────────
 
 function AttachmentPills({ files }: { files: readonly ChatAttachment[] }) {
+  // A picture is shown as itself. One that came back without its pixels is listed by name instead.
+  const pictures = files.filter(isImageAttachment);
+  const rest = files.filter((file) => !isImageAttachment(file));
   return (
-    <ul aria-label="Attached files" className="mb-1.5 flex max-w-[min(85%,36rem)] flex-wrap justify-end gap-1.5">
-      {files.map((file, index) => (
-        <li
-          className="flex h-7 max-w-full items-center gap-1.5 rounded-lg border bg-card px-2 text-xs"
-          // Two files can share a name, so the position keeps the keys apart.
-          key={`${index}:${file.name}`}
+    <>
+      {pictures.length > 0 && (
+        <ul
+          aria-label="Attached pictures"
+          className="mb-1.5 flex max-w-[min(85%,36rem)] flex-wrap justify-end gap-1.5"
         >
-          <FileTextIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
-          <span className="min-w-0 max-w-48 truncate font-medium text-foreground" title={file.name}>
-            {file.name}
-          </span>
-          <span className="shrink-0 text-secondary-label tabular-nums">{formatFileSize(file.size)}</span>
-        </li>
-      ))}
-    </ul>
+          {pictures.map((file, index) => (
+            <li className="min-w-0" key={`${index}:${file.name}`}>
+              <img
+                alt={file.name}
+                className={cn(
+                  "block max-w-full rounded-xl border bg-card object-cover",
+                  pictures.length === 1 ? "max-h-56" : "h-28 max-w-44",
+                )}
+                decoding="async"
+                draggable={false}
+                src={file.dataUrl}
+                title={file.name}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+      {rest.length > 0 && (
+        <ul aria-label="Attached files" className="mb-1.5 flex max-w-[min(85%,36rem)] flex-wrap justify-end gap-1.5">
+          {rest.map((file, index) => {
+            const Icon = file.kind === "image" ? ImageIcon : FileTextIcon;
+            return (
+              <li
+                className="flex h-7 max-w-full items-center gap-1.5 rounded-lg border bg-card px-2 text-xs"
+                // Two files can share a name, so the position keeps the keys apart.
+                key={`${index}:${file.name}`}
+              >
+                <Icon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+                <span className="min-w-0 max-w-48 truncate font-medium text-foreground" title={file.name}>
+                  {file.name}
+                </span>
+                <span className="shrink-0 text-secondary-label tabular-nums">{formatFileSize(file.size)}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
   );
 }
 
@@ -305,11 +340,13 @@ function AssistantMessage({
   modelName,
   isLast,
   onRegenerate,
+  notes,
 }: {
   message: ChatMessage;
   modelName: string | null;
   isLast: boolean;
   onRegenerate?: () => void;
+  notes?: TurnNotes;
 }) {
   const speed =
     message.content.trim() && message.tokensPerSecond !== null && message.tokensPerSecond > 0
@@ -324,9 +361,15 @@ function AssistantMessage({
 
   return (
     <div className="group/message">
+      {notes?.compaction && (
+        <div>
+          <CompactionPill compaction={notes.compaction} />
+        </div>
+      )}
       {message.reasoning?.trim() && (
         <ReasoningBlock durationMs={message.reasoningDurationMs} reasoning={message.reasoning} />
       )}
+      {notes && notes.subagents.length > 0 && <SubagentCard subagents={notes.subagents} />}
       {images.length > 0 && (
         <div className={cn("flex flex-col items-start gap-3", hasText && "mb-4")}>
           {images.map((image) => (
@@ -380,6 +423,8 @@ export interface MessageBubbleProps {
   onRegenerate?: () => void;
   /** Rewrites a question and answers it again. Absent while a reply is being written. */
   onEdit?: (message: ChatMessage, text: string) => void;
+  /** Helpers and summaries behind an assistant message. Must keep its identity between renders. */
+  notes?: TurnNotes;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -388,6 +433,7 @@ export const MessageBubble = memo(function MessageBubble({
   isLast = false,
   onRegenerate,
   onEdit,
+  notes,
 }: MessageBubbleProps) {
   if (message.role === "user") return <UserMessage message={message} onEdit={onEdit} />;
   return (
@@ -395,6 +441,7 @@ export const MessageBubble = memo(function MessageBubble({
       isLast={isLast}
       message={message}
       modelName={modelName}
+      notes={notes}
       onRegenerate={onRegenerate}
     />
   );
@@ -406,13 +453,18 @@ export const MessageBubble = memo(function MessageBubble({
 export function StreamingBubble({
   stream,
   modelName,
+  onDecideApproval,
 }: {
   stream: StreamState;
   modelName: string | null;
+  /** Answers a tool that is waiting for permission. */
+  onDecideApproval: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
 }) {
   const hasContent = stream.content.length > 0;
   const hasReasoning = stream.reasoning.trim().length > 0;
   const hasTools = stream.toolEvents.length > 0;
+  const hasHelpers = stream.subagents.length > 0;
+  const approvals = stream.pendingApprovals;
   const thinking = hasReasoning && !hasContent;
   // A picture is on its way: asked for outright, or the reply has turned to painting one.
   const painting =
@@ -420,7 +472,15 @@ export function StreamingBubble({
     ((stream.imageRequested || stream.phase === "imaging") && stream.images.length === 0 && !hasContent);
 
   let waiting: string | null = null;
-  if (!hasContent && !hasReasoning && !painting && !hasTools && stream.images.length === 0) {
+  if (
+    !hasContent &&
+    !hasReasoning &&
+    !painting &&
+    !hasTools &&
+    !hasHelpers &&
+    approvals.length === 0 &&
+    stream.images.length === 0
+  ) {
     waiting =
       stream.phase === "loading_model"
         ? `Warming up ${stream.loadingModelName || modelName || "the model"}`
@@ -429,6 +489,11 @@ export function StreamingBubble({
 
   return (
     <div aria-busy="true">
+      {stream.compaction && (
+        <div>
+          <CompactionPill compaction={stream.compaction} />
+        </div>
+      )}
       {hasReasoning && (
         <ReasoningBlock
           durationMs={
@@ -441,6 +506,7 @@ export function StreamingBubble({
           startedAt={stream.reasoningStartedAt}
         />
       )}
+      {hasHelpers && <SubagentCard live subagents={stream.subagents} />}
       {hasTools && (
         <ul aria-label="Local tool activity" className="mb-3 flex flex-col gap-1">
           {stream.toolEvents.map((tool) => (
@@ -474,6 +540,14 @@ export function StreamingBubble({
         </div>
       )}
       {hasContent && <MarkdownRenderer content={stream.content} streaming />}
+      {approvals.length > 0 && (
+        // Last in the reply, where the view is already resting, because the reply waits on it.
+        <div className={cn("flex flex-col gap-2", hasContent && "mt-4")}>
+          {approvals.map((approval) => (
+            <ApprovalCard approval={approval} key={approval.id} onDecide={onDecideApproval} />
+          ))}
+        </div>
+      )}
       {waiting !== null && (
         <p className="flex h-[1.65em] items-center gap-2.5 text-[0.9375rem] text-muted-foreground">
           <span aria-hidden="true" className="caret-dot" />

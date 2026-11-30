@@ -1,0 +1,189 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, open, readdir, stat, unlink } from "node:fs/promises";
+import { BlockList, isIP } from "node:net";
+import path from "node:path";
+import type { BrowserPreviewSnapshot } from "@cloudless/shared";
+import type { IImageRuntime } from "../engineTypes.js";
+
+const privateNetworks = new BlockList();
+for (const [address, prefix] of [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
+  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.0.2.0", 24],
+  ["192.88.99.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["198.51.100.0", 24],
+  ["203.0.113.0", 24], ["224.0.0.0", 4], ["240.0.0.0", 4],
+] as const) privateNetworks.addSubnet(address, prefix, "ipv4");
+const globalV6 = new BlockList();
+globalV6.addSubnet("2000::", 3, "ipv6");
+for (const [address, prefix] of [["2001::", 23], ["2001:db8::", 32], ["2002::", 16], ["3fff::", 20]] as const) {
+  privateNetworks.addSubnet(address, prefix, "ipv6");
+}
+
+export function publicAddress(address: string): boolean {
+  if (isIP(address) === 4) return !privateNetworks.check(address, "ipv4");
+  return isIP(address) === 6 && globalV6.check(address, "ipv6") && !privateNetworks.check(address, "ipv6");
+}
+
+function loopback(url: URL): boolean {
+  return url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname) && !url.username && !url.password;
+}
+
+// Shared with Electron, which also checks DNS results and each navigation and redirect.
+export function previewUrl(value: string): URL {
+  const url = new URL(value);
+  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  const publicHost = isIP(host) ? publicAddress(host) :
+    host.includes(".") && !/(^|\.)(localhost|local|internal|home\.arpa)$/i.test(host);
+  if (!loopback(url) && !(url.protocol === "https:" && !url.username && !url.password && publicHost)) {
+    throw new Error("Preview requires loopback HTTP or public HTTPS without credentials.");
+  }
+  return url;
+}
+
+export function viewport(value: unknown, fallback: number, max: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== "number" || !Number.isFinite(value)) throw new Error("Expected a numeric viewport size.");
+  return Math.max(320, Math.min(max, Math.round(value)));
+}
+
+const pendingWrites = new Map<string, Promise<string>>();
+export async function savePanelScreenshot(dir: string, kind: "preview" | "device", png: Buffer): Promise<string> {
+  if (png.length > 48 * 1024 * 1024 || !png.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) {
+    throw new Error("Invalid PNG capture.");
+  }
+  const key = path.join(path.resolve(dir), kind);
+  const previous = pendingWrites.get(key);
+  const write = (async () => {
+    await previous?.catch(() => {});
+    await mkdir(dir, { recursive: true });
+    const id = kind + "_" + randomBytes(16).toString("hex");
+    const match = new RegExp("^" + kind + "_[a-f0-9]+\\.png$");
+    const files = (await readdir(dir, { withFileTypes: true })).filter(e => e.isFile() && match.test(e.name));
+    const dated = await Promise.all(files.map(async e => ({
+      name: e.name, time: (await stat(path.join(dir, e.name), { bigint: true })).mtimeNs,
+    })));
+    dated.sort((a, b) => a.time === b.time ? b.name.localeCompare(a.name) : a.time > b.time ? -1 : 1);
+    const filename = path.join(dir, id + ".png");
+    const file = await open(filename, "wx", 0o600);
+    try {
+      try { await file.writeFile(png); } finally { await file.close(); }
+      await Promise.all(dated.slice(23).map(e => unlink(path.join(dir, e.name))));
+    } catch (error) {
+      await unlink(filename);
+      throw error;
+    }
+    return "/api/images/" + id;
+  })();
+  pendingWrites.set(key, write);
+  try { return await write; } finally { if (pendingWrites.get(key) === write) pendingWrites.delete(key); }
+}
+
+interface PreviewOptions {
+  imagesDir: string;
+  serverOriginFn: () => string;
+  bridgeUrl?: string;
+  bridgeToken?: string;
+  imageRuntime?: IImageRuntime;
+}
+
+type OpenOptions = { url?: string; html?: string; width?: number; height?: number };
+type WireSnapshot = BrowserPreviewSnapshot & { screenshotBase64?: string };
+
+function inspectStatic(html: string, width: number, height: number, images?: IImageRuntime): BrowserPreviewSnapshot {
+  const clean = (value: string) => value.replace(/<[^<>]+>/g, " ").replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">").replace(/&quot;/gi, '"').replace(/&amp;/gi, "&").replace(/\s+/g, " ").trim();
+  const source = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|template)\b[^<>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, "");
+  const title = clean(/<title\b[^<>]*>([\s\S]*?)(?:<\/title>|$)/i.exec(source)?.[1] ?? "").slice(0, 1024);
+  const body = source.replace(/<head\b[^<>]*>[\s\S]*?(?:<\/head>|$)/gi, "");
+  let brokenImages = 0;
+  for (const image of body.matchAll(/<img\b[^<>]*>/gi)) {
+    const src = /\bsrc\s*=\s*["']([^"']+)["']/i.exec(image[0])?.[1];
+    const local = src?.match(/^\/api\/images\/([\w-]+)$/)?.[1];
+    if (!src || (local ? !images?.getImagePath(local) : !src.startsWith("data:"))) brokenImages++;
+  }
+  return { sessionId: randomBytes(16).toString("hex"), url: "about:srcdoc", title, width, height,
+    consoleErrors: [], pageErrors: [], failedRequests: [], brokenImages, overflowX: false,
+    interactiveElements: [], textPreview: clean(body).slice(0, 4000), mode: "static-fallback" };
+}
+
+export class BrowserPreviewService {
+  private readonly bridgeUrl: URL | undefined;
+  private readonly token: string | undefined;
+  private staticPage?: BrowserPreviewSnapshot;
+
+  constructor(private readonly options: PreviewOptions) {
+    const address = options.bridgeUrl ?? process.env.CLOUDLESS_PREVIEW_BRIDGE_URL;
+    this.token = options.bridgeToken ?? process.env.CLOUDLESS_PREVIEW_BRIDGE_TOKEN;
+    if (address) {
+      this.bridgeUrl = new URL(address);
+      if (!loopback(this.bridgeUrl) || !this.token) throw new Error("Preview bridge requires an authenticated loopback address.");
+    }
+  }
+
+  isChromiumAvailable(): boolean { return Boolean(this.bridgeUrl); }
+
+  private async request<T>(route: string, body: object = {}): Promise<T> {
+    if (!this.bridgeUrl) throw new Error("Interactive preview requires the Cloudless desktop browser.");
+    const res = await fetch(new URL(route, this.bridgeUrl), { method: "POST", redirect: "error",
+      headers: { "Content-Type": "application/json", "X-Cloudless-Preview-Token": this.token! },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
+    const result = await res.json();
+    if (!res.ok) throw new Error(result?.error || "Preview bridge request failed.");
+    return result as T;
+  }
+
+  private async capture(route: string, data?: object): Promise<BrowserPreviewSnapshot> {
+    const { screenshotBase64, ...snapshot } = await this.request<WireSnapshot>(route, data);
+    if (screenshotBase64) snapshot.screenshotUrl = await savePanelScreenshot(this.options.imagesDir, "preview", Buffer.from(screenshotBase64, "base64"));
+    return snapshot;
+  }
+
+  async open({ url, html, width, height }: OpenOptions): Promise<BrowserPreviewSnapshot> {
+    width = viewport(width, 1024, 1920);
+    height = viewport(height, 768, 1200);
+    if ((url === undefined) === (html === undefined)) throw new Error("Supply one of url or html.");
+    if (html !== undefined) {
+      if (typeof html !== "string" || !html.trim() || Buffer.byteLength(html) > 2 * 1024 * 1024) throw new Error("Expected HTML up to 2 MiB.");
+      if (!this.bridgeUrl) {
+        this.staticPage = inspectStatic(html, width, height, this.options.imageRuntime);
+        return this.snapshot();
+      }
+      const origin = new URL(this.options.serverOriginFn());
+      if (!loopback(origin)) throw new Error("Visual frames require a local Cloudless server.");
+      const token = process.env.CLOUDLESS_API_TOKEN;
+      const res = await fetch(new URL("/api/visual-frame", origin), { method: "POST", redirect: "error",
+        headers: { "Content-Type": "application/json", ...(token ? { "X-Cloudless-Token": token } : {}) },
+        body: JSON.stringify({ html }), signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) throw new Error("Visual frame registration failed (HTTP " + res.status + ").");
+      const frame = await res.json() as { url: string };
+      if (!/^\/visual-frame\/[a-f0-9]{32}$/.test(frame.url)) throw new Error("Invalid visual frame URL.");
+      url = new URL(frame.url, origin).href;
+    }
+    if (url && /^\/visual-frame\/[a-f0-9]{32}$/.test(url)) {
+      const origin = new URL(this.options.serverOriginFn());
+      if (!loopback(origin)) throw new Error("Visual frames require a local Cloudless server.");
+      url = new URL(url, origin).href;
+    }
+    return this.capture("/open", { url: previewUrl(url!).href, width, height });
+  }
+
+  async snapshot(): Promise<BrowserPreviewSnapshot> {
+    if (this.bridgeUrl) return this.capture("/snapshot", { includeScreenshot: true });
+    if (!this.staticPage) throw new Error("Open an HTML preview first.");
+    return structuredClone(this.staticPage);
+  }
+  click(selector: string) { return this.capture("/click", { selector }); }
+  type(selector: string, text: string, clear = true) { return this.capture("/type", { selector, text, clear }); }
+  evaluate(expression: string) { return this.request<{ value: unknown }>("/evaluate", { expression }); }
+  async resize(width: number, height: number) {
+    width = viewport(width, 1024, 1920);
+    height = viewport(height, 768, 1200);
+    if (this.bridgeUrl) return this.capture("/resize", { width, height });
+    if (this.staticPage) Object.assign(this.staticPage, { width, height });
+    return this.snapshot();
+  }
+  reload() { return this.bridgeUrl ? this.capture("/reload") : this.snapshot(); }
+  async close() {
+    if (this.bridgeUrl) await this.request("/close");
+    this.staticPage = undefined;
+  }
+}

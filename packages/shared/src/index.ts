@@ -166,6 +166,63 @@ export interface ChatAttachment {
   size: number;
   content: string;
   mimeType?: string;
+  /** "text" (default), "image" (vision dataUrl), or "document" (extracted PDF/DOCX/XLSX text). */
+  kind?: "text" | "image" | "document";
+  /** Base64 data URI for vision image attachments (image/png, image/jpeg, image/webp). */
+  dataUrl?: string;
+}
+
+export interface ToolApprovalRequest {
+  id: string;
+  conversationId: string;
+  toolName: string;
+  label: string;
+  detail: string;
+  risk: "write" | "command";
+}
+
+export interface SubagentUpdate {
+  id: string;
+  role: string;
+  task: string;
+  modelName: string;
+  tier: ModelRole;
+  status: "running" | "done" | "error";
+  summary?: string;
+  durationMs?: number;
+}
+
+export interface BrowserInteractiveElement {
+  ref: string;
+  tag: string;
+  role?: string;
+  label: string;
+  selector: string;
+}
+
+export interface BrowserPreviewSnapshot {
+  sessionId: string;
+  url: string;
+  title: string;
+  width: number;
+  height: number;
+  consoleErrors: string[];
+  pageErrors: string[];
+  failedRequests: string[];
+  brokenImages: number;
+  overflowX: boolean;
+  interactiveElements: BrowserInteractiveElement[];
+  textPreview: string;
+  screenshotUrl?: string;
+  mode: "chromium" | "static-fallback";
+}
+
+export interface SimulatorDevice {
+  id: string;
+  name: string;
+  platform: "ios" | "android";
+  runtime: string;
+  state: "booted" | "shutdown";
 }
 
 export interface Conversation {
@@ -290,6 +347,11 @@ export type ChatStreamEvent =
   | { type: "model_ready"; modelId: string }
   | { type: "tool_call"; id: string; name: string; label: string; detail?: string }
   | { type: "tool_result"; id: string; name: string; label: string; ok: boolean; summary?: string }
+  | { type: "approval_required"; approval: ToolApprovalRequest }
+  | { type: "approval_resolved"; approvalId: string; decision: "allow" | "allow_session" | "deny" }
+  | { type: "subagent_update"; subagent: SubagentUpdate }
+  | { type: "preview_updated"; snapshot: BrowserPreviewSnapshot }
+  | { type: "context_compacted"; summarizedMessages: number; summaryPreview: string }
   | {
       type: "image_status";
       stage: "preparing_engine" | "downloading_model" | "generating";

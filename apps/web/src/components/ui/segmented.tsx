@@ -10,6 +10,12 @@ export interface SegmentedOption<Value extends string> {
   badge?: ReactNode;
 }
 
+// Written out in full so the stylesheet is built with them.
+const WORDS_FROM = {
+  "25rem": "sr-only @[25rem]:not-sr-only",
+  "30rem": "sr-only @[30rem]:not-sr-only",
+} as const;
+
 /** A small set of choices in one pill, one of which is always on. */
 export function Segmented<Value extends string>({
   value,
@@ -17,6 +23,7 @@ export function Segmented<Value extends string>({
   options,
   label,
   size = "sm",
+  collapse = false,
   className,
 }: {
   value: Value;
@@ -25,6 +32,12 @@ export function Segmented<Value extends string>({
   /** Names the group for screen readers. */
   label: string;
   size?: "xs" | "sm";
+  /**
+   * The width at which every option has room for its words. In anything narrower, only the chosen
+   * option keeps its words and the rest show their icons. Needs an icon on every option and a
+   * container (`@container`) around the group to measure against.
+   */
+  collapse?: false | keyof typeof WORDS_FROM;
   className?: string;
 }) {
   return (
@@ -53,10 +66,11 @@ export function Segmented<Value extends string>({
               if (!active) onChange(option.value);
             }}
             role="radio"
+            title={collapse && !active ? option.label : undefined}
             type="button"
           >
             {option.icon}
-            {option.label}
+            {collapse && !active ? <span className={WORDS_FROM[collapse]}>{option.label}</span> : option.label}
             {option.badge}
           </button>
         );

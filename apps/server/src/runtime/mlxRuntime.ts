@@ -15,6 +15,8 @@ import type {
 } from "../engineTypes.js";
 import {
   extractInlineToolCalls,
+  flattenImageParts,
+  InlineToolCallStreamFilter,
   ToolCallAccumulator,
   type ToolCallDeltaChunk,
 } from "./agentTools.js";
@@ -727,6 +729,9 @@ export class MlxRuntime extends EventEmitter {
     let aborted = false;
     let finishReason: string | null = null;
     const toolAcc = new ToolCallAccumulator();
+    // Raw content including any inline <tool_call> blocks; `content` holds only what was shown.
+    let rawContent = "";
+    const toolFilter = options.tools?.length ? new InlineToolCallStreamFilter() : null;
 
     const finish = (): StreamCompletionResult => {
       const end = Date.now();
@@ -739,8 +744,8 @@ export class MlxRuntime extends EventEmitter {
       }
       let finalContent = content.trim();
       let toolCalls = toolAcc.finish();
-      if (toolCalls.length === 0 && options.tools?.length && finalContent.includes("<tool_call>")) {
-        const fallback = extractInlineToolCalls(finalContent);
+      if (toolCalls.length === 0 && options.tools?.length && rawContent.includes("<tool_call>")) {
+        const fallback = extractInlineToolCalls(rawContent.trim());
         if (fallback.toolCalls.length > 0) {
           finalContent = fallback.cleanedContent;
           toolCalls = fallback.toolCalls;
@@ -798,8 +803,19 @@ export class MlxRuntime extends EventEmitter {
         contentStarted = true;
         if (reasoningStart !== null) reasoningEnd ??= now;
       }
-      content += delta;
-      onChunk({ type: "content", delta });
+      rawContent += delta;
+      const visible = toolFilter ? toolFilter.push(delta) : delta;
+      if (!visible) return;
+      content += visible;
+      onChunk({ type: "content", delta: visible });
+    };
+    const flushContent = () => {
+      for (const piece of parser.flush()) handle(piece);
+      const tail = toolFilter?.flush();
+      if (tail) {
+        content += tail;
+        onChunk({ type: "content", delta: tail });
+      }
     };
 
     try {
@@ -808,7 +824,8 @@ export class MlxRuntime extends EventEmitter {
         headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
         body: JSON.stringify({
           model: "default_model",
-          messages: options.messages,
+          // mlx_lm.server is text-only; image parts become a short placeholder note.
+          messages: flattenImageParts(options.messages),
           stream: true,
           stream_options: { include_usage: true },
           temperature: options.temperature ?? 0.7,
@@ -876,11 +893,11 @@ export class MlxRuntime extends EventEmitter {
         }
         if (done) break;
       }
-      for (const piece of parser.flush()) handle(piece);
+      flushContent();
       if (!sawFinish) aborted = true;
     } catch (error) {
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
-        for (const piece of parser.flush()) handle(piece);
+        flushContent();
         aborted = true;
         return finish();
       }

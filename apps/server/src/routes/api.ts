@@ -9,21 +9,42 @@ import { pathToFileURL } from "node:url";
 import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import type {
-  AppSettings, ChatAttachment, ChatMessage, ChatStreamEvent, Conversation, GeneratedImage, HardwareProfile, ImageModelState,
-  ModelState, ServerEvent, StorageCleanupResult, StorageSummary,
+  AppSettings, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, Conversation, GeneratedImage, HardwareProfile,
+  ImageModelState, ModelRole, ModelState, ServerEvent, StorageCleanupResult, StorageSummary, ToolApprovalRequest,
 } from "@cloudless/shared";
 import type {
-  ChatCompletionInputMessage, CloudlessPaths, IImageRuntime, ILlamaRuntime, IModelManager, ISetupOrchestrator, IStorageManager,
-  StreamCompletionResult,
+  ChatCompletionInputMessage, ChatContentPart, CloudlessPaths, IBrowserPreviewController, IDeviceBridgeController, IImageRuntime,
+  ILlamaRuntime, IModelManager, ISetupOrchestrator, IStorageManager, StreamCompletionResult,
 } from "../engineTypes.js";
+import {
+  compactHistoryIfNeeded,
+  executeOrchestratorTool,
+  buildOrchestratorToolDefinitions,
+  ORCHESTRATOR_TOOL_NAMES,
+  SUMMARIZER_SYSTEM_PROMPT,
+  trimMessagesToContext,
+  type CompactionCache,
+  type OrchestratorDeps,
+  type ResolvedSubagentModel,
+} from "../runtime/agentOrchestrator.js";
 import {
   buildCapabilityGuidance,
   buildToolDefinitions,
   describeToolCall,
   executeAgentTool,
+  flattenImageParts,
   inlineLocalVisualImages,
+  messagesHaveImages,
   type AgentCapabilities,
+  type ApprovalDecision,
+  type ApprovalPrompt,
+  type ToolExecutionContext,
 } from "../runtime/agentTools.js";
+import {
+  DocumentExtractionError,
+  extractDocumentText,
+  MAX_DOCUMENT_BYTES,
+} from "../runtime/documentExtractor.js";
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
 import { routePrompt } from "../runtime/promptRouter.js";
 import type { CloudlessDatabase } from "../storage/database.js";
@@ -41,10 +62,21 @@ interface ApiDeps {
   storageManager?: IStorageManager & { deleteLegacyModelFile?: (id: string) => Promise<boolean> };
   webDistDir?: string;
   apiToken?: string;
+  /** Optional interactive browser preview (desktop Chromium bridge or static fallback). */
+  browserPreview?: IBrowserPreviewController;
+  /** Optional iOS Simulator / Android Emulator bridge. */
+  deviceBridge?: IDeviceBridgeController;
 }
 
 const version = process.env.CLOUDLESS_APP_VERSION || "1.0.1";
 const maxJsonBytes = 4 * 1024 * 1024;
+// Chat messages may carry vision images; document extraction carries the base64 file.
+const maxChatJsonBytes = 12 * 1024 * 1024;
+const maxExtractJsonBytes = Math.ceil(MAX_DOCUMENT_BYTES * 4 / 3) + 64 * 1024;
+const maxImageAttachmentBytes = 2 * 1024 * 1024;
+const maxTotalImageAttachmentBytes = 8 * 1024 * 1024;
+const imageDataUrlPattern = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+const approvalTimeoutMs = 5 * 60 * 1000;
 const maxSseBufferBytes = 8 * 1024 * 1024;
 const maxChatAttachments = 5;
 const maxChatAttachmentBytes = 250_000;
@@ -135,17 +167,23 @@ function object(value: unknown): JsonObject {
   return value as JsonObject;
 }
 
-async function readJson(req: IncomingMessage): Promise<JsonObject> {
+function bodyLimitFor(route: string): number {
+  if (route === "/api/attachments/extract") return maxExtractJsonBytes;
+  if (/^\/api\/conversations\/[^/]+\/messages$/.test(route)) return maxChatJsonBytes;
+  return maxJsonBytes;
+}
+
+async function readJson(req: IncomingMessage, limit = maxJsonBytes): Promise<JsonObject> {
   const type = req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase();
   if (type && type !== "application/json") throw new HttpError(415, "Use application/json.");
-  if (Number(req.headers["content-length"]) > maxJsonBytes) {
+  if (Number(req.headers["content-length"]) > limit) {
     throw new HttpError(413, "Request body is too large.");
   }
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maxJsonBytes) {
+    if (size > limit) {
       throw new HttpError(413, "Request body is too large.");
     }
     chunks.push(chunk);
@@ -166,26 +204,54 @@ function readAttachments(body: JsonObject): ChatAttachment[] | undefined {
   if (!Array.isArray(attachments) || attachments.length > maxChatAttachments) {
     throw new HttpError(400, "attachments must be an array of up to five files.");
   }
-  return attachments.map((item) => {
-    const { name, content, size, mimeType } = object(item);
-    if (typeof name !== "string" || !name.trim() || typeof content !== "string") {
-      throw new HttpError(400, "Each attachment needs a name and text content.");
-    }
-    if (size !== undefined && (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)) {
-      throw new HttpError(400, "Attachment size must be a non-negative integer.");
-    }
-    const bytes = Buffer.byteLength(content);
-    if (bytes > maxChatAttachmentBytes || (typeof size === "number" && size > maxChatAttachmentBytes)) {
-      throw new HttpError(400, "Each attachment must be at most 250 KB.");
+  let imageBytes = 0;
+  return attachments.map((item): ChatAttachment => {
+    const { name, content, size, mimeType, kind, dataUrl } = object(item);
+    if (kind !== undefined && kind !== "text" && kind !== "image" && kind !== "document") {
+      throw new HttpError(400, "Attachment kind must be text, image, or document.");
     }
     if (mimeType !== undefined && typeof mimeType !== "string") {
       throw new HttpError(400, "Attachment mimeType must be a string.");
     }
-    return { name, content, size: size ?? bytes, ...(mimeType === undefined ? {} : { mimeType }) };
+    if (typeof name !== "string" || !name.trim()) throw new HttpError(400, "Each attachment needs a name.");
+    if (size !== undefined && (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)) {
+      throw new HttpError(400, "Attachment size must be a non-negative integer.");
+    }
+    if (kind === "image") {
+      const match = typeof dataUrl === "string" ? imageDataUrlPattern.exec(dataUrl) : null;
+      if (!match) throw new HttpError(400, "Image attachments need a PNG, JPEG, or WebP base64 data URL.");
+      const decoded = Math.floor(match[2]!.length * 3 / 4) - (match[2]!.endsWith("==") ? 2 : match[2]!.endsWith("=") ? 1 : 0);
+      if (decoded > maxImageAttachmentBytes) throw new HttpError(400, "Each image must be at most 2 MB.");
+      imageBytes += decoded;
+      if (imageBytes > maxTotalImageAttachmentBytes) throw new HttpError(400, "Images in one message must total at most 8 MB.");
+      const caption = typeof content === "string" ? content.slice(0, 2_000) : "";
+      return { name, content: caption, size: decoded, mimeType: `image/${match[1]}`, kind: "image", dataUrl: dataUrl as string };
+    }
+    if (dataUrl !== undefined) throw new HttpError(400, "Only image attachments may include a dataUrl.");
+    if (typeof content !== "string") throw new HttpError(400, "Each attachment needs a name and text content.");
+    const bytes = Buffer.byteLength(content);
+    if (bytes > maxChatAttachmentBytes || (typeof size === "number" && size > maxChatAttachmentBytes)) {
+      throw new HttpError(400, "Each attachment must be at most 250 KB.");
+    }
+    return {
+      name, content, size: size ?? bytes,
+      ...(mimeType === undefined ? {} : { mimeType }),
+      ...(kind === undefined ? {} : { kind }),
+    };
   });
 }
 
-function promptContent({ content, attachments, images }: ChatMessage): string {
+/** Drops image data URLs from SSE echoes so one frame never carries megabytes of base64. */
+function withoutImageData(message: ChatMessage): ChatMessage {
+  if (!message.attachments?.some((file) => file.dataUrl)) return message;
+  return { ...message, attachments: message.attachments.map(({ dataUrl: _dataUrl, ...file }) => file) };
+}
+
+function escapeText(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function promptText({ content, attachments, images }: ChatMessage, includeImages: boolean): string {
   const parts: string[] = [];
   if (content) parts.push(content);
   if (images?.length) {
@@ -195,14 +261,28 @@ function promptContent({ content, attachments, images }: ChatMessage): string {
         .join("\n"),
     );
   }
-  if (attachments?.length) {
-    const escapeText = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-    parts.push(
-      ...attachments.map((file) =>
-        `<attached_file name="${escapeText(file.name).replaceAll('"', "&quot;")}">\n${escapeText(file.content)}\n</attached_file>`),
-    );
+  for (const file of attachments ?? []) {
+    const name = escapeText(file.name).replaceAll('"', "&quot;");
+    if (file.kind === "image") {
+      // Images go to the model as image parts on the latest turn; earlier ones are noted by name.
+      parts.push(includeImages ? `[Attached image: ${name}]` : `[Earlier image attachment: ${name}]`);
+      if (file.content.trim()) parts.push(file.content.trim());
+      continue;
+    }
+    parts.push(`<attached_file name="${name}">\n${escapeText(file.content)}\n</attached_file>`);
   }
   return parts.join("\n\n");
+}
+
+/** Plain text, or text plus image parts when this turn carries vision attachments. */
+function promptContent(message: ChatMessage, includeImages = false): string | ChatContentPart[] {
+  const text = promptText(message, includeImages);
+  const images = includeImages ? (message.attachments ?? []).filter((file) => file.kind === "image" && file.dataUrl) : [];
+  if (!images.length) return text;
+  return [
+    { type: "text", text },
+    ...images.map((file): ChatContentPart => ({ type: "image_url", image_url: { url: file.dataUrl! } })),
+  ];
 }
 
 function markdownInline(value: string): string {
@@ -312,58 +392,8 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "An unexpected error occurred.";
 }
 
-function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 3.5) + 8;
-}
-
-function clampToTokenBudget(text: string, maxTokens: number): string {
-  const maxChars = Math.max(256, Math.floor(Math.max(1, maxTokens - 8) * 3.5));
-  if (text.length <= maxChars) return text;
-  const notice = "\n\n[Truncated to fit the local model context window]";
-  return `${text.slice(0, Math.max(0, maxChars - notice.length)).trimEnd()}${notice}`;
-}
-
-function messageTokenCost(item: ChatCompletionInputMessage): number {
-  const textLen = item.content?.length ?? 0;
-  const toolsLen = item.tool_calls ? JSON.stringify(item.tool_calls).length : 0;
-  return estimateTokens("x".repeat(textLen + toolsLen));
-}
-
-function trimMessagesToContext(
-  messages: ChatCompletionInputMessage[],
-  contextLength: number,
-): ChatCompletionInputMessage[] {
-  const budget = Math.max(1024, Math.floor(contextLength * 0.75));
-  const system = messages[0]?.role === "system" ? messages[0] : undefined;
-  const body = system ? messages.slice(1) : messages;
-
-  let used = system ? messageTokenCost(system) : 0;
-  const kept: ChatCompletionInputMessage[] = [];
-  for (let i = body.length - 1; i >= 0; i--) {
-    const item = body[i]!;
-    const cost = messageTokenCost(item);
-    if (kept.length && used + cost > budget) break;
-    if (!kept.length && used + cost > budget) {
-      // Even a single prompt with large attachments must stay within the active context cap.
-      const remainingTokens = Math.max(256, budget - used);
-      const trimmedContent = clampToTokenBudget(item.content ?? "", remainingTokens);
-      kept.push({ ...item, content: trimmedContent });
-      used += estimateTokens(trimmedContent);
-      break;
-    }
-    kept.push(item);
-    used += cost;
-  }
-  // Never start the kept slice with an orphaned tool result or bare assistant reply.
-  while (kept.length > 0 && (kept.at(-1)?.role === "tool" || (kept.at(-1)?.role === "assistant" && !kept.at(-1)?.tool_calls?.length))) {
-    kept.pop();
-  }
-  kept.reverse();
-  return system ? [system, ...kept] : kept;
-}
-
 export function createApiServer({
-  db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, apiToken,
+  db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, apiToken, browserPreview, deviceBridge,
 }: ApiDeps): Server & {
   closeAll: () => Promise<void>;
   runStorageHygiene: (aggressive?: boolean) => Promise<StorageCleanupResult>;
@@ -376,7 +406,67 @@ export function createApiServer({
   const controllers = new Set<AbortController>();
   const conversationRuns = new Map<string, AbortController>();
   const visualFrames = new Map<string, { html: string; expiresAt: number }>();
+  const pendingApprovals = new Map<string, {
+    conversationId: string;
+    toolName: string;
+    settle: (decision: ApprovalDecision) => void;
+  }>();
+  /** Tools the user allowed for the rest of the session, per conversation. */
+  const sessionApprovals = new Map<string, Set<string>>();
+  const compactionCache = new Map<string, CompactionCache>();
   let closing = false;
+
+  /**
+   * Suspends a tool call until the user answers in the UI, the run is stopped, or five minutes
+   * pass. Stops and timeouts count as a denial. "allow_session" covers that tool for the rest of
+   * this conversation until the server restarts.
+   */
+  function requestApproval(
+    conversationId: string,
+    prompt: ApprovalPrompt,
+    signal: AbortSignal,
+    send: (event: ChatStreamEvent) => void,
+  ): Promise<ApprovalDecision> {
+    if (sessionApprovals.get(conversationId)?.has(prompt.toolName)) return Promise.resolve("allow_session");
+    if (signal.aborted || closing) return Promise.resolve("deny");
+    const approval: ToolApprovalRequest = {
+      id: `appr_${randomBytes(12).toString("hex")}`,
+      conversationId,
+      toolName: prompt.toolName,
+      label: prompt.label,
+      detail: prompt.detail,
+      risk: prompt.risk,
+    };
+    return new Promise<ApprovalDecision>((resolve) => {
+      let timer: NodeJS.Timeout | undefined;
+      const settle = (decision: ApprovalDecision) => {
+        if (!pendingApprovals.delete(approval.id)) return;
+        if (timer) clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        if (decision === "allow_session") {
+          const allowed = sessionApprovals.get(conversationId) ?? new Set<string>();
+          allowed.add(prompt.toolName);
+          sessionApprovals.set(conversationId, allowed);
+        }
+        send({ type: "approval_resolved", approvalId: approval.id, decision });
+        resolve(decision);
+      };
+      const onAbort = () => settle("deny");
+      pendingApprovals.set(approval.id, { conversationId, toolName: prompt.toolName, settle });
+      timer = setTimeout(() => settle("deny"), approvalTimeoutMs);
+      timer.unref();
+      signal.addEventListener("abort", onAbort, { once: true });
+      send({ type: "approval_required", approval });
+    });
+  }
+
+  function forgetConversationState(id: string): void {
+    sessionApprovals.delete(id);
+    compactionCache.delete(id);
+    for (const pending of [...pendingApprovals.values()]) {
+      if (pending.conversationId === id) pending.settle("deny");
+    }
+  }
 
   function pruneVisualFrames(now = Date.now()): void {
     for (const [id, entry] of visualFrames) {
@@ -390,7 +480,10 @@ export function createApiServer({
   }
 
   async function readBody(req: IncomingMessage): Promise<JsonObject> {
-    const body = await readJson(req);
+    let route = "/";
+    try { route = decodeURIComponent(new URL(req.url ?? "/", "http://127.0.0.1").pathname); }
+    catch { /* handle() already rejected malformed URLs */ }
+    const body = await readJson(req, bodyLimitFor(route));
     if (closing) throw new HttpError(503, "Cloudless is shutting down.");
     return body;
   }
@@ -450,6 +543,54 @@ export function createApiServer({
       throw new HttpError(409, model ? "Download this model before using it." : "Download a model before starting a chat.");
     }
     return { ...model, localPath: model.localPath };
+  }
+
+  function installedWithPath(): Array<ModelState & { localPath: string }> {
+    return modelManager.getInstalledModels()
+      .filter((m): m is ModelState & { localPath: string } => m.status === "installed" && Boolean(m.localPath));
+  }
+
+  function toResolved(m: ModelState & { localPath: string }): ResolvedSubagentModel {
+    return {
+      modelId: m.definition.id,
+      modelPath: m.localPath,
+      contextLength: effectiveContextLength(m.definition.contextLength, hardware.tier),
+      modelName: m.definition.displayName,
+      tier: m.definition.role,
+    };
+  }
+
+  /** Maps fast/balanced/smart to an installed model; falls back to the parent's own model. */
+  function resolveTierModel(tier: ModelRole | undefined, parent: ModelState & { localPath: string }): ResolvedSubagentModel {
+    const installed = installedWithPath();
+    const match = tier
+      ? installed.find((m) => m.recommendedRole === tier) ?? installed.find((m) => m.definition.role === tier && !m.definition.specialty)
+        ?? installed.find((m) => m.definition.role === tier)
+      : undefined;
+    return toResolved(match ?? parent);
+  }
+
+  /** Summarizes older turns with the Fast model when installed, else the loaded model, else the chat model. */
+  async function summarizeHistory(transcript: string, chatModel: ModelState & { localPath: string }, signal: AbortSignal): Promise<string> {
+    const installed = installedWithPath();
+    const activeId = runtime.getActiveModelId();
+    const chosen = installed.find((m) => m.recommendedRole === "fast") ?? installed.find((m) => m.definition.role === "fast")
+      ?? installed.find((m) => m.definition.id === activeId) ?? chatModel;
+    const target = toResolved(chosen);
+    const result = await useRuntime(() => runtime.streamChatCompletion({
+      modelId: target.modelId,
+      modelPath: target.modelPath,
+      contextLength: target.contextLength,
+      messages: [
+        { role: "system", content: SUMMARIZER_SYSTEM_PROMPT },
+        { role: "user", content: `Summarize this conversation history:\n\n${transcript}` },
+      ],
+      temperature: 0.2,
+      enableThinking: false,
+      signal,
+    }, () => {}), signal);
+    if (result.aborted) throw new Error("Summary was interrupted.");
+    return result.content;
   }
 
   function getConversation(id: string): Conversation {
@@ -597,8 +738,12 @@ export function createApiServer({
     }
     const promptInput = anchor?.content ?? input;
     const promptAttachments = anchor ? anchor.attachments : attachments;
-    const retryImage = mode === "auto" && anchor
-      ? retryHistory.slice(anchorIndex + 1).findLast((message) => message.role === "assistant")?.images?.[0] : undefined;
+    // Regenerate as a standalone image only when the previous reply was just an image. A chat or
+    // HTML reply that also called generate_image must regenerate as a chat turn.
+    const previousReply = anchor
+      ? retryHistory.slice(anchorIndex + 1).findLast((message) => message.role === "assistant") : undefined;
+    const retryImage = mode === "auto" && previousReply && !previousReply.content.trim() && (previousReply.images?.length ?? 0) > 0
+      ? previousReply.images![0] : undefined;
     const priorHistory = anchor
       ? history.slice(0, anchorIndex)
       : editIndex !== -1
@@ -664,7 +809,7 @@ export function createApiServer({
     try {
       startSse(res);
       trackStream(res);
-      send({ type: "user_message", message: userMessage });
+      send({ type: "user_message", message: withoutImageData(userMessage) });
       if (imagePrompt !== undefined && imageRuntime) {
         const result = await useRuntime(async () => {
           const image = await imageRuntime.generateImage({
@@ -703,18 +848,64 @@ export function createApiServer({
         imageAvailable: Boolean(imageRuntime),
         webAccessEnabled: settings.webAccessEnabled !== false,
         workspacePath: conversation.workspacePath ?? null,
+        browserPreviewAvailable: Boolean(browserPreview),
+        deviceBridgeAvailable: Boolean(deviceBridge),
+        subagentsAvailable: true,
       };
-      const tools = buildToolDefinitions(caps);
-      const rawMessages: ChatCompletionInputMessage[] = savedMessages
-        .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length))
-        .map((message) => ({ role: message.role, content: promptContent(message) }));
+      const tools = [...buildToolDefinitions(caps), ...buildOrchestratorToolDefinitions()];
+      const historyMessages = savedMessages
+        .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length));
+      const latestUserIndex = historyMessages.findLastIndex((message) => message.role === "user");
+      let rawMessages: ChatCompletionInputMessage[] = historyMessages
+        .map((message, index) => ({ role: message.role, content: promptContent(message, index === latestUserIndex) }));
+      const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}`);
       const systemPrompt = [routed.systemGuidance, buildCapabilityGuidance(caps), settings.systemPrompt]
         .map((s) => s.trim())
         .filter(Boolean)
         .join("\n\n");
       if (systemPrompt) rawMessages.unshift({ role: "system", content: systemPrompt });
+      try {
+        const compaction = await compactHistoryIfNeeded({
+          messages: rawMessages,
+          keys: historyKeys,
+          contextLength,
+          cache: compactionCache.get(id),
+          summarize: (transcript) => summarizeHistory(transcript, model, signal),
+        });
+        rawMessages = compaction.messages;
+        if (compaction.cache) compactionCache.set(id, compaction.cache);
+        else compactionCache.delete(id);
+        if (compaction.compacted) send({ type: "context_compacted", ...compaction.compacted });
+      } catch {
+        // A failed summary falls back to plain trimming; the turn still runs.
+        if (signal.aborted) throw new Error("Stopped.");
+      }
       let loopMessages = trimMessagesToContext(rawMessages, contextLength);
       const generatedImages: GeneratedImage[] = [];
+      const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {
+        imageRuntime,
+        browserPreview,
+        deviceBridge,
+        signal,
+        generatedImages,
+        previewState: {},
+        requestApproval: (prompt) => requestApproval(id, prompt, signal, send),
+        runExclusive: (run) => useRuntime(run, signal),
+        onPreviewUpdated: (snapshot: BrowserPreviewSnapshot) => send({ type: "preview_updated", snapshot }),
+        onImageStatus: (status) => send({ type: "image_status", ...status }),
+        onImageGenerated: (image) => send({ type: "image_generated", image }),
+      };
+      const orchestrator: OrchestratorDeps = {
+        runtime,
+        useRuntime,
+        resolveModel: (tier) => resolveTierModel(tier, model),
+        activeModelId: () => runtime.getActiveModelId(),
+        parentModelId: modelId,
+        caps,
+        toolContext,
+        emit: send,
+        temperature: settings.temperature,
+      };
       const MAX_TOOL_ROUNDS = 6;
       let lastTps: number | null = null;
       let totalReasoningMs: number | null = null;
@@ -733,14 +924,16 @@ export function createApiServer({
             roundContentPrefix = partialContent.endsWith("\n") ? "\n" : "\n\n";
           }
           let emittedPrefix = false;
-          const roundResult = await useRuntime(() => runtime.streamChatCompletion({
+          let streamedThisRound = false;
+          const runRound = (messages: ChatCompletionInputMessage[]) => runtime.streamChatCompletion({
             modelId, modelPath: model.localPath, contextLength,
-            messages: loopMessages,
+            messages,
             ...(roundTools ? { tools: roundTools } : {}),
             temperature: settings.temperature, enableThinking, signal,
             onModelLoading: () => send({ type: "model_loading", modelId, modelName: model.definition.displayName }),
             onModelReady: () => send({ type: "model_ready", modelId }),
           }, (chunk) => {
+            streamedThisRound = true;
             if (chunk.type === "reasoning") {
               partialReasoning += chunk.delta;
               reasoningStart ??= Date.now();
@@ -755,7 +948,17 @@ export function createApiServer({
               if (reasoningStart !== undefined) reasoningEnd ??= Date.now();
               send({ type: "content_delta", delta: chunk.delta });
             }
-          }), signal);
+          });
+          const roundResult = await useRuntime(async () => {
+            try {
+              return await runRound(loopMessages);
+            } catch (error) {
+              // Engines without vision support reject image parts. Retry once as text.
+              if (streamedThisRound || signal.aborted || !messagesHaveImages(loopMessages)) throw error;
+              loopMessages = flattenImageParts(loopMessages);
+              return runRound(loopMessages);
+            }
+          }, signal);
 
           if (roundResult.tokensPerSecond !== null) lastTps = roundResult.tokensPerSecond;
           if (roundResult.reasoningDurationMs !== null) {
@@ -796,14 +999,9 @@ export function createApiServer({
               label: desc.label,
               ...(desc.detail ? { detail: desc.detail } : {}),
             });
-            const outcome = await executeAgentTool(call, {
-              caps,
-              imageRuntime,
-              signal,
-              generatedImages,
-              onImageStatus: (status) => send({ type: "image_status", ...status }),
-              onImageGenerated: (image) => send({ type: "image_generated", image }),
-            });
+            const outcome = ORCHESTRATOR_TOOL_NAMES.has(call.name)
+              ? await executeOrchestratorTool(call, orchestrator, 0)
+              : await executeAgentTool(call, { ...toolContext, caps });
             send({
               type: "tool_result",
               id: call.id,
@@ -1023,6 +1221,117 @@ export function createApiServer({
     return json(res, await applyWorkspaceEdit(workspacePath, path, content));
   }
 
+  async function extractAttachment(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const body = await readBody(req);
+    const name = optionalString(body, "name")?.trim();
+    const mimeType = optionalString(body, "mimeType");
+    const base64 = optionalString(body, "base64");
+    if (!name) throw new HttpError(400, "name is required.");
+    if (!base64) throw new HttpError(400, "base64 is required.");
+    const clean = base64.replace(/^data:[^;,]*;base64,/, "").replace(/\s+/g, "");
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) throw new HttpError(400, "base64 is not valid.");
+    const data = Buffer.from(clean, "base64");
+    if (!data.byteLength) throw new HttpError(400, "The file is empty.");
+    if (data.byteLength > MAX_DOCUMENT_BYTES) throw new HttpError(413, "Documents must be at most 10 MB.");
+    let content: string;
+    try {
+      ({ content } = extractDocumentText({ name, ...(mimeType ? { mimeType } : {}), data }));
+    } catch (error) {
+      if (error instanceof DocumentExtractionError) throw new HttpError(422, error.message);
+      throw new HttpError(422, "Cloudless could not read this document.");
+    }
+    // The result is sent back as a chat attachment, which is capped at 250 KB of UTF-8.
+    const notice = "\n\n[Truncated to fit the attachment limit]";
+    if (Buffer.byteLength(content, "utf8") > maxChatAttachmentBytes) {
+      let end = Math.min(content.length, maxChatAttachmentBytes);
+      const room = maxChatAttachmentBytes - Buffer.byteLength(notice, "utf8");
+      while (end > 0 && Buffer.byteLength(content.slice(0, end), "utf8") > room) end = Math.floor(end * 0.95);
+      content = `${content.slice(0, end).trimEnd()}${notice}`;
+    }
+    return json(res, { name, size: Buffer.byteLength(content, "utf8"), content, kind: "document", mimeType: "text/plain" });
+  }
+
+  function controllerError(error: unknown): never {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(400, errorMessage(error));
+  }
+
+  function numberField(body: JsonObject, key: string): number {
+    const value = body[key];
+    if (typeof value !== "number" || !Number.isFinite(value)) throw new HttpError(400, `${key} must be a number.`);
+    return value;
+  }
+
+  function stringField(body: JsonObject, key: string): string {
+    const value = optionalString(body, key);
+    if (value === undefined || !value.trim()) throw new HttpError(400, `${key} is required.`);
+    return value;
+  }
+
+  async function previewRoute(req: IncomingMessage, res: ServerResponse, action: string): Promise<void> {
+    const body = await readBody(req);
+    if (!browserPreview) throw new HttpError(503, "The interactive preview is not available.");
+    const preview = browserPreview;
+    try {
+      switch (action) {
+        case "open": {
+          const url = optionalString(body, "url");
+          const html = optionalString(body, "html");
+          const width = body.width === undefined ? undefined : numberField(body, "width");
+          const height = body.height === undefined ? undefined : numberField(body, "height");
+          return json(res, await preview.open({
+            ...(url === undefined ? {} : { url }), ...(html === undefined ? {} : { html }), width, height,
+          }));
+        }
+        case "snapshot": return json(res, await preview.snapshot());
+        case "click": return json(res, await preview.click(stringField(body, "selector")));
+        case "type": {
+          const text = optionalString(body, "text");
+          if (text === undefined) throw new HttpError(400, "text is required.");
+          return json(res, await preview.type(stringField(body, "selector"), text, optionalBoolean(body, "clear") ?? true));
+        }
+        case "evaluate": return json(res, await preview.evaluate(stringField(body, "expression")));
+        case "resize": return json(res, await preview.resize(numberField(body, "width"), numberField(body, "height")));
+        case "reload": return json(res, await preview.reload());
+        default: throw new HttpError(404, "Not found.");
+      }
+    } catch (error) {
+      controllerError(error);
+    }
+  }
+
+  async function deviceRoute(req: IncomingMessage, res: ServerResponse, action: string): Promise<void> {
+    const body = action ? await readBody(req) : {};
+    if (!deviceBridge) throw new HttpError(503, "No simulator or emulator bridge is available.");
+    const devices = deviceBridge;
+    try {
+      switch (action) {
+        case "": return json(res, await devices.listDevices());
+        case "boot": {
+          const id = stringField(body, "deviceId");
+          return json(res, { ok: true, device: (await devices.boot(id)) ?? null });
+        }
+        case "shutdown": await devices.shutdown(stringField(body, "deviceId")); return json(res, { ok: true });
+        case "screenshot": return json(res, await devices.screenshot(stringField(body, "deviceId")));
+        case "open-url":
+          await devices.openUrl(stringField(body, "deviceId"), stringField(body, "url"));
+          return json(res, { ok: true });
+        case "tap":
+          await devices.tap(stringField(body, "deviceId"), numberField(body, "x"), numberField(body, "y"));
+          return json(res, { ok: true });
+        case "input": {
+          const text = optionalString(body, "text");
+          if (text === undefined) throw new HttpError(400, "text is required.");
+          await devices.inputText(stringField(body, "deviceId"), text);
+          return json(res, { ok: true });
+        }
+        default: throw new HttpError(404, "Not found.");
+      }
+    } catch (error) {
+      controllerError(error);
+    }
+  }
+
   async function serveImage(res: ServerResponse, id: string, headOnly: boolean): Promise<void> {
     const path = imageRuntime?.getImagePath(id);
     if (!path) throw new HttpError(404, "Image not found.");
@@ -1048,7 +1357,6 @@ export function createApiServer({
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     applyCors(req, res, !webDistDir);
     if (closing) throw new HttpError(503, "Cloudless is shutting down.");
-    if (Number(req.headers["content-length"]) > maxJsonBytes) throw new HttpError(413, "Request body is too large.");
     if (req.method === "OPTIONS") {
       res.writeHead(204).end();
       return;
@@ -1061,6 +1369,7 @@ export function createApiServer({
     } catch {
       throw new HttpError(400, "Malformed URL.");
     }
+    if (Number(req.headers["content-length"]) > bodyLimitFor(route)) throw new HttpError(413, "Request body is too large.");
     const method = req.method;
     if (requiredApiToken && (route === "/api" || route.startsWith("/api/"))) {
       if (!validApiToken(req, requiredApiToken)) {
@@ -1080,6 +1389,31 @@ export function createApiServer({
       const inlinedHtml = await inlineLocalVisualImages(html, imageRuntime);
       visualFrames.set(id, { html: inlinedHtml, expiresAt: now + visualFrameTtlMs });
       return json(res, { id, url: `/visual-frame/${id}` }, 201);
+    }
+    if (route === "/api/visual-frame/inline" && method === "POST") {
+      // Lets downloaded HTML files embed generated images so they work offline.
+      const html = optionalString(await readBody(req), "html");
+      if (!html || !html.trim()) throw new HttpError(400, "html is required.");
+      if (Buffer.byteLength(html, "utf8") > maxVisualFrameBytes) throw new HttpError(413, "HTML is too large.");
+      return json(res, { html: await inlineLocalVisualImages(html, imageRuntime) });
+    }
+    if (route === "/api/attachments/extract" && method === "POST") return extractAttachment(req, res);
+    if (route.startsWith("/api/preview/") && method === "POST") return previewRoute(req, res, route.slice("/api/preview/".length));
+    if ((route === "/api/devices" && method === "GET") || (route.startsWith("/api/devices/") && method === "POST")) {
+      return deviceRoute(req, res, route === "/api/devices" ? "" : route.slice("/api/devices/".length));
+    }
+    const approvalRoute = /^\/api\/conversations\/([^/]+)\/approvals\/([^/]+)$/.exec(route);
+    if (approvalRoute?.[1] && approvalRoute[2] && method === "POST") {
+      const decision = optionalString(await readBody(req), "decision");
+      if (decision !== "allow" && decision !== "allow_session" && decision !== "deny") {
+        throw new HttpError(400, "decision must be allow, allow_session, or deny.");
+      }
+      const pending = pendingApprovals.get(approvalRoute[2]);
+      if (!pending || pending.conversationId !== approvalRoute[1]) {
+        throw new HttpError(404, "This approval is no longer waiting.");
+      }
+      pending.settle(decision);
+      return json(res, { ok: true, decision });
     }
     const visualFrameRoute = /^\/visual-frame\/([a-f0-9]{32})$/.exec(route);
     if (visualFrameRoute?.[1] && (method === "GET" || method === "HEAD")) {
@@ -1241,6 +1575,7 @@ export function createApiServer({
         if (method === "DELETE") {
           getConversation(id);
           conversationRuns.get(id)?.abort();
+          forgetConversationState(id);
           const imageIds = imageRuntime
             ? new Set(db.listMessages(id).flatMap((message) => message.images?.map((image) => image.id) ?? []))
             : new Set<string>();
@@ -1354,6 +1689,7 @@ export function createApiServer({
     runStorageHygiene,
     async closeAll() {
       closing = true;
+      for (const pending of [...pendingApprovals.values()]) pending.settle("deny");
       stopEventBroadcasts();
       eventClients.clear();
       for (const controller of controllers) controller.abort();

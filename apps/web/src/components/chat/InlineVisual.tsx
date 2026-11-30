@@ -14,7 +14,7 @@ import { useOpenInWorkbench } from "~/components/workbench/context";
 import { Dialog, DialogClose, DialogPopup, DialogTitle } from "~/components/ui/dialog";
 import { Segmented } from "~/components/ui/segmented";
 import { blockKind, lineCount, visualTitle } from "~/lib/artifacts";
-import { safeFileName, saveFile } from "~/lib/download";
+import { safeFileName, saveFile, saveHtmlFile } from "~/lib/download";
 import { currentFrameTheme } from "~/lib/frameTheme";
 import { buildStandaloneDocument, standaloneSvg } from "~/lib/visualFrame";
 
@@ -34,7 +34,8 @@ export function downloadVisual(code: string, kind: "viz" | "html" | "svg", title
   if (kind === "svg") {
     saveFile(`${stem}.svg`, standaloneSvg(code, currentFrameTheme()), "image/svg+xml");
   } else {
-    saveFile(`${stem}.html`, buildStandaloneDocument(code, { kind, title }), "text/html");
+    // Pictures the page borrows from this app are folded in first, so the file opens anywhere.
+    void saveHtmlFile(`${stem}.html`, buildStandaloneDocument(code, { kind, title }));
   }
 }
 

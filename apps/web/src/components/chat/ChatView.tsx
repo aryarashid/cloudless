@@ -18,8 +18,8 @@ import {
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
-import type { ChatSession } from "~/lib/chatStore";
-import { isLocalMessage } from "~/lib/chatStore";
+import type { ApprovalDecision, ChatSession } from "~/lib/chatStore";
+import { isLocalMessage, resolveApproval, sendQueued, takeQueued } from "~/lib/chatStore";
 import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { findModel, isAutoModel, modelLabel } from "~/lib/models";
 import { cn } from "~/lib/utils";
@@ -212,9 +212,9 @@ function DropOverlay({ visible }: { visible: boolean }) {
           <FilePlus2Icon className="size-5.5" />
         </span>
         <div>
-          <p className="font-medium text-[0.9375rem] text-foreground">Drop text or code files to attach</p>
+          <p className="font-medium text-[0.9375rem] text-foreground">Drop files to attach</p>
           <p className="mt-0.5 text-muted-foreground text-xs">
-            Up to {MAX_ATTACHMENTS} files, 250 KB each
+            Text, code, pictures, PDF, Word and Excel. Up to {MAX_ATTACHMENTS} files.
           </p>
         </div>
       </div>
@@ -355,6 +355,12 @@ export function ChatView({
 
   const lastMessage = messages.at(-1);
 
+  const decideApproval = useCallback(
+    (approvalId: string, decision: ApprovalDecision): Promise<void> =>
+      conversationId ? resolveApproval(conversationId, approvalId, decision) : Promise.resolve(),
+    [conversationId],
+  );
+
   // A message the person sends is shown at once under a temporary id, then swapped for the saved
   // one. Keep aliases in state updated in a layout effect (never mutating refs during render) and
   // reset when switching conversations.
@@ -447,6 +453,7 @@ export function ChatView({
                       isLast={message === lastMessage && !streaming}
                       message={message}
                       modelName={message.role === "assistant" ? nameFor(message) : null}
+                      notes={message.role === "assistant" ? session.turnNotes[message.id] : undefined}
                       onEdit={message.role === "user" && !streaming ? onEditMessage : undefined}
                       onRegenerate={
                         message === lastMessage && message.role === "assistant" && !streaming
@@ -460,6 +467,7 @@ export function ChatView({
                   <li className="animate-message [animation-delay:70ms]">
                     <StreamingBubble
                       modelName={streamModel ? modelLabel(streamModel) : null}
+                      onDecideApproval={decideApproval}
                       stream={stream}
                     />
                   </li>
@@ -511,8 +519,13 @@ export function ChatView({
           imageAvailable={imageAvailable}
           modelSelector={modelSelector}
           onSend={onSend}
+          onSendQueued={() => {
+            if (conversationId) sendQueued(conversationId);
+          }}
           onStop={onStop}
+          onTakeQueued={() => (conversationId ? takeQueued(conversationId) : null)}
           placeholder={empty ? "Ask anything" : "Reply"}
+          queued={session.queued}
           ref={composer}
           stopping={stream?.stopping}
           streaming={streaming}
