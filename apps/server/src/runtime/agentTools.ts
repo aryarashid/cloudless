@@ -2222,6 +2222,32 @@ async function executeAgentToolInner(
     return verifyWorkspaceRoot(approved);
   };
 
+  const isExternalUrl = (raw: string): boolean => {
+    try {
+      const host = new URL(raw).hostname.toLowerCase();
+      return host !== "localhost" && host !== "127.0.0.1" && host !== "[::1]" && host !== "::1";
+    } catch {
+      return true;
+    }
+  };
+  const needsWebEgressApproval = () => Boolean((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.());
+  const requireExternalUrlApproval = async (url: string, label: string): Promise<ToolExecutionOutcome | null> => {
+    if (!isExternalUrl(url)) return null;
+    if (redactSecrets(url).redactedCount > 0) {
+      throw new Error("Refused to open a URL that contains a secret or credential.");
+    }
+    if (!needsWebEgressApproval()) return null;
+    const allowed = await approve({
+      toolName: call.name,
+      label,
+      detail: url,
+      risk: "write",
+      oneTime: true,
+    });
+    if (!allowed) return denied(label);
+    if (ctx.signal.aborted) throw new Error("Stopped.");
+    return null;
+  };
   const preview = () => {
     if (!ctx.caps.browserPreviewAvailable || !ctx.browserPreview) {
       throw new Error("The interactive browser preview is not available.");
@@ -2489,6 +2515,10 @@ async function executeAgentToolInner(
         const html = str("html");
         if (!url && !html.trim()) throw new Error("url or html is required.");
         if (html.trim() && isPlaceholderHtml(html)) throw new Error(PLACEHOLDER_HTML_ERROR);
+        if (!html.trim() && url) {
+          const blocked = await requireExternalUrlApproval(url, "Open web page in preview");
+          if (blocked) return blocked;
+        }
         const { controller, options } = await browser();
         const snapshot = await controller.open({
           ...(html.trim() ? { html } : { url }),
@@ -2497,6 +2527,8 @@ async function executeAgentToolInner(
           // Agents never get the user's direct-navigation privileges.
           userInitiated: false,
           ...options,
+          // Keep model-authored HTML offline when egress approval is active so inline tags/fetch cannot exfiltrate.
+          ...(html.trim() && needsWebEgressApproval() ? { allowExternalNetwork: false } : {}),
         });
         if (!html.trim() && url) ctx.onUntrustedContentLoaded?.();
         return previewOutcome(snapshot);
@@ -2532,8 +2564,21 @@ async function executeAgentToolInner(
         const expression = str("expression").trim();
         if (!expression) throw new Error("expression is required.");
         const expectedSessionId = requireSessionId();
-        const { controller, options } = await browser();
+        const { controller, allowExternalNetwork, options } = await browser();
+        if (allowExternalNetwork && needsWebEgressApproval()) {
+          const label = "Run script in online preview";
+          const allowed = await approve({
+            toolName: call.name,
+            label,
+            detail: expression.slice(0, 400),
+            risk: "write",
+            oneTime: true,
+          });
+          if (!allowed) return denied(label);
+          if (ctx.signal.aborted) throw new Error("Stopped.");
+        }
         const { value } = await controller.evaluate(expression, { expectedSessionId, ...options });
+        ctx.onUntrustedContentLoaded?.();
         let rendered: string;
         try {
           rendered = JSON.stringify(value) ?? "undefined";
@@ -2586,6 +2631,8 @@ async function executeAgentToolInner(
         const id = deviceId();
         const url = str("url").trim();
         if (!url) throw new Error("url is required.");
+        const blocked = await requireExternalUrlApproval(url, "Open URL on device");
+        if (blocked) return blocked;
         await devices().openUrl(id, url, deviceOptions());
         return { ok: true, summary: "Opened URL", content: JSON.stringify({ ok: true, deviceId: id, url }) };
       }
