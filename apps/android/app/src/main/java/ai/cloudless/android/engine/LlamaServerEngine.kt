@@ -3,11 +3,15 @@ package ai.cloudless.android.engine
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import ai.cloudless.android.models.MobileModelDefinition
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -21,6 +25,7 @@ import java.io.InputStreamReader
 import java.io.BufferedReader
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class InferenceTurn(val role: String, val content: String)
 
@@ -254,82 +259,81 @@ class LlamaServerEngine(
             .put("chat_template_kwargs", JSONObject().put("enable_thinking", enableThinking))
         val bodyBytes = payload.toString().toByteArray(Charsets.UTF_8)
 
+        currentCoroutineContext().ensureActive()
         LocalSocket(LocalSocket.SOCKET_STREAM).use { sock ->
-            val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
-                if (cause != null) {
+            withCancellableClose(
+                closeOnCancel = {
                     runCatching { sock.shutdownInput() }
                     runCatching { sock.close() }
                 }
-            }
-            try {
-            sock.soTimeout = 120_000
-            sock.connect(LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+            ) {
+                sock.soTimeout = 120_000
+                sock.connect(LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
 
-            val headers = buildString {
-                append("POST /v1/chat/completions HTTP/1.1\r\n")
-                append("Host: localhost\r\n")
-                append("Authorization: Bearer ").append(bearerToken).append("\r\n")
-                append("Content-Type: application/json\r\n")
-                append("Accept: text/event-stream\r\n")
-                append("Content-Length: ").append(bodyBytes.size).append("\r\n")
-                append("Connection: close\r\n\r\n")
-            }
-            sock.outputStream.write(headers.toByteArray(Charsets.US_ASCII))
-            sock.outputStream.write(bodyBytes)
-            sock.outputStream.flush()
-
-            val input = BufferedInputStream(sock.inputStream)
-            val statusLine = readAsciiLine(input)
-                ?: throw IllegalStateException("Local inference server closed connection without a response.")
-            val statusCode = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 500
-            var chunked = false
-            while (true) {
-                val h = readAsciiLine(input) ?: break
-                if (h.isEmpty()) break
-                if (h.startsWith("Transfer-Encoding:", ignoreCase = true) && h.contains("chunked", ignoreCase = true)) {
-                    chunked = true
+                val headers = buildString {
+                    append("POST /v1/chat/completions HTTP/1.1\r\n")
+                    append("Host: localhost\r\n")
+                    append("Authorization: Bearer ").append(bearerToken).append("\r\n")
+                    append("Content-Type: application/json\r\n")
+                    append("Accept: text/event-stream\r\n")
+                    append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+                    append("Connection: close\r\n\r\n")
                 }
-            }
-            if (statusCode !in 200..299) {
-                throw IllegalStateException("Local inference server returned HTTP $statusCode.")
-            }
+                sock.outputStream.write(headers.toByteArray(Charsets.US_ASCII))
+                sock.outputStream.write(bodyBytes)
+                sock.outputStream.flush()
 
-            val bodyStream: InputStream = if (chunked) ChunkedInputStream(input) else input
-            val startedMs = System.currentTimeMillis()
-            var tokenCount = 0
-            var receivedDone = false
-
-            BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8)).use { reader ->
+                val input = BufferedInputStream(sock.inputStream)
+                val statusLine = readAsciiLine(input)
+                    ?: throw IllegalStateException("Local inference server closed connection without a response.")
+                val statusCode = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 500
+                var chunked = false
                 while (true) {
-                    currentCoroutineContext().ensureActive()
-                    val line = reader.readLine() ?: break
-                    if (!line.startsWith("data: ")) continue
-                    val data = line.removePrefix("data: ").trim()
-                    if (data == "[DONE]") {
-                        receivedDone = true
-                        break
-                    }
-                    val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
-                    obj.optJSONObject("error")?.let { errObj ->
-                        val msg = errObj.optString("message", "Local inference reported an error.")
-                        throw IllegalStateException(msg)
-                    }
-                    val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
-                    val content = delta.optString("content", "")
-                    val reasoning = delta.optString("reasoning_content", "")
-                        .ifEmpty { delta.optString("reasoning", "") }
-                    if (content.isNotEmpty() || reasoning.isNotEmpty()) {
-                        tokenCount += 1
-                        val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.05)
-                        onChunk(InferenceChunk(content, reasoning, tokenCount / elapsedSec))
+                    val h = readAsciiLine(input) ?: break
+                    if (h.isEmpty()) break
+                    if (h.startsWith("Transfer-Encoding:", ignoreCase = true) && h.contains("chunked", ignoreCase = true)) {
+                        chunked = true
                     }
                 }
-            }
-            if (!receivedDone) {
-                throw IllegalStateException("Local inference stream ended unexpectedly before finishing.")
-            }
-            } finally {
-                cancelHandle.dispose()
+                if (statusCode !in 200..299) {
+                    throw IllegalStateException("Local inference server returned HTTP $statusCode.")
+                }
+
+                val bodyStream: InputStream = if (chunked) ChunkedInputStream(input) else input
+                val startedMs = System.currentTimeMillis()
+                var tokenCount = 0
+                var receivedDone = false
+
+                BufferedReader(InputStreamReader(bodyStream, Charsets.UTF_8)).use { reader ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val line = reader.readLine() ?: break
+                        if (!line.startsWith("data: ")) continue
+                        val data = line.removePrefix("data: ").trim()
+                        if (data == "[DONE]") {
+                            receivedDone = true
+                            break
+                        }
+                        val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                        obj.optJSONObject("error")?.let { errObj ->
+                            val msg = errObj.optString("message", "Local inference reported an error.")
+                            throw IllegalStateException(msg)
+                        }
+                        val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
+                        val content = delta.optString("content", "")
+                        val reasoning = delta.optString("reasoning_content", "")
+                            .ifEmpty { delta.optString("reasoning", "") }
+                        if (content.isNotEmpty() || reasoning.isNotEmpty()) {
+                            tokenCount += 1
+                            val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.05)
+                            onChunk(InferenceChunk(content, reasoning, tokenCount / elapsedSec))
+                        }
+                    }
+                }
+                currentCoroutineContext().ensureActive()
+                if (!receivedDone) {
+                    throw IllegalStateException("Local inference stream ended unexpectedly before finishing.")
+                }
             }
         }
     }
@@ -401,5 +405,36 @@ class LlamaServerEngine(
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
         return bytes.joinToString("") { "%02x".format(it) }
+    }
+}
+
+/**
+ * Runs a blocking I/O [block] and invokes [closeOnCancel] as soon as coroutine cancellation starts,
+ * rather than waiting for the blocked read to unwind first.
+ */
+internal suspend fun <T> withCancellableClose(
+    closeOnCancel: () -> Unit,
+    block: suspend CoroutineScope.() -> T
+): T = coroutineScope {
+    val finished = AtomicBoolean(false)
+    val cancelWatcher = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+        try {
+            awaitCancellation()
+        } finally {
+            if (!finished.get()) {
+                runCatching { closeOnCancel() }
+            }
+        }
+    }
+    try {
+        val result = withContext(Dispatchers.IO) { block() }
+        currentCoroutineContext().ensureActive()
+        result
+    } catch (t: Throwable) {
+        currentCoroutineContext().ensureActive()
+        throw t
+    } finally {
+        finished.set(true)
+        cancelWatcher.cancel()
     }
 }

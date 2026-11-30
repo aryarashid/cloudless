@@ -295,23 +295,55 @@ private fun BarCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.ui
     }
 }
 
+internal data class DonutSlice(
+    val colorIndex: Int,
+    val startAngle: Float,
+    val sweepAngle: Float
+)
+
+internal fun computeDonutSlices(values: List<Double>): List<DonutSlice> {
+    val sanitized = values.map { if (it.isFinite() && it > 0.0) it else 0.0 }
+    val total = sanitized.sum()
+    if (total <= 0.0 || !total.isFinite()) return emptyList()
+    val positiveCount = sanitized.count { it > 0.0 }
+    var startAngle = -90f
+    val slices = ArrayList<DonutSlice>(positiveCount)
+    sanitized.forEachIndexed { index, value ->
+        if (value <= 0.0) return@forEachIndexed
+        val rawSweep = (value / total * 360.0).toFloat()
+        val gap = if (positiveCount > 1 && rawSweep > 3f) 2f else 0f
+        val sweep = (rawSweep - gap).coerceAtLeast(minOf(rawSweep, 1f))
+        slices += DonutSlice(colorIndex = index, startAngle = startAngle, sweepAngle = sweep)
+        startAngle += rawSweep
+    }
+    return slices
+}
+
 @Composable
 private fun DonutCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.ui.graphics.Color>) {
+    val palette = LocalCloudlessPalette.current
     val vals = spec.series.firstOrNull()?.values ?: emptyList()
-    val total = max(1.0, vals.sumOf { max(0.0, it) })
+    val slices = computeDonutSlices(vals)
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.size(150.dp)) {
-            var startAngle = -90f
-            vals.forEachIndexed { i, v ->
-                val sweep = (max(0.0, v) / total * 360.0).toFloat()
+            if (slices.isEmpty()) {
                 drawArc(
-                    color = colors[i % colors.size],
-                    startAngle = startAngle,
-                    sweepAngle = (sweep - 2f).coerceAtLeast(1f),
+                    color = palette.hairline,
+                    startAngle = 0f,
+                    sweepAngle = 360f,
                     useCenter = false,
                     style = Stroke(width = 34f, cap = StrokeCap.Butt)
                 )
-                startAngle += sweep
+            } else {
+                slices.forEach { slice ->
+                    drawArc(
+                        color = colors[slice.colorIndex % colors.size],
+                        startAngle = slice.startAngle,
+                        sweepAngle = slice.sweepAngle,
+                        useCenter = false,
+                        style = Stroke(width = 34f, cap = StrokeCap.Butt)
+                    )
+                }
             }
         }
     }
