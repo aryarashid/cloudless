@@ -18,8 +18,9 @@ import {
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
-import type { ChatSession } from "~/lib/chatStore";
-import { isLocalMessage } from "~/lib/chatStore";
+import type { ApprovalDecision, ChatSession } from "~/lib/chatStore";
+import { isLocalMessage, resolveApproval, sendQueued, takeQueued } from "~/lib/chatStore";
+import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { findModel, isAutoModel, modelLabel } from "~/lib/models";
 import { cn } from "~/lib/utils";
 
@@ -192,7 +193,7 @@ function useFileDrop(onFiles: (files: File[]) => void): boolean {
   return dragging;
 }
 
-function DropOverlay({ visible }: { visible: boolean }) {
+function DropOverlay({ visible, visionAvailable }: { visible: boolean; visionAvailable: boolean }) {
   return (
     <div
       aria-hidden="true"
@@ -211,9 +212,10 @@ function DropOverlay({ visible }: { visible: boolean }) {
           <FilePlus2Icon className="size-5.5" />
         </span>
         <div>
-          <p className="font-medium text-[0.9375rem] text-foreground">Drop text or code files to attach</p>
+          <p className="font-medium text-[0.9375rem] text-foreground">Drop files to attach</p>
           <p className="mt-0.5 text-muted-foreground text-xs">
-            Up to {MAX_ATTACHMENTS} files, 250 KB each
+            {visionAvailable ? "Text, code, pictures, PDF, Word and Excel." : "Text, code, PDF, Word and Excel."} Up
+            to {MAX_ATTACHMENTS} files.
           </p>
         </div>
       </div>
@@ -302,6 +304,8 @@ export interface ChatViewProps {
   imageAvailable?: boolean;
   /** At least one local image model is installed on disk. */
   imageReady?: boolean;
+  /** The model in use can look at pictures. */
+  visionAvailable?: boolean;
   onSend: (
     text: string,
     attachments: ChatAttachment[],
@@ -324,6 +328,7 @@ export function ChatView({
   composerRef,
   imageAvailable = false,
   imageReady = false,
+  visionAvailable = false,
   onSend,
   onEditMessage,
   onRegenerate,
@@ -353,6 +358,12 @@ export function ChatView({
   };
 
   const lastMessage = messages.at(-1);
+
+  const decideApproval = useCallback(
+    (approvalId: string, decision: ApprovalDecision): Promise<void> =>
+      conversationId ? resolveApproval(conversationId, approvalId, decision) : Promise.resolve(),
+    [conversationId],
+  );
 
   // A message the person sends is shown at once under a temporary id, then swapped for the saved
   // one. Keep aliases in state updated in a layout effect (never mutating refs during render) and
@@ -400,7 +411,7 @@ export function ChatView({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <DropOverlay visible={dragging} />
+      <DropOverlay visible={dragging} visionAvailable={visionAvailable} />
       <div className="relative min-h-0 flex-1">
         <div
           className="scroll-quiet scrollbar-gutter-stable relative h-full overflow-y-auto [overflow-anchor:none]"
@@ -446,6 +457,7 @@ export function ChatView({
                       isLast={message === lastMessage && !streaming}
                       message={message}
                       modelName={message.role === "assistant" ? nameFor(message) : null}
+                      notes={message.role === "assistant" ? session.turnNotes[message.id] : undefined}
                       onEdit={message.role === "user" && !streaming ? onEditMessage : undefined}
                       onRegenerate={
                         message === lastMessage && message.role === "assistant" && !streaming
@@ -459,6 +471,7 @@ export function ChatView({
                   <li className="animate-message [animation-delay:70ms]">
                     <StreamingBubble
                       modelName={streamModel ? modelLabel(streamModel) : null}
+                      onDecideApproval={decideApproval}
                       stream={stream}
                     />
                   </li>
@@ -506,14 +519,21 @@ export function ChatView({
       <div className={cn("mx-auto w-full max-w-[46rem] shrink-0 px-6 pb-4 narrow:px-3", !empty && "pt-2")}>
         <Composer
           canSend={historyReady && Boolean(selectedModel)}
+          conversationKey={conversationId ?? NEW_CHAT_DRAFT_KEY}
           imageAvailable={imageAvailable}
           modelSelector={modelSelector}
           onSend={onSend}
+          onSendQueued={() => {
+            if (conversationId) sendQueued(conversationId);
+          }}
           onStop={onStop}
+          onTakeQueued={() => (conversationId ? takeQueued(conversationId) : null)}
           placeholder={empty ? "Ask anything" : "Reply"}
+          queued={session.queued}
           ref={composer}
           stopping={stream?.stopping}
           streaming={streaming}
+          visionAvailable={visionAvailable}
           warmingLabel={warmingLabel}
         />
       </div>

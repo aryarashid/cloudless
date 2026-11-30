@@ -31,6 +31,20 @@ public final class CloudlessViewModel {
     private var generationTask: Task<Void, Never>?
     private var activeGenerationID: UUID?
     private var activeDownloadAttempts: [String: UUID] = [:]
+    private var drafts: [String: String] = [:]
+
+    private func draftKey(for id: UUID?) -> String {
+        id?.uuidString ?? "__new__"
+    }
+
+    private func saveCurrentDraft() {
+        let key = draftKey(for: activeConversationID)
+        if composerText.isEmpty {
+            drafts.removeValue(forKey: key)
+        } else {
+            drafts[key] = composerText
+        }
+    }
 
     public init(store: ChatStore = ChatStore()) {
         self.store = store
@@ -77,23 +91,28 @@ public final class CloudlessViewModel {
     }
 
     public func newChat() {
+        saveCurrentDraft()
         stopGeneration()
         activeGenerationError = nil
         activeConversationID = nil
-        composerText = ""
+        composerText = drafts[draftKey(for: nil)] ?? ""
     }
 
     public func selectConversation(_ id: UUID) {
+        saveCurrentDraft()
         stopGeneration()
         activeGenerationError = nil
         activeConversationID = id
+        composerText = drafts[draftKey(for: id)] ?? ""
         showHistorySheet = false
     }
 
     public func deleteConversation(_ id: UUID) {
+        drafts.removeValue(forKey: draftKey(for: id))
         if activeConversationID == id {
             stopGeneration()
             activeConversationID = nil
+            composerText = drafts[draftKey(for: nil)] ?? ""
         }
         conversations.removeAll { $0.id == id }
         store.saveConversations(conversations)
@@ -188,6 +207,7 @@ public final class CloudlessViewModel {
         }
 
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        drafts.removeValue(forKey: draftKey(for: activeConversationID))
         composerText = ""
         activeGenerationError = nil
 

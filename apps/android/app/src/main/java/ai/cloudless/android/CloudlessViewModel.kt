@@ -98,6 +98,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
     val state: StateFlow<CloudlessUiState>
 
     private val downloadJobs = mutableMapOf<String, Pair<String, Job>>()
+    private val drafts = DraftBucket()
     private var generationJob: Job? = null
     private var activeGenerationId: String? = null
 
@@ -132,6 +133,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setComposerText(text: String) {
+        drafts.save(_state.value.activeConversationId, text)
         _state.update { it.copy(composerText = text) }
     }
 
@@ -152,23 +154,40 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun newChat() {
+        drafts.save(_state.value.activeConversationId, _state.value.composerText)
         stopGeneration()
-        _state.update { it.copy(activeConversationId = null, composerText = "", activeError = null) }
+        _state.update {
+            it.copy(
+                activeConversationId = null,
+                composerText = drafts.load(null),
+                activeError = null
+            )
+        }
     }
 
     fun selectConversation(id: String) {
+        drafts.save(_state.value.activeConversationId, _state.value.composerText)
         stopGeneration()
-        _state.update { it.copy(activeConversationId = id, activeError = null) }
+        _state.update {
+            it.copy(
+                activeConversationId = id,
+                composerText = drafts.load(id),
+                activeError = null
+            )
+        }
     }
 
     fun deleteConversation(id: String) {
-        if (_state.value.activeConversationId == id) stopGeneration()
+        val deletingActive = _state.value.activeConversationId == id
+        if (deletingActive) stopGeneration()
+        drafts.clear(id)
         val updated = _state.value.conversations.filterNot { it.id == id }
         store.saveConversations(updated)
         _state.update {
             it.copy(
                 conversations = updated,
-                activeConversationId = if (it.activeConversationId == id) null else it.activeConversationId,
+                activeConversationId = if (deletingActive) null else it.activeConversationId,
+                composerText = if (deletingActive) drafts.load(null) else it.composerText,
                 storageUsage = store.storageUsage(it.settings.storageLimitGB)
             )
         }
@@ -344,6 +363,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         val systemPrompt = buildSystemPrompt(decision)
 
         activeGenerationId = generationId
+        drafts.clear(cur.activeConversationId)
         _state.update {
             it.copy(
                 conversations = nextConvs,
@@ -456,5 +476,21 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
             }
             s.copy(conversations = updated)
         }
+    }
+}
+
+internal class DraftBucket {
+    private val map = mutableMapOf<String, String>()
+    private fun key(conversationId: String?): String = conversationId ?: "__new__"
+
+    fun load(conversationId: String?): String = map[key(conversationId)] ?: ""
+
+    fun save(conversationId: String?, text: String) {
+        val k = key(conversationId)
+        if (text.isEmpty()) map.remove(k) else map[k] = text
+    }
+
+    fun clear(conversationId: String?) {
+        map.remove(key(conversationId))
     }
 }

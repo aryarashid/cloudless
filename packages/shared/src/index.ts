@@ -166,6 +166,69 @@ export interface ChatAttachment {
   size: number;
   content: string;
   mimeType?: string;
+  /** "text" (default), "image" (vision dataUrl), or "document" (extracted PDF/DOCX/XLSX text). */
+  kind?: "text" | "image" | "document";
+  /** Base64 data URI for vision image attachments (image/png, image/jpeg, image/webp). */
+  dataUrl?: string;
+  /** Local /api/images/<id> URL for persisted image attachment thumbnails. */
+  imageUrl?: string;
+}
+
+export interface ToolApprovalRequest {
+  id: string;
+  conversationId: string;
+  toolName: string;
+  label: string;
+  detail: string;
+  /** Destination workspace root pinned when the approval was requested. */
+  workspacePath?: string;
+  /** Complete proposed file content or diff so the user can inspect the full change before deciding. */
+  fullContent?: string;
+  risk: "write" | "command";
+}
+
+export interface SubagentUpdate {
+  id: string;
+  role: string;
+  task: string;
+  modelName: string;
+  tier: ModelRole;
+  status: "running" | "done" | "error";
+  summary?: string;
+  durationMs?: number;
+}
+
+export interface BrowserInteractiveElement {
+  ref: string;
+  tag: string;
+  role?: string;
+  label: string;
+  selector: string;
+}
+
+export interface BrowserPreviewSnapshot {
+  sessionId: string;
+  url: string;
+  title: string;
+  width: number;
+  height: number;
+  consoleErrors: string[];
+  pageErrors: string[];
+  failedRequests: string[];
+  brokenImages: number;
+  overflowX: boolean;
+  interactiveElements: BrowserInteractiveElement[];
+  textPreview: string;
+  screenshotUrl?: string;
+  mode: "chromium" | "static-fallback";
+}
+
+export interface SimulatorDevice {
+  id: string;
+  name: string;
+  platform: "ios" | "android";
+  runtime: string;
+  state: "booted" | "shutdown";
 }
 
 export interface Conversation {
@@ -269,6 +332,8 @@ export interface AppSettings {
   dismissedModelIds?: string[];
   systemPrompt: string;
   localApiEnabled: boolean;
+  /** Lets Cloudless use local web search and page-reading tools when needed. Turn off for strict offline mode. */
+  webAccessEnabled?: boolean;
   temperature: number;
   storageBudgetGB?: number;
   autoCleanupEnabled?: boolean;
@@ -286,6 +351,13 @@ export type ChatStreamEvent =
   | { type: "user_message"; message: ChatMessage }
   | { type: "model_loading"; modelId: string; modelName: string }
   | { type: "model_ready"; modelId: string }
+  | { type: "tool_call"; id: string; name: string; label: string; detail?: string }
+  | { type: "tool_result"; id: string; name: string; label: string; ok: boolean; summary?: string }
+  | { type: "approval_required"; approval: ToolApprovalRequest }
+  | { type: "approval_resolved"; approvalId: string; decision: "allow" | "allow_session" | "deny" }
+  | { type: "subagent_update"; subagent: SubagentUpdate }
+  | { type: "preview_updated"; snapshot: BrowserPreviewSnapshot }
+  | { type: "context_compacted"; summarizedMessages: number; summaryPreview: string }
   | {
       type: "image_status";
       stage: "preparing_engine" | "downloading_model" | "generating";

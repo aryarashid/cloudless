@@ -13,15 +13,17 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   GitCompareArrowsIcon,
+  GlobeIcon,
   MonitorIcon,
   PanelRightCloseIcon,
   PaperclipIcon,
   RefreshCwIcon,
   RotateCwIcon,
   SmartphoneIcon,
+  TabletSmartphoneIcon,
   UnplugIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { CodeSurface, CopyButton, HeaderAction, languageName, languageOfFile } from "~/components/chat/code";
 import { downloadVisual } from "~/components/chat/InlineVisual";
@@ -43,14 +45,17 @@ import {
   type Artifact,
 } from "~/lib/artifacts";
 import { changeSummary, diffVersions, parseUnifiedDiff } from "~/lib/diff";
-import { saveFile } from "~/lib/download";
+import { saveFile, saveHtmlFile } from "~/lib/download";
 import { showError, showToast } from "~/lib/toast";
 import { cn, desktopBridge, errorMessage, isMac } from "~/lib/utils";
 
+import { BrowserTab } from "./BrowserTab";
+import { DeviceTab } from "./DeviceTab";
 import { ChangeCount, DiffView } from "./DiffView";
+import { EmptyPane } from "./EmptyPane";
 import { buildTree, folderName, useWorkspace, type TreeNode, type WorkspaceData } from "./useWorkspace";
 
-export type WorkbenchTab = "code" | "preview" | "diff" | "folder";
+export type WorkbenchTab = "code" | "preview" | "diff" | "folder" | "browser" | "device";
 
 export interface WorkbenchProps {
   open: boolean;
@@ -60,6 +65,8 @@ export interface WorkbenchProps {
   conversationId: string | null;
   artifacts: readonly Artifact[];
   tab: WorkbenchTab;
+  /** A reply opened a page that has not been looked at yet. Shown as a dot on the Browser tab. */
+  browserFresh?: boolean;
   artifactId: string | null;
   /** The folder linked to this conversation, if any. */
   workspacePath: string | null;
@@ -74,20 +81,6 @@ export interface WorkbenchProps {
 }
 
 // ─────────────────────────────────── Pieces ───────────────────────────────────
-
-function EmptyPane({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
-  return (
-    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 py-10 text-center">
-      <span className="flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary [&_svg]:size-5">
-        {icon}
-      </span>
-      <div className="max-w-xs">
-        <p className="font-medium text-foreground text-sm">{title}</p>
-        {children && <div className="mt-1 text-pretty text-muted-foreground text-[0.8125rem] leading-relaxed">{children}</div>}
-      </div>
-    </div>
-  );
-}
 
 /** The files the conversation has written, as a row of pills. The newest is last. */
 function FilePills({
@@ -292,7 +285,13 @@ function CodeTab({
         <HeaderAction
           iconOnly
           label="Download"
-          onClick={() => saveFile(artifact.filename.split("/").pop() || "file.txt", `${code}\n`, artifactMimeType(artifact))}
+          onClick={() => {
+            const name = artifact.filename.split("/").pop() || "file.txt";
+            const type = artifactMimeType(artifact);
+            // A saved page has no Cloudless to ask for its pictures, so they are packed into it first.
+            if (type === "text/html") void saveHtmlFile(name, `${code}\n`);
+            else saveFile(name, `${code}\n`, type);
+          }}
         >
           <DownloadIcon aria-hidden="true" />
         </HeaderAction>
@@ -850,6 +849,7 @@ function WorkbenchPanel({
   conversationId,
   artifacts,
   tab,
+  browserFresh = false,
   artifactId,
   workspacePath,
   onTabChange,
@@ -864,12 +864,13 @@ function WorkbenchPanel({
   const preview = previewTarget(selected, artifacts);
   const revised = selected && isRevised(selected) ? selected : artifacts.findLast(isRevised);
 
-  // Only the tabs that have something to show are offered. Folder is always there to connect one.
+  // Only the tabs that have something to show are offered. Folder is always there to connect one,
+  // and the browser and devices wait quietly at the end.
   const available: WorkbenchTab[] = [];
   if (artifacts.length > 0) available.push("code");
   if (preview) available.push("preview");
   if (revised || workspacePath) available.push("diff");
-  available.push("folder");
+  available.push("folder", "browser", "device");
   const active = available.includes(tab) ? tab : (available[0] ?? "folder");
 
   const changedCount = workspace.git?.changedFiles.length ?? 0;
@@ -877,6 +878,20 @@ function WorkbenchPanel({
     if (value === "code") return { value, label: "Code", icon: <CodeXmlIcon aria-hidden="true" /> };
     if (value === "preview") return { value, label: "Preview", icon: <EyeIcon aria-hidden="true" /> };
     if (value === "diff") return { value, label: "Diff", icon: <GitCompareArrowsIcon aria-hidden="true" /> };
+    if (value === "device") return { value, label: "Device", icon: <TabletSmartphoneIcon aria-hidden="true" /> };
+    if (value === "browser") {
+      return {
+        value,
+        label: "Browser",
+        icon: <GlobeIcon aria-hidden="true" />,
+        badge:
+          browserFresh && active !== "browser" ? (
+            <span className="size-1.5 rounded-full bg-primary">
+              <span className="sr-only">New page</span>
+            </span>
+          ) : undefined,
+      };
+    }
     return {
       value,
       label: "Folder",
@@ -895,8 +910,16 @@ function WorkbenchPanel({
   return (
     <>
       <header className={cn("flex h-12 shrink-0 items-center gap-2 ps-3 pe-2", docked && "app-drag")}>
-        <div className="app-no-drag flex min-w-0 flex-1 items-center">
-          <Segmented label="Workbench view" onChange={onTabChange} options={tabs} value={active} />
+        <div className="@container flex min-w-0 flex-1 items-center">
+          {/* There is not always room for every name, so in a narrow panel the quiet tabs show icons. */}
+          <Segmented
+            className="app-no-drag"
+            collapse={tabs.length > 5 ? "30rem" : tabs.length > 4 ? "25rem" : false}
+            label="Workbench view"
+            onChange={onTabChange}
+            options={tabs}
+            value={active}
+          />
         </div>
         <div className="app-no-drag flex shrink-0 items-center">
           <IconButton label="Close Workbench" onClick={onClose} variant="ghost-muted">
@@ -932,6 +955,8 @@ function WorkbenchPanel({
           workspacePath={workspacePath}
         />
       )}
+      {active === "browser" && <BrowserTab />}
+      {active === "device" && <DeviceTab />}
     </>
   );
 }

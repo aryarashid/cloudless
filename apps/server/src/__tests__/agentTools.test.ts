@@ -1,0 +1,934 @@
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { gzipSync } from "node:zlib";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { BrowserPreviewSnapshot } from "@cloudless/shared";
+import type { GeneratedImage, HardwareProfile, ModelState } from "@cloudless/shared";
+import type {
+  CloudlessPaths,
+  IImageRuntime,
+  ILlamaRuntime,
+  IModelManager,
+  ISetupOrchestrator,
+  StreamCompletionOptions,
+  StreamCompletionResult,
+} from "../engineTypes.js";
+import { createApiServer } from "../routes/api.js";
+import {
+  assertPublicUrl,
+  buildCapabilityGuidance,
+  buildToolDefinitions,
+  capToolResult,
+  describeToolCall,
+  executeAgentTool,
+  extractInlineToolCalls,
+  InlineToolCallStreamFilter,
+  pinnedHttpGet,
+  runWebFetch,
+  htmlToMarkdown,
+  inlineLocalVisualImages,
+  MAX_HTML_TO_MARKDOWN_INPUT,
+  pinWorkspaceRoot,
+  runWorkspaceCommand,
+  asciiLowerCase,
+  waitForActiveCommands,
+  verifyWorkspaceRoot,
+  WorkspaceChangedError,
+  type ApprovalPrompt,
+  isPrivateOrReservedIp,
+  parseDuckDuckGoResults,
+  ToolCallAccumulator,
+  verifyHtmlDocument,
+} from "../runtime/agentTools.js";
+import { routePrompt } from "../runtime/promptRouter.js";
+import { getModelDefinition } from "../models/catalog.js";
+import { CloudlessDatabase } from "../storage/database.js";
+
+const tmpDirs: string[] = [];
+function makeTmpDir(prefix: string): string {
+  // Canonical path: linked workspaces are always stored by realpath (macOS tmpdir is a symlink).
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+const SAMPLE_MODELS: ModelState[] = [
+  {
+    definition: getModelDefinition("qwen3.5-2b")!,
+    status: "installed",
+    progress: 1,
+    downloadedBytes: 1_500_000_000,
+    totalBytes: 1_500_000_000,
+    speedBytesPerSec: 0,
+    etaSeconds: null,
+    localPath: "/tmp/2b.gguf",
+    error: null,
+    recommended: true,
+    recommendedRole: "fast",
+    isActive: false,
+    isLoading: false,
+  },
+  {
+    definition: getModelDefinition("qwen3.5-9b")!,
+    status: "installed",
+    progress: 1,
+    downloadedBytes: 5_500_000_000,
+    totalBytes: 5_500_000_000,
+    speedBytesPerSec: 0,
+    etaSeconds: null,
+    localPath: "/tmp/9b.gguf",
+    error: null,
+    recommended: true,
+    recommendedRole: "smart",
+    isActive: false,
+    isLoading: false,
+  },
+];
+
+describe("agentTools & promptRouter multi-step awareness", () => {
+  it("keeps website iteration requests mentioning images in coding mode instead of hijacking to one-shot image", () => {
+    const res = routePrompt({
+      content:
+        "generate any needed images, a lot of stuff still doesnt work and the design is still very basic, keep going until you improve it significantly and everything is more complete and tested",
+      hasAttachments: false,
+      hasWorkspace: false,
+      previousAssistantHadCode: true,
+      installedModels: SAMPLE_MODELS,
+      selectedModelId: "auto",
+    });
+    expect(res.intent).toBe("coding");
+    expect(res.imagePrompt).toBeUndefined();
+    expect(res.enableThinking).toBe(true);
+    expect(res.resolvedModelId).toBe("qwen3.5-9b");
+
+    const cont = routePrompt({
+      content: "great now continue",
+      hasAttachments: false,
+      hasWorkspace: false,
+      previousAssistantHadCode: true,
+      installedModels: SAMPLE_MODELS,
+      selectedModelId: "auto",
+    });
+    expect(cont.intent).toBe("coding");
+    expect(cont.enableThinking).toBe(true);
+
+    // Pure standalone picture requests still route directly to image mode.
+    const standalone = routePrompt({
+      content: "generate an image of a sunlit coastal lighthouse at golden hour",
+      hasAttachments: false,
+      hasWorkspace: false,
+      previousAssistantHadCode: false,
+      installedModels: SAMPLE_MODELS,
+      selectedModelId: "auto",
+    });
+    expect(standalone.intent).toBe("image");
+    expect(standalone.imagePrompt).toContain("lighthouse");
+  });
+
+  it("accumulates streamed tool_calls and parses inline <tool_call> fallbacks", () => {
+    const acc = new ToolCallAccumulator();
+    acc.push([{ index: 0, id: "call_1", function: { name: "generate_" } }]);
+    acc.push([{ index: 0, function: { name: "image", arguments: '{"prompt":' } }]);
+    acc.push([{ index: 0, function: { arguments: '"ocean cliff"}' } }]);
+    expect(acc.finish()).toEqual([
+      { id: "call_1", name: "generate_image", arguments: '{"prompt":"ocean cliff"}' },
+    ]);
+
+    const inline = extractInlineToolCalls(
+      'Working on it.\n<tool_call>{"name":"verify_html","arguments":{"html":"<title>Hi</title>"}}</tool_call>',
+    );
+    expect(inline.cleanedContent).toBe("Working on it.");
+    expect(inline.toolCalls).toHaveLength(1);
+    expect(inline.toolCalls[0]?.name).toBe("verify_html");
+  });
+
+  it("verifies HTML syntax, missing DOM IDs, and local vs external images", () => {
+    const broken = verifyHtmlDocument(
+      `<!doctype html><html><body>
+        <img src="https://example.com/photo.jpg">
+        <img src="/api/images/missing_img">
+        <script>
+          const btn = document.getElementById("nonexistent-btn");
+          function bad( {
+        </script>
+      </body></html>`,
+      (id) => id === "valid_img",
+    );
+    expect(broken.ok).toBe(false);
+    expect(broken.issues.some((i) => i.includes("JavaScript syntax error"))).toBe(true);
+    expect(broken.issues.some((i) => i.includes("#nonexistent-btn"))).toBe(true);
+    expect(broken.issues.some((i) => i.includes("missing_img"))).toBe(true);
+    expect(broken.issues.some((i) => i.includes("External image"))).toBe(true);
+
+    const valid = verifyHtmlDocument(
+      `<!doctype html><html><head><title>Portfolio</title></head><body>
+        <img src="/api/images/valid_img" alt="Hero">
+        <button id="theme-btn">Toggle</button>
+        <script>document.getElementById("theme-btn").addEventListener("click", () => {});</script>
+      </body></html>`,
+      (id) => id === "valid_img",
+    );
+    expect(valid.ok).toBe(true);
+    expect(valid.issues).toEqual([]);
+  });
+
+  it("enforces SSRF guards on private/loopback IPs and converts HTML + DuckDuckGo results cleanly", async () => {
+    expect(isPrivateOrReservedIp("127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("10.0.0.5")).toBe(true);
+    expect(isPrivateOrReservedIp("169.254.169.254")).toBe(true);
+    expect(isPrivateOrReservedIp("192.168.1.10")).toBe(true);
+    expect(isPrivateOrReservedIp("::1")).toBe(true);
+    expect(isPrivateOrReservedIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("93.184.216.34")).toBe(false);
+
+    await expect(assertPublicUrl("http://127.0.0.1:4317/api/health")).rejects.toThrow();
+    await expect(assertPublicUrl("file:///etc/passwd")).rejects.toThrow();
+    await expect(
+      assertPublicUrl("https://internal.test", async () => [{ address: "10.0.0.2" }]),
+    ).rejects.toThrow();
+    const okUrl = await assertPublicUrl("https://example.com/docs", async () => [{ address: "93.184.216.34" }]);
+    expect(okUrl.href).toBe("https://example.com/docs");
+
+    const { title, markdown } = htmlToMarkdown(
+      `<html><head><title>Docs &amp; Guide</title></head><body>
+        <nav>Skip nav</nav>
+        <main><h1>Hello</h1><p>Read <a href="https://example.com/a">more</a>.</p><script>alert(1)</script></main>
+      </body></html>`,
+    );
+    expect(title).toBe("Docs & Guide");
+    expect(markdown).toContain("# Hello");
+    expect(markdown).toContain("[more](https://example.com/a)");
+    expect(markdown).not.toContain("Skip nav");
+    expect(markdown).not.toContain("alert(1)");
+
+    const ddg = parseDuckDuckGoResults(
+      `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fcloudless.ai%2Fdocs">Cloudless Docs</a>
+       <a class="result__snippet">Private local AI documentation.</a>`,
+      5,
+    );
+    expect(ddg).toEqual([
+      { title: "Cloudless Docs", url: "https://cloudless.ai/docs", snippet: "Private local AI documentation." },
+    ]);
+  });
+
+  it("inlines local generated images into sandboxed visual-frame HTML and runs multi-step tool loop end-to-end", async () => {
+    const dir = makeTmpDir("cloudless-agent-loop-");
+    const pngPath = path.join(dir, "hero_1234.png");
+    const tinyPng = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
+    writeFileSync(pngPath, tinyPng);
+
+    const generated: GeneratedImage = {
+      id: "hero_1234",
+      prompt: "Minimal studio workspace",
+      modelId: "clear-studio",
+      modelName: "Clear Studio",
+      width: 768,
+      height: 512,
+      url: "/api/images/hero_1234",
+      createdAt: Date.now(),
+      durationMs: 1200,
+    };
+
+    const fakeImageRuntime = Object.assign(new EventEmitter(), {
+      initialize: async () => {},
+      getModels: () => [],
+      getRecommendedModel: () => ({} as never),
+      deleteModel: async () => {},
+      generateImage: async () => generated,
+      getImagePath: (id: string) => (id === "hero_1234" ? pngPath : null),
+      deleteImageFile: async () => {},
+      stop: async () => {},
+    }) as unknown as IImageRuntime;
+
+    const inlined = await inlineLocalVisualImages('<img src="/api/images/hero_1234" alt="Hero">', fakeImageRuntime);
+    expect(inlined).toContain("data:image/png;base64,");
+    expect(inlined).not.toContain("/api/images/hero_1234");
+
+    // End-to-end API multi-step tool loop: round 1 calls generate_image, round 2 writes final HTML referencing it.
+    const db = new CloudlessDatabase(path.join(dir, "db.sqlite"));
+    const hardware: HardwareProfile = {
+      platform: "darwin",
+      arch: "arm64",
+      cpuModel: "Apple M4",
+      cpuCores: 12,
+      totalMemoryBytes: 32 * 1024 ** 3,
+      totalMemoryGB: 32,
+      availableMemoryGB: 24,
+      freeDiskBytes: 200 * 1024 ** 3,
+      freeDiskGB: 200,
+      isAppleSilicon: true,
+      gpuName: "Apple M4",
+      gpuAcceleration: "metal",
+      tier: "performance",
+      tierLabel: "Performance",
+      summary: "Apple M4 · 32 GB",
+    };
+
+    let round = 0;
+    const seenToolMessages: StreamCompletionOptions["messages"][] = [];
+    const fakeRuntime = Object.assign(new EventEmitter(), {
+      detectRuntime: async () => ({ path: "/bin/llama", source: "bundled" as const }),
+      ensureRuntime: async () => "/bin/llama",
+      getRuntimeInfo: () => ({ ready: true, source: "bundled" as const, path: "/bin/llama", progress: 1 }),
+      getActiveModelId: () => "qwen3.5-9b",
+      getLoadingModelId: () => null,
+      ensureModelLoaded: async () => {},
+      streamChatCompletion: async (
+        opts: StreamCompletionOptions,
+        onChunk: (chunk: { type: "content" | "reasoning"; delta: string }) => void,
+      ): Promise<StreamCompletionResult> => {
+        round += 1;
+        seenToolMessages.push(opts.messages);
+        if (round === 1) {
+          expect(opts.tools?.some((t) => t.function.name === "generate_image")).toBe(true);
+          expect(opts.tools?.some((t) => t.function.name === "verify_html")).toBe(true);
+          return {
+            content: "",
+            reasoning: null,
+            reasoningDurationMs: null,
+            tokensPerSecond: 40,
+            aborted: false,
+            finishReason: "tool_calls",
+            toolCalls: [
+              { id: "call_img_1", name: "generate_image", arguments: JSON.stringify({ prompt: "Minimal studio workspace" }) },
+            ],
+          };
+        }
+        const reply = '```html index.html\n<!doctype html><title>Site</title><img src="/api/images/hero_1234">\n```';
+        onChunk({ type: "content", delta: reply });
+        return {
+          content: reply,
+          reasoning: null,
+          reasoningDurationMs: null,
+          tokensPerSecond: 45,
+          aborted: false,
+          finishReason: "stop",
+        };
+      },
+      generateQuickTitle: async () => "Portfolio Website",
+      stop: async () => {},
+    }) as unknown as ILlamaRuntime;
+
+    const fakeManager = Object.assign(new EventEmitter(), {
+      initialize: async () => {},
+      getHardware: () => hardware,
+      getModels: () => SAMPLE_MODELS,
+      getModel: (id: string) => SAMPLE_MODELS.find((m) => m.definition.id === id),
+      getRecommendedModels: () => SAMPLE_MODELS,
+      getInstalledModels: () => SAMPLE_MODELS,
+      startDownload: async () => SAMPLE_MODELS[0]!,
+      cancelDownload: () => {},
+      deleteModel: async () => {},
+      markActive: () => {},
+      getCatalog: () => SAMPLE_MODELS.map((m) => m.definition),
+    }) as unknown as IModelManager;
+
+    const fakeSetup = Object.assign(new EventEmitter(), {
+      start: async () => {},
+      getStatus: () => ({
+        phase: "ready" as const,
+        runtimeReady: true,
+        runtimeSource: "bundled" as const,
+        runtimePath: "/bin/llama",
+        runtimeProgress: 1,
+        hardware,
+        recommendedModelIds: ["qwen3.5-2b", "qwen3.5-9b"],
+        readyForChat: true,
+        backgroundDownloadsActive: false,
+        activeModelId: "qwen3.5-9b",
+        loadingModelId: null,
+        headline: "Ready",
+        detail: "Ready",
+        error: null,
+      }),
+    }) as unknown as ISetupOrchestrator;
+
+    const paths: CloudlessPaths = {
+      dataDir: dir,
+      modelsDir: dir,
+      imageModelsDir: dir,
+      imagesDir: dir,
+      runtimeDir: dir,
+      sdRuntimeDir: dir,
+      dbPath: path.join(dir, "db.sqlite"),
+      logsDir: dir,
+    };
+
+    const server = createApiServer({
+      db,
+      hardware,
+      modelManager: fakeManager,
+      runtime: fakeRuntime,
+      setup: fakeSetup,
+      paths,
+      imageRuntime: fakeImageRuntime,
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as { port: number };
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const convRes = await fetch(`${base}/api/conversations`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ modelId: "auto" }),
+      });
+      const convBody = (await convRes.json()) as { id?: string; conversation?: { id: string } };
+      const conversationId = convBody.id ?? convBody.conversation!.id;
+
+      const chatRes = await fetch(`${base}/api/conversations/${conversationId}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content: "Build a portfolio website and generate any needed images",
+          modelId: "auto",
+        }),
+      });
+      expect(chatRes.status).toBe(200);
+      const sseText = await chatRes.text();
+      expect(sseText).toContain('"type":"tool_call"');
+      expect(sseText).toContain('"type":"image_generated"');
+      expect(sseText).toContain('"type":"tool_result"');
+      expect(sseText).toContain('/api/images/hero_1234');
+      expect(round).toBe(2);
+      // Round 2 received the tool result containing /api/images/hero_1234!
+      expect(seenToolMessages[1]?.some((m) => m.role === "tool" && typeof m.content === "string" && m.content.includes("/api/images/hero_1234"))).toBe(true);
+
+      // Verify persisted message saved BOTH the HTML content AND the generated image!
+      const saved = db.listMessages(conversationId);
+      const assistant = saved.find((m) => m.role === "assistant");
+      expect(assistant?.images).toHaveLength(1);
+      expect(assistant?.images?.[0]?.id).toBe("hero_1234");
+      expect(assistant?.content).toContain("/api/images/hero_1234");
+
+      // Verify /api/visual-frame inlines the generated local image into the sandboxed HTML!
+      const frameRes = await fetch(`${base}/api/visual-frame`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ html: '<img src="/api/images/hero_1234">' }),
+      });
+      const { url } = (await frameRes.json()) as { url: string };
+      const servedHtml = await (await fetch(`${base}${url}`)).text();
+      expect(servedHtml).toContain("data:image/png;base64,");
+    } finally {
+      await server.closeAll();
+      db.close();
+    }
+
+    // Guidance & schemas respect toggles cleanly.
+    const offlineTools = buildToolDefinitions({ imageAvailable: false, webAccessEnabled: false, workspacePath: null });
+    expect(offlineTools.map((t) => t.function.name)).toEqual(["verify_html"]);
+    expect(buildCapabilityGuidance({ imageAvailable: true, webAccessEnabled: true, workspacePath: "/tmp/proj" })).toContain(
+      "generate_image",
+    );
+  });
+
+  it("hides <tool_call> blocks from streamed content at every chunk boundary", () => {
+    const stream = 'Let me check.<tool_call>{"name":"verify_html","arguments":{}}</tool_call> Done <tool_ca and <b>bold</b>';
+    for (let split = 0; split <= stream.length; split++) {
+      for (const size of [1, 3, 7]) {
+        const filter = new InlineToolCallStreamFilter();
+        let out = filter.push(stream.slice(0, split));
+        for (let i = split; i < stream.length; i += size) out += filter.push(stream.slice(i, i + size));
+        out += filter.flush();
+        expect(out).toBe("Let me check. Done <tool_ca and <b>bold</b>");
+      }
+    }
+    const unterminated = new InlineToolCallStreamFilter();
+    expect(unterminated.push('Hi <tool_call>{"name":"x"')).toBe("Hi ");
+    expect(unterminated.flush()).toBe("");
+  });
+
+  it("describes tool calls safely when arguments are null, arrays, or scalars", () => {
+    for (const raw of ["null", "[]", "5", '"text"', "{bad"]) {
+      expect(describeToolCall({ id: "1", name: "web_fetch", arguments: raw })).toEqual({ label: "Reading webpage" });
+    }
+    expect(describeToolCall({ id: "1", name: "workspace_run_command", arguments: '{"command":"npm test"}' }).detail).toBe("npm test");
+  });
+
+  it("caps oversized tool results as valid JSON under 16 KB", () => {
+    const capped = capToolResult(JSON.stringify({ ok: true, text: "é".repeat(50_000) }));
+    expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(16 * 1024);
+    expect(JSON.parse(capped).truncated).toBe(true);
+    expect(capToolResult('{"ok":true}')).toBe('{"ok":true}');
+  });
+
+  it("pins web_fetch connections to the validated address while keeping the Host header", async () => {
+    const seenHosts: string[] = [];
+    const server = http.createServer((req, res) => {
+      seenHosts.push(String(req.headers.host));
+      if (req.url === "/gz") {
+        res.writeHead(200, { "Content-Type": "text/html", "Content-Encoding": "gzip" });
+        res.end(gzipSync("<html><head><title>Pinned</title></head><body><main><h1>Hello pinned</h1></main></body></html>"));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/plain" });
+      res.end("z".repeat(10_000));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      // The hostname does not resolve anywhere; only the pinned address can be reached.
+      const target = { url: new URL(`http://docs.example.invalid:${port}/gz`), address: "127.0.0.1", family: 4 as const };
+      const page = await pinnedHttpGet(target, { maxBytes: 1024 * 1024 });
+      expect(page.status).toBe(200);
+      expect(page.body.toString()).toContain("Hello pinned");
+      expect(seenHosts[0]).toBe(`docs.example.invalid:${port}`);
+
+      const capped = await pinnedHttpGet({ ...target, url: new URL(`http://docs.example.invalid:${port}/big`) }, { maxBytes: 100 });
+      expect(capped.body.byteLength).toBe(100);
+      expect(capped.truncated).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    // Each redirect hop is re-resolved and re-validated before any connection is made.
+    const pinnedTo: string[] = [];
+    const lookups: Record<string, string> = { "start.example": "93.184.216.34", "rebind.example": "10.0.0.7" };
+    await expect(runWebFetch("https://start.example/a", 5_000, undefined, {
+      lookupFn: async (host) => [{ address: lookups[host] ?? "203.0.113.9" }],
+      transport: async (target) => {
+        pinnedTo.push(`${target.url.hostname}@${target.address}`);
+        return { status: 302, headers: { location: "https://rebind.example/secret" }, body: Buffer.alloc(0), truncated: false };
+      },
+    })).rejects.toThrow(/private or reserved/);
+    expect(pinnedTo).toEqual(["start.example@93.184.216.34"]);
+  });
+
+  it("gates workspace writes and commands on approval and serializes image generation", async () => {
+    const dir = makeTmpDir("cloudless-approval-");
+    const prompts: string[] = [];
+    const base = { signal: new AbortController().signal, generatedImages: [] as GeneratedImage[] };
+    const caps = { imageAvailable: true, webAccessEnabled: false, workspacePath: dir };
+    const write = { id: "w", name: "workspace_write_file", arguments: JSON.stringify({ path: "out.txt", content: "hello" }) };
+
+    const noApprover = await executeAgentTool(write, { ...base, caps });
+    expect(noApprover.denied).toBe(true);
+    expect(existsSync(path.join(dir, "out.txt"))).toBe(false);
+
+    const deniedRun = await executeAgentTool(write, { ...base, caps, requestApproval: async (p) => { prompts.push(p.detail); return "deny"; } });
+    expect(deniedRun.ok).toBe(false);
+    expect(JSON.parse(deniedRun.content)).toMatchObject({ ok: false, denied: true });
+    expect(existsSync(path.join(dir, "out.txt"))).toBe(false);
+
+    const allowed = await executeAgentTool(write, { ...base, caps, requestApproval: async () => "allow" });
+    expect(allowed.ok).toBe(true);
+    expect(existsSync(path.join(dir, "out.txt"))).toBe(true);
+
+    let asked = false;
+    const blocked = await executeAgentTool(
+      { id: "c", name: "workspace_run_command", arguments: JSON.stringify({ command: "sudo rm -rf /" }) },
+      { ...base, caps, requestApproval: async () => { asked = true; return "allow"; } },
+    );
+    expect(blocked.ok).toBe(false);
+    expect(asked).toBe(false);
+
+    const longCommand = `echo ${"a".repeat(200)} && echo tail-visible`;
+    await executeAgentTool(
+      { id: "c2", name: "workspace_run_command", arguments: JSON.stringify({ command: longCommand }) },
+      { ...base, caps, requestApproval: async (p) => { prompts.push(p.detail); return "deny"; } },
+    );
+    expect(prompts.at(-1)).toBe(longCommand);
+
+    const order: string[] = [];
+    const image: GeneratedImage = {
+      id: "img_x", prompt: "p", modelId: "m", modelName: "M", width: 512, height: 512, url: "/api/images/img_x", createdAt: 1, durationMs: 1,
+    };
+    const imageRuntime = { generateImage: async () => { order.push("generate"); return image; }, getImagePath: () => null } as unknown as IImageRuntime;
+    const out = await executeAgentTool({ id: "g", name: "generate_image", arguments: '{"prompt":"p"}' }, {
+      ...base, caps, imageRuntime,
+      runExclusive: async (run) => { order.push("queued"); const r = await run(); order.push("released"); return r; },
+    });
+    expect(out.ok).toBe(true);
+    expect(order).toEqual(["queued", "generate", "released"]);
+
+    const restricted = await executeAgentTool(write, { ...base, caps, allowedTools: new Set(["workspace_read_file"]), requestApproval: async () => "allow" });
+    expect(restricted.content).toContain("not available here");
+  });
+});
+
+const PNG_1X1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/b2QAAAAASUVORK5CYII=", "base64");
+
+describe("Round 1 hardening", () => {
+  const signal = () => new AbortController().signal;
+
+  it("S2: pins workspace roots by realpath and device/inode, refusing symlinks and replacements", () => {
+    const parent = makeTmpDir("cloudless-pin-");
+    const root = path.join(parent, "project");
+    mkdirSync(root);
+    const pin = pinWorkspaceRoot(root);
+    expect(pin.path).toBe(root);
+    expect(verifyWorkspaceRoot(pin).key).toBe(pin.key);
+
+    const link = path.join(parent, "link");
+    symlinkSync(root, link);
+    expect(() => pinWorkspaceRoot(link)).toThrow(WorkspaceChangedError);
+    expect(() => pinWorkspaceRoot(`${root}/../project`)).toThrow(WorkspaceChangedError);
+
+    // Same path, different folder: the old pin must no longer verify.
+    renameSync(root, path.join(parent, "moved"));
+    mkdirSync(root);
+    expect(() => verifyWorkspaceRoot(pin)).toThrow(/replaced/);
+    // Swapped for a symlink to the original folder: refused too.
+    rmSync(root, { recursive: true });
+    symlinkSync(path.join(parent, "moved"), root);
+    expect(() => verifyWorkspaceRoot(pin)).toThrow(WorkspaceChangedError);
+  });
+
+  it("S1/S2/S3: all four workspace tools use the live pinned root, and writes re-verify after approval", async () => {
+    const parent = makeTmpDir("cloudless-live-root-");
+    const root = path.join(parent, "project");
+    mkdirSync(root);
+    writeFileSync(path.join(root, "a.txt"), "hello\n");
+    let pin = pinWorkspaceRoot(root);
+    const caps = { imageAvailable: false, webAccessEnabled: false, workspacePath: root };
+    const ctx = { signal: signal(), generatedImages: [] as GeneratedImage[], caps, resolveWorkspace: () => verifyWorkspaceRoot(pin) };
+
+    expect((await executeAgentTool({ id: "l", name: "workspace_list_files", arguments: "{}" }, ctx)).ok).toBe(true);
+    expect((await executeAgentTool({ id: "r", name: "workspace_read_file", arguments: '{"path":"a.txt"}' }, ctx)).ok).toBe(true);
+
+    // S3: the approval carries the workspace, the complete content, and a concise detail.
+    const content = `${"line\n".repeat(400)}hidden-tail`;
+    const prompts: ApprovalPrompt[] = [];
+    await executeAgentTool({ id: "w0", name: "workspace_write_file", arguments: JSON.stringify({ path: "b.txt", content }) }, {
+      ...ctx, requestApproval: async (prompt) => { prompts.push(prompt); return "deny"; },
+    });
+    expect(prompts[0]).toMatchObject({ workspace: { path: root, key: pin.key }, fullContent: content, risk: "write" });
+    expect(prompts[0]!.detail).toContain("b.txt");
+    expect(prompts[0]!.detail).toContain(root);
+    expect(prompts[0]!.detail.length).toBeLessThan(300);
+
+    // The folder is swapped while the user is looking at the prompt: the write must not land.
+    const write = await executeAgentTool({ id: "w", name: "workspace_write_file", arguments: '{"path":"c.txt","content":"x"}' }, {
+      ...ctx,
+      requestApproval: async () => {
+        renameSync(root, path.join(parent, "old"));
+        mkdirSync(root);
+        return "allow_session";
+      },
+    });
+    expect(write.ok).toBe(false);
+    expect(existsSync(path.join(root, "c.txt"))).toBe(false);
+    expect(existsSync(path.join(parent, "old", "c.txt"))).toBe(false);
+
+    // Same for commands, and every tool now refuses the replaced folder.
+    const marker = path.join(parent, "ran");
+    const command = await executeAgentTool({ id: "c", name: "workspace_run_command", arguments: JSON.stringify({ command: `touch ${JSON.stringify(marker)}` }) }, {
+      ...ctx, requestApproval: async () => "allow",
+    });
+    expect(command.ok).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+    for (const name of ["workspace_list_files", "workspace_read_file"]) {
+      expect((await executeAgentTool({ id: name, name, arguments: '{"path":"a.txt"}' }, ctx)).ok).toBe(false);
+    }
+    // An unlinked workspace (the resolver throws) stops tools too.
+    pin = pinWorkspaceRoot(root);
+    const unlinked = { ...ctx, resolveWorkspace: () => { throw new WorkspaceChangedError("The workspace folder was unlinked."); } };
+    expect((await executeAgentTool({ id: "u", name: "workspace_list_files", arguments: "{}" }, unlinked)).content).toContain("unlinked");
+  });
+
+  it("S6: web_fetch always uses the DNS-pinned reader, even with Firecrawl env vars set", async () => {
+    const saved = { url: process.env.CLOUDLESS_FIRECRAWL_URL, allow: process.env.CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL };
+    process.env.CLOUDLESS_FIRECRAWL_URL = "http://127.0.0.1:3002";
+    process.env.CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL = "1";
+    const realFetch = globalThis.fetch;
+    let fetched = 0;
+    globalThis.fetch = (async () => { fetched += 1; throw new Error("unpinned fetch used"); }) as typeof fetch;
+    try {
+      const pinned: string[] = [];
+      const page = await runWebFetch("https://docs.example/a", 5_000, undefined, {
+        lookupFn: async () => [{ address: "93.184.216.34" }],
+        transport: async (target) => {
+          pinned.push(`${target.url.hostname}@${target.address}`);
+          return { status: 200, headers: { "content-type": "text/html" }, body: Buffer.from("<title>Doc</title><p>Body</p>"), truncated: false };
+        },
+      });
+      expect(page).toMatchObject({ source: "builtin", title: "Doc" });
+      expect(pinned).toEqual(["docs.example@93.184.216.34"]);
+      expect(fetched).toBe(0);
+    } finally {
+      globalThis.fetch = realFetch;
+      if (saved.url === undefined) delete process.env.CLOUDLESS_FIRECRAWL_URL; else process.env.CLOUDLESS_FIRECRAWL_URL = saved.url;
+      if (saved.allow === undefined) delete process.env.CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL; else process.env.CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL = saved.allow;
+    }
+  });
+
+  it("S7: browser and device tools pass network policy, session pinning, agent origin and abort signals", async () => {
+    const calls: Array<{ method: string; options: unknown }> = [];
+    let closed = 0;
+    let session = 0;
+    const snap = (): BrowserPreviewSnapshot => ({
+      sessionId: `s${++session}`, url: "http://127.0.0.1/x", title: "T", width: 800, height: 600, mode: "chromium",
+      consoleErrors: [], pageErrors: [], failedRequests: [], brokenImages: 0, overflowX: false,
+      interactiveElements: [], textPreview: "",
+    });
+    const browserPreview = {
+      open: async (options: unknown) => { calls.push({ method: "open", options }); return snap(); },
+      snapshot: async (options: unknown) => { calls.push({ method: "snapshot", options }); return snap(); },
+      click: async (_s: string, options: unknown) => { calls.push({ method: "click", options }); return snap(); },
+      type: async (_s: string, _t: string, _c: boolean, options: unknown) => { calls.push({ method: "type", options }); return snap(); },
+      evaluate: async (_e: string, options: unknown) => { calls.push({ method: "evaluate", options }); return { value: 1 }; },
+      resize: async (_w: number, _h: number, options: unknown) => { calls.push({ method: "resize", options }); return snap(); },
+      reload: async (options: unknown) => { calls.push({ method: "reload", options }); return snap(); },
+      closeIfExternal: async (options: unknown) => { closed += 1; calls.push({ method: "closeIfExternal", options }); },
+    };
+    let online = true;
+    let revision = 7;
+    const controller = new AbortController();
+    const deviceSignals: unknown[] = [];
+    const deviceBridge = {
+      listDevices: async (...args: unknown[]) => { deviceSignals.push(args); return []; },
+      boot: async (_id: string, options: unknown) => { deviceSignals.push(options); },
+      shutdown: async (_id: string, options: unknown) => { deviceSignals.push(options); },
+      screenshot: async (_id: string, options: unknown) => { deviceSignals.push(options); return { url: "/api/images/shot_1" }; },
+      openUrl: async (_id: string, _u: string, options: unknown) => { deviceSignals.push(options); },
+      tap: async (_id: string, _x: number, _y: number, options: unknown) => { deviceSignals.push(options); },
+      inputText: async (_id: string, _t: string, options: unknown) => { deviceSignals.push(options); },
+    };
+    const ctx = {
+      signal: controller.signal, generatedImages: [] as GeneratedImage[], previewState: {} as { last?: BrowserPreviewSnapshot },
+      caps: { imageAvailable: false, webAccessEnabled: true, workspacePath: null, browserPreviewAvailable: true, deviceBridgeAvailable: true },
+      browserPreview, deviceBridge, isWebAccessEnabled: () => online, webPolicyRevision: () => revision,
+    };
+    const run = (name: string, args: Record<string, unknown>) =>
+      executeAgentTool({ id: name, name, arguments: JSON.stringify(args) }, ctx as never);
+
+    // S23: page actions need a page opened or inspected in this turn; nothing is auto-snapshotted.
+    for (const [name, args] of [["browser_click", { selector: "#a" }], ["browser_click", { ref: 1 }], ["browser_type", { selector: "#a", text: "x" }], ["browser_evaluate", { expression: "1" }]] as const) {
+      const refused = await run(name, args);
+      expect(refused.ok, name).toBe(false);
+      expect(refused.content).toContain("Call browser_open or browser_snapshot first before interacting with the page.");
+    }
+    expect(calls).toEqual([]);
+
+    const opened = await run("browser_open", { url: "https://example.com" });
+    expect(opened.ok, opened.content).toBe(true);
+    expect(calls.at(-1)).toMatchObject({
+      method: "open", options: { userInitiated: false, allowExternalNetwork: true, policyRevision: 7, signal: controller.signal },
+    });
+    await run("browser_click", { selector: "#a" });
+    expect(calls.at(-1)).toMatchObject({ method: "click", options: { expectedSessionId: "s1", allowExternalNetwork: true } });
+    expect(closed).toBe(0);
+
+    // The user switches web access off mid-turn: the live setting wins over the turn's caps.
+    online = false;
+    revision = 8;
+    await run("browser_type", { selector: "#a", text: "x" });
+    expect(calls.at(-1)).toMatchObject({ method: "type", options: { expectedSessionId: "s2", allowExternalNetwork: false, policyRevision: 8, signal: controller.signal } });
+    expect(calls.at(-2)).toMatchObject({ method: "closeIfExternal", options: { policyRevision: 8, signal: controller.signal } });
+    await run("browser_evaluate", { expression: "1" });
+    expect(calls.at(-1)).toMatchObject({ method: "evaluate", options: { allowExternalNetwork: false } });
+    await run("browser_snapshot", {});
+    expect(calls.at(-1)).toMatchObject({ method: "snapshot", options: { allowExternalNetwork: false } });
+    await run("browser_resize", { width: 390, height: 844 });
+    expect(calls.at(-1)).toMatchObject({ method: "resize", options: { allowExternalNetwork: false } });
+    expect(closed).toBeGreaterThanOrEqual(4);
+    expect((await run("web_fetch", { url: "https://example.com" })).ok).toBe(false);
+
+    await run("device_list", {});
+    expect(deviceSignals.at(-1)).toEqual([]);
+    for (const [name, args] of [
+      ["device_boot", { deviceId: "d" }], ["device_shutdown", { deviceId: "d" }], ["device_screenshot", { deviceId: "d" }],
+      ["device_open_url", { deviceId: "d", url: "https://example.com" }], ["device_tap", { deviceId: "d", x: 1, y: 2 }],
+      ["device_input_text", { deviceId: "d", text: "hi" }],
+    ] as const) {
+      await run(name, args);
+      expect(deviceSignals.at(-1), name).toEqual({ signal: controller.signal });
+    }
+  });
+
+  it("S7: switching web access off aborts in-flight web reads", async () => {
+    let online = true;
+    const active = new Set<AbortController>();
+    const ctx = {
+      signal: new AbortController().signal, generatedImages: [] as GeneratedImage[],
+      caps: { imageAvailable: false, webAccessEnabled: true, workspacePath: null },
+      isWebAccessEnabled: () => online,
+      beginWebRead: () => {
+        const read = new AbortController();
+        active.add(read);
+        return { signal: read.signal, done: () => active.delete(read) };
+      },
+    };
+    // A real hang: the duckduckgo request is aborted only by the web-read controller.
+    const realFetch = globalThis.fetch;
+    let sawSignal: AbortSignal | undefined;
+    globalThis.fetch = ((_url: unknown, init?: RequestInit) => new Promise((_resolve, reject) => {
+      sawSignal = init?.signal ?? undefined;
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    })) as typeof fetch;
+    try {
+      const pending = executeAgentTool({ id: "s", name: "web_search", arguments: '{"query":"cats"}' }, ctx);
+      for (let i = 0; i < 50 && active.size === 0; i++) await new Promise((r) => setTimeout(r, 5));
+      expect(active.size).toBe(1);
+      online = false;
+      for (const read of active) read.abort();
+      const result = await pending;
+      expect(result.ok).toBe(false);
+      expect(result.content).toMatch(/turned off/);
+      expect(sawSignal?.aborted).toBe(true);
+      expect(active.size).toBe(0);
+      // Once off, new reads are refused before any request starts.
+      const refused = await executeAgentTool({ id: "f", name: "web_fetch", arguments: '{"url":"https://example.com"}' }, ctx);
+      expect(refused.ok).toBe(false);
+      expect(active.size).toBe(0);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it("S31: ASCII-only case folding keeps lengths and offsets", () => {
+    const html = "<P>İstanbul ẞ K</P><TITLE>Ok</TITLE>";
+    expect(asciiLowerCase(html)).toHaveLength(html.length);
+    expect(asciiLowerCase("ABC İ ẞ xyz")).toBe("abc İ ẞ xyz");
+    // Non-ASCII letters whose lowercase form changes length must not shift later tags.
+    const page = htmlToMarkdown(`<HTML><TITLE>${"İ".repeat(50)} T</TITLE><BODY><MAIN><P>Kept text</P></MAIN></BODY></HTML>`);
+    expect(page.title).toBe(`${"İ".repeat(50)} T`);
+    expect(page.markdown).toContain("Kept text");
+  });
+
+  it("S27: replaces the whole image URL, with protocol-relative origins, query strings and fragments", async () => {
+    const dir = makeTmpDir("cloudless-inline-full-");
+    writeFileSync(path.join(dir, "img_real.png"), PNG_1X1);
+    const imageRuntime = { getImagePath: (id: string) => path.join(dir, `${id}.png`) } as unknown as IImageRuntime;
+    const html = [
+      '<img src="//127.0.0.1:4317/api/images/img_real?v=1#x">',
+      "<img src='http://localhost:4317/api/images/img_real.png?v=2&a=b'>",
+      '<div style="background:url(/api/images/img_real#frag)"></div>',
+      "<div style=\"background:url('//localhost/api/images/img_real?cache=1')\"></div>",
+      '<img src=/api/images/img_real?v=3>',
+      '<img src="//evil.example/api/images/img_real?v=1">',
+      '<a href="https://evil.example/proxy?u=/api/images/img_real">x</a>',
+    ].join("");
+    const out = await inlineLocalVisualImages(html, imageRuntime);
+    const uri = `data:image/png;base64,${PNG_1X1.toString("base64")}`;
+    expect(out).toContain(`src="${uri}"`);
+    expect(out).toContain(`src='${uri}'`);
+    expect(out).toContain(`url(${uri})`);
+    expect(out).toContain(`url('${uri}')`);
+    expect(out).toContain(`src=${uri}>`);
+    expect(out.match(/data:image\/png;base64,/g)).toHaveLength(5);
+    // Nothing dangles around a data URI, and other hosts' URLs are untouched.
+    expect(out).not.toMatch(/base64,[A-Za-z0-9+/=]+[?#.]/);
+    expect(out).not.toMatch(/[a-z0-9:/\]]data:image/i);
+    expect(out).toContain('src="//evil.example/api/images/img_real?v=1"');
+    expect(out).toContain('href="https://evil.example/proxy?u=/api/images/img_real"');
+  });
+
+  it("S9/S13/S27: inlines whole local image URLs, refuses symlinks, and caps the total inlined size", async () => {
+    const dir = makeTmpDir("cloudless-inline-");
+    writeFileSync(path.join(dir, "img_real.png"), PNG_1X1);
+    const outside = path.join(dir, "secret.png");
+    writeFileSync(outside, PNG_1X1);
+    symlinkSync(outside, path.join(dir, "img_link.png"));
+    writeFileSync(path.join(dir, "img_text.png"), "not an image");
+    const imageRuntime = { getImagePath: (id: string) => path.join(dir, `${id}.png`) } as unknown as IImageRuntime;
+
+    const html = [
+      '<img src="http://127.0.0.1:43210/api/images/img_real">',
+      '<img src="http://localhost/api/images/img_real.png">',
+      '<img src="/api/images/img_real">',
+      '<img src="/api/images/img_link">',
+      '<img src="/api/images/img_text">',
+      '<img src="http://[::1]:5173/api/images/img_real.webp">',
+      '<img src="https://evil.example/api/images/img_real">',
+    ].join("");
+    const out = await inlineLocalVisualImages(html, imageRuntime);
+    expect(out.match(/data:image\/png;base64,/g)).toHaveLength(4);
+    expect(out).not.toContain("[::1]");
+    // Another host's URL is never swapped for a local file, and no origin is left glued to a data URI.
+    expect(out).toContain('src="https://evil.example/api/images/img_real"');
+    expect(out).not.toMatch(/[a-z0-9\]]data:image/i);
+    expect(out).not.toContain("127.0.0.1:43210");
+    expect(out).not.toContain("localhost");
+    expect(out).not.toMatch(/base64,[^"]*\.png/);
+    expect(out).toContain('src="/api/images/img_link"');
+    expect(out).toContain('src="/api/images/img_text"');
+
+    // Repeating one image many times stops at the cumulative cap.
+    const uriLength = `data:image/png;base64,${PNG_1X1.toString("base64")}`.length;
+    const many = '<img src="/api/images/img_real">'.repeat(200);
+    const capped = await inlineLocalVisualImages(many, imageRuntime, Buffer.byteLength(many) + uriLength * 10);
+    const inlined = capped.match(/data:image\/png;base64,/g)?.length ?? 0;
+    expect(inlined).toBeGreaterThan(0);
+    expect(inlined).toBeLessThan(200);
+    expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(Buffer.byteLength(many) + uriLength * 10);
+  });
+
+  it("S12: converts adversarial 2 MiB HTML in linear time", () => {
+    const size = MAX_HTML_TO_MARKDOWN_INPUT;
+    const inputs = [
+      " ".repeat(size),
+      "<".repeat(size),
+      "<!--".repeat(size / 4),
+      '<a href="x">'.repeat(size / 12),
+      "<li>".repeat(size / 4),
+      "<script>".repeat(size / 8),
+      "<title>".repeat(size / 7),
+      "<pre>".repeat(size / 5),
+      `<p>${"a ".repeat(size / 2 - 4)}`,
+    ];
+    for (const input of inputs) {
+      const started = performance.now();
+      const result = htmlToMarkdown(input);
+      const elapsed = performance.now() - started;
+      expect(result.markdown.length).toBeLessThanOrEqual(10_100);
+      expect(elapsed, input.slice(0, 12)).toBeLessThan(1_500);
+    }
+    expect(htmlToMarkdown('<h1>Title</h1><p>Hello <a href="https://x.test">link</a></p><ul><li>One</li></ul><script>bad()</script>').markdown)
+      .toMatch(/# Title[\s\S]*Hello \[link\]\(https:\/\/x\.test\)[\s\S]*- One/);
+  });
+
+  it.skipIf(process.platform === "win32")("S18: stopping a command kills its whole process group, including grandchildren", async () => {
+    const dir = makeTmpDir("cloudless-kill-");
+    const pidFile = path.join(dir, "pid");
+    const controller = new AbortController();
+    const running = runWorkspaceCommand(dir, `sh -c 'sleep 30 & echo $! > ${pidFile}; wait'`, controller.signal);
+    let grandchild = 0;
+    for (let i = 0; i < 100 && !grandchild; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      try { grandchild = Number(readFileSync(pidFile, "utf8").trim()); } catch { /* not yet */ }
+    }
+    expect(grandchild).toBeGreaterThan(0);
+    controller.abort();
+    const result = await running;
+    expect(result.stderr).toContain("[Stopped]");
+    let alive = true;
+    for (let i = 0; i < 100 && alive; i++) {
+      try { process.kill(grandchild, 0); await new Promise((resolve) => setTimeout(resolve, 20)); }
+      catch (error) { alive = (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+    }
+    expect(alive).toBe(false);
+
+    const timed = await runWorkspaceCommand(dir, "sleep 30", undefined, 200);
+    expect(timed.stderr).toMatch(/timeout/i);
+  });
+
+  it.skipIf(process.platform === "win32")("S18: a timed-out command settles only after its group is gone, even when it ignores SIGTERM", async () => {
+    const dir = makeTmpDir("cloudless-reap-");
+    const pidFile = path.join(dir, "pid");
+    const started = Date.now();
+    const pending = runWorkspaceCommand(dir, `sh -c 'trap "" TERM; sleep 30 & echo $! > ${pidFile}; trap "" TERM; wait'`, undefined, 200);
+    let shellGroup = 0;
+    for (let i = 0; i < 100 && !shellGroup; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      try { shellGroup = Number(readFileSync(pidFile, "utf8").trim()); } catch { /* not yet */ }
+    }
+    // Shutdown waits for in-flight cleanups too.
+    const [result] = await Promise.all([pending, waitForActiveCommands()]);
+    expect(result.stderr).toMatch(/timeout/i);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+    expect(() => process.kill(shellGroup, 0)).toThrow();
+    await waitForActiveCommands();
+  }, 15_000);
+});

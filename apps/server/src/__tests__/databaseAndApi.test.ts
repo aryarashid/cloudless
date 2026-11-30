@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,7 +14,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatStreamEvent, HardwareProfile, ModelState, ServerEvent, SetupStatus } from "@cloudless/shared";
 import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
-import { createApiServer } from "../routes/api.js";
+import { createApiServer, createRuntimeScheduler, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, parseImageHeader } from "../routes/api.js";
+import { buildCapabilityGuidance } from "../runtime/agentTools.js";
 import { SYSTEM_GUIDANCE } from "../runtime/promptRouter.js";
 import { CloudlessDatabase } from "../storage/database.js";
 
@@ -30,7 +31,8 @@ const modelId = "fixture-fast";
 const definition = {
   id: modelId, displayName: "Fixture Fast", shortName: "Fast", family: "Qwen", role: "fast",
   roleLabel: "Fast", tagline: "Quick replies", description: "A test model",
-  supportsReasoning: true, contextLength: 2048, parameterLabel: "1B", minRamGB: 4,
+  // Tool schemas share the window with the messages (S17), so the fixture needs room for them.
+  supportsReasoning: true, contextLength: 8192, parameterLabel: "1B", minRamGB: 4,
   recommendedRamGB: 8, sizeBytes: 1000, hfRepo: "fixture/model", hfFile: "fast.gguf",
   downloadUrl: "https://huggingface.co/fixture/model/resolve/main/fast.gguf", quantization: "Q4_K_M",
 } satisfies ModelState["definition"];
@@ -85,8 +87,11 @@ let db: CloudlessDatabase;
 let paths: ReturnType<typeof resolveCloudlessPaths>;
 let server: ReturnType<typeof createApiServer> | undefined;
 let base: string;
+/** Sent as X-Cloudless-Token by request() when a test starts an authenticated server. */
+let requestToken: string | undefined;
 
 beforeEach(async () => {
+  requestToken = undefined;
   dataDir = await mkdtemp(join(tmpdir(), "cloudless-test-"));
   vi.stubEnv("CLOUDLESS_DATA_DIR", dataDir);
   paths = resolveCloudlessPaths();
@@ -160,6 +165,15 @@ describe("CloudlessDatabase", () => {
   });
 });
 
+const IMAGE_FIXTURES = {
+  png: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAADUExURf8AABniCTcAAAAHdElNRQfqCx4TNyV5fuqjAAAAJXRFWHRkYXRlOmNyZWF0ZQAyMDI2LTExLTMwVDE5OjU1OjM3KzAwOjAwWb5pHQAAACV0RVh0ZGF0ZTptb2RpZnkAMjAyNi0xMS0zMFQxOTo1NTozNyswMDowMCjj0aEAAAAodEVYdGRhdGU6dGltZXN0YW1wADIwMjYtMTEtMzBUMTk6NTU6MzcrMDA6MDB/9vB+AAAADElEQVQI12NgYGAAAAAEAAEnNCcKAAAAAElFTkSuQmCC",
+  baselineJpeg: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAACAAMDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABgj/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCdABykX//Z",
+  progressiveJpeg: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wgARCAACAAMDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABUBAQEAAAAAAAAAAAAAAAAAAAYI/9oADAMBAAIQAxAAAAE5C1T/AP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAQUCf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQMBAT8Bf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Bf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEABj8Cf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAT8hf//aAAwDAQACAAMAAAAQ/wD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EH//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EH//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EH//2Q==",
+  lossyWebp: "UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoDAAIAAgA0JaACdLoB+AADsAD+8MQL/yC5YXXI1/8gP+QH/ID/+PIAAAA=",
+  losslessWebp: "UklGRhwAAABXRUJQVlA4TA8AAAAvAkAAAAcQ/Y/+ByKi/wEA",
+  extendedWebp: "UklGRl4AAABXRUJQVlA4WAoAAAAQAAAAAgAAAQAAQUxQSAcAAAAAgICAgICAAFZQOCAwAAAA0AEAnQEqAwACAAIANCWgAnS6AfgAA7AA/vDEC/8guWF1yNf/ID/kB/yA//jyAAAA",
+};
+
 async function startApi(engine = fakeEngine(dataDir), extras: Pick<Parameters<typeof createApiServer>[0], "imageRuntime" | "storageManager" | "apiToken"> = {}) {
   const api = createApiServer({ db, paths, hardware, ...engine, ...extras });
   server = api;
@@ -175,7 +189,10 @@ async function startApi(engine = fakeEngine(dataDir), extras: Pick<Parameters<ty
 
 function request(path: string, method = "GET", body?: unknown) {
   return fetch(base + path, {
-    method, headers: body === undefined ? {} : { "content-type": "application/json" },
+    method, headers: {
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...(requestToken ? { "X-Cloudless-Token": requestToken } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(4000),
   });
 }
@@ -326,7 +343,14 @@ async function useJsonFallback() {
 }
 
 // General chat and attachment turns receive only clean prose guidance (never chart/code/CSS prompts).
-const guidance = { role: "system", content: SYSTEM_GUIDANCE.chat };
+const defaultCapabilities = buildCapabilityGuidance({
+  imageAvailable: false, webAccessEnabled: true, workspacePath: null, subagentsAvailable: true,
+});
+const systemPromptFor = (intent: keyof typeof SYSTEM_GUIDANCE) => ({
+  role: "system",
+  content: `${SYSTEM_GUIDANCE[intent]}\n\n${defaultCapabilities}`,
+});
+const guidance = systemPromptFor("chat");
 
 describe("chat contracts", () => {
   it.each(["", "Read this"])("persists attachments and sends escaped file contents with prompt %j", async (content) => {
@@ -457,11 +481,11 @@ describe("chat contracts", () => {
     await startApi(engine);
     const chat = db.createConversation(modelId);
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Write a thank-you note to Alex for making the chart." }));
-    expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.writing });
+    expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual(systemPromptFor("writing"));
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Make a bar chart of solar growth from 2010 to 2024" }));
-    expect(engine.stream.mock.calls[1]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.chart });
+    expect(engine.stream.mock.calls[1]?.[0].messages[0]).toEqual(systemPromptFor("chart"));
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Build a landing page in React" }));
-    expect(engine.stream.mock.calls[2]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.coding });
+    expect(engine.stream.mock.calls[2]?.[0].messages[0]).toEqual(systemPromptFor("coding"));
   });
 
   it("keeps the system prompt and recent complete turns within the running model's context", async () => {
@@ -480,14 +504,18 @@ describe("chat contracts", () => {
       db.addMessage({ conversationId: chat.id, role: "assistant", content: i + "answer".repeat(400) });
     }
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "latest" }));
-    const input = engine.stream.mock.calls[1]![0];
+    // History passed 75% of the window, so older turns are summarized first, then the turn runs.
+    const summary = engine.stream.mock.calls[1]![0];
+    expect(summary.messages[0]?.content).toContain("You compress chat history");
+    expect(summary.tools).toBeUndefined();
+    const input = engine.stream.mock.calls[2]![0];
     expect(input.contextLength).toBe(4096);
-    expect(input.messages).toEqual([
-      { role: "system", content: builtIn.content + "\n\nremember system" },
-      { role: "user", content: "5" + "question".repeat(400) },
-      { role: "assistant", content: "5" + "answer".repeat(400) },
-      { role: "user", content: "latest" },
-    ]);
+    expect(input.messages[0]).toEqual({
+      role: "system",
+      content: builtIn.content + "\n\nremember system\n\n[Earlier conversation summary]\nIt is four.",
+    });
+    expect(input.messages[1]?.role).toBe("user");
+    expect(input.messages.at(-1)).toEqual({ role: "user", content: "latest" });
     expect(db.listMessages(chat.id)).toHaveLength(14);
   });
 
@@ -590,7 +618,8 @@ it("cancels a partial download left by a previous session before acknowledging t
 
 describe("v3 HTTP contracts", () => {
   it("links a workspace, inspects its files and git changes, then unlinks it", async () => {
-    await startApi();
+    requestToken = "workspace-token";
+    await startApi(undefined, { apiToken: requestToken });
     const repo = join(dataDir, "project");
     await mkdir(join(repo, "node_modules"), { recursive: true });
     await writeFile(join(repo, "node_modules", "ignored.txt"), "dependency");
@@ -634,6 +663,158 @@ describe("v3 HTTP contracts", () => {
     expect(await json(route, "POST", { path: null })).toMatchObject({ conversation: { workspacePath: null }, workspace: null });
     expect(db.getConversation(chat.id)?.workspacePath).toBeNull();
     expect((await request(route + "/tree")).status).toBe(409);
+
+    // S2: a folder swapped in at the same path after linking is refused, not followed.
+    await json(route, "POST", { path: repo });
+    await rename(repo, join(dataDir, "project-old"));
+    await mkdir(repo);
+    await writeFile(join(repo, "hello.txt"), "impostor\n");
+    const swapped = await request(route + "/file?path=hello.txt");
+    expect(swapped.status).toBe(409);
+    expect((await swapped.json()).error).toMatch(/replaced|Link it again/);
+    expect((await request(route + "/apply", "POST", { path: "hello.txt", content: "x" })).status).toBe(409);
+    expect(await readFile(join(repo, "hello.txt"), "utf8")).toBe("impostor\n");
+    // Linking again pins the new folder.
+    await json(route, "POST", { path: repo });
+    expect(await json(route + "/file?path=hello.txt")).toMatchObject({ content: "impostor\n" });
+  });
+
+  it("S8: refuses privileged host routes without a configured session token, but keeps the basics open", async () => {
+    await startApi();
+    const chat = db.createConversation(modelId);
+    for (const [path, method, body] of [
+      ["/api/devices", "GET", undefined],
+      ["/api/devices/boot", "POST", { deviceId: "x" }],
+      ["/api/preview/open", "POST", { url: "http://127.0.0.1:1" }],
+      ["/api/preview/snapshot", "POST", {}],
+      [`/api/conversations/${chat.id}/approvals/appr_1`, "POST", { decision: "allow" }],
+      [`/api/conversations/${chat.id}/workspace`, "POST", { path: dataDir }],
+      [`/api/conversations/${chat.id}/workspace/tree`, "GET", undefined],
+      [`/api/conversations/${chat.id}/workspace/apply`, "POST", { path: "a", content: "b" }],
+    ] as const) {
+      const response = await request(path, method, body);
+      expect(response.status, `${method} ${path}`).toBe(403);
+      expect((await response.json()).error).toBe(
+        "Privileged host actions require an authenticated Cloudless desktop session or CLOUDLESS_API_TOKEN.");
+    }
+    expect(db.getConversation(chat.id)?.workspacePath ?? null).toBeNull();
+    for (const path of ["/api/health", "/api/system", "/api/setup/status", "/api/models", "/api/conversations", "/api/settings",
+      `/api/conversations/${chat.id}`]) {
+      expect((await request(path)).status, path).toBe(200);
+    }
+    // Tokenless chat turns never offer host tools to the model.
+    const engine = fakeEngine(dataDir);
+    await server?.closeAll();
+    await startApi(engine);
+    db.updateConversation(chat.id, { workspacePath: await realpath(dataDir) });
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "List my files" }));
+    const tools = (engine.stream.mock.calls[0]?.[0].tools ?? []).map((tool) => tool.function.name);
+    expect(tools.some((name) => name.startsWith("workspace_") || name.startsWith("browser_") || name.startsWith("device_"))).toBe(false);
+
+    // With the token, the same routes are reachable.
+    await server?.closeAll();
+    requestToken = "privileged-token";
+    await startApi(undefined, { apiToken: requestToken });
+    expect((await request(`/api/conversations/${chat.id}/approvals/appr_1`, "POST", { decision: "allow" })).status).toBe(404);
+  });
+
+  it("S14: reads real dimensions from PNG, JPEG (baseline and progressive) and WebP (VP8, VP8L, VP8X)", () => {
+    const fixtures: Array<[string, string, string]> = [
+      ["image/png", "png", IMAGE_FIXTURES.png],
+      ["image/jpeg", "baseline", IMAGE_FIXTURES.baselineJpeg],
+      ["image/jpeg", "progressive", IMAGE_FIXTURES.progressiveJpeg],
+      ["image/webp", "VP8", IMAGE_FIXTURES.lossyWebp],
+      ["image/webp", "VP8L", IMAGE_FIXTURES.losslessWebp],
+      ["image/webp", "VP8X", IMAGE_FIXTURES.extendedWebp],
+    ];
+    for (const [mime, label, base64] of fixtures) {
+      expect(parseImageHeader(Buffer.from(base64, "base64")), label).toEqual({ mime, width: 3, height: 2 });
+    }
+    expect(parseImageHeader(Buffer.from("not an image"))).toBeNull();
+    expect(parseImageHeader(Buffer.from(IMAGE_FIXTURES.png, "base64").subarray(0, 20))).toBeNull();
+    expect(parseImageHeader(Buffer.from(IMAGE_FIXTURES.baselineJpeg, "base64").subarray(0, 40))).toBeNull();
+  });
+
+  it("S14/S22: rejects images with lying labels or huge dimensions, and refuses images when vision is unavailable", async () => {
+    const png = Buffer.from(IMAGE_FIXTURES.png, "base64");
+    const sized = (width: number, height: number) => {
+      const copy = Buffer.from(png);
+      copy.writeUInt32BE(width, 16);
+      copy.writeUInt32BE(height, 20);
+      return copy;
+    };
+    const engine = fakeEngine(dataDir);
+    const visionRuntime = Object.assign(engine.runtime, { supportsVision: () => true });
+    await startApi({ ...engine, runtime: visionRuntime });
+    expect((await json("/api/system")).visionAvailable).toBe(true);
+    const chat = db.createConversation(modelId);
+    const send = (dataUrl: string) => request(`/api/conversations/${chat.id}/messages`, "POST", {
+      content: "What is this?", attachments: [{ name: "a.png", kind: "image", dataUrl }],
+    });
+    const asPng = (bytes: Buffer) => `data:image/png;base64,${bytes.toString("base64")}`;
+    const lying = await send(`data:image/png;base64,${IMAGE_FIXTURES.baselineJpeg}`);
+    expect(lying.status).toBe(400);
+    expect((await lying.json()).error).toMatch(/damaged|claims/);
+    expect((await send(asPng(Buffer.from("garbage")))).status).toBe(400);
+    expect((await send(asPng(sized(MAX_IMAGE_SIDE + 1, 1)))).status).toBe(400);
+    expect((await send(asPng(sized(4096, 4000)))).status).toBe(400);
+    expect(4096 * 4000).toBeGreaterThan(MAX_IMAGE_PIXELS);
+    expect(db.listMessages(chat.id)).toEqual([]);
+
+    await server?.closeAll();
+    await startApi(fakeEngine(dataDir));
+    expect((await json("/api/system")).visionAvailable).toBe(false);
+    const refused = await send(asPng(png));
+    expect(refused.status).toBe(422);
+    expect((await refused.json()).error).toBe(
+      "The active local model does not support image vision yet. Attach text, code, PDF, Word, or Excel files instead.");
+    expect(db.listMessages(chat.id)).toEqual([]);
+  });
+
+  it("S9: keeps the visual frame cache under its total byte budget by evicting the oldest frames", async () => {
+    requestToken = "frame-budget-token";
+    await startApi(undefined, { apiToken: requestToken });
+    const html = `<p>${"x".repeat(2 * 1024 * 1024 - 64)}</p>`;
+    const urls: string[] = [];
+    for (let i = 0; i < 9; i++) {
+      const response = await request("/api/visual-frame", "POST", { html });
+      expect(response.status).toBe(201);
+      urls.push((await response.json()).url);
+    }
+    // Nine ~2 MiB frames exceed 16 MiB, so the first is gone and the latest remains.
+    expect((await fetch(base + urls[0]!)).status).toBe(404);
+    expect((await fetch(base + urls[8]!)).status).toBe(200);
+  });
+
+  it("S15: storage hygiene never treats stored image attachments as orphans", async () => {
+    const engine = fakeEngine(dataDir);
+    const storage = new StorageManager(paths, hardware, { modelManager: engine.modelManager });
+    const dir = join(paths.imagesDir, "attachments");
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, `attach_${"a".repeat(32)}.png`);
+    await writeFile(file, Buffer.from(IMAGE_FIXTURES.png, "base64"));
+    const old = new Date(Date.now() - 30 * 24 * 3600_000);
+    await utimes(file, old, old);
+    for (const aggressive of [false, true]) {
+      await storage.runHygiene({ aggressive, referencedImageIds: new Set(), budgetGB: 0, autoCleanupEnabled: true });
+    }
+    expect((await stat(file)).isFile()).toBe(true);
+  });
+
+  it("S16: the shared runtime scheduler runs jobs one at a time, in order, and survives failures", async () => {
+    const schedule = createRuntimeScheduler();
+    const order: string[] = [];
+    let release!: () => void;
+    const first = schedule(async () => { order.push("a:start"); await new Promise<void>((r) => { release = r; }); order.push("a:end"); });
+    const failing = schedule(async () => { order.push("b"); throw new Error("boom"); });
+    const third = schedule(async () => { order.push("c"); return 3; });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(order).toEqual(["a:start"]);
+    release();
+    await first;
+    await expect(failing).rejects.toThrow("boom");
+    expect(await third).toBe(3);
+    expect(order).toEqual(["a:start", "a:end", "b", "c"]);
   });
 
   it.each(["sqlite", "json"])("streams, serves and cleans up generated images with %s persistence", async (backend) => {
@@ -839,7 +1020,7 @@ describe("v3 HTTP contracts", () => {
       content: "Add 2025",
       editMessageId: firstUser.id,
     }));
-    expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.chat });
+    expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual(systemPromptFor("chat"));
 
     // An empty aborted reply (stopped before first token) must not persist a blank assistant row.
     engine.stream.mockImplementationOnce(async () => ({
@@ -994,5 +1175,200 @@ describe("v3 HTTP contracts", () => {
     const sentPrompt = engine.stream.mock.calls.at(-1)?.[0].messages.at(-1)?.content ?? "";
     expect(sentPrompt.length).toBeLessThan(40_000);
     expect(sentPrompt).toContain("[Truncated to fit the local model context window]");
+  });
+});
+
+describe("Round 2 hardening", () => {
+  const visionEngine = () => {
+    const engine = fakeEngine(dataDir);
+    return { ...engine, runtime: Object.assign(engine.runtime, { supportsVision: () => true }) };
+  };
+  const pngDataUrl = `data:image/png;base64,${IMAGE_FIXTURES.png}`;
+  const attachmentFiles = async () => {
+    try { return (await import("node:fs/promises")).readdir(join(paths.imagesDir, "attachments")); }
+    catch { return []; }
+  };
+  const fileFor = (imageUrl: string) => join(paths.imagesDir, "attachments", `${imageUrl.slice("/api/images/".length)}.png`);
+  const exists = (file: string) => stat(file).then(() => true, () => false);
+
+  it("S29: claims the conversation before writing attachments, and releases it when validation fails", async () => {
+    const engine = visionEngine();
+    // A slow reply keeps the first run active while the second request arrives.
+    engine.stream.mockImplementation(async (options, emit) => {
+      options.onModelReady?.();
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      emit({ type: "content", delta: "ok" });
+      return { ...completion, content: "ok" };
+    });
+    await startApi(engine);
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}/messages`;
+    // A request that fails validation never leaves the conversation claimed.
+    expect((await request(route, "POST", { content: "hi", mode: "bogus" })).status).toBe(400);
+    expect((await request(route, "POST", { content: "hi", clientMessageId: "bad id!" })).status).toBe(400);
+
+    const send = () => request(route, "POST", { content: "look", attachments: [{ name: "a.png", kind: "image", dataUrl: pngDataUrl }] });
+    const responses = await Promise.all([send(), send()]);
+    const statuses = responses.map((response) => response.status).sort();
+    expect(statuses).toEqual([200, 409]);
+    await Promise.all(responses.map((response) => response.text()));
+    // Only the winning request wrote a file and saved a message.
+    expect(db.listMessages(chat.id).filter((message) => message.role === "user")).toHaveLength(1);
+    expect(await attachmentFiles()).toHaveLength(1);
+    // The claim is released afterwards.
+    await readChat(await request(route, "POST", { content: "again" }));
+  });
+
+  it("S25: a retried send with the same clientMessageId returns the saved outcome without duplicating or rerunning", async () => {
+    const engine = await startApi();
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}/messages`;
+    await readChat(await request(route, "POST", { content: "hello", clientMessageId: "client-1" }));
+    const retried = await readChat(await request(route, "POST", { content: "hello", clientMessageId: "client-1" }));
+    const users = db.listMessages(chat.id).filter((message) => message.role === "user");
+    expect(users).toHaveLength(1);
+    expect(retried.find((event) => event.type === "user_message")).toMatchObject({ message: { id: users[0]!.id } });
+    // The completed reply is returned idempotently without re-running the engine or truncating history.
+    expect(engine.stream).toHaveBeenCalledTimes(1);
+    expect(db.listMessages(chat.id).map((message) => message.role)).toEqual(["user", "assistant"]);
+    // The id is never returned to clients.
+    expect(JSON.stringify(await json(`/api/conversations/${chat.id}`))).not.toContain("client-1");
+    // A new id creates a new message; retrying an older id still resolves idempotently without duplicating.
+    await readChat(await request(route, "POST", { content: "next", clientMessageId: "client-2" }));
+    expect(engine.stream).toHaveBeenCalledTimes(2);
+    const staleRetry = await readChat(await request(route, "POST", { content: "hello", clientMessageId: "client-1" }));
+    expect(staleRetry.find((event) => event.type === "user_message")).toMatchObject({ message: { id: users[0]!.id } });
+    expect(engine.stream).toHaveBeenCalledTimes(2);
+    expect(db.listMessages(chat.id).filter((message) => message.role === "user").map((message) => message.content))
+      .toEqual(["hello", "next"]);
+  });
+
+  it("S30: re-sends a stored image only for the message being edited, and deletes files no message references", async () => {
+    await startApi(visionEngine());
+    const a = db.createConversation(modelId);
+    await readChat(await request(`/api/conversations/${a.id}/messages`, "POST", {
+      content: "see", attachments: [{ name: "a.png", kind: "image", dataUrl: pngDataUrl }],
+    }));
+    const original = db.listMessages(a.id)[0]!;
+    const imageUrl = original.attachments![0]!.imageUrl!;
+    expect(await exists(fileFor(imageUrl))).toBe(true);
+    const reuse = { name: "a.png", kind: "image", imageUrl };
+
+    // Not from another conversation, and not as a new message in the same one.
+    const b = db.createConversation(modelId);
+    const stolen = await request(`/api/conversations/${b.id}/messages`, "POST", { content: "mine", attachments: [reuse] });
+    expect(stolen.status).toBe(400);
+    expect((await request(`/api/conversations/${a.id}/messages`, "POST", { content: "again", attachments: [reuse] })).status).toBe(400);
+    expect(db.listMessages(b.id)).toEqual([]);
+
+    // Editing the message it belongs to keeps the image and its file.
+    await readChat(await request(`/api/conversations/${a.id}/messages`, "POST", {
+      content: "see this", editMessageId: original.id, attachments: [reuse],
+    }));
+    expect(db.listMessages(a.id)[0]!.attachments![0]!.imageUrl).toBe(imageUrl);
+    expect(await exists(fileFor(imageUrl))).toBe(true);
+
+    // Another saved message references the same file: deleting one conversation keeps it.
+    const c = db.createConversation(modelId);
+    db.addMessage({ conversationId: c.id, role: "user", content: "copy", attachments: [{ name: "a.png", content: "", size: 1, kind: "image", imageUrl }] });
+    await json(`/api/conversations/${a.id}`, "DELETE");
+    expect(await exists(fileFor(imageUrl))).toBe(true);
+    await json(`/api/conversations/${c.id}`, "DELETE");
+    expect(await exists(fileFor(imageUrl))).toBe(false);
+  });
+
+  it.each(["sqlite", "json"] as const)("S15: moves legacy inline images to attachment files when a conversation opens (%s)", async (backend) => {
+    if (backend === "json") await useJsonFallback();
+    await startApi();
+    const chat = db.createConversation(modelId);
+    const legacy = db.addMessage({
+      conversationId: chat.id, role: "user", content: "old",
+      attachments: [
+        { name: "a.png", content: "", size: 10, kind: "image", mimeType: "image/png", dataUrl: pngDataUrl },
+        { name: "bad.png", content: "", size: 10, kind: "image", mimeType: "image/png", dataUrl: "data:image/png;base64,bm90IGFuIGltYWdl" },
+        { name: "notes.txt", content: "text", size: 4 },
+      ],
+    });
+    const opened = await json(`/api/conversations/${chat.id}`) as { messages: ChatMessage[] };
+    const [image, damaged, notes] = opened.messages[0]!.attachments!;
+    expect(image).toMatchObject({ name: "a.png", kind: "image", mimeType: "image/png", imageUrl: expect.stringMatching(/^\/api\/images\/attach_[a-f0-9]{32}$/) });
+    expect(image!.dataUrl).toBeUndefined();
+    expect(damaged).toMatchObject({ name: "bad.png" });
+    expect(damaged!.dataUrl).toBeUndefined();
+    expect(damaged!.imageUrl).toBeUndefined();
+    expect(notes).toEqual({ name: "notes.txt", content: "text", size: 4 });
+    // The row itself was rewritten: the readable image's base64 is gone from storage. Data that
+    // cannot be migrated is kept as it was rather than destroyed.
+    const stored = db.getMessage(chat.id, legacy.id)!;
+    expect(stored.attachments![0]!.dataUrl).toBeUndefined();
+    expect(stored.attachments![0]!.imageUrl).toBe(image!.imageUrl);
+    expect(JSON.stringify(stored)).not.toContain(IMAGE_FIXTURES.png.slice(0, 40));
+    expect(stored.attachments![1]!.dataUrl).toBe("data:image/png;base64,bm90IGFuIGltYWdl");
+    expect(await readFile(fileFor(image!.imageUrl!))).toEqual(Buffer.from(IMAGE_FIXTURES.png, "base64"));
+    // Opening again does not write another copy.
+    await json(`/api/conversations/${chat.id}`);
+    expect(await attachmentFiles()).toHaveLength(1);
+    // The swap only applies to the attachments it read, so a concurrent edit is never overwritten.
+    expect(db.updateMessageAttachments(chat.id, legacy.id, null, legacy.attachments ?? null)).toBe(false);
+    expect(db.getMessage(chat.id, legacy.id)!.attachments).toHaveLength(3);
+  });
+
+  it.each(["sqlite", "json"] as const)("S2: persists the linked folder's identity and refuses a folder replaced while closed (%s)", async (backend) => {
+    if (backend === "json") await useJsonFallback();
+    requestToken = "identity-token";
+    await startApi(undefined, { apiToken: requestToken });
+    const repo = join(dataDir, `project-${backend}`);
+    await mkdir(repo);
+    await writeFile(join(repo, "a.txt"), "real\n");
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}/workspace`;
+    const linked = await json(route, "POST", { path: repo });
+    expect(JSON.stringify(linked)).not.toContain("\\u0000");
+    const identity = db.getWorkspaceIdentity(chat.id);
+    expect(identity).toContain(await realpath(repo));
+    expect(JSON.stringify(db.getConversation(chat.id))).not.toContain("workspaceIdentity");
+
+    // Restart: a fresh server and a reopened database still know the linked folder.
+    await server?.closeAll();
+    db.close();
+    db = new CloudlessDatabase(paths.dbPath);
+    expect(db.getWorkspaceIdentity(chat.id)).toBe(identity);
+    await startApi(undefined, { apiToken: requestToken });
+    expect((await json(`${route}/file?path=a.txt`)).content).toBe("real\n");
+
+    // The folder is swapped while Cloudless is closed.
+    await server?.closeAll();
+    await rename(repo, `${repo}-old`);
+    await mkdir(repo);
+    await writeFile(join(repo, "a.txt"), "impostor\n");
+    await startApi(undefined, { apiToken: requestToken });
+    const refused = await request(`${route}/file?path=a.txt`);
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toMatch(/replaced while Cloudless was closed/);
+    // An explicit relink accepts the new folder.
+    await json(route, "POST", { path: repo });
+    expect((await json(`${route}/file?path=a.txt`)).content).toBe("impostor\n");
+    // Unlinking clears the identity.
+    await json(route, "POST", { path: null });
+    expect(db.getWorkspaceIdentity(chat.id)).toBeNull();
+  });
+
+  it("S2: requires an explicit relink for legacy workspaces without a stored identity", async () => {
+    requestToken = "legacy-link-token";
+    const repo = join(dataDir, "legacy");
+    await mkdir(repo);
+    await writeFile(join(repo, "a.txt"), "x");
+    const chat = db.createConversation(modelId);
+    const real = await realpath(repo);
+    db.updateConversation(chat.id, { workspacePath: real });
+    expect(db.getWorkspaceIdentity(chat.id)).toBeNull();
+    await startApi(undefined, { apiToken: requestToken });
+    const rejected = await request(`/api/conversations/${chat.id}/workspace/file?path=a.txt`);
+    expect(rejected.status).toBe(409);
+    expect(db.getWorkspaceIdentity(chat.id)).toBeNull();
+    // Explicitly relinking records the identity and allows access.
+    await json(`/api/conversations/${chat.id}/workspace`, "POST", { path: real });
+    expect(db.getWorkspaceIdentity(chat.id)).toContain(real);
+    await json(`/api/conversations/${chat.id}/workspace/file?path=a.txt`);
   });
 });

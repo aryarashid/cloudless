@@ -1,5 +1,6 @@
 import type { EventEmitter } from "node:events";
 import type {
+  BrowserPreviewSnapshot,
   GeneratedImage,
   HardwareProfile,
   ImageModelDefinition,
@@ -8,6 +9,7 @@ import type {
   ModelState,
   RuntimeSource,
   SetupStatus,
+  SimulatorDevice,
   StorageCleanupResult,
   StorageSummary,
 } from "@cloudless/shared";
@@ -23,9 +25,36 @@ export interface CloudlessPaths {
   logsDir: string;
 }
 
+export interface ToolDefinition {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface ToolCallRecord {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+export type ChatContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
 export interface ChatCompletionInputMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
+  role: "system" | "user" | "assistant" | "tool";
+  /** Plain text, or OpenAI-style multimodal parts when the user attached images. */
+  content: string | null | ChatContentPart[];
+  tool_calls?: Array<{
+    id: string;
+    type: "function";
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
+  name?: string;
 }
 
 export interface StreamChunk {
@@ -38,6 +67,7 @@ export interface StreamCompletionOptions {
   modelPath: string;
   contextLength: number;
   messages: ChatCompletionInputMessage[];
+  tools?: ToolDefinition[];
   temperature?: number;
   enableThinking?: boolean;
   signal?: AbortSignal;
@@ -52,6 +82,7 @@ export interface StreamCompletionResult {
   tokensPerSecond: number | null;
   aborted: boolean;
   finishReason?: string | null;
+  toolCalls?: ToolCallRecord[];
 }
 
 export interface ImageGenerationOptions {
@@ -148,4 +179,66 @@ export interface ISetupOrchestrator extends EventEmitter {
   pauseBackgroundDownloads?(): void;
   resumeBackgroundDownloads?(): void;
   refresh(): Promise<SetupStatus>;
+}
+
+/**
+ * Optional interactive browser preview (Chromium via the desktop bridge, or a static fallback).
+ * Mirrors `BrowserPreviewService` in runtime/browserPreview.ts so it plugs in directly.
+ */
+export interface IBrowserPreviewController {
+  open(options: {
+    url?: string;
+    html?: string;
+    width?: number;
+    height?: number;
+    /** True for direct user actions in the Browser tab; agents must not open arbitrary loopback services silently. */
+    userInitiated?: boolean;
+    /** False in strict offline mode: blocks public HTTPS navigations and external subresources. */
+    allowExternalNetwork?: boolean;
+    /** Authoritative monotonically increasing offline-policy revision from the server. */
+    policyRevision?: number;
+    signal?: AbortSignal;
+  }): Promise<BrowserPreviewSnapshot>;
+  snapshot(options?: { allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal }): Promise<BrowserPreviewSnapshot>;
+  click(
+    selector: string,
+    options?: { expectedSessionId?: string; allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal },
+  ): Promise<BrowserPreviewSnapshot>;
+  type(
+    selector: string,
+    text: string,
+    clear?: boolean,
+    options?: { expectedSessionId?: string; allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal },
+  ): Promise<BrowserPreviewSnapshot>;
+  evaluate(
+    expression: string,
+    options?: { expectedSessionId?: string; allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal },
+  ): Promise<{ value: unknown }>;
+  resize(
+    width: number,
+    height: number,
+    options?: { expectedSessionId?: string; allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal },
+  ): Promise<BrowserPreviewSnapshot>;
+  reload(options?: { allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal }): Promise<BrowserPreviewSnapshot>;
+  closeIfExternal?(options?: { policyRevision?: number; signal?: AbortSignal }): Promise<void>;
+  close?(): Promise<void>;
+  isChromiumAvailable?(): boolean;
+}
+
+export interface DeviceScreenshot {
+  /** Local URL such as /api/images/<id>, served by the image route. */
+  url: string;
+  width?: number;
+  height?: number;
+}
+
+/** Optional iOS Simulator / Android Emulator bridge. */
+export interface IDeviceBridgeController {
+  listDevices(): Promise<SimulatorDevice[]>;
+  boot(deviceId: string, options?: { signal?: AbortSignal }): Promise<SimulatorDevice | void>;
+  shutdown(deviceId: string, options?: { signal?: AbortSignal }): Promise<void>;
+  screenshot(deviceId: string, options?: { signal?: AbortSignal }): Promise<DeviceScreenshot>;
+  openUrl(deviceId: string, url: string, options?: { signal?: AbortSignal }): Promise<void>;
+  tap(deviceId: string, x: number, y: number, options?: { signal?: AbortSignal }): Promise<void>;
+  inputText(deviceId: string, text: string, options?: { signal?: AbortSignal }): Promise<void>;
 }

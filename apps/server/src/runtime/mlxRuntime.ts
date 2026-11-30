@@ -13,6 +13,13 @@ import type {
   StreamCompletionOptions,
   StreamCompletionResult,
 } from "../engineTypes.js";
+import {
+  extractInlineToolCalls,
+  flattenImageParts,
+  InlineToolCallStreamFilter,
+  ToolCallAccumulator,
+  type ToolCallDeltaChunk,
+} from "./agentTools.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import {
   getModelDefinition,
@@ -132,7 +139,12 @@ interface MlxServer {
 
 interface SseChunk {
   choices?: Array<{
-    delta?: { content?: string | null; reasoning?: string | null; reasoning_content?: string | null };
+    delta?: {
+      content?: string | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
+      tool_calls?: ToolCallDeltaChunk[];
+    };
     finish_reason?: string | null;
   }>;
   usage?: { completion_tokens?: number };
@@ -716,6 +728,10 @@ export class MlxRuntime extends EventEmitter {
     let completionTokens: number | null = null;
     let aborted = false;
     let finishReason: string | null = null;
+    const toolAcc = new ToolCallAccumulator();
+    // Raw content including any inline <tool_call> blocks; `content` holds only what was shown.
+    let rawContent = "";
+    const toolFilter = options.tools?.length ? new InlineToolCallStreamFilter() : null;
 
     const finish = (): StreamCompletionResult => {
       const end = Date.now();
@@ -726,14 +742,24 @@ export class MlxRuntime extends EventEmitter {
         const tokens = (completionTokens ?? tokenCount) - 1;
         if (seconds > 0 && tokens > 0) tokensPerSecond = tokens / seconds;
       }
+      let finalContent = content.trim();
+      let toolCalls = toolAcc.finish();
+      if (toolCalls.length === 0 && options.tools?.length && rawContent.includes("<tool_call>")) {
+        const fallback = extractInlineToolCalls(rawContent.trim());
+        if (fallback.toolCalls.length > 0) {
+          finalContent = fallback.cleanedContent;
+          toolCalls = fallback.toolCalls;
+        }
+      }
       return {
-        content: content.trim(),
+        content: finalContent,
         reasoning: reasoning.trim() ? reasoning.trim() : null,
         reasoningDurationMs:
           reasoningStart !== null && reasoningEnd !== null ? reasoningEnd - reasoningStart : null,
         tokensPerSecond: tokensPerSecond !== null ? Math.round(tokensPerSecond * 10) / 10 : null,
         aborted,
         ...(finishReason ? { finishReason } : {}),
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
       };
     };
 
@@ -777,8 +803,19 @@ export class MlxRuntime extends EventEmitter {
         contentStarted = true;
         if (reasoningStart !== null) reasoningEnd ??= now;
       }
-      content += delta;
-      onChunk({ type: "content", delta });
+      rawContent += delta;
+      const visible = toolFilter ? toolFilter.push(delta) : delta;
+      if (!visible) return;
+      content += visible;
+      onChunk({ type: "content", delta: visible });
+    };
+    const flushContent = () => {
+      for (const piece of parser.flush()) handle(piece);
+      const tail = toolFilter?.flush();
+      if (tail) {
+        content += tail;
+        onChunk({ type: "content", delta: tail });
+      }
     };
 
     try {
@@ -787,11 +824,13 @@ export class MlxRuntime extends EventEmitter {
         headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
         body: JSON.stringify({
           model: "default_model",
-          messages: options.messages,
+          // mlx_lm.server is text-only; image parts become a short placeholder note.
+          messages: flattenImageParts(options.messages),
           stream: true,
           stream_options: { include_usage: true },
           temperature: options.temperature ?? 0.7,
           max_tokens: effectiveContextLength(options.contextLength, this.hardware.tier),
+          ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
           ...(typeof options.enableThinking === "boolean"
             ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
             : {}),
@@ -838,6 +877,11 @@ export class MlxRuntime extends EventEmitter {
           }
           const delta = choice?.delta;
           if (!delta) continue;
+          if (delta.tool_calls?.length) {
+            firstTokenAt ??= Date.now();
+            tokenCount += 1;
+            toolAcc.push(delta.tool_calls);
+          }
           const reasoningDelta = delta.reasoning ?? delta.reasoning_content;
           const contentDelta = delta.content;
           if (reasoningDelta || contentDelta) {
@@ -849,11 +893,11 @@ export class MlxRuntime extends EventEmitter {
         }
         if (done) break;
       }
-      for (const piece of parser.flush()) handle(piece);
+      flushContent();
       if (!sawFinish) aborted = true;
     } catch (error) {
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
-        for (const piece of parser.flush()) handle(piece);
+        flushContent();
         aborted = true;
         return finish();
       }

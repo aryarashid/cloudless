@@ -44,6 +44,11 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     private readonly onAutoSetupComplete?: () => void,
     /** Read fresh on every decision, so a cancel mid-setup is honored at once. */
     private readonly getDismissedModelIds?: () => ReadonlySet<string>,
+    /**
+     * The API server's model queue. Warm-up waits its turn there, so it can never unload a model
+     * a chat or image job is using.
+     */
+    private readonly runExclusive: <T>(run: () => Promise<T>) => Promise<T> = (run) => run(),
   ) {
     super();
     const info = runtime.getRuntimeInfo();
@@ -313,11 +318,12 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
 
   private async warmUp(model: ModelState): Promise<void> {
     if (!model.localPath) throw new Error("Model file missing");
-    await this.runtime.ensureModelLoaded(
-      model.definition.id,
-      model.localPath,
-      model.definition.contextLength,
-    );
+    const localPath = model.localPath;
+    await this.runExclusive(async () => {
+      // Something else already loaded (or is loading) a model; warming another would unload it.
+      if (this.runtime.getActiveModelId() || this.runtime.getLoadingModelId()) return;
+      await this.runtime.ensureModelLoaded(model.definition.id, localPath, model.definition.contextLength);
+    });
   }
 
   private markReady(): void {

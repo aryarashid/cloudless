@@ -4,7 +4,10 @@ import type { ISetupOrchestrator } from "./engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
 import { detectHardware } from "./hardware/profiler.js";
 import { ModelManager } from "./models/manager.js";
-import { createApiServer } from "./routes/api.js";
+import { createApiServer, createRuntimeScheduler } from "./routes/api.js";
+import { stopActiveCommands } from "./runtime/agentTools.js";
+import { BrowserPreviewService } from "./runtime/browserPreview.js";
+import { DeviceBridgeService } from "./runtime/deviceBridge.js";
 import { ImageRuntime } from "./runtime/imageRuntime.js";
 import { AdaptiveInferenceRouter } from "./runtime/backendRouter.js";
 import { SetupOrchestrator } from "./runtime/setupOrchestrator.js";
@@ -27,6 +30,13 @@ async function main(): Promise<void> {
   const modelManager = new ModelManager(paths, hardware);
   const runtime = new AdaptiveInferenceRouter(paths, hardware);
   const imageRuntime = new ImageRuntime(paths, hardware, { llamaRuntime: runtime });
+  let boundPort = port;
+  const browserPreview = new BrowserPreviewService({
+    imagesDir: paths.imagesDir,
+    serverOriginFn: () => `http://${host}:${boundPort}`,
+    imageRuntime,
+  });
+  const deviceBridge = new DeviceBridgeService({ imagesDir: paths.imagesDir });
   const storageManager = new class extends StorageManager {
     override ensureSpaceForDownload(
       requiredBytes: number, options?: Parameters<StorageManager["ensureSpaceForDownload"]>[1],
@@ -79,7 +89,11 @@ async function main(): Promise<void> {
           modelManager.pauseDownload?.(model.definition.id);
         }
       }
-      await Promise.allSettled([requestsClosed, runtime.stop(), imageRuntime.stop(), listenerClosed, hygiene]);
+      await Promise.allSettled([
+        requestsClosed, browserPreview.close(), runtime.stop(), imageRuntime.stop(), listenerClosed, hygiene,
+        // No workspace command (or anything it started) may outlive Cloudless.
+        stopActiveCommands(),
+      ]);
       // A model startup may already have passed its first async boundary.
       await Promise.all([runtime.stop(), imageRuntime.stop(), storageManager.stop()]);
     } catch (error) {
@@ -115,6 +129,8 @@ async function main(): Promise<void> {
     }
     const hadInstalledModels = modelManager.getInstalledModels().length > 0;
     // A later launch can accept chats without rerunning the downloads or warming a model.
+    // One model queue for setup warm-up and every API request that loads or uses a model.
+    const runtimeScheduler = createRuntimeScheduler();
     setup = new class extends SetupOrchestrator {
       override getStatus(): SetupStatus {
         const status = super.getStatus();
@@ -130,12 +146,13 @@ async function main(): Promise<void> {
       }
     }(hardware, modelManager, runtime, () => {
       if (!stopping) db.updateSettings({ autoSetupCompleted: true });
-    }, () => new Set(db.getSettings().dismissedModelIds ?? []));
+    }, () => new Set(db.getSettings().dismissedModelIds ?? []), runtimeScheduler);
     await setup.refresh();
     if (stopping) return;
 
     server = createApiServer({
       db, hardware, modelManager, runtime, setup, paths, imageRuntime, storageManager,
+      browserPreview, deviceBridge, runtimeScheduler,
       webDistDir: process.env.CLOUDLESS_WEB_DIST,
     });
     server.listen(port, host);
@@ -143,6 +160,7 @@ async function main(): Promise<void> {
     if (stopping) return;
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Cloudless has no HTTP address.");
+    boundPort = address.port;
 
     server.on("error", (error) => {
       console.error("Cloudless HTTP server failed:", error.message);
@@ -161,7 +179,7 @@ async function main(): Promise<void> {
   } catch (error) {
     if (stopping) return;
     clearInterval(hygieneTimer);
-    await Promise.allSettled([runtime.stop(), imageRuntime.stop(), hygiene]);
+    await Promise.allSettled([browserPreview.close(), runtime.stop(), imageRuntime.stop(), hygiene]);
     await storageManager.stop();
     db.close();
     if (server?.listening) server.close();

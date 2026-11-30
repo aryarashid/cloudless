@@ -1,11 +1,30 @@
-import type { ChatAttachment, ChatMessage, ChatStreamEvent, GeneratedImage } from "@cloudless/shared";
+import type {
+  BrowserPreviewSnapshot,
+  ChatAttachment,
+  ChatMessage,
+  ChatStreamEvent,
+  GeneratedImage,
+  SubagentUpdate,
+  ToolApprovalRequest,
+} from "@cloudless/shared";
 import { useSyncExternalStore } from "react";
 
 import { api, isAbortError } from "./api";
+import { mergeAttachments, mergeProblems } from "./attachments";
+import { rememberPreview } from "./preview";
 import { errorMessage } from "./utils";
 
 /** What the assistant is doing right now, in the order it usually happens. */
-export type StreamPhase = "sending" | "loading_model" | "thinking" | "writing" | "imaging";
+export type StreamPhase = "sending" | "loading_model" | "thinking" | "tooling" | "writing" | "imaging";
+
+export interface ToolActivityItem {
+  id: string;
+  name: string;
+  label: string;
+  detail?: string;
+  status: "running" | "done" | "error";
+  summary?: string;
+}
 
 /** Where a picture is in its making. */
 export interface ImageProgress {
@@ -35,10 +54,54 @@ export interface StreamState {
   image: ImageProgress | null;
   /** Pictures finished during this turn, shown until the saved reply arrives. */
   images: GeneratedImage[];
+  /** Local tools invoked during this turn (image generation, HTML check, web search, workspace). */
+  toolEvents: ToolActivityItem[];
   /** The turn was asked to paint, either by the Image toggle or by repeating an image reply. */
   imageRequested: boolean;
+  /** Tool calls that are waiting for the person to allow or deny them. */
+  pendingApprovals: ToolApprovalRequest[];
+  /** Helpers the reply handed part of its work to, in the order they started. */
+  subagents: SubagentUpdate[];
+  /** Set once older messages were summarized to make room during this turn. */
+  compaction: ContextCompaction | null;
   stopping: boolean;
 }
+
+export interface ContextCompaction {
+  summarizedMessages: number;
+  summaryPreview: string;
+}
+
+/** What went on behind a finished reply. Kept for this session only; the saved message has no room for it. */
+export interface TurnNotes {
+  subagents: SubagentUpdate[];
+  compaction: ContextCompaction | null;
+}
+
+/** A message written while a reply was still arriving. It is sent the moment that reply finishes. */
+export interface QueuedMessage {
+  content: string;
+  attachments: ChatAttachment[];
+  options: SendOptions;
+  /**
+   * This message's own name, given when it was queued and sent along on every try. A send can fail
+   * on this side after the server has taken the message. The name lets the server see the next try
+   * for what it is, so the message is never added twice.
+   */
+  clientMessageId: string;
+  /** It has been on the wire at least once, so what it says is now fixed to its name. */
+  attempted?: boolean;
+  /**
+   * On its way, and the server has not yet said it arrived. It is shown as a sent message meanwhile,
+   * and cannot be edited, joined or sent again. It leaves the queue only once the server has it.
+   */
+  sending?: boolean;
+  /** Why the last try did not reach the server. The message waits here to be sent again or edited. */
+  error?: string | null;
+}
+
+/** Whether a message joined the queue, and if not, what to tell the person. */
+export type QueueResult = { queued: true } | { queued: false; reason: string };
 
 export interface ChatSession {
   messages: ChatMessage[];
@@ -49,6 +112,12 @@ export interface ChatSession {
   stream: StreamState | null;
   /** The last reply failed. Shown under the conversation with a way to retry. */
   error: string | null;
+  /** Waiting for the reply in progress to finish. Held, not sent, after a stop or a failure. */
+  queued: QueuedMessage | null;
+  /** The built-in browser as the assistant last left it. */
+  preview: BrowserPreviewSnapshot | null;
+  /** Helpers and summaries behind finished replies, by message id. */
+  turnNotes: Readonly<Record<string, TurnNotes>>;
 }
 
 export interface SendHooks {
@@ -64,6 +133,9 @@ const EMPTY_SESSION: ChatSession = {
   loadError: null,
   stream: null,
   error: null,
+  queued: null,
+  preview: null,
+  turnNotes: {},
 };
 
 const LOCAL_PREFIX = "local-";
@@ -199,6 +271,22 @@ export function forgetConversation(conversationId: string): void {
 
 // ─────────────────────────────────── Sending ───────────────────────────────────
 
+/**
+ * The saved copy of a sent message comes back without its pictures, to keep the reply stream light.
+ * They are put back from what was sent, so the thumbnails stay and "Try again" still carries them.
+ */
+function withPictures(saved: ChatMessage, sent: readonly ChatAttachment[] | null | undefined): ChatMessage {
+  const files = saved.attachments;
+  if (!sent || !files?.some((file) => file.kind === "image" && !file.dataUrl)) return saved;
+  const attachments = files.map((file, index) => {
+    if (file.kind !== "image" || file.dataUrl) return file;
+    const original =
+      sent[index]?.name === file.name ? sent[index] : sent.find((entry) => entry.name === file.name && entry.dataUrl);
+    return original?.dataUrl ? { ...file, dataUrl: original.dataUrl } : file;
+  });
+  return { ...saved, attachments };
+}
+
 function partialReply(conversationId: string, stream: StreamState): ChatMessage | null {
   if (!stream.content.trim() && !stream.reasoning.trim() && stream.images.length === 0) return null;
   const reasoningEnd = stream.reasoningEndedAt ?? Date.now();
@@ -244,10 +332,19 @@ export interface SendOptions {
   hooks?: SendHooks;
 }
 
-export async function sendMessage(
+export function sendMessage(conversationId: string, content: string, options: SendOptions = {}): Promise<void> {
+  return deliver(conversationId, content, options, null);
+}
+
+/**
+ * Sends one turn. `fromQueue` is the waiting message this turn carries, when there is one: it stays
+ * in the queue until the server takes it, and goes back to waiting if the server never does.
+ */
+async function deliver(
   conversationId: string,
   content: string,
-  options: SendOptions = {},
+  options: SendOptions,
+  fromQueue: QueuedMessage | null,
 ): Promise<void> {
   const session = getSession(conversationId);
   if (session.stream) return;
@@ -304,19 +401,37 @@ export async function sendMessage(
       loadingModelName: null,
       image: null,
       images: [],
+      toolEvents: [],
       imageRequested: options.mode === "image",
+      pendingApprovals: [],
+      subagents: [],
+      compaction: null,
       stopping: false,
     },
   });
 
   // Written from the stream callback, so kept on an object the compiler does not narrow.
   let acknowledged = false;
-  const outcome: { finished: boolean; failure: string | null } = { finished: false, failure: null };
+  /** The waiting message, for as long as it is unknown whether the server has it. */
+  const pending: { entry: QueuedMessage | null } = { entry: fromQueue };
+  // The server has the message now, so its place in the queue is given up.
+  const arrived = () => {
+    const { entry } = pending;
+    if (!entry) return;
+    pending.entry = null;
+    if (getSession(conversationId).queued === entry) setSession(conversationId, { queued: null });
+  };
+  const outcome: { finished: boolean; stopped: boolean; failure: string | null } = {
+    finished: false,
+    stopped: false,
+    failure: null,
+  };
 
   const handle = (event: ChatStreamEvent) => {
     switch (event.type) {
       case "user_message": {
         acknowledged = true;
+        arrived();
         const current = getSession(conversationId).messages;
         let index = current.findLastIndex(
           (message) =>
@@ -326,7 +441,8 @@ export async function sendMessage(
         if (index === -1 && (options.regenerate || editMessageId)) {
           index = current.findLastIndex((message) => message.role === "user");
         }
-        const next = [...(index === -1 ? current : current.slice(0, index)), event.message];
+        const sent = options.attachments ?? (index === -1 ? undefined : current[index]?.attachments);
+        const next = [...(index === -1 ? current : current.slice(0, index)), withPictures(event.message, sent)];
         setSession(conversationId, { messages: next });
         break;
       }
@@ -340,6 +456,83 @@ export async function sendMessage(
       case "model_ready":
         if (getSession(conversationId).stream?.phase === "loading_model") {
           patchStream(conversationId, { phase: "sending", loadingModelName: null });
+        }
+        break;
+      case "tool_call": {
+        flushText(conversationId);
+        const current = getSession(conversationId).stream;
+        if (current) {
+          const item: ToolActivityItem = {
+            id: event.id,
+            name: event.name,
+            label: event.label,
+            detail: event.detail,
+            status: "running",
+          };
+          patchStream(conversationId, {
+            phase: "tooling",
+            loadingModelName: null,
+            toolEvents: [...current.toolEvents.filter((entry) => entry.id !== event.id), item],
+          });
+        }
+        break;
+      }
+      case "tool_result": {
+        const current = getSession(conversationId).stream;
+        if (current) {
+          patchStream(conversationId, {
+            toolEvents: current.toolEvents.map((entry) =>
+              entry.id === event.id
+                ? { ...entry, status: event.ok ? "done" : "error", summary: event.summary }
+                : entry,
+            ),
+          });
+        }
+        break;
+      }
+      case "approval_required": {
+        const current = getSession(conversationId).stream;
+        if (current && event.approval?.id) {
+          patchStream(conversationId, {
+            pendingApprovals: [
+              ...current.pendingApprovals.filter((entry) => entry.id !== event.approval.id),
+              event.approval,
+            ],
+          });
+        }
+        break;
+      }
+      case "approval_resolved":
+        dropApproval(conversationId, event.approvalId);
+        break;
+      case "subagent_update": {
+        const current = getSession(conversationId).stream;
+        const update = event.subagent;
+        if (current && update?.id) {
+          const known = current.subagents.some((entry) => entry.id === update.id);
+          patchStream(conversationId, {
+            subagents: known
+              ? current.subagents.map((entry) => (entry.id === update.id ? { ...entry, ...update } : entry))
+              : [...current.subagents, update],
+          });
+        }
+        break;
+      }
+      case "preview_updated":
+        // Kept on the conversation, not the turn, so the Browser tab still shows it afterwards.
+        if (event.snapshot) {
+          setSession(conversationId, { preview: event.snapshot });
+          rememberPreview(event.snapshot);
+        }
+        break;
+      case "context_compacted":
+        if (Number.isFinite(event.summarizedMessages) && event.summarizedMessages > 0) {
+          patchStream(conversationId, {
+            compaction: {
+              summarizedMessages: event.summarizedMessages,
+              summaryPreview: typeof event.summaryPreview === "string" ? event.summaryPreview : "",
+            },
+          });
         }
         break;
       case "image_status":
@@ -372,15 +565,23 @@ export async function sendMessage(
         break;
       case "done": {
         flushText(conversationId);
+        arrived();
         outcome.finished = true;
         const finished = getSession(conversationId);
+        // Read before the stream is put away: a stopped turn must never set off the queued message.
+        outcome.stopped = Boolean(finished.stream?.stopping) || Boolean(event.message.aborted);
         const painted = finished.stream?.images ?? [];
         // The saved reply normally lists its pictures. If it does not, keep the ones just shown.
         const message =
           painted.length > 0 && !event.message.images?.length
             ? { ...event.message, images: painted }
             : event.message;
-        setSession(conversationId, { messages: [...finished.messages, message], stream: null });
+        const notes = finished.stream ? turnNotesOf(finished.stream) : null;
+        setSession(conversationId, {
+          messages: [...finished.messages, message],
+          stream: null,
+          ...(notes ? { turnNotes: { ...finished.turnNotes, [message.id]: notes } } : {}),
+        });
         break;
       }
       case "error":
@@ -403,9 +604,11 @@ export async function sendMessage(
         attachments: options.regenerate ? undefined : attachments,
         editMessageId,
         mode: options.mode === "image" ? "image" : undefined,
+        clientMessageId: fromQueue?.clientMessageId,
       },
       handle,
       controller.signal,
+      arrived,
     );
   } catch (error) {
     if (!isAbortError(error) && !controller.signal.aborted) {
@@ -422,17 +625,157 @@ export async function sendMessage(
     if (current.stream) {
       const stopped = current.stream.stopping || controller.signal.aborted;
       const partial = partialReply(conversationId, current.stream);
+      // A waiting message the server never took goes back to waiting, with the reason beside it.
+      // Its copy in the conversation comes away again, so it is not shown as sent when it was not.
+      const unsent = pending.entry && current.queued === pending.entry ? pending.entry : null;
+      pending.entry = null;
       setSession(conversationId, {
-        messages: !acknowledged && (options.regenerate || editMessageId) ? session.messages :
+        messages: unsent || (!acknowledged && (options.regenerate || editMessageId)) ? session.messages :
           partial ? [...current.messages, partial] : current.messages,
         stream: null,
-        error: outcome.failure ?? (stopped || partial ? null : REPLY_FAILED),
+        error: unsent ? null : (outcome.failure ?? (stopped || partial ? null : REPLY_FAILED)),
+        ...(unsent
+          ? { queued: { ...unsent, sending: false, error: stopped ? null : (outcome.failure ?? REPLY_FAILED) } }
+          : {}),
       });
       void reconcile(conversationId);
     }
   }
 
   options.hooks?.onSettled?.(conversationId);
+
+  // Only a reply that finished on its own carries on to the queued message. After a stop, a
+  // failure or a dropped link it stays where it is, for the person to send, edit or cancel.
+  if (outcome.finished && !outcome.stopped && !outcome.failure && getSession(conversationId).queued) {
+    // A task of its own, so the finished reply is on screen before the next question goes out.
+    window.setTimeout(() => sendQueued(conversationId), 0);
+  }
+}
+
+function turnNotesOf(stream: StreamState): TurnNotes | null {
+  if (stream.subagents.length === 0 && !stream.compaction) return null;
+  // A helper still marked as running when the reply ended did not report back. It is not left spinning.
+  const subagents = stream.subagents.map((entry) =>
+    entry.status === "running" ? { ...entry, status: "done" as const } : entry,
+  );
+  return { subagents, compaction: stream.compaction };
+}
+
+// ─────────────────────────────────── Queue ───────────────────────────────────
+
+let clientMessageCounter = 0;
+
+/**
+ * A name for one message that no other message will share. Shaped like a UUID wherever it is made,
+ * including in a window that offers no random source of its own.
+ */
+export function newClientMessageId(): string {
+  const source = globalThis.crypto as Crypto | undefined;
+  if (typeof source?.randomUUID === "function") return source.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (typeof source?.getRandomValues === "function") {
+    source.getRandomValues(bytes);
+  } else {
+    // No random source at all: the time, a count and Math.random still keep two messages apart.
+    clientMessageCounter += 1;
+    const seed = `${Date.now().toString(16)}${clientMessageCounter.toString(16)}`;
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = (Math.floor(Math.random() * 256) ^ seed.charCodeAt(index % seed.length)) & 0xff;
+    }
+  }
+  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x40;
+  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+const cannotJoin = () => "can't join the message that is already waiting. Edit or cancel that one first";
+const cannotFit = () => "can't go in this message. Remove a file and send it again";
+
+/**
+ * Holds a message until the reply in progress finishes. A second message joins the one already
+ * waiting, so nothing typed is lost. When the two cannot be joined, or the files would not fit in
+ * one message, nothing changes and the reason comes back for the person to read.
+ */
+export function queueMessage(conversationId: string, content: string, options: SendOptions = {}): QueueResult {
+  const { queued } = getSession(conversationId);
+  if (queued?.sending) {
+    return { queued: false, reason: "Your last message is still on its way. Send this one in a moment." };
+  }
+  // Once a message has been tried, the server may already hold it under its name. Adding to it
+  // now would send different words under that name, and the server would keep the old ones.
+  if (queued?.attempted) {
+    return {
+      queued: false,
+      reason: "A message that didn't send is still waiting. Send it again, edit it or cancel it first.",
+    };
+  }
+  if (queued && (queued.options.mode ?? null) !== (options.mode ?? null)) {
+    return { queued: false, reason: "Another message is already waiting. Edit or cancel it first." };
+  }
+  // Checked whole, files and picture sizes alike, so what waits is always something the server takes.
+  const merged = mergeAttachments(queued?.attachments ?? [], options.attachments ?? []);
+  const [problem] = mergeProblems(merged, queued ? cannotJoin : cannotFit);
+  if (problem) return { queued: false, reason: problem };
+  const attachments = merged.attachments;
+  setSession(conversationId, {
+    queued: {
+      content: [queued?.content ?? "", content].filter((part) => part.trim()).join("\n\n"),
+      attachments,
+      // The newest choice of model and hooks wins. Everything else was checked to match.
+      options: { ...queued?.options, ...options, attachments },
+      // Nothing has been sent yet, so the message that grows keeps the name it began with.
+      clientMessageId: queued?.clientMessageId ?? newClientMessageId(),
+    },
+  });
+  return { queued: true };
+}
+
+/**
+ * Takes the waiting message out of the queue, for example to edit it or to drop it. A message
+ * already on its way stays put: it may have arrived, and taking it back would send it twice.
+ */
+export function takeQueued(conversationId: string): QueuedMessage | null {
+  const { queued } = getSession(conversationId);
+  if (!queued || queued.sending) return null;
+  setSession(conversationId, { queued: null });
+  return queued;
+}
+
+/**
+ * Sends the waiting message now. Does nothing while a reply is still being written. The message
+ * keeps its place in the queue until the server takes it, so a send that fails loses nothing.
+ */
+export function sendQueued(conversationId: string): void {
+  const session = getSession(conversationId);
+  const waiting = session.queued;
+  if (!waiting || waiting.sending || session.stream) return;
+  // The same name on every try, so a message the server took before the link dropped stays single.
+  const entry: QueuedMessage = { ...waiting, sending: true, error: null, attempted: true };
+  setSession(conversationId, { queued: entry });
+  void deliver(conversationId, entry.content, entry.options, entry);
+}
+
+// ────────────────────────────────── Approvals ──────────────────────────────────
+
+export type ApprovalDecision = "allow" | "allow_session" | "deny";
+
+function dropApproval(conversationId: string, approvalId: string): void {
+  const { stream } = getSession(conversationId);
+  if (!stream || !stream.pendingApprovals.some((entry) => entry.id === approvalId)) return;
+  patchStream(conversationId, {
+    pendingApprovals: stream.pendingApprovals.filter((entry) => entry.id !== approvalId),
+  });
+}
+
+/** Answers a tool's request to run. The card goes away once the server has the answer. */
+export async function resolveApproval(
+  conversationId: string,
+  approvalId: string,
+  decision: ApprovalDecision,
+): Promise<void> {
+  await api.resolveApproval(conversationId, approvalId, decision);
+  dropApproval(conversationId, approvalId);
 }
 
 /** After an interrupted reply, adopt the server's saved copy when it has caught up. */

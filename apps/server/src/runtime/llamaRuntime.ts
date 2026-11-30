@@ -19,6 +19,14 @@ import type {
   StreamCompletionOptions,
   StreamCompletionResult,
 } from "../engineTypes.js";
+import {
+  extractInlineToolCalls,
+  flattenImageParts,
+  InlineToolCallStreamFilter,
+  messagesHaveImages,
+  ToolCallAccumulator,
+  type ToolCallDeltaChunk,
+} from "./agentTools.js";
 
 const execFileAsync = promisify(execFile);
 const USER_AGENT = "Cloudless/1.0 (local runtime installer)";
@@ -1100,6 +1108,10 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     let serverTps: number | null = null;
     let aborted = false;
     let finishReason: string | null = null;
+    const toolAcc = new ToolCallAccumulator();
+    // Raw content including any inline <tool_call> blocks; `content` holds only what was shown.
+    let rawContent = "";
+    const toolFilter = options.tools?.length ? new InlineToolCallStreamFilter() : null;
 
     const finish = (): StreamCompletionResult => {
       const end = Date.now();
@@ -1109,14 +1121,24 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         const seconds = (end - firstTokenAt) / 1000;
         if (seconds > 0) tokensPerSecond = (tokenCount - 1) / seconds;
       }
+      let finalContent = content.trim();
+      let toolCalls = toolAcc.finish();
+      if (toolCalls.length === 0 && options.tools?.length && rawContent.includes("<tool_call>")) {
+        const fallback = extractInlineToolCalls(rawContent.trim());
+        if (fallback.toolCalls.length > 0) {
+          finalContent = fallback.cleanedContent;
+          toolCalls = fallback.toolCalls;
+        }
+      }
       return {
-        content: content.trim(),
+        content: finalContent,
         reasoning: reasoning.trim() ? reasoning.trim() : null,
         reasoningDurationMs:
           reasoningStart !== null && reasoningEnd !== null ? reasoningEnd - reasoningStart : null,
         tokensPerSecond: tokensPerSecond !== null ? Math.round(tokensPerSecond * 10) / 10 : null,
         aborted,
         ...(finishReason ? { finishReason } : {}),
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
       };
     };
 
@@ -1163,12 +1185,23 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         contentStarted = true;
         if (reasoningStart !== null) reasoningEnd ??= now;
       }
-      content += delta;
-      onChunk({ type: "content", delta });
+      rawContent += delta;
+      const visible = toolFilter ? toolFilter.push(delta) : delta;
+      if (!visible) return;
+      content += visible;
+      onChunk({ type: "content", delta: visible });
+    };
+    const flushContent = () => {
+      for (const piece of parser.flush()) handle(piece);
+      const tail = toolFilter?.flush();
+      if (tail) {
+        content += tail;
+        onChunk({ type: "content", delta: tail });
+      }
     };
 
     try {
-      const response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+      const send = (messages: StreamCompletionOptions["messages"]) => fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1177,10 +1210,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         },
         body: JSON.stringify({
           model: options.modelId,
-          messages: options.messages,
+          messages,
           stream: true,
           temperature: options.temperature ?? 0.7,
           cache_prompt: true,
+          ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
           // Qwen3 reads this to skip (or force) its thinking block; templates
           // without the variable ignore it (verified with Gemma 3 on b12847).
           ...(typeof options.enableThinking === "boolean"
@@ -1189,6 +1223,13 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         }),
         signal: options.signal,
       });
+      let response = await send(options.messages);
+      if (!response.ok && messagesHaveImages(options.messages)) {
+        // This model was loaded without a vision projector. Retry once with image placeholders
+        // so the turn still works instead of failing.
+        await response.text().catch(() => "");
+        response = await send(flattenImageParts(options.messages));
+      }
       if (!response.ok || !response.body) {
         const text = await response.text().catch(() => "");
         throw new Error(`The AI engine returned an error (${response.status}). ${errorMessageFrom(text)}`);
@@ -1228,6 +1269,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           }
           const delta = choice?.delta;
           if (!delta) continue;
+          if (delta.tool_calls?.length) {
+            firstTokenAt ??= Date.now();
+            tokenCount += 1;
+            toolAcc.push(delta.tool_calls);
+          }
           const reasoningDelta = delta.reasoning_content ?? delta.reasoning;
           const contentDelta = delta.content;
           if (reasoningDelta || contentDelta) {
@@ -1239,11 +1285,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         }
         if (done) break;
       }
-      for (const piece of parser.flush()) handle(piece);
+      flushContent();
       if (!sawFinish) aborted = true;
     } catch (error) {
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
-        for (const piece of parser.flush()) handle(piece);
+        flushContent();
         aborted = true;
         return finish();
       }
@@ -1379,7 +1425,12 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
 
 interface SseChunk {
   choices?: Array<{
-    delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null };
+    delta?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+      tool_calls?: ToolCallDeltaChunk[];
+    };
     finish_reason?: string | null;
   }>;
   timings?: { predicted_per_second?: number };

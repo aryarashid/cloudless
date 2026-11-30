@@ -94,4 +94,35 @@ final class CloudlessTests: XCTestCase {
         XCTAssertEqual(second, "🚀")
         XCTAssertTrue(buf.isEmpty)
     }
+
+    @MainActor
+    func testViewModelPreservesDraftsPerConversation() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-draft-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = ChatStore(baseDirectory: tmp)
+        let convA = Conversation(title: "Alpha")
+        let convB = Conversation(title: "Beta")
+        store.saveConversations([convA, convB])
+
+        let vm = CloudlessViewModel(store: store)
+        vm.selectConversation(convA.id)
+        vm.composerText = "Draft for Alpha"
+
+        vm.selectConversation(convB.id)
+        XCTAssertEqual(vm.composerText, "")
+        vm.composerText = "Draft for Beta"
+
+        vm.newChat()
+        XCTAssertEqual(vm.composerText, "")
+        vm.composerText = "Brand new chat"
+
+        vm.selectConversation(convA.id)
+        XCTAssertEqual(vm.composerText, "Draft for Alpha")
+
+        vm.selectConversation(convB.id)
+        XCTAssertEqual(vm.composerText, "Draft for Beta")
+
+        vm.deleteConversation(convB.id)
+        XCTAssertEqual(vm.composerText, "Brand new chat")
+    }
 }

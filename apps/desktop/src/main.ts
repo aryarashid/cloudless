@@ -9,6 +9,10 @@ import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless/shared";
+import { startPreviewBridge } from "./previewBridge";
+
+let previewBridge: ReturnType<typeof startPreviewBridge> | undefined;
+let closePreviewWindow: (() => void) | undefined;
 
 const isMac = process.platform === "darwin";
 const devUrl = !app.isPackaged ? process.env.CLOUDLESS_DEV_URL : undefined;
@@ -260,19 +264,28 @@ function setMenu(): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(menu));
 }
 
+interface SavedWindowState {
+  bounds: Partial<Rectangle>;
+  maximized: boolean;
+}
+
 const windowStatePath = () => path.join(app.getPath("userData"), "window-state.json");
 
-function loadBounds(): Partial<Rectangle> {
-  const defaults = { width: 1200, height: 800 };
+function loadWindowState(): SavedWindowState {
+  const defaults: SavedWindowState = { bounds: { width: 1200, height: 800 }, maximized: false };
   try {
-    const bounds = JSON.parse(readFileSync(windowStatePath(), "utf8")) as Rectangle;
-    if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isSafeInteger) ||
-      bounds.width < 520 || bounds.height < 500) return defaults;
+    const raw = JSON.parse(readFileSync(windowStatePath(), "utf8")) as Partial<Rectangle> & { maximized?: unknown };
+    if (![raw.x, raw.y, raw.width, raw.height].every(Number.isSafeInteger) ||
+      (raw.width as number) < 520 || (raw.height as number) < 500) {
+      return defaults;
+    }
+    const bounds = { x: raw.x as number, y: raw.y as number, width: raw.width as number, height: raw.height as number };
     const { workArea } = screen.getDisplayMatching(bounds);
-    if (bounds.x >= workArea.x && bounds.y >= workArea.y &&
-      bounds.x + bounds.width <= workArea.x + workArea.width &&
-      bounds.y + bounds.height <= workArea.y + workArea.height) return bounds;
-    return { width: Math.min(bounds.width, workArea.width), height: Math.min(bounds.height, workArea.height) };
+    const width = Math.min(bounds.width, workArea.width);
+    const height = Math.min(bounds.height, workArea.height);
+    const x = Math.min(Math.max(bounds.x, workArea.x), workArea.x + workArea.width - width);
+    const y = Math.min(Math.max(bounds.y, workArea.y), workArea.y + workArea.height - height);
+    return { bounds: { x, y, width, height }, maximized: raw.maximized === true };
   } catch {
     return defaults;
   }
@@ -282,14 +295,18 @@ function saveBounds(target: BrowserWindow): void {
   const file = windowStatePath();
   try {
     mkdirSync(path.dirname(file), { recursive: true });
-    writeFileSync(`${file}.tmp`, JSON.stringify(target.getNormalBounds()));
+    const payload = { ...target.getNormalBounds(), maximized: target.isMaximized() };
+    writeFileSync(`${file}.tmp`, JSON.stringify(payload));
     renameSync(`${file}.tmp`, file);
   } catch (error) {
     console.warn("Could not save Cloudless window bounds:", error);
   }
 }
 
-function loadBundledServer(): Promise<string> {
+async function loadBundledServer(): Promise<string> {
+  const preview = await (previewBridge ??= startPreviewBridge());
+  if (shutdown || mayQuit) throw new Error("Cloudless is shutting down.");
+  closePreviewWindow = preview.closeWindow;
   const serverModule = app.isPackaged
     ? path.join(process.resourcesPath, "server.mjs")
     : path.join(app.getAppPath(), "../server/dist/server.mjs");
@@ -306,6 +323,8 @@ function loadBundledServer(): Promise<string> {
     ELECTRON_RUN_AS_NODE: "1",
     CLOUDLESS_PORT: "0",
     CLOUDLESS_PARENT_PIPE: "1",
+    CLOUDLESS_PREVIEW_BRIDGE_URL: preview.url,
+    CLOUDLESS_PREVIEW_BRIDGE_TOKEN: preview.token,
     CLOUDLESS_WEB_DIST: webDist,
     CLOUDLESS_APP_VERSION: app.getVersion(),
     ...(apiToken ? { CLOUDLESS_API_TOKEN: apiToken } : {}),
@@ -356,7 +375,11 @@ function loadBundledServer(): Promise<string> {
   });
 }
 
-function stopServer(): Promise<void> {
+async function stopServer(): Promise<void> {
+  const bridge = previewBridge;
+  previewBridge = undefined;
+  closePreviewWindow = undefined;
+  if (bridge) await bridge.then(b => b.close(), () => {});
   const child = serverChild;
   if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
   return new Promise((resolve) => {
@@ -481,8 +504,9 @@ function syncBackground(): void {
 async function createWindow(): Promise<BrowserWindow> {
   if (!rendererUrl) throw new Error("The Cloudless renderer is unavailable.");
   const origin = new URL(rendererUrl).origin;
+  const savedState = loadWindowState();
   const target = new BrowserWindow({
-    ...loadBounds(),
+    ...savedState.bounds,
     minWidth: 520,
     minHeight: 500,
     show: false,
@@ -498,6 +522,7 @@ async function createWindow(): Promise<BrowserWindow> {
       additionalArguments: [`--cloudless-version=${app.getVersion()}`],
     },
   });
+  if (savedState.maximized) target.maximize();
   window = target;
   if (!sessionHooksInstalled) {
     sessionHooksInstalled = true;
@@ -574,7 +599,9 @@ async function createWindow(): Promise<BrowserWindow> {
     if (!sameOrigin(url)) event.preventDefault();
   });
   target.on("close", () => saveBounds(target));
-  target.on("closed", () => { if (window === target) window = undefined; });
+  target.on("closed", () => {
+    if (window === target) { window = undefined; closePreviewWindow?.(); }
+  });
   await target.loadURL(rendererUrl);
   return target;
 }

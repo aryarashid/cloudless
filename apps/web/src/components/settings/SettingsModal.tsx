@@ -1186,7 +1186,19 @@ function ComputerTab({
           Advanced
         </CollapsibleTrigger>
         <CollapsiblePanel>
-          <Card className="mt-2">
+          <Card className="mt-2 divide-y">
+            <label className="flex cursor-pointer items-center gap-3 px-3.5 py-3">
+              <span className="min-w-0 flex-1">
+                <span className="block text-foreground text-sm">Web search &amp; page reader</span>
+                <span className="block text-pretty text-muted-foreground text-xs leading-relaxed">
+                  Lets Cloudless search the web and read public docs when helpful. Turn off for strict offline mode.
+                </span>
+              </span>
+              <Switch
+                checked={settings.webAccessEnabled !== false}
+                onCheckedChange={(checked) => void onUpdate({ webAccessEnabled: checked })}
+              />
+            </label>
             <label className="flex cursor-pointer items-center gap-3 px-3.5 py-3">
               <span className="min-w-0 flex-1">
                 <span className="block text-foreground text-sm">Local API</span>
