@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants, createReadStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
@@ -33,12 +33,18 @@ import {
   describeToolCall,
   executeAgentTool,
   flattenImageParts,
+  imageMimeFromMagic,
   inlineLocalVisualImages,
+  MAX_INLINED_VISUAL_FRAME_BYTES,
   messagesHaveImages,
+  pinWorkspaceRoot,
+  verifyWorkspaceRoot,
+  WorkspaceChangedError,
   type AgentCapabilities,
   type ApprovalDecision,
   type ApprovalPrompt,
   type ToolExecutionContext,
+  type WorkspaceIdentity,
 } from "../runtime/agentTools.js";
 import {
   DocumentExtractionError,
@@ -66,6 +72,97 @@ interface ApiDeps {
   browserPreview?: IBrowserPreviewController;
   /** Optional iOS Simulator / Android Emulator bridge. */
   deviceBridge?: IDeviceBridgeController;
+  /**
+   * One queue for everything that loads or uses a model. Shared with setup warm-up so a
+   * background warm load can never unload a model a chat or image generation is using.
+   */
+  runtimeScheduler?: RuntimeScheduler;
+}
+
+/** Runs model work one job at a time, in order. */
+export type RuntimeScheduler = <T>(run: () => Promise<T>) => Promise<T>;
+
+export function createRuntimeScheduler(): RuntimeScheduler {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(run: () => Promise<T>): Promise<T> => {
+    const job = tail.then(run);
+    tail = job.catch(() => {});
+    return job;
+  };
+}
+
+export interface ImageInfo {
+  mime: "image/png" | "image/jpeg" | "image/webp";
+  width: number;
+  height: number;
+}
+
+/** Largest image side and pixel count accepted, so a tiny file cannot decode to a huge bitmap. */
+export const MAX_IMAGE_SIDE = 4096;
+export const MAX_IMAGE_PIXELS = 16_000_000;
+
+/** JPEG start-of-frame markers carry the dimensions; C4 (DHT), C8 (JPG) and CC (DAC) do not. */
+function isJpegSof(marker: number): boolean {
+  return marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+}
+
+/**
+ * Zero-dependency header parser: checks PNG, JPEG or WebP magic bytes and reads the real pixel
+ * size from PNG IHDR, any JPEG SOF segment (baseline, progressive and the rest) or WebP
+ * VP8 / VP8L / VP8X. Returns null for anything malformed.
+ */
+export function parseImageHeader(bytes: Buffer): ImageInfo | null {
+  const mime = imageMimeFromMagic(bytes);
+  if (mime === "image/png") {
+    if (bytes.length < 24 || bytes.readUInt32BE(8) !== 13 || bytes.toString("latin1", 12, 16) !== "IHDR") return null;
+    const width = bytes.readUInt32BE(16);
+    const height = bytes.readUInt32BE(20);
+    return width > 0 && height > 0 ? { mime, width, height } : null;
+  }
+  if (mime === "image/jpeg") {
+    let at = 2;
+    for (let segments = 0; segments < 1_000 && at + 4 <= bytes.length; segments++) {
+      if (bytes[at] !== 0xff) return null;
+      while (at < bytes.length && bytes[at] === 0xff) at++;
+      const marker = bytes[at];
+      at++;
+      if (marker === undefined) return null;
+      // Standalone markers have no length field.
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+      if (marker === 0xd9 || marker === 0xda) return null;
+      if (at + 2 > bytes.length) return null;
+      const length = bytes.readUInt16BE(at);
+      if (length < 2) return null;
+      if (isJpegSof(marker)) {
+        if (at + 7 > bytes.length) return null;
+        const height = bytes.readUInt16BE(at + 3);
+        const width = bytes.readUInt16BE(at + 5);
+        return width > 0 && height > 0 ? { mime, width, height } : null;
+      }
+      at += length;
+    }
+    return null;
+  }
+  if (mime === "image/webp") {
+    if (bytes.length < 30) return null;
+    const chunk = bytes.toString("latin1", 12, 16);
+    if (chunk === "VP8 ") {
+      if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null;
+      const width = bytes.readUInt16LE(26) & 0x3fff;
+      const height = bytes.readUInt16LE(28) & 0x3fff;
+      return width > 0 && height > 0 ? { mime, width, height } : null;
+    }
+    if (chunk === "VP8L") {
+      if (bytes[20] !== 0x2f) return null;
+      const bits = bytes.readUInt32LE(21);
+      return { mime, width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
+    }
+    if (chunk === "VP8X") {
+      return { mime, width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 };
+    }
+    return null;
+  }
+  return null;
 }
 
 const version = process.env.CLOUDLESS_APP_VERSION || "1.0.1";
@@ -82,6 +179,14 @@ const maxChatAttachments = 5;
 const maxChatAttachmentBytes = 250_000;
 const maxVisualFrames = 64;
 const maxVisualFrameBytes = 2 * 1024 * 1024;
+/** All cached visual frames together, after image inlining. Oldest frames are evicted first. */
+const maxVisualFrameCacheBytes = 16 * 1024 * 1024;
+const attachmentImageId = /^attach_[a-f0-9]{32}$/;
+const attachmentExtensions = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
+const PRIVILEGED_TOKEN_REQUIRED =
+  "Privileged host actions require an authenticated Cloudless desktop session or CLOUDLESS_API_TOKEN.";
+const NO_VISION_MESSAGE =
+  "The active local model does not support image vision yet. Attach text, code, PDF, Word, or Excel files instead.";
 const visualFrameTtlMs = 30 * 60 * 1000;
 const VISUAL_FRAME_CSP = [
   "default-src 'none'",
@@ -198,6 +303,8 @@ async function readJson(req: IncomingMessage, limit = maxJsonBytes): Promise<Jso
   }
 }
 
+const storedAttachmentUrl = /^\/api\/images\/attach_[a-f0-9]{32}$/;
+
 function readAttachments(body: JsonObject): ChatAttachment[] | undefined {
   const { attachments } = body;
   if (attachments === undefined) return;
@@ -206,7 +313,7 @@ function readAttachments(body: JsonObject): ChatAttachment[] | undefined {
   }
   let imageBytes = 0;
   return attachments.map((item): ChatAttachment => {
-    const { name, content, size, mimeType, kind, dataUrl } = object(item);
+    const { name, content, size, mimeType, kind, dataUrl, imageUrl } = object(item);
     if (kind !== undefined && kind !== "text" && kind !== "image" && kind !== "document") {
       throw new HttpError(400, "Attachment kind must be text, image, or document.");
     }
@@ -217,6 +324,15 @@ function readAttachments(body: JsonObject): ChatAttachment[] | undefined {
     if (size !== undefined && (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)) {
       throw new HttpError(400, "Attachment size must be a non-negative integer.");
     }
+    if (kind === "image" && dataUrl === undefined && typeof imageUrl === "string") {
+      // An edited message re-sends an image that is already stored on this machine.
+      if (!storedAttachmentUrl.test(imageUrl)) throw new HttpError(400, "Image attachments need a PNG, JPEG, or WebP base64 data URL.");
+      const caption = typeof content === "string" ? content.slice(0, 2_000) : "";
+      return {
+        name, content: caption, size: typeof size === "number" ? size : 0, kind: "image", imageUrl,
+        ...(typeof mimeType === "string" && /^image\/(?:png|jpeg|webp)$/.test(mimeType) ? { mimeType } : {}),
+      };
+    }
     if (kind === "image") {
       const match = typeof dataUrl === "string" ? imageDataUrlPattern.exec(dataUrl) : null;
       if (!match) throw new HttpError(400, "Image attachments need a PNG, JPEG, or WebP base64 data URL.");
@@ -224,10 +340,18 @@ function readAttachments(body: JsonObject): ChatAttachment[] | undefined {
       if (decoded > maxImageAttachmentBytes) throw new HttpError(400, "Each image must be at most 2 MB.");
       imageBytes += decoded;
       if (imageBytes > maxTotalImageAttachmentBytes) throw new HttpError(400, "Images in one message must total at most 8 MB.");
+      // Check the real bytes, not just the data URL label.
+      const info = parseImageHeader(Buffer.from(match[2]!, "base64"));
+      if (!info || info.mime !== `image/${match[1]}`) {
+        throw new HttpError(400, "This image is damaged or is not the PNG, JPEG, or WebP file it claims to be.");
+      }
+      if (info.width > MAX_IMAGE_SIDE || info.height > MAX_IMAGE_SIDE || info.width * info.height > MAX_IMAGE_PIXELS) {
+        throw new HttpError(400, `Images must be at most ${MAX_IMAGE_SIDE}x${MAX_IMAGE_SIDE} pixels.`);
+      }
       const caption = typeof content === "string" ? content.slice(0, 2_000) : "";
       return { name, content: caption, size: decoded, mimeType: `image/${match[1]}`, kind: "image", dataUrl: dataUrl as string };
     }
-    if (dataUrl !== undefined) throw new HttpError(400, "Only image attachments may include a dataUrl.");
+    if (dataUrl !== undefined || imageUrl !== undefined) throw new HttpError(400, "Only image attachments may include image data.");
     if (typeof content !== "string") throw new HttpError(400, "Each attachment needs a name and text content.");
     const bytes = Buffer.byteLength(content);
     if (bytes > maxChatAttachmentBytes || (typeof size === "number" && size > maxChatAttachmentBytes)) {
@@ -241,7 +365,7 @@ function readAttachments(body: JsonObject): ChatAttachment[] | undefined {
   });
 }
 
-/** Drops image data URLs from SSE echoes so one frame never carries megabytes of base64. */
+/** Drops image data URLs from SSE echoes and reloads so no response carries megabytes of base64. */
 function withoutImageData(message: ChatMessage): ChatMessage {
   if (!message.attachments?.some((file) => file.dataUrl)) return message;
   return { ...message, attachments: message.attachments.map(({ dataUrl: _dataUrl, ...file }) => file) };
@@ -394,6 +518,7 @@ function errorMessage(error: unknown): string {
 
 export function createApiServer({
   db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, apiToken, browserPreview, deviceBridge,
+  runtimeScheduler,
 }: ApiDeps): Server & {
   closeAll: () => Promise<void>;
   runStorageHygiene: (aggressive?: boolean) => Promise<StorageCleanupResult>;
@@ -405,14 +530,23 @@ export function createApiServer({
   const requests = new Set<Promise<void>>();
   const controllers = new Set<AbortController>();
   const conversationRuns = new Map<string, AbortController>();
-  const visualFrames = new Map<string, { html: string; expiresAt: number }>();
+  const visualFrames = new Map<string, { html: string; expiresAt: number; bytes: number }>();
+  let visualFrameBytes = 0;
   const pendingApprovals = new Map<string, {
     conversationId: string;
     toolName: string;
     settle: (decision: ApprovalDecision) => void;
   }>();
-  /** Tools the user allowed for the rest of the session, per conversation. */
-  const sessionApprovals = new Map<string, Set<string>>();
+  /**
+   * Tools the user allowed for the rest of the session: conversation -> pinned workspace key ->
+   * tool names. A grant for one folder never applies to another, and relinking clears them all.
+   */
+  const sessionApprovals = new Map<string, Map<string, Set<string>>>();
+  /** Workspace identity pinned when each conversation's folder was linked (or first used after a restart). */
+  const workspacePins = new Map<string, WorkspaceIdentity>();
+  /** Privileged host capabilities (workspace, devices, preview, approvals) need an authenticated session. */
+  const privileged = Boolean(requiredApiToken);
+  const attachmentsDir = join(paths.imagesDir, "attachments");
   const compactionCache = new Map<string, CompactionCache>();
   let closing = false;
 
@@ -427,7 +561,8 @@ export function createApiServer({
     signal: AbortSignal,
     send: (event: ChatStreamEvent) => void,
   ): Promise<ApprovalDecision> {
-    if (sessionApprovals.get(conversationId)?.has(prompt.toolName)) return Promise.resolve("allow_session");
+    const scope = prompt.workspace?.key ?? "";
+    if (sessionApprovals.get(conversationId)?.get(scope)?.has(prompt.toolName)) return Promise.resolve("allow_session");
     if (signal.aborted || closing) return Promise.resolve("deny");
     const approval: ToolApprovalRequest = {
       id: `appr_${randomBytes(12).toString("hex")}`,
@@ -436,6 +571,8 @@ export function createApiServer({
       label: prompt.label,
       detail: prompt.detail,
       risk: prompt.risk,
+      ...(prompt.workspace ? { workspacePath: prompt.workspace.path } : {}),
+      ...(prompt.fullContent === undefined ? {} : { fullContent: prompt.fullContent }),
     };
     return new Promise<ApprovalDecision>((resolve) => {
       let timer: NodeJS.Timeout | undefined;
@@ -444,9 +581,11 @@ export function createApiServer({
         if (timer) clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         if (decision === "allow_session") {
-          const allowed = sessionApprovals.get(conversationId) ?? new Set<string>();
+          const scopes = sessionApprovals.get(conversationId) ?? new Map<string, Set<string>>();
+          const allowed = scopes.get(scope) ?? new Set<string>();
           allowed.add(prompt.toolName);
-          sessionApprovals.set(conversationId, allowed);
+          scopes.set(scope, allowed);
+          sessionApprovals.set(conversationId, scopes);
         }
         send({ type: "approval_resolved", approvalId: approval.id, decision });
         resolve(decision);
@@ -460,23 +599,150 @@ export function createApiServer({
     });
   }
 
-  function forgetConversationState(id: string): void {
+  /**
+   * Called when a conversation's folder is linked, relinked or unlinked, or the conversation is
+   * deleted: every waiting approval is denied and every session grant is dropped at once.
+   */
+  function resetWorkspaceAuthority(id: string): void {
     sessionApprovals.delete(id);
-    compactionCache.delete(id);
+    workspacePins.delete(id);
     for (const pending of [...pendingApprovals.values()]) {
       if (pending.conversationId === id) pending.settle("deny");
     }
   }
 
+  function forgetConversationState(id: string): void {
+    resetWorkspaceAuthority(id);
+    compactionCache.delete(id);
+  }
+
+  /**
+   * The conversation's linked folder, re-read from the database and verified against the
+   * identity pinned when it was linked. Throws if it was unlinked, moved, or replaced.
+   */
+  function currentWorkspace(id: string): WorkspaceIdentity {
+    const path = db.getConversation(id)?.workspacePath;
+    if (!path) throw new WorkspaceChangedError("The workspace folder was unlinked. Link it again to continue.");
+    let pinned = workspacePins.get(id);
+    if (pinned && pinned.path !== path) {
+      // Never carry a grant across folders, however the path changed.
+      resetWorkspaceAuthority(id);
+      pinned = undefined;
+    }
+    if (!pinned) {
+      // First use after a restart: pin now. Pins are kept in memory only.
+      pinned = pinWorkspaceRoot(path);
+      workspacePins.set(id, pinned);
+    }
+    return verifyWorkspaceRoot(pinned);
+  }
+
+  function dropVisualFrame(id: string): void {
+    const entry = visualFrames.get(id);
+    if (!entry) return;
+    visualFrames.delete(id);
+    visualFrameBytes -= entry.bytes;
+  }
+
   function pruneVisualFrames(now = Date.now()): void {
     for (const [id, entry] of visualFrames) {
-      if (entry.expiresAt <= now) visualFrames.delete(id);
+      if (entry.expiresAt <= now) dropVisualFrame(id);
     }
-    while (visualFrames.size > maxVisualFrames) {
+    while (visualFrames.size > maxVisualFrames || visualFrameBytes > maxVisualFrameCacheBytes) {
       const oldest = visualFrames.keys().next().value;
       if (oldest === undefined) break;
-      visualFrames.delete(oldest);
+      dropVisualFrame(oldest);
     }
+  }
+
+  function storeVisualFrame(id: string, html: string, now: number): void {
+    const bytes = Buffer.byteLength(html, "utf8");
+    visualFrames.set(id, { html, expiresAt: now + visualFrameTtlMs, bytes });
+    visualFrameBytes += bytes;
+    pruneVisualFrames(now);
+  }
+
+  /** True only when the loaded engine can read images (a vision projector is bundled). */
+  function visionAvailable(): boolean {
+    const engine = runtime as { supportsVision?: () => boolean };
+    return typeof engine.supportsVision === "function" ? Boolean(engine.supportsVision()) : false;
+  }
+
+  function attachmentFileId(file: ChatAttachment): string | undefined {
+    const id = file.imageUrl?.startsWith("/api/images/") ? file.imageUrl.slice("/api/images/".length) : undefined;
+    return id && attachmentImageId.test(id) ? id : undefined;
+  }
+
+  /** Opens a stored image attachment by id without following symlinks. */
+  async function openAttachmentImage(id: string) {
+    for (const ext of Object.values(attachmentExtensions)) {
+      try {
+        return await open(join(attachmentsDir, `${id}.${ext}`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== "ENOENT" && code !== "ENOTDIR" && code !== "ELOOP") throw error;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Writes image attachments to disk and returns lightweight copies for SQLite: no base64, just a
+   * local /api/images/attach_<id> URL. The data URLs stay in memory for this turn's prompt.
+   */
+  async function persistImageAttachments(
+    attachments: ChatAttachment[] | undefined,
+    dataUrls: Map<string, string>,
+  ): Promise<ChatAttachment[] | undefined> {
+    if (!attachments?.some((file) => file.kind === "image" && file.dataUrl)) return attachments;
+    await mkdir(attachmentsDir, { recursive: true, mode: 0o700 });
+    const stored: ChatAttachment[] = [];
+    for (const file of attachments) {
+      if (file.kind !== "image" || !file.dataUrl) {
+        stored.push(file);
+        continue;
+      }
+      const bytes = Buffer.from(file.dataUrl.slice(file.dataUrl.indexOf(",") + 1), "base64");
+      const mime = imageMimeFromMagic(bytes) ?? "image/png";
+      const id = `attach_${randomBytes(16).toString("hex")}`;
+      await writeFile(join(attachmentsDir, `${id}.${attachmentExtensions[mime]}`), bytes, { mode: 0o600, flag: "wx" });
+      const imageUrl = `/api/images/${id}`;
+      dataUrls.set(imageUrl, file.dataUrl);
+      const { dataUrl: _dataUrl, ...rest } = file;
+      stored.push({ ...rest, imageUrl });
+    }
+    return stored;
+  }
+
+  /** Reads stored image attachments back as data URLs for the turn that sends them to the model. */
+  async function withImageData(message: ChatMessage, dataUrls: Map<string, string>): Promise<ChatMessage> {
+    if (!message.attachments?.some((file) => file.kind === "image" && !file.dataUrl && file.imageUrl)) return message;
+    const attachments = await Promise.all(message.attachments.map(async (file) => {
+      if (file.kind !== "image" || file.dataUrl || !file.imageUrl) return file;
+      const cached = dataUrls.get(file.imageUrl);
+      if (cached) return { ...file, dataUrl: cached };
+      const id = attachmentFileId(file);
+      const handle = id ? await openAttachmentImage(id).catch(() => undefined) : undefined;
+      if (!handle) return file;
+      try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size > maxImageAttachmentBytes) return file;
+        const bytes = await handle.readFile();
+        const mime = imageMimeFromMagic(bytes);
+        return mime ? { ...file, dataUrl: `data:${mime};base64,${bytes.toString("base64")}` } : file;
+      } finally {
+        await handle.close();
+      }
+    }));
+    return { ...message, attachments };
+  }
+
+  /** Removes stored image attachment files belonging to messages that no longer exist. */
+  async function deleteAttachmentFiles(messages: readonly ChatMessage[]): Promise<void> {
+    const ids = messages.flatMap((message) => message.attachments ?? []).map(attachmentFileId)
+      .filter((id): id is string => id !== undefined);
+    await Promise.allSettled(ids.flatMap((id) =>
+      Object.values(attachmentExtensions).map((ext) => unlink(join(attachmentsDir, `${id}.${ext}`)))));
   }
 
   async function readBody(req: IncomingMessage): Promise<JsonObject> {
@@ -488,19 +754,19 @@ export function createApiServer({
     return body;
   }
 
-  // The runtime loads one model at a time. A second API call must not unload it mid-stream.
-  let runtimeTail: Promise<unknown> = Promise.resolve();
+  // The runtime loads one model at a time. A second API call (or a setup warm-up sharing the same
+  // scheduler) must not unload it mid-stream.
+  const schedule = runtimeScheduler ?? createRuntimeScheduler();
   function useRuntime<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     let started = false;
     let onAbort: (() => void) | undefined;
-    const job = runtimeTail.then(() => {
+    const job = schedule(() => {
       started = true;
       if (onAbort) signal?.removeEventListener("abort", onAbort);
       signal?.throwIfAborted();
       if (closing) throw new HttpError(503, "Cloudless is shutting down.");
       return run();
     });
-    runtimeTail = job.catch(() => {});
     if (!signal) return job;
     // Cancel queued work immediately. Once running, let the runtime return its partial output.
     return new Promise<T>((resolve, reject) => {
@@ -719,8 +985,11 @@ export function createApiServer({
     if (editMessageId !== undefined && (!editMessageId.trim() || regenerate)) {
       throw new HttpError(400, "editMessageId must identify a user message and cannot be combined with regenerate.");
     }
-    const attachments = readAttachments(body);
+    let attachments = readAttachments(body);
     if (!regenerate && !input.trim() && !attachments?.length) throw new HttpError(400, "A message is required.");
+    const vision = visionAvailable();
+    // Refuse before anything is saved, so a text-only model never silently drops the image.
+    if (attachments?.some((file) => file.kind === "image") && !vision) throw new HttpError(422, NO_VISION_MESSAGE);
     const requestedModel = optionalString(body, "modelId");
     const requestedThinking = optionalBoolean(body, "enableThinking");
     const mode = optionalString(body, "mode") ?? "auto";
@@ -780,13 +1049,34 @@ export function createApiServer({
         : requireInstalled(routedModel ?? conversationModel ?? selectedModel(undefined))
       : undefined;
     const modelId = model?.definition.id ?? null;
+    // Image bytes go to disk; SQLite keeps only a local /api/images URL.
+    const turnImageData = new Map<string, string>();
+    if (!anchor) {
+      const stored = await persistImageAttachments(attachments, turnImageData);
+      const written = stored?.filter((file) => turnImageData.has(file.imageUrl ?? "")) ?? [];
+      if (closing || conversationRuns.has(id) || !db.getConversation(id)) {
+        await deleteAttachmentFiles([{ attachments: written } as ChatMessage]);
+        if (closing) throw new HttpError(503, "Cloudless is shutting down.");
+        if (conversationRuns.has(id)) throw new HttpError(409, "This conversation is already generating.");
+        throw new HttpError(404, "Conversation not found.");
+      }
+      attachments = stored;
+    }
     let userMessage;
     if (anchor) {
       userMessage = anchor;
       db.deleteMessagesAfter(id, userMessage.id);
     } else if (editMessageId !== undefined) {
       userMessage = db.replaceMessageAndTruncateAfter(id, editMessageId, input, attachments);
-      if (!userMessage) throw new HttpError(404, "User message not found in this conversation.");
+      if (!userMessage) {
+        await deleteAttachmentFiles([{ attachments: attachments ?? [] } as ChatMessage]);
+        throw new HttpError(404, "User message not found in this conversation.");
+      }
+      // Remove stored images that the edit dropped, along with those of the truncated turns.
+      const kept = new Set((userMessage.attachments ?? []).map((file) => file.imageUrl).filter(Boolean));
+      await deleteAttachmentFiles(history.slice(editIndex).map((message) => ({
+        ...message, attachments: (message.attachments ?? []).filter((file) => !kept.has(file.imageUrl)),
+      })));
     } else {
       userMessage = db.addMessage({ conversationId: id, content: input, attachments, role: "user", modelId });
     }
@@ -844,20 +1134,29 @@ export function createApiServer({
       const contextLength = effectiveContextLength(model.definition.contextLength, hardware.tier);
       const enableThinking = requestedThinking ?? routed.enableThinking;
       const settings = db.getSettings();
+      // Host tools (workspace, preview, devices) need an authenticated desktop session.
+      const linkedWorkspace = privileged ? db.getConversation(id)?.workspacePath ?? null : null;
+      if (linkedWorkspace) {
+        // Pin the folder now if this is its first use since a restart.
+        try { currentWorkspace(id); } catch { /* The workspace tools report the problem when used. */ }
+      }
       const caps: AgentCapabilities = {
         imageAvailable: Boolean(imageRuntime),
         webAccessEnabled: settings.webAccessEnabled !== false,
-        workspacePath: conversation.workspacePath ?? null,
-        browserPreviewAvailable: Boolean(browserPreview),
-        deviceBridgeAvailable: Boolean(deviceBridge),
+        workspacePath: linkedWorkspace,
+        browserPreviewAvailable: privileged && Boolean(browserPreview),
+        deviceBridgeAvailable: privileged && Boolean(deviceBridge),
         subagentsAvailable: true,
       };
       const tools = [...buildToolDefinitions(caps), ...buildOrchestratorToolDefinitions()];
       const historyMessages = savedMessages
         .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length));
       const latestUserIndex = historyMessages.findLastIndex((message) => message.role === "user");
+      if (vision && latestUserIndex !== -1) {
+        historyMessages[latestUserIndex] = await withImageData(historyMessages[latestUserIndex]!, turnImageData);
+      }
       let rawMessages: ChatCompletionInputMessage[] = historyMessages
-        .map((message, index) => ({ role: message.role, content: promptContent(message, index === latestUserIndex) }));
+        .map((message, index) => ({ role: message.role, content: promptContent(message, vision && index === latestUserIndex) }));
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}`);
       const systemPrompt = [routed.systemGuidance, buildCapabilityGuidance(caps), settings.systemPrompt]
         .map((s) => s.trim())
@@ -884,9 +1183,15 @@ export function createApiServer({
       const generatedImages: GeneratedImage[] = [];
       const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {
         imageRuntime,
-        browserPreview,
-        deviceBridge,
+        ...(privileged && browserPreview ? { browserPreview } : {}),
+        ...(privileged && deviceBridge ? { deviceBridge } : {}),
         signal,
+        // Re-read and re-verified on every workspace tool call, so an unlink or relink mid-turn wins.
+        resolveWorkspace: () => {
+          if (!privileged) throw new WorkspaceChangedError("Workspace tools need an authenticated Cloudless desktop session.");
+          return currentWorkspace(id);
+        },
+        isWebAccessEnabled: () => db.getSettings().webAccessEnabled !== false,
         generatedImages,
         previewState: {},
         requestApproval: (prompt) => requestApproval(id, prompt, signal, send),
@@ -1188,19 +1493,21 @@ export function createApiServer({
       const workspace = path === null ? null : await inspectWorkspace(path);
       if (closing) throw new HttpError(503, "Cloudless is shutting down.");
       getConversation(id);
+      const pin = workspace ? pinOrConflict(workspace.path) : undefined;
+      // Same tick as the update: deny waiting approvals and drop every grant for the old folder.
+      resetWorkspaceAuthority(id);
+      if (pin) workspacePins.set(id, pin);
       return json(res, { conversation: db.updateConversation(id, { workspacePath: workspace?.path ?? null }), workspace });
     }
     const read = req.method === "GET" && (action === "tree" || action === "file" || action === "git");
     const write = req.method === "POST" && (action === "apply" || action === "undo");
     if (!read && !write) throw new HttpError(404, "Not found.");
     const body = write ? await readBody(req) : {};
-    const { workspacePath } = getConversation(id);
-    if (!workspacePath) throw new HttpError(409, "Link a workspace folder first.");
-    // Linked folders are already canonical. Never silently follow a replacement symlink.
-    let canonical: string;
-    try { canonical = realpathSync(workspacePath); }
-    catch { throw new HttpError(404, "Workspace folder not found."); }
-    if (canonical !== workspacePath) throw new HttpError(409, "The workspace folder has moved. Link it again.");
+    if (!getConversation(id).workspacePath) throw new HttpError(409, "Link a workspace folder first.");
+    // Linked folders are canonical and pinned by device and inode. Never follow a replacement.
+    let workspacePath: string;
+    try { workspacePath = currentWorkspace(id).path; }
+    catch (error) { throw new HttpError(409, errorMessage(error)); }
     if (action === "tree") {
       const entries = await listWorkspaceTree(workspacePath);
       const workspace = await inspectWorkspace(workspacePath);
@@ -1219,6 +1526,11 @@ export function createApiServer({
     const content = optionalString(body, "content");
     if (content === undefined) throw new HttpError(400, "content is required.");
     return json(res, await applyWorkspaceEdit(workspacePath, path, content));
+  }
+
+  function pinOrConflict(path: string): WorkspaceIdentity {
+    try { return pinWorkspaceRoot(path); }
+    catch (error) { throw new HttpError(409, errorMessage(error)); }
   }
 
   async function extractAttachment(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -1272,7 +1584,12 @@ export function createApiServer({
     const body = await readBody(req);
     if (!browserPreview) throw new HttpError(503, "The interactive preview is not available.");
     const preview = browserPreview;
+    const allowExternalNetwork = db.getSettings().webAccessEnabled !== false;
+    const expectedSessionId = optionalString(body, "expectedSessionId");
+    const guarded = { allowExternalNetwork, ...(expectedSessionId ? { expectedSessionId } : {}) };
     try {
+      // Offline mode: never leave a public page open, even one opened before the switch.
+      if (!allowExternalNetwork) await preview.closeIfExternal?.();
       switch (action) {
         case "open": {
           const url = optionalString(body, "url");
@@ -1281,18 +1598,19 @@ export function createApiServer({
           const height = body.height === undefined ? undefined : numberField(body, "height");
           return json(res, await preview.open({
             ...(url === undefined ? {} : { url }), ...(html === undefined ? {} : { html }), width, height,
+            userInitiated: true, allowExternalNetwork,
           }));
         }
-        case "snapshot": return json(res, await preview.snapshot());
-        case "click": return json(res, await preview.click(stringField(body, "selector")));
+        case "snapshot": return json(res, await preview.snapshot({ allowExternalNetwork }));
+        case "click": return json(res, await preview.click(stringField(body, "selector"), guarded));
         case "type": {
           const text = optionalString(body, "text");
           if (text === undefined) throw new HttpError(400, "text is required.");
-          return json(res, await preview.type(stringField(body, "selector"), text, optionalBoolean(body, "clear") ?? true));
+          return json(res, await preview.type(stringField(body, "selector"), text, optionalBoolean(body, "clear") ?? true, guarded));
         }
-        case "evaluate": return json(res, await preview.evaluate(stringField(body, "expression")));
-        case "resize": return json(res, await preview.resize(numberField(body, "width"), numberField(body, "height")));
-        case "reload": return json(res, await preview.reload());
+        case "evaluate": return json(res, await preview.evaluate(stringField(body, "expression"), guarded));
+        case "resize": return json(res, await preview.resize(numberField(body, "width"), numberField(body, "height"), { allowExternalNetwork }));
+        case "reload": return json(res, await preview.reload({ allowExternalNetwork }));
         default: throw new HttpError(404, "Not found.");
       }
     } catch (error) {
@@ -1304,51 +1622,71 @@ export function createApiServer({
     const body = action ? await readBody(req) : {};
     if (!deviceBridge) throw new HttpError(503, "No simulator or emulator bridge is available.");
     const devices = deviceBridge;
+    // Stop the simulator command if the client goes away or the server shuts down.
+    const controller = new AbortController();
+    const abort = () => { if (!res.writableFinished) controller.abort(); };
+    res.once("close", abort);
+    controllers.add(controller);
+    const options = { signal: controller.signal };
     try {
       switch (action) {
         case "": return json(res, await devices.listDevices());
         case "boot": {
           const id = stringField(body, "deviceId");
-          return json(res, { ok: true, device: (await devices.boot(id)) ?? null });
+          return json(res, { ok: true, device: (await devices.boot(id, options)) ?? null });
         }
-        case "shutdown": await devices.shutdown(stringField(body, "deviceId")); return json(res, { ok: true });
-        case "screenshot": return json(res, await devices.screenshot(stringField(body, "deviceId")));
+        case "shutdown": await devices.shutdown(stringField(body, "deviceId"), options); return json(res, { ok: true });
+        case "screenshot": return json(res, await devices.screenshot(stringField(body, "deviceId"), options));
         case "open-url":
-          await devices.openUrl(stringField(body, "deviceId"), stringField(body, "url"));
+          await devices.openUrl(stringField(body, "deviceId"), stringField(body, "url"), options);
           return json(res, { ok: true });
         case "tap":
-          await devices.tap(stringField(body, "deviceId"), numberField(body, "x"), numberField(body, "y"));
+          await devices.tap(stringField(body, "deviceId"), numberField(body, "x"), numberField(body, "y"), options);
           return json(res, { ok: true });
         case "input": {
           const text = optionalString(body, "text");
           if (text === undefined) throw new HttpError(400, "text is required.");
-          await devices.inputText(stringField(body, "deviceId"), text);
+          await devices.inputText(stringField(body, "deviceId"), text, options);
           return json(res, { ok: true });
         }
         default: throw new HttpError(404, "Not found.");
       }
     } catch (error) {
       controllerError(error);
+    } finally {
+      res.off("close", abort);
+      controllers.delete(controller);
     }
   }
 
   async function serveImage(res: ServerResponse, id: string, headOnly: boolean): Promise<void> {
-    const path = imageRuntime?.getImagePath(id);
-    if (!path) throw new HttpError(404, "Image not found.");
-    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") {
-        throw new HttpError(404, "Image not found.");
-      }
-      throw error;
-    });
+    let file;
+    if (attachmentImageId.test(id)) {
+      file = await openAttachmentImage(id);
+      if (!file) throw new HttpError(404, "Image not found.");
+    } else {
+      const path = imageRuntime?.getImagePath(id);
+      if (!path) throw new HttpError(404, "Image not found.");
+      file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") {
+          throw new HttpError(404, "Image not found.");
+        }
+        throw error;
+      });
+    }
     try {
       const info = await file.stat();
       if (!info.isFile()) throw new HttpError(404, "Image not found.");
+      // The content type comes from the file's own bytes, never from its name.
+      const head = Buffer.alloc(16);
+      const { bytesRead } = await file.read(head, 0, head.length, 0);
+      const mime = imageMimeFromMagic(head.subarray(0, bytesRead)) ?? "application/octet-stream";
       res.writeHead(200, {
-        "Content-Type": "image/png", "Content-Length": info.size, "Cache-Control": "private, max-age=31536000, immutable",
+        "Content-Type": mime, "Content-Length": info.size, "Cache-Control": "private, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
       });
       if (headOnly) res.end();
-      else await pipeline(file.createReadStream({ autoClose: false }), res);
+      else await pipeline(file.createReadStream({ autoClose: false, start: 0 }), res);
     } finally {
       await file.close();
     }
@@ -1376,6 +1714,10 @@ export function createApiServer({
         throw new HttpError(401, "Missing or invalid Cloudless session token.");
       }
     }
+    const privilegedRoute = route === "/api/devices" || route.startsWith("/api/devices/") ||
+      route === "/api/preview" || route.startsWith("/api/preview/") ||
+      /^\/api\/conversations\/[^/]+\/(?:approvals|workspace)(?:\/|$)/.test(route);
+    if (privilegedRoute && !privileged) throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
     if (route === "/api/visual-frame" && method === "POST") {
       const body = await readBody(req);
       const html = optionalString(body, "html");
@@ -1386,8 +1728,8 @@ export function createApiServer({
       const now = Date.now();
       pruneVisualFrames(now);
       const id = randomBytes(16).toString("hex");
-      const inlinedHtml = await inlineLocalVisualImages(html, imageRuntime);
-      visualFrames.set(id, { html: inlinedHtml, expiresAt: now + visualFrameTtlMs });
+      const inlinedHtml = await inlineLocalVisualImages(html, imageRuntime, MAX_INLINED_VISUAL_FRAME_BYTES);
+      storeVisualFrame(id, inlinedHtml, now);
       return json(res, { id, url: `/visual-frame/${id}` }, 201);
     }
     if (route === "/api/visual-frame/inline" && method === "POST") {
@@ -1395,7 +1737,7 @@ export function createApiServer({
       const html = optionalString(await readBody(req), "html");
       if (!html || !html.trim()) throw new HttpError(400, "html is required.");
       if (Buffer.byteLength(html, "utf8") > maxVisualFrameBytes) throw new HttpError(413, "HTML is too large.");
-      return json(res, { html: await inlineLocalVisualImages(html, imageRuntime) });
+      return json(res, { html: await inlineLocalVisualImages(html, imageRuntime, MAX_INLINED_VISUAL_FRAME_BYTES) });
     }
     if (route === "/api/attachments/extract" && method === "POST") return extractAttachment(req, res);
     if (route.startsWith("/api/preview/") && method === "POST") return previewRoute(req, res, route.slice("/api/preview/".length));
@@ -1444,6 +1786,7 @@ export function createApiServer({
         hardware,
         paths: { dataDir: paths.dataDir, modelsDir: paths.modelsDir },
         runtime: runtime.getRuntimeInfo(),
+        visionAvailable: visionAvailable(),
         ...(router.getAccelerationInfo ? { acceleration: router.getAccelerationInfo() } : {}),
       });
     }
@@ -1557,7 +1900,10 @@ export function createApiServer({
         return json(res, { ok: true });
       }
       if (action === undefined) {
-        if (method === "GET") return json(res, { conversation: getConversation(id), messages: db.listMessages(id) });
+        if (method === "GET") {
+          // Older rows may still hold base64 images; reloads never ship them.
+          return json(res, { conversation: getConversation(id), messages: db.listMessages(id).map(withoutImageData) });
+        }
         if (method === "PATCH") {
           const body = await readBody(req);
           getConversation(id);
@@ -1576,10 +1922,12 @@ export function createApiServer({
           getConversation(id);
           conversationRuns.get(id)?.abort();
           forgetConversationState(id);
+          const deletedMessages = db.listMessages(id);
           const imageIds = imageRuntime
-            ? new Set(db.listMessages(id).flatMap((message) => message.images?.map((image) => image.id) ?? []))
+            ? new Set(deletedMessages.flatMap((message) => message.images?.map((image) => image.id) ?? []))
             : new Set<string>();
           db.deleteConversation(id);
+          await deleteAttachmentFiles(deletedMessages);
           if (imageRuntime && imageIds.size) {
             const referenced = db.listReferencedImageIds();
             const results = await Promise.allSettled([...imageIds].filter((imageId) => !referenced.has(imageId))
@@ -1641,6 +1989,10 @@ export function createApiServer({
         const autoCleanupEnabled = optionalBoolean(body, "autoCleanupEnabled");
         if (autoCleanupEnabled !== undefined) patch.autoCleanupEnabled = autoCleanupEnabled;
         const updated = db.updateSettings(patch);
+        if (patch.webAccessEnabled === false) {
+          // Going offline closes any public page the preview still shows.
+          await browserPreview?.closeIfExternal?.().catch(() => {});
+        }
         if (patch.storageBudgetGB !== undefined || patch.autoCleanupEnabled !== undefined) publishStorageUsage();
         return json(res, updated);
       }
@@ -1663,7 +2015,8 @@ export function createApiServer({
 
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000, connectionsCheckingInterval: 5_000 }, (req, res) => {
     const task = handle(req, res).catch((error) => {
-      const status = error instanceof HttpError || error instanceof WorkspaceError ? error.status : 500;
+      const status = error instanceof HttpError || error instanceof WorkspaceError ? error.status
+        : error instanceof WorkspaceChangedError ? 409 : 500;
       if (status === 500 && !res.destroyed) console.error("Cloudless request failed:", errorMessage(error));
       if (res.destroyed || res.writableEnded) return;
       if (res.headersSent) {

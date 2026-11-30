@@ -9,6 +9,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { ApiError, api, isAbortError, resolveApiUrl } from "~/lib/api";
 import {
   PREVIEW_SIZES,
+  createRecoveryLatch,
   isBrowserMissing,
   isNothingOpen,
   latestPreview,
@@ -55,7 +56,8 @@ export function BrowserTab() {
   const [lostPicture, setLostPicture] = useState<string | null>(null);
   // The page is shared with whatever a reply is doing, so only one request goes out at a time.
   const inFlight = useRef(false);
-  const retried = useRef<string | null>(null);
+  // One automatic retake after a picture fails to show, and no more until one loads or the person acts.
+  const [recovery] = useState(createRecoveryLatch);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -127,22 +129,34 @@ export function BrowserTab() {
       return;
     }
     setShowProblems(false);
+    recovery.reset();
     void run("open", () => api.previewOpen(target, PREVIEW_SIZES[size]));
   };
 
   const changeSize = (next: PreviewSize) => {
     setWanted(next);
-    if (live) void run("resize", () => api.previewResize(PREVIEW_SIZES[next]));
+    if (!live) return;
+    recovery.reset();
+    void run("resize", () => api.previewResize(PREVIEW_SIZES[next]));
   };
 
-  // Only the newest pictures are kept, so an old one can be gone. Take a new one, once.
+  const reload = () => {
+    recovery.reset();
+    void run("reload", () => api.previewReload());
+  };
+
+  // Only the newest pictures are kept, so an old one can be gone. Take a new one, once. Each new
+  // picture has a new address, so the limit is on the retakes, not on any one address: a second
+  // failure in a row stops here and waits for the person to reload.
   const pictureFailed = (url: string) => {
-    if (retried.current === url || inFlight.current) {
+    if (inFlight.current || !recovery.tryRecover()) {
       setLostPicture(url);
       return;
     }
-    retried.current = url;
-    void run("look", () => api.previewSnapshot(), { quiet: true });
+    void run("look", () => api.previewSnapshot(), { quiet: true }).then(() => {
+      // The retake changed nothing, so the picture that failed is all there is.
+      if (alive.current && latestPreview()?.screenshotUrl === url) setLostPicture(url);
+    });
   };
 
   return (
@@ -174,9 +188,7 @@ export function BrowserTab() {
               <HeaderAction
                 iconOnly
                 label="Reload"
-                onClick={() => {
-                  void run("reload", () => api.previewReload());
-                }}
+                onClick={reload}
               >
                 <RotateCwIcon aria-hidden="true" className={cn(work === "reload" && "animate-spin")} />
               </HeaderAction>
@@ -249,6 +261,7 @@ export function BrowserTab() {
             draggable={false}
             height={snapshot.height || undefined}
             onError={() => pictureFailed(picture)}
+            onLoad={recovery.reset}
             src={resolveApiUrl(picture)}
             width={snapshot.width || undefined}
           />

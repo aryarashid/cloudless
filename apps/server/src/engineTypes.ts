@@ -186,13 +186,28 @@ export interface ISetupOrchestrator extends EventEmitter {
  * Mirrors `BrowserPreviewService` in runtime/browserPreview.ts so it plugs in directly.
  */
 export interface IBrowserPreviewController {
-  open(options: { url?: string; html?: string; width?: number; height?: number }): Promise<BrowserPreviewSnapshot>;
-  snapshot(): Promise<BrowserPreviewSnapshot>;
-  click(selector: string): Promise<BrowserPreviewSnapshot>;
-  type(selector: string, text: string, clear?: boolean): Promise<BrowserPreviewSnapshot>;
-  evaluate(expression: string): Promise<{ value: unknown }>;
-  resize(width: number, height: number): Promise<BrowserPreviewSnapshot>;
-  reload(): Promise<BrowserPreviewSnapshot>;
+  open(options: {
+    url?: string;
+    html?: string;
+    width?: number;
+    height?: number;
+    /** True for direct user actions in the Browser tab; agents must not open arbitrary loopback services silently. */
+    userInitiated?: boolean;
+    /** False in strict offline mode: blocks public HTTPS navigations and external subresources. */
+    allowExternalNetwork?: boolean;
+  }): Promise<BrowserPreviewSnapshot>;
+  snapshot(options?: { allowExternalNetwork?: boolean }): Promise<BrowserPreviewSnapshot>;
+  click(selector: string, options?: { expectedSessionId?: string; allowExternalNetwork?: boolean }): Promise<BrowserPreviewSnapshot>;
+  type(
+    selector: string,
+    text: string,
+    clear?: boolean,
+    options?: { expectedSessionId?: string; allowExternalNetwork?: boolean },
+  ): Promise<BrowserPreviewSnapshot>;
+  evaluate(expression: string, options?: { expectedSessionId?: string; allowExternalNetwork?: boolean }): Promise<{ value: unknown }>;
+  resize(width: number, height: number, options?: { allowExternalNetwork?: boolean }): Promise<BrowserPreviewSnapshot>;
+  reload(options?: { allowExternalNetwork?: boolean }): Promise<BrowserPreviewSnapshot>;
+  closeIfExternal?(): Promise<void>;
   close?(): Promise<void>;
   isChromiumAvailable?(): boolean;
 }
@@ -207,10 +222,10 @@ export interface DeviceScreenshot {
 /** Optional iOS Simulator / Android Emulator bridge. */
 export interface IDeviceBridgeController {
   listDevices(): Promise<SimulatorDevice[]>;
-  boot(deviceId: string): Promise<SimulatorDevice | void>;
-  shutdown(deviceId: string): Promise<void>;
-  screenshot(deviceId: string): Promise<DeviceScreenshot>;
-  openUrl(deviceId: string, url: string): Promise<void>;
-  tap(deviceId: string, x: number, y: number): Promise<void>;
-  inputText(deviceId: string, text: string): Promise<void>;
+  boot(deviceId: string, options?: { signal?: AbortSignal }): Promise<SimulatorDevice | void>;
+  shutdown(deviceId: string, options?: { signal?: AbortSignal }): Promise<void>;
+  screenshot(deviceId: string, options?: { signal?: AbortSignal }): Promise<DeviceScreenshot>;
+  openUrl(deviceId: string, url: string, options?: { signal?: AbortSignal }): Promise<void>;
+  tap(deviceId: string, x: number, y: number, options?: { signal?: AbortSignal }): Promise<void>;
+  inputText(deviceId: string, text: string, options?: { signal?: AbortSignal }): Promise<void>;
 }

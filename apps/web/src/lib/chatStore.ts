@@ -10,6 +10,7 @@ import type {
 import { useSyncExternalStore } from "react";
 
 import { api, isAbortError } from "./api";
+import { mergeAttachments, mergeProblems } from "./attachments";
 import { rememberPreview } from "./preview";
 import { errorMessage } from "./utils";
 
@@ -82,7 +83,17 @@ export interface QueuedMessage {
   content: string;
   attachments: ChatAttachment[];
   options: SendOptions;
+  /**
+   * On its way, and the server has not yet said it arrived. It is shown as a sent message meanwhile,
+   * and cannot be edited, joined or sent again. It leaves the queue only once the server has it.
+   */
+  sending?: boolean;
+  /** Why the last try did not reach the server. The message waits here to be sent again or edited. */
+  error?: string | null;
 }
+
+/** Whether a message joined the queue, and if not, what to tell the person. */
+export type QueueResult = { queued: true } | { queued: false; reason: string };
 
 export interface ChatSession {
   messages: ChatMessage[];
@@ -313,10 +324,19 @@ export interface SendOptions {
   hooks?: SendHooks;
 }
 
-export async function sendMessage(
+export function sendMessage(conversationId: string, content: string, options: SendOptions = {}): Promise<void> {
+  return deliver(conversationId, content, options, null);
+}
+
+/**
+ * Sends one turn. `fromQueue` is the waiting message this turn carries, when there is one: it stays
+ * in the queue until the server takes it, and goes back to waiting if the server never does.
+ */
+async function deliver(
   conversationId: string,
   content: string,
-  options: SendOptions = {},
+  options: SendOptions,
+  fromQueue: QueuedMessage | null,
 ): Promise<void> {
   const session = getSession(conversationId);
   if (session.stream) return;
@@ -384,6 +404,15 @@ export async function sendMessage(
 
   // Written from the stream callback, so kept on an object the compiler does not narrow.
   let acknowledged = false;
+  /** The waiting message, for as long as it is unknown whether the server has it. */
+  const pending: { entry: QueuedMessage | null } = { entry: fromQueue };
+  // The server has the message now, so its place in the queue is given up.
+  const arrived = () => {
+    const { entry } = pending;
+    if (!entry) return;
+    pending.entry = null;
+    if (getSession(conversationId).queued === entry) setSession(conversationId, { queued: null });
+  };
   const outcome: { finished: boolean; stopped: boolean; failure: string | null } = {
     finished: false,
     stopped: false,
@@ -394,6 +423,7 @@ export async function sendMessage(
     switch (event.type) {
       case "user_message": {
         acknowledged = true;
+        arrived();
         const current = getSession(conversationId).messages;
         let index = current.findLastIndex(
           (message) =>
@@ -527,6 +557,7 @@ export async function sendMessage(
         break;
       case "done": {
         flushText(conversationId);
+        arrived();
         outcome.finished = true;
         const finished = getSession(conversationId);
         // Read before the stream is put away: a stopped turn must never set off the queued message.
@@ -568,6 +599,7 @@ export async function sendMessage(
       },
       handle,
       controller.signal,
+      arrived,
     );
   } catch (error) {
     if (!isAbortError(error) && !controller.signal.aborted) {
@@ -584,11 +616,18 @@ export async function sendMessage(
     if (current.stream) {
       const stopped = current.stream.stopping || controller.signal.aborted;
       const partial = partialReply(conversationId, current.stream);
+      // A waiting message the server never took goes back to waiting, with the reason beside it.
+      // Its copy in the conversation comes away again, so it is not shown as sent when it was not.
+      const unsent = pending.entry && current.queued === pending.entry ? pending.entry : null;
+      pending.entry = null;
       setSession(conversationId, {
-        messages: !acknowledged && (options.regenerate || editMessageId) ? session.messages :
+        messages: unsent || (!acknowledged && (options.regenerate || editMessageId)) ? session.messages :
           partial ? [...current.messages, partial] : current.messages,
         stream: null,
-        error: outcome.failure ?? (stopped || partial ? null : REPLY_FAILED),
+        error: unsent ? null : (outcome.failure ?? (stopped || partial ? null : REPLY_FAILED)),
+        ...(unsent
+          ? { queued: { ...unsent, sending: false, error: stopped ? null : (outcome.failure ?? REPLY_FAILED) } }
+          : {}),
       });
       void reconcile(conversationId);
     }
@@ -615,49 +654,60 @@ function turnNotesOf(stream: StreamState): TurnNotes | null {
 
 // ─────────────────────────────────── Queue ───────────────────────────────────
 
-/** Most files one message can carry. Kept in step with `MAX_ATTACHMENTS` in attachments.ts. */
-const QUEUE_MAX_ATTACHMENTS = 5;
+const cannotJoin = () => "can't join the message that is already waiting. Edit or cancel that one first";
+const cannotFit = () => "can't go in this message. Remove a file and send it again";
 
 /**
  * Holds a message until the reply in progress finishes. A second message joins the one already
- * waiting, so nothing typed is lost. Returns false when the two cannot be joined.
+ * waiting, so nothing typed is lost. When the two cannot be joined, or the files would not fit in
+ * one message, nothing changes and the reason comes back for the person to read.
  */
-export function queueMessage(conversationId: string, content: string, options: SendOptions = {}): boolean {
+export function queueMessage(conversationId: string, content: string, options: SendOptions = {}): QueueResult {
   const { queued } = getSession(conversationId);
-  const attachments = options.attachments ?? [];
-  if (!queued) {
-    setSession(conversationId, { queued: { content, attachments, options: { ...options, attachments } } });
-    return true;
+  if (queued?.sending) {
+    return { queued: false, reason: "Your last message is still on its way. Send this one in a moment." };
   }
-  if ((queued.options.mode ?? null) !== (options.mode ?? null)) return false;
-  const names = new Set(queued.attachments.map((file) => `${file.name}:${file.size}`));
-  const merged = [...queued.attachments, ...attachments.filter((file) => !names.has(`${file.name}:${file.size}`))];
-  if (merged.length > QUEUE_MAX_ATTACHMENTS) return false;
+  if (queued && (queued.options.mode ?? null) !== (options.mode ?? null)) {
+    return { queued: false, reason: "Another message is already waiting. Edit or cancel it first." };
+  }
+  // Checked whole, files and picture sizes alike, so what waits is always something the server takes.
+  const merged = mergeAttachments(queued?.attachments ?? [], options.attachments ?? []);
+  const [problem] = mergeProblems(merged, queued ? cannotJoin : cannotFit);
+  if (problem) return { queued: false, reason: problem };
+  const attachments = merged.attachments;
   setSession(conversationId, {
     queued: {
-      content: [queued.content, content].filter((part) => part.trim()).join("\n\n"),
-      attachments: merged,
+      content: [queued?.content ?? "", content].filter((part) => part.trim()).join("\n\n"),
+      attachments,
       // The newest choice of model and hooks wins. Everything else was checked to match.
-      options: { ...queued.options, ...options, attachments: merged },
+      options: { ...queued?.options, ...options, attachments },
     },
   });
-  return true;
+  return { queued: true };
 }
 
-/** Takes the waiting message out of the queue, for example to edit it or to drop it. */
+/**
+ * Takes the waiting message out of the queue, for example to edit it or to drop it. A message
+ * already on its way stays put: it may have arrived, and taking it back would send it twice.
+ */
 export function takeQueued(conversationId: string): QueuedMessage | null {
   const { queued } = getSession(conversationId);
-  if (queued) setSession(conversationId, { queued: null });
+  if (!queued || queued.sending) return null;
+  setSession(conversationId, { queued: null });
   return queued;
 }
 
-/** Sends the waiting message now. Does nothing while a reply is still being written. */
+/**
+ * Sends the waiting message now. Does nothing while a reply is still being written. The message
+ * keeps its place in the queue until the server takes it, so a send that fails loses nothing.
+ */
 export function sendQueued(conversationId: string): void {
   const session = getSession(conversationId);
-  if (!session.queued || session.stream) return;
-  const { content, options } = session.queued;
-  setSession(conversationId, { queued: null });
-  void sendMessage(conversationId, content, options);
+  const waiting = session.queued;
+  if (!waiting || waiting.sending || session.stream) return;
+  const entry: QueuedMessage = { ...waiting, sending: true, error: null };
+  setSession(conversationId, { queued: entry });
+  void deliver(conversationId, entry.content, entry.options, entry);
 }
 
 // ────────────────────────────────── Approvals ──────────────────────────────────

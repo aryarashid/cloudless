@@ -193,7 +193,7 @@ function useFileDrop(onFiles: (files: File[]) => void): boolean {
   return dragging;
 }
 
-function DropOverlay({ visible }: { visible: boolean }) {
+function DropOverlay({ visible, visionAvailable }: { visible: boolean; visionAvailable: boolean }) {
   return (
     <div
       aria-hidden="true"
@@ -214,7 +214,8 @@ function DropOverlay({ visible }: { visible: boolean }) {
         <div>
           <p className="font-medium text-[0.9375rem] text-foreground">Drop files to attach</p>
           <p className="mt-0.5 text-muted-foreground text-xs">
-            Text, code, pictures, PDF, Word and Excel. Up to {MAX_ATTACHMENTS} files.
+            {visionAvailable ? "Text, code, pictures, PDF, Word and Excel." : "Text, code, PDF, Word and Excel."} Up
+            to {MAX_ATTACHMENTS} files.
           </p>
         </div>
       </div>
@@ -303,6 +304,8 @@ export interface ChatViewProps {
   imageAvailable?: boolean;
   /** At least one local image model is installed on disk. */
   imageReady?: boolean;
+  /** The model in use can look at pictures. */
+  visionAvailable?: boolean;
   onSend: (
     text: string,
     attachments: ChatAttachment[],
@@ -325,6 +328,7 @@ export function ChatView({
   composerRef,
   imageAvailable = false,
   imageReady = false,
+  visionAvailable = false,
   onSend,
   onEditMessage,
   onRegenerate,
@@ -407,7 +411,7 @@ export function ChatView({
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <DropOverlay visible={dragging} />
+      <DropOverlay visible={dragging} visionAvailable={visionAvailable} />
       <div className="relative min-h-0 flex-1">
         <div
           className="scroll-quiet scrollbar-gutter-stable relative h-full overflow-y-auto [overflow-anchor:none]"
@@ -529,6 +533,7 @@ export function ChatView({
           ref={composer}
           stopping={stream?.stopping}
           streaming={streaming}
+          visionAvailable={visionAvailable}
           warmingLabel={warmingLabel}
         />
       </div>

@@ -1,12 +1,12 @@
-import { exec } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { readFile } from "node:fs/promises";
+import { constants as fsConstants, lstatSync, realpathSync } from "node:fs";
+import { open } from "node:fs/promises";
 import http from "node:http";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import https from "node:https";
 import net from "node:net";
-import { extname } from "node:path";
 import type { Readable } from "node:stream";
 import vm from "node:vm";
 import zlib from "node:zlib";
@@ -705,48 +705,255 @@ function decodeHtmlEntities(input: string): string {
     });
 }
 
-export function htmlToMarkdown(html: string, maxChars = 10_000): { title: string; markdown: string } {
-  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(html);
-  const title = titleMatch ? decodeHtmlEntities(titleMatch[1]!.replace(/\s+/g, " ").trim()) : "";
+/** Largest fetched HTML the reader converts. Anything beyond is ignored, never scanned. */
+export const MAX_HTML_TO_MARKDOWN_INPUT = 2 * 1024 * 1024;
+
+/** Elements whose whole content is dropped. Matched to their first closing tag with indexOf. */
+const DROPPED_ELEMENTS = new Set(["script", "style", "noscript", "svg", "iframe", "canvas", "template", "nav", "footer", "aside"]);
+const BLOCK_CLOSERS = new Set(["p", "div", "section", "tr", "blockquote"]);
+const MAX_MARKDOWN_CAPTURE_DEPTH = 64;
+
+function isAsciiLetter(code: number): boolean {
+  return (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a);
+}
+
+function isHtmlSpace(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c;
+}
+
+/** Collapses every whitespace run to one space in a single pass. */
+function collapseWhitespace(text: string): string {
+  let out = "";
+  let pendingSpace = false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (isHtmlSpace(code) || code === 0x0b) {
+      pendingSpace = out.length > 0;
+      continue;
+    }
+    if (pendingSpace) out += " ";
+    pendingSpace = false;
+    out += text[i];
+  }
+  return out;
+}
+
+/** Finds `<name` followed by a space, `>` or `/` in an already lower-cased document. */
+function findOpenTag(lower: string, name: string, from: number): number {
+  const needle = `<${name}`;
+  let at = lower.indexOf(needle, from);
+  while (at !== -1) {
+    const next = lower.charCodeAt(at + needle.length);
+    if (Number.isNaN(next) || isHtmlSpace(next) || next === 0x3e || next === 0x2f) return at;
+    at = lower.indexOf(needle, at + needle.length);
+  }
+  return -1;
+}
+
+/** Reads one attribute value from a tag's source without regexes. */
+function tagAttribute(tag: string, lowerTag: string, name: string): string | undefined {
+  let at = lowerTag.indexOf(name);
+  while (at !== -1) {
+    const before = lowerTag.charCodeAt(at - 1);
+    let cursor = at + name.length;
+    if (isHtmlSpace(before)) {
+      while (cursor < tag.length && isHtmlSpace(tag.charCodeAt(cursor))) cursor++;
+      if (tag[cursor] === "=") {
+        cursor++;
+        while (cursor < tag.length && isHtmlSpace(tag.charCodeAt(cursor))) cursor++;
+        const quote = tag[cursor];
+        if (quote === '"' || quote === "'") {
+          const close = tag.indexOf(quote, cursor + 1);
+          return close === -1 ? undefined : tag.slice(cursor + 1, close);
+        }
+        let stop = cursor;
+        while (stop < tag.length && !isHtmlSpace(tag.charCodeAt(stop)) && tag[stop] !== ">") stop++;
+        return tag.slice(cursor, stop) || undefined;
+      }
+    }
+    at = lowerTag.indexOf(name, at + name.length);
+  }
+  return undefined;
+}
+
+/** Returns the inner range of the first `<name ...>...</name>` pair, or null if either end is missing. */
+function elementRange(html: string, lower: string, names: readonly string[]): [number, number] | null {
+  let open = -1;
+  for (const name of names) {
+    const at = findOpenTag(lower, name, 0);
+    if (at !== -1 && (open === -1 || at < open)) open = at;
+  }
+  if (open === -1) return null;
+  const openEnd = html.indexOf(">", open);
+  if (openEnd === -1) return null;
+  let close = -1;
+  for (const name of names) {
+    const at = lower.indexOf(`</${name}`, openEnd + 1);
+    if (at !== -1 && (close === -1 || at < close)) close = at;
+  }
+  return close === -1 ? null : [openEnd + 1, close];
+}
+
+type MarkdownCapture =
+  | { kind: "pre"; parts: string[] }
+  | { kind: "h"; level: number; parts: string[] }
+  | { kind: "a"; href: string; parts: string[] }
+  | { kind: "li"; parts: string[] };
+
+/**
+ * Converts fetched HTML to Markdown in one linear pass. Every search for a closing marker uses
+ * indexOf from the current position and, when it fails, stops scanning for good, so unclosed
+ * tags, comments, quotes or whitespace runs can never cause quadratic work.
+ */
+export function htmlToMarkdown(rawHtml: string, maxChars = 10_000): { title: string; markdown: string } {
+  const html = rawHtml.length > MAX_HTML_TO_MARKDOWN_INPUT ? rawHtml.slice(0, MAX_HTML_TO_MARKDOWN_INPUT) : rawHtml;
+  const lower = html.toLowerCase();
+
+  let title = "";
+  const titleRange = elementRange(html, lower, ["title"]);
+  if (titleRange) {
+    title = decodeHtmlEntities(collapseWhitespace(html.slice(titleRange[0], Math.min(titleRange[1], titleRange[0] + 4_096))).trim());
+  }
 
   // Prefer <main> or <article> when present for cleaner Firecrawl-like output.
-  const mainMatch = /<(?:main|article)\b[^>]*>([\s\S]*?)<\/(?:main|article)>/i.exec(html);
-  const bodyMatch = /<body\b[^>]*>([\s\S]*?)<\/body>/i.exec(html);
-  let chunk = mainMatch?.[1] ?? bodyMatch?.[1] ?? html;
+  const [from, to] = elementRange(html, lower, ["main", "article"]) ?? elementRange(html, lower, ["body"]) ?? [0, html.length];
 
-  // Strip non-content tags.
-  chunk = chunk
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<(script|style|noscript|svg|iframe|canvas|template|nav|footer|aside)\b[^>]*>[\s\S]*?<\/\1>/gi, "\n");
+  const out: string[] = [];
+  const captures: MarkdownCapture[] = [];
+  /** Open <pre> captures. A counter, so checking it never walks the stack. */
+  let preDepth = 0;
+  const push = (capture: MarkdownCapture) => {
+    // Unclosed nesting is bounded; deeper tags just become plain text of their parent.
+    if (captures.length >= MAX_MARKDOWN_CAPTURE_DEPTH) return;
+    if (capture.kind === "pre") preDepth++;
+    captures.push(capture);
+  };
+  const emit = (text: string) => {
+    const top = captures.at(-1);
+    if (top) top.parts.push(text);
+    else out.push(text);
+  };
+  const closeCapture = (capture: MarkdownCapture) => {
+    const inner = capture.parts.join("");
+    switch (capture.kind) {
+      case "pre": {
+        preDepth--;
+        const plain = decodeHtmlEntities(inner).trim();
+        emit(`\n\n\`\`\`\n${plain}\n\`\`\`\n\n`);
+        break;
+      }
+      case "h": {
+        const text = collapseWhitespace(decodeHtmlEntities(inner)).trim();
+        if (text) emit(`\n\n${"#".repeat(capture.level)} ${text}\n\n`);
+        break;
+      }
+      case "a": {
+        const text = collapseWhitespace(decodeHtmlEntities(inner)).trim();
+        if (text) emit(/^https?:\/\//i.test(capture.href) ? `[${text}](${capture.href})` : text);
+        break;
+      }
+      case "li": {
+        const text = collapseWhitespace(decodeHtmlEntities(inner)).trim();
+        if (text) emit(`\n- ${text}`);
+        break;
+      }
+    }
+  };
+  const closeKind = (kind: MarkdownCapture["kind"], level?: number) => {
+    let index = captures.length - 1;
+    while (index >= 0) {
+      const capture = captures[index]!;
+      if (capture.kind === kind && (level === undefined || (capture.kind === "h" && capture.level === level))) break;
+      index--;
+    }
+    if (index < 0) return;
+    while (captures.length > index) closeCapture(captures.pop()!);
+  };
 
-  // Preserve code blocks, headings, links, list items, and paragraphs cleanly.
-  chunk = chunk
-    .replace(/<pre\b[^>]*>\s*(?:<code\b[^>]*>)?([\s\S]*?)(?:<\/code>)?\s*<\/pre>/gi, (_m, code: string) => {
-      const plain = decodeHtmlEntities(code.replace(/<[^>]+>/g, ""));
-      return `\n\n\`\`\`\n${plain.trim()}\n\`\`\`\n\n`;
-    })
-    .replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, level: string, inner: string) => {
-      const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
-      return text ? `\n\n${"#".repeat(Number(level))} ${text}\n\n` : "";
-    })
-    .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
-      const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
-      if (!text) return "";
-      return /^https?:\/\//i.test(href) ? `[${text}](${href})` : text;
-    })
-    .replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_m, inner: string) => {
-      const text = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
-      return text ? `\n- ${text}` : "";
-    })
-    .replace(/<(?:br|hr)\s*\/?>/gi, "\n")
-    .replace(/<\/(?:p|div|section|tr|blockquote)>/gi, "\n\n")
-    .replace(/<t[dh]\b[^>]*>/gi, " | ")
-    .replace(/<[^>]+>/g, "");
+  let at = from;
+  while (at < to) {
+    const lt = html.indexOf("<", at);
+    if (lt === -1 || lt >= to) {
+      emit(html.slice(at, to));
+      break;
+    }
+    if (lt > at) emit(html.slice(at, lt));
+    const next = html.charCodeAt(lt + 1);
+    if (html.startsWith("<!--", lt)) {
+      const end = html.indexOf("-->", lt + 4);
+      if (end === -1 || end >= to) break;
+      at = end + 3;
+      continue;
+    }
+    const closing = next === 0x2f;
+    const nameStart = closing ? lt + 2 : lt + 1;
+    if (next === 0x21 || next === 0x3f || isAsciiLetter(html.charCodeAt(nameStart))) {
+      const gt = html.indexOf(">", lt + 1);
+      // No ">" anywhere after this point means no further tags exist; stop instead of rescanning.
+      if (gt === -1 || gt >= to) break;
+      at = gt + 1;
+      if (next === 0x21 || next === 0x3f) continue;
+      let nameEnd = nameStart;
+      while (nameEnd < gt && nameEnd - nameStart < 32 && (isAsciiLetter(html.charCodeAt(nameEnd)) || (html.charCodeAt(nameEnd) >= 0x30 && html.charCodeAt(nameEnd) <= 0x39))) nameEnd++;
+      const name = lower.slice(nameStart, nameEnd);
+      const selfClosing = html.charCodeAt(gt - 1) === 0x2f;
+      const inPre = preDepth > 0;
+      if (closing) {
+        if (name === "pre") closeKind("pre");
+        else if (inPre) continue;
+        else if (/^h[1-6]$/.test(name)) closeKind("h", Number(name[1]));
+        else if (name === "a") closeKind("a");
+        else if (name === "li") closeKind("li");
+        else if (BLOCK_CLOSERS.has(name)) emit("\n\n");
+        continue;
+      }
+      if (DROPPED_ELEMENTS.has(name) && !selfClosing) {
+        const end = lower.indexOf(`</${name}`, gt + 1);
+        if (end === -1 || end >= to) break;
+        const endGt = html.indexOf(">", end);
+        if (endGt === -1 || endGt >= to) break;
+        at = endGt + 1;
+        if (!inPre) emit("\n");
+        continue;
+      }
+      if (name === "pre") {
+        push({ kind: "pre", parts: [] });
+        continue;
+      }
+      if (inPre) continue;
+      if (/^h[1-6]$/.test(name)) push({ kind: "h", level: Number(name[1]), parts: [] });
+      else if (name === "a") {
+        const tag = html.slice(lt, gt);
+        const href = tagAttribute(tag, lower.slice(lt, gt), "href");
+        if (href) push({ kind: "a", href, parts: [] });
+      } else if (name === "li") push({ kind: "li", parts: [] });
+      else if (name === "br" || name === "hr") emit("\n");
+      else if (name === "td" || name === "th") emit(" | ");
+      continue;
+    }
+    // A "<" that does not start a tag is literal text.
+    emit("<");
+    at = lt + 1;
+  }
+  while (captures.length) closeCapture(captures.pop()!);
 
-  let markdown = decodeHtmlEntities(chunk)
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  // Linear normalization: strip trailing spaces and tabs per line, keep at most one blank line.
+  const lines = decodeHtmlEntities(out.join("")).split("\n");
+  const kept: string[] = [];
+  let blank = 0;
+  for (const line of lines) {
+    let end = line.length;
+    while (end > 0 && (line.charCodeAt(end - 1) === 0x20 || line.charCodeAt(end - 1) === 0x09)) end--;
+    const trimmed = end === line.length ? line : line.slice(0, end);
+    if (!trimmed) {
+      blank++;
+      if (blank <= 1) kept.push("");
+      continue;
+    }
+    blank = 0;
+    kept.push(trimmed);
+  }
+  let markdown = kept.join("\n").trim();
 
   const limit = Math.min(Math.max(1000, maxChars), 20_000);
   if (markdown.length > limit) {
@@ -816,6 +1023,13 @@ async function runWebSearch(query: string, maxResults = 5, signal?: AbortSignal)
   return parseDuckDuckGoResults(html, maxResults);
 }
 
+/** The loopback Firecrawl URL, only when CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL=1 also opts in. */
+export function unpinnedFirecrawlBase(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const base = env.CLOUDLESS_FIRECRAWL_URL?.trim();
+  if (!base || env.CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL !== "1") return undefined;
+  return base;
+}
+
 export async function runWebFetch(
   rawUrl: string,
   maxChars = 10_000,
@@ -827,9 +1041,11 @@ export async function runWebFetch(
   let current = await resolvePublicUrl(rawUrl, lookupFn);
   const limit = Math.min(Math.max(1000, maxChars), 20_000);
 
-  // Optional local self-hosted Firecrawl support if the user runs it on loopback.
-  const firecrawlBase = process.env.CLOUDLESS_FIRECRAWL_URL?.trim();
-  if (firecrawlBase && !deps.transport) {
+  // Optional self-hosted Firecrawl on loopback. Firecrawl resolves and follows redirects itself,
+  // so it bypasses Cloudless's DNS-pinned destination checks. It is therefore off unless the user
+  // explicitly opts in to that trade-off with both variables.
+  const firecrawlBase = unpinnedFirecrawlBase();
+  if (firecrawlBase) {
     try {
       const fcUrl = new URL("/v1/scrape", firecrawlBase);
       if (fcUrl.hostname === "127.0.0.1" || fcUrl.hostname === "localhost" || fcUrl.hostname === "[::1]") {
@@ -990,42 +1206,103 @@ export function verifyHtmlDocument(
   return { ok, issues, warnings, summary };
 }
 
+/** MIME type from an image's magic bytes, or null when it is not PNG, JPEG or WebP. */
+export function imageMimeFromMagic(bytes: Uint8Array): "image/png" | "image/jpeg" | "image/webp" | null {
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  if (bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) return "image/webp";
+  return null;
+}
+
+/** Largest HTML an inlined visual frame may grow to once its images are embedded. */
+export const MAX_INLINED_VISUAL_FRAME_BYTES = 4 * 1024 * 1024;
+/** Largest single image file read for inlining. Its base64 form still has to fit the frame cap. */
+const MAX_INLINE_IMAGE_BYTES = 3 * 1024 * 1024;
+
 /**
- * Replaces `/api/images/<id>` references in sandboxed HTML frames with inline `data:image/...;base64,...`
- * URIs so generated local images render cleanly inside strict `default-src 'none'; img-src data:` frames.
+ * A complete image reference: any origin, the /api/images/<id> path and an optional file
+ * extension, so the whole URL is replaced and nothing dangles around the data URI. Only
+ * same-origin paths and loopback origins are inlined; another host's /api/images URL is left alone.
+ */
+const LOCAL_IMAGE_REF =
+  /(https?:\/\/[^\s"'<>()\/\\]{1,255})?\/api\/images\/([A-Za-z0-9_-]{4,120})(?:\.(?:png|jpe?g|webp))?(?![A-Za-z0-9_-])/g;
+const LOOPBACK_ORIGIN = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$/i;
+
+/** Reads one generated image without following symlinks, refusing non-files and oversize files before reading. */
+async function readInlineImage(filePath: string, maxBytes: number): Promise<Buffer | null> {
+  let file;
+  try {
+    file = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || info.size <= 0 || info.size > maxBytes) return null;
+    const buffer = Buffer.allocUnsafe(info.size);
+    let filled = 0;
+    while (filled < buffer.length) {
+      const { bytesRead } = await file.read(buffer, filled, buffer.length - filled, filled);
+      if (!bytesRead) break;
+      filled += bytesRead;
+    }
+    return buffer.subarray(0, filled);
+  } catch {
+    return null;
+  } finally {
+    await file.close().catch(() => {});
+  }
+}
+
+/**
+ * Replaces local image references (`/api/images/<id>`, with or without a loopback origin or
+ * extension) in sandboxed HTML frames with inline `data:image/...;base64,...` URIs so generated
+ * images render inside strict `default-src 'none'; img-src data:` frames. The expanded size is
+ * tracked across every substitution, including repeats of the same image; once the next one
+ * would push the document past `maxOutputBytes`, it and later references stay as they were.
  */
 export async function inlineLocalVisualImages(
   html: string,
   imageRuntime: IImageRuntime | undefined,
+  maxOutputBytes = MAX_INLINED_VISUAL_FRAME_BYTES,
 ): Promise<string> {
   if (!imageRuntime || !html.includes("/api/images/")) return html;
-  const refRe = /\/api\/images\/([a-zA-Z0-9_-]{4,120})/g;
-  const ids = new Set<string>();
-  let match: RegExpExecArray | null;
-  while ((match = refRe.exec(html)) !== null) {
-    if (match[1]) ids.add(match[1]);
-  }
-  if (ids.size === 0) return html;
-
-  const replacements = new Map<string, string>();
-  let totalBytes = 0;
-  const maxTotalBytes = 12 * 1024 * 1024;
-  for (const id of ids) {
-    const filePath = imageRuntime.getImagePath(id);
-    if (!filePath) continue;
-    try {
-      const buf = await readFile(filePath);
-      if (totalBytes + buf.byteLength > maxTotalBytes) continue;
-      totalBytes += buf.byteLength;
-      const ext = extname(filePath).toLowerCase();
-      const mime = ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/png";
-      replacements.set(`/api/images/${id}`, `data:${mime};base64,${buf.toString("base64")}`);
-    } catch {
-      // Leave unresolvable image paths unchanged.
+  const dataUris = new Map<string, string | null>();
+  let size = Buffer.byteLength(html, "utf8");
+  const pieces: string[] = [];
+  let last = 0;
+  let full = false;
+  for (const match of html.matchAll(LOCAL_IMAGE_REF)) {
+    if (full) break;
+    if (match[1] !== undefined && !LOOPBACK_ORIGIN.test(match[1])) continue;
+    const id = match[2]!;
+    let uri = dataUris.get(id);
+    if (uri === undefined) {
+      uri = null;
+      const filePath = imageRuntime.getImagePath(id);
+      // Only read a file whose encoded form could still fit in what is left of the budget.
+      const room = maxOutputBytes - size + match[0].length;
+      const maxRaw = Math.min(MAX_INLINE_IMAGE_BYTES, Math.floor(Math.max(0, room - 32) * 3 / 4));
+      const bytes = filePath && maxRaw > 0 ? await readInlineImage(filePath, maxRaw) : null;
+      const mime = bytes ? imageMimeFromMagic(bytes) : null;
+      if (bytes && mime) uri = `data:${mime};base64,${bytes.toString("base64")}`;
+      dataUris.set(id, uri);
     }
+    if (!uri) continue;
+    const growth = uri.length - match[0].length;
+    if (size + growth > maxOutputBytes) {
+      full = true;
+      break;
+    }
+    size += growth;
+    pieces.push(html.slice(last, match.index), uri);
+    last = match.index + match[0].length;
   }
-  if (replacements.size === 0) return html;
-  return html.replace(refRe, (full) => replacements.get(full) ?? full);
+  if (last === 0) return html;
+  pieces.push(html.slice(last));
+  return pieces.join("");
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1046,32 +1323,116 @@ function assertCommandAllowed(command: string): void {
   }
 }
 
-function runWorkspaceCommand(
+const COMMAND_TIMEOUT_MS = 30_000;
+const COMMAND_MAX_OUTPUT_BYTES = 256 * 1024;
+const COMMAND_KILL_GRACE_MS = 2_000;
+
+/**
+ * Terminates a command and everything it started. On POSIX the command leads its own process
+ * group (spawned detached), so a negative pid signals the whole group: build tools, test
+ * runners and servers the shell launched all stop. On Windows, taskkill /t walks the tree.
+ */
+function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  if (process.platform === "win32") {
+    try {
+      spawn("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true, stdio: "ignore" }).once("error", () => {});
+    } catch {
+      // The process already exited.
+    }
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    try { child.kill(signal); } catch { /* already gone */ }
+  }
+}
+
+export function runWorkspaceCommand(
   cwd: string,
   command: string,
   signal?: AbortSignal,
+  timeoutMs = COMMAND_TIMEOUT_MS,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const trimmed = command.trim();
   if (!trimmed) throw new Error("Command cannot be empty.");
   assertCommandAllowed(trimmed);
+  if (signal?.aborted) throw new Error("Stopped.");
   return new Promise((resolve) => {
-    const child = exec(
-      trimmed,
-      { cwd, timeout: 30_000, maxBuffer: 256 * 1024, windowsHide: true },
-      (error, stdout, stderr) => {
-        const code = error && typeof error.code === "number" ? error.code : error ? 1 : 0;
-        resolve({
-          exitCode: code,
-          stdout: String(stdout ?? "").slice(0, 8_000),
-          stderr: String(stderr ?? "").slice(0, 4_000),
-        });
+    const windows = process.platform === "win32";
+    const child = spawn(
+      windows ? process.env.ComSpec || "cmd.exe" : "/bin/sh",
+      windows ? ["/d", "/s", "/c", `"${trimmed}"`] : ["-c", trimmed],
+      {
+        cwd,
+        detached: !windows,
+        windowsHide: true,
+        windowsVerbatimArguments: windows,
+        stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    if (signal) {
-      const onAbort = () => child.kill("SIGTERM");
-      signal.addEventListener("abort", onAbort, { once: true });
-      child.once("close", () => signal.removeEventListener("abort", onAbort));
-    }
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let outputBytes = 0;
+    let reason: "timeout" | "stopped" | "output" | null = null;
+    let killTimer: NodeJS.Timeout | undefined;
+    let settled = false;
+
+    const terminate = (why: "timeout" | "stopped" | "output") => {
+      reason ??= why;
+      killProcessTree(child, "SIGTERM");
+      if (!killTimer) {
+        killTimer = setTimeout(() => killProcessTree(child, "SIGKILL"), COMMAND_KILL_GRACE_MS);
+        killTimer.unref();
+      }
+    };
+    const collect = (target: Buffer[]) => (chunk: Buffer) => {
+      if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) return;
+      const room = COMMAND_MAX_OUTPUT_BYTES - outputBytes;
+      target.push(chunk.byteLength > room ? chunk.subarray(0, room) : chunk);
+      outputBytes += Math.min(chunk.byteLength, room);
+      if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) terminate("output");
+    };
+    child.stdout?.on("data", collect(stdout));
+    child.stderr?.on("data", collect(stderr));
+
+    const timer = setTimeout(() => terminate("timeout"), timeoutMs);
+    timer.unref();
+    const onAbort = () => terminate("stopped");
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const finish = (exitCode: number, extraError = "") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      const note = reason === "timeout"
+        ? `\n[Stopped after ${Math.round(timeoutMs / 1000)}s timeout]`
+        : reason === "stopped" ? "\n[Stopped]" : reason === "output" ? "\n[Output limit reached; command stopped]" : "";
+      resolve({
+        exitCode,
+        stdout: Buffer.concat(stdout).toString("utf8").slice(0, 8_000),
+        stderr: `${Buffer.concat(stderr).toString("utf8")}${extraError}${note}`.slice(-4_000),
+      });
+    };
+    child.once("error", (error) => finish(127, error.message));
+    // When the shell exits, anything it left running in its group is stopped too, so nothing it
+    // started outlives the tool call and the pipes close.
+    child.once("exit", () => {
+      if (windows) return;
+      killProcessTree(child, "SIGTERM");
+      if (!killTimer) {
+        killTimer = setTimeout(() => killProcessTree(child, "SIGKILL"), COMMAND_KILL_GRACE_MS);
+        killTimer.unref();
+      }
+    });
+    // The pending SIGKILL (if any) is left armed: a group member that ignored SIGTERM but closed
+    // its pipes still gets stopped.
+    child.once("close", (code) => {
+      finish(reason && reason !== "output" ? (code ?? 1) || 1 : code ?? 1);
+    });
   });
 }
 
@@ -1146,12 +1507,62 @@ export function describeToolCall(call: ToolCallRecord): { label: string; detail?
 
 export type ApprovalDecision = "allow" | "allow_session" | "deny";
 
+/**
+ * A linked workspace root pinned by canonical path and filesystem identity. A folder that is
+ * replaced (renamed away and recreated, or swapped for a symlink) gets a different identity, so
+ * approvals and tool calls made for the old one never apply to the new one.
+ */
+export interface WorkspaceIdentity {
+  path: string;
+  dev: string;
+  ino: string;
+  /** Stable key for maps: canonical path plus dev:ino. */
+  key: string;
+}
+
+export class WorkspaceChangedError extends Error {}
+
+/** Pins a workspace root: it must be a real directory (not a symlink) at its canonical path. */
+export function pinWorkspaceRoot(path: string): WorkspaceIdentity {
+  let info;
+  try {
+    info = lstatSync(path, { bigint: true });
+  } catch {
+    throw new WorkspaceChangedError("The linked workspace folder is no longer available. Link it again.");
+  }
+  if (info.isSymbolicLink()) throw new WorkspaceChangedError("The workspace folder was replaced by a link. Link it again.");
+  if (!info.isDirectory()) throw new WorkspaceChangedError("The linked workspace is no longer a folder. Link it again.");
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch {
+    throw new WorkspaceChangedError("The linked workspace folder is no longer available. Link it again.");
+  }
+  if (real !== path) throw new WorkspaceChangedError("The workspace folder has moved. Link it again.");
+  const dev = info.dev.toString();
+  const ino = info.ino.toString();
+  return { path, dev, ino, key: `${path}\0${dev}:${ino}` };
+}
+
+/** Re-pins the root and throws unless it is still exactly the folder that was pinned. */
+export function verifyWorkspaceRoot(expected: WorkspaceIdentity): WorkspaceIdentity {
+  const current = pinWorkspaceRoot(expected.path);
+  if (current.key !== expected.key) {
+    throw new WorkspaceChangedError("The workspace folder was replaced since it was linked. Link it again.");
+  }
+  return current;
+}
+
 export interface ApprovalPrompt {
   toolName: string;
   label: string;
-  /** Full detail the user approves: the complete command, or the path plus a content preview. */
+  /** Concise summary the user approves: the complete command, or the path, size and line count. */
   detail: string;
   risk: "write" | "command";
+  /** The pinned workspace this approval is for. Grants never carry over to another folder. */
+  workspace?: WorkspaceIdentity;
+  /** The complete proposed file content, so nothing in the change is hidden from the user. */
+  fullContent?: string;
 }
 
 export interface ToolExecutionContext {
@@ -1165,6 +1576,14 @@ export interface ToolExecutionContext {
    * Asks the user before a write or command runs. Without it those tools are denied.
    */
   requestApproval?: (prompt: ApprovalPrompt) => Promise<ApprovalDecision>;
+  /**
+   * Live, verified workspace for this conversation, re-read from storage on every call. Throws
+   * when the folder was unlinked, relinked, moved or replaced. Without it, tools pin
+   * `caps.workspacePath` themselves.
+   */
+  resolveWorkspace?: () => WorkspaceIdentity;
+  /** Live web-access setting. Strict offline mode can switch on mid-run; `caps` is a turn-start snapshot. */
+  isWebAccessEnabled?: () => boolean;
   /** Runs work that needs the inference slot (image generation) through the shared runtime queue. */
   runExclusive?: <T>(run: () => Promise<T>) => Promise<T>;
   /** When set, only these tools may run (enforced at dispatch, not just in the schema). */
@@ -1212,6 +1631,8 @@ export function capToolResult(content: string, maxBytes = MAX_TOOL_RESULT_BYTES)
 }
 
 const MAX_COMMAND_CHARS = 8_000;
+/** Matches the workspace file limit in routes/workspace.ts. */
+const MAX_WORKSPACE_WRITE_BYTES = 512 * 1024;
 
 function compactSnapshot(snapshot: BrowserPreviewSnapshot): Record<string, unknown> {
   return {
@@ -1284,6 +1705,21 @@ async function executeAgentToolInner(
     const decision = await ctx.requestApproval(prompt);
     return decision === "allow" || decision === "allow_session";
   };
+  const webAccessEnabled = () => ctx.isWebAccessEnabled?.() ?? ctx.caps.webAccessEnabled;
+  /** The verified workspace root. Every workspace tool calls this, so a replaced root is never followed. */
+  const workspace = (): WorkspaceIdentity => {
+    if (!ctx.caps.workspacePath && !ctx.resolveWorkspace) throw new Error("No workspace folder is connected.");
+    if (ctx.resolveWorkspace) return ctx.resolveWorkspace();
+    return pinWorkspaceRoot(ctx.caps.workspacePath!);
+  };
+  /** Runs after approval and right before the change: the folder must still be the approved one. */
+  const recheckWorkspace = (approved: WorkspaceIdentity): WorkspaceIdentity => {
+    const current = workspace();
+    if (current.key !== approved.key) {
+      throw new WorkspaceChangedError("The workspace folder changed after approval, so nothing was changed. Ask again.");
+    }
+    return verifyWorkspaceRoot(approved);
+  };
 
   const preview = () => {
     if (!ctx.caps.browserPreviewAvailable || !ctx.browserPreview) {
@@ -1291,6 +1727,15 @@ async function executeAgentToolInner(
     }
     return ctx.browserPreview;
   };
+  /** Browser tools follow the live offline setting; in strict offline mode external pages are closed first. */
+  const browser = async () => {
+    const controller = preview();
+    const allowExternalNetwork = webAccessEnabled();
+    if (!allowExternalNetwork) await controller.closeIfExternal?.();
+    return { controller, allowExternalNetwork };
+  };
+  const expectedSessionId = () => ctx.previewState?.last?.sessionId;
+  const deviceOptions = () => ({ signal: ctx.signal });
   const devices = () => {
     if (!ctx.caps.deviceBridgeAvailable || !ctx.deviceBridge) {
       throw new Error("No simulator or emulator bridge is available on this computer.");
@@ -1313,7 +1758,10 @@ async function executeAgentToolInner(
     const ref = str("ref").trim();
     if (!ref) throw new Error("selector or ref is required.");
     const state = ctx.previewState ?? {};
-    state.last ??= await preview().snapshot();
+    if (!state.last) {
+      const { controller, allowExternalNetwork } = await browser();
+      state.last = await controller.snapshot({ allowExternalNetwork });
+    }
     const element = state.last.interactiveElements.find((item) => item.ref === ref);
     if (!element) throw new Error(`No element with ref "${ref}" in the latest snapshot. Call browser_snapshot again.`);
     return element.selector;
@@ -1372,7 +1820,7 @@ async function executeAgentToolInner(
       }
 
       case "web_search": {
-        if (!ctx.caps.webAccessEnabled) {
+        if (!webAccessEnabled()) {
           throw new Error("Web access is turned off in Cloudless Settings.");
         }
         const query = str("query").trim();
@@ -1386,7 +1834,7 @@ async function executeAgentToolInner(
       }
 
       case "web_fetch": {
-        if (!ctx.caps.webAccessEnabled) {
+        if (!webAccessEnabled()) {
           throw new Error("Web access is turned off in Cloudless Settings.");
         }
         const url = str("url").trim();
@@ -1400,8 +1848,8 @@ async function executeAgentToolInner(
       }
 
       case "workspace_list_files": {
-        if (!ctx.caps.workspacePath) throw new Error("No workspace folder is connected.");
-        const entries = await listWorkspaceTree(ctx.caps.workspacePath);
+        const root = workspace();
+        const entries = await listWorkspaceTree(root.path);
         return {
           ok: true,
           summary: `${entries.length} entries`,
@@ -1410,10 +1858,10 @@ async function executeAgentToolInner(
       }
 
       case "workspace_read_file": {
-        if (!ctx.caps.workspacePath) throw new Error("No workspace folder is connected.");
         const rel = str("path").trim();
         if (!rel) throw new Error("path is required.");
-        const file = await readWorkspaceFile(ctx.caps.workspacePath, rel);
+        const root = workspace();
+        const file = await readWorkspaceFile(root.path, rel);
         return {
           ok: true,
           summary: `${file.path} (${file.size} B)`,
@@ -1422,21 +1870,26 @@ async function executeAgentToolInner(
       }
 
       case "workspace_write_file": {
-        if (!ctx.caps.workspacePath) throw new Error("No workspace folder is connected.");
         const rel = str("path").trim();
         const content = typeof args.content === "string" ? args.content : null;
         if (!rel || content === null) throw new Error("path and content are required.");
         const bytes = Buffer.byteLength(content, "utf8");
-        const previewText = content.length > 1_500 ? `${content.slice(0, 1_500)}\n…` : content;
+        // Refuse before asking: the user is never shown a change that could not be written.
+        if (bytes > MAX_WORKSPACE_WRITE_BYTES) throw new Error("Workspace files must be at most 512 KB.");
+        const root = workspace();
+        const lines = content ? content.split("\n").length : 0;
         const allowed = await approve({
           toolName: call.name,
           label: `Write ${rel}`,
-          detail: `${rel} (${bytes} bytes)\n\n${previewText}`,
+          detail: `${rel} (${bytes} bytes, ${lines} line${lines === 1 ? "" : "s"}) in ${root.path}`,
           risk: "write",
+          workspace: root,
+          fullContent: content,
         });
         if (!allowed) return denied(`Write ${rel}`);
         if (ctx.signal.aborted) throw new Error("Stopped.");
-        const result = await applyWorkspaceEdit(ctx.caps.workspacePath, rel, content);
+        const target = recheckWorkspace(root);
+        const result = await applyWorkspaceEdit(target.path, rel, content);
         return {
           ok: true,
           summary: result.created ? `Created ${result.path}` : `Updated ${result.path}`,
@@ -1445,16 +1898,17 @@ async function executeAgentToolInner(
       }
 
       case "workspace_run_command": {
-        if (!ctx.caps.workspacePath) throw new Error("No workspace folder is connected.");
         const command = str("command").trim();
         if (!command) throw new Error("Command cannot be empty.");
         if (command.length > MAX_COMMAND_CHARS) throw new Error("Command is too long.");
         assertCommandAllowed(command);
+        const root = workspace();
         // The user sees and approves the complete command, never a shortened label.
-        const allowed = await approve({ toolName: call.name, label: "Run command", detail: command, risk: "command" });
+        const allowed = await approve({ toolName: call.name, label: "Run command", detail: command, risk: "command", workspace: root });
         if (!allowed) return denied("Run command");
         if (ctx.signal.aborted) throw new Error("Stopped.");
-        const res = await runWorkspaceCommand(ctx.caps.workspacePath, command, ctx.signal);
+        const target = recheckWorkspace(root);
+        const res = await runWorkspaceCommand(target.path, command, ctx.signal);
         return {
           ok: res.exitCode === 0,
           summary: `Exit ${res.exitCode}`,
@@ -1466,31 +1920,45 @@ async function executeAgentToolInner(
         const url = str("url").trim();
         const html = str("html");
         if (!url && !html.trim()) throw new Error("url or html is required.");
-        const snapshot = await preview().open({
+        const { controller, allowExternalNetwork } = await browser();
+        const snapshot = await controller.open({
           ...(html.trim() ? { html } : { url }),
           width: num("width"),
           height: num("height"),
+          // Agents never get the user's direct-navigation privileges.
+          userInitiated: false,
+          allowExternalNetwork,
         });
         return previewOutcome(snapshot);
       }
 
-      case "browser_snapshot":
-        return previewOutcome(await preview().snapshot());
+      case "browser_snapshot": {
+        const { controller, allowExternalNetwork } = await browser();
+        return previewOutcome(await controller.snapshot({ allowExternalNetwork }));
+      }
 
-      case "browser_click":
-        return previewOutcome(await preview().click(await resolveSelector()));
+      case "browser_click": {
+        const selector = await resolveSelector();
+        const { controller, allowExternalNetwork } = await browser();
+        return previewOutcome(await controller.click(selector, { expectedSessionId: expectedSessionId(), allowExternalNetwork }));
+      }
 
       case "browser_type": {
         const text = typeof args.text === "string" ? args.text : null;
         if (text === null) throw new Error("text is required.");
         const selector = await resolveSelector();
-        return previewOutcome(await preview().type(selector, text, typeof args.clear === "boolean" ? args.clear : true));
+        const { controller, allowExternalNetwork } = await browser();
+        return previewOutcome(await controller.type(selector, text, typeof args.clear === "boolean" ? args.clear : true, {
+          expectedSessionId: expectedSessionId(),
+          allowExternalNetwork,
+        }));
       }
 
       case "browser_evaluate": {
         const expression = str("expression").trim();
         if (!expression) throw new Error("expression is required.");
-        const { value } = await preview().evaluate(expression);
+        const { controller, allowExternalNetwork } = await browser();
+        const { value } = await controller.evaluate(expression, { expectedSessionId: expectedSessionId(), allowExternalNetwork });
         let rendered: string;
         try {
           rendered = JSON.stringify(value) ?? "undefined";
@@ -1508,7 +1976,8 @@ async function executeAgentToolInner(
         const width = num("width");
         const height = num("height");
         if (width === undefined || height === undefined) throw new Error("width and height are required.");
-        return previewOutcome(await preview().resize(Math.round(width), Math.round(height)));
+        const { controller, allowExternalNetwork } = await browser();
+        return previewOutcome(await controller.resize(Math.round(width), Math.round(height), { allowExternalNetwork }));
       }
 
       case "device_list": {
@@ -1522,18 +1991,18 @@ async function executeAgentToolInner(
 
       case "device_boot": {
         const id = deviceId();
-        const device = await devices().boot(id);
+        const device = await devices().boot(id, deviceOptions());
         return { ok: true, summary: `Booted ${device?.name ?? id}`, content: JSON.stringify({ ok: true, device: device ?? { id } }) };
       }
 
       case "device_shutdown": {
         const id = deviceId();
-        await devices().shutdown(id);
+        await devices().shutdown(id, deviceOptions());
         return { ok: true, summary: "Shut down", content: JSON.stringify({ ok: true, deviceId: id }) };
       }
 
       case "device_screenshot": {
-        const shot = await devices().screenshot(deviceId());
+        const shot = await devices().screenshot(deviceId(), deviceOptions());
         return { ok: true, summary: "Screenshot captured", content: JSON.stringify({ ok: true, ...shot }) };
       }
 
@@ -1541,7 +2010,7 @@ async function executeAgentToolInner(
         const id = deviceId();
         const url = str("url").trim();
         if (!url) throw new Error("url is required.");
-        await devices().openUrl(id, url);
+        await devices().openUrl(id, url, deviceOptions());
         return { ok: true, summary: "Opened URL", content: JSON.stringify({ ok: true, deviceId: id, url }) };
       }
 
@@ -1550,7 +2019,7 @@ async function executeAgentToolInner(
         const x = num("x");
         const y = num("y");
         if (x === undefined || y === undefined) throw new Error("x and y are required.");
-        await devices().tap(id, x, y);
+        await devices().tap(id, x, y, deviceOptions());
         return { ok: true, summary: `Tapped ${Math.round(x)}, ${Math.round(y)}`, content: JSON.stringify({ ok: true }) };
       }
 
@@ -1558,7 +2027,7 @@ async function executeAgentToolInner(
         const id = deviceId();
         const text = typeof args.text === "string" ? args.text : null;
         if (text === null) throw new Error("text is required.");
-        await devices().inputText(id, text);
+        await devices().inputText(id, text, deviceOptions());
         return { ok: true, summary: "Typed text", content: JSON.stringify({ ok: true }) };
       }
 

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +8,7 @@ import type { IDeviceBridgeController } from "../engineTypes.js";
 import { savePanelScreenshot } from "./browserPreview.js";
 
 type Platform = SimulatorDevice["platform"];
+type DeviceOptions = { signal?: AbortSignal };
 const uuid = /^[a-f\d]{8}(-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const avdName = /^[\w][\w.-]{0,127}$/;
 const serial = /^emulator-\d+$/;
@@ -54,18 +55,20 @@ function binary(name: "adb" | "emulator") {
   return filename;
 }
 
-function run(file: string, args: string[], timeout = 15000): Promise<Buffer> {
+function run(file: string, args: string[], signal?: AbortSignal, timeout = 15000): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    execFile(file, args, { timeout, windowsHide: true, encoding: "buffer", maxBuffer: 48 * 1024 * 1024 }, (error, stdout) => {
-      if (error) reject(new Error(path.basename(file) + (error.code === "ENOENT" ? " is not installed." :
+    signal?.throwIfAborted();
+    execFile(file, args, { signal, timeout, windowsHide: true, encoding: "buffer", maxBuffer: 48 * 1024 * 1024 }, (error, stdout) => {
+      if (signal?.aborted) reject(signal.reason);
+      else if (error) reject(new Error(path.basename(file) + (error.code === "ENOENT" ? " is not installed." :
         error.killed ? " timed out." : " could not complete the device operation.")));
       else resolve(stdout);
     });
   });
 }
 
-async function optionalOutput(file: string, args: string[]) {
-  try { return (await run(file, args)).toString("utf8").trim(); } catch { return ""; }
+async function optionalOutput(file: string, args: string[], signal?: AbortSignal) {
+  try { return (await run(file, args, signal)).toString("utf8").trim(); } catch { signal?.throwIfAborted(); return ""; }
 }
 
 function checkPlatform(platform: Platform) {
@@ -86,15 +89,15 @@ export function deviceUrl(value: string): string {
   return url.href;
 }
 
-async function androidDevices(): Promise<SimulatorDevice[]> {
+async function androidDevices(signal?: AbortSignal): Promise<SimulatorDevice[]> {
   const adb = binary("adb");
-  const [attached, definitions] = await Promise.all([optionalOutput(adb, ["devices", "-l"]), optionalOutput(binary("emulator"), ["-list-avds"])]);
+  const [attached, definitions] = await Promise.all([optionalOutput(adb, ["devices", "-l"], signal), optionalOutput(binary("emulator"), ["-list-avds"], signal)]);
   const running = parseAdbDevices(attached);
   const activeNames = new Set<string>();
   await Promise.all(running.map(async device => {
     const [nameOutput, version] = await Promise.all([
-      optionalOutput(adb, ["-s", device.id, "emu", "avd", "name"]),
-      optionalOutput(adb, ["-s", device.id, "shell", "getprop", "ro.build.version.release"]),
+      optionalOutput(adb, ["-s", device.id, "emu", "avd", "name"], signal),
+      optionalOutput(adb, ["-s", device.id, "shell", "getprop", "ro.build.version.release"], signal),
     ]);
     const name = nameOutput.split(/\r?\n/)[0];
     if (name && name !== "OK" && avdName.test(name)) { device.name = name; activeNames.add(name); }
@@ -108,9 +111,9 @@ async function androidDevices(): Promise<SimulatorDevice[]> {
   return running;
 }
 
-async function iosDevices(): Promise<SimulatorDevice[]> {
+async function iosDevices(signal?: AbortSignal): Promise<SimulatorDevice[]> {
   if (process.platform !== "darwin") return [];
-  const output = await optionalOutput("xcrun", ["simctl", "list", "devices", "available", "--json"]);
+  const output = await optionalOutput("xcrun", ["simctl", "list", "devices", "available", "--json"], signal);
   return output ? parseSimctlDevices(output) : [];
 }
 
@@ -124,7 +127,23 @@ function deviceTarget(idOrPlatform: string, id?: string): { platform: Platform; 
   throw new Error("Select a simulator or emulator from the device list.");
 }
 
+interface BootFlight {
+  controller: AbortController;
+  result: Promise<SimulatorDevice>;
+  waiters: number;
+}
+
+async function stopLaunchedEmulator(child: ChildProcess) {
+  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
+  await new Promise<void>(resolve => {
+    const force = setTimeout(() => child.kill("SIGKILL"), 1000);
+    child.once("exit", () => { clearTimeout(force); resolve(); });
+    child.kill();
+  });
+}
+
 export class DeviceBridgeService implements IDeviceBridgeController {
+  private readonly activeBoots = new Map<string, BootFlight>();
   constructor(private readonly options: { imagesDir: string }) {}
 
   async listDevices(): Promise<SimulatorDevice[]> {
@@ -132,9 +151,10 @@ export class DeviceBridgeService implements IDeviceBridgeController {
     return [...ios, ...android];
   }
 
-  private async select(platform: Platform, id?: string, booted = true) {
+  private async select(platform: Platform, id?: string, booted = true, signal?: AbortSignal) {
+    signal?.throwIfAborted();
     checkPlatform(platform);
-    const devices = platform === "ios" ? await iosDevices() : await androidDevices();
+    const devices = platform === "ios" ? await iosDevices(signal) : await androidDevices(signal);
     const eligible = booted ? devices.filter(d => d.state === "booted") : devices;
     const device = id === undefined ? eligible.find(d => d.state === "booted") ?? eligible[0] :
       eligible.find(d => d.id === id || (platform === "android" && ("avd:" + d.name === id || d.name === id)));
@@ -143,90 +163,144 @@ export class DeviceBridgeService implements IDeviceBridgeController {
     return device;
   }
 
-  async bootDevice(platform: Platform, deviceId?: string): Promise<SimulatorDevice> {
-    const device = await this.select(platform, deviceId, false);
-    if (device.state === "booted") return device;
-    if (platform === "ios") {
-      await run("xcrun", ["simctl", "bootstatus", device.id, "-b"], 120000);
-      return { ...device, state: "booted" };
+  async bootDevice(platform: Platform, deviceId?: string, { signal }: DeviceOptions = {}): Promise<SimulatorDevice> {
+    signal?.throwIfAborted();
+    if (deviceId === undefined) {
+      const selected = await this.select(platform, undefined, false, signal);
+      return this.bootDevice(platform, selected.id, { signal });
     }
-    // An emulator stays alive after its boot request has finished. Drain its pipes without buffering a lifetime of logs.
-    const child = execFile(binary("emulator"), ["-avd", device.name], { windowsHide: true });
-    child.stdout?.removeAllListeners("data").resume();
-    child.stderr?.removeAllListeners("data").resume();
-    let failed = false;
-    child.once("error", () => { failed = true; });
-    child.unref();
-    const deadline = Date.now() + 120000;
-    while (Date.now() < deadline) {
-      if (failed || (child.exitCode !== null && child.exitCode !== 0)) throw new Error("Android Emulator failed to launch the selected AVD.");
-      const match = (await androidDevices()).find(d => d.state === "booted" && d.name === device.name);
-      if (match && await optionalOutput(binary("adb"), ["-s", match.id, "shell", "getprop", "sys.boot_completed"]) === "1") return match;
-      await delay(1000);
+    const key = platform === "android" && !serial.test(deviceId) ? "avd:" + deviceId.replace(/^avd:/, "") : deviceId.toLowerCase();
+    let flight = this.activeBoots.get(key);
+    if (!flight) {
+      const controller = new AbortController();
+      // Reserve the flight before even the inventory lookup. A slow lookup may see stale shutdown state.
+      const result = this.select(platform, deviceId, false, controller.signal).then(device => {
+        controller.signal.throwIfAborted();
+        if (device.state === "booted") return device;
+        return this.launchDevice(device, controller.signal);
+      }).finally(() => this.activeBoots.delete(key));
+      flight = { controller, result, waiters: 0 };
+      this.activeBoots.set(key, flight);
     }
-    throw new Error("Android Emulator did not finish booting within two minutes.");
+    flight.waiters++;
+    let onAbort: (() => void) | undefined;
+    try {
+      if (!signal) return await flight.result;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+      return await Promise.race([flight.result, aborted]);
+    } finally {
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+      if (--flight.waiters === 0 && signal?.aborted) {
+        flight.controller.abort(signal.reason);
+        await flight.result.catch(() => {});
+      }
+    }
   }
 
-  async shutdownDevice(platform: Platform, deviceId: string): Promise<SimulatorDevice> {
+  private async launchDevice(device: SimulatorDevice, caller: AbortSignal): Promise<SimulatorDevice> {
+    const signal = AbortSignal.any([caller, AbortSignal.timeout(120_000)]);
+    if (device.platform === "ios") {
+      await run("xcrun", ["simctl", "bootstatus", device.id, "-b"], signal, 120000);
+      return { ...device, state: "booted" };
+    }
+    const child = spawn(binary("emulator"), ["-avd", device.name], { windowsHide: true, stdio: "ignore" });
+    const launchFailed = new AbortController();
+    const failed = () => launchFailed.abort(new Error("Android Emulator failed to launch the selected AVD."));
+    child.once("error", failed);
+    child.once("exit", failed);
+    const polling = AbortSignal.any([signal, launchFailed.signal]);
+    try {
+      while (true) {
+        polling.throwIfAborted();
+        const match = (await androidDevices(polling)).find(d => d.state === "booted" && d.name === device.name);
+        if (match && await optionalOutput(binary("adb"), ["-s", match.id, "shell", "getprop", "sys.boot_completed"], polling) === "1") {
+          polling.throwIfAborted();
+          child.unref();
+          return match;
+        }
+        await delay(1000, undefined, { signal: polling });
+      }
+    } catch (error) {
+      await stopLaunchedEmulator(child);
+      polling.throwIfAborted();
+      throw error;
+    } finally {
+      child.off("error", failed);
+      child.off("exit", failed);
+    }
+  }
+
+  async shutdownDevice(platform: Platform, deviceId: string, { signal }: DeviceOptions = {}): Promise<SimulatorDevice> {
     if (!deviceId) throw new Error("Select a device to shut down.");
-    const device = await this.select(platform, deviceId, false);
+    const device = await this.select(platform, deviceId, false, signal);
     if (device.state === "booted") {
-      if (platform === "ios") await run("xcrun", ["simctl", "shutdown", device.id], 60000);
-      else await run(binary("adb"), ["-s", device.id, "emu", "kill"]);
+      if (platform === "ios") await run("xcrun", ["simctl", "shutdown", device.id], signal, 60000);
+      else await run(binary("adb"), ["-s", device.id, "emu", "kill"], signal);
     }
     return { ...device, state: "shutdown" };
   }
 
-  async captureScreenshot(platform: Platform, deviceId?: string) {
-    const device = await this.select(platform, deviceId);
-    const png = platform === "ios" ? await run("xcrun", ["simctl", "io", device.id, "screenshot", "--type=png", "-"]) :
-      await run(binary("adb"), ["-s", device.id, "exec-out", "screencap", "-p"]);
+  async captureScreenshot(platform: Platform, deviceId?: string, { signal }: DeviceOptions = {}) {
+    const device = await this.select(platform, deviceId, true, signal);
+    const png = platform === "ios" ? await run("xcrun", ["simctl", "io", device.id, "screenshot", "--type=png", "-"], signal) :
+      await run(binary("adb"), ["-s", device.id, "exec-out", "screencap", "-p"], signal);
+    signal?.throwIfAborted();
     return { screenshotUrl: await savePanelScreenshot(this.options.imagesDir, "device", png), device };
   }
 
-  boot(id: string) {
+  boot(id: string, options?: DeviceOptions) {
     const target = deviceTarget(id);
-    return this.bootDevice(target.platform, target.id);
+    return this.bootDevice(target.platform, target.id, options);
   }
 
-  async shutdown(id: string) {
+  async shutdown(id: string, options?: DeviceOptions) {
     const target = deviceTarget(id);
-    await this.shutdownDevice(target.platform, id);
+    await this.shutdownDevice(target.platform, id, options);
   }
 
-  async screenshot(id: string) {
+  async screenshot(id: string, options?: DeviceOptions) {
     const target = deviceTarget(id);
-    const { screenshotUrl } = await this.captureScreenshot(target.platform, id);
+    const { screenshotUrl } = await this.captureScreenshot(target.platform, id, options);
     return { url: screenshotUrl };
   }
 
-  async openUrl(idOrPlatform: string, url: string, deviceId?: string) {
-    const target = deviceTarget(idOrPlatform, deviceId);
+  async openUrl(idOrPlatform: string, url: string, deviceId?: string | DeviceOptions, options?: DeviceOptions) {
+    const target = deviceTarget(idOrPlatform, typeof deviceId === "string" ? deviceId : undefined);
+    const caller = (typeof deviceId === "object" ? deviceId : options)?.signal;
     const { platform } = target;
     const href = deviceUrl(url);
-    const device = await this.select(platform, target.id);
-    if (platform === "ios") await run("xcrun", ["simctl", "openurl", device.id, href]);
-    else await run(binary("adb"), ["-s", device.id, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", androidLiteral(href)]);
+    const device = await this.select(platform, target.id, true, caller);
+    if (platform === "ios") await run("xcrun", ["simctl", "openurl", device.id, href], caller);
+    else await run(binary("adb"), ["-s", device.id, "shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d", androidLiteral(href)], caller);
   }
 
-  async tap(idOrPlatform: string, x: number, y: number, deviceId?: string) {
-    const target = deviceTarget(idOrPlatform, deviceId);
+  async tap(idOrPlatform: string, x: number, y: number, deviceId?: string | DeviceOptions, options?: DeviceOptions) {
+    const target = deviceTarget(idOrPlatform, typeof deviceId === "string" ? deviceId : undefined);
+    const caller = (typeof deviceId === "object" ? deviceId : options)?.signal;
     const { platform } = target;
     if (platform === "ios") throw new Error("Use Simulator to tap the screen. simctl does not support touch input.");
     if (![x, y].every(n => Number.isInteger(n) && n >= 0 && n <= 65535)) throw new Error("Expected nonnegative screen coordinates.");
-    const device = await this.select(platform, target.id);
-    await run(binary("adb"), ["-s", device.id, "shell", "input", "tap", String(x), String(y)]);
+    const device = await this.select(platform, target.id, true, caller);
+    await run(binary("adb"), ["-s", device.id, "shell", "input", "tap", String(x), String(y)], caller);
   }
 
-  async inputText(idOrPlatform: string, text: string, deviceId?: string) {
-    const target = deviceTarget(idOrPlatform, deviceId);
+  async inputText(idOrPlatform: string, text: string, deviceId?: string | DeviceOptions, options?: DeviceOptions) {
+    const target = deviceTarget(idOrPlatform, typeof deviceId === "string" ? deviceId : undefined);
+    const caller = (typeof deviceId === "object" ? deviceId : options)?.signal;
     const { platform } = target;
     if (platform === "ios") throw new Error("Use the Simulator keyboard to enter text. simctl does not support keyboard input.");
-    if (typeof text !== "string" || !text || text.length > 4096 || /[^\x20-\x7e]/.test(text)) throw new Error("Android input accepts up to 4096 printable ASCII characters.");
-    const device = await this.select(platform, target.id);
-    // input text decodes %s as a space. Split literal %s pairs across commands to preserve them.
-    for (const part of text.split(/(?<=%)(?=s)/)) {
-      await run(binary("adb"), ["-s", device.id, "shell", "input", "text", androidLiteral(part.replace(/ /g, "%s"))]);
+    if (typeof text !== "string" || !text || text.length > 500 || /[^\x20-\x7e]/.test(text)) throw new Error("Android input accepts up to 500 printable ASCII characters.");
+    // Android interprets %s as a space. Split literal pairs and bound the entire operation.
+    const parts = text.split(/(?<=%)(?=s)/);
+    if (parts.length > 32) throw new Error("Android input would require more than 32 commands.");
+    const deadline = AbortSignal.timeout(15_000);
+    const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
+    const device = await this.select(platform, target.id, true, signal);
+    for (const part of parts) {
+      await run(binary("adb"), ["-s", device.id, "shell", "input", "text", androidLiteral(part.replace(/ /g, "%s"))], signal);
     }
   }
 }

@@ -9,6 +9,9 @@ import {
   extractDocxText,
   extractPdfText,
   extractXlsxText,
+  inflatePdfStream,
+  parsePdfNumber,
+  PDF_INFLATE_BUDGET,
   readZipEntries,
 } from "../runtime/documentExtractor.js";
 
@@ -498,5 +501,67 @@ describe("extractDocumentText", () => {
         }
       }
     }
+  });
+});
+
+describe("Round 1 extraction bounds", () => {
+  it("S10: keeps XLSX output inside one budget across cells and sheets", () => {
+    const big = `<si><t>${"w".repeat(10_000)}</t></si>`;
+    const row = (r: number) => `<row r="${r}">${Array.from({ length: 50 }, (_, c) =>
+      `<c r="${String.fromCharCode(65 + (c % 26))}${r}" t="s"><v>0</v></c>`).join("")}</row>`;
+    const xml = Array.from({ length: 500 }, (_, index) => row(index + 1)).join("");
+    const sheets = Array.from({ length: 5 }, (_, index) => ({ name: `S${index}`, xml }));
+    const started = performance.now();
+    const text = extractXlsxText(buildXlsx(sheets, [big]));
+    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(text.length).toBeLessThanOrEqual(MAX_EXTRACTED_CHARS + 8_192);
+    expect(text).toContain("the rest of the workbook was left out");
+    expect(text).not.toContain("## S1");
+  });
+
+  it("S10: charges every inflated ZIP entry to a cumulative budget", () => {
+    const zip = buildZip([
+      { name: "a.txt", data: "a".repeat(1_000) },
+      { name: "b.txt", data: "b".repeat(1_000) },
+      { name: "c.txt", data: "c".repeat(1_000) },
+    ]);
+    const entries = readZipEntries(zip, 2_500);
+    expect(entries.get("a.txt")!().length).toBe(1_000);
+    expect(entries.get("b.txt")!().length).toBe(1_000);
+    expectExtractionError(() => entries.get("c.txt")!(), /too large to read once uncompressed/);
+  });
+
+  it("S11: charges failed inflates to the PDF budget and stops once it is spent", () => {
+    const broken = Buffer.alloc(40_000, 0xff);
+    const budget = { remaining: PDF_INFLATE_BUDGET };
+    expect(inflatePdfStream(broken, budget)).toBeNull();
+    expect(PDF_INFLATE_BUDGET - budget.remaining).toBe(40_000 * 1_032 + 1_024);
+    const good = zlib.deflateSync(Buffer.from("BT (ok) Tj ET", "latin1"));
+    expect(inflatePdfStream(good, { remaining: 10 })?.length ?? 0).toBeLessThanOrEqual(10);
+    expect(inflatePdfStream(good, { remaining: 0 })).toBeNull();
+
+    const text = { dictionary: "/Filter /FlateDecode", body: zlib.deflateSync(Buffer.from("BT (VisibleAfterBombs) Tj ET", "latin1")) };
+    // Control: one corrupt stream leaves budget for the real text.
+    expect(extractPdfText(buildPdf([{ dictionary: "/Filter /FlateDecode", body: broken }, text]))).toContain("VisibleAfterBombs");
+    // Several large corrupt streams use up the whole budget, so later streams are never inflated.
+    const bombs = Array.from({ length: 3 }, () => ({ dictionary: "/Filter /FlateDecode", body: broken }));
+    let output = "";
+    try { output = extractPdfText(buildPdf([...bombs, text])); } catch (error) { expect(error).toBeInstanceOf(DocumentExtractionError); }
+    expect(output).not.toContain("VisibleAfterBombs");
+  });
+
+  it("S11: parses PDF numbers linearly and skips absurdly long tokens", () => {
+    const parse = (text: string) => parsePdfNumber(Buffer.from(text, "latin1"), 0, text.length);
+    expect(parse("12")).toBe(12);
+    expect(parse("-3.5")).toBe(-3.5);
+    expect(parse("+.5")).toBe(0.5);
+    expect(parse("4.")).toBe(4);
+    for (const bad of ["", "-", ".", "1.2.3", "1e5", "abc", "--1"]) expect(parse(bad), bad).toBeNull();
+
+    const started = performance.now();
+    expect(parse("1".repeat(5_000_000) + "x")).toBeNull();
+    const content = `BT /F1 12 Tf ${"9".repeat(500_000)} ${"-".repeat(500_000)} 72 700 Td (Readable words here) Tj ET`;
+    expect(extractPdfText(buildPdf([{ dictionary: "", body: Buffer.from(content, "latin1") }]))).toContain("Readable words here");
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });

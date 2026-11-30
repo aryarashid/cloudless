@@ -67,7 +67,7 @@ import { AUTO_MODEL_ID, findModel, isAutoModel, isInstalled, resolveSelectedMode
 import { storedTheme, useTheme } from "~/lib/theme";
 import { showError, showToast } from "~/lib/toast";
 import { applyUpdate, updateStatusLine, useUpdateState } from "~/lib/updates";
-import { useCloudless } from "~/lib/useCloudless";
+import { useCloudless, useVisionAvailable } from "~/lib/useCloudless";
 import {
   cn,
   desktopBridge,
@@ -174,6 +174,8 @@ export function App() {
   const imageAvailable = imageModels.length > 0;
   /** At least one local image model is already downloaded on disk. */
   const imageReady = imageModels.some((model) => model.status === "installed");
+  /** The model in use can look at pictures, so they are offered as attachments. */
+  const visionAvailable = useVisionAvailable(setup?.activeModelId, connection === "online", streamingIds.size);
 
   const activeConversation = data.findConversation(activeId);
   // Auto is the default: the app picks a model for each message, and decides for itself when a
@@ -302,9 +304,9 @@ export function App() {
     };
     // A message written during a reply waits for it, and goes out the moment the reply finishes.
     if (isStreaming(conversationId)) {
-      const queued = queueMessage(conversationId, text, turn);
-      if (!queued) showToast("Another message is already waiting. Edit or cancel it first.");
-      return queued;
+      const result = queueMessage(conversationId, text, turn);
+      if (!result.queued) showToast(result.reason);
+      return result.queued;
     }
     void sendMessage(conversationId, text, turn);
     return true;
@@ -812,6 +814,7 @@ export function App() {
             composerRef={composer}
             imageAvailable={imageAvailable}
             imageReady={imageReady}
+            visionAvailable={visionAvailable}
             conversationId={activeId}
             modelSelector={
               <ModelSelector

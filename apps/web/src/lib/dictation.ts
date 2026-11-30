@@ -43,10 +43,12 @@ function spokenLanguage(): string {
 }
 
 /**
- * Finds out what dictation can be offered. Inside the desktop app only on-device recognition counts:
- * the app has no speech service of its own, so the browser kind fails there after a long pause.
+ * Finds out what dictation can be offered. Inside the desktop app the answer is always none: the
+ * app keeps the microphone locked, so a recogniser that looks available there would only be refused
+ * the moment it was used. No button is better than one that cannot work.
  */
 export async function dictationSupport(insideDesktopApp: boolean): Promise<DictationSupport> {
+  if (insideDesktopApp) return "none";
   const Recognition = recognizerClass();
   if (!Recognition) return "none";
   if (typeof Recognition.available === "function") {
@@ -57,7 +59,7 @@ export async function dictationSupport(insideDesktopApp: boolean): Promise<Dicta
       // Unknown language or an older browser: fall through to what the browser offers by itself.
     }
   }
-  return insideDesktopApp ? "none" : "browser";
+  return "browser";
 }
 
 /** Everything heard so far, in order. Earlier phrases are final; the last may still change. */

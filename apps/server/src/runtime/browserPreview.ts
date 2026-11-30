@@ -32,7 +32,7 @@ export function previewUrl(value: string): URL {
   const url = new URL(value);
   const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
   const publicHost = isIP(host) ? publicAddress(host) :
-    host.includes(".") && !/(^|\.)(localhost|local|internal|home\.arpa)$/i.test(host);
+    host.includes(".") && !/(^|\.)(localhost|local|internal|localdomain|home\.arpa|test|invalid|example|onion|alt)$/i.test(host);
   if (!loopback(url) && !(url.protocol === "https:" && !url.username && !url.password && publicHost)) {
     throw new Error("Preview requires loopback HTTP or public HTTPS without credentials.");
   }
@@ -85,7 +85,14 @@ interface PreviewOptions {
   imageRuntime?: IImageRuntime;
 }
 
-type OpenOptions = { url?: string; html?: string; width?: number; height?: number };
+type NetworkOptions = { allowExternalNetwork?: boolean };
+type ActionOptions = NetworkOptions & { expectedSessionId?: string };
+type OpenOptions = NetworkOptions & { url?: string; html?: string; width?: number; height?: number; userInitiated?: boolean };
+const framePath = /^\/visual-frame\/[a-f0-9]{32}$/;
+export const stalePage = "The browser preview changed since the last snapshot. Take a fresh snapshot first.";
+export function isVisualFrameUrl(url: URL) {
+  return loopback(url) && framePath.test(url.pathname) && !url.search;
+}
 type WireSnapshot = BrowserPreviewSnapshot & { screenshotBase64?: string };
 
 function inspectStatic(html: string, width: number, height: number, images?: IImageRuntime): BrowserPreviewSnapshot {
@@ -108,6 +115,8 @@ function inspectStatic(html: string, width: number, height: number, images?: IIm
 export class BrowserPreviewService {
   private readonly bridgeUrl: URL | undefined;
   private readonly token: string | undefined;
+  private readonly authorizedLoopbackOrigins = new Set<string>();
+  private offlineGeneration = 0;
   private staticPage?: BrowserPreviewSnapshot;
 
   constructor(private readonly options: PreviewOptions) {
@@ -122,7 +131,12 @@ export class BrowserPreviewService {
   isChromiumAvailable(): boolean { return Boolean(this.bridgeUrl); }
 
   private async request<T>(route: string, body: object = {}): Promise<T> {
-    if (!this.bridgeUrl) throw new Error("Interactive preview requires the Cloudless desktop browser.");
+    if (!this.bridgeUrl) {
+      if ("expectedSessionId" in body && body.expectedSessionId !== undefined && body.expectedSessionId !== this.staticPage?.sessionId) {
+        throw new Error(stalePage);
+      }
+      throw new Error("Interactive preview requires the Cloudless desktop browser.");
+    }
     const res = await fetch(new URL(route, this.bridgeUrl), { method: "POST", redirect: "error",
       headers: { "Content-Type": "application/json", "X-Cloudless-Preview-Token": this.token! },
       body: JSON.stringify(body), signal: AbortSignal.timeout(30_000) });
@@ -137,7 +151,9 @@ export class BrowserPreviewService {
     return snapshot;
   }
 
-  async open({ url, html, width, height }: OpenOptions): Promise<BrowserPreviewSnapshot> {
+  async open({ url, html, width, height, userInitiated, allowExternalNetwork }: OpenOptions): Promise<BrowserPreviewSnapshot> {
+    if (allowExternalNetwork === false) await this.closeIfExternal();
+    const generation = this.offlineGeneration;
     width = viewport(width, 1024, 1920);
     height = viewport(height, 768, 1200);
     if ((url === undefined) === (html === undefined)) throw new Error("Supply one of url or html.");
@@ -155,33 +171,54 @@ export class BrowserPreviewService {
         body: JSON.stringify({ html }), signal: AbortSignal.timeout(15_000) });
       if (!res.ok) throw new Error("Visual frame registration failed (HTTP " + res.status + ").");
       const frame = await res.json() as { url: string };
-      if (!/^\/visual-frame\/[a-f0-9]{32}$/.test(frame.url)) throw new Error("Invalid visual frame URL.");
+      if (!framePath.test(frame.url)) throw new Error("Invalid visual frame URL.");
       url = new URL(frame.url, origin).href;
     }
-    if (url && /^\/visual-frame\/[a-f0-9]{32}$/.test(url)) {
+    if (url && framePath.test(url)) {
       const origin = new URL(this.options.serverOriginFn());
       if (!loopback(origin)) throw new Error("Visual frames require a local Cloudless server.");
       url = new URL(url, origin).href;
     }
-    return this.capture("/open", { url: previewUrl(url!).href, width, height });
+    if (generation !== this.offlineGeneration) allowExternalNetwork = false;
+    const destination = previewUrl(url!);
+    let visualFrame = false;
+    if (loopback(destination)) {
+      const server = new URL(this.options.serverOriginFn());
+      // localhost and 127.0.0.1 can reach the same server. Never grant its port as a dev origin.
+      if (loopback(server) && server.port === destination.port) {
+        visualFrame = destination.origin === server.origin && isVisualFrameUrl(destination);
+        if (!visualFrame) throw new Error("Only visual frames can be opened on the Cloudless server.");
+      } else if (userInitiated !== true && !this.authorizedLoopbackOrigins.has(destination.origin)) {
+        throw new Error("Open that local dev server in the Browser tab first to authorize it for the assistant.");
+      }
+    } else if (allowExternalNetwork === false) {
+      throw new Error("External browser previews are disabled in offline mode.");
+    }
+    const snapshot = await this.capture("/open", { url: destination.href, width, height, visualFrame, allowExternalNetwork });
+    if (userInitiated === true && loopback(destination) && !visualFrame) this.authorizedLoopbackOrigins.add(destination.origin);
+    return snapshot;
   }
 
-  async snapshot(): Promise<BrowserPreviewSnapshot> {
-    if (this.bridgeUrl) return this.capture("/snapshot", { includeScreenshot: true });
+  async snapshot(options: NetworkOptions = {}): Promise<BrowserPreviewSnapshot> {
+    if (this.bridgeUrl) return this.capture("/snapshot", { includeScreenshot: true, ...options });
     if (!this.staticPage) throw new Error("Open an HTML preview first.");
     return structuredClone(this.staticPage);
   }
-  click(selector: string) { return this.capture("/click", { selector }); }
-  type(selector: string, text: string, clear = true) { return this.capture("/type", { selector, text, clear }); }
-  evaluate(expression: string) { return this.request<{ value: unknown }>("/evaluate", { expression }); }
-  async resize(width: number, height: number) {
+  click(selector: string, options: ActionOptions = {}) { return this.capture("/click", { selector, ...options }); }
+  type(selector: string, text: string, clear = true, options: ActionOptions = {}) { return this.capture("/type", { selector, text, clear, ...options }); }
+  evaluate(expression: string, options: ActionOptions = {}) { return this.request<{ value: unknown }>("/evaluate", { expression, ...options }); }
+  async resize(width: number, height: number, options: NetworkOptions = {}) {
     width = viewport(width, 1024, 1920);
     height = viewport(height, 768, 1200);
-    if (this.bridgeUrl) return this.capture("/resize", { width, height });
+    if (this.bridgeUrl) return this.capture("/resize", { width, height, ...options });
     if (this.staticPage) Object.assign(this.staticPage, { width, height });
     return this.snapshot();
   }
-  reload() { return this.bridgeUrl ? this.capture("/reload") : this.snapshot(); }
+  reload(options: NetworkOptions = {}) { return this.bridgeUrl ? this.capture("/reload", options) : this.snapshot(); }
+  async closeIfExternal() {
+    this.offlineGeneration++;
+    if (this.bridgeUrl) await this.request("/close-if-external", { allowExternalNetwork: false });
+  }
   async close() {
     if (this.bridgeUrl) await this.request("/close");
     this.staticPage = undefined;

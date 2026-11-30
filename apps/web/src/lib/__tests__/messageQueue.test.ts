@@ -72,7 +72,7 @@ it("sends the queued text, files and mode the moment the reply finishes", async 
 
   const turn = sendMessage(id, "first", { modelId: "fast" });
   await settle();
-  expect(queueMessage(id, "second", { modelId: "smart", attachments: [picture], mode: "image" })).toBe(true);
+  expect(queueMessage(id, "second", { modelId: "smart", attachments: [picture], mode: "image" })).toEqual({ queued: true });
   expect(session().queued).toMatchObject({ content: "second", attachments: [picture] });
   // Nothing goes out while the first reply is still being written.
   expect(posts(fetch)).toHaveLength(1);
@@ -197,17 +197,25 @@ it("sends a held message once a later reply finishes on its own", async () => {
 
 it("joins a second queued message to the first, and refuses what cannot be joined", () => {
   const file = (name: string) => ({ name, size: 3, content: "abc" });
-  expect(queueMessage(id, "one", { attachments: [file("a.txt")] })).toBe(true);
-  expect(queueMessage(id, "two", { attachments: [file("a.txt"), file("b.txt")] })).toBe(true);
+  expect(queueMessage(id, "one", { attachments: [file("a.txt")] })).toEqual({ queued: true });
+  expect(queueMessage(id, "two", { attachments: [file("a.txt"), file("b.txt")] })).toEqual({ queued: true });
   expect(session().queued).toMatchObject({
     content: "one\n\ntwo",
     attachments: [file("a.txt"), file("b.txt")],
   });
   // A picture request and an ordinary message are different turns.
-  expect(queueMessage(id, "paint this", { mode: "image" })).toBe(false);
+  expect(queueMessage(id, "paint this", { mode: "image" })).toEqual({
+    queued: false,
+    reason: "Another message is already waiting. Edit or cancel it first.",
+  });
   // Five files is all one message carries.
-  expect(queueMessage(id, "more", { attachments: ["c", "d", "e", "f"].map((name) => file(`${name}.txt`)) })).toBe(false);
+  expect(queueMessage(id, "more", { attachments: ["c", "d", "e", "f"].map((name) => file(`${name}.txt`)) })).toEqual({
+    queued: false,
+    reason:
+      "A message carries up to 5 files, so “f.txt” can't join the message that is already waiting. Edit or cancel that one first.",
+  });
   expect(session().queued?.content).toBe("one\n\ntwo");
+  expect(session().queued?.attachments).toHaveLength(2);
 
   expect(takeQueued(id)?.content).toBe("one\n\ntwo");
   expect(session().queued).toBeNull();
@@ -232,4 +240,173 @@ it("sends nothing for a conversation that was deleted while its reply was open",
 
   expect(posts(fetch)).toHaveLength(1);
   expect(session().queued).toBeNull();
+});
+
+it("keeps two different files that share a name and a size when queued messages are joined", () => {
+  const first = { name: "notes.txt", size: 3, content: "abc" };
+  const other = { name: "notes.txt", size: 3, content: "xyz" };
+  const retake = { ...picture, dataUrl: "data:image/png;base64,BBBB" };
+  expect(queueMessage(id, "one", { attachments: [first, picture] })).toEqual({ queued: true });
+  // The true repeats are dropped. The files that only look alike are kept.
+  expect(queueMessage(id, "two", { attachments: [other, { ...first }, retake, { ...picture }] })).toEqual({ queued: true });
+  expect(session().queued?.attachments).toEqual([first, picture, other, retake]);
+  expect(session().queued?.options.attachments).toEqual([first, picture, other, retake]);
+});
+
+it("refuses a join whose pictures would be more than one message can carry, and says why", () => {
+  const heavy = (name: string) => ({ ...picture, name, size: 2_000_000, dataUrl: `data:image/png;base64,${name}` });
+  expect(queueMessage(id, "one", { attachments: [heavy("a"), heavy("b"), heavy("c")] })).toEqual({ queued: true });
+  // Five files in all, which the count allows, but 10 MB of pictures, which the server does not.
+  expect(queueMessage(id, "two", { attachments: [heavy("d"), heavy("e")] })).toEqual({
+    queued: false,
+    reason:
+      "The pictures on one message can add up to about 8 MB, so “e” can't join the message that is already waiting. Edit or cancel that one first.",
+  });
+  // Nothing was half-joined: what waits is exactly what waited before.
+  expect(session().queued).toMatchObject({ content: "one" });
+  expect(session().queued?.attachments.map((entry) => entry.name)).toEqual(["a", "b", "c"]);
+
+  // A single message that is itself too heavy never enters the queue either.
+  takeQueued(id);
+  const five = ["a", "b", "c", "d", "e"].map(heavy);
+  expect(queueMessage(id, "alone", { attachments: five })).toMatchObject({ queued: false });
+  expect(session().queued).toBeNull();
+});
+
+/** A request the test answers when it chooses, to look at the moment in between. */
+function pendingRequest() {
+  let resolve!: (response: Response) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<Response>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Leaves a message held in the queue, as it is after a reply was stopped. */
+async function holdQueued(fetch: ReturnType<typeof vi.fn>, text = "second") {
+  const first = openReply();
+  fetch.mockResolvedValueOnce(first.response);
+  const turn = sendMessage(id, "first");
+  await settle();
+  queueMessage(id, text, { attachments: [picture] });
+  first.emit({ type: "user_message", message: message("u1", "user", "first") });
+  first.emit({ type: "done", message: message("a1", "assistant", "cut short", true) });
+  first.close();
+  await turn;
+  await settle();
+  expect(session().queued).toMatchObject({ content: text });
+}
+
+it("keeps the queued message until the server takes it, and gives it back when the send fails first", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await holdQueued(fetch);
+
+  const request = pendingRequest();
+  fetch.mockReturnValueOnce(request.promise);
+  sendQueued(id);
+  await settle();
+
+  // On its way: shown as sent, still held in the queue, and not to be taken, joined or sent twice.
+  expect(session().queued).toMatchObject({ content: "second", sending: true, error: null });
+  expect(session().messages.map((entry) => entry.content)).toEqual(["first", "cut short", "second"]);
+  expect(takeQueued(id)).toBeNull();
+  expect(queueMessage(id, "third")).toEqual({
+    queued: false,
+    reason: "Your last message is still on its way. Send this one in a moment.",
+  });
+  sendQueued(id);
+  expect(posts(fetch)).toHaveLength(2);
+
+  // The link drops before the server answers. The store then looks for a saved copy and finds none.
+  fetch.mockRejectedValue(new TypeError("unreachable"));
+  request.reject(new TypeError("unreachable"));
+  await settle();
+
+  const held = session().queued;
+  expect(held).toMatchObject({ content: "second", attachments: [picture], sending: false });
+  expect(held?.error).toBeTruthy();
+  // It is not left looking sent, and the reason sits with the message instead of over the conversation.
+  expect(session().messages.map((entry) => entry.content)).toEqual(["first", "cut short"]);
+  expect(session().error).toBeNull();
+  expect(session().stream).toBeNull();
+
+  // Nothing was lost: it can be sent again, and this time the server takes it.
+  const retry = openReply();
+  fetch.mockReset();
+  fetch.mockResolvedValueOnce(retry.response);
+  sendQueued(id);
+  await settle();
+  expect(bodyOf(posts(fetch)[0]!)).toMatchObject({ content: "second", attachments: [picture] });
+  expect(session().queued).toBeNull();
+  expect(session().messages.at(-1)?.content).toBe("second");
+  retry.emit({ type: "done", message: message("a2", "assistant", "two") });
+  retry.close();
+  await settle();
+  expect(session().queued).toBeNull();
+});
+
+it("gives a refused queued message back with the server's reason, ready to edit", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await holdQueued(fetch);
+
+  fetch
+    .mockResolvedValueOnce(Response.json({ error: "Attachments exceed the per-message limit" }, { status: 400 }))
+    .mockRejectedValue(new TypeError("unreachable"));
+  sendQueued(id);
+  await settle();
+
+  expect(session().queued).toMatchObject({
+    content: "second",
+    sending: false,
+    error: "Attachments exceed the per-message limit",
+  });
+  expect(session().messages.map((entry) => entry.content)).toEqual(["first", "cut short"]);
+
+  // Edit takes it out whole, files and all.
+  expect(takeQueued(id)).toMatchObject({ content: "second", attachments: [picture] });
+  expect(session().queued).toBeNull();
+});
+
+it("lets go of the queued message once the server has it, even if the reply then fails", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await holdQueued(fetch);
+
+  const reply = openReply();
+  fetch.mockResolvedValueOnce(reply.response).mockRejectedValue(new TypeError("unreachable"));
+  sendQueued(id);
+  await settle();
+  // The server answered, so the message is its to keep. It is not queued a second time.
+  expect(session().queued).toBeNull();
+
+  reply.emit({ type: "user_message", message: message("u2", "user", "second") });
+  reply.emit({ type: "error", error: "The model stopped unexpectedly." });
+  reply.close();
+  await settle();
+  expect(session().queued).toBeNull();
+  expect(session().error).toBe("The model stopped unexpectedly.");
+  // The message stays in the conversation, where "Try again" can reach it.
+  expect(session().messages.map((entry) => entry.content)).toEqual(["first", "cut short", "second"]);
+});
+
+it("does not bring a queued message back for a conversation deleted while it was being sent", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  await holdQueued(fetch);
+
+  const request = pendingRequest();
+  fetch.mockImplementationOnce((_path: string, init?: RequestInit) => {
+    init?.signal?.addEventListener("abort", () => request.reject(new DOMException("Aborted", "AbortError")));
+    return request.promise;
+  });
+  sendQueued(id);
+  await settle();
+  forgetConversation(id);
+  await settle();
+  expect(session().queued).toBeNull();
+  expect(session().messages).toEqual([]);
 });

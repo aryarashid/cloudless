@@ -1,10 +1,11 @@
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { gzipSync } from "node:zlib";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import type { BrowserPreviewSnapshot } from "@cloudless/shared";
 import type { GeneratedImage, HardwareProfile, ModelState } from "@cloudless/shared";
 import type {
   CloudlessPaths,
@@ -29,6 +30,13 @@ import {
   runWebFetch,
   htmlToMarkdown,
   inlineLocalVisualImages,
+  MAX_HTML_TO_MARKDOWN_INPUT,
+  pinWorkspaceRoot,
+  runWorkspaceCommand,
+  unpinnedFirecrawlBase,
+  verifyWorkspaceRoot,
+  WorkspaceChangedError,
+  type ApprovalPrompt,
   isPrivateOrReservedIp,
   parseDuckDuckGoResults,
   ToolCallAccumulator,
@@ -40,7 +48,8 @@ import { CloudlessDatabase } from "../storage/database.js";
 
 const tmpDirs: string[] = [];
 function makeTmpDir(prefix: string): string {
-  const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
+  // Canonical path: linked workspaces are always stored by realpath (macOS tmpdir is a symlink).
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), prefix)));
   tmpDirs.push(dir);
   return dir;
 }
@@ -544,5 +553,255 @@ describe("agentTools & promptRouter multi-step awareness", () => {
 
     const restricted = await executeAgentTool(write, { ...base, caps, allowedTools: new Set(["workspace_read_file"]), requestApproval: async () => "allow" });
     expect(restricted.content).toContain("not available here");
+  });
+});
+
+const PNG_1X1 = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/b2QAAAAASUVORK5CYII=", "base64");
+
+describe("Round 1 hardening", () => {
+  const signal = () => new AbortController().signal;
+
+  it("S2: pins workspace roots by realpath and device/inode, refusing symlinks and replacements", () => {
+    const parent = makeTmpDir("cloudless-pin-");
+    const root = path.join(parent, "project");
+    mkdirSync(root);
+    const pin = pinWorkspaceRoot(root);
+    expect(pin.path).toBe(root);
+    expect(verifyWorkspaceRoot(pin).key).toBe(pin.key);
+
+    const link = path.join(parent, "link");
+    symlinkSync(root, link);
+    expect(() => pinWorkspaceRoot(link)).toThrow(WorkspaceChangedError);
+    expect(() => pinWorkspaceRoot(`${root}/../project`)).toThrow(WorkspaceChangedError);
+
+    // Same path, different folder: the old pin must no longer verify.
+    renameSync(root, path.join(parent, "moved"));
+    mkdirSync(root);
+    expect(() => verifyWorkspaceRoot(pin)).toThrow(/replaced/);
+    // Swapped for a symlink to the original folder: refused too.
+    rmSync(root, { recursive: true });
+    symlinkSync(path.join(parent, "moved"), root);
+    expect(() => verifyWorkspaceRoot(pin)).toThrow(WorkspaceChangedError);
+  });
+
+  it("S1/S2/S3: all four workspace tools use the live pinned root, and writes re-verify after approval", async () => {
+    const parent = makeTmpDir("cloudless-live-root-");
+    const root = path.join(parent, "project");
+    mkdirSync(root);
+    writeFileSync(path.join(root, "a.txt"), "hello\n");
+    let pin = pinWorkspaceRoot(root);
+    const caps = { imageAvailable: false, webAccessEnabled: false, workspacePath: root };
+    const ctx = { signal: signal(), generatedImages: [] as GeneratedImage[], caps, resolveWorkspace: () => verifyWorkspaceRoot(pin) };
+
+    expect((await executeAgentTool({ id: "l", name: "workspace_list_files", arguments: "{}" }, ctx)).ok).toBe(true);
+    expect((await executeAgentTool({ id: "r", name: "workspace_read_file", arguments: '{"path":"a.txt"}' }, ctx)).ok).toBe(true);
+
+    // S3: the approval carries the workspace, the complete content, and a concise detail.
+    const content = `${"line\n".repeat(400)}hidden-tail`;
+    const prompts: ApprovalPrompt[] = [];
+    await executeAgentTool({ id: "w0", name: "workspace_write_file", arguments: JSON.stringify({ path: "b.txt", content }) }, {
+      ...ctx, requestApproval: async (prompt) => { prompts.push(prompt); return "deny"; },
+    });
+    expect(prompts[0]).toMatchObject({ workspace: { path: root, key: pin.key }, fullContent: content, risk: "write" });
+    expect(prompts[0]!.detail).toContain("b.txt");
+    expect(prompts[0]!.detail).toContain(root);
+    expect(prompts[0]!.detail.length).toBeLessThan(300);
+
+    // The folder is swapped while the user is looking at the prompt: the write must not land.
+    const write = await executeAgentTool({ id: "w", name: "workspace_write_file", arguments: '{"path":"c.txt","content":"x"}' }, {
+      ...ctx,
+      requestApproval: async () => {
+        renameSync(root, path.join(parent, "old"));
+        mkdirSync(root);
+        return "allow_session";
+      },
+    });
+    expect(write.ok).toBe(false);
+    expect(existsSync(path.join(root, "c.txt"))).toBe(false);
+    expect(existsSync(path.join(parent, "old", "c.txt"))).toBe(false);
+
+    // Same for commands, and every tool now refuses the replaced folder.
+    const marker = path.join(parent, "ran");
+    const command = await executeAgentTool({ id: "c", name: "workspace_run_command", arguments: JSON.stringify({ command: `touch ${JSON.stringify(marker)}` }) }, {
+      ...ctx, requestApproval: async () => "allow",
+    });
+    expect(command.ok).toBe(false);
+    expect(existsSync(marker)).toBe(false);
+    for (const name of ["workspace_list_files", "workspace_read_file"]) {
+      expect((await executeAgentTool({ id: name, name, arguments: '{"path":"a.txt"}' }, ctx)).ok).toBe(false);
+    }
+    // An unlinked workspace (the resolver throws) stops tools too.
+    pin = pinWorkspaceRoot(root);
+    const unlinked = { ...ctx, resolveWorkspace: () => { throw new WorkspaceChangedError("The workspace folder was unlinked."); } };
+    expect((await executeAgentTool({ id: "u", name: "workspace_list_files", arguments: "{}" }, unlinked)).content).toContain("unlinked");
+  });
+
+  it("S6: Firecrawl is used only when explicitly allowed as an unpinned transport", () => {
+    expect(unpinnedFirecrawlBase({})).toBeUndefined();
+    expect(unpinnedFirecrawlBase({ CLOUDLESS_FIRECRAWL_URL: "http://127.0.0.1:3002" })).toBeUndefined();
+    expect(unpinnedFirecrawlBase({ CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL: "1" })).toBeUndefined();
+    expect(unpinnedFirecrawlBase({ CLOUDLESS_FIRECRAWL_URL: "http://127.0.0.1:3002", CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL: "true" })).toBeUndefined();
+    expect(unpinnedFirecrawlBase({ CLOUDLESS_FIRECRAWL_URL: "http://127.0.0.1:3002", CLOUDLESS_ALLOW_UNPINNED_FIRECRAWL: "1" }))
+      .toBe("http://127.0.0.1:3002");
+  });
+
+  it("S7: browser and device tools pass network policy, session pinning, agent origin and abort signals", async () => {
+    const calls: Array<{ method: string; options: unknown }> = [];
+    let closed = 0;
+    let session = 0;
+    const snap = (): BrowserPreviewSnapshot => ({
+      sessionId: `s${++session}`, url: "http://127.0.0.1/x", title: "T", width: 800, height: 600, mode: "chromium",
+      consoleErrors: [], pageErrors: [], failedRequests: [], brokenImages: 0, overflowX: false,
+      interactiveElements: [], textPreview: "",
+    });
+    const browserPreview = {
+      open: async (options: unknown) => { calls.push({ method: "open", options }); return snap(); },
+      snapshot: async (options: unknown) => { calls.push({ method: "snapshot", options }); return snap(); },
+      click: async (_s: string, options: unknown) => { calls.push({ method: "click", options }); return snap(); },
+      type: async (_s: string, _t: string, _c: boolean, options: unknown) => { calls.push({ method: "type", options }); return snap(); },
+      evaluate: async (_e: string, options: unknown) => { calls.push({ method: "evaluate", options }); return { value: 1 }; },
+      resize: async (_w: number, _h: number, options: unknown) => { calls.push({ method: "resize", options }); return snap(); },
+      reload: async (options: unknown) => { calls.push({ method: "reload", options }); return snap(); },
+      closeIfExternal: async () => { closed += 1; },
+    };
+    let online = true;
+    const controller = new AbortController();
+    const deviceSignals: unknown[] = [];
+    const deviceBridge = {
+      listDevices: async (...args: unknown[]) => { deviceSignals.push(args); return []; },
+      boot: async (_id: string, options: unknown) => { deviceSignals.push(options); },
+      shutdown: async (_id: string, options: unknown) => { deviceSignals.push(options); },
+      screenshot: async (_id: string, options: unknown) => { deviceSignals.push(options); return { url: "/api/images/shot_1" }; },
+      openUrl: async (_id: string, _u: string, options: unknown) => { deviceSignals.push(options); },
+      tap: async (_id: string, _x: number, _y: number, options: unknown) => { deviceSignals.push(options); },
+      inputText: async (_id: string, _t: string, options: unknown) => { deviceSignals.push(options); },
+    };
+    const ctx = {
+      signal: controller.signal, generatedImages: [] as GeneratedImage[], previewState: {} as { last?: BrowserPreviewSnapshot },
+      caps: { imageAvailable: false, webAccessEnabled: true, workspacePath: null, browserPreviewAvailable: true, deviceBridgeAvailable: true },
+      browserPreview, deviceBridge, isWebAccessEnabled: () => online,
+    };
+    const run = (name: string, args: Record<string, unknown>) =>
+      executeAgentTool({ id: name, name, arguments: JSON.stringify(args) }, ctx as never);
+
+    const opened = await run("browser_open", { url: "https://example.com" });
+    expect(opened.ok, opened.content).toBe(true);
+    expect(calls.at(-1)).toMatchObject({ method: "open", options: { userInitiated: false, allowExternalNetwork: true } });
+    await run("browser_click", { selector: "#a" });
+    expect(calls.at(-1)).toMatchObject({ method: "click", options: { expectedSessionId: "s1", allowExternalNetwork: true } });
+    expect(closed).toBe(0);
+
+    // The user switches web access off mid-turn: the live setting wins over the turn's caps.
+    online = false;
+    await run("browser_type", { selector: "#a", text: "x" });
+    expect(calls.at(-1)).toMatchObject({ method: "type", options: { expectedSessionId: "s2", allowExternalNetwork: false } });
+    await run("browser_evaluate", { expression: "1" });
+    expect(calls.at(-1)).toMatchObject({ method: "evaluate", options: { allowExternalNetwork: false } });
+    await run("browser_snapshot", {});
+    expect(calls.at(-1)).toMatchObject({ method: "snapshot", options: { allowExternalNetwork: false } });
+    await run("browser_resize", { width: 390, height: 844 });
+    expect(calls.at(-1)).toMatchObject({ method: "resize", options: { allowExternalNetwork: false } });
+    expect(closed).toBeGreaterThanOrEqual(4);
+    expect((await run("web_fetch", { url: "https://example.com" })).ok).toBe(false);
+
+    await run("device_list", {});
+    expect(deviceSignals.at(-1)).toEqual([]);
+    for (const [name, args] of [
+      ["device_boot", { deviceId: "d" }], ["device_shutdown", { deviceId: "d" }], ["device_screenshot", { deviceId: "d" }],
+      ["device_open_url", { deviceId: "d", url: "https://example.com" }], ["device_tap", { deviceId: "d", x: 1, y: 2 }],
+      ["device_input_text", { deviceId: "d", text: "hi" }],
+    ] as const) {
+      await run(name, args);
+      expect(deviceSignals.at(-1), name).toEqual({ signal: controller.signal });
+    }
+  });
+
+  it("S9/S13/S27: inlines whole local image URLs, refuses symlinks, and caps the total inlined size", async () => {
+    const dir = makeTmpDir("cloudless-inline-");
+    writeFileSync(path.join(dir, "img_real.png"), PNG_1X1);
+    const outside = path.join(dir, "secret.png");
+    writeFileSync(outside, PNG_1X1);
+    symlinkSync(outside, path.join(dir, "img_link.png"));
+    writeFileSync(path.join(dir, "img_text.png"), "not an image");
+    const imageRuntime = { getImagePath: (id: string) => path.join(dir, `${id}.png`) } as unknown as IImageRuntime;
+
+    const html = [
+      '<img src="http://127.0.0.1:43210/api/images/img_real">',
+      '<img src="http://localhost/api/images/img_real.png">',
+      '<img src="/api/images/img_real">',
+      '<img src="/api/images/img_link">',
+      '<img src="/api/images/img_text">',
+      '<img src="http://[::1]:5173/api/images/img_real.webp">',
+      '<img src="https://evil.example/api/images/img_real">',
+    ].join("");
+    const out = await inlineLocalVisualImages(html, imageRuntime);
+    expect(out.match(/data:image\/png;base64,/g)).toHaveLength(4);
+    expect(out).not.toContain("[::1]");
+    // Another host's URL is never swapped for a local file, and no origin is left glued to a data URI.
+    expect(out).toContain('src="https://evil.example/api/images/img_real"');
+    expect(out).not.toMatch(/[a-z0-9\]]data:image/i);
+    expect(out).not.toContain("127.0.0.1:43210");
+    expect(out).not.toContain("localhost");
+    expect(out).not.toMatch(/base64,[^"]*\.png/);
+    expect(out).toContain('src="/api/images/img_link"');
+    expect(out).toContain('src="/api/images/img_text"');
+
+    // Repeating one image many times stops at the cumulative cap.
+    const uriLength = `data:image/png;base64,${PNG_1X1.toString("base64")}`.length;
+    const many = '<img src="/api/images/img_real">'.repeat(200);
+    const capped = await inlineLocalVisualImages(many, imageRuntime, Buffer.byteLength(many) + uriLength * 10);
+    const inlined = capped.match(/data:image\/png;base64,/g)?.length ?? 0;
+    expect(inlined).toBeGreaterThan(0);
+    expect(inlined).toBeLessThan(200);
+    expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(Buffer.byteLength(many) + uriLength * 10);
+  });
+
+  it("S12: converts adversarial 2 MiB HTML in linear time", () => {
+    const size = MAX_HTML_TO_MARKDOWN_INPUT;
+    const inputs = [
+      " ".repeat(size),
+      "<".repeat(size),
+      "<!--".repeat(size / 4),
+      '<a href="x">'.repeat(size / 12),
+      "<li>".repeat(size / 4),
+      "<script>".repeat(size / 8),
+      "<title>".repeat(size / 7),
+      "<pre>".repeat(size / 5),
+      `<p>${"a ".repeat(size / 2 - 4)}`,
+    ];
+    for (const input of inputs) {
+      const started = performance.now();
+      const result = htmlToMarkdown(input);
+      const elapsed = performance.now() - started;
+      expect(result.markdown.length).toBeLessThanOrEqual(10_100);
+      expect(elapsed, input.slice(0, 12)).toBeLessThan(1_500);
+    }
+    expect(htmlToMarkdown('<h1>Title</h1><p>Hello <a href="https://x.test">link</a></p><ul><li>One</li></ul><script>bad()</script>').markdown)
+      .toMatch(/# Title[\s\S]*Hello \[link\]\(https:\/\/x\.test\)[\s\S]*- One/);
+  });
+
+  it.skipIf(process.platform === "win32")("S18: stopping a command kills its whole process group, including grandchildren", async () => {
+    const dir = makeTmpDir("cloudless-kill-");
+    const pidFile = path.join(dir, "pid");
+    const controller = new AbortController();
+    const running = runWorkspaceCommand(dir, `sh -c 'sleep 30 & echo $! > ${pidFile}; wait'`, controller.signal);
+    let grandchild = 0;
+    for (let i = 0; i < 100 && !grandchild; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      try { grandchild = Number(readFileSync(pidFile, "utf8").trim()); } catch { /* not yet */ }
+    }
+    expect(grandchild).toBeGreaterThan(0);
+    controller.abort();
+    const result = await running;
+    expect(result.stderr).toContain("[Stopped]");
+    let alive = true;
+    for (let i = 0; i < 100 && alive; i++) {
+      try { process.kill(grandchild, 0); await new Promise((resolve) => setTimeout(resolve, 20)); }
+      catch (error) { alive = (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+    }
+    expect(alive).toBe(false);
+
+    const timed = await runWorkspaceCommand(dir, "sleep 30", undefined, 200);
+    expect(timed.stderr).toMatch(/timeout/i);
   });
 });

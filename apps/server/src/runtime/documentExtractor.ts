@@ -128,13 +128,18 @@ export function detectDocumentKind(name: string, mimeType: string | undefined, d
 
 const MAX_ZIP_ENTRIES = 20_000;
 const MAX_ZIP_ENTRY_BYTES = 50 * 1024 * 1024;
+/** Total bytes every deflated entry of one archive may inflate to, across all reads. */
+export const MAX_ZIP_INFLATED_TOTAL = 64 * 1024 * 1024;
 const ZIP_DAMAGED = "This file looks like a ZIP-based document but it is damaged.";
 
 /**
  * Reads a ZIP central directory. Each value inflates its entry on demand, so listing names is
  * cheap. Supports stored (0) and deflate (8) entries; ZIP64, encryption and other methods throw.
+ * Every inflate charges its declared size to one budget shared by the whole archive, so many
+ * medium entries (or one entry read repeatedly) cannot add up to unbounded work.
  */
-export function readZipEntries(data: Buffer): Map<string, () => Buffer> {
+export function readZipEntries(data: Buffer, inflateBudget = MAX_ZIP_INFLATED_TOTAL): Map<string, () => Buffer> {
+  const budget = { remaining: inflateBudget };
   if (data.length < 22) throw new DocumentExtractionError(ZIP_DAMAGED);
 
   // The end-of-central-directory record sits in the last 22 bytes plus up to 64 KB of comment.
@@ -177,7 +182,7 @@ export function readZipEntries(data: Buffer): Map<string, () => Buffer> {
       throw new DocumentExtractionError("This file uses the ZIP64 format, which Cloudless can't read. Re-save it and try again.");
     }
     if (name.endsWith("/") || entries.has(name)) continue;
-    entries.set(name, () => readZipEntry(data, { name, flags, method, compressedSize, size, localOffset }));
+    entries.set(name, () => readZipEntry(data, { name, flags, method, compressedSize, size, localOffset }, budget));
   }
   return entries;
 }
@@ -185,6 +190,7 @@ export function readZipEntries(data: Buffer): Map<string, () => Buffer> {
 function readZipEntry(
   data: Buffer,
   entry: { name: string; flags: number; method: number; compressedSize: number; size: number; localOffset: number },
+  budget: { remaining: number },
 ): Buffer {
   if (entry.flags & 0x1) throw new DocumentExtractionError("This file is password-protected, so Cloudless can't read it.");
   if (entry.size > MAX_ZIP_ENTRY_BYTES) throw new DocumentExtractionError("This document is too large to read once uncompressed.");
@@ -197,6 +203,11 @@ function readZipEntry(
   const raw = data.subarray(start, end);
   if (entry.method === 0) return raw;
   if (entry.method !== 8) throw new DocumentExtractionError("This file uses a compression method Cloudless can't read.");
+  // Charge the declared size before inflating: output can never exceed it, failed or not.
+  if (entry.size > budget.remaining) {
+    throw new DocumentExtractionError("This document is too large to read once uncompressed.");
+  }
+  budget.remaining -= entry.size;
   try {
     // The output may not exceed the declared size, which itself is capped, so a bomb stops early.
     return inflateRawSync(raw, { maxOutputLength: Math.max(1, entry.size) });
@@ -600,10 +611,25 @@ function columnIndex(reference: string): number {
   return index === 0 ? -1 : column - 1;
 }
 
-function renderSheet(xml: string, shared: string[]): { table: string; extraRows: number; extraColumns: boolean } | null {
+/** Appends at most up to `limit` characters in total, slicing the new text before it is stored. */
+function appendWithin(target: string, text: string, limit: number): string {
+  const room = limit - target.length;
+  if (room <= 0) return target;
+  return target + (text.length > room ? text.slice(0, room) : text);
+}
+
+/** Characters one Markdown table cell costs beyond its text: the " | " separator. */
+const CELL_OVERHEAD = 3;
+
+function renderSheet(
+  xml: string,
+  shared: string[],
+  budget: { remaining: number },
+): { table: string; extraRows: number; extraColumns: boolean; truncated: boolean } | null {
   const rows: string[][] = [];
   let extraRows = 0;
   let extraColumns = false;
+  let truncated = false;
   let row: string[] | null = null;
   let nextColumn = 0;
   let cell: { column: number; type: string } | null = null;
@@ -625,10 +651,16 @@ function renderSheet(xml: string, shared: string[]): { table: string; extraRows:
   };
 
   for (const token of xmlTokens(xml)) {
+    // The output budget is shared by the whole workbook. Once it is spent, stop reading XML.
+    if (budget.remaining <= 0) {
+      truncated = true;
+      break;
+    }
     if (token.type === "text") {
       if (!cell) continue;
-      if (valueDepth > 0) value = appendCapped(value, token.text);
-      else if (inlineDepth > 0 && textDepth > 0 && phoneticDepth === 0) inlineText = appendCapped(inlineText, token.text);
+      const limit = Math.min(COLLECT_LIMIT, budget.remaining);
+      if (valueDepth > 0) value = appendWithin(value, token.text, limit);
+      else if (inlineDepth > 0 && textDepth > 0 && phoneticDepth === 0) inlineText = appendWithin(inlineText, token.text, limit);
       continue;
     }
     const name = localName(token.name);
@@ -673,12 +705,22 @@ function renderSheet(xml: string, shared: string[]): { table: string; extraRows:
         default:
           text = value;
       }
-      text = escapeTableCell(text);
       if (cell.column >= MAX_SHEET_COLUMNS) {
-        if (text) extraColumns = true;
-      } else if (text) {
+        if (text.trim()) extraColumns = true;
+        cell = null;
+        continue;
+      }
+      // Slice to what the budget still allows before escaping or storing anything.
+      if (text.length > budget.remaining) {
+        text = text.slice(0, Math.max(0, budget.remaining));
+        truncated = true;
+      }
+      text = escapeTableCell(text);
+      if (text) {
         // Cells may appear without a <row> wrapper in malformed files.
         row ??= [];
+        const padding = Math.max(0, cell.column - row.length);
+        budget.remaining -= text.length + CELL_OVERHEAD * (padding + 1);
         while (row.length < cell.column) row.push("");
         row[cell.column] = text;
       }
@@ -687,7 +729,7 @@ function renderSheet(xml: string, shared: string[]): { table: string; extraRows:
   }
   finishRow();
   if (rows.length === 0) return null;
-  return { table: markdownTable(rows), extraRows, extraColumns };
+  return { table: markdownTable(rows), extraRows, extraColumns, truncated };
 }
 
 /** Reads every non-empty sheet as a Markdown table. Values are shown as stored: dates stay serial numbers. */
@@ -697,19 +739,24 @@ export function extractXlsxText(data: Buffer): string {
   if (sheets.length === 0) throw new DocumentExtractionError("This isn't an Excel workbook Cloudless can read.");
   const shared = readSharedStrings(readZipText(entries, "xl/sharedStrings.xml"));
   const sections: string[] = [];
-  let collected = 0;
+  // One running output budget for every sheet, checked before each cell is escaped or stored.
+  const budget = { remaining: COLLECT_LIMIT };
   for (const sheet of sheets) {
-    if (collected > COLLECT_LIMIT) break;
+    // Never inflate another sheet once the output is full.
+    if (budget.remaining <= 0) break;
     const xml = readZipText(entries, sheet.path);
     if (xml === undefined) continue;
-    const rendered = renderSheet(xml, shared);
+    const rendered = renderSheet(xml, shared, budget);
     if (!rendered) continue;
     const notes: string[] = [];
     if (rendered.extraRows > 0) notes.push(`[… ${rendered.extraRows} more rows]`);
     if (rendered.extraColumns) notes.push(`[… columns after ${MAX_SHEET_COLUMNS} left out]`);
-    const section = [`## ${sheet.name.replace(/\s+/g, " ").trim()}`, "", rendered.table, ...(notes.length ? ["", ...notes] : [])].join("\n");
+    if (rendered.truncated) notes.push("[… the rest of the workbook was left out to fit the attachment limit]");
+    const title = sheet.name.replace(/\s+/g, " ").trim().slice(0, 200);
+    const section = [`## ${title}`, "", rendered.table, ...(notes.length ? ["", ...notes] : [])].join("\n");
     sections.push(section);
-    collected += section.length;
+    budget.remaining -= title.length + 4 + notes.join("\n").length;
+    if (rendered.truncated) break;
   }
   if (sections.length === 0) throw new DocumentExtractionError("This spreadsheet has no cells with values.");
   return sections.join("\n\n");
@@ -719,9 +766,13 @@ export function extractXlsxText(data: Buffer): string {
 // PDF
 // ---------------------------------------------------------------------------------------------
 
-const PDF_INFLATE_BUDGET = 64 * 1024 * 1024;
+export const PDF_INFLATE_BUDGET = 64 * 1024 * 1024;
 const MAX_PDF_STREAMS = 20_000;
 const MAX_PDF_OPERANDS = 4_096;
+/** Longest bare token (number or operator) worth decoding. Real ones are a few characters. */
+const MAX_PDF_TOKEN_LENGTH = 64;
+/** Deflate cannot expand input by more than about 1032:1, so this bounds any valid stream. */
+const MAX_DEFLATE_RATIO = 1_032;
 
 /** Windows-1252 characters in 0x80-0x9F, which PDFs with WinAnsiEncoding use for quotes and dashes. */
 const WIN_ANSI: Record<number, string> = {
@@ -757,22 +808,32 @@ function streamFilters(dictionary: string): string[] {
   return name ? [name] : [];
 }
 
-function inflatePdfStream(raw: Buffer, budget: number): Buffer | null {
-  const options = { maxOutputLength: Math.max(1, budget) };
+/** A zlib stream starts with a deflate CMF byte and a header checksum divisible by 31. */
+function hasZlibHeader(raw: Buffer): boolean {
+  if (raw.length < 2) return false;
+  const cmf = raw[0]!;
+  const flg = raw[1]!;
+  return (cmf & 0x0f) === 8 && (cmf >> 4) <= 7 && ((cmf << 8) | flg) % 31 === 0;
+}
+
+/**
+ * Inflates one Flate stream, charging the shared budget for every attempt, including ones that
+ * fail. Exactly one attempt runs: zlib-wrapped or raw deflate, chosen from the header. Sync flush
+ * keeps what inflates before a damaged or missing end, which many real PDFs have.
+ */
+export function inflatePdfStream(raw: Buffer, budget: { remaining: number }): Buffer | null {
+  if (budget.remaining <= 0) return null;
+  // A valid stream can never need more than this, so the cap only ever stops hostile input.
+  const maxOutputLength = Math.max(1, Math.min(budget.remaining, raw.length * MAX_DEFLATE_RATIO + 1_024));
+  const options = { maxOutputLength, finishFlush: zlibConstants.Z_SYNC_FLUSH };
   try {
-    return inflateSync(raw, options);
+    const out = hasZlibHeader(raw) ? inflateSync(raw, options) : inflateRawSync(raw, options);
+    budget.remaining -= Math.max(out.length, 1);
+    return out;
   } catch {
-    // Fall through to the lenient attempts below.
-  }
-  try {
-    return inflateRawSync(raw, options);
-  } catch {
-    // Fall through.
-  }
-  try {
-    // Many PDFs have streams with a damaged or missing end; keep what inflates before it.
-    return inflateSync(raw, { ...options, finishFlush: zlibConstants.Z_SYNC_FLUSH });
-  } catch {
+    // The failed attempt may have produced up to maxOutputLength bytes before it gave up.
+    // Charge that sound upper bound so repeated corrupt streams cannot do unbounded work.
+    budget.remaining -= maxOutputLength;
     return null;
   }
 }
@@ -780,10 +841,10 @@ function inflatePdfStream(raw: Buffer, budget: number): Buffer | null {
 /** Collects decoded content streams that might show text, in file order. */
 function pdfContentStreams(data: Buffer): Buffer[] {
   const streams: Buffer[] = [];
-  let budget = PDF_INFLATE_BUDGET;
+  const budget = { remaining: PDF_INFLATE_BUDGET };
   let at = 0;
   let previousEnd = 0;
-  for (let count = 0; count < MAX_PDF_STREAMS && budget > 0; count += 1) {
+  for (let count = 0; count < MAX_PDF_STREAMS && budget.remaining > 0; count += 1) {
     const keyword = data.indexOf("stream", at, "latin1");
     if (keyword < 0) break;
     at = keyword + 6;
@@ -825,7 +886,6 @@ function pdfContentStreams(data: Buffer): Buffer[] {
     else if (filters.length === 1 && (filters[0] === "FlateDecode" || filters[0] === "Fl")) decoded = inflatePdfStream(raw, budget);
     else continue; // Image codecs and filter chains other than plain Flate are not text we can read.
     if (!decoded) continue;
-    if (decoded !== raw) budget -= decoded.length;
     if (decoded.indexOf("BT") >= 0) streams.push(decoded);
   }
   return streams;
@@ -900,12 +960,18 @@ class PdfTextCollector {
           at += 1;
           continue;
         }
-        const word = content.toString("latin1", start, at);
-        const number = /^[+-]?(\d+\.?\d*|\.\d+)$/.test(word) ? Number(word) : Number.NaN;
-        if (!Number.isNaN(number)) {
+        if (at - start > MAX_PDF_TOKEN_LENGTH) {
+          // No real number or operator is this long. Treat it as junk and drop the operands.
+          stack = [];
+          arrays.length = 0;
+          continue;
+        }
+        const number = parsePdfNumber(content, start, at);
+        if (number !== null) {
           push(number);
           continue;
         }
+        const word = content.toString("latin1", start, at);
         if (word === "ID") {
           at = skipInlineImage(content, at);
         } else {
@@ -1025,6 +1091,26 @@ class PdfTextCollector {
     this.moved = false;
     this.forceNewline = false;
   }
+}
+
+/**
+ * Parses a PDF number token ([+-] digits [. digits] or [+-] . digits) in one linear pass with no
+ * regex, so hostile operands cannot trigger backtracking. Returns null for anything else.
+ */
+export function parsePdfNumber(content: Buffer, start: number, end: number): number | null {
+  let at = start;
+  if (at < end && (content[at] === 0x2b || content[at] === 0x2d)) at += 1;
+  let digits = 0;
+  let dot = false;
+  for (; at < end; at += 1) {
+    const byte = content[at]!;
+    if (byte >= 0x30 && byte <= 0x39) digits += 1;
+    else if (byte === 0x2e && !dot) dot = true;
+    else return null;
+  }
+  if (digits === 0) return null;
+  const value = Number(content.toString("latin1", start, end));
+  return Number.isFinite(value) ? value : null;
 }
 
 /** Reads a literal string starting after its "(". Returns the bytes and the index after ")". */

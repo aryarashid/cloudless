@@ -423,6 +423,13 @@ export interface SystemInfo {
   paths: { dataDir: string; modelsDir: string };
   /** Older servers leave this out. */
   acceleration?: AccelerationInfo;
+  /** The model in use can look at pictures. Left out or false, it reads text only. */
+  visionAvailable?: boolean;
+}
+
+/** Pictures are offered only once the server has said the model can see them. */
+export function readVisionAvailable(system: unknown): boolean {
+  return asRecord(system)?.visionAvailable === true;
 }
 
 export interface WorkspaceFile {
@@ -525,6 +532,8 @@ export const api = {
     body: SendMessageBody,
     onEvent: (event: ChatStreamEvent) => void,
     signal?: AbortSignal,
+    /** The server took the message and began its reply. Before this, nothing is known to have arrived. */
+    onAccepted?: () => void,
   ): Promise<void> => {
     const response = await open(`/api/conversations/${id(conversationId)}/messages`, {
       method: "POST",
@@ -532,6 +541,7 @@ export const api = {
       body: JSON.stringify(body),
       signal,
     });
+    onAccepted?.();
     await readSse(response, (message) => {
       const event = parseEvent<ChatStreamEvent>(message, (type) => CHAT_EVENT_KEYS[type] ?? null);
       if (event) onEvent(event);

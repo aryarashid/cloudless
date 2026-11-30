@@ -170,6 +170,8 @@ export interface ChatAttachment {
   kind?: "text" | "image" | "document";
   /** Base64 data URI for vision image attachments (image/png, image/jpeg, image/webp). */
   dataUrl?: string;
+  /** Local /api/images/<id> URL for persisted image attachment thumbnails. */
+  imageUrl?: string;
 }
 
 export interface ToolApprovalRequest {
@@ -178,6 +180,10 @@ export interface ToolApprovalRequest {
   toolName: string;
   label: string;
   detail: string;
+  /** Destination workspace root pinned when the approval was requested. */
+  workspacePath?: string;
+  /** Complete proposed file content or diff so the user can inspect the full change before deciding. */
+  fullContent?: string;
   risk: "write" | "command";
 }
 

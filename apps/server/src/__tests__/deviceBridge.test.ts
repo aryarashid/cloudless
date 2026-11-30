@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { deviceUrl, DeviceBridgeService, parseAdbDevices, parseSimctlDevices } from "../runtime/deviceBridge.js";
 
 vi.mock("node:child_process", async importOriginal => ({
-  ...await importOriginal<typeof import("node:child_process")>(), execFile: vi.fn(),
+  ...await importOriginal<typeof import("node:child_process")>(), execFile: vi.fn(), spawn: vi.fn(),
 }));
 afterEach(() => vi.resetAllMocks());
 const id = "9e686773-49f5-456d-be46-df39d9d0ed0a";
@@ -74,5 +75,102 @@ describe("device bridge", () => {
       expect(screenshotUrl).toMatch(/^\/api\/images\/device_[0-9a-f]+$/);
       expect(await readFile(path.join(dir, path.basename(screenshotUrl) + ".png"))).toEqual(png);
     } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+});
+
+function androidFixture() {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 1, exitCode: null, signalCode: null, unref: vi.fn(),
+    kill: vi.fn(() => { queueMicrotask(() => child.emit("exit")); return true; }),
+  });
+  vi.mocked(spawn).mockReturnValue(child as unknown as ChildProcess);
+  let ready = false;
+  const commands: Array<{ args: string[]; signal?: AbortSignal }> = [];
+  let onInput: ((signal: AbortSignal, done: () => void) => void) | undefined;
+  vi.mocked(execFile).mockImplementation(((file: string, args: string[], { signal }: { signal?: AbortSignal },
+    done: (e: Error | null, b: Buffer) => void) => {
+    commands.push({ args, signal });
+    if (onInput && args.includes("input") && args.includes("text")) {
+      const abort = () => done(new Error("canceled"), Buffer.alloc(0));
+      signal!.addEventListener("abort", abort, { once: true });
+      onInput(signal!, () => { signal!.removeEventListener("abort", abort); done(null, Buffer.alloc(0)); });
+      return;
+    }
+    const value = args.includes("-list-avds") ? "Active" : args[0] === "devices" ? (ready ? attached : "") :
+      args.includes("name") ? "Active\nOK" : args.includes("sys.boot_completed") ? "1" : "";
+    done(null, Buffer.from(value));
+  }) as typeof execFile);
+  return { child, commands, ready: () => { ready = true; },
+    input: (fn: NonNullable<typeof onInput>) => { onInput = fn; } };
+}
+
+describe("device work lifetime", () => {
+  it("shares an AVD launch, lets a canceled waiter leave and preserves the successfully booted emulator", async () => {
+    const fixture = androidFixture();
+    const first = new AbortController();
+    const a = service.boot("avd:Active", { signal: first.signal });
+    const b = service.boot("avd:Active");
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+    first.abort(new Error("Stopped"));
+    await expect(a).rejects.toThrow("Stopped");
+    expect(fixture.child.kill).not.toHaveBeenCalled();
+    fixture.ready();
+    await expect(b).resolves.toMatchObject({ id: "emulator-5554", state: "booted" });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(fixture.child.kill).not.toHaveBeenCalled();
+  });
+
+  it.each(["stop", "deadline"])("reaps an unfinished emulator on %s and releases the boot slot", async reason => {
+    const fixture = androidFixture();
+    const controller = new AbortController();
+    const timer = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timer.signal);
+    try {
+      const boot = service.boot("avd:Active", { signal: controller.signal });
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+      expect(timeout).toHaveBeenCalledWith(120000);
+      (reason === "stop" ? controller : timer).abort(new Error(reason));
+      await expect(boot).rejects.toThrow(reason);
+      expect(fixture.child.kill).toHaveBeenCalledOnce();
+      timeout.mockRestore();
+      const retry = service.boot("avd:Active");
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(2));
+      fixture.ready();
+      await expect(retry).resolves.toMatchObject({ state: "booted" });
+    } finally { timeout.mockRestore(); }
+  });
+
+  it.each(["stop", "deadline"])("enforces one input budget across inventory and every adb chunk on %s", async reason => {
+    const fixture = androidFixture();
+    fixture.ready();
+    await expect(service.inputText("emulator-5554", "a".repeat(501))).rejects.toThrow("500");
+    await expect(service.inputText("emulator-5554", "%s".repeat(32))).rejects.toThrow("32 commands");
+    expect(execFile).not.toHaveBeenCalled();
+    const controller = new AbortController();
+    const timer = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(timer.signal);
+    try {
+      let chunks = 0;
+      fixture.input((_signal, done) => {
+        if (++chunks === 1) done();
+        else (reason === "stop" ? controller : timer).abort(new Error(reason));
+      });
+      await expect(service.inputText("emulator-5554", "%s%s%s", { signal: controller.signal })).rejects.toThrow(reason);
+      expect(timeout).toHaveBeenCalledExactlyOnceWith(15000);
+      expect(chunks).toBe(2);
+      expect(new Set(fixture.commands.map(c => c.signal)).size).toBe(1);
+      expect(fixture.commands[0]!.signal?.aborted).toBe(true);
+    } finally { timeout.mockRestore(); }
+  });
+
+  it("honors a stopped caller before running any device commands", async () => {
+    const options = { signal: AbortSignal.abort(new Error("Stopped")) };
+    for (const call of [() => service.boot(id, options), () => service.shutdown(id, options),
+      () => service.screenshot(id, options), () => service.openUrl("emulator-5554", "app://home", options),
+      () => service.tap("emulator-5554", 1, 2, options), () => service.inputText("emulator-5554", "hello", options)]) {
+      await expect(call()).rejects.toThrow("Stopped");
+    }
+    expect(execFile).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
   });
 });

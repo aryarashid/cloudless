@@ -22,28 +22,41 @@ import { IconButton } from "~/components/ui/icon-button";
 import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import {
-  ATTACHMENT_ACCEPT,
+  attachmentAccept,
   createPastedTextAttachment,
   formatFileSize,
   isDocumentFile,
   isImageAttachment,
   MAX_ATTACHMENTS,
+  mergeAttachments,
   readAttachments,
+  VISION_UNAVAILABLE_NOTICE,
 } from "~/lib/attachments";
 import type { QueuedMessage } from "~/lib/chatStore";
 import { joinDictation, useDictation } from "~/lib/dictation";
 import {
+  addDraftAttachments,
+  beginDraftRead,
   clearDraft,
+  draftReadsInFlight,
   loadDraftAttachments,
   loadDraftText,
   NEW_CHAT_DRAFT_KEY,
-  saveDraftAttachments,
   saveDraftText,
+  updateDraftAttachments,
 } from "~/lib/draftStore";
 import { showToast } from "~/lib/toast";
 import { cn, isDesktop } from "~/lib/utils";
 
 const MAX_HEIGHT = 224;
+
+/** Files a draft is still waiting on. */
+interface FilesInFlight {
+  files: number;
+  /** The PDF, Word and Excel files among them, which are slow enough to show. */
+  documents: number;
+}
+const NOTHING_IN_FLIGHT: FilesInFlight = { files: 0, documents: 0 };
 
 export interface ComposerHandle {
   focus: () => void;
@@ -80,6 +93,8 @@ export interface ComposerProps {
   modelSelector: ReactNode;
   /** This computer can paint pictures, so the Image switch is offered. */
   imageAvailable?: boolean;
+  /** The model in use can look at pictures. Until the server says so, only readable files are offered. */
+  visionAvailable?: boolean;
   /** A message written during a reply, waiting for that reply to finish. */
   queued?: QueuedMessage | null;
   /** Sends the waiting message now. Offered once the reply has ended without sending it. */
@@ -138,6 +153,9 @@ function FileChip({ file, onRemove }: { file: ChatAttachment; onRemove: () => vo
   );
 }
 
+/** A server's reason does not always end like a sentence, and another one follows it here. */
+const asSentence = (text: string) => (/[.!?…]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
+
 const PILL_ACTION =
   "flex h-6 shrink-0 items-center rounded-md px-1.5 font-medium outline-none transition-colors duration-150 hover:bg-foreground/7 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
 
@@ -161,36 +179,44 @@ function QueuedPill({
   const text = queued.content.replace(/\s+/g, " ").trim();
   const files = queued.attachments.length;
   const fileNote = files === 1 ? (queued.attachments[0]?.name ?? "1 file") : `${files} files`;
+  // The last try never reached the server. The message is still here, with the reason under it.
+  const failed = held && Boolean(queued.error);
   return (
-    <div
-      aria-label="Queued message"
-      className="mb-1.5 flex h-8 animate-rise items-center gap-1.5 rounded-[0.625rem] border bg-card/75 ps-3 pe-1 text-xs"
-      role="group"
-    >
-      <p className="flex min-w-0 flex-1 items-baseline gap-1.5">
-        <span className="shrink-0 text-secondary-label">Queued:</span>
-        <span className="min-w-0 truncate text-foreground" title={text || fileNote}>
-          {text || fileNote}
-        </span>
-        {text && files > 0 && <span className="shrink-0 text-secondary-label tabular-nums">+ {fileNote}</span>}
-        {queued.options.mode === "image" && <span className="shrink-0 text-secondary-label">as an image</span>}
-      </p>
-      <span aria-live="polite" className="sr-only">
-        {held
-          ? "Your queued message was not sent. Send it when you are ready."
-          : "Your message is queued. It sends when this reply finishes."}
-      </span>
-      {held && (
-        <button className={cn(PILL_ACTION, "text-primary")} disabled={!canSend} onClick={onSend} type="button">
-          Send
+    <div aria-label="Queued message" className="mb-1.5 animate-rise" role="group">
+      <div className="flex h-8 items-center gap-1.5 rounded-[0.625rem] border bg-card/75 ps-3 pe-1 text-xs">
+        <p className="flex min-w-0 flex-1 items-baseline gap-1.5">
+          <span className="shrink-0 text-secondary-label">{failed ? "Not sent:" : "Queued:"}</span>
+          <span className="min-w-0 truncate text-foreground" title={text || fileNote}>
+            {text || fileNote}
+          </span>
+          {text && files > 0 && <span className="shrink-0 text-secondary-label tabular-nums">+ {fileNote}</span>}
+          {queued.options.mode === "image" && <span className="shrink-0 text-secondary-label">as an image</span>}
+        </p>
+        {!failed && (
+          <span aria-live="polite" className="sr-only">
+            {held
+              ? "Your queued message was not sent. Send it when you are ready."
+              : "Your message is queued. It sends when this reply finishes."}
+          </span>
+        )}
+        {held && (
+          <button className={cn(PILL_ACTION, "text-primary")} disabled={!canSend} onClick={onSend} type="button">
+            {failed ? "Try again" : "Send"}
+          </button>
+        )}
+        <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onEdit} type="button">
+          Edit
         </button>
+        <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onCancel} type="button">
+          Cancel
+        </button>
+      </div>
+      {failed && (
+        <p aria-live="polite" className="mt-1 px-3 text-[11px] leading-4">
+          <span className="text-destructive-foreground">{asSentence(queued.error ?? "")}</span>{" "}
+          <span className="text-secondary-label">Your message is kept here.</span>
+        </p>
       )}
-      <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onEdit} type="button">
-        Edit
-      </button>
-      <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onCancel} type="button">
-        Cancel
-      </button>
     </div>
   );
 }
@@ -208,6 +234,7 @@ export function Composer({
   placeholder = "Ask anything",
   modelSelector,
   imageAvailable = false,
+  visionAvailable = false,
   queued = null,
   onSendQueued,
   onTakeQueued,
@@ -218,15 +245,34 @@ export function Composer({
   const imageMode = imageChoice && imageAvailable;
   const [attachments, setAttachments] = useState<ChatAttachment[]>(() => loadDraftAttachments(conversationKey));
   const [sending, setSending] = useState(false);
-  // PDF, Word and Excel files still being read, counted per conversation.
-  const [reading, setReading] = useState<Readonly<Record<string, number>>>({});
+  // Files still being read, counted per conversation. Documents are counted apart, because only
+  // they take long enough to be worth showing. The draft store keeps the same count where Enter
+  // can see it before the next render.
+  const [reading, setReading] = useState<Readonly<Record<string, FilesInFlight>>>({});
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const draftKeyRef = useRef(conversationKey);
   draftKeyRef.current = conversationKey;
-  // Read by `addFiles`, which can run again before the first batch has been read.
-  const attached = useRef(attachments);
-  attached.current = attachments;
+  const visionRef = useRef(visionAvailable);
+  visionRef.current = visionAvailable;
+
+  /**
+   * Every change to the attached files goes through here. The draft store is the one list that
+   * counts: it is read and written in a single step, so two batches of files that finish reading
+   * at the same moment each add to the other instead of replacing it. The chips follow from it.
+   */
+  const commitFiles = (key: string, update: (current: ChatAttachment[]) => ChatAttachment[]) => {
+    const next = updateDraftAttachments(key, update);
+    if (key === draftKeyRef.current) setAttachments(next);
+    return next;
+  };
+
+  /** Adds files to a draft, and says so when the message has no room for some of them. */
+  const attach = (key: string, added: readonly ChatAttachment[], first = false) => {
+    const { attachments: next, problems } = addDraftAttachments(key, added, { first });
+    if (key === draftKeyRef.current) setAttachments(next);
+    for (const problem of problems) showToast(problem);
+  };
 
   // Swap drafts cleanly when switching conversations so unsent text and files never bleed across chats.
   const loadedKey = useRef(conversationKey);
@@ -258,26 +304,34 @@ export function Composer({
     if (files.length === 0) return;
     const targetKey = draftKeyRef.current;
     const documents = files.filter(isDocumentFile).length;
-    const countReading = (change: number) => {
-      if (documents === 0) return;
-      setReading((all) => ({ ...all, [targetKey]: Math.max(0, (all[targetKey] ?? 0) + change) }));
+    const countReading = (sign: 1 | -1) => {
+      setReading((all) => {
+        const now = all[targetKey] ?? NOTHING_IN_FLIGHT;
+        return {
+          ...all,
+          [targetKey]: {
+            files: Math.max(0, now.files + sign * files.length),
+            documents: Math.max(0, now.documents + sign * documents),
+          },
+        };
+      });
     };
-    countReading(documents);
-    void readAttachments(files, attached.current)
+    const readEnded = beginDraftRead(targetKey, files.length);
+    countReading(1);
+    // The files attached right now only help the read skip what is plainly a repeat. Whether each
+    // new file fits is decided afresh below, against whatever is attached when the read is done.
+    void readAttachments(files, loadDraftAttachments(targetKey), { visionAvailable: visionRef.current })
       .then(({ attachments: added, problems }) => {
         for (const problem of problems) showToast(problem);
         if (added.length === 0) return;
-        const base = targetKey === draftKeyRef.current ? attached.current : loadDraftAttachments(targetKey);
-        const names = new Set(base.map((file) => `${file.name}:${file.size}`));
-        const fresh = added.filter((file) => !names.has(`${file.name}:${file.size}`));
-        const next = [...base, ...fresh].slice(0, MAX_ATTACHMENTS);
-        saveDraftAttachments(targetKey, next);
-        if (targetKey === draftKeyRef.current) {
-          setAttachments(next);
-          field.current?.focus();
-        }
+        attach(targetKey, added);
+        if (targetKey === draftKeyRef.current) field.current?.focus();
       })
-      .finally(() => countReading(-documents));
+      .catch(() => showToast("Those files couldn't be read. Try attaching them again."))
+      .finally(() => {
+        readEnded();
+        countReading(-1);
+      });
   };
 
   useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }));
@@ -297,17 +351,14 @@ export function Composer({
   }, []);
 
   const hasDraft = value.trim().length > 0 || attachments.length > 0;
-  const readingCount = reading[conversationKey] ?? 0;
+  const { files: filesInFlight, documents: readingCount } = reading[conversationKey] ?? NOTHING_IN_FLIGHT;
   // During a reply the message is queued instead, so the box never has to wait for the answer.
-  const ready = hasDraft && canSend && !sending && readingCount === 0;
+  // A file still being read holds the message back, so it never leaves without one it was given.
+  const ready = hasDraft && canSend && !sending && filesInFlight === 0;
   const full = attachments.length >= MAX_ATTACHMENTS;
 
   const removeFile = (file: ChatAttachment) => {
-    setAttachments((current) => {
-      const next = current.filter((entry) => entry !== file);
-      saveDraftAttachments(draftKeyRef.current, next);
-      return next;
-    });
+    commitFiles(draftKeyRef.current, (current) => current.filter((entry) => entry !== file));
     field.current?.focus();
   };
 
@@ -316,13 +367,9 @@ export function Composer({
     const taken = onTakeQueued?.();
     if (!taken) return;
     dictation.cancel();
-    const names = new Set(taken.attachments.map((file) => `${file.name}:${file.size}`));
-    const files = [...taken.attachments, ...attachments.filter((file) => !names.has(`${file.name}:${file.size}`))];
-    if (files.length > MAX_ATTACHMENTS) showToast(`A message carries up to ${MAX_ATTACHMENTS} files, so the newest were left off.`);
-    const next = files.slice(0, MAX_ATTACHMENTS);
     updateValue([taken.content, value].filter((part) => part.trim()).join("\n\n"));
-    saveDraftAttachments(draftKeyRef.current, next);
-    setAttachments(next);
+    // The waiting message's files come first, as they would have been sent.
+    attach(draftKeyRef.current, taken.attachments, true);
     if (taken.options.mode === "image") setImageChoice(true);
     window.requestAnimationFrame(() => {
       const element = field.current;
@@ -342,11 +389,19 @@ export function Composer({
   };
 
   const submit = async () => {
-    if (!ready) return;
-    dictation.cancel();
     const submitKey = draftKeyRef.current;
+    // Asked of the count itself, not of the last render: Enter can follow a drop within one frame.
+    if (!ready || draftReadsInFlight(submitKey) > 0) return;
     const text = value.trim();
-    const files = attachments;
+    // The list that counts, which already holds anything a read finished adding a moment ago.
+    const files = loadDraftAttachments(submitKey);
+    if (!text && files.length === 0) return;
+    // A picture attached while another model was in use is not sent to one that cannot see it.
+    if (!visionRef.current && files.some(isImageAttachment)) {
+      showToast(VISION_UNAVAILABLE_NOTICE, { detail: "Remove the picture to send this message." });
+      return;
+    }
+    dictation.cancel();
     const asImage = imageMode;
     clearDraft(submitKey);
     setValue("");
@@ -358,10 +413,9 @@ export function Composer({
       // Put everything back if nothing was sent, unless the person has started a new draft.
       if (accepted === false) {
         if (!loadDraftText(submitKey)) saveDraftText(submitKey, text);
-        if (loadDraftAttachments(submitKey).length === 0) saveDraftAttachments(submitKey, files);
+        commitFiles(submitKey, (current) => (current.length > 0 ? current : files));
         if (draftKeyRef.current === submitKey) {
           setValue((current) => current || text);
-          setAttachments((current) => (current.length > 0 ? current : files));
           setImageChoice(asImage);
         }
       }
@@ -390,7 +444,8 @@ export function Composer({
 
   return (
     <div className="app-no-drag">
-      {queued && (
+      {/* A message on its way is already shown in the conversation, so it is not listed twice. */}
+      {queued && !queued.sending && (
         <QueuedPill
           canSend={canSend}
           held={!streaming}
@@ -412,11 +467,12 @@ export function Composer({
     >
       {(attachments.length > 0 || readingCount > 0) && (
         <ul aria-label="Attached files" className="flex flex-wrap items-end gap-1.5 px-3 pt-3">
-          {attachments.map((file) =>
+          {attachments.map((file, index) =>
+            // Two different files can share a name and a size, so the position keeps the keys apart.
             isImageAttachment(file) ? (
-              <PictureChip file={file} key={`${file.name}:${file.size}`} onRemove={() => removeFile(file)} />
+              <PictureChip file={file} key={`${index}:${file.name}:${file.size}`} onRemove={() => removeFile(file)} />
             ) : (
-              <FileChip file={file} key={`${file.name}:${file.size}`} onRemove={() => removeFile(file)} />
+              <FileChip file={file} key={`${index}:${file.name}:${file.size}`} onRemove={() => removeFile(file)} />
             ),
           )}
           {readingCount > 0 && (
@@ -457,15 +513,11 @@ export function Composer({
             return;
           }
           const pastedText = event.clipboardData.getData("text/plain");
-          const pastedFile = createPastedTextAttachment(pastedText, attached.current);
+          const pastedFile = createPastedTextAttachment(pastedText, loadDraftAttachments(draftKeyRef.current));
           if (!pastedFile) return;
           event.preventDefault();
-          setAttachments((current) => {
-            const next = [...current, pastedFile].slice(0, MAX_ATTACHMENTS);
-            saveDraftAttachments(draftKeyRef.current, next);
-            return next;
-          });
-          showToast(`Long paste attached as ${pastedFile.name}`);
+          const next = commitFiles(draftKeyRef.current, (current) => mergeAttachments(current, [pastedFile]).attachments);
+          if (next.includes(pastedFile)) showToast(`Long paste attached as ${pastedFile.name}`);
         }}
         placeholder={imageMode ? "Describe the image you'd like" : placeholder}
         ref={field}
@@ -474,7 +526,7 @@ export function Composer({
       />
 
       <input
-        accept={ATTACHMENT_ACCEPT}
+        accept={attachmentAccept(visionAvailable)}
         aria-hidden="true"
         className="hidden"
         multiple
@@ -493,7 +545,13 @@ export function Composer({
           <IconButton
             className="rounded-[6px] before:rounded-[6px] active:scale-[0.96]"
             disabled={full}
-            label={full ? `Up to ${MAX_ATTACHMENTS} files per message` : "Attach files or pictures"}
+            label={
+              full
+                ? `Up to ${MAX_ATTACHMENTS} files per message`
+                : visionAvailable
+                  ? "Attach files or pictures"
+                  : "Attach files"
+            }
             onClick={() => picker.current?.click()}
             size="icon"
             tooltipSide="top"

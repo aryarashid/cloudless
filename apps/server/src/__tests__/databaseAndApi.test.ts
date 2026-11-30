@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, truncate, utimes, writeFile } from "node:fs/promises";
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatStreamEvent, HardwareProfile, ModelState, ServerEvent, SetupStatus } from "@cloudless/shared";
 import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
-import { createApiServer } from "../routes/api.js";
+import { createApiServer, createRuntimeScheduler, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, parseImageHeader } from "../routes/api.js";
 import { buildCapabilityGuidance } from "../runtime/agentTools.js";
 import { SYSTEM_GUIDANCE } from "../runtime/promptRouter.js";
 import { CloudlessDatabase } from "../storage/database.js";
@@ -86,8 +86,11 @@ let db: CloudlessDatabase;
 let paths: ReturnType<typeof resolveCloudlessPaths>;
 let server: ReturnType<typeof createApiServer> | undefined;
 let base: string;
+/** Sent as X-Cloudless-Token by request() when a test starts an authenticated server. */
+let requestToken: string | undefined;
 
 beforeEach(async () => {
+  requestToken = undefined;
   dataDir = await mkdtemp(join(tmpdir(), "cloudless-test-"));
   vi.stubEnv("CLOUDLESS_DATA_DIR", dataDir);
   paths = resolveCloudlessPaths();
@@ -161,6 +164,15 @@ describe("CloudlessDatabase", () => {
   });
 });
 
+const IMAGE_FIXTURES = {
+  png: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAAIGNIUk0AAHomAACAhAAA+gAAAIDoAAB1MAAA6mAAADqYAAAXcJy6UTwAAAADUExURf8AABniCTcAAAAHdElNRQfqCx4TNyV5fuqjAAAAJXRFWHRkYXRlOmNyZWF0ZQAyMDI2LTExLTMwVDE5OjU1OjM3KzAwOjAwWb5pHQAAACV0RVh0ZGF0ZTptb2RpZnkAMjAyNi0xMS0zMFQxOTo1NTozNyswMDowMCjj0aEAAAAodEVYdGRhdGU6dGltZXN0YW1wADIwMjYtMTEtMzBUMTk6NTU6MzcrMDA6MDB/9vB+AAAADElEQVQI12NgYGAAAAAEAAEnNCcKAAAAAElFTkSuQmCC",
+  baselineJpeg: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAACAAMDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABgj/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCdABykX//Z",
+  progressiveJpeg: "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wgARCAACAAMDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAAB//EABUBAQEAAAAAAAAAAAAAAAAAAAYI/9oADAMBAAIQAxAAAAE5C1T/AP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAQUCf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQMBAT8Bf//EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQIBAT8Bf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEABj8Cf//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAT8hf//aAAwDAQACAAMAAAAQ/wD/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAEDAQE/EH//xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oACAECAQE/EH//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EH//2Q==",
+  lossyWebp: "UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoDAAIAAgA0JaACdLoB+AADsAD+8MQL/yC5YXXI1/8gP+QH/ID/+PIAAAA=",
+  losslessWebp: "UklGRhwAAABXRUJQVlA4TA8AAAAvAkAAAAcQ/Y/+ByKi/wEA",
+  extendedWebp: "UklGRl4AAABXRUJQVlA4WAoAAAAQAAAAAgAAAQAAQUxQSAcAAAAAgICAgICAAFZQOCAwAAAA0AEAnQEqAwACAAIANCWgAnS6AfgAA7AA/vDEC/8guWF1yNf/ID/kB/yA//jyAAAA",
+};
+
 async function startApi(engine = fakeEngine(dataDir), extras: Pick<Parameters<typeof createApiServer>[0], "imageRuntime" | "storageManager" | "apiToken"> = {}) {
   const api = createApiServer({ db, paths, hardware, ...engine, ...extras });
   server = api;
@@ -176,7 +188,10 @@ async function startApi(engine = fakeEngine(dataDir), extras: Pick<Parameters<ty
 
 function request(path: string, method = "GET", body?: unknown) {
   return fetch(base + path, {
-    method, headers: body === undefined ? {} : { "content-type": "application/json" },
+    method, headers: {
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...(requestToken ? { "X-Cloudless-Token": requestToken } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(4000),
   });
 }
@@ -602,7 +617,8 @@ it("cancels a partial download left by a previous session before acknowledging t
 
 describe("v3 HTTP contracts", () => {
   it("links a workspace, inspects its files and git changes, then unlinks it", async () => {
-    await startApi();
+    requestToken = "workspace-token";
+    await startApi(undefined, { apiToken: requestToken });
     const repo = join(dataDir, "project");
     await mkdir(join(repo, "node_modules"), { recursive: true });
     await writeFile(join(repo, "node_modules", "ignored.txt"), "dependency");
@@ -646,6 +662,158 @@ describe("v3 HTTP contracts", () => {
     expect(await json(route, "POST", { path: null })).toMatchObject({ conversation: { workspacePath: null }, workspace: null });
     expect(db.getConversation(chat.id)?.workspacePath).toBeNull();
     expect((await request(route + "/tree")).status).toBe(409);
+
+    // S2: a folder swapped in at the same path after linking is refused, not followed.
+    await json(route, "POST", { path: repo });
+    await rename(repo, join(dataDir, "project-old"));
+    await mkdir(repo);
+    await writeFile(join(repo, "hello.txt"), "impostor\n");
+    const swapped = await request(route + "/file?path=hello.txt");
+    expect(swapped.status).toBe(409);
+    expect((await swapped.json()).error).toMatch(/replaced|Link it again/);
+    expect((await request(route + "/apply", "POST", { path: "hello.txt", content: "x" })).status).toBe(409);
+    expect(await readFile(join(repo, "hello.txt"), "utf8")).toBe("impostor\n");
+    // Linking again pins the new folder.
+    await json(route, "POST", { path: repo });
+    expect(await json(route + "/file?path=hello.txt")).toMatchObject({ content: "impostor\n" });
+  });
+
+  it("S8: refuses privileged host routes without a configured session token, but keeps the basics open", async () => {
+    await startApi();
+    const chat = db.createConversation(modelId);
+    for (const [path, method, body] of [
+      ["/api/devices", "GET", undefined],
+      ["/api/devices/boot", "POST", { deviceId: "x" }],
+      ["/api/preview/open", "POST", { url: "http://127.0.0.1:1" }],
+      ["/api/preview/snapshot", "POST", {}],
+      [`/api/conversations/${chat.id}/approvals/appr_1`, "POST", { decision: "allow" }],
+      [`/api/conversations/${chat.id}/workspace`, "POST", { path: dataDir }],
+      [`/api/conversations/${chat.id}/workspace/tree`, "GET", undefined],
+      [`/api/conversations/${chat.id}/workspace/apply`, "POST", { path: "a", content: "b" }],
+    ] as const) {
+      const response = await request(path, method, body);
+      expect(response.status, `${method} ${path}`).toBe(403);
+      expect((await response.json()).error).toBe(
+        "Privileged host actions require an authenticated Cloudless desktop session or CLOUDLESS_API_TOKEN.");
+    }
+    expect(db.getConversation(chat.id)?.workspacePath ?? null).toBeNull();
+    for (const path of ["/api/health", "/api/system", "/api/setup/status", "/api/models", "/api/conversations", "/api/settings",
+      `/api/conversations/${chat.id}`]) {
+      expect((await request(path)).status, path).toBe(200);
+    }
+    // Tokenless chat turns never offer host tools to the model.
+    const engine = fakeEngine(dataDir);
+    await server?.closeAll();
+    await startApi(engine);
+    db.updateConversation(chat.id, { workspacePath: await realpath(dataDir) });
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "List my files" }));
+    const tools = (engine.stream.mock.calls[0]?.[0].tools ?? []).map((tool) => tool.function.name);
+    expect(tools.some((name) => name.startsWith("workspace_") || name.startsWith("browser_") || name.startsWith("device_"))).toBe(false);
+
+    // With the token, the same routes are reachable.
+    await server?.closeAll();
+    requestToken = "privileged-token";
+    await startApi(undefined, { apiToken: requestToken });
+    expect((await request(`/api/conversations/${chat.id}/approvals/appr_1`, "POST", { decision: "allow" })).status).toBe(404);
+  });
+
+  it("S14: reads real dimensions from PNG, JPEG (baseline and progressive) and WebP (VP8, VP8L, VP8X)", () => {
+    const fixtures: Array<[string, string, string]> = [
+      ["image/png", "png", IMAGE_FIXTURES.png],
+      ["image/jpeg", "baseline", IMAGE_FIXTURES.baselineJpeg],
+      ["image/jpeg", "progressive", IMAGE_FIXTURES.progressiveJpeg],
+      ["image/webp", "VP8", IMAGE_FIXTURES.lossyWebp],
+      ["image/webp", "VP8L", IMAGE_FIXTURES.losslessWebp],
+      ["image/webp", "VP8X", IMAGE_FIXTURES.extendedWebp],
+    ];
+    for (const [mime, label, base64] of fixtures) {
+      expect(parseImageHeader(Buffer.from(base64, "base64")), label).toEqual({ mime, width: 3, height: 2 });
+    }
+    expect(parseImageHeader(Buffer.from("not an image"))).toBeNull();
+    expect(parseImageHeader(Buffer.from(IMAGE_FIXTURES.png, "base64").subarray(0, 20))).toBeNull();
+    expect(parseImageHeader(Buffer.from(IMAGE_FIXTURES.baselineJpeg, "base64").subarray(0, 40))).toBeNull();
+  });
+
+  it("S14/S22: rejects images with lying labels or huge dimensions, and refuses images when vision is unavailable", async () => {
+    const png = Buffer.from(IMAGE_FIXTURES.png, "base64");
+    const sized = (width: number, height: number) => {
+      const copy = Buffer.from(png);
+      copy.writeUInt32BE(width, 16);
+      copy.writeUInt32BE(height, 20);
+      return copy;
+    };
+    const engine = fakeEngine(dataDir);
+    const visionRuntime = Object.assign(engine.runtime, { supportsVision: () => true });
+    await startApi({ ...engine, runtime: visionRuntime });
+    expect((await json("/api/system")).visionAvailable).toBe(true);
+    const chat = db.createConversation(modelId);
+    const send = (dataUrl: string) => request(`/api/conversations/${chat.id}/messages`, "POST", {
+      content: "What is this?", attachments: [{ name: "a.png", kind: "image", dataUrl }],
+    });
+    const asPng = (bytes: Buffer) => `data:image/png;base64,${bytes.toString("base64")}`;
+    const lying = await send(`data:image/png;base64,${IMAGE_FIXTURES.baselineJpeg}`);
+    expect(lying.status).toBe(400);
+    expect((await lying.json()).error).toMatch(/damaged|claims/);
+    expect((await send(asPng(Buffer.from("garbage")))).status).toBe(400);
+    expect((await send(asPng(sized(MAX_IMAGE_SIDE + 1, 1)))).status).toBe(400);
+    expect((await send(asPng(sized(4096, 4000)))).status).toBe(400);
+    expect(4096 * 4000).toBeGreaterThan(MAX_IMAGE_PIXELS);
+    expect(db.listMessages(chat.id)).toEqual([]);
+
+    await server?.closeAll();
+    await startApi(fakeEngine(dataDir));
+    expect((await json("/api/system")).visionAvailable).toBe(false);
+    const refused = await send(asPng(png));
+    expect(refused.status).toBe(422);
+    expect((await refused.json()).error).toBe(
+      "The active local model does not support image vision yet. Attach text, code, PDF, Word, or Excel files instead.");
+    expect(db.listMessages(chat.id)).toEqual([]);
+  });
+
+  it("S9: keeps the visual frame cache under its total byte budget by evicting the oldest frames", async () => {
+    requestToken = "frame-budget-token";
+    await startApi(undefined, { apiToken: requestToken });
+    const html = `<p>${"x".repeat(2 * 1024 * 1024 - 64)}</p>`;
+    const urls: string[] = [];
+    for (let i = 0; i < 9; i++) {
+      const response = await request("/api/visual-frame", "POST", { html });
+      expect(response.status).toBe(201);
+      urls.push((await response.json()).url);
+    }
+    // Nine ~2 MiB frames exceed 16 MiB, so the first is gone and the latest remains.
+    expect((await fetch(base + urls[0]!)).status).toBe(404);
+    expect((await fetch(base + urls[8]!)).status).toBe(200);
+  });
+
+  it("S15: storage hygiene never treats stored image attachments as orphans", async () => {
+    const engine = fakeEngine(dataDir);
+    const storage = new StorageManager(paths, hardware, { modelManager: engine.modelManager });
+    const dir = join(paths.imagesDir, "attachments");
+    await mkdir(dir, { recursive: true });
+    const file = join(dir, `attach_${"a".repeat(32)}.png`);
+    await writeFile(file, Buffer.from(IMAGE_FIXTURES.png, "base64"));
+    const old = new Date(Date.now() - 30 * 24 * 3600_000);
+    await utimes(file, old, old);
+    for (const aggressive of [false, true]) {
+      await storage.runHygiene({ aggressive, referencedImageIds: new Set(), budgetGB: 0, autoCleanupEnabled: true });
+    }
+    expect((await stat(file)).isFile()).toBe(true);
+  });
+
+  it("S16: the shared runtime scheduler runs jobs one at a time, in order, and survives failures", async () => {
+    const schedule = createRuntimeScheduler();
+    const order: string[] = [];
+    let release!: () => void;
+    const first = schedule(async () => { order.push("a:start"); await new Promise<void>((r) => { release = r; }); order.push("a:end"); });
+    const failing = schedule(async () => { order.push("b"); throw new Error("boom"); });
+    const third = schedule(async () => { order.push("c"); return 3; });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(order).toEqual(["a:start"]);
+    release();
+    await first;
+    await expect(failing).rejects.toThrow("boom");
+    expect(await third).toBe(3);
+    expect(order).toEqual(["a:start", "a:end", "b", "c"]);
   });
 
   it.each(["sqlite", "json"])("streams, serves and cleans up generated images with %s persistence", async (backend) => {

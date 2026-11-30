@@ -17,7 +17,7 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/
 import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
 import { Spinner } from "~/components/ui/spinner";
-import { formatFileSize, isImageAttachment } from "~/lib/attachments";
+import { attachmentPictureSrc, formatFileSize } from "~/lib/attachments";
 import type { ApprovalDecision, StreamState, TurnNotes } from "~/lib/chatStore";
 import { cn, copyText, isMac } from "~/lib/utils";
 
@@ -151,9 +151,15 @@ function ReasoningBlock({
 // ──────────────────────────────── User message ────────────────────────────────
 
 function AttachmentPills({ files }: { files: readonly ChatAttachment[] }) {
-  // A picture is shown as itself. One that came back without its pixels is listed by name instead.
-  const pictures = files.filter(isImageAttachment);
-  const rest = files.filter((file) => !isImageAttachment(file));
+  // A picture is shown as itself: from its own pixels when it was just sent, or from the copy this
+  // app kept when the conversation is opened again. One with neither is listed by name instead.
+  const [lost, setLost] = useState<readonly string[]>([]);
+  const shown = files.map((file) => {
+    const src = attachmentPictureSrc(file);
+    return src && !lost.includes(src) ? src : null;
+  });
+  const pictures = files.flatMap((file, index) => (shown[index] ? [{ file, src: shown[index] }] : []));
+  const rest = files.filter((_file, index) => !shown[index]);
   return (
     <>
       {pictures.length > 0 && (
@@ -161,7 +167,7 @@ function AttachmentPills({ files }: { files: readonly ChatAttachment[] }) {
           aria-label="Attached pictures"
           className="mb-1.5 flex max-w-[min(85%,36rem)] flex-wrap justify-end gap-1.5"
         >
-          {pictures.map((file, index) => (
+          {pictures.map(({ file, src }, index) => (
             <li className="min-w-0" key={`${index}:${file.name}`}>
               <img
                 alt={file.name}
@@ -171,7 +177,9 @@ function AttachmentPills({ files }: { files: readonly ChatAttachment[] }) {
                 )}
                 decoding="async"
                 draggable={false}
-                src={file.dataUrl}
+                // A kept copy can have been cleared away since. The file is then listed by name.
+                onError={() => setLost((current) => (current.includes(src) ? current : [...current, src]))}
+                src={src}
                 title={file.name}
               />
             </li>

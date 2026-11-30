@@ -10,7 +10,7 @@ import type {
 } from "@cloudless/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { api, subscribeToEvents } from "./api";
+import { api, readVisionAvailable, subscribeToEvents } from "./api";
 import { showError } from "./toast";
 import { errorMessage } from "./utils";
 
@@ -342,3 +342,31 @@ export function useCloudless() {
 }
 
 export type CloudlessData = ReturnType<typeof useCloudless>;
+
+/**
+ * Whether the model in use can look at pictures. False until the server says otherwise, so a
+ * picture is never attached for a model that would not see it. Asked again when a different model
+ * loads and when the link to the server comes back, since either can change the answer. The
+ * server answers for the engine that is actually loaded, and a model can load in the middle of a
+ * reply, so `revision` lets the caller ask again whenever a reply starts or ends.
+ */
+export function useVisionAvailable(
+  activeModelId: string | null | undefined,
+  online: boolean,
+  revision: number | string = 0,
+): boolean {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    if (!online) return;
+    const controller = new AbortController();
+    api
+      .getSystem(controller.signal)
+      .then((system) => setAvailable(readVisionAvailable(system)))
+      .catch(() => {
+        // Unknown is treated as no: text, code and documents still work.
+        if (!controller.signal.aborted) setAvailable(false);
+      });
+    return () => controller.abort();
+  }, [activeModelId, online, revision]);
+  return available;
+}

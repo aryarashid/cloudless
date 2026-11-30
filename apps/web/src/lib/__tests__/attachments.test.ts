@@ -1,7 +1,10 @@
 import type { ChatAttachment } from "@cloudless/shared";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ATTACHMENT_ACCEPT,
+  attachmentAccept,
+  attachmentPictureSrc,
   bytesToBase64,
   isImageAttachment,
   MAX_ATTACHMENT_BYTES,
@@ -9,14 +12,59 @@ import {
   MAX_DOCUMENT_BYTES,
   MAX_IMAGE_BYTES,
   MAX_IMAGE_TOTAL_BYTES,
+  mergeAttachments,
+  mergeProblems,
   readAttachments,
+  readImageDimensions,
   sniffImageType,
+  VISION_UNAVAILABLE_NOTICE,
   type DocumentExtractor,
 } from "../attachments";
+import {
+  addDraftAttachments,
+  beginDraftRead,
+  draftReadsInFlight,
+  loadDraftAttachments,
+  resetDraftStoreForTests,
+} from "../draftStore";
 
-const PNG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-const JPEG = [0xff, 0xd8, 0xff, 0xe0];
-const WEBP = [0x52, 0x49, 0x46, 0x46, 0x24, 0, 0, 0, 0x57, 0x45, 0x42, 0x50];
+const ascii = (text: string) => [...text].map((character) => character.charCodeAt(0));
+const be16 = (value: number) => [(value >> 8) & 0xff, value & 0xff];
+const be32 = (value: number) => [(value >>> 24) & 0xff, (value >>> 16) & 0xff, (value >>> 8) & 0xff, value & 0xff];
+const le16 = (value: number) => [value & 0xff, (value >> 8) & 0xff];
+const le24 = (value: number) => [value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff];
+const le32 = (value: number) => [...le16(value & 0xffff), ...le16((value >>> 16) & 0xffff)];
+
+/** The start of a PNG: its signature and the IHDR chunk that says how large the picture is. */
+const png = (width: number, height: number) => [
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  ...be32(13), ...ascii("IHDR"), ...be32(width), ...be32(height), 8, 6, 0, 0, 0,
+];
+
+/** The start of a JPEG. `before` stands in for the notes a camera writes ahead of the frame header. */
+const jpeg = (width: number, height: number, { marker = 0xc0, before = [] as number[] } = {}) => [
+  0xff, 0xd8,
+  0xff, 0xe0, ...be16(16), ...ascii("JFIF"), 0, 1, 1, 0, 0, 1, 0, 1, 0, 0,
+  ...before,
+  0xff, marker, ...be16(17), 8, ...be16(height), ...be16(width), 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1,
+];
+
+const riff = (chunk: string, data: number[]) => [
+  ...ascii("RIFF"), ...le32(4 + 8 + data.length), ...ascii("WEBP"), ...ascii(chunk), ...le32(data.length), ...data,
+];
+/** The three ways a WebP states its size: lossy, lossless and extended. */
+const webp = (width: number, height: number) =>
+  riff("VP8 ", [0x10, 0, 0, 0x9d, 0x01, 0x2a, ...le16(width), ...le16(height)]);
+const webpLossless = (width: number, height: number) => {
+  const packed = (width - 1) | ((height - 1) << 14);
+  return riff("VP8L", [0x2f, ...le32(packed)]);
+};
+const webpExtended = (width: number, height: number) =>
+  riff("VP8X", [0, 0, 0, 0, ...le24(width - 1), ...le24(height - 1)]);
+
+const PNG = png(640, 480);
+const JPEG = jpeg(640, 480);
+const WEBP = webp(640, 480);
 
 /** A file of `size` bytes that starts with the given signature. */
 function file(name: string, type: string, signature: readonly number[], size = signature.length): File {
@@ -66,6 +114,7 @@ describe("image attachments", () => {
       "“clip.gif” isn't a picture Cloudless can look at. It reads PNG, JPEG and WebP images.",
     ]);
     expect(sniffImageType(new Uint8Array([1, 2, 3]))).toBeNull();
+    expect(sniffImageType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe("image/png");
   });
 
   it("allows pictures up to 2 MB, well past the limit for text files", async () => {
@@ -103,7 +152,9 @@ describe("image attachments", () => {
     const again = await readAttachments([shot], first.attachments, { extract: never });
     expect(again).toEqual({ attachments: [], problems: [] });
 
-    const many = Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, index) => file(`p${index}.png`, "image/png", PNG, 16 + index));
+    const many = Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, index) =>
+      file(`p${index}.png`, "image/png", PNG, PNG.length + index),
+    );
     const result = await readAttachments(many, [], { extract: never });
     expect(result.attachments).toHaveLength(MAX_ATTACHMENTS);
     expect(result.problems).toEqual([`You can attach up to ${MAX_ATTACHMENTS} files to a message.`]);
@@ -179,5 +230,341 @@ describe("document attachments", () => {
     expect(attachments).toHaveLength(1);
     expect(attachments[0]?.size).toBe(MAX_ATTACHMENT_BYTES);
     expect(attachments[0]?.content).toBe("é".repeat(MAX_ATTACHMENT_BYTES / 2));
+  });
+});
+
+describe("a picture's size, read before it is opened", () => {
+  const dimensions = (bytes: number[]) => readImageDimensions(new Uint8Array(bytes));
+
+  it("reads the width and height from PNG, JPEG and WebP headers", () => {
+    expect(dimensions(png(1920, 1080))).toEqual({ width: 1920, height: 1080 });
+    expect(dimensions(jpeg(4032, 3024))).toEqual({ width: 4032, height: 3024 });
+    // A progressive JPEG keeps its size in a different kind of frame header.
+    expect(dimensions(jpeg(800, 600, { marker: 0xc2 }))).toEqual({ width: 800, height: 600 });
+    expect(dimensions(webp(1280, 720))).toEqual({ width: 1280, height: 720 });
+    expect(dimensions(webpLossless(4000, 3000))).toEqual({ width: 4000, height: 3000 });
+    expect(dimensions(webpExtended(16000, 9000))).toEqual({ width: 16000, height: 9000 });
+  });
+
+  it("finds a JPEG's frame header behind long notes, fill bytes and markers that stand alone", () => {
+    const exif = [0xff, 0xe1, ...be16(65535), ...new Array<number>(65533).fill(0x41)];
+    const profile = [0xff, 0xe2, ...be16(4002), ...new Array<number>(4000).fill(0xff)];
+    const restart = [0xff, 0xff, 0xff, 0xd0];
+    expect(dimensions(jpeg(3000, 2000, { before: [...exif, ...profile, ...restart] }))).toEqual({
+      width: 3000,
+      height: 2000,
+    });
+  });
+
+  it("gives no size for a header that is cut short, damaged or of a kind a browser cannot show", () => {
+    expect(dimensions(png(640, 480).slice(0, 20))).toBeNull();
+    // The first chunk must be IHDR, thirteen bytes long.
+    expect(dimensions([...png(640, 480).slice(0, 12), ...ascii("tEXt"), ...be32(640), ...be32(480)])).toBeNull();
+    expect(dimensions(png(0, 480))).toBeNull();
+    // The picture data begins before any frame header.
+    expect(dimensions([0xff, 0xd8, 0xff, 0xda, ...be16(8), 0, 0, 0, 0, 0, 0])).toBeNull();
+    expect(dimensions(jpeg(640, 480).slice(0, 24))).toBeNull();
+    // A segment that claims to be shorter than its own length field.
+    expect(dimensions([0xff, 0xd8, 0xff, 0xe0, 0, 1, 0xff, 0xc0, ...be16(17), 8, 0, 9, 0, 9])).toBeNull();
+    // Lossless JPEG, which no browser decodes.
+    expect(dimensions(jpeg(640, 480, { marker: 0xc3 }))).toBeNull();
+    expect(dimensions(jpeg(640, 0))).toBeNull();
+    // A lossy WebP without its start code, and chunks that end too soon.
+    expect(dimensions(riff("VP8 ", [0x10, 0, 0, 0, 0, 0, ...le16(640), ...le16(480)]))).toBeNull();
+    expect(dimensions(webpLossless(640, 480).slice(0, 23))).toBeNull();
+    expect(dimensions(riff("ALPH", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))).toBeNull();
+    expect(dimensions([1, 2, 3])).toBeNull();
+  });
+});
+
+describe("pictures that would be unsafe to open", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Stands in for the browser's decoder and canvas, and counts what is handed to them. */
+  function stubDecoder() {
+    const decode = vi.fn(async () => ({ width: 3000, height: 2000, close: () => undefined }));
+    const shrunk = new Blob([new Uint8Array(jpeg(1600, 1067))], { type: "image/jpeg" });
+    vi.stubGlobal("createImageBitmap", decode);
+    vi.stubGlobal("document", {
+      createElement: () => ({
+        width: 0,
+        height: 0,
+        getContext: () => ({ drawImage: () => undefined }),
+        toBlob: (done: (blob: Blob) => void) => done(shrunk),
+      }),
+    });
+    return decode;
+  }
+
+  it("turns away a small file that claims an enormous picture, without ever decoding it", async () => {
+    const decode = stubDecoder();
+    const bombs = [
+      file("bomb.png", "image/png", png(20000, 20000)),
+      file("wide.png", "image/png", png(8193, 10)),
+      // Each side is allowed, but together they are more pixels than is safe.
+      file("dense.jpg", "image/jpeg", jpeg(8000, 6000)),
+      // Over 2 MB, so it would have gone straight to the decoder to be shrunk.
+      file("heavy.webp", "image/webp", webpExtended(16000, 16000), MAX_IMAGE_BYTES + 1),
+    ];
+    const { attachments, problems } = await readAttachments(bombs, [], { extract: never });
+    expect(attachments).toEqual([]);
+    expect(problems).toEqual([
+      "“bomb.png” is 20,000 × 20,000 pixels, which is too large to open safely. Try a smaller picture.",
+      "“wide.png” is 8,193 × 10 pixels, which is too large to open safely. Try a smaller picture.",
+      "“dense.jpg” is 8,000 × 6,000 pixels, which is too large to open safely. Try a smaller picture.",
+      "“heavy.webp” is 16,000 × 16,000 pixels, which is too large to open safely. Try a smaller picture.",
+    ]);
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it("turns away a picture whose header cannot be read, however small the file", async () => {
+    const decode = stubDecoder();
+    const damaged = [
+      file("cut.png", "image/png", png(640, 480).slice(0, 16)),
+      file("empty.jpg", "image/jpeg", [0xff, 0xd8, 0xff, 0xd9]),
+      file("heavy.jpg", "image/jpeg", [0xff, 0xd8, 0xff, 0xd9], MAX_IMAGE_BYTES + 1),
+    ];
+    const { attachments, problems } = await readAttachments(damaged, [], { extract: never });
+    expect(attachments).toEqual([]);
+    expect(problems).toEqual([
+      "“cut.png” looks damaged, so its size couldn't be read. Try saving it again as a PNG or JPEG.",
+      "“empty.jpg” looks damaged, so its size couldn't be read. Try saving it again as a PNG or JPEG.",
+      "“heavy.jpg” looks damaged, so its size couldn't be read. Try saving it again as a PNG or JPEG.",
+    ]);
+    expect(decode).not.toHaveBeenCalled();
+  });
+
+  it("keeps a picture as it is only up to 4096 pixels a side and 16 million in all", async () => {
+    // No decoder here, as in the tests above, so a picture that needs shrinking is turned away.
+    const { attachments, problems } = await readAttachments(
+      [
+        file("fits.png", "image/png", png(4096, 3906)),
+        file("tall.png", "image/png", png(100, 4097)),
+        file("square.png", "image/png", png(4096, 4096)),
+      ],
+      [],
+      { extract: never },
+    );
+    expect(attachments.map((entry) => entry.name)).toEqual(["fits.png"]);
+    expect(problems).toEqual([
+      "“tall.png” is 100 × 4,097 pixels, which is too large to send. Try a picture under 4,096 pixels on its longest side.",
+      "“square.png” is 4,096 × 4,096 pixels, which is too large to send. Try a picture under 4,096 pixels on its longest side.",
+    ]);
+  });
+
+  it("shrinks a picture that is safe to open but too large to send, by bytes or by pixels", async () => {
+    const decode = stubDecoder();
+    const { attachments, problems } = await readAttachments(
+      [
+        file("retina.png", "image/png", png(3000, 2000), MAX_IMAGE_BYTES + 1),
+        file("panorama.jpg", "image/jpeg", jpeg(6000, 2000)),
+      ],
+      [],
+      { extract: never },
+    );
+    expect(problems).toEqual([]);
+    expect(decode).toHaveBeenCalledTimes(2);
+    expect(attachments.map((entry) => [entry.name, entry.mimeType, entry.size])).toEqual([
+      ["retina.png", "image/jpeg", jpeg(1600, 1067).length],
+      ["panorama.jpg", "image/jpeg", jpeg(1600, 1067).length],
+    ]);
+  });
+});
+
+describe("a model that cannot look at pictures", () => {
+  it("says so plainly and attaches nothing it could not see, while files it reads still attach", async () => {
+    const extract = vi.fn<DocumentExtractor>(async ({ name }) => ({
+      name, size: 0, content: `Text of ${name}`, kind: "document", mimeType: "text/plain",
+    }));
+    const opened = vi.fn();
+    const shot = file("shot.png", "image/png", PNG);
+    shot.arrayBuffer = () => {
+      opened();
+      return Promise.resolve(new ArrayBuffer(0));
+    };
+    const { attachments, problems } = await readAttachments(
+      [
+        shot,
+        new File(["# Notes"], "notes.md", { type: "text/markdown" }),
+        file("photo.jpg", "", JPEG),
+        new File(["const a = 1;"], "main.ts"),
+        new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], "report.pdf", { type: "application/pdf" }),
+        new File([new Uint8Array([0x50, 0x4b, 3, 4])], "letter.docx"),
+        new File([new Uint8Array([0x50, 0x4b, 3, 4])], "budget.xlsx"),
+      ],
+      [],
+      { extract, visionAvailable: false },
+    );
+    expect(attachments.map((entry) => entry.name)).toEqual(["notes.md", "main.ts", "report.pdf", "letter.docx", "budget.xlsx"]);
+    expect(attachments.some(isImageAttachment)).toBe(false);
+    // Said once, however many pictures were dropped, and without opening any of them.
+    expect(problems).toEqual([VISION_UNAVAILABLE_NOTICE]);
+    expect(opened).not.toHaveBeenCalled();
+    expect(VISION_UNAVAILABLE_NOTICE).toBe(
+      "Local models here read text, code, PDF, Word, and Excel files. Image vision isn't supported by the active model yet.",
+    );
+  });
+
+  it("does not let pictures use up the room that readable files need", async () => {
+    const pictures = Array.from({ length: MAX_ATTACHMENTS }, (_, index) => file(`p${index}.png`, "image/png", PNG));
+    const { attachments, problems } = await readAttachments(
+      [...pictures, new File(["hello"], "notes.txt", { type: "text/plain" })],
+      [],
+      { extract: never, visionAvailable: false },
+    );
+    expect(attachments.map((entry) => entry.name)).toEqual(["notes.txt"]);
+    expect(problems).toEqual([VISION_UNAVAILABLE_NOTICE]);
+  });
+
+  it("attaches pictures when the model can see them, which is what a caller gets by default", async () => {
+    const seen = await readAttachments([file("shot.png", "image/png", PNG)], [], { extract: never, visionAvailable: true });
+    expect(seen.attachments.map((entry) => entry.kind)).toEqual(["image"]);
+    expect(seen.problems).toEqual([]);
+  });
+
+  it("offers text, code and documents in the file picker, and pictures only when they can be seen", () => {
+    const readable = attachmentAccept(false).split(",");
+    for (const kind of ["text/*", ".pdf", ".docx", ".xlsx", ".txt", ".md", ".ts", ".py"]) expect(readable).toContain(kind);
+    for (const kind of ["image/png", "image/jpeg", "image/webp", ".png", ".jpg", ".jpeg", ".webp"]) {
+      expect(readable).not.toContain(kind);
+    }
+    expect(attachmentAccept(true)).toBe(ATTACHMENT_ACCEPT);
+    for (const kind of [...readable, "image/png", ".webp"]) expect(ATTACHMENT_ACCEPT.split(",")).toContain(kind);
+  });
+});
+
+describe("showing a sent picture", () => {
+  const picture: ChatAttachment = { name: "shot.png", size: 4, content: "", kind: "image", mimeType: "image/png" };
+
+  it("uses its own pixels when it has them, and the copy this app kept when it does not", () => {
+    expect(attachmentPictureSrc({ ...picture, dataUrl: "data:image/png;base64,AAAA" })).toBe("data:image/png;base64,AAAA");
+    expect(attachmentPictureSrc({ ...picture, imageUrl: "/api/images/att_1" })).toBe("/api/images/att_1");
+    expect(
+      attachmentPictureSrc({ ...picture, dataUrl: "data:image/png;base64,AAAA", imageUrl: "/api/images/att_1" }),
+    ).toBe("data:image/png;base64,AAAA");
+    // A saved picture is shown, but it is not one the model is being sent again.
+    expect(isImageAttachment({ ...picture, imageUrl: "/api/images/att_1" })).toBe(false);
+  });
+
+  it("shows nothing from an address that is not this app's picture store", () => {
+    expect(attachmentPictureSrc(picture)).toBeNull();
+    expect(attachmentPictureSrc({ ...picture, imageUrl: "https://example.com/api/images/a.png" })).toBeNull();
+    expect(attachmentPictureSrc({ ...picture, imageUrl: "/api/images/../settings" })).toBeNull();
+    expect(attachmentPictureSrc({ ...picture, imageUrl: "/api/files/att_1" })).toBeNull();
+    expect(attachmentPictureSrc({ ...picture, dataUrl: "data:text/html;base64,AAAA" })).toBeNull();
+    expect(attachmentPictureSrc({ name: "a.txt", size: 1, content: "a", imageUrl: "/api/images/att_1" })).toBeNull();
+  });
+});
+
+describe("joining files onto a message", () => {
+  const text = (name: string, content: string): ChatAttachment => ({ name, size: content.length, content });
+  const picture = (name: string, size: number, pixels = "AAAA"): ChatAttachment => ({
+    name, size, content: "", kind: "image", mimeType: "image/png", dataUrl: `data:image/png;base64,${pixels}`,
+  });
+
+  it("keeps two different files that share a name and a size, and skips a true repeat", () => {
+    const first = text("notes.txt", "abc");
+    const other = text("notes.txt", "xyz");
+    expect(mergeAttachments([first], [other, { ...first }]).attachments).toEqual([first, other]);
+
+    const shot = picture("shot.png", 4, "AAAA");
+    const retake = picture("shot.png", 4, "BBBB");
+    expect(mergeAttachments([shot], [retake, { ...shot }]).attachments).toEqual([shot, retake]);
+    // The same name, size and text, but one is a document and one a plain file.
+    expect(mergeAttachments([first], [{ ...first, kind: "document", mimeType: "text/plain" }]).attachments).toHaveLength(2);
+  });
+
+  it("stops at five files and at the total the pictures on one message may add up to", () => {
+    const five = ["a", "b", "c", "d", "e"].map((name) => text(`${name}.txt`, name));
+    const sixth = text("f.txt", "f");
+    const full = mergeAttachments(five.slice(0, 3), [...five.slice(3), sixth]);
+    expect(full.attachments).toEqual(five);
+    expect(full.overCount).toEqual([sixth]);
+    expect(mergeProblems(full)).toEqual([`A message carries up to ${MAX_ATTACHMENTS} files, so “f.txt” was left off.`]);
+
+    const heavy = [1, 2, 3].map((index) => picture(`p${index}.png`, MAX_IMAGE_BYTES, `P${index}`));
+    const more = [4, 5].map((index) => picture(`p${index}.png`, MAX_IMAGE_BYTES, `P${index}`));
+    const small = text("notes.txt", "still fits");
+    const merged = mergeAttachments(heavy, [...more, small]);
+    // The fourth picture fills the budget, the fifth is over it, and a text file is not counted in it.
+    expect(merged.attachments.map((entry) => entry.name)).toEqual(["p1.png", "p2.png", "p3.png", "p4.png", "notes.txt"]);
+    expect(merged.overBytes.map((entry) => entry.name)).toEqual(["p5.png"]);
+    expect(mergeProblems(merged)).toEqual([
+      "The pictures on one message can add up to about 8 MB, so “p5.png” was left off.",
+    ]);
+    const total = merged.attachments.reduce((sum, entry) => sum + (isImageAttachment(entry) ? entry.size : 0), 0);
+    expect(total).toBeLessThanOrEqual(MAX_IMAGE_TOTAL_BYTES);
+    expect(mergeProblems(mergeAttachments([], [small]))).toEqual([]);
+  });
+});
+
+describe("files read at the same time", () => {
+  afterEach(() => resetDraftStoreForTests());
+  const key = "draft-race";
+  /** What the message box does when a read finishes: add to whatever is attached at that moment. */
+  const commit = (added: ChatAttachment[]) => addDraftAttachments(key, added).problems;
+
+  it("keeps both batches when two reads that began together finish in either order", async () => {
+    const empty = loadDraftAttachments(key);
+    // Both reads start from the same, empty list, as two quick drops do.
+    const slow = readAttachments([new File(["one"], "one.txt"), new File(["two"], "two.txt")], empty, { extract: never });
+    const fast = readAttachments([new File(["three"], "three.txt")], empty, { extract: never });
+    expect(commit((await fast).attachments)).toEqual([]);
+    expect(commit((await slow).attachments)).toEqual([]);
+    expect(loadDraftAttachments(key).map((entry) => entry.name)).toEqual(["three.txt", "one.txt", "two.txt"]);
+  });
+
+  it("checks the file count and the picture total again when each read lands", async () => {
+    const empty = loadDraftAttachments(key);
+    const batch = (prefix: string) =>
+      [1, 2, 3].map((index) => file(`${prefix}${index}.png`, "image/png", png(100 + index, prefix.length), MAX_IMAGE_BYTES));
+    // Each batch fits on its own: three pictures, 6 MB. Together they are six files and 12 MB.
+    const first = await readAttachments(batch("a"), empty, { extract: never });
+    const second = await readAttachments(batch("bb"), empty, { extract: never });
+    expect(first.problems).toEqual([]);
+    expect(second.problems).toEqual([]);
+
+    expect(commit(first.attachments)).toEqual([]);
+    expect(commit(second.attachments)).toEqual([
+      "The pictures on one message can add up to about 8 MB, so 2 files were left off.",
+    ]);
+    const attached = loadDraftAttachments(key);
+    expect(attached.map((entry) => entry.name)).toEqual(["a1.png", "a2.png", "a3.png", "bb1.png"]);
+    expect(attached.length).toBeLessThanOrEqual(MAX_ATTACHMENTS);
+    expect(attached.reduce((sum, entry) => sum + entry.size, 0)).toBeLessThanOrEqual(MAX_IMAGE_TOTAL_BYTES);
+
+    // Text files are held to the count alone.
+    const notes = ["x", "y"].map((name) => ({ name: `${name}.txt`, size: 1, content: name }));
+    expect(commit(notes)).toEqual([`A message carries up to ${MAX_ATTACHMENTS} files, so “y.txt” was left off.`]);
+    expect(loadDraftAttachments(key)).toHaveLength(MAX_ATTACHMENTS);
+  });
+
+  it("puts a message brought back for editing ahead of what was typed since", () => {
+    const typed = { name: "new.txt", size: 3, content: "new" };
+    const waiting = ["a", "b", "c", "d", "e"].map((name) => ({ name: `${name}.txt`, size: 1, content: name }));
+    commit([typed]);
+    const { attachments, problems } = addDraftAttachments(key, waiting, { first: true });
+    // The waiting message is kept whole. It is the newer file that finds no room.
+    expect(attachments).toEqual(waiting);
+    expect(problems).toEqual([`A message carries up to ${MAX_ATTACHMENTS} files, so “new.txt” was left off.`]);
+    expect(loadDraftAttachments(key)).toEqual(waiting);
+  });
+
+  it("holds a draft back while any of its files is still being read", () => {
+    expect(draftReadsInFlight(key)).toBe(0);
+    const pictures = beginDraftRead(key, 2);
+    const document = beginDraftRead(key, 1);
+    const elsewhere = beginDraftRead("another-chat", 1);
+    expect(draftReadsInFlight(key)).toBe(3);
+
+    // They finish out of order, and a read that reports twice is counted once.
+    document();
+    document();
+    expect(draftReadsInFlight(key)).toBe(2);
+    pictures();
+    expect(draftReadsInFlight(key)).toBe(0);
+    expect(draftReadsInFlight("another-chat")).toBe(1);
+    elsewhere();
+    expect(draftReadsInFlight("another-chat")).toBe(0);
   });
 });

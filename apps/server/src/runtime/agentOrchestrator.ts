@@ -94,18 +94,43 @@ export function groupMessages(messages: readonly ChatCompletionInputMessage[]): 
   return groups;
 }
 
+/** Replaces a completed tool call's arguments with a short, still valid JSON placeholder. */
+function compactToolCallArguments(message: ChatCompletionInputMessage): ChatCompletionInputMessage {
+  if (message.role !== "assistant" || !message.tool_calls?.length) return message;
+  return {
+    ...message,
+    tool_calls: message.tool_calls.map((call) => call.function.arguments.length <= 200 ? call : {
+      ...call,
+      function: {
+        ...call.function,
+        arguments: JSON.stringify({
+          _compacted: `Arguments (${call.function.arguments.length} characters) were removed to fit the context window. The call already ran; see its result.`,
+        }),
+      },
+    }),
+  };
+}
+
+/** Drops image parts from a message, leaving the text and a short note per image. */
+function withoutImages(message: ChatCompletionInputMessage): ChatCompletionInputMessage {
+  return Array.isArray(message.content) ? { ...message, content: contentText(message.content) } : message;
+}
+
 /**
  * Keeps the system prompt, the whole active exchange (latest user message and every tool round
  * after it), then as many earlier groups as fit, newest first. Every tool result is capped at
  * 16 KB first; if the active exchange still does not fit, older tool results in it shrink and
- * then the user message is clamped. The user request and the live tool exchange are never dropped.
+ * then the user message is clamped. If it is still over (for example a huge write_file call's
+ * arguments), completed tool-call arguments are compacted, then the oldest completed
+ * assistant+tool groups are dropped together, then the system prompt is clamped. The result
+ * always fits the budget and never contains an orphaned tool result.
  */
 export function trimMessagesToContext(
   messages: ChatCompletionInputMessage[],
   contextLength: number,
 ): ChatCompletionInputMessage[] {
   const budget = Math.max(1024, Math.floor(contextLength * 0.75));
-  const system = messages[0]?.role === "system" ? messages[0] : undefined;
+  let system = messages[0]?.role === "system" ? messages[0] : undefined;
   const body = (system ? messages.slice(1) : messages).map((message) =>
     message.role === "tool" && typeof message.content === "string"
       ? { ...message, content: capToolResult(message.content) }
@@ -116,7 +141,7 @@ export function trimMessagesToContext(
   const active = groupMessages(body.slice(activeStart)).flat();
   const earlier = groupMessages(body.slice(0, activeStart));
 
-  const systemCost = system ? messageTokenCost(system) : 0;
+  let systemCost = system ? messageTokenCost(system) : 0;
   const cost = (list: readonly ChatCompletionInputMessage[]) => list.reduce((sum, m) => sum + messageTokenCost(m), 0);
 
   let activeCost = cost(active);
@@ -140,6 +165,40 @@ export function trimMessagesToContext(
       active[0] = clamped;
       activeCost += messageTokenCost(clamped) - current;
     }
+  }
+
+  // Still over: compact the arguments of completed tool calls, oldest first. Every assistant
+  // tool call in the active exchange is completed, because its results follow it.
+  for (let i = 0; i < active.length && systemCost + activeCost > budget; i++) {
+    const item = active[i]!;
+    if (item.role !== "assistant" || !item.tool_calls?.length) continue;
+    const compacted = compactToolCallArguments(item);
+    activeCost += messageTokenCost(compacted) - messageTokenCost(item);
+    active[i] = compacted;
+  }
+  // Still over: drop the oldest completed assistant+tool groups together, after the user turn.
+  if (systemCost + activeCost > budget && active.length > 1) {
+    const head = active[0]!.role === "user" ? [active[0]!] : [];
+    const groups = groupMessages(active.slice(head.length));
+    while (groups.length && systemCost + cost(head) + cost(groups.flat()) > budget) groups.shift();
+    active.splice(0, active.length, ...head, ...groups.flat());
+    activeCost = cost(active);
+  }
+  // Still over: images go first, then the system prompt and the request are clamped to fit.
+  if (systemCost + activeCost > budget) {
+    for (let i = 0; i < active.length; i++) active[i] = withoutImages(active[i]!);
+    activeCost = cost(active);
+  }
+  if (system && systemCost + activeCost > budget) {
+    system = clampMessage(system, Math.max(64, budget - activeCost));
+    systemCost = messageTokenCost(system);
+  }
+  for (let i = 0; i < active.length && systemCost + activeCost > budget; i++) {
+    const item = active[i]!;
+    const current = messageTokenCost(item);
+    const clamped = clampMessage(item, Math.max(16, current - (systemCost + activeCost - budget)));
+    active[i] = clamped;
+    activeCost += messageTokenCost(clamped) - current;
   }
 
   let used = systemCost + activeCost;

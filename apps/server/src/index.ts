@@ -4,7 +4,7 @@ import type { ISetupOrchestrator } from "./engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
 import { detectHardware } from "./hardware/profiler.js";
 import { ModelManager } from "./models/manager.js";
-import { createApiServer } from "./routes/api.js";
+import { createApiServer, createRuntimeScheduler } from "./routes/api.js";
 import { BrowserPreviewService } from "./runtime/browserPreview.js";
 import { DeviceBridgeService } from "./runtime/deviceBridge.js";
 import { ImageRuntime } from "./runtime/imageRuntime.js";
@@ -124,6 +124,8 @@ async function main(): Promise<void> {
     }
     const hadInstalledModels = modelManager.getInstalledModels().length > 0;
     // A later launch can accept chats without rerunning the downloads or warming a model.
+    // One model queue for setup warm-up and every API request that loads or uses a model.
+    const runtimeScheduler = createRuntimeScheduler();
     setup = new class extends SetupOrchestrator {
       override getStatus(): SetupStatus {
         const status = super.getStatus();
@@ -139,13 +141,13 @@ async function main(): Promise<void> {
       }
     }(hardware, modelManager, runtime, () => {
       if (!stopping) db.updateSettings({ autoSetupCompleted: true });
-    }, () => new Set(db.getSettings().dismissedModelIds ?? []));
+    }, () => new Set(db.getSettings().dismissedModelIds ?? []), runtimeScheduler);
     await setup.refresh();
     if (stopping) return;
 
     server = createApiServer({
       db, hardware, modelManager, runtime, setup, paths, imageRuntime, storageManager,
-      browserPreview, deviceBridge,
+      browserPreview, deviceBridge, runtimeScheduler,
       webDistDir: process.env.CLOUDLESS_WEB_DIST,
     });
     server.listen(port, host);

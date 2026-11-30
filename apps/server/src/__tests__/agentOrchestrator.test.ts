@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +8,7 @@ import type {
   ChatCompletionInputMessage,
   CloudlessPaths,
   IBrowserPreviewController,
+  IDeviceBridgeController,
   IImageRuntime,
   ILlamaRuntime,
   IModelManager,
@@ -51,6 +52,49 @@ function result(content: string, extra: Partial<StreamCompletionResult> = {}): S
 /* ------------------------------------------------------------------------ */
 
 describe("group-aware context trimming", () => {
+  it("S17: always fits the budget, even with a huge system prompt, tool-call arguments and images", () => {
+    const budget = (contextLength: number) => Math.max(1024, Math.floor(contextLength * 0.75));
+    const image = { type: "image_url" as const, image_url: { url: "data:image/png;base64,AAAA" } };
+    const history: ChatCompletionInputMessage[] = [];
+    for (let i = 0; i < 6; i++) {
+      history.push({ role: "user", content: [{ type: "text", text: `turn ${i}` }, image, image] });
+      history.push({ role: "assistant", content: "", tool_calls: [{ id: `w${i}`, type: "function", function: { name: "workspace_write_file", arguments: JSON.stringify({ path: "a.ts", content: "y".repeat(40_000) }) } }] });
+      history.push({ role: "tool", tool_call_id: `w${i}`, content: JSON.stringify({ ok: true }) });
+      history.push({ role: "assistant", content: "z".repeat(5_000) });
+    }
+    const active: ChatCompletionInputMessage[] = [
+      { role: "user", content: [{ type: "text", text: "now do it again" }, image, image, image] },
+      { role: "assistant", content: "", tool_calls: [{ id: "big", type: "function", function: { name: "workspace_write_file", arguments: JSON.stringify({ path: "b.ts", content: "q".repeat(60_000) }) } }] },
+      { role: "tool", tool_call_id: "big", content: JSON.stringify({ ok: true, diff: "d".repeat(30_000) }) },
+    ];
+    let sawCompacted = false;
+    for (const contextLength of [1024, 2048, 4096, 8192]) {
+      for (const systemSize of [10, 20_000, 200_000]) {
+        const messages: ChatCompletionInputMessage[] = [{ role: "system", content: "s".repeat(systemSize) }, ...history, ...active];
+        const trimmed = trimMessagesToContext(messages, contextLength);
+        const total = trimmed.reduce((sum, message) => sum + messageTokenCost(message), 0);
+        expect(total, `${contextLength}/${systemSize}`).toBeLessThanOrEqual(budget(contextLength));
+        if (trimmed.some((m) => m.tool_calls?.some((c) => c.function.arguments.includes("_compacted")))) sawCompacted = true;
+        if (contextLength === 1024 && systemSize === 200_000) {
+          // The tightest case reaches the last stages: a clamped system prompt, and the request itself kept.
+          expect(String(trimmed[0]?.content).length).toBeLessThan(systemSize);
+          expect(trimmed.filter((m) => m.role === "user")).toHaveLength(1);
+          expect(JSON.stringify(trimmed)).toContain("now do it again");
+        }
+        expect(trimmed[0]?.role).toBe("system");
+        expect(trimmed.some((m) => m.role === "user")).toBe(true);
+        // No orphaned tool results, and every remaining tool-call argument is valid JSON.
+        const callIds = new Set(trimmed.flatMap((m) => m.tool_calls?.map((c) => c.id) ?? []));
+        for (const m of trimmed) {
+          if (m.role === "tool") expect(callIds.has(m.tool_call_id!)).toBe(true);
+          for (const c of m.tool_calls ?? []) expect(() => JSON.parse(c.function.arguments)).not.toThrow();
+        }
+      }
+    }
+    // Some budgets keep the write call but only after compacting its huge arguments.
+    expect(sawCompacted).toBe(true);
+  });
+
   it("never drops the user request or the active tool exchange when a tool result is huge", () => {
     const huge = JSON.stringify({ ok: true, markdown: "x".repeat(200_000) });
     const messages: ChatCompletionInputMessage[] = [
@@ -313,7 +357,15 @@ const INSTALLED: ModelState[] = [{
 
 type StreamFn = (opts: StreamCompletionOptions, onChunk: (chunk: StreamChunk) => void, call: number) => Promise<StreamCompletionResult>;
 
-async function startHarness(stream: StreamFn, extras: { browserPreview?: IBrowserPreviewController; imageRuntime?: IImageRuntime } = {}) {
+const HARNESS_TOKEN = "orchestrator-test-token";
+
+async function startHarness(stream: StreamFn, options: {
+  browserPreview?: IBrowserPreviewController;
+  deviceBridge?: IDeviceBridgeController;
+  imageRuntime?: IImageRuntime;
+  supportsVision?: boolean;
+} = {}) {
+  const { supportsVision, ...extras } = options;
   const dir = makeTmpDir("cloudless-orch-api-");
   const db = new CloudlessDatabase(path.join(dir, "db.sqlite"));
   let call = 0;
@@ -332,6 +384,7 @@ async function startHarness(stream: StreamFn, extras: { browserPreview?: IBrowse
     },
     generateQuickTitle: async () => null,
     stop: async () => {},
+    ...(supportsVision === undefined ? {} : { supportsVision: () => supportsVision }),
   }) as unknown as ILlamaRuntime;
   const modelManager = Object.assign(new EventEmitter(), {
     initialize: async () => {}, getHardware: () => hardware, getModels: () => INSTALLED,
@@ -346,14 +399,18 @@ async function startHarness(stream: StreamFn, extras: { browserPreview?: IBrowse
     dataDir: dir, modelsDir: dir, imageModelsDir: dir, imagesDir: dir, runtimeDir: dir, sdRuntimeDir: dir,
     dbPath: path.join(dir, "db.sqlite"), logsDir: dir,
   };
-  const server = createApiServer({ db, hardware, modelManager, runtime, setup, paths, ...extras });
+  const server = createApiServer({ db, hardware, modelManager, runtime, setup, paths, apiToken: HARNESS_TOKEN, ...extras });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  const post = (route: string, body: unknown) =>
-    fetch(`${base}${route}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const send = (method: string, route: string, body?: unknown) => fetch(`${base}${route}`, {
+    method,
+    headers: { "X-Cloudless-Token": HARNESS_TOKEN, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const post = (route: string, body: unknown) => send("POST", route, body);
   const conversation = async () => ((await (await post("/api/conversations", { modelId: "auto" })).json()) as { id: string }).id;
   return {
-    dir, db, base, post, conversation, calls,
+    dir, db, base, post, send, conversation, calls,
     async close() { await server.closeAll(); db.close(); },
   };
 }
@@ -433,31 +490,141 @@ describe("agent HTTP contracts", () => {
     }
   });
 
-  it("sends vision images on the latest turn, strips data from echoes, and falls back to text when the engine refuses", async () => {
-    const png = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex").toString("base64");
+  it("S1/S3: scopes approvals to the pinned workspace and denies them when the folder is relinked or the chat deleted", async () => {
+    const root = realpathSync(makeTmpDir("cloudless-s1-"));
+    const a = path.join(root, "a");
+    const b = path.join(root, "b");
+    mkdirSync(a);
+    mkdirSync(b);
+    const steps: Record<number, { name: string; args: Record<string, unknown> }> = {
+      1: { name: "workspace_run_command", args: { command: "touch one" } },
+      3: { name: "workspace_run_command", args: { command: "touch two" } },
+      5: { name: "workspace_run_command", args: { command: "touch three" } },
+      7: { name: "workspace_run_command", args: { command: "touch four" } },
+      9: { name: "workspace_write_file", args: { path: "notes.txt", content: `${"line\n".repeat(50)}tail` } },
+      11: { name: "workspace_run_command", args: { command: "touch six" } },
+    };
+    const h = await startHarness(async (_opts, onChunk, call) => {
+      const step = steps[call];
+      if (step) return result("", { toolCalls: [{ id: `t${call}`, name: step.name, arguments: JSON.stringify(step.args) }] });
+      onChunk({ type: "content", delta: "ok" });
+      return result("ok");
+    });
+    try {
+      const id = await h.conversation();
+      const link = (target: string) => h.post(`/api/conversations/${id}/workspace`, { path: target });
+      const turn = (content: string, onApproval?: (approval: Extract<ChatStreamEvent, { type: "approval_required" }>["approval"]) => Promise<void>) =>
+        h.post(`/api/conversations/${id}/messages`, { content }).then((res) => readEvents(res, async (event) => {
+          if (event.type === "approval_required") await onApproval?.(event.approval);
+        }));
+      expect((await link(a)).status).toBe(200);
+
+      // Relinking while an approval waits denies it at once; nothing runs in either folder.
+      const first = await turn("one", async (approval) => {
+        expect(approval.workspacePath).toBe(a);
+        expect((await link(b)).status).toBe(200);
+      });
+      expect(first.some((e) => e.type === "approval_resolved" && e.decision === "deny")).toBe(true);
+      expect(existsSync(path.join(a, "one")) || existsSync(path.join(b, "one"))).toBe(false);
+
+      // A session grant in folder b covers later turns in b...
+      await turn("two", async (approval) => {
+        expect(approval.workspacePath).toBe(b);
+        await h.post(`/api/conversations/${id}/approvals/${approval.id}`, { decision: "allow_session" });
+      });
+      expect(existsSync(path.join(b, "two"))).toBe(true);
+      const third = await turn("three");
+      expect(third.some((e) => e.type === "approval_required")).toBe(false);
+      expect(existsSync(path.join(b, "three"))).toBe(true);
+
+      // ...but relinking (even to the same folder) clears it.
+      expect((await link(b)).status).toBe(200);
+      const fourth = await turn("four", async (approval) => {
+        await h.post(`/api/conversations/${id}/approvals/${approval.id}`, { decision: "deny" });
+      });
+      expect(fourth.some((e) => e.type === "approval_required")).toBe(true);
+      expect(existsSync(path.join(b, "four"))).toBe(false);
+
+      // Write approvals carry the folder and the complete content.
+      await turn("five", async (approval) => {
+        expect(approval).toMatchObject({ risk: "write", workspacePath: b, fullContent: `${"line\n".repeat(50)}tail` });
+        expect(approval.detail).toContain("notes.txt");
+        await h.post(`/api/conversations/${id}/approvals/${approval.id}`, { decision: "deny" });
+      });
+
+      // Deleting the conversation denies a waiting approval.
+      await turn("six", async () => {
+        expect((await h.send("DELETE", `/api/conversations/${id}`)).status).toBe(200);
+      });
+      expect(existsSync(path.join(b, "six"))).toBe(false);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("stores vision images on disk, sends them on the latest turn, and falls back to text when the engine refuses", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAAA1BMVEX/AAAZ4gk3AAAADElEQVQI12NgYGAAAAAEAAEnNCcKAAAAAElFTkSuQmCC";
+    const dataUrl = `data:image/png;base64,${png}`;
+    const sentImages: string[] = [];
     const h = await startHarness(async (opts, onChunk, call) => {
       const user = opts.messages.findLast((m) => m.role === "user");
+      if (Array.isArray(user?.content)) {
+        for (const part of user.content) if (part.type === "image_url") sentImages.push(part.image_url.url);
+      }
       if (call === 1) {
         expect(Array.isArray(user?.content)).toBe(true);
         throw new Error("image input is not supported");
       }
-      expect(typeof user?.content).toBe("string");
-      expect(String(user?.content)).toContain("cannot view images");
+      if (call === 2) {
+        expect(typeof user?.content).toBe("string");
+        expect(String(user?.content)).toContain("cannot view images");
+      }
       onChunk({ type: "content", delta: "I can't see it" });
       return result("I can't see it");
-    });
+    }, { supportsVision: true });
     try {
       const id = await h.conversation();
       const events = await readEvents(await h.post(`/api/conversations/${id}/messages`, {
         content: "what is in this picture?",
-        attachments: [{ name: "shot.png", content: "", size: 16, kind: "image", dataUrl: `data:image/png;base64,${png}` }],
+        attachments: [{ name: "shot.png", content: "", size: 16, kind: "image", dataUrl }],
       }));
       const echo = events.find((e) => e.type === "user_message");
       expect(echo?.type === "user_message" && echo.message.attachments?.[0]?.dataUrl).toBeFalsy();
       expect(events.some((e) => e.type === "done")).toBe(true);
-      expect(h.db.listMessages(id)[0]?.attachments?.[0]?.dataUrl).toContain("base64");
+      expect(sentImages[0]).toBe(dataUrl);
 
-      const bad = await h.post(`/api/conversations/${id}/messages`, {
+      // S15: SQLite keeps a local URL, not base64; the bytes live on disk and are served by magic bytes.
+      const stored = h.db.listMessages(id)[0]!.attachments![0]!;
+      expect(stored.dataUrl).toBeUndefined();
+      expect(stored.imageUrl).toMatch(/^\/api\/images\/attach_[a-f0-9]{32}$/);
+      expect(readdirSync(path.join(h.dir, "attachments"))).toHaveLength(1);
+      const served = await h.send("GET", stored.imageUrl!);
+      expect(served.status).toBe(200);
+      expect(served.headers.get("content-type")).toBe("image/png");
+      expect(Buffer.from(await served.arrayBuffer()).toString("base64")).toBe(png);
+      const reload = await (await h.send("GET", `/api/conversations/${id}`)).json() as { messages: Array<{ attachments?: Array<{ dataUrl?: string; imageUrl?: string }> }> };
+      expect(reload.messages[0]?.attachments?.[0]).toMatchObject({ imageUrl: stored.imageUrl });
+      expect(reload.messages[0]?.attachments?.[0]?.dataUrl).toBeUndefined();
+
+      // Editing the message re-sends the stored reference; the model gets the image again from disk.
+      const userId = h.db.listMessages(id)[0]!.id;
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, {
+        content: "and now?", editMessageId: userId,
+        attachments: [{ name: "shot.png", content: "", kind: "image", imageUrl: stored.imageUrl }],
+      }));
+      expect(sentImages.at(-1)).toBe(dataUrl);
+      expect(h.db.listMessages(id)[0]!.attachments![0]!.imageUrl).toBe(stored.imageUrl);
+      expect((await h.post(`/api/conversations/${id}/messages`, {
+        content: "x", attachments: [{ name: "a.png", kind: "image", imageUrl: "/api/images/../../etc/passwd" }],
+      })).status).toBe(400);
+
+      // Deleting the conversation removes the stored file.
+      expect((await h.send("DELETE", `/api/conversations/${id}`)).status).toBe(200);
+      expect(readdirSync(path.join(h.dir, "attachments"))).toHaveLength(0);
+      expect((await h.send("GET", stored.imageUrl!)).status).toBe(404);
+
+      const other = await h.conversation();
+      const bad = await h.post(`/api/conversations/${other}/messages`, {
         content: "x", attachments: [{ name: "a.gif", content: "", kind: "image", dataUrl: "data:image/gif;base64,AAAA" }],
       });
       expect(bad.status).toBe(400);
@@ -498,17 +665,26 @@ describe("agent HTTP contracts", () => {
       interactiveElements: [{ ref: "e1", tag: "button", label: "Go", selector: "#go" }], textPreview: "Hello", mode: "static-fallback",
     };
     const clicked: string[] = [];
+    const opened: unknown[] = [];
+    let closedExternal = 0;
+    const deviceCalls: unknown[] = [];
     const browserPreview: IBrowserPreviewController = {
-      open: async () => snapshot, snapshot: async () => snapshot,
+      open: async (options) => { opened.push(options); return snapshot; }, snapshot: async () => snapshot,
       click: async (selector) => { clicked.push(selector); return snapshot; },
       type: async () => snapshot, evaluate: async () => ({ value: 42 }),
       resize: async (width, height) => ({ ...snapshot, width, height }), reload: async () => snapshot,
+      closeIfExternal: async () => { closedExternal += 1; },
+    };
+    const deviceBridge = {
+      listDevices: async () => [], boot: async (_id: string, options?: { signal?: AbortSignal }) => { deviceCalls.push(options?.signal); },
+      shutdown: async () => {}, screenshot: async () => ({ url: "/api/images/x" }), openUrl: async () => {},
+      tap: async () => {}, inputText: async () => {},
     };
     const h = await startHarness(async (_opts, onChunk, call) => {
       if (call === 1) return result("", { toolCalls: [{ id: "b1", name: "browser_click", arguments: JSON.stringify({ ref: "e1" }) }] });
       onChunk({ type: "content", delta: "clicked" });
       return result("clicked");
-    }, { browserPreview });
+    }, { browserPreview, deviceBridge });
     try {
       const inline = await h.post("/api/visual-frame/inline", { html: "<p>no images</p>" });
       expect(await inline.json()).toEqual({ html: "<p>no images</p>" });
@@ -516,7 +692,19 @@ describe("agent HTTP contracts", () => {
       expect((await (await h.post("/api/preview/resize", { width: 390, height: 844 })).json() as BrowserPreviewSnapshot).width).toBe(390);
       expect(await (await h.post("/api/preview/evaluate", { expression: "6*7" })).json()).toEqual({ value: 42 });
       expect((await h.post("/api/preview/click", {})).status).toBe(400);
-      expect((await fetch(`${h.base}/api/devices`)).status).toBe(503);
+
+      // S7 routes: a Browser-tab open is user-initiated; going offline closes public pages.
+      await h.post("/api/preview/open", { url: "https://example.com" });
+      expect(opened.at(-1)).toMatchObject({ userInitiated: true, allowExternalNetwork: true });
+      expect(closedExternal).toBe(0);
+      expect((await h.send("PATCH", "/api/settings", { webAccessEnabled: false })).status).toBe(200);
+      expect(closedExternal).toBe(1);
+      await h.post("/api/preview/open", { url: "http://127.0.0.1:5173" });
+      expect(opened.at(-1)).toMatchObject({ userInitiated: true, allowExternalNetwork: false });
+      expect(closedExternal).toBe(2);
+      await h.send("PATCH", "/api/settings", { webAccessEnabled: true });
+      expect((await h.post("/api/devices/boot", { deviceId: "d" })).status).toBe(200);
+      expect(deviceCalls.at(-1)).toBeInstanceOf(AbortSignal);
 
       const id = await h.conversation();
       const events = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "click go" }));

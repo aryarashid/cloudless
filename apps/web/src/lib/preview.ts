@@ -64,6 +64,33 @@ export function isBrowserMissing(message: string, status: number): boolean {
   return status === 503 || /HTML preview first|desktop browser|not available/i.test(message);
 }
 
+/**
+ * Decides whether a picture that failed to load may be taken again without being asked. It may,
+ * once. A fresh picture has a fresh address each time, so counting by address would retry forever
+ * when none of them can be shown. The allowance comes back only when a picture does load, or when
+ * the person asks for a new one themselves.
+ */
+export interface RecoveryLatch {
+  /** Call when a picture fails. True means take one more, and that was the only one. */
+  tryRecover: () => boolean;
+  /** Call when a picture loads, or when the person refreshes, opens, taps or navigates. */
+  reset: () => void;
+}
+
+export function createRecoveryLatch(): RecoveryLatch {
+  let spent = false;
+  return {
+    tryRecover: () => {
+      if (spent) return false;
+      spent = true;
+      return true;
+    },
+    reset: () => {
+      spent = false;
+    },
+  };
+}
+
 export interface PageProblem {
   kind: "Console" | "Page" | "Network" | "Pictures";
   text: string;

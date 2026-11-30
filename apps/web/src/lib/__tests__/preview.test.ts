@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { readDevice, readPreviewSnapshot } from "../api";
 import {
   canTap,
+  createRecoveryLatch,
   deviceKey,
   deviceLabel,
   devicePoint,
@@ -166,5 +167,69 @@ describe("devices", () => {
     expect(readDevice({ id: "X" })).toEqual({ id: "X", name: "X", platform: "ios", runtime: "", state: "shutdown" });
     expect(readDevice({ name: "No id" })).toBeNull();
     expect(readDevice(null)).toBeNull();
+  });
+});
+
+describe("retaking a picture that failed to show", () => {
+  /**
+   * A pane like the Browser and Device tabs: each retake comes back under a new address, and here
+   * every one of them fails to load, which is what used to set off an endless run of retakes.
+   */
+  function pane() {
+    const latch = createRecoveryLatch();
+    const taken: string[] = [];
+    let shot = 0;
+    let showing: string | null = "shot-0";
+    const failed = () => {
+      if (!latch.tryRecover()) {
+        showing = null;
+        return;
+      }
+      shot += 1;
+      showing = `shot-${shot}`;
+      taken.push(showing);
+    };
+    /** The browser reports the failure of whatever is on screen, until nothing is. */
+    const settle = () => {
+      for (let turns = 0; showing && turns < 50; turns += 1) failed();
+    };
+    return { latch, taken, settle, isShowing: () => showing, show: (url: string) => void (showing = url) };
+  }
+
+  it("takes one more, and stops when that one fails too", () => {
+    const { taken, settle, isShowing } = pane();
+    settle();
+    // A new address each time is no reason to keep going.
+    expect(taken).toEqual(["shot-1"]);
+    expect(isShowing()).toBeNull();
+  });
+
+  it("allows another only after a picture loads or the person asks for one", () => {
+    const { latch, taken, settle, show } = pane();
+    settle();
+    show("shot-again");
+    settle();
+    // Still spent: nothing loaded and nobody asked.
+    expect(taken).toEqual(["shot-1"]);
+
+    // The person refreshes, opens, taps or navigates.
+    latch.reset();
+    show("manual");
+    settle();
+    expect(taken).toEqual(["shot-1", "shot-2"]);
+
+    // A picture that loads gives the allowance back for the next one that fails.
+    expect(latch.tryRecover()).toBe(false);
+    latch.reset();
+    expect(latch.tryRecover()).toBe(true);
+    expect(latch.tryRecover()).toBe(false);
+  });
+
+  it("keeps each pane's allowance to itself", () => {
+    const browser = createRecoveryLatch();
+    const device = createRecoveryLatch();
+    expect(browser.tryRecover()).toBe(true);
+    expect(device.tryRecover()).toBe(true);
+    expect(browser.tryRecover()).toBe(false);
   });
 });

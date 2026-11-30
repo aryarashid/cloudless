@@ -6,7 +6,15 @@ import { HeaderAction } from "~/components/chat/code";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { ApiError, api, isAbortError, resolveApiUrl } from "~/lib/api";
-import { canTap, deviceKey, deviceLabel, devicePoint, previewAddress, sortDevices } from "~/lib/preview";
+import {
+  canTap,
+  createRecoveryLatch,
+  deviceKey,
+  deviceLabel,
+  devicePoint,
+  previewAddress,
+  sortDevices,
+} from "~/lib/preview";
 import { showError } from "~/lib/toast";
 import { cn, errorMessage } from "~/lib/utils";
 
@@ -41,7 +49,8 @@ function DeviceScreen({
   const [touch, setTouch] = useState<{ x: number; y: number; at: number } | null>(null);
   const inFlight = useRef(false);
   const touching = useRef(false);
-  const retried = useRef<string | null>(null);
+  // One automatic retake after a picture fails to show, and no more until one loads or the person acts.
+  const [recovery] = useState(createRecoveryLatch);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -51,22 +60,50 @@ function DeviceScreen({
   }, []);
 
   const deviceId = device.id;
-  const capture = useCallback(async () => {
-    if (inFlight.current) return;
+  /** Takes a new picture of the screen. Resolves to whether there is a new one to show. */
+  const capture = useCallback(async (): Promise<boolean> => {
+    if (inFlight.current) return false;
     inFlight.current = true;
     setCapturing(true);
     try {
       const url = await api.deviceScreenshot(deviceId);
-      if (!alive.current) return;
+      if (!alive.current) return false;
       setPicture(url);
       setProblem(null);
+      return true;
     } catch (error) {
       if (alive.current) setProblem(errorMessage(error, "The screen couldn't be captured."));
+      return false;
     } finally {
       inFlight.current = false;
       if (alive.current) setCapturing(false);
     }
   }, [deviceId]);
+
+  const GONE = "The picture of the screen is gone. Refresh to take a new one.";
+  // Only the newest pictures are kept, so an old one can be gone. Take a new one, once. Every
+  // picture has a new address, so the limit is on the retakes themselves: a second failure in a row
+  // stops here and waits for the person to refresh.
+  const pictureFailed = (url: string) => {
+    // A new picture is already on its way and will take this one's place.
+    if (inFlight.current) return;
+    if (!recovery.tryRecover()) {
+      setPicture((current) => (current === url ? null : current));
+      setProblem(GONE);
+      return;
+    }
+    void capture().then((taken) => {
+      if (taken || !alive.current) return;
+      // No new picture came, so the one that failed is taken down instead of being left broken.
+      setPicture((current) => (current === url ? null : current));
+      setProblem((current) => current ?? GONE);
+    });
+  };
+
+  const refresh = () => {
+    recovery.reset();
+    void capture();
+  };
 
   // The screen is shown as soon as the device is opened.
   useEffect(() => {
@@ -91,6 +128,7 @@ function DeviceScreen({
     const point = devicePoint(click, box, { width: image.naturalWidth, height: image.naturalHeight });
     if (!point) return;
     touching.current = true;
+    recovery.reset();
     setTouch({ ...click, at: Date.now() });
     try {
       await api.tapDevice(deviceId, point.x, point.y);
@@ -106,6 +144,7 @@ function DeviceScreen({
   const openLink = async () => {
     const text = link.trim();
     if (!text || opening) return;
+    recovery.reset();
     setOpening(true);
     try {
       // A bare "example.com" becomes a web address. Anything else, such as an app's own link, goes as typed.
@@ -134,7 +173,7 @@ function DeviceScreen({
         <HeaderAction label={stopping ? "Shutting down…" : "Shut down"} onClick={onShutdown}>
           {stopping ? <Spinner size="xs" /> : null}
         </HeaderAction>
-        <HeaderAction iconOnly label="Refresh screen" onClick={() => void capture()}>
+        <HeaderAction iconOnly label="Refresh screen" onClick={refresh}>
           <RefreshCwIcon aria-hidden="true" className={cn(capturing && "animate-spin")} />
         </HeaderAction>
       </div>
@@ -151,16 +190,8 @@ function DeviceScreen({
               )}
               draggable={false}
               onClick={(event) => void tap(event)}
-              onError={() => {
-                // Only the newest pictures are kept, so an old one can be gone. Take a new one, once.
-                if (retried.current === picture) {
-                  setPicture(null);
-                  setProblem("The picture of the screen is gone. Refresh to take a new one.");
-                } else {
-                  retried.current = picture;
-                  void capture();
-                }
-              }}
+              onError={() => pictureFailed(picture)}
+              onLoad={recovery.reset}
               src={resolveApiUrl(picture)}
             />
             {touch && (
