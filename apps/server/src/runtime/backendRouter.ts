@@ -1,0 +1,371 @@
+import { EventEmitter } from "node:events";
+import type { HardwareProfile, RuntimeSource } from "@cloudless/shared";
+import type {
+  CloudlessPaths,
+  ILlamaRuntime,
+  StreamChunk,
+  StreamCompletionOptions,
+  StreamCompletionResult,
+} from "../engineTypes.js";
+import { gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
+import { getMlxRepoForModel } from "../models/catalog.js";
+import { LlamaRuntime } from "./llamaRuntime.js";
+import { MlxRuntime, type MlxDetection } from "./mlxRuntime.js";
+
+export type EnginePreference = "auto" | "mlx" | "llama";
+
+export interface AccelerationInfo {
+  activeEngine: "mlx" | "llama.cpp";
+  backend: "mlx" | "metal" | "cuda" | "vulkan" | "cpu";
+  label: string;
+  detail: string;
+  mlxAvailable: boolean;
+  canInstallMlx: boolean;
+  preference: EnginePreference;
+}
+
+/** The parts of {@link MlxRuntime} the router uses. Tests pass a fake. */
+export interface MlxEngine extends EventEmitter {
+  isAvailable(): boolean;
+  canInstallMlx(): boolean;
+  detectMlx(): Promise<MlxDetection>;
+  installMlx(onProgress?: (progress: number, detail: string) => void, signal?: AbortSignal): Promise<MlxDetection>;
+  isServing(modelId: string): boolean;
+  getActiveModelId(): string | null;
+  getLoadingModelId(): string | null;
+  ensureModelLoaded(modelId: string, contextLength: number): Promise<void>;
+  streamChatCompletion(
+    options: StreamCompletionOptions,
+    onChunk: (chunk: StreamChunk) => void,
+  ): Promise<StreamCompletionResult>;
+  generateQuickTitle(modelId: string, userMessage: string, assistantMessage: string): Promise<string | null>;
+  stop(): Promise<void>;
+}
+
+type LlamaEngine = ILlamaRuntime & { getInstalledBackend?(): GpuBackend };
+
+export interface AdaptiveInferenceRouterDeps {
+  llama?: LlamaEngine;
+  mlx?: MlxEngine;
+  preference?: EnginePreference;
+}
+
+const BACKEND_LABELS: Record<GpuBackend, string> = {
+  metal: "Apple Metal",
+  cuda: "NVIDIA CUDA",
+  rocm: "AMD ROCm",
+  vulkan: "Vulkan",
+  cpu: "CPU",
+};
+
+function abortedResult(): StreamCompletionResult {
+  return { content: "", reasoning: null, reasoningDurationMs: null, tokensPerSecond: null, aborted: true };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Picks the fastest engine for each request and keeps chat working when one
+ * fails:
+ * - Apple silicon with MLX installed and an MLX build of the model: Apple MLX.
+ *   A load failure falls back to llama.cpp on Metal for the rest of the session.
+ * - Everything else: llama.cpp (Metal, CUDA, ROCm, Vulkan or CPU, chosen by
+ *   the engine download ladder).
+ *
+ * Only one engine holds a model at a time. Setup and readiness stay tied to
+ * llama.cpp, since it is the fallback every machine needs.
+ *
+ * Events: the `ILlamaRuntime` set (`active_model_changed`, `runtime_update`,
+ * `server_exit`) plus `acceleration_update` with {@link AccelerationInfo} and
+ * `mlx_update` while MLX installs.
+ */
+export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRuntime {
+  readonly llama: LlamaEngine;
+  readonly mlx: MlxEngine;
+  private preference: EnginePreference;
+  private lastEngine: "mlx" | "llama" | null = null;
+  /** Models MLX failed to load this session; they go straight to llama.cpp. */
+  private readonly mlxFailed = new Map<string, string>();
+  private lastFallback: { modelId: string; reason: string } | null = null;
+  private detectPromise: Promise<void> | null = null;
+  private lastModelState = { activeModelId: null as string | null, loadingModelId: null as string | null };
+
+  constructor(
+    paths: CloudlessPaths,
+    private readonly hardware: HardwareProfile,
+    deps: AdaptiveInferenceRouterDeps = {},
+  ) {
+    super();
+    this.llama = deps.llama ?? new LlamaRuntime(paths, hardware);
+    this.mlx = deps.mlx ?? new MlxRuntime(paths, hardware);
+    this.preference = deps.preference ?? "auto";
+
+    const syncModelState = () => this.emitModelState();
+    this.llama.on("active_model_changed", syncModelState);
+    this.mlx.on("active_model_changed", syncModelState);
+    this.llama.on("runtime_update", (info) => this.emit("runtime_update", info));
+    this.llama.on("server_exit", (event) => this.emit("server_exit", { ...event, engine: "llama.cpp" }));
+    this.mlx.on("server_exit", (event) => this.emit("server_exit", { ...event, engine: "mlx" }));
+    this.mlx.on("mlx_update", (event) => {
+      this.emit("mlx_update", event);
+      this.emitAcceleration();
+    });
+  }
+
+  /* ------------------------------ selection ------------------------------ */
+
+  /** Finds MLX once; later calls reuse the result. */
+  private ensureDetected(): Promise<void> {
+    if (!this.hardware.isAppleSilicon) return Promise.resolve();
+    this.detectPromise ??= this.mlx
+      .detectMlx()
+      .then(() => this.emitAcceleration())
+      .catch(() => undefined);
+    return this.detectPromise;
+  }
+
+  /** True when this model should run on Apple MLX right now. */
+  private shouldUseMlx(modelId: string): boolean {
+    return (
+      this.hardware.isAppleSilicon &&
+      this.preference !== "llama" &&
+      this.mlx.isAvailable() &&
+      getMlxRepoForModel(modelId) !== null &&
+      !this.mlxFailed.has(modelId)
+    );
+  }
+
+  private noteMlxFailure(modelId: string, error: unknown): void {
+    const reason = messageOf(error);
+    this.mlxFailed.set(modelId, reason);
+    this.lastFallback = { modelId, reason };
+    this.emitAcceleration();
+  }
+
+  private async releaseLlama(): Promise<void> {
+    if (this.llama.getActiveModelId() || this.llama.getLoadingModelId()) await this.llama.stop();
+  }
+
+  private async releaseMlx(): Promise<void> {
+    if (this.mlx.getActiveModelId() || this.mlx.getLoadingModelId()) await this.mlx.stop();
+  }
+
+  /* --------------------------- ILlamaRuntime API -------------------------- */
+
+  detectRuntime(): Promise<{ path: string | null; source: RuntimeSource }> {
+    void this.ensureDetected();
+    return this.llama.detectRuntime();
+  }
+
+  ensureRuntime(onProgress?: (progress: number, detail: string) => void): Promise<string> {
+    void this.ensureDetected();
+    return this.llama.ensureRuntime(onProgress);
+  }
+
+  getRuntimeInfo(): { ready: boolean; source: RuntimeSource; path: string | null; progress: number } {
+    return this.llama.getRuntimeInfo();
+  }
+
+  getActiveModelId(): string | null {
+    return this.mlx.getActiveModelId() ?? this.llama.getActiveModelId();
+  }
+
+  getLoadingModelId(): string | null {
+    return this.mlx.getLoadingModelId() ?? this.llama.getLoadingModelId();
+  }
+
+  async ensureModelLoaded(modelId: string, modelPath: string, contextLength: number): Promise<void> {
+    await this.ensureDetected();
+    if (this.shouldUseMlx(modelId)) {
+      try {
+        await this.releaseLlama();
+        await this.mlx.ensureModelLoaded(modelId, contextLength);
+        this.lastEngine = "mlx";
+        this.emitAcceleration();
+        return;
+      } catch (error) {
+        this.noteMlxFailure(modelId, error);
+        await this.mlx.stop().catch(() => undefined);
+      }
+    }
+    await this.releaseMlx();
+    await this.llama.ensureModelLoaded(modelId, modelPath, contextLength);
+    this.lastEngine = "llama";
+    this.emitAcceleration();
+  }
+
+  async streamChatCompletion(
+    options: StreamCompletionOptions,
+    onChunk: (chunk: StreamChunk) => void,
+  ): Promise<StreamCompletionResult> {
+    if (options.signal?.aborted) return abortedResult();
+    await this.ensureDetected();
+
+    // Fire loading/ready once, even when a failed MLX load hands over to llama.cpp.
+    let loadingSent = false;
+    let readySent = false;
+    const routed: StreamCompletionOptions = {
+      ...options,
+      onModelLoading: () => {
+        if (loadingSent) return;
+        loadingSent = true;
+        options.onModelLoading?.();
+      },
+      onModelReady: () => {
+        if (readySent) return;
+        readySent = true;
+        options.onModelReady?.();
+      },
+    };
+
+    if (this.shouldUseMlx(options.modelId)) {
+      let streamed = false;
+      try {
+        await this.releaseLlama();
+        // MLX calls onModelReady only after its load succeeds, so a failed load never reports ready.
+        const result = await this.mlx.streamChatCompletion(routed, (chunk) => {
+          streamed = true;
+          onChunk(chunk);
+        });
+        this.lastEngine = "mlx";
+        this.emitAcceleration();
+        return result;
+      } catch (error) {
+        // A reply already under way can't be replayed through another engine.
+        if (streamed) throw error;
+        if (options.signal?.aborted) return abortedResult();
+        this.noteMlxFailure(options.modelId, error);
+        await this.mlx.stop().catch(() => undefined);
+        if (options.signal?.aborted) return abortedResult();
+      }
+    }
+
+    await this.releaseMlx();
+    if (options.signal?.aborted) return abortedResult();
+    const result = await this.llama.streamChatCompletion(routed, onChunk);
+    this.lastEngine = "llama";
+    this.emitAcceleration();
+    return result;
+  }
+
+  generateQuickTitle(
+    modelId: string,
+    modelPath: string,
+    contextLength: number,
+    userMessage: string,
+    assistantMessage: string,
+  ): Promise<string | null> {
+    if (this.mlx.isServing(modelId)) return this.mlx.generateQuickTitle(modelId, userMessage, assistantMessage);
+    return this.llama.generateQuickTitle(modelId, modelPath, contextLength, userMessage, assistantMessage);
+  }
+
+  async stop(): Promise<void> {
+    await Promise.all([this.llama.stop(), this.mlx.stop()]);
+  }
+
+  /* ---------------------------- acceleration API --------------------------- */
+
+  getPreference(): EnginePreference {
+    return this.preference;
+  }
+
+  /**
+   * `auto` and `mlx` both use MLX when it can run the model; `mlx` also clears
+   * this session's MLX failures so they get another try. `llama` always uses
+   * llama.cpp and frees any model MLX holds.
+   */
+  async setPreference(preference: EnginePreference): Promise<void> {
+    if (preference === this.preference && preference !== "mlx") return;
+    if (preference === "llama") await this.releaseMlx();
+    this.preference = preference;
+    this.lastEngine = null;
+    if (preference === "mlx") this.mlxFailed.clear();
+    this.emitAcceleration();
+  }
+
+  /** Installs an isolated Apple MLX (uv venv) and starts routing to it. */
+  async enableMlx(
+    onProgress?: (progress: number, detail: string) => void,
+    signal?: AbortSignal,
+  ): Promise<AccelerationInfo> {
+    await this.mlx.installMlx(onProgress, signal);
+    this.detectPromise = Promise.resolve();
+    this.mlxFailed.clear();
+    this.lastFallback = null;
+    if (this.preference === "llama") this.preference = "auto";
+    this.emitAcceleration();
+    return this.getAccelerationInfo();
+  }
+
+  getAccelerationInfo(): AccelerationInfo {
+    const mlxAvailable = this.hardware.isAppleSilicon && this.mlx.isAvailable();
+    const canInstallMlx = this.hardware.isAppleSilicon && !mlxAvailable && this.mlx.canInstallMlx();
+    const servingModel = this.getActiveModelId() ?? this.getLoadingModelId();
+
+    let engine: "mlx" | "llama";
+    if (this.mlx.getActiveModelId() || this.mlx.getLoadingModelId()) engine = "mlx";
+    else if (this.llama.getActiveModelId() || this.llama.getLoadingModelId()) engine = "llama";
+    else if (this.lastEngine) engine = this.lastEngine;
+    else engine = this.hardware.isAppleSilicon && this.preference !== "llama" && mlxAvailable ? "mlx" : "llama";
+    // A model MLX can't run goes to llama.cpp even when MLX is otherwise preferred.
+    if (engine === "mlx" && servingModel && !this.shouldUseMlx(servingModel) && !this.mlx.isServing(servingModel)) {
+      engine = "llama";
+    }
+
+    const base = { mlxAvailable, canInstallMlx, preference: this.preference };
+    if (engine === "mlx") {
+      return {
+        ...base,
+        activeEngine: "mlx",
+        backend: "mlx",
+        label: "Apple MLX",
+        detail: "Native Apple silicon inference with MLX, 4-bit weights.",
+      };
+    }
+
+    const installed = this.llama.getInstalledBackend?.() ?? gpuBackendOf(this.hardware);
+    const backend: AccelerationInfo["backend"] = installed === "rocm" ? "vulkan" : installed;
+    const label = BACKEND_LABELS[installed];
+    let detail: string;
+    switch (installed) {
+      case "metal":
+        detail = "llama.cpp on the Apple GPU with Metal and Flash Attention.";
+        break;
+      case "cuda":
+        detail = "llama.cpp on the NVIDIA GPU with CUDA and Flash Attention.";
+        break;
+      case "rocm":
+        detail = "llama.cpp on the AMD GPU with ROCm.";
+        break;
+      case "vulkan":
+        detail = "llama.cpp on the GPU with Vulkan.";
+        break;
+      default:
+        detail = "llama.cpp on the CPU.";
+    }
+    const fallback = this.lastFallback;
+    const fellBack = fallback && (servingModel ? servingModel === fallback.modelId : this.lastEngine === "llama");
+    if (fellBack && this.hardware.isAppleSilicon && this.preference !== "llama" && mlxAvailable) {
+      detail = `Apple MLX couldn't load this model, so Cloudless switched to ${label}. ${detail}`;
+    }
+    return { ...base, activeEngine: "llama.cpp", backend, label, detail };
+  }
+
+  private emitAcceleration(): void {
+    this.emit("acceleration_update", this.getAccelerationInfo());
+  }
+
+  private emitModelState(): void {
+    const next = { activeModelId: this.getActiveModelId(), loadingModelId: this.getLoadingModelId() };
+    if (
+      next.activeModelId === this.lastModelState.activeModelId &&
+      next.loadingModelId === this.lastModelState.loadingModelId
+    ) {
+      return;
+    }
+    this.lastModelState = next;
+    this.emit("active_model_changed", next);
+  }
+}

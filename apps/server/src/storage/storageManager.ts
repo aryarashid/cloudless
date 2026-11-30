@@ -1,0 +1,578 @@
+import { EventEmitter } from "node:events";
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type {
+  HardwareProfile,
+  ImageModelState,
+  ModelState,
+  StorageCleanupResult,
+  StorageSummary,
+  StorageUsageItem,
+} from "@cloudless/shared";
+import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
+import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
+import { getFreeDiskBytes } from "../hardware/profiler.js";
+
+const GB = 1024 ** 3;
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Free space Cloudless always leaves for the system. */
+export const SYSTEM_HEADROOM_BYTES = 4 * GB;
+const STALE_PART_MS = 7 * DAY_MS;
+/** Runtime archives and staging folders left behind by an interrupted engine install. */
+const STALE_RUNTIME_SCRATCH_MS = DAY_MS;
+/** A fresh PNG may not be saved in a message yet; never treat it as an orphan. */
+const ORPHAN_GRACE_MS = 10 * 60 * 1000;
+const META_FILE = "storage-meta.json";
+const SAVE_DEBOUNCE_MS = 500;
+const ACTIVE_DOWNLOAD = new Set(["queued", "downloading", "verifying"]);
+const ROTATED_LOG = /\.log\.\d+$|\.log\.old$|\.old\.log$/i;
+const IMAGE_FILE = /^([A-Za-z0-9][A-Za-z0-9_-]{0,127})\.png$/;
+
+interface StorageMeta {
+  version: 1;
+  lastUsedAt: Record<string, number>;
+  lastCleanedAt: number | null;
+}
+
+interface FileEntry {
+  path: string;
+  name: string;
+  bytes: number;
+  mtimeMs: number;
+}
+
+type HygieneOptions = NonNullable<Parameters<IStorageManager["runHygiene"]>[0]>;
+type SummaryOptions = NonNullable<Parameters<IStorageManager["getSummary"]>[0]>;
+
+/** Image runtime extras the storage manager uses when present. */
+interface ImageRuntimeExtras {
+  getInFlightImageIds?(): ReadonlySet<string>;
+  getBusyModelIds?(): ReadonlySet<string>;
+}
+
+/** The user's saved storage settings (AppSettings.storageBudgetGB / autoCleanupEnabled). */
+export interface StorageSettings {
+  budgetGB?: number;
+  autoCleanupEnabled?: boolean;
+}
+
+/** Every regular file under `dir`, without following symlinks. Missing dirs count as empty. */
+async function listFiles(dir: string, depth = 6): Promise<FileEntry[]> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const out: FileEntry[] = [];
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (depth > 0) out.push(...(await listFiles(full, depth - 1)));
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    try {
+      const info = await lstat(full);
+      out.push({ path: full, name: entry.name, bytes: info.size, mtimeMs: info.mtimeMs });
+    } catch {
+      // vanished between readdir and lstat
+    }
+  }
+  return out;
+}
+
+async function sizeOf(filePath: string): Promise<number> {
+  try {
+    const info = await lstat(filePath);
+    return info.isFile() ? info.size : 0;
+  } catch {
+    return 0;
+  }
+}
+
+const sum = (files: readonly FileEntry[]) => files.reduce((total, file) => total + file.bytes, 0);
+
+function isInside(dir: string, target: string): boolean {
+  const root = path.resolve(dir) + path.sep;
+  return path.resolve(target).startsWith(root);
+}
+
+/** The automatic budget when the user hasn't set one: roomy on big drives, gentle on tight ones. */
+export function smartBudgetGB(freeDiskGB: number, totalUsedGB: number): number {
+  return Math.max(12, Math.min(80, Math.floor(freeDiskGB * 0.25 + totalUsedGB)));
+}
+
+/**
+ * Measures what Cloudless keeps on disk and cleans up after itself: stale
+ * partial downloads, rotated logs, orphaned images and, when allowed, the
+ * least recently used models once the storage budget is exceeded.
+ *
+ * Events: `storage_update` `StorageSummary`.
+ */
+export class StorageManager extends EventEmitter implements IStorageManager {
+  private meta: StorageMeta = { version: 1, lastUsedAt: {}, lastCleanedAt: null };
+  private saveTimer: NodeJS.Timeout | null = null;
+  private savePromise: Promise<void> = Promise.resolve();
+  private hygieneChain: Promise<unknown> = Promise.resolve();
+  private initialized = false;
+  private readonly modelManager: IModelManager;
+  private imageRuntime: (IImageRuntime & ImageRuntimeExtras) | null;
+  private readonly checkpointWal: (() => void) | null;
+  private getSettings: (() => StorageSettings) | null;
+
+  constructor(
+    private readonly paths: CloudlessPaths,
+    private readonly hardware: HardwareProfile,
+    deps: {
+      modelManager: IModelManager;
+      imageRuntime?: IImageRuntime;
+      checkpointWal?: () => void;
+      /** Saved settings, used whenever a caller doesn't pass budgetGB / autoCleanupEnabled. */
+      getSettings?: () => StorageSettings;
+    },
+  ) {
+    super();
+    this.modelManager = deps.modelManager;
+    this.imageRuntime = deps.imageRuntime ?? null;
+    this.checkpointWal = deps.checkpointWal ?? null;
+    this.getSettings = deps.getSettings ?? null;
+  }
+
+  setSettingsProvider(getSettings: (() => StorageSettings) | null): void {
+    this.getSettings = getSettings;
+  }
+
+  /**
+   * Explicit options win, then saved settings. Eviction and deleting unused
+   * partials to make room stay off unless auto-cleanup is turned on.
+   */
+  private resolve<T extends StorageSettings>(options: T): T & { autoCleanupEnabled: boolean } {
+    let saved: StorageSettings = {};
+    try {
+      saved = this.getSettings?.() ?? {};
+    } catch {
+      saved = {};
+    }
+    return {
+      ...options,
+      budgetGB: options.budgetGB ?? saved.budgetGB,
+      autoCleanupEnabled: options.autoCleanupEnabled ?? saved.autoCleanupEnabled ?? false,
+    };
+  }
+
+  /** For wiring when the image runtime is created after this manager. */
+  setImageRuntime(imageRuntime: IImageRuntime | null): void {
+    this.imageRuntime = imageRuntime;
+  }
+
+  private get metaPath(): string {
+    return path.join(this.paths.dataDir, META_FILE);
+  }
+
+  async initialize(): Promise<void> {
+    await mkdir(this.paths.dataDir, { recursive: true });
+    try {
+      const parsed = JSON.parse(await readFile(this.metaPath, "utf8")) as Partial<StorageMeta>;
+      const lastUsedAt: Record<string, number> = {};
+      if (parsed.lastUsedAt && typeof parsed.lastUsedAt === "object") {
+        for (const [id, value] of Object.entries(parsed.lastUsedAt)) {
+          if (typeof value === "number" && Number.isFinite(value) && value > 0) lastUsedAt[id] = value;
+        }
+      }
+      // Keep timestamps already recorded in memory before initialize() ran.
+      this.meta = {
+        version: 1,
+        lastUsedAt: { ...lastUsedAt, ...this.meta.lastUsedAt },
+        lastCleanedAt:
+          typeof parsed.lastCleanedAt === "number" && Number.isFinite(parsed.lastCleanedAt)
+            ? parsed.lastCleanedAt
+            : this.meta.lastCleanedAt,
+      };
+    } catch {
+      // Missing or corrupt: start fresh. The next save rewrites it.
+    }
+    this.initialized = true;
+  }
+
+  recordModelUsed(modelId: string): void {
+    if (!modelId) return;
+    this.meta.lastUsedAt[modelId] = Date.now();
+    this.scheduleSave();
+  }
+
+  getLastUsedAt(modelId: string): number | null {
+    return this.meta.lastUsedAt[modelId] ?? null;
+  }
+
+  getLastCleanedAt(): number | null {
+    return this.meta.lastCleanedAt;
+  }
+
+  private scheduleSave(): void {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.flush();
+    }, SAVE_DEBOUNCE_MS);
+    this.saveTimer.unref?.();
+  }
+
+  /** Writes metadata now (temp file + rename, so a crash never leaves half a file). */
+  flush(): Promise<void> {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    const snapshot = JSON.stringify(this.meta, null, 2);
+    this.savePromise = this.savePromise
+      .catch(() => undefined)
+      .then(async () => {
+        await mkdir(this.paths.dataDir, { recursive: true });
+        const temp = `${this.metaPath}.${process.pid}.tmp`;
+        await writeFile(temp, snapshot, "utf8");
+        await rename(temp, this.metaPath);
+      })
+      .catch(() => undefined);
+    return this.savePromise;
+  }
+
+  /* -------------------------------- summary ------------------------------ */
+
+  async getSummary(input: SummaryOptions = {}): Promise<StorageSummary> {
+    const options = this.resolve(input);
+    const now = Date.now();
+    const [modelFiles, imageModelFiles, imageFiles, logFiles, allFiles, freeDiskBytes] = await Promise.all([
+      listFiles(this.paths.modelsDir),
+      listFiles(this.paths.imageModelsDir),
+      listFiles(this.paths.imagesDir),
+      listFiles(this.paths.logsDir),
+      listFiles(this.paths.dataDir, 8),
+      getFreeDiskBytes(this.paths.dataDir),
+    ]);
+    const dbFiles = [this.paths.dbPath, `${this.paths.dbPath}.json`, `${this.paths.dbPath}-wal`, `${this.paths.dbPath}-shm`];
+    const dbBytes = (await Promise.all(dbFiles.map(sizeOf))).reduce((a, b) => a + b, 0);
+
+    const isPart = (file: FileEntry) => file.name.endsWith(".part");
+    const partFiles = [...modelFiles, ...imageModelFiles].filter(isPart);
+    const activeParts = this.activePartPaths();
+    const modelsBytes = sum(modelFiles.filter((file) => !isPart(file)));
+    const imageModelsBytes = sum(imageModelFiles.filter((file) => !isPart(file)));
+    const generatedImagesBytes = sum(imageFiles);
+    const logsBytes = sum(logFiles);
+    const partialBytes = sum(partFiles);
+    const totalUsedBytes = sum(allFiles);
+    // Whatever isn't a model, an image or the chat database: logs, partials, engine binaries.
+    const cacheAndLogsBytes = Math.max(0, totalUsedBytes - modelsBytes - imageModelsBytes - generatedImagesBytes - dbBytes);
+    const reclaimableBytes =
+      sum(partFiles.filter((file) => !activeParts.has(path.resolve(file.path)) && now - file.mtimeMs > STALE_PART_MS)) +
+      sum(logFiles.filter((file) => ROTATED_LOG.test(file.name)));
+
+    const budgetGB =
+      options.budgetGB && options.budgetGB > 0
+        ? options.budgetGB
+        : smartBudgetGB(freeDiskBytes / GB, totalUsedBytes / GB);
+    const items: StorageUsageItem[] = [];
+    const sizeByPath = new Map(allFiles.map((file) => [path.resolve(file.path), file.bytes]));
+    for (const model of this.modelManager.getModels()) {
+      if (model.status !== "installed" || !model.localPath) continue;
+      items.push({
+        id: model.definition.id,
+        label: model.definition.displayName,
+        kind: "chat_model",
+        bytes: sizeByPath.get(path.resolve(model.localPath)) ?? (await sizeOf(model.localPath)),
+        lastUsedAt: this.getLastUsedAt(model.definition.id) ?? model.lastUsedAt ?? null,
+        deletable: !model.isActive && !model.isLoading,
+      });
+    }
+    for (const model of this.imageRuntime?.getModels() ?? []) {
+      if (model.status !== "installed" || !model.localPath) continue;
+      items.push({
+        id: model.definition.id,
+        label: model.definition.displayName,
+        kind: "image_model",
+        bytes: sizeByPath.get(path.resolve(model.localPath)) ?? (await sizeOf(model.localPath)),
+        lastUsedAt: this.getLastUsedAt(model.definition.id) ?? model.lastUsedAt ?? null,
+        deletable: true,
+      });
+    }
+    items.push(
+      {
+        id: "generated-images",
+        label: "Generated images",
+        kind: "images",
+        bytes: generatedImagesBytes,
+        lastUsedAt: imageFiles.reduce<number | null>((latest, file) => Math.max(latest ?? 0, file.mtimeMs), null),
+        deletable: false,
+      },
+      { id: "database", label: "Chat history", kind: "database", bytes: dbBytes, lastUsedAt: null, deletable: false },
+      { id: "logs", label: "Logs", kind: "logs", bytes: logsBytes, lastUsedAt: null, deletable: false },
+    );
+    if (partialBytes > 0) {
+      items.push({
+        id: "partial-downloads",
+        label: "Unfinished downloads",
+        kind: "partial",
+        bytes: partialBytes,
+        lastUsedAt: partFiles.reduce<number | null>((latest, file) => Math.max(latest ?? 0, file.mtimeMs), null),
+        deletable: partFiles.some((file) => !activeParts.has(path.resolve(file.path))),
+      });
+    }
+
+    return {
+      totalUsedBytes,
+      freeDiskBytes,
+      budgetBytes: Math.round(budgetGB * GB),
+      budgetGB,
+      autoCleanupEnabled: options.autoCleanupEnabled,
+      modelsBytes,
+      imageModelsBytes,
+      generatedImagesBytes,
+      cacheAndLogsBytes,
+      reclaimableBytes,
+      items,
+      lastCleanedAt: this.meta.lastCleanedAt,
+    };
+  }
+
+  /** `.part` files a download is writing to right now. */
+  private activePartPaths(): Set<string> {
+    const active = new Set<string>();
+    for (const model of this.modelManager.getModels()) {
+      if (ACTIVE_DOWNLOAD.has(model.status)) {
+        active.add(path.resolve(this.paths.modelsDir, `${model.definition.hfFile}.part`));
+      }
+    }
+    for (const model of this.imageRuntime?.getModels() ?? []) {
+      if (ACTIVE_DOWNLOAD.has(model.status)) {
+        active.add(path.resolve(this.paths.imageModelsDir, `${model.definition.hfFile}.part`));
+      }
+    }
+    return active;
+  }
+
+  /* -------------------------------- hygiene ------------------------------ */
+
+  /** Runs one cleanup at a time; overlapping calls queue. */
+  runHygiene(options: HygieneOptions = {}): Promise<StorageCleanupResult> {
+    const run = this.hygieneChain.then(() => this.doHygiene(options));
+    this.hygieneChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async doHygiene(input: HygieneOptions): Promise<StorageCleanupResult> {
+    if (!this.initialized) await this.initialize();
+    const options = this.resolve(input);
+    const now = Date.now();
+    const aggressive = options.aggressive === true;
+    let freedBytes = 0;
+    let removedFiles = 0;
+    let chatPartsRemoved = false;
+    let imagePartsRemoved = false;
+
+    const remove = async (file: FileEntry, root: string): Promise<boolean> => {
+      if (!isInside(root, file.path)) return false;
+      try {
+        await rm(file.path, { force: true });
+        freedBytes += file.bytes;
+        removedFiles += 1;
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    // 1. Partial downloads nobody is writing to.
+    const activeParts = this.activePartPaths();
+    for (const [dir, kind] of [
+      [this.paths.modelsDir, "chat"],
+      [this.paths.imageModelsDir, "image"],
+    ] as const) {
+      for (const file of await listFiles(dir, 0)) {
+        if (!file.name.endsWith(".part") || activeParts.has(path.resolve(file.path))) continue;
+        if (!aggressive && now - file.mtimeMs <= STALE_PART_MS) continue;
+        if (await remove(file, dir)) {
+          if (kind === "chat") chatPartsRemoved = true;
+          else imagePartsRemoved = true;
+        }
+      }
+    }
+
+    // 2. Engine archives and staging folders from an interrupted install.
+    for (const dir of [this.paths.runtimeDir, this.paths.sdRuntimeDir]) {
+      let entries;
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!/^\.(download|staging)-/.test(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        try {
+          const info = await lstat(full);
+          if (now - info.mtimeMs <= STALE_RUNTIME_SCRATCH_MS) continue;
+          const bytes = entry.isDirectory() ? sum(await listFiles(full)) : info.size;
+          await rm(full, { recursive: true, force: true });
+          freedBytes += bytes;
+          removedFiles += 1;
+        } catch {
+          // in use or already gone
+        }
+      }
+    }
+
+    // 3. Rotated logs.
+    for (const file of await listFiles(this.paths.logsDir, 2)) {
+      if (ROTATED_LOG.test(file.name)) await remove(file, this.paths.logsDir);
+    }
+
+    // 4. Generated images no message points at any more.
+    if (options.referencedImageIds) {
+      const inFlight = this.imageRuntime?.getInFlightImageIds?.() ?? new Set<string>();
+      for (const file of await listFiles(this.paths.imagesDir, 0)) {
+        const match = IMAGE_FILE.exec(file.name);
+        if (!match) continue;
+        const id = match[1]!;
+        if (options.referencedImageIds.has(id) || inFlight.has(id)) continue;
+        if (now - file.mtimeMs < ORPHAN_GRACE_MS) continue;
+        await remove(file, this.paths.imagesDir);
+      }
+    }
+
+    // 5. Fold the SQLite WAL back into the database.
+    try {
+      this.checkpointWal?.();
+    } catch {
+      // a busy database just skips this round
+    }
+
+    // Removed `.part` files: rescan so paused downloads don't show stale progress.
+    if (chatPartsRemoved) await this.modelManager.initialize().catch(() => undefined);
+    if (imagePartsRemoved) await this.imageRuntime?.initialize().catch(() => undefined);
+
+    // 6. Over budget: evict the least recently used models.
+    const evictedModelIds: string[] = [];
+    if (aggressive && options.autoCleanupEnabled && options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB) {
+      const before = await this.getSummary(options);
+      let overBy = before.totalUsedBytes - before.budgetBytes;
+      if (overBy > 0) {
+        const busy = this.imageRuntime?.getBusyModelIds?.() ?? new Set<string>();
+        const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
+        for (const candidate of await this.evictionCandidates(protectedIds)) {
+          if (overBy <= 0) break;
+          try {
+            if (candidate.kind === "chat_model") {
+              // Re-check right before deleting: never the active, loading or last chat model.
+              const live = this.modelManager.getModel(candidate.id);
+              if (!live || live.isActive || live.isLoading || live.status !== "installed") continue;
+              if (this.modelManager.getInstalledModels().length <= 1) continue;
+              await this.modelManager.deleteModel(candidate.id);
+            } else {
+              if (this.imageRuntime?.getBusyModelIds?.().has(candidate.id)) continue;
+              await this.imageRuntime?.deleteModel(candidate.id);
+            }
+            evictedModelIds.push(candidate.id);
+            freedBytes += candidate.bytes;
+            removedFiles += 1;
+            overBy -= candidate.bytes;
+          } catch {
+            // keep going with the next candidate
+          }
+        }
+      }
+    }
+
+    this.meta.lastCleanedAt = now;
+    await this.flush();
+    const summary = await this.getSummary(options);
+    this.emit("storage_update", summary);
+    return { freedBytes, removedFiles, evictedModelIds, summary };
+  }
+
+  /** Installed models that may be evicted, least recently used first. */
+  private async evictionCandidates(
+    protectedIds: ReadonlySet<string> | undefined,
+  ): Promise<Array<{ id: string; kind: "chat_model" | "image_model"; bytes: number; lastUsed: number }>> {
+    const isProtected = (id: string) => protectedIds?.has(id) === true;
+    const lastUsed = async (id: string, localPath: string) =>
+      this.getLastUsedAt(id) ?? (await lstat(localPath).then((info) => info.mtimeMs, () => 0));
+
+    const chat = this.modelManager
+      .getModels()
+      .filter((model: ModelState) => model.status === "installed" && model.localPath);
+    const keepableChat = chat.filter((model) => !model.isActive && !model.isLoading && !isProtected(model.definition.id));
+    const chatCandidates = await Promise.all(
+      keepableChat.map(async (model) => ({
+        id: model.definition.id,
+        kind: "chat_model" as const,
+        bytes: await sizeOf(model.localPath!),
+        lastUsed: await lastUsed(model.definition.id, model.localPath!),
+      })),
+    );
+    chatCandidates.sort((a, b) => a.lastUsed - b.lastUsed);
+    // Always keep at least one chat model installed: if every installed model is
+    // a candidate, the most recently used one stays.
+    if (chatCandidates.length >= chat.length) chatCandidates.pop();
+
+    const image = (this.imageRuntime?.getModels() ?? []).filter(
+      (model: ImageModelState) =>
+        model.status === "installed" && model.localPath && !isProtected(model.definition.id),
+    );
+    const imageCandidates = await Promise.all(
+      image.map(async (model) => ({
+        id: model.definition.id,
+        kind: "image_model" as const,
+        bytes: await sizeOf(model.localPath!),
+        lastUsed: await lastUsed(model.definition.id, model.localPath!),
+      })),
+    );
+    return [...chatCandidates, ...imageCandidates].sort((a, b) => a.lastUsed - b.lastUsed);
+  }
+
+  /* ------------------------------ downloads ------------------------------ */
+
+  /**
+   * Makes sure `requiredBytes` fit while leaving the system 4 GB. When space is
+   * tight it cleans up first: stale leftovers, then, only if auto-cleanup is
+   * on, every unused partial and over-budget models.
+   */
+  async ensureSpaceForDownload(
+    requiredBytes: number,
+    input: Parameters<IStorageManager["ensureSpaceForDownload"]>[1] = {},
+  ): Promise<{ ok: boolean; freedBytes: number; message?: string }> {
+    const options = this.resolve(input);
+    const needed = Math.max(0, requiredBytes) + SYSTEM_HEADROOM_BYTES;
+    let free = await getFreeDiskBytes(this.paths.dataDir);
+    // statfs failed: don't block the download on a number we couldn't read.
+    if (free <= 0 || free >= needed) return { ok: true, freedBytes: 0 };
+
+    let freedBytes = 0;
+    const gentle = await this.runHygiene({ ...options, aggressive: false });
+    freedBytes += gentle.freedBytes;
+    free = await getFreeDiskBytes(this.paths.dataDir);
+    if (free < needed && options.autoCleanupEnabled) {
+      const deep = await this.runHygiene({ ...options, aggressive: true });
+      freedBytes += deep.freedBytes;
+      free = await getFreeDiskBytes(this.paths.dataDir);
+    }
+    if (free <= 0 || free >= needed) return { ok: true, freedBytes };
+    return {
+      ok: false,
+      freedBytes,
+      message: `This download needs ${formatBytes(requiredBytes)} plus ${formatBytes(
+        SYSTEM_HEADROOM_BYTES,
+      )} kept free for your system, but only ${formatBytes(free)} is available. Remove a model in Storage or free up some disk space.`,
+    };
+  }
+
+  /** Flushes pending metadata. */
+  async stop(): Promise<void> {
+    await this.flush();
+  }
+
+  /** Hardware the manager was created with (for callers that want context in UI copy). */
+  getHardware(): HardwareProfile {
+    return this.hardware;
+  }
+}

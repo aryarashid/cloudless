@@ -112,6 +112,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private readonly lastEmit = new Map<string, number>();
   private initialized = false;
   private initPromise: Promise<void> | null = null;
+  /** Where `lastUsedAt` comes from (the StorageManager), wired after construction. */
+  private usageSource: { getLastUsedAt(modelId: string): number | null } | null = null;
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -241,13 +243,21 @@ export class ModelManager extends EventEmitter implements IModelManager {
     return [...MODEL_CATALOG];
   }
 
+  setUsageSource(source: { getLastUsedAt(modelId: string): number | null } | null): void {
+    this.usageSource = source;
+  }
+
+  private snapshot(state: ModelState): ModelState {
+    return { ...state, lastUsedAt: this.usageSource?.getLastUsedAt(state.definition.id) ?? null };
+  }
+
   getModels(): ModelState[] {
-    return [...this.states.values()].map((state) => ({ ...state }));
+    return [...this.states.values()].map((state) => this.snapshot(state));
   }
 
   getModel(modelId: string): ModelState | undefined {
     const state = this.states.get(modelId);
-    return state ? { ...state } : undefined;
+    return state ? this.snapshot(state) : undefined;
   }
 
   /** Recommended models in [fast, balanced, smart] order. */
@@ -657,7 +667,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const id = state.definition.id;
     if (!force && now - (this.lastEmit.get(id) ?? 0) < PROGRESS_THROTTLE_MS) return;
     this.lastEmit.set(id, now);
-    this.emit("model_update", { ...state });
+    this.emit("model_update", this.snapshot(state));
   }
 
   private emitAll(): void {

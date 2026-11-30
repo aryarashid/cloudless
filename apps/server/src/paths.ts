@@ -18,7 +18,10 @@ export function resolveCloudlessPaths(): CloudlessPaths {
   return {
     dataDir,
     modelsDir: path.join(dataDir, "models"),
+    imageModelsDir: path.join(dataDir, "image-models"),
+    imagesDir: path.join(dataDir, "images"),
     runtimeDir: path.join(dataDir, "runtime"),
+    sdRuntimeDir: path.join(dataDir, "runtime", "sd"),
     dbPath: path.join(dataDir, "cloudless.db"),
     logsDir: path.join(dataDir, "logs"),
   };
@@ -26,8 +29,14 @@ export function resolveCloudlessPaths(): CloudlessPaths {
 
 export async function ensureCloudlessDirs(paths: CloudlessPaths): Promise<void> {
   await Promise.all(
-    [paths.dataDir, paths.modelsDir, paths.runtimeDir, paths.logsDir].map((dir) =>
-      mkdir(dir, { recursive: true }),
-    ),
+    [
+      paths.dataDir,
+      paths.modelsDir,
+      paths.imageModelsDir,
+      paths.imagesDir,
+      paths.runtimeDir,
+      paths.sdRuntimeDir,
+      paths.logsDir,
+    ].map((dir) => mkdir(dir, { recursive: true })),
   );
 }

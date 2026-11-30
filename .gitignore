@@ -10,4 +10,4 @@ release
 *.AppImage
 *.exe
 apps/desktop/resources/runtime
-.cloudless-test-data
+.cloudless-*

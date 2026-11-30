@@ -1,8 +1,21 @@
-import { markdownFilename, type ChatMessage } from "@cloudless/shared";
+import type { ChatMessage } from "@cloudless/shared";
 
-import { api } from "./api";
+import { api, resolveApiUrl } from "./api";
 import { showError, showToast } from "./toast";
 import { errorMessage } from "./utils";
+
+/** A safe `<title>.md` file name on every platform. */
+export function markdownFilename(title: string): string {
+  const stem =
+    title
+      .normalize("NFKD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/gi, "-")
+      .slice(0, 80)
+      .replace(/^-+|-+$/g, "") || "cloudless-chat";
+  const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem);
+  return `${reserved ? "_" : ""}${stem}.md`;
+}
 
 function longestFence(text: string): number {
   let longest = 2;
@@ -19,6 +32,11 @@ function buildMarkdown(title: string, messages: readonly ChatMessage[]): string 
     blocks.push(`**${message.role === "user" ? "You" : "Cloudless"}**`);
     const text = message.content.trim();
     if (text) blocks.push(text);
+    for (const image of message.images ?? []) {
+      const url = new URL(resolveApiUrl("/api/images/" + encodeURIComponent(image.id)), window.location.origin);
+      const prompt = image.prompt.replace(/\s+/g, " ").replace(/[\\\[\]<>]/g, "\\$&");
+      blocks.push(`[Generated image: ${prompt}](${url.href})`);
+    }
     for (const file of message.attachments ?? []) {
       const fence = "`".repeat(longestFence(file.content) + 1);
       blocks.push(`*${file.name}*`, `${fence}\n${file.content.replace(/\n+$/, "")}\n${fence}`);

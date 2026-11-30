@@ -12,33 +12,52 @@ const publicDir = join(root, "apps/web/public");
 const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <title>Cloudless</title>
   <defs>
-    <clipPath id="tile"><rect x="36" y="36" width="952" height="952" rx="216"/></clipPath>
-    <linearGradient id="sky" x2="0" y2="1" gradientUnits="objectBoundingBox">
-      <stop stop-color="#1d244e"/>
-      <stop offset="1" stop-color="#5366a8"/>
+    <path id="shape" d="M512 40C731 40 835 40 909 114S984 293 984 512s-1 324-75 398-178 74-397 74-323 0-397-74S40 731 40 512s1-324 75-398S293 40 512 40Z"/>
+    <clipPath id="tile"><use href="#shape"/></clipPath>
+    <linearGradient id="sky" x2="0%" y2="100%">
+      <stop stop-color="#092f5b"/>
+      <stop offset=".36" stop-color="#12629a"/>
+      <stop offset=".64" stop-color="#57a7d3"/>
+      <stop offset="1" stop-color="#add9e4"/>
     </linearGradient>
-    <radialGradient id="air" cx=".5" cy=".61" r=".55">
-      <stop stop-color="#a6b2e3" stop-opacity=".6"/>
-      <stop offset="1" stop-color="#a6b2e3" stop-opacity="0"/>
+    <radialGradient id="air" cx="50%" cy="61%" r="47%">
+      <stop stop-color="#fff0c9" stop-opacity=".84"/>
+      <stop offset=".48" stop-color="#bde3ea" stop-opacity=".30"/>
+      <stop offset="1" stop-color="#bde3ea" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="sun" x2="0" y2="1">
-      <stop stop-color="#fff9e9"/>
-      <stop offset="1" stop-color="#f2d6ac"/>
+    <linearGradient id="sun" x2="0%" y2="100%">
+      <stop stop-color="#fffdf4"/>
+      <stop offset=".59" stop-color="#fff1d5"/>
+      <stop offset="1" stop-color="#ffc184"/>
     </linearGradient>
-    <linearGradient id="land" x2="0" y2="1">
-      <stop stop-color="#343b70"/>
-      <stop offset="1" stop-color="#20264f"/>
+    <linearGradient id="water" x2="0%" y2="100%">
+      <stop stop-color="#2c779f"/>
+      <stop offset=".43" stop-color="#164f7e"/>
+      <stop offset="1" stop-color="#082c54"/>
+    </linearGradient>
+    <linearGradient id="horizon">
+      <stop stop-color="#b7e4e9" stop-opacity=".1"/>
+      <stop offset=".43" stop-color="#fff3d9"/>
+      <stop offset=".57" stop-color="#fff3d9"/>
+      <stop offset="1" stop-color="#b7e4e9" stop-opacity=".1"/>
+    </linearGradient>
+    <linearGradient id="reflection">
+      <stop stop-color="#80c0dc" stop-opacity=".1"/>
+      <stop offset=".5" stop-color="#c2e8e9" stop-opacity=".92"/>
+      <stop offset="1" stop-color="#80c0dc" stop-opacity=".1"/>
     </linearGradient>
   </defs>
   <g clip-path="url(#tile)">
     <rect width="1024" height="1024" fill="url(#sky)"/>
     <rect width="1024" height="1024" fill="url(#air)"/>
-    <circle cx="512" cy="490" r="174" fill="url(#sun)"/>
-    <path fill="#7d8abd" d="M0 640C200 591 352 570 512 572c174 2 351 27 512 72v380H0Z"/>
-    <path fill="url(#land)" d="M0 640c187-29 361-32 538-13 203 22 353 64 486 100v297H0Z"/>
-    <path fill="#1e254c" d="M0 849c221-87 403-116 586-105 174 11 317 39 438 79v201H0Z"/>
+    <circle cx="512" cy="493" r="181" fill="url(#sun)"/>
+    <path fill="url(#water)" d="M0 624h1024v400H0z"/>
+    <path fill="url(#horizon)" d="M0 621h1024v22H0z"/>
+    <path fill="url(#reflection)" d="M104 699h816v18H104z"/>
   </g>
-  <rect x="38" y="38" width="948" height="948" rx="214" fill="none" stroke="#efebff" stroke-opacity=".17" stroke-width="4"/>
+  <g clip-path="url(#tile)">
+    <use href="#shape" fill="none" stroke="#eaf6ff" stroke-opacity=".22" stroke-width="7"/>
+  </g>
 </svg>
 `;
 

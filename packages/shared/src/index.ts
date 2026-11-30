@@ -77,6 +77,49 @@ export interface ModelState {
   isActive: boolean;
   isLoading: boolean;
   localPath: string | null;
+  lastUsedAt?: number | null;
+}
+
+export interface ImageModelDefinition {
+  id: string;
+  displayName: string;
+  shortName: string;
+  tagline: string;
+  minRamGB: number;
+  sizeBytes: number;
+  hfRepo: string;
+  hfFile: string;
+  downloadUrl: string;
+  steps: number;
+  cfgScale: number;
+  defaultWidth: number;
+  defaultHeight: number;
+}
+
+export interface ImageModelState {
+  definition: ImageModelDefinition;
+  recommended: boolean;
+  status: ModelDownloadStatus;
+  downloadedBytes: number;
+  totalBytes: number;
+  progress: number;
+  speedBytesPerSec: number;
+  etaSeconds: number | null;
+  error: string | null;
+  localPath: string | null;
+  lastUsedAt?: number | null;
+}
+
+export interface GeneratedImage {
+  id: string;
+  prompt: string;
+  modelId: string;
+  modelName: string;
+  width: number;
+  height: number;
+  url: string;
+  createdAt: number;
+  durationMs: number | null;
 }
 
 export interface SetupStatus {
@@ -97,16 +140,6 @@ export interface SetupStatus {
   error: string | null;
 }
 
-export const MAX_CHAT_ATTACHMENTS = 5;
-export const MAX_CHAT_ATTACHMENT_BYTES = 250_000;
-
-export function markdownFilename(title: string): string {
-  const stem = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/gi, "-").slice(0, 80).replace(/^-+|-+$/g, "") || "cloudless-chat";
-  const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem);
-  return `${reserved ? "_" : ""}${stem}.md`;
-}
-
 export interface ChatAttachment {
   name: string;
   size: number;
@@ -118,6 +151,7 @@ export interface Conversation {
   id: string;
   title: string;
   modelId: string;
+  workspacePath?: string | null;
   createdAt: number;
   updatedAt: number;
   pinned: boolean;
@@ -131,6 +165,7 @@ export interface ChatMessage {
   role: "user" | "assistant" | "system";
   content: string;
   attachments?: ChatAttachment[] | null;
+  images?: GeneratedImage[] | null;
   reasoning: string | null;
   reasoningDurationMs: number | null;
   modelId: string | null;
@@ -144,6 +179,68 @@ export interface ConversationWithMessages {
   messages: ChatMessage[];
 }
 
+export interface StorageUsageItem {
+  id: string;
+  label: string;
+  kind: "chat_model" | "image_model" | "images" | "database" | "logs" | "partial";
+  bytes: number;
+  lastUsedAt: number | null;
+  deletable: boolean;
+}
+
+export interface StorageSummary {
+  totalUsedBytes: number;
+  freeDiskBytes: number;
+  budgetBytes: number;
+  budgetGB: number;
+  autoCleanupEnabled: boolean;
+  modelsBytes: number;
+  imageModelsBytes: number;
+  generatedImagesBytes: number;
+  cacheAndLogsBytes: number;
+  reclaimableBytes: number;
+  items: StorageUsageItem[];
+  lastCleanedAt: number | null;
+}
+
+export interface StorageCleanupResult {
+  freedBytes: number;
+  removedFiles: number;
+  evictedModelIds: string[];
+  summary: StorageSummary;
+}
+
+export interface WorkspaceInfo {
+  path: string;
+  name: string;
+  isGitRepo: boolean;
+  branch: string | null;
+}
+
+export interface WorkspaceEntry {
+  path: string;
+  name: string;
+  kind: "file" | "dir";
+  size?: number;
+}
+
+export interface WorkspaceGitStatus {
+  isGitRepo: boolean;
+  branch: string | null;
+  changedFiles: Array<{ path: string; status: string }>;
+  diff: string;
+}
+
+export interface WorkspaceApplyResult {
+  path: string;
+  created: boolean;
+  undoToken: string;
+  diff: string;
+}
+
+/** The largest saved budget selects Unlimited in the Storage tab. */
+export const UNLIMITED_STORAGE_BUDGET_GB = 2000;
+
 export interface AppSettings {
   theme: ThemePreference;
   defaultModelId: string | null;
@@ -151,18 +248,30 @@ export interface AppSettings {
   systemPrompt: string;
   localApiEnabled: boolean;
   temperature: number;
+  storageBudgetGB?: number;
+  autoCleanupEnabled?: boolean;
 }
 
 export type ServerEvent =
   | { type: "setup_update"; status: SetupStatus }
   | { type: "models_update"; models: ModelState[] }
   | { type: "model_update"; model: ModelState }
+  | { type: "image_models_update"; models: ImageModelState[] }
+  | { type: "storage_update"; summary: StorageSummary }
   | { type: "heartbeat"; timestamp: number };
 
 export type ChatStreamEvent =
   | { type: "user_message"; message: ChatMessage }
   | { type: "model_loading"; modelId: string; modelName: string }
   | { type: "model_ready"; modelId: string }
+  | {
+      type: "image_status";
+      stage: "preparing_engine" | "downloading_model" | "generating";
+      modelName: string;
+      progress?: number;
+      detail: string;
+    }
+  | { type: "image_generated"; image: GeneratedImage }
   | { type: "reasoning_delta"; delta: string }
   | { type: "content_delta"; delta: string }
   | { type: "title_updated"; conversationId: string; title: string }
@@ -178,6 +287,7 @@ export interface DesktopBridge {
   setTheme: (theme: ThemePreference) => Promise<void>;
   showItemInFolder: (path: string) => Promise<void>;
   getModelsDir: () => Promise<string>;
+  pickFolder?: () => Promise<string | null>;
   onMenuAction?: (listener: (action: DesktopMenuAction) => void) => () => void;
 }
 

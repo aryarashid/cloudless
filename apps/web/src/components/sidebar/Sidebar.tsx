@@ -187,7 +187,7 @@ function ConversationRow({
         className={cn(
           "flex h-8 w-full items-center gap-2 rounded-lg ps-2.5 pe-8 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
           active
-            ? "bg-foreground/[0.07] font-medium text-foreground dark:bg-white/[0.08]"
+            ? "bg-foreground/[0.07] font-medium text-foreground"
             : "text-foreground/80 hover:bg-accent hover:text-foreground",
           menuOpen && !active && "bg-accent text-foreground",
         )}
@@ -497,7 +497,7 @@ export function Sidebar({
               className="pointer-events-none absolute start-2.5 top-2 size-4 text-muted-foreground/70"
             />
             <input
-              className="peer h-8 w-full rounded-lg bg-foreground/[0.045] ps-8 pe-7 text-foreground text-sm outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-placeholder focus:bg-background focus:ring-2 focus:ring-ring/40 dark:bg-white/[0.05] dark:focus:bg-black/20"
+              className="peer h-8 w-full rounded-lg bg-foreground/[0.045] ps-8 pe-7 text-foreground text-sm outline-none transition-[background-color,box-shadow] duration-150 placeholder:text-placeholder focus:bg-background focus:ring-2 focus:ring-ring/40 dark:bg-foreground/[0.05] dark:focus:bg-background/60"
               onChange={(event) => onSearchChange(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key !== "Escape") return;

@@ -2,9 +2,9 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { constants as fsConstants, createWriteStream, type WriteStream } from "node:fs";
-import { access, chmod, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { access, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
-import { effectiveContextLength } from "../hardware/profiler.js";
+import { effectiveContextLength, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -12,6 +12,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { promisify } from "node:util";
 import type { HardwareProfile, HardwareTier, RuntimeSource } from "@cloudless/shared";
 import type {
+  ChatCompletionInputMessage,
   CloudlessPaths,
   ILlamaRuntime,
   StreamChunk,
@@ -184,7 +185,7 @@ async function isExecutable(filePath: string): Promise<boolean> {
   }
 }
 
-function getFreePort(): Promise<number> {
+export function getFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.unref();
@@ -197,20 +198,199 @@ function getFreePort(): Promise<number> {
   });
 }
 
-function releaseAssetSuffix(platform: NodeJS.Platform, arch: string): string | null {
-  if (platform === "darwin") return arch === "arm64" ? "macos-arm64.tar.gz" : "macos-x64.tar.gz";
-  if (platform === "linux") {
-    if (arch === "x64") return "ubuntu-x64.tar.gz";
-    if (arch === "arm64") return "ubuntu-arm64.tar.gz";
-    return null;
+/* ------------------------------------------------------------------------ */
+/* Release asset ladder                                                     */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * llama.cpp release asset suffixes for this machine, best first. Each entry
+ * after the first is the fallback when the one before it is missing from the
+ * release or fails to start (no CUDA driver, no Vulkan loader, no ROCm).
+ * A `*` matches a version segment, for builds whose toolkit version moves.
+ * Exported for tests.
+ */
+export function releaseAssetCandidates(
+  platform: NodeJS.Platform,
+  arch: string,
+  gpuAcceleration: GpuBackend,
+): string[] {
+  if (platform === "darwin") {
+    if (arch === "arm64") return ["macos-arm64.tar.gz"];
+    if (arch === "x64") return ["macos-x64.tar.gz"];
+    return [];
   }
   if (platform === "win32") {
-    if (arch === "x64") return "win-cpu-x64.zip";
-    if (arch === "arm64") return "win-cpu-arm64.zip";
-    return null;
+    if (arch === "arm64") return ["win-cpu-arm64.zip"];
+    if (arch !== "x64") return [];
+    if (gpuAcceleration === "cuda") return ["win-cuda-12.4-x64.zip", "win-vulkan-x64.zip", "win-cpu-x64.zip"];
+    if (gpuAcceleration === "vulkan" || gpuAcceleration === "rocm") return ["win-vulkan-x64.zip", "win-cpu-x64.zip"];
+    return ["win-cpu-x64.zip"];
   }
-  return null;
+  if (platform === "linux") {
+    if (arch === "x64") {
+      if (gpuAcceleration === "cuda") {
+        return ["ubuntu-cuda-12.8-x64.tar.gz", "ubuntu-vulkan-x64.tar.gz", "ubuntu-x64.tar.gz"];
+      }
+      if (gpuAcceleration === "rocm") return ["ubuntu-rocm-*-x64.tar.gz", "ubuntu-vulkan-x64.tar.gz", "ubuntu-x64.tar.gz"];
+      if (gpuAcceleration === "vulkan") return ["ubuntu-vulkan-x64.tar.gz", "ubuntu-x64.tar.gz"];
+      return ["ubuntu-x64.tar.gz"];
+    }
+    if (arch === "arm64") {
+      if (gpuAcceleration !== "cpu") return ["ubuntu-vulkan-arm64.tar.gz", "ubuntu-arm64.tar.gz"];
+      return ["ubuntu-arm64.tar.gz"];
+    }
+  }
+  return [];
 }
+
+/** The GPU backend a release asset suffix was built for. */
+export function backendForAsset(suffix: string): GpuBackend {
+  if (suffix.startsWith("macos-arm64")) return "metal";
+  if (/(^|-)cuda-/.test(suffix)) return "cuda";
+  if (/(^|-)rocm-/.test(suffix)) return "rocm";
+  if (/(^|-)vulkan-/.test(suffix)) return "vulkan";
+  return "cpu";
+}
+
+function suffixPattern(suffix: string): string {
+  return suffix
+    .split("*")
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("[\\d.]+");
+}
+
+export interface ReleaseAssetPlan {
+  suffix: string;
+  backend: GpuBackend;
+  tag: string;
+  main: { name: string; url: string };
+  /** CUDA runtime DLLs/libraries that must sit beside the binary. */
+  cudart: { name: string; url: string } | null;
+}
+
+interface GithubReleaseInfo {
+  draft?: boolean;
+  tag_name?: string;
+  assets?: Array<{ name: string; browser_download_url: string }>;
+}
+
+/**
+ * Pairs each candidate with a concrete asset (and its CUDA runtime from the
+ * same release). Falls back to the pinned build when the API gave nothing.
+ * Candidates with no matching asset are dropped. Exported for tests.
+ */
+export function planReleaseAssets(
+  candidates: readonly string[],
+  releases: readonly GithubReleaseInfo[] | null,
+  fallbackTag: string = FALLBACK_TAG,
+): ReleaseAssetPlan[] {
+  const plans: ReleaseAssetPlan[] = [];
+  for (const suffix of candidates) {
+    const backend = backendForAsset(suffix);
+    const needsCudart = backend === "cuda";
+    const mainPattern = new RegExp(`^llama-.+-bin-${suffixPattern(suffix)}$`);
+    const cudartPattern = new RegExp(`^cudart-llama-(?:.+-)?bin-${suffixPattern(suffix)}$`);
+    let found: ReleaseAssetPlan | null = null;
+    for (const release of releases ?? []) {
+      if (release.draft) continue;
+      const main = release.assets?.find((a) => mainPattern.test(a.name));
+      if (!main) continue;
+      const cudart = needsCudart ? release.assets?.find((a) => cudartPattern.test(a.name)) : undefined;
+      if (needsCudart && !cudart) continue;
+      found = {
+        suffix,
+        backend,
+        tag: release.tag_name ?? "",
+        main: { name: main.name, url: main.browser_download_url },
+        cudart: cudart ? { name: cudart.name, url: cudart.browser_download_url } : null,
+      };
+      break;
+    }
+    if (!found && (!releases || releases.length === 0) && !suffix.includes("*")) {
+      const base = `https://github.com/ggml-org/llama.cpp/releases/download/${fallbackTag}`;
+      const name = `llama-${fallbackTag}-bin-${suffix}`;
+      // Windows CUDA runtimes carry no build tag; Linux ones do.
+      const cudartName = suffix.startsWith("win-")
+        ? `cudart-llama-bin-${suffix}`
+        : `cudart-llama-${fallbackTag}-bin-${suffix}`;
+      found = {
+        suffix,
+        backend,
+        tag: fallbackTag,
+        main: { name, url: `${base}/${name}` },
+        cudart: needsCudart ? { name: cudartName, url: `${base}/${cudartName}` } : null,
+      };
+    }
+    if (found) plans.push(found);
+  }
+  return plans;
+}
+
+/** Lets a binary find shared libraries that sit beside it (Linux). */
+function runtimeEnv(binary: string, extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...extra };
+  if (process.platform !== "linux") return env;
+  const dir = path.dirname(binary);
+  const current = env.LD_LIBRARY_PATH;
+  env.LD_LIBRARY_PATH = current ? `${dir}:${current}` : dir;
+  return env;
+}
+
+const DEVICE_PATTERN: Partial<Record<GpuBackend, RegExp>> = {
+  cuda: /^\s*CUDA\d+:/m,
+  vulkan: /^\s*Vulkan\d+:/m,
+  rocm: /^\s*(ROCm|HIP)\d+:/m,
+};
+
+/**
+ * Checks that a freshly unpacked binary starts, and that a GPU build actually
+ * sees its GPU. Recent builds load GPU backends as plugins and quietly run on
+ * the CPU when the driver is missing, so `--version` alone is not enough.
+ * Output this code doesn't recognise counts as a pass. Exported for tests.
+ */
+export function judgeDeviceListing(backend: GpuBackend, output: string): boolean {
+  const pattern = DEVICE_PATTERN[backend];
+  if (!pattern) return true;
+  if (!/Available devices:/i.test(output)) return true;
+  return pattern.test(output);
+}
+
+async function probeLlamaBinary(binary: string, backend: GpuBackend): Promise<{ ok: boolean; detail: string }> {
+  const exec = async (args: string[]) => {
+    try {
+      const { stdout, stderr } = await execFileAsync(binary, args, {
+        cwd: path.dirname(binary),
+        timeout: 20_000,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+        env: runtimeEnv(binary),
+      });
+      return { ok: true, text: `${stdout}\n${stderr}` };
+    } catch (error) {
+      const failed = error as { stdout?: string; stderr?: string; message?: string };
+      return { ok: false, text: `${failed.stdout ?? ""}\n${failed.stderr ?? ""}\n${failed.message ?? ""}` };
+    }
+  };
+  const version = await exec(["--version"]);
+  if (!version.ok) return { ok: false, detail: `the ${backend} build didn't start (${lastLines(version.text, 2)})` };
+  if (!DEVICE_PATTERN[backend]) return { ok: true, detail: "" };
+  const devices = await exec(["--list-devices"]);
+  if (devices.ok && !judgeDeviceListing(backend, devices.text)) {
+    return { ok: false, detail: `the ${backend} build found no usable GPU` };
+  }
+  return { ok: true, detail: "" };
+}
+
+interface EngineMarker {
+  /** The candidate ladder this install was chosen from. */
+  ladder: string[];
+  /** Suffix that passed, or "kept" when the ladder failed and an older binary was kept. */
+  installed: string;
+  backend: GpuBackend;
+  tag: string;
+}
+
+const MARKER_FILE = ".cloudless-engine.json";
 
 async function findFileRecursive(dir: string, name: string, depth = 4): Promise<string | null> {
   let entries;
@@ -232,7 +412,26 @@ async function findFileRecursive(dir: string, name: string, depth = 4): Promise<
   return null;
 }
 
-function cleanTitle(raw: string): string | null {
+/** Prompt for a short conversation title. Shared by every engine. */
+export function buildTitleMessages(userMessage: string, assistantMessage: string): ChatCompletionInputMessage[] {
+  const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+  return [
+    {
+      role: "system",
+      content:
+        "You write titles for chat conversations. Describe the topic in 2 to 5 words, like a short headline (for example: Multiplying small numbers, Weekend trip ideas, Fixing a Python error). Do not answer the question. Reply with the title only.",
+    },
+    {
+      role: "user",
+      content: `Conversation:\n<user>${clip(userMessage, 800)}</user>\n<assistant>${clip(
+        assistantMessage,
+        600,
+      )}</assistant>\n\nWrite the title for this conversation.`,
+    },
+  ];
+}
+
+export function cleanTitle(raw: string): string | null {
   let text = raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").replace(/<\/?think>/g, "");
   text =
     text
@@ -293,6 +492,8 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   private readonly features = new Map<string, Promise<RuntimeFeatures>>();
   /** Bumped by stop(); loads queued before a stop give up instead of spawning. */
   private stopEpoch = 0;
+  /** Backend of the managed build that passed the probe, when known. */
+  private installedBackend: GpuBackend | null = null;
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -326,7 +527,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     }
 
     for (const candidate of candidates) {
-      if (await isExecutable(candidate.path)) return this.setRuntime(candidate.path, candidate.source);
+      if (!(await isExecutable(candidate.path))) continue;
+      // A managed engine picked from an older (or different) ladder, such as a
+      // CPU build on a machine that has since gained a GPU, gets one more climb.
+      if (candidate.source === "managed" && !(await this.managedMatchesLadder())) continue;
+      return this.setRuntime(candidate.path, candidate.source);
     }
 
     try {
@@ -374,6 +579,52 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     return this.ensurePromise;
   }
 
+  /** The GPU backend the running engine build uses, best known. */
+  getInstalledBackend(): GpuBackend {
+    if (this.installedBackend) return this.installedBackend;
+    const wanted = gpuBackendOf(this.hardware);
+    // A bundled or system build: Metal on Apple silicon, otherwise assume the ladder's top pick.
+    return wanted;
+  }
+
+  /** The ladder for this machine, best first. */
+  private get ladder(): string[] {
+    return releaseAssetCandidates(process.platform, process.arch, gpuBackendOf(this.hardware));
+  }
+
+  private get markerPath(): string {
+    return path.join(this.paths.runtimeDir, MARKER_FILE);
+  }
+
+  private async readMarker(): Promise<EngineMarker | null> {
+    try {
+      const parsed = JSON.parse(await readFile(this.markerPath, "utf8")) as Partial<EngineMarker>;
+      if (!Array.isArray(parsed.ladder) || typeof parsed.installed !== "string") return null;
+      return parsed as EngineMarker;
+    } catch {
+      return null;
+    }
+  }
+
+  private async writeMarker(marker: EngineMarker): Promise<void> {
+    await writeFile(this.markerPath, JSON.stringify(marker, null, 2)).catch(() => undefined);
+  }
+
+  /**
+   * True when the managed engine was installed for this machine's current
+   * ladder. A single-entry ladder (macOS, CPU-only) has nothing to climb, so
+   * older installs without a marker stay valid there.
+   */
+  private async managedMatchesLadder(): Promise<boolean> {
+    const ladder = this.ladder;
+    const marker = await this.readMarker();
+    if (marker) {
+      if (marker.backend) this.installedBackend = marker.backend;
+      return marker.ladder.join("|") === ladder.join("|");
+    }
+    return ladder.length <= 1;
+  }
+
   private async doEnsureRuntime(
     onProgress?: (progress: number, detail: string) => void,
   ): Promise<string> {
@@ -386,50 +637,47 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       onProgress?.(progress, detail);
     };
 
+    const ladder = this.ladder;
+    const existingManaged = path.join(this.paths.runtimeDir, this.binaryName);
     this.source = "downloading";
     report(0, "Finding the AI engine");
     try {
-      const asset = await this.resolveReleaseAsset();
+      if (ladder.length === 0) {
+        throw new Error(`Cloudless doesn't support ${process.platform} on ${process.arch} yet.`);
+      }
+      const plans = planReleaseAssets(ladder, await fetchReleases());
+      if (plans.length === 0) throw new Error("No engine build was found for this computer.");
       await mkdir(this.paths.runtimeDir, { recursive: true });
-      const stamp = Date.now();
-      const archivePath = path.join(this.paths.runtimeDir, `.download-${stamp}-${asset.name}`);
-      const stagingDir = path.join(this.paths.runtimeDir, `.staging-${stamp}`);
-      try {
-        await this.downloadFile(asset.url, archivePath, (fraction) =>
-          report(fraction * 0.9, "Downloading the AI engine"),
-        );
-        report(0.92, "Unpacking the AI engine");
-        await mkdir(stagingDir, { recursive: true });
-        // bsdtar (macOS, Windows 10+) and GNU tar both read .tar.gz; bsdtar also reads .zip.
-        await execFileAsync("tar", ["-xf", archivePath, "-C", stagingDir], {
-          timeout: 120_000,
-          windowsHide: true,
-        });
-        const extracted = await findFileRecursive(stagingDir, this.binaryName);
-        if (!extracted) throw new Error("The engine download did not contain llama-server.");
 
-        // Move everything beside the binary (shared libraries included) into runtimeDir.
-        const sourceDir = path.dirname(extracted);
-        for (const entry of await readdir(sourceDir)) {
-          const target = path.join(this.paths.runtimeDir, entry);
-          await rm(target, { recursive: true, force: true });
-          await rename(path.join(sourceDir, entry), target);
+      const failures: string[] = [];
+      for (const [index, plan] of plans.entries()) {
+        const label = plans.length > 1 ? ` (${describeBackend(plan.backend)})` : "";
+        try {
+          const binary = await this.installPlan(plan, (fraction, detail) => report(fraction, `${detail}${label}`));
+          this.installedBackend = plan.backend;
+          await this.writeMarker({ ladder, installed: plan.suffix, backend: plan.backend, tag: plan.tag });
+          this.features.delete(binary);
+          report(1, "AI engine ready");
+          return this.setRuntime(binary, "managed").path;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          failures.push(message);
+          this.writeLog(`[${new Date().toISOString()}] engine ${plan.main.name} failed: ${message}\n`);
+          if (index < plans.length - 1) report(0, "Trying another AI engine build");
         }
-      } finally {
-        await rm(archivePath, { force: true });
-        await rm(stagingDir, { recursive: true, force: true });
       }
-
-      const binary = path.join(this.paths.runtimeDir, this.binaryName);
-      if (process.platform !== "win32") await chmod(binary, 0o755);
-      if (process.platform === "darwin") {
-        await execFileAsync("xattr", ["-dr", "com.apple.quarantine", this.paths.runtimeDir]).catch(
-          () => undefined,
-        );
+      // Every build failed. An older managed engine still works better than none.
+      if (await isExecutable(existingManaged)) {
+        const old = await this.readMarker();
+        await this.writeMarker({
+          ladder,
+          installed: "kept",
+          backend: old?.backend ?? "cpu",
+          tag: old?.tag ?? "",
+        });
+        return this.setRuntime(existingManaged, "managed").path;
       }
-      this.features.delete(binary);
-      report(1, "AI engine ready");
-      return this.setRuntime(binary, "managed").path;
+      throw new Error(failures[failures.length - 1] ?? "The engine couldn't start.");
     } catch (error) {
       this.binaryPath = null;
       this.source = "missing";
@@ -440,37 +688,73 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     }
   }
 
-  private async resolveReleaseAsset(): Promise<{ name: string; url: string }> {
-    const suffix = releaseAssetSuffix(process.platform, process.arch);
-    if (!suffix) {
-      throw new Error(`Cloudless doesn't support ${process.platform} on ${process.arch} yet.`);
-    }
-    const pattern = new RegExp(`^llama-.+-bin-${suffix.replace(/\./g, "\\.")}$`);
+  /**
+   * Downloads and unpacks one build into a staging folder, adds its CUDA
+   * runtime, and probes it. Only a build that passes is moved into runtimeDir,
+   * so a failed GPU build never leaves files beside the next one.
+   */
+  private async installPlan(
+    plan: ReleaseAssetPlan,
+    report: (progress: number, detail: string) => void,
+  ): Promise<string> {
+    const stamp = `${Date.now()}-${process.pid}`;
+    const archivePath = path.join(this.paths.runtimeDir, `.download-${stamp}-${plan.main.name}`);
+    const cudartArchive = plan.cudart
+      ? path.join(this.paths.runtimeDir, `.download-${stamp}-${plan.cudart.name}`)
+      : null;
+    const stagingDir = path.join(this.paths.runtimeDir, `.staging-${stamp}`);
+    const share = plan.cudart ? 0.75 : 0.9;
     try {
-      const response = await fetch(RELEASES_API, {
-        headers: { "User-Agent": USER_AGENT, Accept: "application/vnd.github+json" },
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (response.ok) {
-        const releases = (await response.json()) as Array<{
-          draft?: boolean;
-          prerelease?: boolean;
-          assets?: Array<{ name: string; browser_download_url: string }>;
-        }>;
-        for (const release of releases) {
-          if (release.draft) continue;
-          const asset = release.assets?.find((a) => pattern.test(a.name));
-          if (asset) return { name: asset.name, url: asset.browser_download_url };
+      await this.downloadFile(plan.main.url, archivePath, (fraction) =>
+        report(fraction * share, "Downloading the AI engine"),
+      );
+      if (plan.cudart && cudartArchive) {
+        await this.downloadFile(plan.cudart.url, cudartArchive, (fraction) =>
+          report(share + fraction * (0.9 - share), "Downloading the GPU runtime"),
+        );
+      }
+      report(0.92, "Unpacking the AI engine");
+      const mainDir = path.join(stagingDir, "main");
+      await mkdir(mainDir, { recursive: true });
+      // bsdtar (macOS, Windows 10+) and GNU tar both read .tar.gz; bsdtar also reads .zip.
+      await execFileAsync("tar", ["-xf", archivePath, "-C", mainDir], { timeout: 120_000, windowsHide: true });
+      const extracted = await findFileRecursive(mainDir, this.binaryName);
+      if (!extracted) throw new Error("The engine download did not contain llama-server.");
+      const sourceDir = path.dirname(extracted);
+
+      if (cudartArchive) {
+        const cudartDir = path.join(stagingDir, "cudart");
+        await mkdir(cudartDir, { recursive: true });
+        await execFileAsync("tar", ["-xf", cudartArchive, "-C", cudartDir], { timeout: 120_000, windowsHide: true });
+        // The CUDA runtime libraries must sit beside the binary.
+        for (const file of await listFilesRecursive(cudartDir)) {
+          await rename(file, path.join(sourceDir, path.basename(file)));
         }
       }
-    } catch {
-      // fall through to the pinned build
+
+      if (process.platform !== "win32") await chmod(extracted, 0o755);
+      if (process.platform === "darwin") {
+        await execFileAsync("xattr", ["-dr", "com.apple.quarantine", stagingDir]).catch(() => undefined);
+      }
+
+      report(0.96, "Checking the AI engine");
+      const probe = await probeLlamaBinary(extracted, plan.backend);
+      if (!probe.ok) throw new Error(probe.detail);
+
+      // Move everything beside the binary (shared libraries included) into runtimeDir.
+      for (const entry of await readdir(sourceDir)) {
+        const target = path.join(this.paths.runtimeDir, entry);
+        await rm(target, { recursive: true, force: true });
+        await rename(path.join(sourceDir, entry), target);
+      }
+      const binary = path.join(this.paths.runtimeDir, this.binaryName);
+      if (process.platform !== "win32") await chmod(binary, 0o755);
+      return binary;
+    } finally {
+      await rm(archivePath, { force: true });
+      if (cudartArchive) await rm(cudartArchive, { force: true });
+      await rm(stagingDir, { recursive: true, force: true });
     }
-    const name = `llama-${FALLBACK_TAG}-bin-${suffix}`;
-    return {
-      name,
-      url: `https://github.com/ggml-org/llama.cpp/releases/download/${FALLBACK_TAG}/${name}`,
-    };
   }
 
   private async downloadFile(
@@ -590,7 +874,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     // Flash Attention: faster prefill and a smaller KV cache. Metal and CUDA
     // support it for every catalog model (verified on Qwen3 and Gemma 3 with
     // b12847); elsewhere the server's own `auto` decides.
-    const gpu = this.hardware.gpuAcceleration;
+    const gpu = this.installedBackend ?? gpuBackendOf(this.hardware);
     if (features.flashAttnMode && (gpu === "metal" || gpu === "cuda")) args.push("--flash-attn", "on");
     // One chat at a time: one slot gets the whole context instead of a
     // quarter of it, and the KV cache stays sized to --ctx-size.
@@ -615,7 +899,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         cwd: path.dirname(binary),
         stdio: ["ignore", "pipe", "pipe"],
         windowsHide: true,
-        env: apiKey ? { ...process.env, LLAMA_API_KEY: apiKey } : process.env,
+        env: runtimeEnv(binary, apiKey ? { LLAMA_API_KEY: apiKey } : undefined),
       });
     } catch (error) {
       this.setModelState(null, null);
@@ -865,8 +1149,6 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     // A title is never worth swapping models for.
     const server = this.server;
     if (!this.isServing(modelId) || !server) return null;
-    const clip = (text: string, max: number) =>
-      text.length > max ? `${text.slice(0, max)}…` : text;
     try {
       const response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
         method: "POST",
@@ -879,20 +1161,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           temperature: 0.2,
           // Qwen3 would otherwise spend the whole budget thinking.
           chat_template_kwargs: { enable_thinking: false },
-          messages: [
-            {
-              role: "system",
-              content:
-                "You write titles for chat conversations. Describe the topic in 2 to 5 words, like a short headline (for example: Multiplying small numbers, Weekend trip ideas, Fixing a Python error). Do not answer the question. Reply with the title only.",
-            },
-            {
-              role: "user",
-              content: `Conversation:\n<user>${clip(userMessage, 800)}</user>\n<assistant>${clip(
-                assistantMessage,
-                600,
-              )}</assistant>\n\nWrite the title for this conversation.`,
-            },
-          ],
+          messages: buildTitleMessages(userMessage, assistantMessage),
         }),
       });
       if (!response.ok) return null;
@@ -1003,7 +1272,7 @@ interface SseChunk {
   error?: unknown;
 }
 
-function lastLines(text: string, count = 3): string {
+export function lastLines(text: string, count = 3): string {
   return text
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -1012,7 +1281,7 @@ function lastLines(text: string, count = 3): string {
     .join(" | ");
 }
 
-function errorMessageFrom(text: string): string {
+export function errorMessageFrom(text: string): string {
   try {
     const parsed = JSON.parse(text) as { error?: { message?: string } | string };
     if (typeof parsed.error === "string") return parsed.error;
@@ -1021,4 +1290,49 @@ function errorMessageFrom(text: string): string {
     // not JSON
   }
   return text.slice(0, 300);
+}
+
+async function fetchReleases(): Promise<GithubReleaseInfo[] | null> {
+  try {
+    const response = await fetch(RELEASES_API, {
+      headers: { "User-Agent": USER_AGENT, Accept: "application/vnd.github+json" },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) return null;
+    const releases = (await response.json()) as unknown;
+    return Array.isArray(releases) ? (releases as GithubReleaseInfo[]) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function listFilesRecursive(dir: string, depth = 3): Promise<string[]> {
+  const out: string[] = [];
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isFile()) out.push(full);
+    else if (entry.isDirectory() && depth > 0) out.push(...(await listFilesRecursive(full, depth - 1)));
+  }
+  return out;
+}
+
+function describeBackend(backend: GpuBackend): string {
+  switch (backend) {
+    case "metal":
+      return "Apple Metal";
+    case "cuda":
+      return "NVIDIA CUDA";
+    case "rocm":
+      return "AMD ROCm";
+    case "vulkan":
+      return "Vulkan";
+    default:
+      return "CPU";
+  }
 }

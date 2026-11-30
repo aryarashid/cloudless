@@ -1,19 +1,25 @@
 import { randomUUID } from "node:crypto";
-import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { constants, createReadStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { markdownFilename, MAX_CHAT_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES } from "@cloudless/shared";
+import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import type {
-  AppSettings, ChatAttachment, ChatMessage, ChatStreamEvent, Conversation, HardwareProfile, ModelState, ServerEvent,
+  AppSettings, ChatAttachment, ChatMessage, ChatStreamEvent, Conversation, HardwareProfile, ImageModelState,
+  ModelState, ServerEvent, StorageCleanupResult, StorageSummary,
 } from "@cloudless/shared";
 import type {
-  ChatCompletionInputMessage, CloudlessPaths, ILlamaRuntime, IModelManager, ISetupOrchestrator,
+  ChatCompletionInputMessage, CloudlessPaths, IImageRuntime, ILlamaRuntime, IModelManager, ISetupOrchestrator, IStorageManager,
   StreamCompletionResult,
 } from "../engineTypes.js";
+import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
+import { detectImageIntent } from "../runtime/imageRuntime.js";
 import type { CloudlessDatabase } from "../storage/database.js";
+import { applyWorkspaceEdit, getWorkspaceGitStatus, inspectWorkspace, listWorkspaceTree, readWorkspaceFile,
+  undoWorkspaceEdit, WorkspaceError } from "./workspace.js";
 
 interface ApiDeps {
   db: CloudlessDatabase;
@@ -22,12 +28,24 @@ interface ApiDeps {
   runtime: ILlamaRuntime;
   setup: ISetupOrchestrator;
   paths: CloudlessPaths;
+  imageRuntime?: IImageRuntime;
+  storageManager?: IStorageManager;
   webDistDir?: string;
 }
 
 const version = "1.0.0";
 const maxJsonBytes = 4 * 1024 * 1024;
 const maxSseBufferBytes = 8 * 1024 * 1024;
+const maxChatAttachments = 5;
+const maxChatAttachmentBytes = 250_000;
+const assistantGuidance = [
+  "For requested charts, graphs, plots, comparisons, timelines, diagrams or interactive visuals, use a fenced",
+  "```cloudless-viz block with self-contained HTML/SVG/JS. Use no external URLs or CDNs. Style with",
+  "var(--bg), var(--surface), var(--fg), var(--muted), var(--border), var(--accent) and var(--chart-1) through var(--chart-6);",
+  "never hardcode white or light backgrounds so both light and dark themes stay legible.",
+  "For runnable or multi-file code, add filenames to fence info lines when useful (```tsx App.tsx or ```python rename_photos.py).",
+  "Keep replies clear, warm, and direct.",
+].join(" ");
 const blockedStreams = new WeakSet<ServerResponse>();
 const loopbackHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
 const devOrigins = new Set(["http://localhost:5173", "http://127.0.0.1:5173"]);
@@ -129,7 +147,7 @@ async function readJson(req: IncomingMessage): Promise<JsonObject> {
 function readAttachments(body: JsonObject): ChatAttachment[] | undefined {
   const { attachments } = body;
   if (attachments === undefined) return;
-  if (!Array.isArray(attachments) || attachments.length > MAX_CHAT_ATTACHMENTS) {
+  if (!Array.isArray(attachments) || attachments.length > maxChatAttachments) {
     throw new HttpError(400, "attachments must be an array of up to five files.");
   }
   return attachments.map((item) => {
@@ -141,7 +159,7 @@ function readAttachments(body: JsonObject): ChatAttachment[] | undefined {
       throw new HttpError(400, "Attachment size must be a non-negative integer.");
     }
     const bytes = Buffer.byteLength(content);
-    if (bytes > MAX_CHAT_ATTACHMENT_BYTES || (typeof size === "number" && size > MAX_CHAT_ATTACHMENT_BYTES)) {
+    if (bytes > maxChatAttachmentBytes || (typeof size === "number" && size > maxChatAttachmentBytes)) {
       throw new HttpError(400, "Each attachment must be at most 250 KB.");
     }
     if (mimeType !== undefined && typeof mimeType !== "string") {
@@ -151,7 +169,8 @@ function readAttachments(body: JsonObject): ChatAttachment[] | undefined {
   });
 }
 
-function promptContent({ content, attachments }: ChatMessage): string {
+function promptContent({ content, attachments, images }: ChatMessage): string {
+  if (!content && images?.length) return images.map((image) => `[Generated image: ${image.prompt}]`).join("\n");
   if (!attachments?.length) return content;
   const escapeText = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
   return [content, ...attachments.map((file) =>
@@ -161,6 +180,13 @@ function promptContent({ content, attachments }: ChatMessage): string {
 
 function markdownInline(value: string): string {
   return value.replace(/\s+/g, " ").trim().replace(/[\\`*_\[\]<>#]/g, "\\$&");
+}
+
+function markdownFilename(title: string): string {
+  const stem = title.normalize("NFKD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/gi, "-").slice(0, 80).replace(/^-+|-+$/g, "") || "cloudless-chat";
+  const reserved = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(stem);
+  return `${reserved ? "_" : ""}${stem}.md`;
 }
 
 function markdownAttachment(file: ChatAttachment): string {
@@ -277,8 +303,12 @@ function trimMessagesToContext(
   return system ? [system, ...kept] : kept;
 }
 
-export function createApiServer({ db, hardware, modelManager, runtime, setup, paths, webDistDir }: ApiDeps):
-  Server & { closeAll: () => Promise<void> } {
+export function createApiServer({
+  db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager,
+}: ApiDeps): Server & {
+  closeAll: () => Promise<void>;
+  runStorageHygiene: (aggressive?: boolean) => Promise<StorageCleanupResult>;
+} {
   const webRoot = webDistDir && existsSync(webDistDir) ? realpathSync(webDistDir) : undefined;
   const connections = new Set<ServerResponse>();
   const eventClients = new Set<ServerResponse>();
@@ -356,6 +386,38 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
     return conversation;
   }
 
+  function storageSettings() {
+    const { storageBudgetGB: budgetGB, autoCleanupEnabled } = db.getSettings();
+    return { budgetGB, autoCleanupEnabled };
+  }
+
+  function getStorageManager(): IStorageManager {
+    if (!storageManager) throw new HttpError(503, "Local storage management is unavailable.");
+    return storageManager;
+  }
+
+  function recordModelUsed(id: string): void {
+    try { storageManager?.recordModelUsed(id); }
+    catch { console.error("Cloudless could not record model usage."); }
+  }
+
+  function runStorageHygiene(aggressive = false): Promise<StorageCleanupResult> {
+    return useRuntime(() => {
+      const storage = getStorageManager();
+      const protectedModelIds = new Set([runtime.getActiveModelId(), runtime.getLoadingModelId()]
+        .filter((id): id is string => id !== null));
+      for (const model of [...modelManager.getModels(), ...(imageRuntime?.getModels() ?? [])]) {
+        if (model.status === "queued" || model.status === "downloading" || model.status === "verifying" ||
+          ("isActive" in model && (model.isActive || model.isLoading))) {
+          protectedModelIds.add(model.definition.id);
+        }
+      }
+      return storage.runHygiene({
+        ...storageSettings(), aggressive, protectedModelIds, referencedImageIds: db.listReferencedImageIds(),
+      });
+    });
+  }
+
   let readyForChat = false;
   let heartbeat: NodeJS.Timeout | undefined;
   function broadcast(event: ServerEvent): void {
@@ -373,6 +435,22 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
     if (status.readyForChat !== readyForChat) onSetup(status);
   };
   const onModels = (models: ModelState[]) => broadcast({ type: "models_update", models });
+  const onImageModels = (models: ImageModelState[]) => broadcast({ type: "image_models_update", models });
+  let storageRevision = 0;
+  const onStorage = (summary: StorageSummary) => {
+    ++storageRevision;
+    broadcast({ type: "storage_update", summary });
+  };
+
+  function publishStorageUsage(): void {
+    if (storageManager && eventClients.size) {
+      const revision = ++storageRevision;
+      void storageManager.getSummary(storageSettings()).then(
+        (summary) => { if (revision === storageRevision) onStorage(summary); },
+        () => console.error("Cloudless could not read storage usage."),
+      );
+    }
+  }
 
   function stopEventBroadcasts(): void {
     if (!heartbeat) return;
@@ -381,6 +459,8 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
     setup.off("setup_update", onSetup);
     modelManager.off("model_update", onModel);
     modelManager.off("models_update", onModels);
+    imageRuntime?.off("image_models_update", onImageModels);
+    storageManager?.off("storage_update", onStorage);
   }
 
   function eventStream(res: ServerResponse): void {
@@ -392,6 +472,8 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
       setup.on("setup_update", onSetup);
       modelManager.on("model_update", onModel);
       modelManager.on("models_update", onModels);
+      imageRuntime?.on("image_models_update", onImageModels);
+      storageManager?.on("storage_update", onStorage);
       heartbeat = setInterval(() => broadcast({ type: "heartbeat", timestamp: Date.now() }), 25_000);
       heartbeat.unref();
     }
@@ -402,6 +484,8 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
     });
     sendSse(res, { type: "setup_update", status } satisfies ServerEvent);
     sendSse(res, { type: "models_update", models: modelManager.getModels() } satisfies ServerEvent);
+    if (imageRuntime) sendSse(res, { type: "image_models_update", models: imageRuntime.getModels() } satisfies ServerEvent);
+    publishStorageUsage();
   }
 
   async function conversationChat(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
@@ -417,15 +501,30 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
     const attachments = readAttachments(body);
     if (!regenerate && !input.trim() && !attachments?.length) throw new HttpError(400, "A message is required.");
     const requestedModel = optionalString(body, "modelId");
-    const model = requireInstalled(selectedModel(requestedModel ?? (conversation.modelId || undefined)));
-    const modelId = model.definition.id;
-    const contextLength = effectiveContextLength(model.definition.contextLength, hardware.tier);
-    const enableThinking = optionalBoolean(body, "enableThinking") ??
-      ((model.recommendedRole ?? model.definition.role) !== "fast" && model.definition.supportsReasoning);
+    const requestedThinking = optionalBoolean(body, "enableThinking");
+    const mode = optionalString(body, "mode") ?? "auto";
+    if (mode !== "auto" && mode !== "chat" && mode !== "image") throw new HttpError(400, "Invalid message mode.");
+    const retryHistory = regenerate ? db.listMessages(id) : [];
+    const anchorIndex = retryHistory.findLastIndex((message) => message.role === "user");
+    const anchor = retryHistory[anchorIndex];
+    if (regenerate && !anchor) throw new HttpError(400, "There is no user message to regenerate.");
+    const promptInput = anchor?.content ?? input;
+    const promptAttachments = anchor ? anchor.attachments : attachments;
+    const retryImage = mode === "auto" && anchor
+      ? retryHistory.slice(anchorIndex + 1).findLast((message) => message.role === "assistant")?.images?.[0] : undefined;
+    const wantsImage = mode === "image" || retryImage !== undefined;
+    const intent = imageRuntime && (wantsImage || (mode === "auto" && !promptAttachments?.length))
+      ? detectImageIntent(promptInput) : undefined;
+    const imagePrompt = imageRuntime && (wantsImage || intent?.isImageRequest)
+      ? ((intent?.isImageRequest && intent.imagePrompt.trim()) || retryImage?.prompt || promptInput.trim()) : undefined;
+    if (imagePrompt === "") throw new HttpError(400, "An image prompt is required.");
+    if (mode === "image" && !imageRuntime) throw new HttpError(503, "Local image generation is unavailable.");
+    const model = imagePrompt === undefined
+      ? requireInstalled(selectedModel(requestedModel ?? (conversation.modelId || undefined))) : undefined;
+    const modelId = model?.definition.id ?? null;
     let userMessage;
-    if (regenerate) {
-      userMessage = db.listMessages(id).findLast((message) => message.role === "user");
-      if (!userMessage) throw new HttpError(400, "There is no user message to regenerate.");
+    if (anchor) {
+      userMessage = anchor;
       db.deleteMessagesAfter(id, userMessage.id);
     } else if (editMessageId !== undefined) {
       userMessage = db.replaceMessageAndTruncateAfter(id, editMessageId, input, attachments);
@@ -433,16 +532,10 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
     } else {
       userMessage = db.addMessage({ conversationId: id, content: input, attachments, role: "user", modelId });
     }
-    if (conversation.modelId !== modelId) db.updateConversation(id, { modelId });
-    const settings = db.getSettings();
+    if (modelId && conversation.modelId !== modelId) db.updateConversation(id, { modelId });
     const savedMessages = db.listMessages(id);
     const firstExchange = !savedMessages.some((message) =>
-      message.role === "assistant" && !message.aborted && Boolean(message.content.trim()));
-    const rawMessages: ChatCompletionInputMessage[] = savedMessages
-      .filter((message) => !message.aborted || Boolean(message.content))
-      .map((message) => ({ role: message.role, content: promptContent(message) }));
-    if (settings.systemPrompt.trim()) rawMessages.unshift({ role: "system", content: settings.systemPrompt });
-    const messages = trimMessagesToContext(rawMessages, contextLength);
+      message.role === "assistant" && !message.aborted && Boolean(message.content.trim() || message.images?.length));
 
     const controller = trackGeneration(res);
     const { signal } = controller;
@@ -456,6 +549,46 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
       startSse(res);
       trackStream(res);
       send({ type: "user_message", message: userMessage });
+      if (imagePrompt !== undefined && imageRuntime) {
+        const result = await useRuntime(async () => {
+          const image = await imageRuntime.generateImage({
+            prompt: imagePrompt, signal, onStatus: (status) => send({ type: "image_status", ...status }),
+          });
+          try {
+            if (signal.aborted || !db.hasMessage(id, userMessage.id)) {
+              await imageRuntime.deleteImageFile(image.id);
+              return;
+            }
+            const message = db.addMessage({ conversationId: id, role: "assistant", content: "", images: [image], modelId: image.modelId });
+            return { image, message };
+          } catch (error) {
+            await imageRuntime.deleteImageFile(image.id).catch(() => {});
+            throw error;
+          }
+        }, signal);
+        if (!result || signal.aborted || !db.hasMessage(id, result.message.id)) return;
+        send({ type: "image_generated", image: result.image });
+        if (firstExchange && db.getConversation(id)?.title === "New chat") {
+          const title = imagePrompt.replace(/\s+/g, " ").split(" ").slice(0, 8).join(" ").slice(0, 80).trim();
+          if (title) {
+            db.updateConversation(id, { title });
+            send({ type: "title_updated", conversationId: id, title });
+          }
+        }
+        send({ type: "done", message: result.message });
+        publishStorageUsage();
+        return;
+      }
+      if (!model || !modelId) throw new Error("No chat model was selected.");
+      const contextLength = effectiveContextLength(model.definition.contextLength, hardware.tier);
+      const enableThinking = requestedThinking ??
+        ((model.recommendedRole ?? model.definition.role) !== "fast" && model.definition.supportsReasoning);
+      const settings = db.getSettings();
+      const rawMessages: ChatCompletionInputMessage[] = savedMessages
+        .filter((message) => !message.aborted || Boolean(message.content))
+        .map((message) => ({ role: message.role, content: promptContent(message) }));
+      rawMessages.unshift({ role: "system", content: [assistantGuidance, settings.systemPrompt].filter((s) => s.trim()).join("\n\n") });
+      const messages = trimMessagesToContext(rawMessages, contextLength);
       let result: StreamCompletionResult;
       try {
         result = await useRuntime(() => runtime.streamChatCompletion({
@@ -483,6 +616,7 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
       }
       if (!db.hasMessage(id, userMessage.id)) return;
       const message = db.addMessage({ ...result, conversationId: id, role: "assistant", modelId });
+      if (!result.aborted) recordModelUsed(modelId);
       send({ type: "done", message });
       conversationRuns.delete(id);
       if (!signal.aborted && !result.aborted && result.content.trim() && firstExchange && conversation.title === "New chat") {
@@ -508,7 +642,7 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
       }
     } catch (error) {
       if (!res.headersSent) throw error;
-      send({ type: "error", error: errorMessage(error) });
+      if (!signal.aborted) send({ type: "error", error: errorMessage(error) });
     } finally {
       controllers.delete(controller);
       if (conversationRuns.get(id) === controller) conversationRuns.delete(id);
@@ -549,6 +683,7 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
       }, ({ type, delta }) => {
         if (stream) sendChunk(type === "content" ? { content: delta } : { reasoning_content: delta });
       }), signal);
+      if (!result.aborted) recordModelUsed(modelId);
       if (stream) {
         sendChunk({}, "stop");
         if (!res.destroyed && !res.writableEnded) res.end("data: [DONE]\n\n");
@@ -571,7 +706,7 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
     }
   }
 
-  async function exportConversation(res: ServerResponse, id: string): Promise<void> {
+  async function exportConversation(res: ServerResponse, id: string, origin: string): Promise<void> {
     const conversation = getConversation(id);
     const messages = db.listMessages(id);
     const modelNames = new Map(modelManager.getCatalog().map((model) => [model.id, model.displayName]));
@@ -586,6 +721,9 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
           model ? `Cloudless (${markdownInline(model)})` : "Cloudless";
         yield `\n**${label}**\n\n`;
         if (message.content) yield `${message.content}\n`;
+        for (const image of message.images ?? []) {
+          yield `[Generated image: ${markdownInline(image.prompt)}](${origin}/api/images/${encodeURIComponent(image.id)})\n`;
+        }
         for (const file of message.attachments ?? []) yield `\n${markdownAttachment(file)}\n`;
       }
     }
@@ -596,6 +734,71 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
       "Cache-Control": "no-store",
     });
     await pipeline(markdown(), res);
+  }
+
+  async function workspaceRoute(
+    req: IncomingMessage, res: ServerResponse, id: string, action: string | undefined, target: URL,
+  ): Promise<void> {
+    if (req.method === "POST" && action === undefined) {
+      const { path } = await readBody(req);
+      getConversation(id);
+      if (path !== null && typeof path !== "string") throw new HttpError(400, "path must be a folder path or null.");
+      const workspace = path === null ? null : await inspectWorkspace(path);
+      if (closing) throw new HttpError(503, "Cloudless is shutting down.");
+      getConversation(id);
+      return json(res, { conversation: db.updateConversation(id, { workspacePath: workspace?.path ?? null }), workspace });
+    }
+    const read = req.method === "GET" && (action === "tree" || action === "file" || action === "git");
+    const write = req.method === "POST" && (action === "apply" || action === "undo");
+    if (!read && !write) throw new HttpError(404, "Not found.");
+    const body = write ? await readBody(req) : {};
+    const { workspacePath } = getConversation(id);
+    if (!workspacePath) throw new HttpError(409, "Link a workspace folder first.");
+    // Linked folders are already canonical. Never silently follow a replacement symlink.
+    let canonical: string;
+    try { canonical = realpathSync(workspacePath); }
+    catch { throw new HttpError(404, "Workspace folder not found."); }
+    if (canonical !== workspacePath) throw new HttpError(409, "The workspace folder has moved. Link it again.");
+    if (action === "tree") {
+      const entries = await listWorkspaceTree(workspacePath);
+      const workspace = await inspectWorkspace(workspacePath);
+      if (workspace.path !== workspacePath) throw new HttpError(409, "The workspace folder has moved. Link it again.");
+      return json(res, { workspace, entries });
+    }
+    if (action === "git") return json(res, await getWorkspaceGitStatus(workspacePath));
+    if (action === "undo") {
+      const token = optionalString(body, "undoToken");
+      if (!token) throw new HttpError(400, "undoToken is required.");
+      return json(res, await undoWorkspaceEdit(workspacePath, token));
+    }
+    const path = action === "file" ? target.searchParams.get("path") : optionalString(body, "path");
+    if (!path) throw new HttpError(400, "path is required.");
+    if (action === "file") return json(res, await readWorkspaceFile(workspacePath, path));
+    const content = optionalString(body, "content");
+    if (content === undefined) throw new HttpError(400, "content is required.");
+    return json(res, await applyWorkspaceEdit(workspacePath, path, content));
+  }
+
+  async function serveImage(res: ServerResponse, id: string, headOnly: boolean): Promise<void> {
+    const path = imageRuntime?.getImagePath(id);
+    if (!path) throw new HttpError(404, "Image not found.");
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR" || error.code === "ELOOP") {
+        throw new HttpError(404, "Image not found.");
+      }
+      throw error;
+    });
+    try {
+      const info = await file.stat();
+      if (!info.isFile()) throw new HttpError(404, "Image not found.");
+      res.writeHead(200, {
+        "Content-Type": "image/png", "Content-Length": info.size, "Cache-Control": "private, max-age=31536000, immutable",
+      });
+      if (headOnly) res.end();
+      else await pipeline(file.createReadStream({ autoClose: false }), res);
+    } finally {
+      await file.close();
+    }
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -621,7 +824,26 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
       });
     }
     if (route === "/api/system" && method === "GET") {
-      return json(res, { hardware, paths: { dataDir: paths.dataDir, modelsDir: paths.modelsDir }, runtime: runtime.getRuntimeInfo() });
+      const router = runtime as Partial<Pick<AdaptiveInferenceRouter, "getAccelerationInfo">>;
+      return json(res, {
+        hardware,
+        paths: { dataDir: paths.dataDir, modelsDir: paths.modelsDir },
+        runtime: runtime.getRuntimeInfo(),
+        ...(router.getAccelerationInfo ? { acceleration: router.getAccelerationInfo() } : {}),
+      });
+    }
+    if (route === "/api/system/engine" && method === "POST") {
+      const router = runtime as Partial<Pick<AdaptiveInferenceRouter, "setPreference" | "getAccelerationInfo">>;
+      const preference = optionalString(await readBody(req), "preference");
+      if (preference !== "auto" && preference !== "mlx" && preference !== "llama") {
+        throw new HttpError(400, "preference must be auto, mlx, or llama.");
+      }
+      const acceleration = await useRuntime(async () => {
+        if (!router.setPreference || !router.getAccelerationInfo) throw new HttpError(503, "Engine selection is unavailable.");
+        await router.setPreference(preference);
+        return router.getAccelerationInfo();
+      });
+      return json(res, { ok: true, acceleration });
     }
     if (route === "/api/setup/status" && method === "GET") return json(res, setup.getStatus());
     if (route === "/api/setup/start" && method === "POST") {
@@ -638,6 +860,22 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
       return json(res, setup.getStatus());
     }
     if (route === "/api/events" && method === "GET") return eventStream(res);
+    if (route === "/api/image-models" && method === "GET") return json(res, imageRuntime?.getModels() ?? []);
+    const imageModelRoute = /^\/api\/image-models\/([^/]+)$/.exec(route);
+    if (method === "DELETE" && imageModelRoute?.[1]) {
+      const id = imageModelRoute[1];
+      if (!imageRuntime?.getModels().some((model) => model.definition.id === id)) throw new HttpError(404, "Image model not found.");
+      await useRuntime(() => imageRuntime.deleteModel(id));
+      publishStorageUsage();
+      return json(res, { ok: true });
+    }
+    const imageRoute = /^\/api\/images\/([^/]+)$/.exec(route);
+    if (imageRoute?.[1] && (method === "GET" || method === "HEAD")) return serveImage(res, imageRoute[1], method === "HEAD");
+    if (route === "/api/storage" && method === "GET") return json(res, await getStorageManager().getSummary(storageSettings()));
+    if (route === "/api/storage/cleanup" && method === "POST") {
+      const aggressive = optionalBoolean(await readBody(req), "aggressive") ?? false;
+      return json(res, await runStorageHygiene(aggressive));
+    }
     if (route === "/api/models" && method === "GET") return json(res, modelManager.getModels());
     const modelRoute = /^\/api\/models\/([^/]+)(?:\/(download|cancel|activate))?$/.exec(route);
     if (modelRoute?.[1]) {
@@ -675,12 +913,14 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
         return json(res, db.createConversation(model?.definition.id ?? "", title || undefined), 201);
       }
     }
+    const workspace = /^\/api\/conversations\/([^/]+)\/workspace(?:\/(tree|file|apply|undo|git))?$/.exec(route);
+    if (workspace?.[1]) return workspaceRoute(req, res, workspace[1], workspace[2], target);
     const conversationRoute = /^\/api\/conversations\/([^/]+)(?:\/(messages|stop|export))?$/.exec(route);
     if (conversationRoute?.[1]) {
       const id = conversationRoute[1];
       const action = conversationRoute[2];
       if (method === "POST" && action === "messages") return conversationChat(req, res, id);
-      if (method === "GET" && action === "export") return exportConversation(res, id);
+      if (method === "GET" && action === "export") return exportConversation(res, id, `http://${req.headers.host}`);
       if (method === "POST" && action === "stop") {
         getConversation(id);
         conversationRuns.get(id)?.abort();
@@ -705,7 +945,19 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
         if (method === "DELETE") {
           getConversation(id);
           conversationRuns.get(id)?.abort();
+          const imageIds = imageRuntime
+            ? new Set(db.listMessages(id).flatMap((message) => message.images?.map((image) => image.id) ?? []))
+            : new Set<string>();
           db.deleteConversation(id);
+          if (imageRuntime && imageIds.size) {
+            const referenced = db.listReferencedImageIds();
+            const results = await Promise.allSettled([...imageIds].filter((imageId) => !referenced.has(imageId))
+              .map((imageId) => imageRuntime.deleteImageFile(imageId)));
+            if (results.some((result) => result.status === "rejected")) {
+              console.error("Cloudless could not remove all deleted conversation images. Storage cleanup will retry.");
+            }
+            publishStorageUsage();
+          }
           return json(res, { ok: true });
         }
       }
@@ -739,7 +991,18 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
           }
           patch.temperature = temp;
         }
-        return json(res, db.updateSettings(patch));
+        if (body.storageBudgetGB !== undefined) {
+          const budget = body.storageBudgetGB;
+          if (typeof budget !== "number" || !Number.isFinite(budget) || budget < 0 || budget > UNLIMITED_STORAGE_BUDGET_GB) {
+            throw new HttpError(400, "storageBudgetGB must be between 0 and 2000.");
+          }
+          patch.storageBudgetGB = budget;
+        }
+        const autoCleanupEnabled = optionalBoolean(body, "autoCleanupEnabled");
+        if (autoCleanupEnabled !== undefined) patch.autoCleanupEnabled = autoCleanupEnabled;
+        const updated = db.updateSettings(patch);
+        if (patch.storageBudgetGB !== undefined || patch.autoCleanupEnabled !== undefined) publishStorageUsage();
+        return json(res, updated);
       }
     }
     if (route === "/v1" || route.startsWith("/v1/")) {
@@ -760,7 +1023,7 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
 
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000, connectionsCheckingInterval: 5_000 }, (req, res) => {
     const task = handle(req, res).catch((error) => {
-      const status = error instanceof HttpError ? error.status : 500;
+      const status = error instanceof HttpError || error instanceof WorkspaceError ? error.status : 500;
       if (status === 500 && !res.destroyed) console.error("Cloudless request failed:", errorMessage(error));
       if (res.destroyed || res.writableEnded) return;
       if (res.headersSent) {
@@ -783,6 +1046,7 @@ export function createApiServer({ db, hardware, modelManager, runtime, setup, pa
   });
 
   return Object.assign(server, {
+    runStorageHygiene,
     async closeAll() {
       closing = true;
       stopEventBroadcasts();

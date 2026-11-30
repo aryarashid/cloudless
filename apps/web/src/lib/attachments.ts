@@ -1,7 +1,8 @@
 import type { ChatAttachment } from "@cloudless/shared";
 
-import { MAX_CHAT_ATTACHMENTS as MAX_ATTACHMENTS, MAX_CHAT_ATTACHMENT_BYTES as MAX_ATTACHMENT_BYTES } from "@cloudless/shared";
-export { MAX_ATTACHMENTS };
+/** Most files one message can carry, and the largest each may be. The server enforces the same limits. */
+export const MAX_ATTACHMENTS = 5;
+export const MAX_ATTACHMENT_BYTES = 250_000;
 
 /** Offered in the file picker. Other plain-text files still work when dropped or chosen. */
 export const ATTACHMENT_ACCEPT = [

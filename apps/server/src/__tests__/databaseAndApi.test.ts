@@ -1,9 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { mkdir, mkdtemp, readFile, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { ModelManager } from "../models/manager.js";
+import { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
+import { ImageRuntime } from "../runtime/imageRuntime.js";
+import { StorageManager } from "../storage/storageManager.js";
 import { SetupOrchestrator } from "../runtime/setupOrchestrator.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage, ChatStreamEvent, HardwareProfile, ModelState, ServerEvent, SetupStatus } from "@cloudless/shared";
@@ -154,8 +159,8 @@ describe("CloudlessDatabase", () => {
   });
 });
 
-async function startApi(engine = fakeEngine(dataDir)) {
-  const api = createApiServer({ db, paths, hardware, ...engine });
+async function startApi(engine = fakeEngine(dataDir), extras: Pick<Parameters<typeof createApiServer>[0], "imageRuntime" | "storageManager"> = {}) {
+  const api = createApiServer({ db, paths, hardware, ...engine, ...extras });
   server = api;
   await new Promise<void>((resolve, reject) => {
     api.once("error", reject);
@@ -187,6 +192,20 @@ async function readChat(response: Response): Promise<ChatStreamEvent[]> {
     const data = frame.split(/\r?\n/).filter(line => line.startsWith("data:"));
     return JSON.parse(data.map(line => line.slice(5)).join("\n"));
   });
+}
+
+async function collectServerEvents(response: Response, events: ServerEvent[], signal: AbortSignal) {
+  try {
+    let buffer = "";
+    for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
+      buffer += chunk;
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop()!;
+      for (const frame of frames) events.push(JSON.parse(frame.slice(5)) as ServerEvent);
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  }
 }
 
 describe("local HTTP API", () => {
@@ -305,6 +324,9 @@ async function useJsonFallback() {
   db = new CloudlessDatabase(paths.dbPath);
 }
 
+// Check the visualization format and the filename convention without pinning editorial wording.
+const guidance = { role: "system", content: expect.stringMatching(/cloudless-viz[^\n]+filenames[^\n]+App\.tsx/) };
+
 describe("chat contracts", () => {
   it.each(["", "Read this"])("persists attachments and sends escaped file contents with prompt %j", async (content) => {
     const { stream } = await startApi();
@@ -313,10 +335,10 @@ describe("chat contracts", () => {
     const events = await readChat(await request(route + "/messages", "POST", { content, attachments: [attachment] }));
     expect(events[0]).toMatchObject({ type: "user_message", message: { content, attachments: [attachment] } });
     const prompt = [content, wrapped].filter(Boolean).join("\n\n");
-    expect(stream.mock.calls[0]?.[0].messages).toEqual([{ role: "user", content: prompt }]);
+    expect(stream.mock.calls[0]?.[0].messages).toEqual([guidance, { role: "user", content: prompt }]);
     if (!content) expect(db.getConversation(chat.id)?.title).toBe(attachment.name);
     await readChat(await request(route + "/messages", "POST", { regenerate: true }));
-    expect(stream.mock.calls[1]?.[0].messages).toEqual([{ role: "user", content: prompt }]);
+    expect(stream.mock.calls[1]?.[0].messages).toEqual([guidance, { role: "user", content: prompt }]);
     db.close();
     db = new CloudlessDatabase(paths.dbPath);
     expect(db.listMessages(chat.id)).toMatchObject([{ content, attachments: [attachment] }, { role: "assistant" }]);
@@ -376,7 +398,7 @@ describe("chat contracts", () => {
     const edited = { ...anchor, content: "", attachments: [attachment] };
     expect(events[0]).toEqual({ type: "user_message", message: edited });
     expect(stream.mock.calls[0]?.[0].messages).toEqual([
-      { role: "user", content: "Keep" }, { role: "user", content: wrapped },
+      guidance, { role: "user", content: "Keep" }, { role: "user", content: wrapped },
     ]);
     db.close();
     db = new CloudlessDatabase(paths.dbPath);
@@ -430,17 +452,21 @@ describe("chat contracts", () => {
     const model = engine.modelManager.getModel(modelId)!;
     model.definition = { ...definition, contextLength: 32768 };
     await startApi(engine);
-    db.updateSettings({ systemPrompt: "remember system" });
+    const baseline = db.createConversation(modelId);
+    await readChat(await request(`/api/conversations/${baseline.id}/messages`, "POST", { content: "Hello" }));
+    const builtIn = engine.stream.mock.calls[0]![0].messages[0]!;
+    expect(builtIn).toEqual(guidance);
+    await json("/api/settings", "PATCH", { systemPrompt: "remember system" });
     const chat = db.createConversation(modelId);
     for (let i = 0; i < 6; i++) {
       db.addMessage({ conversationId: chat.id, role: "user", content: i + "question".repeat(400) });
       db.addMessage({ conversationId: chat.id, role: "assistant", content: i + "answer".repeat(400) });
     }
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "latest" }));
-    const input = engine.stream.mock.calls[0]![0];
+    const input = engine.stream.mock.calls[1]![0];
     expect(input.contextLength).toBe(4096);
     expect(input.messages).toEqual([
-      { role: "system", content: "remember system" },
+      { role: "system", content: builtIn.content + "\n\nremember system" },
       { role: "user", content: "5" + "question".repeat(400) },
       { role: "assistant", content: "5" + "answer".repeat(400) },
       { role: "user", content: "latest" },
@@ -501,15 +527,7 @@ it("pauses background downloads over HTTP, broadcasts durable bytes, resumes by 
     await startApi({ ...engine, setup, modelManager: manager });
     const response = await fetch(base + "/api/events", { signal: stop.signal });
     const events: ServerEvent[] = [];
-    readEvents = (async () => {
-      let buffer = "";
-      for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
-        buffer += chunk;
-        const frames = buffer.split("\n\n");
-        buffer = frames.pop()!;
-        for (const frame of frames) events.push(JSON.parse(frame.slice(5)) as ServerEvent);
-      }
-    })().catch(error => { if (!stop.signal.aborted) throw error; });
+    readEvents = collectServerEvents(response, events, stop.signal);
     await json("/api/setup/start", "POST", {});
     await vi.waitFor(async () => expect(await readFile(part)).toEqual(chunk));
     const paused = await json("/api/setup/pause", "POST");
@@ -551,4 +569,221 @@ it("cancels a partial download left by a previous session before acknowledging t
   await json(`/api/models/${model.id}/cancel`, "POST");
   await expect(stat(part)).rejects.toMatchObject({ code: "ENOENT" });
   expect(manager.getModel(model.id)).toMatchObject({ status: "not_installed", downloadedBytes: 0 });
+});
+
+describe("v3 HTTP contracts", () => {
+  it("links a workspace, inspects its files and git changes, then unlinks it", async () => {
+    await startApi();
+    const repo = join(dataDir, "project");
+    await mkdir(join(repo, "node_modules"), { recursive: true });
+    await writeFile(join(repo, "node_modules", "ignored.txt"), "dependency");
+    const file = join(repo, "hello.txt");
+    const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=" + devNull,
+      "-c", "commit.gpgSign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", ...args],
+      { cwd: repo, env: { ...process.env, GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_SYSTEM: devNull } });
+    git("init", "-q", "-b", "main");
+    await writeFile(file, "before\n");
+    git("add", "hello.txt");
+    git("commit", "-qm", "Initial");
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}/workspace`;
+    const root = await realpath(repo);
+    expect(await json(route, "POST", { path: repo })).toMatchObject({
+      workspace: { path: root, isGitRepo: true, branch: "main" }, conversation: { workspacePath: root },
+    });
+    expect((await json(route + "/tree")).entries).toEqual([{ path: "hello.txt", name: "hello.txt", kind: "file", size: 7 }]);
+    expect(await json(route + "/file?path=hello.txt")).toEqual({ path: "hello.txt", size: 7, content: "before\n" });
+    const invalid = await request(route + "/file?path=" + encodeURIComponent("../etc/passwd"));
+    expect(invalid.status).toBe(400);
+    expect((await invalid.json()).error).toMatch(/relative file path/);
+
+    const apply = () => json(route + "/apply", "POST", { path: "hello.txt", content: "after\n" });
+    const edit = await apply();
+    expect(edit).toEqual({ path: "hello.txt", created: false, undoToken: expect.any(String),
+      diff: "--- a/hello.txt\n+++ b/hello.txt\n@@ -1 +1 @@\n-before\n+after\n" });
+    expect(await readFile(file, "utf8")).toBe("after\n");
+    expect(await json(route + "/git")).toMatchObject({ isGitRepo: true, branch: "main",
+      changedFiles: expect.arrayContaining([{ path: "hello.txt", status: "M" }]), diff: expect.stringContaining(edit.diff) });
+    const undo = (undoToken: string) => json(route + "/undo", "POST", { undoToken });
+    expect(await undo(edit.undoToken)).toEqual({ path: "hello.txt", restored: true });
+    expect(await readFile(file, "utf8")).toBe("before\n");
+    const second = await apply();
+    await writeFile(file, "outside edit\n");
+    expect(await undo(second.undoToken)).toEqual({ path: "hello.txt", restored: false });
+    expect(await readFile(file, "utf8")).toBe("outside edit\n");
+
+    expect(await json(route, "POST", { path: null })).toMatchObject({ conversation: { workspacePath: null }, workspace: null });
+    expect(db.getConversation(chat.id)?.workspacePath).toBeNull();
+    expect((await request(route + "/tree")).status).toBe(409);
+  });
+
+  it.each(["sqlite", "json"])("streams, serves and cleans up generated images with %s persistence", async (backend) => {
+    if (backend === "json") await useJsonFallback();
+    const runtime = new ImageRuntime(paths, hardware);
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/b2QAAAAASUVORK5CYII=", "base64");
+    // Only replace inference. File resolution, streaming, persistence and deletion use production code.
+    const generate = vi.spyOn(runtime, "generateImage").mockImplementation(async ({ prompt, onStatus }) => {
+      const id = randomUUID();
+      onStatus?.({ stage: "generating", modelName: "Swift Studio", progress: 0.5, detail: "Painting" });
+      await writeFile(join(paths.imagesDir, id + ".png"), png);
+      return { id, prompt, modelId: "sd-turbo", modelName: "Swift Studio", width: 1, height: 1,
+        url: "/api/images/" + id, createdAt: Date.now(), durationMs: 15 };
+    });
+    const { stream } = await startApi(fakeEngine(dataDir), { imageRuntime: runtime });
+    const chat = db.createConversation(modelId, "Pictures");
+    const route = `/api/conversations/${chat.id}`;
+    const retained = db.createConversation(modelId);
+    const results = [];
+    for (const [body, prompt] of [
+      [{ content: "draw a sunset over mountains" }, "drawing of a sunset over mountains"],
+      [{ content: "blue horizon", mode: "image" }, "blue horizon"],
+    ] as const) {
+      const events = await readChat(await request(route + "/messages", "POST", body));
+      expect(events.map(event => event.type)).toEqual(["user_message", "image_status", "image_generated", "done"]);
+      const image = events.find(event => event.type === "image_generated")!.image;
+      const done = events.find(event => event.type === "done")!.message;
+      expect(image).toMatchObject({ prompt, url: "/api/images/" + image.id });
+      expect(done).toMatchObject({ role: "assistant", images: [image] });
+      expect(events[1]).toMatchObject({ stage: "generating", modelName: image.modelName, progress: 0.5 });
+      const response = await request(image.url);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toBe("image/png");
+      expect(Buffer.from(await response.arrayBuffer())).toEqual(png);
+      results.push(done);
+    }
+    const exported = await (await request(route + "/export")).text();
+    for (const result of results) {
+      const image = result.images![0]!;
+      expect(exported).toContain(`[Generated image: ${image.prompt}](${base}${image.url})`);
+    }
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(stream).not.toHaveBeenCalled();
+    const reopened = new CloudlessDatabase(paths.dbPath);
+    try {
+      expect(reopened.listMessages(chat.id).filter(m => m.role === "assistant")).toEqual(results);
+    } finally { reopened.close(); }
+    const [first, second] = results.map(m => m.images![0]!);
+    db.addMessage({ conversationId: retained.id, role: "assistant", content: "", images: [second!] });
+    await json(route, "DELETE");
+    expect((await request(first!.url)).status).toBe(404);
+    await expect(stat(join(paths.imagesDir, first!.id + ".png"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await request(second!.url, "HEAD")).status).toBe(200);
+    await json("/api/conversations/" + retained.id, "DELETE");
+    expect((await request(second!.url)).status).toBe(404);
+  });
+
+  it("lists image models and removes a downloaded model through the API", async () => {
+    const runtime = new ImageRuntime(paths, hardware);
+    const model = runtime.getModels()[0]!.definition;
+    const file = join(paths.imageModelsDir, model.hfFile);
+    const header = Buffer.from('{"__metadata__":{}}');
+    const size = Buffer.alloc(8);
+    size.writeBigUInt64LE(BigInt(header.length));
+    await writeFile(file, Buffer.concat([size, header]));
+    await truncate(file, model.sizeBytes);
+    await runtime.initialize();
+    await startApi(fakeEngine(dataDir), { imageRuntime: runtime });
+    const models = () => json("/api/image-models");
+    expect(await models()).toMatchObject([{ definition: { id: model.id }, status: "installed" },
+      { definition: { id: "sdxl-turbo" } }]);
+    expect(await json("/api/image-models/" + model.id, "DELETE")).toEqual({ ok: true });
+    expect((await models())[0]).toMatchObject({ definition: { id: model.id }, status: "not_installed" });
+    await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await request("/api/image-models/missing", "DELETE")).status).toBe(404);
+  });
+
+  it("validates storage settings atomically and reports actual cleanup", async () => {
+    const engine = fakeEngine(dataDir);
+    const storage = new StorageManager(paths, hardware, { modelManager: engine.modelManager });
+    await startApi(engine, { storageManager: storage });
+    for (const storageBudgetGB of [0, 12.5, 2000]) {
+      expect(await json("/api/settings", "PATCH", { storageBudgetGB, autoCleanupEnabled: false }))
+        .toMatchObject({ storageBudgetGB, autoCleanupEnabled: false });
+      const summary = await json("/api/storage");
+      expect(summary.autoCleanupEnabled).toBe(false);
+      if (storageBudgetGB) expect(summary.budgetGB).toBe(storageBudgetGB);
+      else expect(summary.budgetGB).toBeGreaterThan(0);
+    }
+    for (const patch of [{ storageBudgetGB: -1 }, { storageBudgetGB: 2001 }, { storageBudgetGB: "12" },
+      { storageBudgetGB: 1, autoCleanupEnabled: "false" }]) {
+      expect((await request("/api/settings", "PATCH", patch)).status).toBe(400);
+    }
+    expect(await json("/api/settings")).toMatchObject({ storageBudgetGB: 2000, autoCleanupEnabled: false });
+    await json("/api/settings", "PATCH", { autoCleanupEnabled: true });
+    const log = join(paths.logsDir, "engine.log.1");
+    await writeFile(log, "old log");
+    const before = await json("/api/storage");
+    expect(before.reclaimableBytes).toBe(7);
+    expect(await json("/api/storage/cleanup", "POST", { aggressive: false })).toMatchObject({
+      freedBytes: 7, removedFiles: 1, evictedModelIds: [], summary: { reclaimableBytes: 0, autoCleanupEnabled: true },
+    });
+    await expect(stat(log)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await json("/api/storage/cleanup", "POST", {})).toMatchObject({ freedBytes: 0, removedFiles: 0 });
+  });
+
+  it("keeps an old storage scan from overwriting a newer settings event", async () => {
+    const engine = fakeEngine(dataDir);
+    const storage = new StorageManager(paths, hardware, { modelManager: engine.modelManager });
+    const snapshot = await storage.getSummary({ budgetGB: 10 });
+    const barrier = new EventEmitter();
+    const release = once(barrier, "release");
+    const delayed = vi.spyOn(storage, "getSummary").mockImplementationOnce(async () => {
+      await release;
+      return snapshot;
+    });
+    await startApi(engine, { storageManager: storage });
+    const stop = new AbortController();
+    const events: ServerEvent[] = [];
+    const response = await fetch(base + "/api/events", { signal: stop.signal });
+    const reading = collectServerEvents(response, events, stop.signal);
+    try {
+      expect(delayed).toHaveBeenCalledOnce();
+      await json("/api/settings", "PATCH", { storageBudgetGB: 20 });
+      await vi.waitFor(() => expect(events.some(e => e.type === "storage_update" && e.summary.budgetGB === 20)).toBe(true));
+      barrier.emit("release");
+      await delayed.mock.results[0]!.value;
+      // The later model event marks the point through which this client has read its stream.
+      engine.modelManager.emit("model_update", engine.modelManager.getModel(modelId));
+      await vi.waitFor(() => expect(events.some(e => e.type === "model_update")).toBe(true));
+      expect(events.flatMap(e => e.type === "storage_update" ? [e.summary.budgetGB] : [])).toEqual([20]);
+    } finally {
+      barrier.emit("release");
+      stop.abort();
+      await reading;
+    }
+  });
+
+  it("counts the JSON fallback as chat history in the storage report", async () => {
+    await useJsonFallback();
+    db.createConversation(modelId, "JSON history");
+    const engine = fakeEngine(dataDir);
+    const storage = new StorageManager(paths, hardware, { modelManager: engine.modelManager });
+    await startApi(engine, { storageManager: storage });
+    const { items } = await json("/api/storage");
+    const files = [paths.dbPath, paths.dbPath + ".json", paths.dbPath + "-wal", paths.dbPath + "-shm"];
+    const sizes = await Promise.all(files.map(file => stat(file).then(s => s.size, () => 0)));
+    expect(sizes[1]).toBeGreaterThan(0);
+    expect(items).toContainEqual(expect.objectContaining({ kind: "database", bytes: sizes.reduce((a, b) => a + b, 0) }));
+  });
+
+  it("reports unavailable engine selection on a fixed runtime", async () => {
+    await startApi();
+    const response = await request("/api/system/engine", "POST", { preference: "mlx" });
+    expect(response.status).toBe(503);
+    expect((await response.json()).error).toMatch(/unavailable/);
+  });
+
+  it("reports adaptive acceleration and switches the preference only for valid requests", async () => {
+    const engine = fakeEngine(dataDir);
+    const runtime = new AdaptiveInferenceRouter(paths, hardware, { llama: engine.runtime });
+    await startApi({ ...engine, runtime });
+    expect((await json("/api/system")).acceleration).toMatchObject({ preference: "auto", backend: "metal" });
+    for (const preference of ["llama", "mlx", "auto"]) {
+      const result = await json("/api/system/engine", "POST", { preference });
+      expect(result).toMatchObject({ ok: true, acceleration: { preference } });
+      expect((await json("/api/system")).acceleration).toEqual(result.acceleration);
+    }
+    expect((await request("/api/system/engine", "POST", { preference: "cuda" })).status).toBe(400);
+    expect((await json("/api/system")).acceleration.preference).toBe("auto");
+  });
 });

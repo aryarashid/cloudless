@@ -1,7 +1,6 @@
-import { CircleAlertIcon, XIcon } from "lucide-react";
+import { CircleAlertIcon, CircleCheckIcon, XIcon } from "lucide-react";
 
 import { dismissToast, useToasts } from "~/lib/toast";
-import { cn } from "~/lib/utils";
 
 /** Short status messages, stacked under the title bar so they never cover the message box. */
 export function Toaster() {
@@ -14,19 +13,39 @@ export function Toaster() {
     >
       {toasts.map((toast) => (
         <div
-          className={cn(
-            "pointer-events-auto flex max-w-md animate-drop items-center gap-2.5 rounded-xl border bg-popover py-2 ps-3 pe-1.5 text-popover-foreground text-sm shadow-elevated app-no-drag",
-          )}
+          className="app-no-drag pointer-events-auto flex max-w-md animate-drop items-center gap-2.5 rounded-2xl border bg-popover py-2 ps-3.5 pe-1.5 text-popover-foreground text-sm shadow-elevated"
           key={toast.id}
           role={toast.tone === "error" ? "alert" : "status"}
         >
           {toast.tone === "error" && (
             <CircleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-destructive" />
           )}
-          <span className="min-w-0 select-text">{toast.message}</span>
+          {toast.tone === "success" && (
+            <CircleCheckIcon aria-hidden="true" className="size-4 shrink-0 text-success" />
+          )}
+          <span className="min-w-0 select-text">
+            <span className="block">{toast.message}</span>
+            {toast.detail && (
+              <span className="block truncate font-mono text-[11px] text-muted-foreground tabular-nums">
+                {toast.detail}
+              </span>
+            )}
+          </span>
+          {toast.action && (
+            <button
+              className="ms-1 h-7 shrink-0 rounded-full bg-primary-soft px-3 font-medium text-primary text-xs outline-none transition-[background-color,scale] duration-150 hover:bg-primary/16 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => {
+                toast.action?.onAction();
+                dismissToast(toast.id);
+              }}
+              type="button"
+            >
+              {toast.action.label}
+            </button>
+          )}
           <button
             aria-label="Dismiss"
-            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => dismissToast(toast.id)}
             type="button"
           >

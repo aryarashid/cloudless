@@ -1,11 +1,26 @@
-import type { ChatAttachment, ChatMessage, ChatStreamEvent } from "@cloudless/shared";
+import type { ChatAttachment, ChatMessage, ChatStreamEvent, GeneratedImage } from "@cloudless/shared";
 import { useSyncExternalStore } from "react";
 
 import { api, isAbortError } from "./api";
 import { errorMessage } from "./utils";
 
 /** What the assistant is doing right now, in the order it usually happens. */
-export type StreamPhase = "sending" | "loading_model" | "thinking" | "writing";
+export type StreamPhase = "sending" | "loading_model" | "thinking" | "writing" | "imaging";
+
+/** Where a picture is in its making. */
+export interface ImageProgress {
+  stage: "preparing_engine" | "downloading_model" | "generating";
+  modelName: string;
+  /** From 0 to 1, or null while there is nothing to measure. */
+  progress: number | null;
+  detail: string;
+}
+
+/** Progress arrives as a fraction or as a percentage, depending on the stage that reports it. */
+export function normalizeProgress(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  return Math.min(1, value > 1 ? value / 100 : value);
+}
 
 export interface StreamState {
   phase: StreamPhase;
@@ -16,6 +31,12 @@ export interface StreamState {
   modelId: string | null;
   /** Set while the model is being loaded into memory. */
   loadingModelName: string | null;
+  /** Set while a picture is being made. */
+  image: ImageProgress | null;
+  /** Pictures finished during this turn, shown until the saved reply arrives. */
+  images: GeneratedImage[];
+  /** The turn was asked to paint, either by the Image toggle or by repeating an image reply. */
+  imageRequested: boolean;
   stopping: boolean;
 }
 
@@ -179,20 +200,22 @@ export function forgetConversation(conversationId: string): void {
 // ─────────────────────────────────── Sending ───────────────────────────────────
 
 function partialReply(conversationId: string, stream: StreamState): ChatMessage | null {
-  if (!stream.content.trim() && !stream.reasoning.trim()) return null;
+  if (!stream.content.trim() && !stream.reasoning.trim() && stream.images.length === 0) return null;
   const reasoningEnd = stream.reasoningEndedAt ?? Date.now();
   return {
     id: localId(),
     conversationId,
     role: "assistant",
     content: stream.content,
+    images: stream.images.length > 0 ? stream.images : null,
     reasoning: stream.reasoning || null,
     reasoningDurationMs:
       stream.reasoningStartedAt === null ? null : reasoningEnd - stream.reasoningStartedAt,
     modelId: stream.modelId,
     createdAt: Date.now(),
     tokensPerSecond: null,
-    aborted: true,
+    // A finished picture is a whole reply, even if the stream closed before saying so.
+    aborted: stream.images.length === 0 || Boolean(stream.content.trim()),
   };
 }
 
@@ -216,6 +239,8 @@ export interface SendOptions {
   attachments?: ChatAttachment[];
   /** Whether the model thinks before answering. Left out, the server decides. */
   enableThinking?: boolean;
+  /** "image" always paints a picture. Left out, the server decides from the wording. */
+  mode?: "image";
   hooks?: SendHooks;
 }
 
@@ -277,6 +302,9 @@ export async function sendMessage(
       reasoningEndedAt: null,
       modelId: options.modelId ?? null,
       loadingModelName: null,
+      image: null,
+      images: [],
+      imageRequested: options.mode === "image",
       stopping: false,
     },
   });
@@ -314,6 +342,25 @@ export async function sendMessage(
           patchStream(conversationId, { phase: "sending", loadingModelName: null });
         }
         break;
+      case "image_status":
+        patchStream(conversationId, {
+          phase: "imaging",
+          loadingModelName: null,
+          image: {
+            stage: event.stage,
+            modelName: event.modelName || "",
+            progress: normalizeProgress(event.progress),
+            detail: typeof event.detail === "string" ? event.detail : "",
+          },
+        });
+        break;
+      case "image_generated": {
+        const current = getSession(conversationId).stream;
+        if (current && event.image?.id && !current.images.some((image) => image.id === event.image.id)) {
+          patchStream(conversationId, { image: null, images: [...current.images, event.image] });
+        }
+        break;
+      }
       case "reasoning_delta":
         queueText(conversationId, "reasoning", event.delta);
         break;
@@ -326,10 +373,14 @@ export async function sendMessage(
       case "done": {
         flushText(conversationId);
         outcome.finished = true;
-        setSession(conversationId, {
-          messages: [...getSession(conversationId).messages, event.message],
-          stream: null,
-        });
+        const finished = getSession(conversationId);
+        const painted = finished.stream?.images ?? [];
+        // The saved reply normally lists its pictures. If it does not, keep the ones just shown.
+        const message =
+          painted.length > 0 && !event.message.images?.length
+            ? { ...event.message, images: painted }
+            : event.message;
+        setSession(conversationId, { messages: [...finished.messages, message], stream: null });
         break;
       }
       case "error":
@@ -351,6 +402,7 @@ export async function sendMessage(
         // A regenerated turn reuses the saved question, files included.
         attachments: options.regenerate ? undefined : attachments,
         editMessageId,
+        mode: options.mode === "image" ? "image" : undefined,
       },
       handle,
       controller.signal,

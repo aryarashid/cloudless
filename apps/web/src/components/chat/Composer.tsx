@@ -1,5 +1,5 @@
 import type { ChatAttachment } from "@cloudless/shared";
-import { ArrowUpIcon, BrainIcon, FileTextIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
+import { ArrowUpIcon, BrainIcon, FileTextIcon, ImageIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
 import {
   useEffect,
   useImperativeHandle,
@@ -30,12 +30,19 @@ export interface ThinkControl {
   onToggle: () => void;
 }
 
+/** What kind of turn to send. Left out for an ordinary message. */
+export interface SendOptions {
+  /** Paint a picture from the text instead of answering it. */
+  mode?: "image";
+}
+
 export interface ComposerProps {
   ref?: Ref<ComposerHandle>;
   /** Sends the message. Return false to keep the draft, for example when the send could not start. */
   onSend: (
     text: string,
     attachments: ChatAttachment[],
+    options?: SendOptions,
   ) => Promise<boolean | void> | boolean | void;
   onStop: () => void;
   /** A reply is being written. The send button becomes Stop. */
@@ -50,6 +57,8 @@ export interface ComposerProps {
   modelSelector: ReactNode;
   /** Present when the chosen model can think before it answers. */
   think?: ThinkControl | null;
+  /** This computer can paint pictures, so the Image switch is offered. */
+  imageAvailable?: boolean;
 }
 
 function FileChip({ file, onRemove }: { file: ChatAttachment; onRemove: () => void }) {
@@ -84,8 +93,12 @@ export function Composer({
   placeholder = "Ask anything",
   modelSelector,
   think,
+  imageAvailable = false,
 }: ComposerProps) {
   const [value, setValue] = useState("");
+  // On for one message: the next one is an ordinary reply again unless it is switched back on.
+  const [imageChoice, setImageChoice] = useState(false);
+  const imageMode = imageChoice && imageAvailable;
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -132,15 +145,18 @@ export function Composer({
     if (!ready) return;
     const text = value.trim();
     const files = attachments;
+    const asImage = imageMode;
     setValue("");
     setAttachments([]);
+    setImageChoice(false);
     setSending(true);
     try {
-      const accepted = await onSend(text, files);
+      const accepted = await onSend(text, files, asImage ? { mode: "image" } : undefined);
       // Put everything back if nothing was sent, unless the person has started a new draft.
       if (accepted === false) {
         setValue((current) => current || text);
         setAttachments((current) => (current.length > 0 ? current : files));
+        setImageChoice(asImage);
       }
     } finally {
       setSending(false);
@@ -150,7 +166,7 @@ export function Composer({
 
   return (
     <div
-      className="app-no-drag relative rounded-[1.375rem] border bg-card shadow-elevated transition-[border-color,box-shadow] duration-150 focus-within:border-input dark:focus-within:border-white/16"
+      className="composer-surface app-no-drag relative"
       onClick={(event) => {
         // A click on the card's padding lands in the field, as it would in a native text box.
         if (event.target === event.currentTarget) field.current?.focus();
@@ -191,7 +207,7 @@ export function Composer({
           event.preventDefault();
           addFiles(files);
         }}
-        placeholder={placeholder}
+        placeholder={imageMode ? "Describe the image you'd like" : placeholder}
         ref={field}
         rows={1}
         value={value}
@@ -250,6 +266,31 @@ export function Composer({
             </Tooltip>
           )}
 
+          {imageAvailable && (
+            <Tooltip>
+              <TooltipTrigger
+                aria-label="Create an image"
+                aria-pressed={imageMode}
+                className={cn(
+                  "flex h-8 shrink-0 animate-fade items-center gap-1.5 rounded-full ps-2 pe-2.5 font-medium text-sm outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring",
+                  imageMode
+                    ? "bg-highlight-soft text-highlight-foreground hover:bg-highlight/18"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                )}
+                onClick={() => {
+                  setImageChoice((on) => !on);
+                  field.current?.focus();
+                }}
+              >
+                <ImageIcon aria-hidden="true" className="size-4" />
+                Image
+              </TooltipTrigger>
+              <TooltipPopup side="top">
+                {imageMode ? "Your next message will be painted" : "Paint a picture on this computer"}
+              </TooltipPopup>
+            </Tooltip>
+          )}
+
           {warmingLabel && (
             <span
               aria-live="polite"
@@ -284,7 +325,7 @@ export function Composer({
             className={cn(
               "flex size-8 shrink-0 items-center justify-center rounded-full outline-none transition-[background-color,color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
               ready
-                ? "bg-primary text-primary-foreground hover:bg-primary-hover active:scale-[0.94]"
+                ? "bg-primary text-primary-foreground shadow-[inset_0_1px_0_rgb(255_255_255/0.18)] hover:bg-primary-hover active:scale-[0.94]"
                 : "bg-foreground/8 text-muted-foreground/70",
             )}
             disabled={!ready}

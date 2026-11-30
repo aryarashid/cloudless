@@ -1,13 +1,23 @@
 import { Tabs } from "@base-ui/react/tabs";
 import { formatBytes } from "@cloudless/shared";
-import type { AppSettings, ModelState, SetupStatus, ThemePreference } from "@cloudless/shared";
+import type {
+  AppSettings,
+  ImageModelState,
+  ModelState,
+  SetupStatus,
+  StorageCleanupResult,
+  StorageSummary,
+  ThemePreference,
+} from "@cloudless/shared";
 import {
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
   FolderOpenIcon,
   HardDriveIcon,
+  ImageIcon,
   LaptopIcon,
+  LayersIcon,
   type LucideIcon,
   MonitorIcon,
   MoonIcon,
@@ -16,6 +26,7 @@ import {
   PlayIcon,
   RotateCwIcon,
   SunIcon,
+  WindIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
@@ -33,6 +44,7 @@ import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { Dialog, DialogDescription, DialogPopup, DialogTitle } from "~/components/ui/dialog";
 import { ProgressBar } from "~/components/ui/progress";
+import { Segmented } from "~/components/ui/segmented";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
 import { getLocalApiUrl } from "~/lib/api";
@@ -51,13 +63,29 @@ import {
   recommendedModels,
   ROLE_LABEL,
 } from "~/lib/models";
-import { showError } from "~/lib/toast";
+import {
+  type InstalledModelItem,
+  installedModelItems,
+  lastUsedLabel,
+  LIMIT_CHOICES,
+  limitExplanation,
+  limitLabel,
+  normalizeLimit,
+  segmentWidths,
+  timeAgo,
+  usageScale,
+  usageSegments,
+  type UsageSegmentId,
+  usedBytes,
+} from "~/lib/storage";
+import { showError, showToast, type ToastOptions } from "~/lib/toast";
 import { cn, copyText, desktopBridge, isDesktop } from "~/lib/utils";
 
-export type SettingsTab = "models" | "appearance" | "computer";
+export type SettingsTab = "models" | "storage" | "appearance" | "computer";
 
 const TABS: readonly { id: SettingsTab; label: string; icon: LucideIcon }[] = [
-  { id: "models", label: "Models", icon: HardDriveIcon },
+  { id: "models", label: "Models", icon: LayersIcon },
+  { id: "storage", label: "Storage", icon: HardDriveIcon },
   { id: "appearance", label: "Appearance", icon: PaletteIcon },
   { id: "computer", label: "This Computer", icon: LaptopIcon },
 ];
@@ -258,15 +286,17 @@ function ModelsTab({
   onRerunSetup,
   onPauseDownloads,
   onResumeDownloads,
+  onOpenStorage,
 }: {
   setup: SetupStatus;
   models: ModelState[];
   onDownload: (modelId: string) => void;
   onCancel: (modelId: string) => void;
-  onDelete: (modelId: string) => Promise<void> | void;
+  onDelete: (modelId: string) => Promise<unknown> | void;
   onRerunSetup: () => Promise<void> | void;
   onPauseDownloads: () => Promise<void> | void;
   onResumeDownloads: () => Promise<void> | void;
+  onOpenStorage: () => void;
 }) {
   const [pendingRemove, setPendingRemove] = useState<ModelState | null>(null);
   const [rerunning, setRerunning] = useState(false);
@@ -275,11 +305,10 @@ function ModelsTab({
   const library = otherModels(models, setup);
   const memoryGB = setup.hardware?.totalMemoryGB ?? 0;
 
-  const usedBytes = models.reduce((sum, model) => {
+  const modelBytes = models.reduce((sum, model) => {
     if (isInstalled(model)) return sum + (model.totalBytes || model.definition.sizeBytes);
     return sum + (model.downloadedBytes || 0);
   }, 0);
-  const freeBytes = setup.hardware?.freeDiskBytes ?? 0;
   const installedCount = models.filter(isInstalled).length;
 
   const rerun = async () => {
@@ -335,20 +364,19 @@ function ModelsTab({
       )}
 
       <section>
-        <SectionHeading title="Storage" />
+        <SectionHeading title="Setup and storage" />
         <Card className="divide-y">
           <div className="flex items-center gap-3 px-3.5 py-3">
             <HardDriveIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            <p className="min-w-0 flex-1 text-foreground text-sm">
+            <p className="min-w-0 flex-1 text-foreground text-sm tabular-nums">
               {installedCount === 0
                 ? "No models downloaded yet"
-                : `${installedCount} ${installedCount === 1 ? "model uses" : "models use"} ${formatBytes(usedBytes)}`}
+                : `${installedCount} ${installedCount === 1 ? "model uses" : "models use"} ${formatBytes(modelBytes)}`}
             </p>
-            {freeBytes > 0 && (
-              <p className="shrink-0 text-muted-foreground text-xs tabular-nums">
-                {formatBytes(freeBytes)} free
-              </p>
-            )}
+            <Button onClick={onOpenStorage} size="sm" variant="ghost">
+              Manage storage
+              <ChevronRightIcon />
+            </Button>
           </div>
           <div className="flex items-center gap-3 px-3.5 py-3 narrow:flex-wrap">
             <div className="min-w-0 flex-1 narrow:basis-full">
@@ -399,6 +427,381 @@ function ModelsTab({
   );
 }
 
+// ───────────────────────────────── Storage tab ─────────────────────────────────
+
+const SEGMENT_TONE: Record<UsageSegmentId, string> = {
+  chat: "bg-chart-1",
+  studio: "bg-chart-2",
+  images: "bg-chart-3",
+  cache: "bg-chart-4",
+  history: "bg-foreground/30",
+};
+
+function LegendRow({ swatch, label, value }: { swatch: ReactNode; label: string; value: string }) {
+  return (
+    <div className="flex items-center gap-2 text-xs">
+      {swatch}
+      <dt className="min-w-0 flex-1 truncate text-muted-foreground">{label}</dt>
+      <dd className="shrink-0 text-foreground tabular-nums">{value}</dd>
+    </div>
+  );
+}
+
+/** How much Cloudless keeps on this computer, and what it is made of. */
+function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settingGB: number | undefined }) {
+  const segments = usageSegments(storage);
+  const scale = usageScale(storage, settingGB);
+  const widths = segmentWidths(segments, scale.capacityBytes);
+  const used = usedBytes(storage);
+  const left = Math.max(0, scale.capacityBytes - used);
+  const limit = limitLabel(scale.limitGB);
+
+  let caption: ReactNode = "kept on this computer";
+  if (scale.overBytes > 0) {
+    caption = (
+      <span className="text-highlight-foreground">
+        {formatBytes(scale.overBytes)} over the {limit} limit
+      </span>
+    );
+  } else if (scale.againstLimit) caption = `of a ${limit} limit`;
+
+  const described = segments
+    .filter((segment) => segment.bytes > 0)
+    .map((segment) => `${segment.label} ${formatBytes(segment.bytes)}`)
+    .join(", ");
+
+  return (
+    <Card className="px-4 pt-4 pb-3.5">
+      <div className="flex items-end justify-between gap-4">
+        <p className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <span className="text-display text-[2rem] text-foreground leading-none tabular-nums">
+            {formatBytes(used)}
+          </span>
+          <span className="text-muted-foreground text-sm">{caption}</span>
+        </p>
+        {storage.freeDiskBytes > 0 && (
+          <p className="shrink-0 text-right text-muted-foreground text-xs leading-snug">
+            <span className="block font-medium text-foreground text-sm tabular-nums">
+              {formatBytes(storage.freeDiskBytes)}
+            </span>
+            free on this computer
+          </p>
+        )}
+      </div>
+
+      <div
+        aria-label={`${formatBytes(used)} used. ${described || "Nothing stored yet"}.`}
+        className="mt-4 flex h-2.5 w-full gap-px overflow-hidden rounded-full bg-foreground/[0.07]"
+        role="img"
+      >
+        {segments.map((segment, index) =>
+          segment.bytes > 0 ? (
+            <span
+              className={cn(
+                "h-full transition-[width] duration-500 ease-snap first:rounded-s-full",
+                SEGMENT_TONE[segment.id],
+              )}
+              key={segment.id}
+              style={{ width: `${widths[index] ?? 0}%` }}
+            />
+          ) : null,
+        )}
+      </div>
+
+      <dl className="mt-3.5 grid grid-cols-2 gap-x-8 gap-y-1.5 narrow:grid-cols-1">
+        {segments
+          .filter((segment) => segment.id !== "history" || segment.bytes > 0)
+          .map((segment) => (
+            <LegendRow
+              key={segment.id}
+              label={segment.label}
+              swatch={
+                <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-[3px]", SEGMENT_TONE[segment.id])} />
+              }
+              value={formatBytes(segment.bytes)}
+            />
+          ))}
+        <LegendRow
+          label={scale.againstLimit ? "Left in the limit" : "Free disk"}
+          swatch={
+            <span
+              aria-hidden="true"
+              className="size-2 shrink-0 rounded-[3px] bg-foreground/[0.07] ring-1 ring-border ring-inset"
+            />
+          }
+          value={formatBytes(left)}
+        />
+      </dl>
+    </Card>
+  );
+}
+
+function StoredModelRow({
+  item,
+  model,
+  busy,
+  onRemove,
+}: {
+  item: InstalledModelItem;
+  /** The chat model this row stands for, when it is one the app knows. */
+  model: ModelState | undefined;
+  busy: boolean;
+  onRemove: () => void;
+}) {
+  const image = item.kind === "image_model";
+  const name = model ? modelLabel(model) : item.label;
+  return (
+    <li className="flex items-center gap-3 px-3.5 py-2.5 narrow:gap-2.5">
+      <span
+        className={cn(
+          "flex size-8 shrink-0 items-center justify-center rounded-full",
+          image ? "bg-highlight-soft text-highlight-foreground" : "bg-primary-soft text-primary",
+        )}
+      >
+        {image ? (
+          <ImageIcon aria-hidden="true" className="size-4" />
+        ) : (
+          <RoleGlyph role={model ? modelRole(model) : "balanced"} />
+        )}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="flex items-baseline gap-1.5">
+          <span className="truncate font-medium text-foreground text-sm">{name}</span>
+          <span className="shrink-0 rounded-full bg-foreground/6 px-1.5 text-[11px] text-muted-foreground leading-4">
+            {image ? "Image Studio" : "Chat"}
+          </span>
+          {!item.deletable && (
+            <span className="shrink-0 rounded-full bg-primary-soft px-1.5 font-medium text-[11px] text-primary leading-4">
+              In use
+            </span>
+          )}
+        </p>
+        <p className="mt-0.5 truncate text-secondary-label text-xs tabular-nums">
+          {formatBytes(item.bytes)} · {lastUsedLabel(item.lastUsedAt)}
+        </p>
+      </div>
+      <Button
+        aria-label={`Remove ${name}`}
+        disabled={busy || !item.deletable}
+        onClick={onRemove}
+        size="sm"
+        title={item.deletable ? undefined : "Switch to another model before removing this one."}
+        variant="ghost-destructive"
+      >
+        {busy ? <Spinner size="sm" /> : null}
+        Remove
+      </Button>
+    </li>
+  );
+}
+
+function StorageTab({
+  storage,
+  settings,
+  models,
+  imageModels,
+  onUpdate,
+  onDeleteModel,
+  onDeleteImageModel,
+  onDownloadModel,
+  onCleanup,
+  onRefresh,
+}: {
+  storage: StorageSummary | null;
+  settings: AppSettings;
+  models: ModelState[];
+  imageModels: ImageModelState[];
+  onUpdate: (patch: Partial<AppSettings>) => Promise<void> | void;
+  onDeleteModel: (modelId: string) => Promise<unknown> | void;
+  onDeleteImageModel: (modelId: string) => Promise<unknown> | void;
+  onDownloadModel: (modelId: string) => void;
+  onCleanup: () => Promise<StorageCleanupResult | null>;
+  onRefresh: () => Promise<void> | void;
+}) {
+  const [removing, setRemoving] = useState<readonly string[]>([]);
+  const [cleaning, setCleaning] = useState(false);
+
+  // The report follows the event stream. Opening the tab asks for a fresh one as well.
+  useEffect(() => {
+    void onRefresh();
+  }, [onRefresh]);
+
+  const limit = normalizeLimit(settings.storageBudgetGB);
+  const autoClean = settings.autoCleanupEnabled ?? storage?.autoCleanupEnabled ?? true;
+  const limitOptions = LIMIT_CHOICES.map((choice) => ({ value: String(choice.gb), label: choice.label }));
+  if (!LIMIT_CHOICES.some((choice) => choice.gb === limit)) {
+    // A limit saved elsewhere keeps its place, just before Unlimited.
+    limitOptions.splice(-1, 0, { value: String(limit), label: limitLabel(limit) });
+  }
+  const over = storage ? usageScale(storage, settings.storageBudgetGB).overBytes : 0;
+
+  // Until the first report arrives, the model lists stand in for it.
+  const items: InstalledModelItem[] = storage
+    ? installedModelItems(storage)
+    : [
+        ...models.filter(isInstalled).map(
+          (model): InstalledModelItem => ({
+            id: model.definition.id,
+            label: model.definition.displayName,
+            kind: "chat_model",
+            bytes: model.totalBytes || model.definition.sizeBytes,
+            lastUsedAt: model.lastUsedAt ?? null,
+            deletable: !model.isActive,
+          }),
+        ),
+        ...imageModels
+          .filter((model) => model.status === "installed")
+          .map(
+            (model): InstalledModelItem => ({
+              id: model.definition.id,
+              label: model.definition.displayName,
+              kind: "image_model",
+              bytes: model.totalBytes || model.definition.sizeBytes,
+              lastUsedAt: model.lastUsedAt ?? null,
+              deletable: true,
+            }),
+          ),
+      ];
+
+  // The server sends a new report after a storage setting changes. Asking as well covers a missed event.
+  const applySetting = async (patch: Partial<AppSettings>) => {
+    await onUpdate(patch);
+    void onRefresh();
+  };
+
+  const remove = async (item: InstalledModelItem, name: string) => {
+    const key = `${item.kind}:${item.id}`;
+    setRemoving((current) => [...current, key]);
+    try {
+      const removed =
+        item.kind === "image_model" ? await onDeleteImageModel(item.id) : await onDeleteModel(item.id);
+      if (removed === false) return;
+      const options: ToastOptions = { tone: "success", detail: `${formatBytes(item.bytes)} freed on this computer` };
+      // A chat model can be fetched again in one press. The image studio returns the next time it paints.
+      if (item.kind === "chat_model") {
+        options.action = { label: "Download again", onAction: () => onDownloadModel(item.id) };
+      }
+      showToast(`Removed ${name}`, options);
+      void onRefresh();
+    } finally {
+      setRemoving((current) => current.filter((entry) => entry !== key));
+    }
+  };
+
+  const cleanUp = async () => {
+    setCleaning(true);
+    try {
+      const result = await onCleanup();
+      if (!result) return;
+      if (result.freedBytes > 0) {
+        const files = result.removedFiles;
+        showToast(`Freed ${formatBytes(result.freedBytes)}`, {
+          tone: "success",
+          detail: files > 0 ? `${files} leftover ${files === 1 ? "file" : "files"} cleared` : "Leftovers cleared",
+        });
+      } else {
+        showToast("Already tidy", { tone: "success", detail: "There was nothing to clear." });
+      }
+    } finally {
+      setCleaning(false);
+    }
+  };
+
+  const reclaimable = storage?.reclaimableBytes ?? 0;
+  const cleaned = timeAgo(storage?.lastCleanedAt);
+
+  return (
+    <div className="space-y-7">
+      <section>
+        {storage ? (
+          <UsageOverview settingGB={settings.storageBudgetGB} storage={storage} />
+        ) : (
+          <Card className="flex items-center gap-3 px-4 py-5 text-muted-foreground text-sm">
+            <Spinner size="sm" />
+            Measuring what Cloudless keeps on this computer
+          </Card>
+        )}
+      </section>
+
+      <section>
+        <SectionHeading description={limitExplanation(storage, settings.storageBudgetGB)} title="Storage limit" />
+        <Segmented
+          className="flex w-full [&>button]:h-7 [&>button]:flex-1 [&>button]:justify-center"
+          label="Storage limit"
+          onChange={(value) => void applySetting({ storageBudgetGB: Number(value) })}
+          options={limitOptions}
+          value={String(limit)}
+        />
+        {over > 0 && (
+          <p className="mt-2 text-pretty text-highlight-foreground text-xs leading-relaxed">
+            Cloudless is {formatBytes(over)} over this limit.{" "}
+            {autoClean
+              ? "Auto-clean may remove the models you've gone longest without using to get back under it."
+              : "Remove a model below, or raise the limit."}
+          </p>
+        )}
+        <Card className="mt-3 divide-y">
+          <label className="flex cursor-pointer items-center gap-3 px-3.5 py-3">
+            <span className="min-w-0 flex-1">
+              <span className="block text-foreground text-sm">Auto-clean</span>
+              <span className="block text-pretty text-muted-foreground text-xs leading-relaxed">
+                Clears leftovers on its own. When space runs short, it also removes the models you've gone
+                longest without using. A model in use is never removed.
+              </span>
+            </span>
+            <Switch
+              checked={autoClean}
+              onCheckedChange={(checked) => void applySetting({ autoCleanupEnabled: checked })}
+            />
+          </label>
+          <div className="flex items-center gap-3 px-3.5 py-3 narrow:flex-wrap">
+            <div className="min-w-0 flex-1 narrow:basis-full">
+              <p className="text-foreground text-sm">Clean up cache</p>
+              <p className="text-pretty text-muted-foreground text-xs leading-relaxed">
+                {reclaimable > 0
+                  ? `About ${formatBytes(reclaimable)} of unfinished downloads and old logs can be cleared.`
+                  : "Clears unfinished downloads, old logs and leftover files."}{" "}
+                Models, images and chats stay.{cleaned ? ` Last cleaned ${cleaned}.` : ""}
+              </p>
+            </div>
+            <Button disabled={cleaning} onClick={() => void cleanUp()} size="sm" variant="outline">
+              {cleaning ? <Spinner size="sm" /> : <WindIcon />}
+              Clean up cache
+            </Button>
+          </div>
+        </Card>
+      </section>
+
+      <section>
+        <SectionHeading
+          description="Largest first. Remove any you no longer need. Your conversations stay."
+          title="On this computer"
+        />
+        <Card>
+          <ul className="divide-y">
+            {items.map((item) => {
+              const model = item.kind === "chat_model" ? models.find((entry) => entry.definition.id === item.id) : undefined;
+              const name = model ? modelLabel(model) : item.label;
+              return (
+                <StoredModelRow
+                  busy={removing.includes(`${item.kind}:${item.id}`)}
+                  item={item}
+                  key={`${item.kind}:${item.id}`}
+                  model={model}
+                  onRemove={() => void remove(item, name)}
+                />
+              );
+            })}
+            {items.length === 0 && (
+              <li className="px-3.5 py-4 text-muted-foreground text-sm">No models are on this computer yet.</li>
+            )}
+          </ul>
+        </Card>
+      </section>
+    </div>
+  );
+}
+
 // ─────────────────────────────── Appearance tab ───────────────────────────────
 
 const THEMES: readonly { id: ThemePreference; label: string; icon: LucideIcon }[] = [
@@ -412,19 +815,24 @@ function ThemePreview({ theme }: { theme: ThemePreference }) {
   const pane = (dark: boolean, className?: string) => (
     <span
       className={cn("absolute inset-0 flex", className)}
-      style={{ background: dark ? "#0e0f12" : "#fafafa" }}
+      style={{ background: dark ? "#0a0e17" : "#faf7f2" }}
     >
-      <span className="h-full w-[30%]" style={{ background: dark ? "#141519" : "#f0f0f3" }} />
-      <span className="flex flex-1 flex-col justify-end gap-1 p-1.5">
+      <span className="h-full w-[30%]" style={{ background: dark ? "#0f1522" : "#f2ede4" }} />
+      <span className="relative flex flex-1 flex-col justify-end gap-1 p-1.5">
+        {/* The sun of the emblem, in each theme's warm accent. */}
+        <span
+          className="absolute top-1.5 right-1.5 size-1.5 rounded-full"
+          style={{ background: dark ? "#edb25b" : "#c97a2b" }}
+        />
         <span
           className="h-1.5 w-2/5 self-end rounded-full"
-          style={{ background: dark ? "#2a2c34" : "#e2e2e8" }}
+          style={{ background: dark ? "#1c2538" : "#e9e1d4" }}
         />
         <span
           className="h-1.5 w-3/5 rounded-full"
-          style={{ background: dark ? "#3a3d47" : "#cfcfd8" }}
+          style={{ background: dark ? "#2a3550" : "#d8cebe" }}
         />
-        <span className="h-1.5 w-1/3 rounded-full" style={{ background: dark ? "#60a5fa" : "#2563eb" }} />
+        <span className="h-1.5 w-1/3 rounded-full" style={{ background: dark ? "#69acff" : "#1d63c8" }} />
       </span>
     </span>
   );
@@ -733,11 +1141,18 @@ export interface SettingsModalProps {
   onTabChange: (tab: SettingsTab) => void;
   setup: SetupStatus | null;
   models: ModelState[];
+  imageModels: ImageModelState[];
+  /** What Cloudless keeps on disk. Null until the first report arrives. */
+  storage: StorageSummary | null;
   settings: AppSettings | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void> | void;
   onDownloadModel: (modelId: string) => void;
   onCancelDownload: (modelId: string) => void;
-  onDeleteModel: (modelId: string) => Promise<void> | void;
+  /** Resolves to false when the model could not be removed. */
+  onDeleteModel: (modelId: string) => Promise<unknown> | void;
+  onDeleteImageModel: (modelId: string) => Promise<unknown> | void;
+  onCleanupStorage: () => Promise<StorageCleanupResult | null>;
+  onRefreshStorage: () => Promise<void> | void;
   onRerunSetup: () => Promise<void> | void;
   onPauseDownloads: () => Promise<void> | void;
   onResumeDownloads: () => Promise<void> | void;
@@ -750,11 +1165,16 @@ export function SettingsModal({
   onTabChange,
   setup,
   models,
+  imageModels,
+  storage,
   settings,
   onUpdateSettings,
   onDownloadModel,
   onCancelDownload,
   onDeleteModel,
+  onDeleteImageModel,
+  onCleanupStorage,
+  onRefreshStorage,
   onRerunSetup,
   onPauseDownloads,
   onResumeDownloads,
@@ -777,11 +1197,11 @@ export function SettingsModal({
           value={tab}
         >
           <div className="flex w-48 shrink-0 flex-col border-r bg-sidebar px-2.5 py-4 narrow:w-full narrow:border-r-0 narrow:border-b narrow:px-3 narrow:pt-3 narrow:pb-2.5">
-            <DialogTitle className="px-2.5 pb-3 text-base tracking-[-0.015em] narrow:px-1 narrow:pb-2.5">
+            <DialogTitle className="text-display px-2.5 pb-3 text-[1.3125rem] leading-none narrow:px-1 narrow:pb-2.5">
               Settings
             </DialogTitle>
             <DialogDescription className="sr-only">
-              Manage models, appearance and details about this computer.
+              Manage models, storage, appearance and details about this computer.
             </DialogDescription>
             <Tabs.List className="flex flex-col gap-px narrow:flex-row narrow:gap-1">
               {TABS.map((entry) => (
@@ -789,7 +1209,7 @@ export function SettingsModal({
                   className={cn(
                     "flex h-8 items-center gap-2 whitespace-nowrap rounded-lg px-2.5 text-left text-sm outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
                     entry.id === tab
-                      ? "bg-foreground/[0.07] font-medium text-foreground dark:bg-white/[0.08]"
+                      ? "bg-foreground/[0.07] font-medium text-foreground"
                       : "text-foreground/80 hover:bg-accent hover:text-foreground",
                   )}
                   key={entry.id}
@@ -820,10 +1240,25 @@ export function SettingsModal({
                       onCancel={onCancelDownload}
                       onDelete={onDeleteModel}
                       onDownload={onDownloadModel}
+                      onOpenStorage={() => onTabChange("storage")}
                       onPauseDownloads={onPauseDownloads}
                       onRerunSetup={onRerunSetup}
                       onResumeDownloads={onResumeDownloads}
                       setup={setup}
+                    />
+                  </Tabs.Panel>
+                  <Tabs.Panel className="outline-none" value="storage">
+                    <StorageTab
+                      imageModels={imageModels}
+                      models={models}
+                      onCleanup={onCleanupStorage}
+                      onDeleteImageModel={onDeleteImageModel}
+                      onDeleteModel={onDeleteModel}
+                      onDownloadModel={onDownloadModel}
+                      onRefresh={onRefreshStorage}
+                      onUpdate={onUpdateSettings}
+                      settings={settings}
+                      storage={storage}
                     />
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="appearance">

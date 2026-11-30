@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { readFile, statfs } from "node:fs/promises";
+import { readFile, readdir, statfs } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -130,44 +130,180 @@ export async function getFreeDiskBytes(dir: string): Promise<number> {
   }
 }
 
-async function detectGpu(
-  isAppleSilicon: boolean,
-): Promise<{ gpuAcceleration: GpuAcceleration; gpuName: string }> {
-  if (isAppleSilicon) {
-    return { gpuAcceleration: "metal", gpuName: "Apple GPU" };
+/* ------------------------------------------------------------------------ */
+/* GPU vendor and acceleration backend                                      */
+/* ------------------------------------------------------------------------ */
+
+export type GpuVendor = "apple" | "nvidia" | "amd" | "intel" | "other" | "none";
+
+/**
+ * The engine build to prefer. Wider than the shared `GpuAcceleration` because
+ * ROCm is a server-side detail: the app shows ROCm machines as "vulkan" (also a
+ * working fallback on AMD), while the runtimes pick ROCm builds first.
+ */
+export type GpuBackend = "metal" | "cuda" | "rocm" | "vulkan" | "cpu";
+
+export interface DetectedHardware extends HardwareProfile {
+  gpuVendor: GpuVendor;
+  gpuBackend: GpuBackend;
+}
+
+/** Keeps every probe short so startup never waits on a slow driver tool. */
+const PROBE_TIMEOUT_MS = 1500;
+
+/** Classifies a GPU by its marketing or driver name. */
+export function classifyGpuVendor(name: string | null | undefined): GpuVendor {
+  if (!name) return "none";
+  if (/\b(nvidia|geforce|quadro|tesla|rtx|gtx)\b/i.test(name)) return "nvidia";
+  if (/\b(amd|radeon|instinct|firepro|ati)\b/i.test(name)) return "amd";
+  // Word boundaries: a bare "arc" would also match "Search" or "Parcel".
+  if (/\b(intel|iris(\(r\))?|uhd graphics|hd graphics|arc)\b/i.test(name)) return "intel";
+  if (/\bapple\b/i.test(name)) return "apple";
+  return "other";
+}
+
+/** Software rasterisers and remote adapters are not real GPUs. */
+function isSoftwareAdapter(name: string): boolean {
+  return /llvmpipe|swiftshader|lavapipe|softpipe|basic (display|render)|remote|virtual|microsoft hyper-v/i.test(name);
+}
+
+/** The backend the runtimes should try first. Works on any HardwareProfile. */
+export function gpuBackendOf(hardware: Pick<HardwareProfile, "gpuAcceleration"> & { gpuBackend?: GpuBackend }): GpuBackend {
+  return hardware.gpuBackend ?? hardware.gpuAcceleration;
+}
+
+/** Converts a backend to the value the app understands. */
+export function toGpuAcceleration(backend: GpuBackend): GpuAcceleration {
+  return backend === "rocm" ? "vulkan" : backend;
+}
+
+const PCI_VENDOR: Record<string, GpuVendor> = {
+  "0x10de": "nvidia",
+  "0x1002": "amd",
+  "0x1022": "amd",
+  "0x8086": "intel",
+};
+
+/** PCI display vendors from sysfs (Linux). Instant: no process spawn. */
+async function linuxPciGpuVendors(): Promise<Set<GpuVendor>> {
+  const vendors = new Set<GpuVendor>();
+  let entries: string[];
+  try {
+    entries = await readdir("/sys/class/drm");
+  } catch {
+    return vendors;
   }
-  const nvidia = await run("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"]);
-  if (nvidia) {
-    return { gpuAcceleration: "cuda", gpuName: nvidia.split(/\r?\n/)[0]!.trim() };
+  await Promise.all(
+    entries
+      .filter((entry) => /^card\d+$/.test(entry))
+      .map(async (entry) => {
+        try {
+          const id = (await readFile(`/sys/class/drm/${entry}/device/vendor`, "utf8")).trim().toLowerCase();
+          const vendor = PCI_VENDOR[id];
+          if (vendor) vendors.add(vendor);
+        } catch {
+          // not a PCI device
+        }
+      }),
+  );
+  return vendors;
+}
+
+/**
+ * ROCm needs the amdgpu compute node plus a ROCm user space. `rocminfo`
+ * confirms a usable gfx agent; without it, `/dev/kfd` plus `/opt/rocm` is a
+ * weaker hint that the llama.cpp probe ladder can still correct.
+ */
+async function detectRocm(): Promise<{ usable: boolean; name: string | null }> {
+  if (!existsSync("/dev/kfd")) return { usable: false, name: null };
+  const info = await run("rocminfo", [], PROBE_TIMEOUT_MS);
+  if (info) {
+    const hasGfxAgent = /Name:\s+gfx\d+/i.test(info);
+    const name =
+      /Marketing Name:\s+(.*(?:Radeon|Instinct|AMD).*)/i.exec(info)?.[1]?.trim() ?? null;
+    return { usable: hasGfxAgent, name };
   }
+  return { usable: existsSync("/opt/rocm"), name: null };
+}
+
+interface GpuDetection {
+  gpuAcceleration: GpuAcceleration;
+  gpuBackend: GpuBackend;
+  gpuVendor: GpuVendor;
+  gpuName: string;
+}
+
+function gpuResult(backend: GpuBackend, vendor: GpuVendor, gpuName: string): GpuDetection {
+  return { gpuAcceleration: toGpuAcceleration(backend), gpuBackend: backend, gpuVendor: vendor, gpuName };
+}
+
+async function detectGpuLinux(): Promise<GpuDetection> {
+  const pciVendors = await linuxPciGpuVendors();
+  // All probes in parallel, so the worst case is one timeout, not their sum.
+  const [nvidia, vulkan, rocm] = await Promise.all([
+    run("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"], PROBE_TIMEOUT_MS),
+    run("vulkaninfo", ["--summary"], PROBE_TIMEOUT_MS),
+    pciVendors.has("amd") || pciVendors.size === 0 ? detectRocm() : Promise.resolve({ usable: false, name: null }),
+  ]);
+  if (nvidia) return gpuResult("cuda", "nvidia", nvidia.split(/\r?\n/)[0]!.trim());
+
+  const vulkanNames = vulkan
+    ? [...vulkan.matchAll(/deviceName\s*=\s*(.+)/g)].map((m) => m[1]!.trim()).filter((n) => !isSoftwareAdapter(n))
+    : [];
+  if (rocm.usable) {
+    const name = rocm.name ?? vulkanNames.find((n) => classifyGpuVendor(n) === "amd") ?? "AMD GPU";
+    return gpuResult("rocm", "amd", name);
+  }
+  // Prefer a discrete-vendor device when Vulkan lists several.
+  const vulkanName =
+    vulkanNames.find((n) => classifyGpuVendor(n) === "nvidia" || classifyGpuVendor(n) === "amd") ??
+    vulkanNames[0];
+  if (vulkanName) return gpuResult("vulkan", classifyGpuVendor(vulkanName), vulkanName);
+  return gpuResult("cpu", "none", "CPU only");
+}
+
+/** Display adapters from the registry: `reg.exe` starts far faster than PowerShell. */
+async function windowsAdapterNames(): Promise<string[]> {
+  const [registry, cim] = await Promise.all([
+    run(
+      "reg",
+      ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}", "/s", "/v", "DriverDesc"],
+      PROBE_TIMEOUT_MS,
+    ),
+    run("powershell", ["-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"], PROBE_TIMEOUT_MS),
+  ]);
+  const names = new Set<string>();
+  for (const match of registry?.matchAll(/DriverDesc\s+REG_SZ\s+(.+)/g) ?? []) names.add(match[1]!.trim());
+  for (const line of cim?.split(/\r?\n/) ?? []) if (line.trim()) names.add(line.trim());
+  return [...names].filter((name) => !isSoftwareAdapter(name));
+}
+
+async function detectGpuWindows(): Promise<GpuDetection> {
+  const [nvidia, names] = await Promise.all([
+    run("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"], PROBE_TIMEOUT_MS),
+    windowsAdapterNames(),
+  ]);
+  if (nvidia) return gpuResult("cuda", "nvidia", nvidia.split(/\r?\n/)[0]!.trim());
+  const rank: GpuVendor[] = ["nvidia", "amd", "intel"];
+  for (const vendor of rank) {
+    const name = names.find((n) => classifyGpuVendor(n) === vendor);
+    // Intel: only Arc and Iris Xe are worth the Vulkan build; older UHD runs better on the CPU.
+    if (name && (vendor !== "intel" || /\b(arc|iris(\(r\))?\s*xe)\b/i.test(name))) {
+      return gpuResult("vulkan", vendor, name);
+    }
+  }
+  return gpuResult("cpu", "none", "CPU only");
+}
+
+async function detectGpu(isAppleSilicon: boolean): Promise<GpuDetection> {
+  if (isAppleSilicon) return gpuResult("metal", "apple", "Apple GPU");
   if (process.platform === "darwin") {
-    // Intel Mac: the bundled llama.cpp x64 build runs on the CPU.
-    return { gpuAcceleration: "cpu", gpuName: "Integrated graphics" };
+    // Intel Mac: the llama.cpp x64 build runs on the CPU.
+    return gpuResult("cpu", "intel", "Integrated graphics");
   }
-  if (process.platform === "linux") {
-    const vulkan = await run("vulkaninfo", ["--summary"]);
-    const name = vulkan ? /deviceName\s*=\s*(.+)/.exec(vulkan)?.[1]?.trim() : undefined;
-    if (name && !/llvmpipe|swiftshader/i.test(name)) {
-      return { gpuAcceleration: "vulkan", gpuName: name };
-    }
-  }
-  if (process.platform === "win32") {
-    const out = await run(
-      "powershell",
-      ["-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
-      5000,
-    );
-    const name = out
-      ?.split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line && !/basic display|remote/i.test(line));
-    // Word boundaries: a bare "arc" would also match names like "Search" or "Parcel".
-    // Windows names it "Intel(R) Iris(R) Xe Graphics".
-    if (name && /\b(radeon|nvidia|geforce|arc|iris(\(r\))?\s*xe)\b/i.test(name)) {
-      return { gpuAcceleration: "vulkan", gpuName: name };
-    }
-  }
-  return { gpuAcceleration: "cpu", gpuName: "CPU only" };
+  if (process.platform === "linux") return detectGpuLinux();
+  if (process.platform === "win32") return detectGpuWindows();
+  return gpuResult("cpu", "none", "CPU only");
 }
 
 function buildSummary(
@@ -183,7 +319,7 @@ function buildSummary(
   return parts.join(" · ");
 }
 
-export async function detectHardware(dataDir?: string): Promise<HardwareProfile> {
+export async function detectHardware(dataDir?: string): Promise<DetectedHardware> {
   const platform = (["darwin", "win32", "linux"] as const).includes(
     process.platform as "darwin" | "win32" | "linux",
   )
@@ -217,6 +353,8 @@ export async function detectHardware(dataDir?: string): Promise<HardwareProfile>
     freeDiskBytes,
     freeDiskGB: Math.round((freeDiskBytes / GB) * 10) / 10,
     gpuAcceleration: gpu.gpuAcceleration,
+    gpuBackend: gpu.gpuBackend,
+    gpuVendor: gpu.gpuVendor,
     gpuName,
     isAppleSilicon,
     tier,

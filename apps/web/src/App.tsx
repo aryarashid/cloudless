@@ -5,12 +5,12 @@ import type {
   DesktopMenuAction,
   ModelState,
 } from "@cloudless/shared";
-import { FileDownIcon, PanelLeftIcon, SquarePenIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { FileDownIcon, PanelLeftIcon, PanelRightIcon, SquarePenIcon } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { CloudlessMark } from "~/components/brand/CloudlessMark";
 import { ChatView } from "~/components/chat/ChatView";
-import type { ComposerHandle } from "~/components/chat/Composer";
+import type { ComposerHandle, SendOptions as ComposerSendOptions } from "~/components/chat/Composer";
 import { ModelSelector } from "~/components/chat/ModelSelector";
 import { SettingsModal, type SettingsTab } from "~/components/settings/SettingsModal";
 import { SetupView, WindowDragStrip } from "~/components/setup/SetupView";
@@ -19,7 +19,17 @@ import { IconButton } from "~/components/ui/icon-button";
 import { Spinner } from "~/components/ui/spinner";
 import { Toaster } from "~/components/ui/toaster";
 import { TooltipProvider } from "~/components/ui/tooltip";
+import { OpenInWorkbenchContext } from "~/components/workbench/context";
+import { folderName } from "~/components/workbench/useWorkspace";
+import { WorkbenchDrawer, type WorkbenchTab } from "~/components/workbench/WorkbenchDrawer";
 import { api } from "~/lib/api";
+import {
+  artifactsFromMessage,
+  extractArtifacts,
+  findArtifactByCode,
+  isPreviewable,
+  isSubstantial,
+} from "~/lib/artifacts";
 import {
   forgetConversation,
   isLocalMessage,
@@ -32,7 +42,7 @@ import {
   type SendHooks,
 } from "~/lib/chatStore";
 import { exportConversation } from "~/lib/exportChat";
-import { useIsNarrow, useStableCallback } from "~/lib/hooks";
+import { useIsNarrow, useMediaQuery, useStableCallback } from "~/lib/hooks";
 import { findModel, modelRole, resolveSelectedModel } from "~/lib/models";
 import { storedTheme, useTheme } from "~/lib/theme";
 import { showError, showToast } from "~/lib/toast";
@@ -69,6 +79,29 @@ function readThinkChoices(): Record<string, boolean> {
     return {};
   }
 }
+
+/** From this width the Workbench sits beside the chat. Below it, it slides over as a sheet. */
+const WIDE_QUERY = "(min-width: 1080px)";
+/** A chat that has not been sent yet has no id, so its Workbench is kept under this name. */
+const NEW_CHAT = "new";
+
+/** How the Workbench stands for one conversation. Each chat keeps its own. */
+interface BenchState {
+  open: boolean;
+  tab: WorkbenchTab;
+  artifactId: string | null;
+  /** The person closed it themselves, so it does not open on its own again in this chat. */
+  dismissed: boolean;
+  /** Something new was written while it was closed. Shown as a dot on the pill. */
+  fresh: boolean;
+}
+
+const BENCH_CLOSED: BenchState = { open: false, tab: "code", artifactId: null, dismissed: false, fresh: false };
+
+/** A reply that is a picture and nothing else, so asking again means painting again. */
+const isImageReply = (message: ChatMessage | undefined): boolean =>
+  message?.role === "assistant" && (message.images?.length ?? 0) > 0 && !message.content.trim();
+
 /** Setup is asked to start at most this often, so a server that stays idle is not flooded. */
 const AUTO_START_INTERVAL_MS = 15_000;
 
@@ -82,9 +115,10 @@ function ConnectingView() {
 
   return (
     <div className="relative flex h-full flex-col items-center justify-center gap-5 bg-background px-6">
+      <div aria-hidden="true" className="horizon-glow" />
       <WindowDragStrip />
-      <CloudlessMark className="rounded-[13px] shadow-elevated" size={56} title="Cloudless" />
-      <div aria-live="polite" className="flex flex-col items-center gap-2 text-center">
+      <CloudlessMark className="relative rounded-[15px] shadow-elevated" size={64} title="Cloudless" />
+      <div aria-live="polite" className="relative flex flex-col items-center gap-2 text-center">
         <p className="flex items-center gap-2 text-muted-foreground text-sm">
           <Spinner size="sm" />
           Starting Cloudless
@@ -104,7 +138,7 @@ function ConnectingView() {
 
 export function App() {
   const data = useCloudless();
-  const { setup, models, settings, conversations, connection } = data;
+  const { setup, models, settings, conversations, connection, imageModels } = data;
   useTheme(settings?.theme ?? storedTheme());
 
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -127,6 +161,8 @@ export function App() {
   const session = useChatSession(activeId);
   const streamingIds = useStreamingConversationIds();
   const ready = Boolean(setup?.readyForChat);
+  /** This computer has an image studio, so pictures can be asked for. */
+  const imageAvailable = imageModels.length > 0;
 
   const activeConversation = data.findConversation(activeId);
   const selectedModel = resolveSelectedModel(
@@ -218,28 +254,45 @@ export function App() {
     [patchConversation, refreshConversations],
   );
 
-  const send = async (text: string, attachments: ChatAttachment[] = []): Promise<boolean> => {
+  /** The open chat, or a new one made on the spot when there is none yet. Null if that fails. */
+  const ensureConversation = async (): Promise<string | null> => {
+    if (activeId) return activeId;
+    if (!selectedModelId) {
+      showToast("A model is still getting ready. You can do this in a moment.");
+      return null;
+    }
+    try {
+      const conversation = await api.createConversation({ modelId: selectedModelId });
+      primeConversation(conversation.id);
+      data.addConversation(conversation);
+      setActiveId(conversation.id);
+      // Whatever the Workbench was showing for the unsent chat now belongs to this one.
+      setBenches((all) =>
+        all[NEW_CHAT] ? { ...all, [conversation.id]: all[NEW_CHAT], [NEW_CHAT]: BENCH_CLOSED } : all,
+      );
+      return conversation.id;
+    } catch (error) {
+      showError(errorMessage(error, "A new chat couldn't be started. Please try again."));
+      return null;
+    }
+  };
+
+  const send = async (
+    text: string,
+    attachments: ChatAttachment[] = [],
+    options?: ComposerSendOptions,
+  ): Promise<boolean> => {
     if (!selectedModelId) {
       showToast("A model is still getting ready. You can send this in a moment.");
       return false;
     }
-    let conversationId = activeId;
-    if (!conversationId) {
-      try {
-        const conversation = await api.createConversation({ modelId: selectedModelId });
-        primeConversation(conversation.id);
-        data.addConversation(conversation);
-        conversationId = conversation.id;
-        setActiveId(conversation.id);
-      } catch (error) {
-        showError(errorMessage(error, "A new chat couldn't be started. Please try again."));
-        return false;
-      }
-    }
+    const conversationId = await ensureConversation();
+    if (!conversationId) return false;
     void sendMessage(conversationId, text, {
       modelId: selectedModelId,
       attachments,
       enableThinking,
+      mode: options?.mode === "image" && imageAvailable ? "image" : undefined,
       hooks: sendHooks(),
     });
     return true;
@@ -255,6 +308,8 @@ export function App() {
       regenerate: !isLocalMessage(lastQuestion),
       attachments: lastQuestion.attachments ?? undefined,
       enableThinking,
+      // A picture is painted again, not answered in words.
+      mode: imageAvailable && isImageReply(session.messages.at(-1)) ? "image" : undefined,
       hooks: sendHooks(),
     });
   };
@@ -272,9 +327,108 @@ export function App() {
       // The server replaces the message whole, so its files go along again.
       attachments: message.attachments ?? undefined,
       enableThinking,
+      mode:
+        imageAvailable && isImageReply(session.messages[session.messages.indexOf(message) + 1])
+          ? "image"
+          : undefined,
       hooks: sendHooks(),
     });
   });
+
+  // ─────────────────────────────── Workbench ───────────────────────────────
+
+  const wide = useMediaQuery(WIDE_QUERY);
+  const [benches, setBenches] = useState<Record<string, BenchState>>({});
+  const benchKey = activeId ?? NEW_CHAT;
+  const bench = benches[benchKey] ?? BENCH_CLOSED;
+  const patchBench = useCallback((key: string, patch: Partial<BenchState>) => {
+    setBenches((all) => ({ ...all, [key]: { ...(all[key] ?? BENCH_CLOSED), ...patch } }));
+  }, []);
+
+  // Read from the saved messages only, so nothing half-written is ever offered as a file.
+  const artifacts = useMemo(() => extractArtifacts(session.messages), [session.messages]);
+  const workspacePath = activeConversation?.workspacePath ?? null;
+
+  // When a reply finishes with real work in it, the Workbench opens beside the chat. Only at that
+  // moment: never when a chat is opened or switched to, and never again after it was closed by hand.
+  const streamWatch = useRef({ id: activeId, streaming: false });
+  useEffect(() => {
+    const previous = streamWatch.current;
+    const streaming = session.stream !== null;
+    streamWatch.current = { id: activeId, streaming };
+    if (!activeId || previous.id !== activeId || !previous.streaming || streaming) return;
+    const reply = session.messages.at(-1);
+    if (!reply || reply.role !== "assistant") return;
+    const made = artifactsFromMessage(artifacts, reply.id);
+    const focus = made.findLast(isSubstantial) ?? made.at(-1);
+    if (!focus) return;
+    const substantial = isSubstantial(focus);
+    setBenches((all) => {
+      const current = all[activeId] ?? BENCH_CLOSED;
+      let next: BenchState;
+      if (current.open) next = { ...current, artifactId: focus.id };
+      else if (substantial && wide && !current.dismissed) {
+        next = { ...current, open: true, fresh: false, artifactId: focus.id, tab: focus.kind === "html" ? "preview" : "code" };
+      } else next = { ...current, fresh: true, artifactId: focus.id };
+      return { ...all, [activeId]: next };
+    });
+  }, [activeId, session.stream, session.messages, artifacts, wide]);
+
+  const toggleBench = () => {
+    if (bench.open) patchBench(benchKey, { open: false, dismissed: true });
+    else {
+      patchBench(benchKey, {
+        open: true,
+        fresh: false,
+        tab: artifacts.length === 0 ? "folder" : bench.tab,
+      });
+    }
+  };
+
+  // Stable, so the code blocks and visuals it is handed to stay memoised while a reply streams in.
+  const openInWorkbench = useStableCallback((code: string) => {
+    const artifact = findArtifactByCode(artifacts, code);
+    patchBench(benchKey, {
+      open: true,
+      fresh: false,
+      artifactId: artifact?.id ?? bench.artifactId,
+      tab: artifact && isPreviewable(artifact) ? "preview" : "code",
+    });
+  });
+
+  const connectFolder = async (path: string): Promise<boolean> => {
+    const conversationId = await ensureConversation();
+    if (!conversationId) return false;
+    try {
+      const linked = await api.setWorkspace(conversationId, path);
+      patchConversation(conversationId, { workspacePath: linked });
+      patchBench(conversationId, { open: true, fresh: false, tab: "folder" });
+      showToast(`Connected ${folderName(linked ?? path)}`, "success");
+      return true;
+    } catch (error) {
+      showError(errorMessage(error, "That folder couldn't be connected."));
+      return false;
+    }
+  };
+
+  const disconnectFolder = () => {
+    if (!activeId) return;
+    const conversationId = activeId;
+    void api
+      .setWorkspace(conversationId, null)
+      .then(() => {
+        patchConversation(conversationId, { workspacePath: null });
+        showToast("Folder disconnected. Its files were left as they are.");
+      })
+      .catch((error: unknown) => showError(errorMessage(error, "That folder couldn't be disconnected.")));
+  };
+
+  const attachFromFolder = (file: File) => {
+    composer.current?.addFiles([file]);
+    // In a narrow window the Workbench covers the message box, so step aside to show the file there.
+    if (!wide) patchBench(benchKey, { open: false });
+    focusComposer();
+  };
 
   const exportChat = (conversation: Conversation | undefined) => {
     if (!conversation) {
@@ -432,6 +586,7 @@ export function App() {
           streamingIds={streamingIds}
         />
 
+        <div className="flex min-w-0 flex-1">
         <main className="flex min-w-0 flex-1 flex-col">
           {/* Titlebar. When the sidebar is hidden on macOS it steps aside for the traffic lights. */}
           <header
@@ -467,6 +622,42 @@ export function App() {
                 Reconnecting
               </span>
             )}
+            {artifacts.length > 0 || workspacePath ? (
+              <button
+                aria-label={bench.open ? "Close Workbench" : "Open Workbench"}
+                aria-pressed={bench.open}
+                className={cn(
+                  "app-no-drag ms-1 flex h-7 shrink-0 animate-glide items-center gap-1.5 rounded-full border ps-2 pe-2.5 font-medium text-xs outline-none transition-[background-color,border-color,color,scale] duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring",
+                  bench.open
+                    ? "border-primary/30 bg-primary-soft text-foreground"
+                    : "bg-card text-foreground shadow-surface hover:border-input",
+                )}
+                onClick={toggleBench}
+                type="button"
+              >
+                <PanelRightIcon aria-hidden="true" className="size-3.5 text-primary" />
+                <span className="max-w-36 truncate">{workspacePath ? folderName(workspacePath) : "Workbench"}</span>
+                {artifacts.length > 0 && (
+                  <span className="text-muted-foreground tabular-nums narrow:hidden">
+                    · {artifacts.length} {artifacts.length === 1 ? "file" : "files"}
+                  </span>
+                )}
+                {bench.fresh && !bench.open && (
+                  <span aria-label="New work" className="size-1.5 rounded-full bg-highlight" role="status" />
+                )}
+              </button>
+            ) : (
+              <div className="app-no-drag flex shrink-0 items-center">
+                <IconButton
+                  aria-pressed={bench.open}
+                  label={bench.open ? "Close Workbench" : "Workbench"}
+                  onClick={toggleBench}
+                  variant="ghost-muted"
+                >
+                  <PanelRightIcon />
+                </IconButton>
+              </div>
+            )}
             {canExport && (
               <div className="app-no-drag -me-1.5 flex shrink-0 animate-fade items-center">
                 <IconButton
@@ -481,8 +672,10 @@ export function App() {
             )}
           </header>
 
+          <OpenInWorkbenchContext value={openInWorkbench}>
           <ChatView
             composerRef={composer}
+            imageAvailable={imageAvailable}
             conversationId={activeId}
             modelSelector={
               <ModelSelector
@@ -509,7 +702,24 @@ export function App() {
             think={canThink ? { enabled: thinkEnabled, onToggle: toggleThink } : null}
             warmingModel={warmingModel}
           />
+          </OpenInWorkbenchContext>
         </main>
+        <WorkbenchDrawer
+          artifactId={bench.artifactId}
+          artifacts={artifacts}
+          conversationId={activeId}
+          docked={wide}
+          onAttach={attachFromFolder}
+          onClose={() => patchBench(benchKey, { open: false, dismissed: true })}
+          onConnectFolder={connectFolder}
+          onDisconnectFolder={disconnectFolder}
+          onSelectArtifact={(artifactId) => patchBench(benchKey, { artifactId })}
+          onTabChange={(tab) => patchBench(benchKey, { tab })}
+          open={bench.open}
+          tab={bench.tab}
+          workspacePath={workspacePath}
+        />
+        </div>
       </div>
     );
   }
@@ -518,12 +728,16 @@ export function App() {
     <TooltipProvider delay={350}>
       {screen}
       <SettingsModal
+        imageModels={imageModels}
         models={models}
         onCancelDownload={(modelId) => void data.cancelDownload(modelId)}
+        onCleanupStorage={() => data.cleanupStorage()}
+        onDeleteImageModel={data.deleteImageModel}
         onDeleteModel={data.deleteModel}
         onDownloadModel={(modelId) => void data.downloadModel(modelId)}
         onOpenChange={setSettingsOpen}
         onPauseDownloads={data.pauseDownloads}
+        onRefreshStorage={data.refreshStorage}
         onRerunSetup={() => data.startSetup(true)}
         onResumeDownloads={data.resumeDownloads}
         onTabChange={setSettingsTab}
@@ -531,6 +745,7 @@ export function App() {
         open={settingsOpen && ready}
         settings={settings}
         setup={setup}
+        storage={data.storage}
         tab={settingsTab}
       />
       <Toaster />

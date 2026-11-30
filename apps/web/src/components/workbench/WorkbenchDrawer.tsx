@@ -1,0 +1,971 @@
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
+import type { WorkspaceGitStatus } from "@cloudless/shared";
+import { formatBytes } from "@cloudless/shared";
+import {
+  ArrowLeftIcon,
+  ChevronRightIcon,
+  CodeXmlIcon,
+  DownloadIcon,
+  EyeIcon,
+  FileIcon,
+  FolderIcon,
+  FolderInputIcon,
+  FolderOpenIcon,
+  GitBranchIcon,
+  GitCompareArrowsIcon,
+  MonitorIcon,
+  PanelRightCloseIcon,
+  PaperclipIcon,
+  RefreshCwIcon,
+  RotateCwIcon,
+  SmartphoneIcon,
+  UnplugIcon,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
+import { CodeSurface, CopyButton, HeaderAction, languageName, languageOfFile } from "~/components/chat/code";
+import { downloadVisual } from "~/components/chat/InlineVisual";
+import { VisualFrame } from "~/components/chat/VisualFrame";
+import { Button } from "~/components/ui/button";
+import { DialogBackdrop } from "~/components/ui/dialog";
+import { IconButton } from "~/components/ui/icon-button";
+import { Segmented, type SegmentedOption } from "~/components/ui/segmented";
+import { Spinner } from "~/components/ui/spinner";
+import { api, isAbortError, type WorkspaceFile } from "~/lib/api";
+import {
+  artifactMimeType,
+  composePreview,
+  isPreviewable,
+  isRevised,
+  latestCode,
+  lineCount,
+  previewTarget,
+  type Artifact,
+} from "~/lib/artifacts";
+import { changeSummary, diffVersions, parseUnifiedDiff } from "~/lib/diff";
+import { saveFile } from "~/lib/download";
+import { showError, showToast } from "~/lib/toast";
+import { cn, desktopBridge, errorMessage, isMac } from "~/lib/utils";
+
+import { ChangeCount, DiffView } from "./DiffView";
+import { buildTree, folderName, useWorkspace, type TreeNode, type WorkspaceData } from "./useWorkspace";
+
+export type WorkbenchTab = "code" | "preview" | "diff" | "folder";
+
+export interface WorkbenchProps {
+  open: boolean;
+  /** Sits beside the chat on a wide window. Otherwise it slides over it as a sheet. */
+  docked: boolean;
+  /** Null for a chat that has not been sent yet. */
+  conversationId: string | null;
+  artifacts: readonly Artifact[];
+  tab: WorkbenchTab;
+  artifactId: string | null;
+  /** The folder linked to this conversation, if any. */
+  workspacePath: string | null;
+  onTabChange: (tab: WorkbenchTab) => void;
+  onSelectArtifact: (artifactId: string) => void;
+  onClose: () => void;
+  /** Links a folder to the conversation. Resolves to whether it worked. */
+  onConnectFolder: (path: string) => Promise<boolean>;
+  onDisconnectFolder: () => void;
+  /** Adds a file from the folder to the message being written. */
+  onAttach: (file: File) => void;
+}
+
+// ─────────────────────────────────── Pieces ───────────────────────────────────
+
+function EmptyPane({ icon, title, children }: { icon: ReactNode; title: string; children?: ReactNode }) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 py-10 text-center">
+      <span className="flex size-11 items-center justify-center rounded-2xl bg-primary-soft text-primary [&_svg]:size-5">
+        {icon}
+      </span>
+      <div className="max-w-xs">
+        <p className="font-medium text-foreground text-sm">{title}</p>
+        {children && <div className="mt-1 text-pretty text-muted-foreground text-[0.8125rem] leading-relaxed">{children}</div>}
+      </div>
+    </div>
+  );
+}
+
+/** The files the conversation has written, as a row of pills. The newest is last. */
+function FilePills({
+  artifacts,
+  selectedId,
+  onSelect,
+}: {
+  artifacts: readonly Artifact[];
+  selectedId: string | undefined;
+  onSelect: (artifactId: string) => void;
+}) {
+  const row = useRef<HTMLDivElement>(null);
+  // The chosen file is kept in view, for example when "Open in Workbench" picks one off screen.
+  useEffect(() => {
+    row.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selectedId]);
+
+  return (
+    <div
+      aria-label="Files"
+      className="scroll-quiet flex shrink-0 items-center gap-1 overflow-x-auto px-3 pb-2.5"
+      ref={row}
+      role="tablist"
+    >
+      {artifacts.map((artifact) => {
+        const active = artifact.id === selectedId;
+        return (
+          <button
+            aria-selected={active}
+            className={cn(
+              "flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs outline-none transition-[background-color,border-color,color] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+              active
+                ? "border-primary/30 bg-primary-soft font-medium text-foreground"
+                : "border-transparent text-muted-foreground hover:bg-accent hover:text-foreground",
+            )}
+            key={artifact.id}
+            onClick={() => onSelect(artifact.id)}
+            role="tab"
+            title={artifact.title}
+            type="button"
+          >
+            <span className={cn("max-w-44 truncate", artifact.kind === "code" && "font-mono text-[0.71875rem]")}>
+              {artifact.kind === "code" ? artifact.filename : artifact.title}
+            </span>
+            {isRevised(artifact) && (
+              <span className="rounded-full bg-highlight-soft px-1.5 font-medium text-[10px] text-highlight-foreground tabular-nums">
+                v{artifact.versions.length}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ─────────────────────────────────── Code ───────────────────────────────────
+
+/** Asks where in the folder a file should go, then writes it there. */
+function ApplyBar({
+  defaultPath,
+  folder,
+  busy,
+  onApply,
+  onCancel,
+}: {
+  defaultPath: string;
+  folder: string;
+  busy: boolean;
+  onApply: (path: string) => void;
+  onCancel: () => void;
+}) {
+  const [path, setPath] = useState(defaultPath);
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    field.current?.focus();
+    field.current?.select();
+  }, []);
+  const clean = path.trim().replace(/^[/\\]+/, "");
+
+  return (
+    <form
+      className="mx-3 mb-2.5 flex animate-fade items-center gap-1.5 rounded-xl border bg-card py-1.5 ps-3 pe-1.5 shadow-surface"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (clean && !busy) onApply(clean);
+      }}
+    >
+      <label className="shrink-0 text-muted-foreground text-xs" htmlFor="workbench-apply-path" title={folder}>
+        {folderName(folder)} /
+      </label>
+      <input
+        aria-label="Path in the folder"
+        autoCapitalize="off"
+        autoComplete="off"
+        className="min-w-0 flex-1 bg-transparent font-mono text-[0.78125rem] text-foreground outline-none placeholder:text-placeholder"
+        id="workbench-apply-path"
+        onChange={(event) => setPath(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        }}
+        placeholder="src/file.ts"
+        ref={field}
+        spellCheck={false}
+        value={path}
+      />
+      <Button onClick={onCancel} size="xs" type="button" variant="ghost">
+        Cancel
+      </Button>
+      <Button disabled={!clean || busy} size="xs" type="submit">
+        {busy ? <Spinner size="xs" /> : null}
+        Apply
+      </Button>
+    </form>
+  );
+}
+
+function CodeTab({
+  artifact,
+  conversationId,
+  workspacePath,
+  onNeedFolder,
+  onSeeChanges,
+  onApplied,
+}: {
+  artifact: Artifact;
+  conversationId: string | null;
+  workspacePath: string | null;
+  onNeedFolder: () => void;
+  onSeeChanges: () => void;
+  onApplied: () => void;
+}) {
+  const code = latestCode(artifact);
+  const [applying, setApplying] = useState(false);
+  const [busy, setBusy] = useState(false);
+  // The bar belongs to one file. Choosing another puts it away.
+  useEffect(() => setApplying(false), [artifact.id]);
+
+  const apply = async (path: string) => {
+    if (!conversationId) return;
+    setBusy(true);
+    try {
+      const result = await api.applyWorkspaceFile(conversationId, path, code.endsWith("\n") ? code : `${code}\n`);
+      const [change] = parseUnifiedDiff(result.diff ?? "");
+      setApplying(false);
+      onApplied();
+      showToast(`${result.created ? "Created" : "Updated"} ${result.path}`, {
+        tone: "success",
+        detail: change ? changeSummary(change.additions, change.deletions) : undefined,
+        action: {
+          label: "Undo",
+          onAction: () => {
+            void api
+              .undoWorkspaceApply(conversationId, result.undoToken)
+              .then((undone) => {
+                // The server leaves a file alone once it has changed again since the write.
+                if (undone.restored === false) {
+                  showError(`${result.path} changed after it was written, so it was left as it is.`);
+                } else {
+                  showToast(`${result.created ? "Removed" : "Restored"} ${result.path}`);
+                }
+                onApplied();
+              })
+              .catch((error: unknown) => showError(errorMessage(error, "That change couldn't be undone.")));
+          },
+        },
+      });
+    } catch (error) {
+      showError(errorMessage(error, "That file couldn't be written to the folder."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="flex h-8 shrink-0 items-center gap-1 ps-4 pe-2.5 pb-1.5">
+        <p className="flex min-w-0 flex-1 items-baseline gap-1.5 text-muted-foreground text-xs tabular-nums">
+          <span
+            className="min-w-0 truncate font-mono text-[0.6875rem] text-foreground"
+            title={`${artifact.filename} · ${languageName(artifact.language)}`}
+          >
+            {artifact.filename}
+          </span>
+          <span className="shrink-0">· {lineCount(code).toLocaleString()} lines</span>
+          {isRevised(artifact) && (
+            <button
+              className="shrink-0 rounded-sm text-primary underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={onSeeChanges}
+              type="button"
+            >
+              See changes
+            </button>
+          )}
+        </p>
+        <CopyButton text={code} />
+        <HeaderAction
+          iconOnly
+          label="Download"
+          onClick={() => saveFile(artifact.filename.split("/").pop() || "file.txt", `${code}\n`, artifactMimeType(artifact))}
+        >
+          <DownloadIcon aria-hidden="true" />
+        </HeaderAction>
+        <HeaderAction
+          className={cn(applying && "bg-foreground/6 text-foreground")}
+          label="Apply to folder"
+          onClick={() => {
+            if (!workspacePath) onNeedFolder();
+            else setApplying((open) => !open);
+          }}
+        >
+          <FolderInputIcon aria-hidden="true" />
+        </HeaderAction>
+      </div>
+      {applying && workspacePath && (
+        <ApplyBar
+          busy={busy}
+          defaultPath={artifact.filename}
+          folder={workspacePath}
+          onApply={(path) => void apply(path)}
+          onCancel={() => setApplying(false)}
+        />
+      )}
+      <div className="mx-3 mb-3 flex min-h-0 flex-1 overflow-hidden rounded-xl border bg-code-surface">
+        <CodeSurface
+          className="min-h-0 flex-1"
+          code={code}
+          label={artifact.filename}
+          language={artifact.language}
+          lineNumbers
+        />
+      </div>
+    </>
+  );
+}
+
+// ─────────────────────────────────── Preview ───────────────────────────────────
+
+type Viewport = "desktop" | "compact";
+
+const VIEWPORTS: readonly SegmentedOption<Viewport>[] = [
+  { value: "desktop", label: "Desktop", icon: <MonitorIcon aria-hidden="true" /> },
+  { value: "compact", label: "Compact", icon: <SmartphoneIcon aria-hidden="true" /> },
+];
+
+function PreviewTab({ target, artifacts }: { target: Artifact; artifacts: readonly Artifact[] }) {
+  const [viewport, setViewport] = useState<Viewport>("desktop");
+  const [run, setRun] = useState(0);
+  const page = useMemo(() => composePreview(target, artifacts), [target, artifacts]);
+  const kind = target.kind === "code" ? "html" : target.kind;
+
+  return (
+    <>
+      <div className="flex h-8 shrink-0 items-center gap-1 ps-4 pe-2.5 pb-1.5">
+        <p className="min-w-0 flex-1 truncate text-muted-foreground text-xs" title={target.title}>
+          {target.title}
+        </p>
+        <Segmented label="Preview size" onChange={setViewport} options={VIEWPORTS} size="xs" value={viewport} />
+        <HeaderAction iconOnly label="Reload" onClick={() => setRun((current) => current + 1)}>
+          <RotateCwIcon aria-hidden="true" />
+        </HeaderAction>
+        <HeaderAction
+          iconOnly
+          label={kind === "svg" ? "Download SVG" : "Download HTML"}
+          onClick={() => downloadVisual(page, kind, target.title)}
+        >
+          <DownloadIcon aria-hidden="true" />
+        </HeaderAction>
+      </div>
+      <div className="mx-3 mb-3 flex min-h-0 flex-1 justify-center overflow-hidden rounded-xl border bg-inset">
+        <div
+          className={cn(
+            "h-full min-w-0 overflow-hidden bg-card transition-[width,border-radius,margin] duration-200 ease-snap",
+            viewport === "compact"
+              ? "my-3 h-[calc(100%-1.5rem)] w-[24.375rem] max-w-[calc(100%-1.5rem)] rounded-[1.5rem] border shadow-surface"
+              : "w-full",
+          )}
+        >
+          {/* Reload starts the page over from nothing. */}
+          <VisualFrame code={page} fit="fill" key={`${target.id}:${run}`} kind={kind} title={target.title} />
+        </div>
+      </div>
+    </>
+  );
+}
+
+// ─────────────────────────────────── Diff ───────────────────────────────────
+
+type DiffSource = "revisions" | "folder";
+
+function DiffTab({
+  artifact,
+  workspace,
+  hasFolder,
+}: {
+  /** The file whose last two versions are compared. Undefined when nothing has been rewritten. */
+  artifact: Artifact | undefined;
+  workspace: WorkspaceData;
+  hasFolder: boolean;
+}) {
+  const [choice, setChoice] = useState<DiffSource | null>(null);
+  const source: DiffSource = !artifact ? "folder" : !hasFolder ? "revisions" : (choice ?? "revisions");
+
+  const revision = useMemo(() => {
+    if (!artifact || artifact.versions.length < 2) return null;
+    const previous = artifact.versions.at(-2)?.code ?? "";
+    return diffVersions(artifact.filename, previous, latestCode(artifact));
+  }, [artifact]);
+  const folderChanges = useMemo(() => parseUnifiedDiff(workspace.git?.diff ?? ""), [workspace.git]);
+  const untracked = (workspace.git?.changedFiles ?? []).filter(
+    (file) => !folderChanges.some((change) => change.path === file.path),
+  );
+
+  const options: SegmentedOption<DiffSource>[] = [
+    { value: "revisions", label: "Revisions", icon: <GitCompareArrowsIcon aria-hidden="true" /> },
+    { value: "folder", label: "Folder changes", icon: <GitBranchIcon aria-hidden="true" /> },
+  ];
+
+  return (
+    <>
+      <div className="flex h-8 shrink-0 items-center gap-2 ps-4 pe-2.5 pb-1.5">
+        {source === "revisions" && artifact && revision ? (
+          <p className="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground text-xs">
+            <span className="min-w-0 truncate font-mono text-foreground">{artifact.filename}</span>
+            <span className="shrink-0 tabular-nums">
+              v{artifact.versions.length - 1} → v{artifact.versions.length}
+            </span>
+            <ChangeCount additions={revision.additions} deletions={revision.deletions} />
+          </p>
+        ) : (
+          <p className="flex min-w-0 flex-1 items-center gap-1.5 text-muted-foreground text-xs">
+            {workspace.git?.branch && (
+              <>
+                <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                <span className="min-w-0 truncate font-mono text-foreground">{workspace.git.branch}</span>
+              </>
+            )}
+            <span className="shrink-0">
+              {workspace.git?.isGitRepo ? `${workspace.git.changedFiles.length} changed` : "Uncommitted changes"}
+            </span>
+          </p>
+        )}
+        {artifact && hasFolder && (
+          <Segmented label="Compare" onChange={setChoice} options={options} size="xs" value={source} />
+        )}
+        {source === "folder" && (
+          <HeaderAction iconOnly label="Refresh" onClick={workspace.refresh}>
+            <RefreshCwIcon aria-hidden="true" />
+          </HeaderAction>
+        )}
+      </div>
+
+      <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+        {source === "revisions" ? (
+          revision && revision.hunks.length > 0 ? (
+            <DiffView files={[revision]} showFileHeaders={false} />
+          ) : (
+            <EmptyPane icon={<GitCompareArrowsIcon aria-hidden="true" />} title="No changes between versions" />
+          )
+        ) : workspace.loading && !workspace.git ? (
+          <div className="flex justify-center py-16">
+            <Spinner size="lg" tone="muted" />
+          </div>
+        ) : !workspace.git?.isGitRepo ? (
+          <EmptyPane icon={<GitBranchIcon aria-hidden="true" />} title="This folder isn't a Git repository">
+            Changes are tracked for folders that use Git. Files you apply can still be undone from their toast.
+          </EmptyPane>
+        ) : folderChanges.length === 0 && untracked.length === 0 ? (
+          <EmptyPane icon={<GitBranchIcon aria-hidden="true" />} title="Nothing has changed">
+            The folder matches its last commit.
+          </EmptyPane>
+        ) : (
+          <>
+            <DiffView files={folderChanges} />
+            {untracked.length > 0 && (
+              <ul className={cn("overflow-hidden rounded-xl border bg-card", folderChanges.length > 0 && "mt-3")}>
+                {untracked.map((file) => (
+                  <li className="flex h-8 items-center gap-2 border-b px-3 last:border-b-0" key={file.path}>
+                    <GitBadge status={file.status} />
+                    <span className="min-w-0 truncate font-mono text-[0.75rem] text-foreground">{file.path}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+    </>
+  );
+}
+
+// ─────────────────────────────────── Folder ───────────────────────────────────
+
+function gitTone(status: string): { letter: string; label: string; className: string } {
+  const code = status.trim().toUpperCase();
+  if (code.includes("?") || code.includes("A")) {
+    return { letter: code.includes("?") ? "U" : "A", label: code.includes("?") ? "New, untracked" : "Added", className: "bg-diff-add-surface text-diff-add" };
+  }
+  if (code.includes("D")) return { letter: "D", label: "Deleted", className: "bg-diff-del-surface text-diff-del" };
+  if (code.includes("R")) return { letter: "R", label: "Renamed", className: "bg-primary-soft text-primary" };
+  return { letter: "M", label: "Modified", className: "bg-highlight-soft text-highlight-foreground" };
+}
+
+function GitBadge({ status }: { status: string }) {
+  const tone = gitTone(status);
+  return (
+    <span
+      aria-label={tone.label}
+      className={cn(
+        "flex size-4 shrink-0 items-center justify-center rounded-[5px] font-mono font-semibold text-[10px]",
+        tone.className,
+      )}
+      title={tone.label}
+    >
+      {tone.letter}
+    </span>
+  );
+}
+
+function TreeRows({
+  nodes,
+  depth,
+  expanded,
+  changed,
+  onToggle,
+  onOpen,
+}: {
+  nodes: readonly TreeNode[];
+  depth: number;
+  expanded: ReadonlySet<string>;
+  changed: ReadonlyMap<string, string>;
+  onToggle: (path: string) => void;
+  onOpen: (path: string) => void;
+}) {
+  return (
+    <>
+      {nodes.map(({ entry, children }) => {
+        const isFolder = entry.kind === "dir";
+        const open = isFolder && expanded.has(entry.path);
+        const status = changed.get(entry.path);
+        return (
+          <li key={entry.path} role="none">
+            <button
+              aria-expanded={isFolder ? open : undefined}
+              className="group/row flex h-7 w-full items-center gap-1.5 rounded-lg pe-2 text-left text-[0.8125rem] outline-none transition-colors duration-100 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              onClick={() => (isFolder ? onToggle(entry.path) : onOpen(entry.path))}
+              role="treeitem"
+              style={{ paddingInlineStart: 6 + depth * 14 }}
+              type="button"
+            >
+              {isFolder ? (
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3.5 shrink-0 text-secondary-label transition-transform duration-150 ease-snap",
+                    open && "rotate-90",
+                  )}
+                />
+              ) : (
+                <span className="w-3.5 shrink-0" />
+              )}
+              {isFolder ? (
+                <FolderIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
+              ) : (
+                <FileIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <span className={cn("min-w-0 flex-1 truncate", status ? "text-foreground" : "text-foreground/90")}>
+                {entry.name}
+              </span>
+              {status && <GitBadge status={status} />}
+              {!isFolder && !status && typeof entry.size === "number" && (
+                <span className="shrink-0 text-[11px] text-secondary-label tabular-nums opacity-0 transition-opacity duration-100 group-hover/row:opacity-100">
+                  {formatBytes(entry.size)}
+                </span>
+              )}
+            </button>
+            {open && children.length > 0 && (
+              <ul role="group">
+                <TreeRows
+                  changed={changed}
+                  depth={depth + 1}
+                  expanded={expanded}
+                  nodes={children}
+                  onOpen={onOpen}
+                  onToggle={onToggle}
+                />
+              </ul>
+            )}
+          </li>
+        );
+      })}
+    </>
+  );
+}
+
+/** Asks for a folder: the system picker in the desktop app, or a typed path anywhere. */
+function ConnectFolder({ onConnect }: { onConnect: (path: string) => Promise<boolean> }) {
+  const [path, setPath] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pickFolder = desktopBridge()?.pickFolder;
+
+  const connect = async (target: string) => {
+    if (!target.trim() || busy) return;
+    setBusy(true);
+    try {
+      await onConnect(target.trim());
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 px-8 py-10 text-center">
+      <span className="flex size-12 items-center justify-center rounded-2xl bg-primary-soft text-primary">
+        <FolderOpenIcon aria-hidden="true" className="size-5.5" />
+      </span>
+      <div className="max-w-[19rem]">
+        <p className="text-display text-[1.375rem] text-foreground leading-tight">Work in a folder</p>
+        <p className="mt-2 text-pretty text-muted-foreground text-[0.8125rem] leading-relaxed">
+          Connect a project and Cloudless can read its files, attach them to your message, and apply code you
+          approve. Every change shows a diff and can be undone. Nothing leaves this computer.
+        </p>
+      </div>
+      {pickFolder && (
+        <Button
+          disabled={busy}
+          onClick={() => {
+            void pickFolder()
+              .then((chosen) => (chosen ? connect(chosen) : undefined))
+              .catch(() => showError("The folder picker couldn't be opened."));
+          }}
+        >
+          {busy ? <Spinner size="sm" /> : <FolderOpenIcon />}
+          Choose a folder
+        </Button>
+      )}
+      <form
+        className="flex w-full max-w-[21rem] items-center gap-1.5 rounded-xl border bg-card py-1.5 ps-3 pe-1.5"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void connect(path);
+        }}
+      >
+        <input
+          aria-label="Folder path"
+          autoCapitalize="off"
+          autoComplete="off"
+          className="min-w-0 flex-1 bg-transparent font-mono text-[0.78125rem] text-foreground outline-none placeholder:text-placeholder"
+          onChange={(event) => setPath(event.target.value)}
+          placeholder={isMac ? "/Users/you/project" : "C:\\Users\\you\\project"}
+          spellCheck={false}
+          value={path}
+        />
+        <Button disabled={!path.trim() || busy} size="xs" type="submit" variant={pickFolder ? "outline" : "default"}>
+          Connect
+        </Button>
+      </form>
+    </div>
+  );
+}
+
+interface OpenFile {
+  path: string;
+  file: WorkspaceFile | null;
+  error: string | null;
+}
+
+function FolderTab({
+  conversationId,
+  workspacePath,
+  workspace,
+  onConnect,
+  onDisconnect,
+  onAttach,
+}: {
+  conversationId: string | null;
+  workspacePath: string | null;
+  workspace: WorkspaceData;
+  onConnect: (path: string) => Promise<boolean>;
+  onDisconnect: () => void;
+  onAttach: (file: File) => void;
+}) {
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const [openFile, setOpenFile] = useState<OpenFile | null>(null);
+  const tree = useMemo(() => buildTree(workspace.entries), [workspace.entries]);
+  const changed = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const file of workspace.git?.changedFiles ?? []) map.set(file.path.replace(/\/$/, ""), file.status);
+    return map;
+  }, [workspace.git]);
+
+  // Another folder, another view: nothing from the last one is kept.
+  useEffect(() => {
+    setExpanded(new Set());
+    setOpenFile(null);
+  }, [workspacePath]);
+
+  // The file being read. Leaving it, or opening another, drops the request.
+  const openPath = openFile?.path;
+  useEffect(() => {
+    if (!openPath || !conversationId) return;
+    const controller = new AbortController();
+    api
+      .getWorkspaceFile(conversationId, openPath, controller.signal)
+      .then((file) => setOpenFile((current) => (current?.path === openPath ? { path: openPath, file, error: null } : current)))
+      .catch((error: unknown) => {
+        if (isAbortError(error)) return;
+        setOpenFile((current) =>
+          current?.path === openPath
+            ? { path: openPath, file: null, error: errorMessage(error, "This file couldn't be read.") }
+            : current,
+        );
+      });
+    return () => controller.abort();
+  }, [openPath, conversationId]);
+
+  if (!workspacePath) return <ConnectFolder onConnect={onConnect} />;
+
+  if (openFile) {
+    const name = openFile.path.split("/").pop() ?? openFile.path;
+    const status = changed.get(openFile.path);
+    return (
+      <>
+        <div className="flex h-8 shrink-0 items-center gap-1 ps-2 pe-2.5 pb-1.5">
+          <HeaderAction iconOnly label="Back to files" onClick={() => setOpenFile(null)}>
+            <ArrowLeftIcon aria-hidden="true" />
+          </HeaderAction>
+          <p className="flex min-w-0 flex-1 items-center gap-2 text-xs" title={openFile.path}>
+            <span className="min-w-0 truncate font-mono text-foreground">{openFile.path}</span>
+            {status && <GitBadge status={status} />}
+            {openFile.file && (
+              <span className="shrink-0 text-secondary-label tabular-nums">{formatBytes(openFile.file.size)}</span>
+            )}
+          </p>
+          {openFile.file && (
+            <>
+              <CopyButton text={openFile.file.content} />
+              <HeaderAction
+                label="Attach to chat"
+                onClick={() => {
+                  if (!openFile.file) return;
+                  onAttach(new File([openFile.file.content], name, { type: "text/plain" }));
+                }}
+              >
+                <PaperclipIcon aria-hidden="true" />
+              </HeaderAction>
+            </>
+          )}
+        </div>
+        {openFile.error ? (
+          <EmptyPane icon={<FileIcon aria-hidden="true" />} title="This file can't be shown">
+            {openFile.error}
+          </EmptyPane>
+        ) : openFile.file ? (
+          <div className="mx-3 mb-3 flex min-h-0 flex-1 overflow-hidden rounded-xl border bg-code-surface">
+            <CodeSurface
+              className="min-h-0 flex-1"
+              code={openFile.file.content.replace(/\n$/, "")}
+              label={openFile.path}
+              language={languageOfFile(name)}
+              lineNumbers
+            />
+          </div>
+        ) : (
+          <div className="flex flex-1 items-center justify-center">
+            <Spinner size="lg" tone="muted" />
+          </div>
+        )}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <div className="mx-3 mb-2.5 flex shrink-0 items-center gap-2.5 rounded-xl border bg-card py-2 ps-3 pe-1.5 shadow-surface">
+        <span className="flex size-8 shrink-0 items-center justify-center rounded-[0.625rem] bg-primary-soft text-primary">
+          <FolderOpenIcon aria-hidden="true" className="size-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-2">
+            <span className="min-w-0 truncate font-medium text-foreground text-sm">{folderName(workspacePath)}</span>
+            <BranchBadge git={workspace.git} />
+          </p>
+          <p className="truncate text-[11px] text-secondary-label" dir="rtl" title={workspacePath}>
+            {/* Right-to-left clipping keeps the end of a long path, which is the part that tells folders apart. */}
+            <bdi>{workspacePath}</bdi>
+          </p>
+        </div>
+        <IconButton label="Refresh" onClick={workspace.refresh} size="icon-xs" variant="ghost-muted">
+          <RefreshCwIcon className={cn(workspace.loading && "motion-safe:animate-spin")} />
+        </IconButton>
+        <IconButton label="Disconnect folder" onClick={onDisconnect} size="icon-xs" variant="ghost-muted">
+          <UnplugIcon />
+        </IconButton>
+      </div>
+
+      {workspace.error ? (
+        <EmptyPane icon={<FolderIcon aria-hidden="true" />} title="This folder couldn't be read">
+          <p>{workspace.error}</p>
+          <Button className="mt-3" onClick={workspace.refresh} size="sm" variant="outline">
+            <RotateCwIcon />
+            Try again
+          </Button>
+        </EmptyPane>
+      ) : workspace.loading && workspace.entries.length === 0 ? (
+        <div className="flex flex-1 items-center justify-center">
+          <Spinner size="lg" tone="muted" />
+        </div>
+      ) : tree.length === 0 ? (
+        <EmptyPane icon={<FolderIcon aria-hidden="true" />} title="This folder is empty">
+          Apply a file from the Code tab to start it off.
+        </EmptyPane>
+      ) : (
+        <ul aria-label="Files in the folder" className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-2 pb-3" role="tree">
+          <TreeRows
+            changed={changed}
+            depth={0}
+            expanded={expanded}
+            nodes={tree}
+            onOpen={(path) => setOpenFile({ path, file: null, error: null })}
+            onToggle={(path) =>
+              setExpanded((current) => {
+                const next = new Set(current);
+                if (!next.delete(path)) next.add(path);
+                return next;
+              })
+            }
+          />
+        </ul>
+      )}
+    </>
+  );
+}
+
+function BranchBadge({ git }: { git: WorkspaceGitStatus | null }) {
+  if (!git?.isGitRepo) return null;
+  const count = git.changedFiles.length;
+  return (
+    <span className="flex shrink-0 items-center gap-1 rounded-full border bg-background/70 py-px ps-1.5 pe-2 text-[11px] text-muted-foreground">
+      <GitBranchIcon aria-hidden="true" className="size-3" />
+      <span className="max-w-28 truncate font-mono">{git.branch ?? "detached"}</span>
+      {count > 0 && (
+        <span className="rounded-full bg-highlight-soft px-1.5 font-medium text-highlight-foreground tabular-nums">
+          {count}
+        </span>
+      )}
+    </span>
+  );
+}
+
+// ─────────────────────────────────── Panel ───────────────────────────────────
+
+function WorkbenchPanel({
+  docked,
+  conversationId,
+  artifacts,
+  tab,
+  artifactId,
+  workspacePath,
+  onTabChange,
+  onSelectArtifact,
+  onClose,
+  onConnectFolder,
+  onDisconnectFolder,
+  onAttach,
+}: Omit<WorkbenchProps, "open">) {
+  const workspace = useWorkspace(conversationId, workspacePath, true);
+  const selected = artifacts.find((artifact) => artifact.id === artifactId) ?? artifacts.at(-1);
+  const preview = previewTarget(selected, artifacts);
+  const revised = selected && isRevised(selected) ? selected : artifacts.findLast(isRevised);
+
+  // Only the tabs that have something to show are offered. Folder is always there to connect one.
+  const available: WorkbenchTab[] = [];
+  if (artifacts.length > 0) available.push("code");
+  if (preview) available.push("preview");
+  if (revised || workspacePath) available.push("diff");
+  available.push("folder");
+  const active = available.includes(tab) ? tab : (available[0] ?? "folder");
+
+  const changedCount = workspace.git?.changedFiles.length ?? 0;
+  const tabs: SegmentedOption<WorkbenchTab>[] = available.map((value) => {
+    if (value === "code") return { value, label: "Code", icon: <CodeXmlIcon aria-hidden="true" /> };
+    if (value === "preview") return { value, label: "Preview", icon: <EyeIcon aria-hidden="true" /> };
+    if (value === "diff") return { value, label: "Diff", icon: <GitCompareArrowsIcon aria-hidden="true" /> };
+    return {
+      value,
+      label: "Folder",
+      icon: <FolderIcon aria-hidden="true" />,
+      badge:
+        changedCount > 0 ? (
+          <span className="rounded-full bg-highlight-soft px-1 font-medium text-[10px] text-highlight-foreground tabular-nums">
+            {changedCount}
+          </span>
+        ) : undefined,
+    };
+  });
+
+  const showPills = (active === "code" || active === "preview" || (active === "diff" && revised)) && artifacts.length > 1;
+
+  return (
+    <>
+      <header className={cn("flex h-12 shrink-0 items-center gap-2 ps-3 pe-2", docked && "app-drag")}>
+        <div className="app-no-drag flex min-w-0 flex-1 items-center">
+          <Segmented label="Workbench view" onChange={onTabChange} options={tabs} value={active} />
+        </div>
+        <div className="app-no-drag flex shrink-0 items-center">
+          <IconButton label="Close Workbench" onClick={onClose} variant="ghost-muted">
+            <PanelRightCloseIcon />
+          </IconButton>
+        </div>
+      </header>
+
+      {showPills && <FilePills artifacts={artifacts} onSelect={onSelectArtifact} selectedId={selected?.id} />}
+
+      {active === "code" && selected && (
+        <CodeTab
+          artifact={selected}
+          conversationId={conversationId}
+          onApplied={workspace.refresh}
+          onNeedFolder={() => {
+            onTabChange("folder");
+            showToast("Connect a folder first, then apply files to it.");
+          }}
+          onSeeChanges={() => onTabChange("diff")}
+          workspacePath={workspacePath}
+        />
+      )}
+      {active === "preview" && preview && <PreviewTab artifacts={artifacts} target={preview} />}
+      {active === "diff" && <DiffTab artifact={revised} hasFolder={Boolean(workspacePath)} workspace={workspace} />}
+      {active === "folder" && (
+        <FolderTab
+          conversationId={conversationId}
+          onAttach={onAttach}
+          onConnect={onConnectFolder}
+          onDisconnect={onDisconnectFolder}
+          workspace={workspace}
+          workspacePath={workspacePath}
+        />
+      )}
+    </>
+  );
+}
+
+/**
+ * The Workbench: where the code and visuals from a conversation can be read, run, compared and put
+ * into a real folder. There is no separate mode to switch into. It appears beside the chat when
+ * there is something to work on, and steps aside again with one click.
+ */
+export function WorkbenchDrawer({ open, docked, onClose, ...panel }: WorkbenchProps) {
+  if (docked) {
+    if (!open) return null;
+    return (
+      <aside
+        aria-label="Workbench"
+        className="flex w-[45%] min-w-[24rem] max-w-[48%] shrink-0 animate-glide flex-col border-s bg-sidebar"
+      >
+        <WorkbenchPanel docked onClose={onClose} {...panel} />
+      </aside>
+    );
+  }
+
+  return (
+    <DialogPrimitive.Root
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+      open={open}
+    >
+      <DialogPrimitive.Portal>
+        <DialogBackdrop />
+        <DialogPrimitive.Popup className="fixed inset-y-0 right-0 z-50 flex w-[min(100vw,36rem)] flex-col border-s bg-sidebar shadow-2xl outline-none transition-[translate,opacity] duration-200 ease-snap data-ending-style:translate-x-6 data-starting-style:translate-x-6 data-ending-style:opacity-0 data-starting-style:opacity-0 [-webkit-app-region:no-drag]">
+          <DialogPrimitive.Title className="sr-only">Workbench</DialogPrimitive.Title>
+          <WorkbenchPanel docked={false} onClose={onClose} {...panel} />
+        </DialogPrimitive.Popup>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  );
+}

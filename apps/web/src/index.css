@@ -1,5 +1,7 @@
 @import "tailwindcss";
-@import "@fontsource-variable/inter/wght.css";
+
+/* The three typefaces are loaded in main.tsx: Inter for the interface, Newsreader for the editorial
+   voice and JetBrains Mono for code. */
 
 /* The theme is a class on <html>, so the Light / Dark / System setting wins over the OS preference. */
 @custom-variant dark (&:where(.dark, .dark *));
@@ -15,151 +17,210 @@
   --breakpoint-sm: 30rem;
 }
 
-/* ───────────────────────────── Cloudless tokens ───────────────────────────── */
+/* ───────────────────────────── Cloudless tokens ─────────────────────────────
+ *
+ * Two skies. Daylight is a clear morning: sun-washed paper, espresso ink, cerulean sky and a little
+ * horizon amber. Twilight is a clear night: midnight indigo, starlight hairlines, warm alabaster ink.
+ * Nothing here is neutral grey. Every surface leans warm by day and cool by night.
+ */
 
 :root {
   color-scheme: light;
 
-  /* Porcelain canvas, cool-stone sidebar, ink text, sky-cobalt accent. */
-  --background: #fafafa;
-  --foreground: #111113;
-  --card: #ffffff;
-  --card-foreground: #111113;
-  --popover: #ffffff;
-  --popover-foreground: #111113;
-  --sidebar: #f4f4f6;
-  --sidebar-foreground: #111113;
+  --background: #faf7f2;
+  --foreground: #1c1814;
+  --card: #fffdf9;
+  --card-foreground: #1c1814;
+  --popover: #fffdf9;
+  --popover-foreground: #1c1814;
+  --sidebar: #f2ede4;
+  --sidebar-foreground: #1c1814;
 
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
+  /* Cerulean Sky: actions, links, focus. */
+  --primary: #1d63c8;
+  --primary-hover: #174fa3;
   --primary-foreground: #ffffff;
-  --primary-soft: rgb(37 99 235 / 8%);
+  --primary-soft: rgb(29 99 200 / 9%);
 
-  --secondary: #efeff2;
-  --secondary-foreground: #111113;
-  --muted: #f4f4f6;
-  --muted-foreground: #6b6b76;
-  --secondary-label: #8a8a95;
-  --placeholder: #9c9ca6;
-  --contrast-muted-foreground: #5c5c67;
-  --accent: rgb(17 17 19 / 5%);
-  --accent-foreground: #111113;
+  /* Horizon Amber: the sun. Used sparingly, for things being made and things worth a glance. */
+  --highlight: #c97a2b;
+  --highlight-foreground: #8f5215;
+  --highlight-soft: rgb(201 122 43 / 13%);
 
-  --border: #e5e5ea;
-  --input: #d9d9e0;
-  --ring: #2563eb;
+  --secondary: #efe9df;
+  --secondary-foreground: #1c1814;
+  --muted: #f2ede4;
+  --muted-foreground: #6d655c;
+  --secondary-label: #8a8177;
+  --placeholder: #a1978b;
+  --contrast-muted-foreground: #5c544b;
+  --accent: rgb(42 34 24 / 5.5%);
+  --accent-foreground: #1c1814;
 
-  --destructive: #dc2626;
-  --destructive-foreground: #b91c1c;
-  --success: #16a34a;
-  --success-foreground: #15803d;
-  --warning: #d97706;
-  --warning-foreground: #b45309;
-  --warning-surface: #fffbeb;
-  --info: #2563eb;
-  --info-foreground: #1d4ed8;
+  --border: rgb(42 34 24 / 9%);
+  --input: rgb(42 34 24 / 17%);
+  --ring: #1d63c8;
 
-  --user-bubble: #efeff2;
-  --code-surface: #f6f6f8;
-  --code-header: #efeff2;
-  --overlay: rgb(17 17 19 / 28%);
-  --elevated-shadow: 0 1px 2px rgb(17 17 19 / 4%), 0 8px 24px -12px rgb(17 17 19 / 12%);
-  --dialog-shadow: 0 24px 64px -24px rgb(17 17 19 / 28%), 0 2px 6px rgb(17 17 19 / 6%);
+  --destructive: #c8372d;
+  --destructive-foreground: #a82a21;
+  --success: #2e7d4f;
+  --success-foreground: #25693f;
+  --warning: #c97a2b;
+  --warning-foreground: #8f5215;
+  --warning-surface: #fbf1e2;
+  --info: #1d63c8;
+  --info-foreground: #174fa3;
 
-  --app-scrollbar-thumb: rgb(17 17 19 / 16%);
-  --app-scrollbar-thumb-hover: rgb(17 17 19 / 30%);
+  --user-bubble: #efe8dc;
+  --code-surface: #f6f1e9;
+  --code-header: #efe9de;
+  --overlay: rgb(28 24 20 / 30%);
+  --elevated-shadow: 0 1px 2px rgb(60 44 24 / 5%), 0 10px 28px -14px rgb(60 44 24 / 16%);
+  --dialog-shadow: 0 28px 72px -28px rgb(60 44 24 / 34%), 0 2px 6px rgb(60 44 24 / 6%);
+  /* The lit top edge of a raised surface, like light catching the lip of a sheet of paper. */
+  --surface-highlight: inset 0 1px 0 rgb(255 255 255 / 85%);
+
+  --app-scrollbar-thumb: rgb(42 34 24 / 16%);
+  --app-scrollbar-thumb-hover: rgb(42 34 24 / 30%);
 
   --control-radius: var(--radius-lg);
   --ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
 
-  --inset-surface: rgb(17 17 19 / 2.5%);
+  --inset-surface: rgb(42 34 24 / 3%);
+
+  /* The horizon: sky above, a breath of sun where it meets the page. */
+  --horizon-sky: rgb(29 99 200 / 15%);
+  --horizon-sun: rgb(201 122 43 / 17%);
+  --horizon-haze: rgb(255 253 249 / 55%);
+
+  /* Chart colours for inline visuals. Told apart by hue and by lightness. */
+  --chart-1: #1d63c8;
+  --chart-2: #c97a2b;
+  --chart-3: #178a7a;
+  --chart-4: #8b4fb0;
+  --chart-5: #cf5340;
+  --chart-6: #6d7f2a;
 
   /* Syntax colours. Every one clears 4.5:1 against the code surface. */
-  --hl-comment: #6c6c78;
-  --hl-keyword: #7c3aed;
-  --hl-string: #0b7350;
-  --hl-number: #a3480a;
-  --hl-title: #1d4ed8;
-  --hl-type: #0b6b86;
-  --hl-attr: #9d174d;
-  --hl-meta: #5c5c67;
-  --hl-deletion: #b91c1c;
-  --hl-addition-surface: rgb(22 163 74 / 10%);
-  --hl-deletion-surface: rgb(220 38 38 / 9%);
+  --hl-comment: #766d62;
+  --hl-keyword: #8a3ca6;
+  --hl-string: #1f7449;
+  --hl-number: #a3510c;
+  --hl-title: #1a58b3;
+  --hl-type: #0d6a80;
+  --hl-attr: #a52e5a;
+  --hl-meta: #5c544b;
+  --hl-deletion: #a82a21;
+  --hl-addition-surface: rgb(46 125 79 / 11%);
+  --hl-deletion-surface: rgb(200 55 45 / 9%);
+
+  /* Diff view. */
+  --diff-add: #25693f;
+  --diff-add-surface: rgb(46 125 79 / 10%);
+  --diff-add-gutter: rgb(46 125 79 / 17%);
+  --diff-del: #a82a21;
+  --diff-del-surface: rgb(200 55 45 / 8%);
+  --diff-del-gutter: rgb(200 55 45 / 15%);
 }
 
 .dark {
   color-scheme: dark;
 
-  /* Obsidian canvas, graphite sidebar, off-white text, clear-sky accent. */
-  --background: #0e0f12;
-  --foreground: #f4f4f6;
-  --card: #16171c;
-  --card-foreground: #f4f4f6;
-  --popover: #1a1b21;
-  --popover-foreground: #f4f4f6;
-  --sidebar: #141519;
-  --sidebar-foreground: #f4f4f6;
+  --background: #0a0e17;
+  --foreground: #f3efe7;
+  --card: #131b2b;
+  --card-foreground: #f3efe7;
+  --popover: #161f31;
+  --popover-foreground: #f3efe7;
+  --sidebar: #0f1522;
+  --sidebar-foreground: #f3efe7;
 
-  --primary: #60a5fa;
-  --primary-hover: #93c5fd;
-  --primary-foreground: #0b1220;
-  --primary-soft: rgb(96 165 250 / 12%);
+  /* Clear Sky. */
+  --primary: #69acff;
+  --primary-hover: #8fc2ff;
+  --primary-foreground: #071222;
+  --primary-soft: rgb(105 172 255 / 13%);
 
-  --secondary: #1e2026;
-  --secondary-foreground: #f4f4f6;
-  --muted: #17181d;
-  --muted-foreground: #9a9ba6;
-  --secondary-label: #7c7d88;
-  --placeholder: #6c6d78;
-  --contrast-muted-foreground: #aeafb9;
-  --accent: rgb(255 255 255 / 6%);
-  --accent-foreground: #f4f4f6;
+  /* Solar Gold. */
+  --highlight: #edb25b;
+  --highlight-foreground: #f2c47e;
+  --highlight-soft: rgb(237 178 91 / 14%);
 
-  --border: rgb(255 255 255 / 8%);
-  --input: rgb(255 255 255 / 12%);
-  --ring: #60a5fa;
+  --secondary: #1a2335;
+  --secondary-foreground: #f3efe7;
+  --muted: #101726;
+  --muted-foreground: #8f9bb3;
+  --secondary-label: #6f7b93;
+  --placeholder: #5f6b83;
+  --contrast-muted-foreground: #a9b4ca;
+  --accent: rgb(218 228 248 / 7%);
+  --accent-foreground: #f3efe7;
 
-  --destructive: #f87171;
-  --destructive-foreground: #fca5a5;
-  --success: #4ade80;
-  --success-foreground: #86efac;
-  --warning: #fbbf24;
-  --warning-foreground: #fcd34d;
-  --warning-surface: rgb(251 191 36 / 8%);
-  --info: #60a5fa;
-  --info-foreground: #93c5fd;
+  --border: rgb(218 228 248 / 9%);
+  --input: rgb(218 228 248 / 15%);
+  --ring: #69acff;
 
-  --user-bubble: #1e2026;
-  --code-surface: #14151a;
-  --code-header: #1a1b21;
-  --overlay: rgb(0 0 0 / 56%);
-  --elevated-shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 12px 28px -14px rgb(0 0 0 / 60%);
-  --dialog-shadow: 0 28px 72px -24px rgb(0 0 0 / 80%), 0 2px 6px rgb(0 0 0 / 30%);
+  --destructive: #f2776a;
+  --destructive-foreground: #f8a79d;
+  --success: #57cf8b;
+  --success-foreground: #8adfae;
+  --warning: #edb25b;
+  --warning-foreground: #f2c47e;
+  --warning-surface: rgb(237 178 91 / 9%);
+  --info: #69acff;
+  --info-foreground: #8fc2ff;
 
-  --app-scrollbar-thumb: rgb(255 255 255 / 14%);
-  --app-scrollbar-thumb-hover: rgb(255 255 255 / 26%);
+  --user-bubble: #1a2438;
+  --code-surface: #0e1422;
+  --code-header: #131b2b;
+  --overlay: rgb(3 6 12 / 62%);
+  --elevated-shadow: 0 1px 2px rgb(2 5 12 / 36%), 0 14px 32px -16px rgb(2 5 12 / 70%);
+  --dialog-shadow: 0 32px 80px -28px rgb(2 5 12 / 85%), 0 2px 6px rgb(2 5 12 / 36%);
+  --surface-highlight: inset 0 1px 0 rgb(218 228 248 / 7%);
 
-  --inset-surface: rgb(255 255 255 / 3%);
+  --app-scrollbar-thumb: rgb(218 228 248 / 14%);
+  --app-scrollbar-thumb-hover: rgb(218 228 248 / 26%);
 
-  --hl-comment: #8d8e9a;
-  --hl-keyword: #c4b5fd;
-  --hl-string: #86e0a8;
-  --hl-number: #f5c66b;
-  --hl-title: #93c5fd;
-  --hl-type: #6fdcec;
-  --hl-attr: #f5a3cd;
-  --hl-meta: #a6a7b2;
-  --hl-deletion: #fca5a5;
-  --hl-addition-surface: rgb(74 222 128 / 10%);
-  --hl-deletion-surface: rgb(248 113 113 / 11%);
+  --inset-surface: rgb(218 228 248 / 3.5%);
+
+  --horizon-sky: rgb(64 92 214 / 30%);
+  --horizon-sun: rgb(105 172 255 / 15%);
+  --horizon-haze: rgb(237 178 91 / 5%);
+
+  --chart-1: #69acff;
+  --chart-2: #edb25b;
+  --chart-3: #4fcdb9;
+  --chart-4: #b995f2;
+  --chart-5: #f58a75;
+  --chart-6: #a9c56a;
+
+  --hl-comment: #7f8aa3;
+  --hl-keyword: #c5a8f6;
+  --hl-string: #8fddb0;
+  --hl-number: #edb25b;
+  --hl-title: #8fc2ff;
+  --hl-type: #74d7e6;
+  --hl-attr: #f2a7c3;
+  --hl-meta: #a9b4ca;
+  --hl-deletion: #f8a79d;
+  --hl-addition-surface: rgb(87 207 139 / 11%);
+  --hl-deletion-surface: rgb(242 119 106 / 12%);
+
+  --diff-add: #8adfae;
+  --diff-add-surface: rgb(87 207 139 / 9%);
+  --diff-add-gutter: rgb(87 207 139 / 16%);
+  --diff-del: #f8a79d;
+  --diff-del-surface: rgb(242 119 106 / 10%);
+  --diff-del-gutter: rgb(242 119 106 / 17%);
 }
 
 @theme inline {
   --font-sans:
     "Inter Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
     sans-serif;
-  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  /* The editorial voice: greetings, headlines and the wordmark. */
+  --font-display: "Newsreader Variable", Georgia, "Times New Roman", serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -173,6 +234,9 @@
   --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-primary-soft: var(--primary-soft);
+  --color-highlight: var(--highlight);
+  --color-highlight-foreground: var(--highlight-foreground);
+  --color-highlight-soft: var(--highlight-soft);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-secondary-label: var(--secondary-label);
@@ -197,6 +261,18 @@
   --color-code-surface: var(--code-surface);
   --color-code-header: var(--code-header);
   --color-inset: var(--inset-surface);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+  --color-diff-add: var(--diff-add);
+  --color-diff-add-surface: var(--diff-add-surface);
+  --color-diff-add-gutter: var(--diff-add-gutter);
+  --color-diff-del: var(--diff-del);
+  --color-diff-del-surface: var(--diff-del-surface);
+  --color-diff-del-gutter: var(--diff-del-gutter);
 
   --ease-snap: cubic-bezier(0.32, 0.72, 0, 1);
   --default-transition-duration: 160ms;
@@ -204,11 +280,13 @@
 
   --shadow-elevated: var(--elevated-shadow);
   --shadow-dialog: var(--dialog-shadow);
+  --shadow-surface: var(--surface-highlight), var(--elevated-shadow);
 
   --animate-caret: caret-blink 1.1s steps(1, end) infinite;
   --animate-rise: rise-in 220ms cubic-bezier(0.32, 0.72, 0, 1) both;
   --animate-fade: fade-in 180ms cubic-bezier(0.32, 0.72, 0, 1) both;
   --animate-drop: drop-in 220ms cubic-bezier(0.32, 0.72, 0, 1) both;
+  --animate-glide: glide-in 260ms cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
 @keyframes caret-blink {
@@ -241,6 +319,18 @@
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+/* A pill or badge arriving in the titlebar. */
+@keyframes glide-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
   }
 }
 
@@ -313,6 +403,15 @@ body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
   body,
   #root {
     height: 100%;
+  }
+
+  /* Code is shown character for character: `=>` stays two characters, not one arrow. */
+  code,
+  pre,
+  kbd,
+  samp,
+  .font-mono {
+    font-variant-ligatures: none;
   }
 
   html {
@@ -392,7 +491,7 @@ body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
 
   .dark .dropdown-glass,
   .dark .surface-glass {
-    border-color: rgb(255 255 255 / 10%);
+    border-color: rgb(218 228 248 / 11%);
   }
 
   .dialog-glass {
@@ -402,7 +501,69 @@ body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
   }
 
   .dark .dialog-glass {
-    border-color: rgb(255 255 255 / 10%);
+    border-color: rgb(218 228 248 / 11%);
+  }
+
+  /* ─────────────────────────────── Brand surfaces ─────────────────────────────── */
+
+  /*
+   * The horizon: sky gathering along the top edge, with a little sun where it meets the page.
+   * Three still gradients and a fade. Nothing here animates, so it is painted once and left alone.
+   */
+  .horizon-glow {
+    position: absolute;
+    inset: 0 0 auto;
+    height: min(27rem, 62%);
+    pointer-events: none;
+    background:
+      radial-gradient(58% 68% at 74% -6%, var(--horizon-sun), transparent 72%),
+      radial-gradient(120% 100% at 50% -42%, var(--horizon-sky), transparent 64%),
+      linear-gradient(to bottom, var(--horizon-haze), transparent 46%);
+    mask-image: linear-gradient(to bottom, #000 30%, transparent);
+    -webkit-mask-image: linear-gradient(to bottom, #000 30%, transparent);
+  }
+
+  /* The message box: warm parchment by day, night glass after dark, lit along its top edge. */
+  .composer-surface {
+    border: 1px solid var(--border);
+    border-radius: 1.5rem;
+    background: var(--card);
+    box-shadow: var(--surface-highlight), var(--elevated-shadow);
+    transition:
+      border-color 180ms var(--ease-snap),
+      box-shadow 180ms var(--ease-snap);
+  }
+
+  .composer-surface:focus-within {
+    border-color: var(--input);
+    box-shadow:
+      var(--surface-highlight),
+      var(--elevated-shadow),
+      0 0 0 4px color-mix(in srgb, var(--primary) 7%, transparent);
+  }
+
+  /* A raised card that answers the pointer: starter cards, image frames, file tiles. */
+  .surface-raised {
+    border: 1px solid var(--border);
+    background: var(--card);
+    box-shadow: var(--surface-highlight);
+  }
+
+  /* The wordmark and headlines, set in the serif at its display cut. */
+  .text-display {
+    font-family: var(--font-display);
+    font-optical-sizing: auto;
+    font-weight: 480;
+    letter-spacing: -0.018em;
+    font-feature-settings: "liga", "kern";
+  }
+
+  /* The quiet sky inside an image that is still being painted. */
+  .studio-sky {
+    background:
+      radial-gradient(70% 60% at 72% 16%, var(--horizon-sun), transparent 70%),
+      radial-gradient(120% 90% at 30% 0%, var(--horizon-sky), transparent 66%),
+      linear-gradient(to bottom, var(--card), var(--muted));
   }
 
   .dialog-backdrop {

@@ -1,13 +1,17 @@
 import { once } from "node:events";
 import type { SetupStatus } from "@cloudless/shared";
-import type { IModelManager, ISetupOrchestrator } from "./engineTypes.js";
+import type { ISetupOrchestrator } from "./engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
 import { detectHardware } from "./hardware/profiler.js";
 import { ModelManager } from "./models/manager.js";
 import { createApiServer } from "./routes/api.js";
-import { LlamaRuntime } from "./runtime/llamaRuntime.js";
+import { ImageRuntime } from "./runtime/imageRuntime.js";
+import { AdaptiveInferenceRouter } from "./runtime/backendRouter.js";
 import { SetupOrchestrator } from "./runtime/setupOrchestrator.js";
 import { CloudlessDatabase } from "./storage/database.js";
+import { StorageManager } from "./storage/storageManager.js";
+
+const hygieneIntervalMs = 6 * 60 * 60 * 1000;
 
 async function main(): Promise<void> {
   const host = "127.0.0.1";
@@ -20,15 +24,40 @@ async function main(): Promise<void> {
   await ensureCloudlessDirs(paths);
   const hardware = await detectHardware(paths.dataDir);
   const db = new CloudlessDatabase(paths.dbPath);
-  const modelManager: IModelManager = new ModelManager(paths, hardware);
-  const runtime = new LlamaRuntime(paths, hardware);
+  const modelManager = new ModelManager(paths, hardware);
+  const runtime = new AdaptiveInferenceRouter(paths, hardware);
+  const imageRuntime = new ImageRuntime(paths, hardware, { llamaRuntime: runtime });
+  const storageManager = new class extends StorageManager {
+    override ensureSpaceForDownload(
+      requiredBytes: number, options?: Parameters<StorageManager["ensureSpaceForDownload"]>[1],
+    ) {
+      const { storageBudgetGB: budgetGB, autoCleanupEnabled } = db.getSettings();
+      return super.ensureSpaceForDownload(requiredBytes, {
+        budgetGB, autoCleanupEnabled, referencedImageIds: db.listReferencedImageIds(), ...options,
+      });
+    }
+  }(paths, hardware, {
+    modelManager, imageRuntime, checkpointWal: () => db.checkpointWal(),
+  });
+  imageRuntime.setStorageManager(storageManager);
+  modelManager.setUsageSource(storageManager);
   let server: ReturnType<typeof createApiServer> | undefined;
   let setup: ISetupOrchestrator | undefined;
+  let hygieneTimer: NodeJS.Timeout | undefined;
+  let hygiene: Promise<void> | undefined;
   let stopping = false;
+
+  function runHygiene(): void {
+    if (stopping || !server || hygiene) return;
+    hygiene = server.runStorageHygiene()
+      .then(() => {}, () => { if (!stopping) console.error("Cloudless storage cleanup failed."); })
+      .finally(() => { hygiene = undefined; });
+  }
 
   async function shutdown(exitCode = 0): Promise<void> {
     if (stopping) return;
     stopping = true;
+    clearInterval(hygieneTimer);
     // Keep this deadline inside the desktop parent's hard-kill window.
     const deadline = setTimeout(() => process.exit(exitCode || 1), 5_500);
     const listenerClosed = new Promise<void>((resolve) => {
@@ -45,9 +74,9 @@ async function main(): Promise<void> {
           modelManager.pauseDownload?.(model.definition.id);
         }
       }
-      await Promise.allSettled([requestsClosed, runtime.stop(), listenerClosed]);
+      await Promise.allSettled([requestsClosed, runtime.stop(), imageRuntime.stop(), listenerClosed, hygiene]);
       // A model startup may already have passed its first async boundary.
-      await runtime.stop();
+      await Promise.all([runtime.stop(), imageRuntime.stop(), storageManager.stop()]);
     } catch (error) {
       console.error("Cloudless shutdown failed:", error);
       exitCode = 1;
@@ -73,7 +102,7 @@ async function main(): Promise<void> {
   }
 
   try {
-    await modelManager.initialize();
+    await Promise.all([modelManager.initialize(), storageManager.initialize(), imageRuntime.initialize()]);
     if (stopping) return;
     const initialSettings = db.getSettings();
     // A later launch can accept chats without rerunning the downloads or warming a model.
@@ -94,7 +123,7 @@ async function main(): Promise<void> {
     if (stopping) return;
 
     server = createApiServer({
-      db, hardware, modelManager, runtime, setup, paths,
+      db, hardware, modelManager, runtime, setup, paths, imageRuntime, storageManager,
       webDistDir: process.env.CLOUDLESS_WEB_DIST,
     });
     server.listen(port, host);
@@ -109,13 +138,19 @@ async function main(): Promise<void> {
     });
     console.log(`CLOUDLESS_SERVER_READY:http://${host}:${address.port}`);
 
+    runHygiene();
+    hygieneTimer = setInterval(runHygiene, hygieneIntervalMs);
+    hygieneTimer.unref();
+
     if (process.env.CLOUDLESS_DISABLE_AUTO_SETUP !== "1" &&
       (!initialSettings.autoSetupCompleted || modelManager.getInstalledModels().length === 0)) {
       void setup.startAutoSetup().catch((error: unknown) => console.error("Cloudless setup failed:", error));
     }
   } catch (error) {
     if (stopping) return;
-    await runtime.stop().catch(() => {});
+    clearInterval(hygieneTimer);
+    await Promise.allSettled([runtime.stop(), imageRuntime.stop(), hygiene]);
+    await storageManager.stop();
     db.close();
     if (server?.listening) server.close();
     process.stdin.pause();

@@ -199,16 +199,20 @@ export function SetupView({
 
   return (
     <div className="relative flex h-full flex-col items-center justify-center overflow-y-auto bg-background px-6 py-16">
+      <div aria-hidden="true" className="horizon-glow" />
       <WindowDragStrip />
 
-      <div className="flex w-full max-w-[26rem] animate-rise flex-col items-center">
-        <CloudlessMark className="rounded-[14px] shadow-elevated" size={60} title="Cloudless" />
+      <div className="relative flex w-full max-w-[26rem] animate-rise flex-col items-center">
+        <CloudlessMark className="rounded-[15px] shadow-elevated" size={64} title="Cloudless" />
 
-        <h1 className="mt-6 text-balance text-center font-semibold text-[1.625rem] text-foreground leading-tight tracking-[-0.03em]">
-          Setting up Cloudless
+        <h1 className="text-display mt-6 text-balance text-center text-[2.125rem] text-foreground leading-[1.1]">
+          Clear sky ahead.
         </h1>
+        <p className="mt-2 text-center text-muted-foreground text-sm">
+          Setting up Cloudless on this computer.
+        </p>
 
-        <p className="mt-3 inline-flex min-h-7 items-center rounded-full border bg-card px-3 text-muted-foreground text-xs">
+        <p className="surface-raised mt-4 inline-flex min-h-7 items-center rounded-full px-3 text-muted-foreground text-xs">
           {summary ? (
             <>
               Tailored for your&nbsp;<span className="font-medium text-foreground">{summary}</span>
@@ -220,7 +224,7 @@ export function SetupView({
 
         <section
           aria-label="Models being prepared"
-          className="mt-8 w-full overflow-hidden rounded-2xl border bg-card shadow-elevated"
+          className="mt-7 w-full overflow-hidden rounded-[1.25rem] border bg-card shadow-surface"
         >
           <ul className="divide-y">
             {trio.length > 0 ? (

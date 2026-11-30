@@ -18,6 +18,7 @@ import { formatFileSize } from "~/lib/attachments";
 import type { StreamState } from "~/lib/chatStore";
 import { cn, copyText, isMac } from "~/lib/utils";
 
+import { ImageCard, ImagePlaceholder } from "./GeneratedImages";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 
 // ─────────────────────────────────── Helpers ───────────────────────────────────
@@ -234,7 +235,7 @@ function MessageEditor({
           </Button>
           <Button disabled={!canSave} onClick={save} size="sm">
             Save &amp; send
-            <Kbd className="-me-1 h-4.5 min-w-0 bg-white/16 px-1 text-[11px] text-current opacity-80 dark:bg-black/12">
+            <Kbd className="-me-1 h-4.5 min-w-0 bg-primary-foreground/16 px-1 text-[11px] text-current opacity-80">
               {isMac ? "⌘↵" : "Ctrl ↵"}
             </Kbd>
           </Button>
@@ -312,28 +313,44 @@ function AssistantMessage({
     message.content.trim() && message.tokensPerSecond !== null && message.tokensPerSecond > 0
       ? `${message.tokensPerSecond >= 10 ? Math.round(message.tokensPerSecond) : message.tokensPerSecond.toFixed(1)} tok/s`
       : null;
-  const details = [modelName, speed, message.aborted ? "Stopped" : null].filter(Boolean);
+  const images = message.images ?? [];
+  const hasText = message.content.trim().length > 0;
+  // A picture carries its own caption, so the row below it stays quiet.
+  const details = [images.length > 0 && !hasText ? null : modelName, speed, message.aborted ? "Stopped" : null].filter(
+    Boolean,
+  );
 
   return (
     <div className="group/message">
       {message.reasoning?.trim() && (
         <ReasoningBlock durationMs={message.reasoningDurationMs} reasoning={message.reasoning} />
       )}
-      {message.content.trim() ? (
+      {images.length > 0 && (
+        <div className={cn("flex flex-col items-start gap-3", hasText && "mb-4")}>
+          {images.map((image) => (
+            <ImageCard image={image} key={image.id} onRegenerate={onRegenerate} />
+          ))}
+        </div>
+      )}
+      {hasText ? (
         <MarkdownRenderer content={message.content} />
       ) : (
-        <p className="text-muted-foreground text-sm">
-          {message.aborted ? "Stopped before anything was written." : "No reply was written."}
-        </p>
+        images.length === 0 && (
+          <p className="text-muted-foreground text-sm">
+            {message.aborted ? "Stopped before anything was written." : "No reply was written."}
+          </p>
+        )
       )}
       <div
         className={cn(
           "-ms-1.5 mt-2 flex h-7 items-center gap-0.5 transition-opacity duration-150 focus-within:opacity-100 group-hover/message:opacity-100",
           !isLast && "opacity-0",
+          // An image reply keeps its actions on the picture.
+          images.length > 0 && !hasText && details.length === 0 && "hidden",
         )}
       >
-        {message.content.trim() && <CopyAction text={message.content} />}
-        {onRegenerate && (
+        {hasText && <CopyAction text={message.content} />}
+        {onRegenerate && (hasText || images.length === 0) && (
           <IconButton label="Try again" onClick={onRegenerate} size="icon-xs" variant="ghost-muted">
             <RotateCwIcon />
           </IconButton>
@@ -388,9 +405,13 @@ export function StreamingBubble({
   const hasContent = stream.content.length > 0;
   const hasReasoning = stream.reasoning.trim().length > 0;
   const thinking = hasReasoning && !hasContent;
+  // A picture is on its way: asked for outright, or the reply has turned to painting one.
+  const painting =
+    stream.image !== null ||
+    ((stream.imageRequested || stream.phase === "imaging") && stream.images.length === 0 && !hasContent);
 
   let waiting: string | null = null;
-  if (!hasContent && !hasReasoning) {
+  if (!hasContent && !hasReasoning && !painting && stream.images.length === 0) {
     waiting =
       stream.phase === "loading_model"
         ? `Warming up ${stream.loadingModelName || modelName || "the model"}`
@@ -410,6 +431,14 @@ export function StreamingBubble({
           reasoning={stream.reasoning}
           startedAt={stream.reasoningStartedAt}
         />
+      )}
+      {(stream.images.length > 0 || painting) && (
+        <div className={cn("flex flex-col items-start gap-3", hasContent && "mb-4")}>
+          {stream.images.map((image) => (
+            <ImageCard image={image} key={image.id} />
+          ))}
+          {painting && <ImagePlaceholder progress={stream.image} />}
+        </div>
       )}
       {hasContent && <MarkdownRenderer content={stream.content} streaming />}
       {waiting !== null && (

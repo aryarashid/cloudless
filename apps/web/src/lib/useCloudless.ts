@@ -1,9 +1,12 @@
 import type {
   AppSettings,
   Conversation,
+  ImageModelState,
   ModelState,
   ServerEvent,
   SetupStatus,
+  StorageCleanupResult,
+  StorageSummary,
 } from "@cloudless/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -41,7 +44,10 @@ export function useCloudless() {
   const [models, setModels] = useState<ModelState[]>([]);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [imageModels, setImageModels] = useState<ImageModelState[]>([]);
+  const [storage, setStorage] = useState<StorageSummary | null>(null);
   const [search, setSearch] = useState("");
+  const storageRevision = useRef(0);
 
   const searchRef = useRef(search);
   searchRef.current = search;
@@ -100,6 +106,15 @@ export function useCloudless() {
         case "model_update":
           setModels((current) => mergeModel(current, event.model));
           break;
+        case "image_models_update":
+          if (Array.isArray(event.models)) setImageModels(event.models);
+          break;
+        case "storage_update":
+          if (event.summary) {
+            ++storageRevision.current;
+            setStorage(event.summary);
+          }
+          break;
         default:
           break;
       }
@@ -107,7 +122,9 @@ export function useCloudless() {
 
     const stop = subscribeToEvents({
       onEvent,
-      onOpen: () => void refresh(),
+      onOpen: () => {
+        void refresh();
+      },
       onDisconnect: () => {
         ++generation;
         window.clearTimeout(retryTimer);
@@ -243,11 +260,46 @@ export function useCloudless() {
     }
   }, []);
 
-  const deleteModel = useCallback(async (modelId: string) => {
+  const deleteModel = useCallback(async (modelId: string): Promise<boolean> => {
     try {
       await api.deleteModel(modelId);
+      return true;
     } catch (error) {
       showError(errorMessage(error, "That model couldn't be removed."));
+      return false;
+    }
+  }, []);
+
+  const deleteImageModel = useCallback(async (modelId: string): Promise<boolean> => {
+    try {
+      await api.deleteImageModel(modelId);
+      return true;
+    } catch (error) {
+      showError(errorMessage(error, "That model couldn't be removed."));
+      return false;
+    }
+  }, []);
+
+  const refreshStorage = useCallback(async () => {
+    const revision = ++storageRevision.current;
+    try {
+      const summary = await api.getStorage();
+      if (revision === storageRevision.current && summary) setStorage(summary);
+    } catch {
+      // The last report stays on screen. The event stream brings the next one.
+    }
+  }, []);
+
+  /** Clears caches and leftovers. Resolves with what was freed, or null when it could not run. */
+  const cleanupStorage = useCallback(async (aggressive = false): Promise<StorageCleanupResult | null> => {
+    const revision = ++storageRevision.current;
+    try {
+      const result = await api.cleanupStorage(aggressive);
+      if (revision === storageRevision.current && result?.summary) setStorage(result.summary);
+      return result ?? null;
+    } catch (error) {
+      showError(errorMessage(error, "The clean-up couldn't run. Please try again."));
+      return null;
     }
   }, []);
 
@@ -265,6 +317,8 @@ export function useCloudless() {
     models,
     settings,
     conversations,
+    imageModels,
+    storage,
     search,
     setSearch,
     findConversation,
@@ -280,6 +334,9 @@ export function useCloudless() {
     downloadModel,
     cancelDownload,
     deleteModel,
+    deleteImageModel,
+    refreshStorage,
+    cleanupStorage,
     activateModel,
   };
 }

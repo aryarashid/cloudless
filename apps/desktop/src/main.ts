@@ -261,10 +261,18 @@ function installIpc(): void {
     authorized(event);
     return (await systemPaths()).modelsDir;
   });
+  ipcMain.handle("cloudless:pick-folder", async (event) => {
+    authorized(event);
+    const result = await dialog.showOpenDialog(window!, {
+      properties: ["openDirectory"],
+      title: "Choose a folder for Cloudless",
+    });
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
 }
 
 function background(): string {
-  return nativeTheme.shouldUseDarkColors ? "#0e0f12" : "#fafafa";
+  return nativeTheme.shouldUseDarkColors ? "#0a0e17" : "#faf7f2";
 }
 
 function syncBackground(): void {

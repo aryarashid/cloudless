@@ -1,0 +1,841 @@
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { constants as fsConstants, createWriteStream, existsSync, type WriteStream } from "node:fs";
+import { access, mkdir, rename, rm, stat } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import type { HardwareProfile } from "@cloudless/shared";
+import type {
+  CloudlessPaths,
+  StreamChunk,
+  StreamCompletionOptions,
+  StreamCompletionResult,
+} from "../engineTypes.js";
+import { effectiveContextLength } from "../hardware/profiler.js";
+import { getMlxRepoForModel } from "../models/catalog.js";
+import {
+  buildTitleMessages,
+  cleanTitle,
+  errorMessageFrom,
+  getFreePort,
+  lastLines,
+  ThinkStreamParser,
+} from "./llamaRuntime.js";
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * `mlx_lm.server` answers /health before the weights load, so this only covers
+ * process start. A cold `import mlx_lm` was measured at 56 s on this Mac.
+ */
+const HEALTH_TIMEOUT_MS = 3 * 60 * 1000;
+/**
+ * The first load of a model fetches its MLX weights from Hugging Face, so the
+ * warm-up request gets a long deadline. Later loads read the local cache.
+ */
+const DEFAULT_LOAD_TIMEOUT_MS = 30 * 60 * 1000;
+const DETECT_TIMEOUT_MS = 20_000;
+const STOP_GRACE_MS = 3000;
+const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
+/** Runs the server module directly; works on old and new mlx-lm releases alike. */
+const SERVER_BOOTSTRAP =
+  "import sys; sys.argv[0] = 'mlx_lm.server'; from mlx_lm.server import main; main()";
+/** No browser origin may call the local server. */
+const NO_BROWSER_ORIGIN = "http://127.0.0.1:1";
+
+export type MlxSource = "env" | "managed" | "path" | "system";
+
+export interface MlxDetection {
+  supported: boolean;
+  available: boolean;
+  source: MlxSource | null;
+  /** Command that starts the server, before the per-launch arguments. */
+  command: { cmd: string; args: string[] } | null;
+  version: string | null;
+  /** `uv` was found, so Cloudless can install an isolated MLX on request. */
+  canInstallMlx: boolean;
+  uvPath: string | null;
+}
+
+export interface MlxRuntimeOptions {
+  loadTimeoutMs?: number;
+  platform?: NodeJS.Platform;
+  arch?: string;
+}
+
+interface MlxServer {
+  child: ChildProcess;
+  port: number;
+  modelId: string;
+  repo: string;
+  exited: boolean;
+}
+
+interface SseChunk {
+  choices?: Array<{
+    delta?: { content?: string | null; reasoning?: string | null; reasoning_content?: string | null };
+  }>;
+  usage?: { completion_tokens?: number };
+  error?: unknown;
+}
+
+function abortError(): Error {
+  const error = new Error("The request was stopped.");
+  error.name = "AbortError";
+  return error;
+}
+
+async function isExecutable(filePath: string): Promise<boolean> {
+  try {
+    const info = await stat(filePath);
+    if (!info.isFile()) return false;
+    await access(filePath, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Native Apple silicon inference through Apple MLX (`mlx_lm.server`).
+ *
+ * Events:
+ * - `active_model_changed` `{ activeModelId, loadingModelId }`
+ * - `server_exit` `{ modelId, code, signal, unexpected }`
+ * - `mlx_update` `MlxDetection & { installing, installProgress, installDetail }`
+ */
+export class MlxRuntime extends EventEmitter {
+  private detection: MlxDetection;
+  private detectPromise: Promise<MlxDetection> | null = null;
+  private installPromise: Promise<MlxDetection> | null = null;
+  private installing = false;
+  private installProgress = 0;
+  private installDetail = "";
+
+  private server: MlxServer | null = null;
+  private activeModelId: string | null = null;
+  private loadingModelId: string | null = null;
+  private switchChain: Promise<void> = Promise.resolve();
+  private stopEpoch = 0;
+  private stderrTail = "";
+  private logStream: WriteStream | null = null;
+  private exitHookInstalled = false;
+  private readonly loadTimeoutMs: number;
+  private readonly platform: NodeJS.Platform;
+  private readonly arch: string;
+
+  constructor(
+    private readonly paths: CloudlessPaths,
+    private readonly hardware: HardwareProfile,
+    options: MlxRuntimeOptions = {},
+  ) {
+    super();
+    this.loadTimeoutMs = options.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS;
+    this.platform = options.platform ?? process.platform;
+    this.arch = options.arch ?? process.arch;
+    this.detection = {
+      supported: this.isSupported(),
+      available: false,
+      source: null,
+      command: null,
+      version: null,
+      canInstallMlx: false,
+      uvPath: null,
+    };
+  }
+
+  /** MLX runs only on Apple silicon Macs. */
+  isSupported(): boolean {
+    return this.platform === "darwin" && this.arch === "arm64";
+  }
+
+  isAvailable(): boolean {
+    return this.detection.available;
+  }
+
+  canInstallMlx(): boolean {
+    return this.detection.canInstallMlx && !this.detection.available;
+  }
+
+  getDetection(): MlxDetection {
+    return { ...this.detection };
+  }
+
+  private get venvDir(): string {
+    return path.join(this.paths.runtimeDir, "mlx");
+  }
+
+  private get managedPython(): string {
+    return path.join(this.venvDir, "bin", "python");
+  }
+
+  /* ------------------------------ detection ------------------------------ */
+
+  detectMlx(): Promise<MlxDetection> {
+    this.detectPromise ??= this.doDetect().finally(() => {
+      this.detectPromise = null;
+    });
+    return this.detectPromise;
+  }
+
+  private async doDetect(): Promise<MlxDetection> {
+    const supported = this.isSupported();
+    if (!supported) {
+      this.detection = { ...this.detection, supported, available: false, canInstallMlx: false };
+      return this.getDetection();
+    }
+
+    const [found, uvPath] = await Promise.all([this.findMlx(), this.findUv()]);
+    this.detection = {
+      supported,
+      available: found !== null,
+      source: found?.source ?? null,
+      command: found?.command ?? null,
+      version: found?.version ?? null,
+      canInstallMlx: uvPath !== null,
+      uvPath,
+    };
+    this.emitUpdate();
+    return this.getDetection();
+  }
+
+  private async findMlx(): Promise<{
+    source: MlxSource;
+    command: { cmd: string; args: string[] };
+    version: string | null;
+  } | null> {
+    // 1. An explicit Python, then Cloudless's own isolated venv.
+    const pythons: Array<{ python: string; source: MlxSource }> = [];
+    const fromEnv = process.env.CLOUDLESS_MLX_PYTHON?.trim();
+    if (fromEnv) pythons.push({ python: fromEnv, source: "env" });
+    pythons.push({ python: this.managedPython, source: "managed" });
+    for (const { python, source } of pythons) {
+      if (!(await isExecutable(python))) continue;
+      const version = await importMlxVersion(python);
+      if (version !== null) return { source, command: { cmd: python, args: ["-c", SERVER_BOOTSTRAP] }, version };
+    }
+
+    // 2. `mlx_lm.server` installed with pipx, uv tool or Homebrew.
+    const server = await findOnPath("mlx_lm.server");
+    if (server) return { source: "path", command: { cmd: server, args: [] }, version: null };
+
+    // 3. The system Python, when it already has mlx-lm.
+    const system = await findOnPath("python3");
+    if (system) {
+      const version = await importMlxVersion(system);
+      if (version !== null) {
+        return { source: "system", command: { cmd: system, args: ["-c", SERVER_BOOTSTRAP] }, version };
+      }
+    }
+    return null;
+  }
+
+  private findUv(): Promise<string | null> {
+    return findOnPath("uv");
+  }
+
+  /* ------------------------------- install ------------------------------- */
+
+  /**
+   * Installs mlx-lm into `runtimeDir/mlx` with uv. The venv's Python is a
+   * uv-managed one kept inside Cloudless's data folder, so the user's own
+   * Python (and Homebrew upgrades to it) never comes into play.
+   */
+  installMlx(
+    onProgress?: (progress: number, detail: string) => void,
+    signal?: AbortSignal,
+  ): Promise<MlxDetection> {
+    this.installPromise ??= this.doInstall(onProgress, signal).finally(() => {
+      this.installPromise = null;
+    });
+    return this.installPromise;
+  }
+
+  private async doInstall(
+    onProgress?: (progress: number, detail: string) => void,
+    signal?: AbortSignal,
+  ): Promise<MlxDetection> {
+    if (!this.isSupported()) throw new Error("Apple MLX needs a Mac with Apple silicon.");
+    const current = await this.detectMlx();
+    if (current.available) return current;
+    const uv = current.uvPath;
+    if (!uv) throw new Error("Installing Apple MLX needs uv (https://docs.astral.sh/uv/).");
+
+    const report = (progress: number, detail: string) => {
+      this.installProgress = progress;
+      this.installDetail = detail;
+      this.emitUpdate();
+      onProgress?.(progress, detail);
+    };
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      UV_PYTHON_INSTALL_DIR: path.join(this.paths.runtimeDir, "mlx-python"),
+      UV_PYTHON_PREFERENCE: "only-managed",
+      VIRTUAL_ENV: undefined,
+      PYTHONHOME: undefined,
+    };
+    const staging = path.join(this.paths.runtimeDir, `.mlx-install-${Date.now()}-${process.pid}`);
+
+    this.installing = true;
+    try {
+      await mkdir(this.paths.runtimeDir, { recursive: true });
+      report(0.05, "Preparing Apple MLX");
+      await runCancellable(uv, ["venv", "--python", "3.12", staging], env, signal, 10 * 60 * 1000);
+      report(0.25, "Installing Apple MLX");
+      const stagingPython = path.join(staging, "bin", "python");
+      await runCancellable(
+        uv,
+        ["pip", "install", "--python", stagingPython, "mlx-lm"],
+        env,
+        signal,
+        20 * 60 * 1000,
+      );
+      report(0.9, "Checking Apple MLX");
+      if ((await importMlxVersion(stagingPython)) === null) {
+        throw new Error("Apple MLX installed but couldn't be loaded.");
+      }
+      if (signal?.aborted) throw abortError();
+      await rm(this.venvDir, { recursive: true, force: true });
+      await rename(staging, this.venvDir);
+      const detected = await this.detectMlx();
+      if (!detected.available) throw new Error("Apple MLX installed but couldn't be found.");
+      report(1, "Apple MLX ready");
+      return detected;
+    } catch (error) {
+      if (signal?.aborted) throw abortError();
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Couldn't install Apple MLX: ${lastLines(message, 2)}`);
+    } finally {
+      this.installing = false;
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+      this.emitUpdate();
+    }
+  }
+
+  /* ----------------------------- model server ---------------------------- */
+
+  getActiveModelId(): string | null {
+    return this.activeModelId;
+  }
+
+  getLoadingModelId(): string | null {
+    return this.loadingModelId;
+  }
+
+  isServing(modelId: string): boolean {
+    return this.activeModelId === modelId && this.server !== null && !this.server.exited;
+  }
+
+  ensureModelLoaded(modelId: string, contextLength: number): Promise<void> {
+    const epoch = this.stopEpoch;
+    const run = this.switchChain.then(() => this.loadModel(modelId, contextLength, epoch));
+    this.switchChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async loadModel(modelId: string, contextLength: number, epoch: number): Promise<void> {
+    const assertNotStopped = () => {
+      if (epoch !== this.stopEpoch) throw new Error("Apple MLX was stopped.");
+    };
+    assertNotStopped();
+    if (this.isServing(modelId)) return;
+    const repo = getMlxRepoForModel(modelId);
+    if (!repo) throw new Error("This model has no Apple MLX build.");
+    if (!this.detection.available) await this.detectMlx();
+    const command = this.detection.command;
+    if (!command) throw new Error("Apple MLX isn't installed.");
+
+    await this.stopServer();
+    this.setModelState(null, modelId);
+
+    let port: number;
+    try {
+      port = await getFreePort();
+      assertNotStopped();
+    } catch (error) {
+      this.setModelState(null, null);
+      throw error;
+    }
+    const maxTokens = effectiveContextLength(contextLength, this.hardware.tier);
+    const args = [
+      ...command.args,
+      "--model",
+      repo,
+      "--host",
+      "127.0.0.1",
+      "--port",
+      String(port),
+      "--allowed-origins",
+      NO_BROWSER_ORIGIN,
+      // The server default is 512, which would cut answers short.
+      "--max-tokens",
+      String(maxTokens),
+    ];
+
+    this.stderrTail = "";
+    await this.openLog();
+    this.writeLog(`\n[${new Date().toISOString()}] starting ${command.cmd} mlx_lm.server ${repo} :${port}\n`);
+
+    let child: ChildProcess;
+    try {
+      child = spawn(command.cmd, args, {
+        stdio: ["ignore", "pipe", "pipe"],
+        env: { ...process.env, PYTHONUNBUFFERED: "1", HF_HUB_DISABLE_TELEMETRY: "1" },
+      });
+    } catch (error) {
+      this.setModelState(null, null);
+      throw error;
+    }
+    const server: MlxServer = { child, port, modelId, repo, exited: false };
+    this.server = server;
+    this.installExitHook();
+
+    const onOutput = (data: Buffer) => {
+      const text = data.toString("utf8");
+      this.writeLog(text);
+      this.stderrTail = (this.stderrTail + text).slice(-4000);
+    };
+    child.stdout?.on("data", onOutput);
+    child.stderr?.on("data", onOutput);
+
+    const exited = new Promise<never>((_, reject) => {
+      const fail = (detail: string) => {
+        server.exited = true;
+        reject(new Error(detail));
+      };
+      child.once("error", (error) => fail(`Couldn't start Apple MLX: ${error.message}`));
+      child.once("exit", (code, signal) => {
+        server.exited = true;
+        const unexpected = this.server === server;
+        if (unexpected) {
+          this.server = null;
+          if (this.activeModelId === modelId || this.loadingModelId === modelId) this.setModelState(null, null);
+        }
+        this.emit("server_exit", { modelId, code, signal, unexpected });
+        fail(`Apple MLX stopped while loading (${signal ?? `code ${code}`}). ${lastLines(this.stderrTail)}`);
+      });
+    });
+    exited.catch(() => undefined);
+
+    const loadAbort = new AbortController();
+    try {
+      await Promise.race([this.waitForHealth(port, loadAbort.signal), exited]);
+      assertNotStopped();
+      // Weights load (and download, the first time) on the first request.
+      await Promise.race([this.warmUp(port, loadAbort.signal), exited]);
+      assertNotStopped();
+    } catch (error) {
+      if (this.server === server) await this.stopServer();
+      this.setModelState(null, null);
+      throw error;
+    } finally {
+      loadAbort.abort();
+    }
+    this.setModelState(modelId, null);
+  }
+
+  private async waitForHealth(port: number, signal: AbortSignal): Promise<void> {
+    const deadline = Date.now() + HEALTH_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      if (signal.aborted) throw new Error("Stopped waiting for Apple MLX.");
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/health`, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+        });
+        await response.body?.cancel().catch(() => undefined);
+        if (response.status === 200) return;
+      } catch {
+        // not listening yet
+      }
+      await delay(250, signal);
+    }
+    throw new Error("Apple MLX took too long to start.");
+  }
+
+  private async warmUp(port: number, signal: AbortSignal): Promise<void> {
+    let response: Response;
+    try {
+      response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(this.loadTimeoutMs)]),
+        body: JSON.stringify({
+          model: "default_model",
+          messages: [{ role: "user", content: "Hi" }],
+          max_tokens: 1,
+          stream: false,
+        }),
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === "TimeoutError") {
+        throw new Error("The Apple MLX model took too long to load.");
+      }
+      throw error;
+    }
+    const text = await response.text().catch(() => "");
+    if (!response.ok) {
+      throw new Error(`Apple MLX couldn't load this model (${response.status}). ${errorMessageFrom(text)}`);
+    }
+  }
+
+  private setModelState(activeModelId: string | null, loadingModelId: string | null): void {
+    if (this.activeModelId === activeModelId && this.loadingModelId === loadingModelId) return;
+    this.activeModelId = activeModelId;
+    this.loadingModelId = loadingModelId;
+    this.emit("active_model_changed", { activeModelId, loadingModelId });
+  }
+
+  /* ------------------------------- chatting ------------------------------ */
+
+  async streamChatCompletion(
+    options: StreamCompletionOptions,
+    onChunk: (chunk: StreamChunk) => void,
+  ): Promise<StreamCompletionResult> {
+    let content = "";
+    let reasoning = "";
+    let reasoningStart: number | null = null;
+    let reasoningEnd: number | null = null;
+    let firstTokenAt: number | null = null;
+    let tokenCount = 0;
+    let completionTokens: number | null = null;
+    let aborted = false;
+
+    const finish = (): StreamCompletionResult => {
+      const end = Date.now();
+      if (reasoningStart !== null && reasoningEnd === null) reasoningEnd = end;
+      let tokensPerSecond: number | null = null;
+      if (firstTokenAt !== null) {
+        const seconds = (end - firstTokenAt) / 1000;
+        const tokens = (completionTokens ?? tokenCount) - 1;
+        if (seconds > 0 && tokens > 0) tokensPerSecond = tokens / seconds;
+      }
+      return {
+        content: content.trim(),
+        reasoning: reasoning.trim() ? reasoning.trim() : null,
+        reasoningDurationMs:
+          reasoningStart !== null && reasoningEnd !== null ? reasoningEnd - reasoningStart : null,
+        tokensPerSecond: tokensPerSecond !== null ? Math.round(tokensPerSecond * 10) / 10 : null,
+        aborted,
+      };
+    };
+
+    if (options.signal?.aborted) {
+      aborted = true;
+      return finish();
+    }
+    const needsLoad = !this.isServing(options.modelId);
+    if (needsLoad) options.onModelLoading?.();
+    await this.ensureModelLoaded(options.modelId, options.contextLength);
+    if (needsLoad) options.onModelReady?.();
+    if (options.signal?.aborted) {
+      aborted = true;
+      return finish();
+    }
+    const server = this.server;
+    if (!server) throw new Error("Apple MLX isn't running.");
+
+    const parser = new ThinkStreamParser();
+    let contentStarted = false;
+    const handle = (chunk: StreamChunk) => {
+      const now = Date.now();
+      if (chunk.type === "reasoning") {
+        reasoningStart ??= now;
+        reasoning += chunk.delta;
+        onChunk(chunk);
+        return;
+      }
+      let delta = chunk.delta;
+      if (!contentStarted) {
+        delta = delta.replace(/^\s+/, "");
+        if (!delta) return;
+        contentStarted = true;
+        if (reasoningStart !== null) reasoningEnd ??= now;
+      }
+      content += delta;
+      onChunk({ type: "content", delta });
+    };
+
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        body: JSON.stringify({
+          model: "default_model",
+          messages: options.messages,
+          stream: true,
+          stream_options: { include_usage: true },
+          temperature: options.temperature ?? 0.7,
+          max_tokens: effectiveContextLength(options.contextLength, this.hardware.tier),
+          ...(typeof options.enableThinking === "boolean"
+            ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
+            : {}),
+        }),
+        signal: options.signal,
+      });
+      if (!response.ok || !response.body) {
+        const text = await response.text().catch(() => "");
+        throw new Error(`Apple MLX returned an error (${response.status}). ${errorMessageFrom(text)}`);
+      }
+
+      const decoder = new TextDecoder();
+      let pending = "";
+      let done = false;
+      for await (const raw of response.body as unknown as AsyncIterable<Uint8Array>) {
+        pending += decoder.decode(raw, { stream: true });
+        let newline: number;
+        while ((newline = pending.indexOf("\n")) !== -1) {
+          const line = pending.slice(0, newline).replace(/\r$/, "");
+          pending = pending.slice(newline + 1);
+          // Lines starting with ":" are keep-alive comments sent while the model loads.
+          if (!line.startsWith("data:")) continue;
+          const data = line.slice(5).trim();
+          if (!data) continue;
+          if (data === "[DONE]") {
+            done = true;
+            break;
+          }
+          let parsed: SseChunk;
+          try {
+            parsed = JSON.parse(data) as SseChunk;
+          } catch {
+            continue;
+          }
+          if (parsed.error) throw new Error(errorMessageFrom(JSON.stringify(parsed)));
+          const usageTokens = parsed.usage?.completion_tokens;
+          if (typeof usageTokens === "number" && usageTokens > 0) completionTokens = usageTokens;
+          const delta = parsed.choices?.[0]?.delta;
+          if (!delta) continue;
+          const reasoningDelta = delta.reasoning ?? delta.reasoning_content;
+          const contentDelta = delta.content;
+          if (reasoningDelta || contentDelta) {
+            firstTokenAt ??= Date.now();
+            tokenCount += 1;
+          }
+          if (reasoningDelta) handle({ type: "reasoning", delta: reasoningDelta });
+          if (contentDelta) for (const piece of parser.push(contentDelta)) handle(piece);
+        }
+        if (done) break;
+      }
+      for (const piece of parser.flush()) handle(piece);
+    } catch (error) {
+      if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
+        for (const piece of parser.flush()) handle(piece);
+        aborted = true;
+        return finish();
+      }
+      throw error;
+    }
+    return finish();
+  }
+
+  async generateQuickTitle(modelId: string, userMessage: string, assistantMessage: string): Promise<string | null> {
+    const server = this.server;
+    if (!this.isServing(modelId) || !server) return null;
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({
+          model: "default_model",
+          stream: false,
+          max_tokens: 24,
+          temperature: 0.2,
+          chat_template_kwargs: { enable_thinking: false },
+          messages: buildTitleMessages(userMessage, assistantMessage),
+        }),
+      });
+      if (!response.ok) return null;
+      const json = (await response.json()) as { choices?: Array<{ message?: { content?: string | null } }> };
+      return cleanTitle(json.choices?.[0]?.message?.content ?? "");
+    } catch {
+      return null;
+    }
+  }
+
+  /* ------------------------------- shutdown ------------------------------ */
+
+  async stop(): Promise<void> {
+    this.stopEpoch += 1;
+    await this.stopServer();
+    const queued = this.switchChain.then(() => this.stopServer());
+    this.switchChain = queued.catch(() => undefined);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      queued.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, STOP_GRACE_MS * 2);
+      }),
+    ]);
+    clearTimeout(timer);
+    this.setModelState(null, null);
+    this.closeLog();
+  }
+
+  private async stopServer(): Promise<void> {
+    const server = this.server;
+    this.server = null;
+    if (!server || server.exited) return;
+    const { child } = server;
+    const exited = new Promise<void>((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) resolve();
+      else child.once("exit", () => resolve());
+    });
+    child.kill("SIGTERM");
+    const timer = setTimeout(() => {
+      if (!server.exited) child.kill("SIGKILL");
+    }, STOP_GRACE_MS);
+    await exited;
+    clearTimeout(timer);
+    server.exited = true;
+  }
+
+  private installExitHook(): void {
+    if (this.exitHookInstalled) return;
+    this.exitHookInstalled = true;
+    process.once("exit", () => {
+      if (this.server && !this.server.exited) this.server.child.kill("SIGKILL");
+    });
+  }
+
+  private async openLog(): Promise<void> {
+    if (this.logStream && !this.logStream.destroyed && !this.logStream.writableEnded) return;
+    this.logStream = null;
+    try {
+      await mkdir(this.paths.logsDir, { recursive: true });
+      const logPath = path.join(this.paths.logsDir, "mlx-server.log");
+      const size = await stat(logPath).then((info) => info.size, () => 0);
+      if (size > LOG_ROTATE_BYTES) await rename(logPath, `${logPath}.1`).catch(() => undefined);
+      const stream = createWriteStream(logPath, { flags: "a" });
+      stream.on("error", () => {
+        stream.destroy();
+        if (this.logStream === stream) this.logStream = null;
+      });
+      this.logStream = stream;
+    } catch {
+      this.logStream = null;
+    }
+  }
+
+  private writeLog(text: string): void {
+    const stream = this.logStream;
+    if (stream && !stream.destroyed && !stream.writableEnded) stream.write(text);
+  }
+
+  private closeLog(): void {
+    const stream = this.logStream;
+    this.logStream = null;
+    stream?.end();
+  }
+
+  private emitUpdate(): void {
+    this.emit("mlx_update", {
+      ...this.getDetection(),
+      installing: this.installing,
+      installProgress: this.installProgress,
+      installDetail: this.installDetail,
+    });
+  }
+}
+
+/* ------------------------------------------------------------------------ */
+/* Helpers                                                                  */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Checks that `python` can import mlx_lm without importing it: a cold import
+ * pulls in transformers and can take close to a minute.
+ */
+const MLX_PROBE = [
+  "import importlib.util, sys",
+  "spec = importlib.util.find_spec('mlx_lm')",
+  "sys.exit(3) if spec is None else None",
+  "from importlib import metadata",
+  "v = 'unknown'",
+  "try:\n    v = metadata.version('mlx-lm')\nexcept Exception:\n    pass",
+  "sys.stdout.write(v)",
+].join("\n");
+
+async function importMlxVersion(python: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      python,
+      ["-c", MLX_PROBE],
+      { timeout: DETECT_TIMEOUT_MS, env: { ...process.env, PYTHONHOME: undefined } },
+    );
+    return stdout.trim() || "unknown";
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds a tool on PATH, then in the usual install folders. Apps opened from
+ * the Dock get a bare PATH, so Homebrew and ~/.local are checked directly.
+ */
+async function findOnPath(name: string): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("which", [name], { timeout: 1500 });
+    const found = stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
+    if (found && (await isExecutable(found))) return found;
+  } catch {
+    // not on PATH
+  }
+  const home = os.homedir();
+  for (const dir of ["/opt/homebrew/bin", "/usr/local/bin", path.join(home, ".local", "bin"), path.join(home, ".cargo", "bin")]) {
+    const candidate = path.join(dir, name);
+    if (existsSync(candidate) && (await isExecutable(candidate))) return candidate;
+  }
+  return null;
+}
+
+function delay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+/** Runs a command that the caller can cancel; rejects with the tail of its output. */
+function runCancellable(
+  cmd: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
+    const child = spawn(cmd, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    let tail = "";
+    const collect = (data: Buffer) => {
+      tail = (tail + data.toString("utf8")).slice(-2000);
+    };
+    child.stdout?.on("data", collect);
+    child.stderr?.on("data", collect);
+    const kill = () => child.kill("SIGTERM");
+    const timer = setTimeout(kill, timeoutMs);
+    signal?.addEventListener("abort", kill, { once: true });
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", kill);
+      reject(error);
+    });
+    child.once("exit", (code, exitSignal) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", kill);
+      if (signal?.aborted) reject(abortError());
+      else if (code === 0) resolve();
+      else reject(new Error(`${path.basename(cmd)} ${args[0]} failed (${exitSignal ?? `code ${code}`}): ${lastLines(tail, 2)}`));
+    });
+  });
+}

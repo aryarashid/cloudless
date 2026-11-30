@@ -4,9 +4,15 @@ import type {
   ChatStreamEvent,
   Conversation,
   ConversationWithMessages,
+  ImageModelState,
   ModelState,
   ServerEvent,
   SetupStatus,
+  StorageCleanupResult,
+  StorageSummary,
+  WorkspaceApplyResult,
+  WorkspaceEntry,
+  WorkspaceGitStatus,
 } from "@cloudless/shared";
 
 import { desktopBridge } from "./utils";
@@ -27,6 +33,8 @@ const UNREACHABLE_MESSAGE = "Cloudless isn't responding right now. Give it a mom
 // ─────────────────────────────── Server address ───────────────────────────────
 
 let serverUrlPromise: Promise<string> | undefined;
+/** The address once known. Empty in a browser, where the page and the server share an origin. */
+let resolvedServerUrl = "";
 
 /**
  * Where the Cloudless server lives. In the desktop app the bridge supplies it; in a browser the
@@ -36,7 +44,10 @@ export function getServerUrl(): Promise<string> {
   if (!serverUrlPromise) {
     const desktop = desktopBridge();
     const pending: Promise<string> = desktop
-      ? desktop.getServerUrl().then((url) => url.replace(/\/+$/, ""))
+      ? desktop.getServerUrl().then((url) => {
+          resolvedServerUrl = url.replace(/\/+$/, "");
+          return resolvedServerUrl;
+        })
       : Promise.resolve("");
     serverUrlPromise = pending;
     // A failed lookup is not cached, so the next call asks the desktop app again.
@@ -45,6 +56,15 @@ export function getServerUrl(): Promise<string> {
     });
   }
   return serverUrlPromise;
+}
+
+/**
+ * Turns a path the server handed out, such as a generated image's `/api/images/…`, into an address
+ * an `<img>` can load. Anything already absolute passes through untouched.
+ */
+export function resolveApiUrl(url: string): string {
+  if (!url || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(url)) return url;
+  return `${resolvedServerUrl}${url.startsWith("/") ? "" : "/"}${url}`;
 }
 
 /** The OpenAI-compatible address other apps on this computer can use. */
@@ -165,10 +185,15 @@ export async function readSse(
     else if (field === "data") data.push(value);
   };
 
+  let splitCR = false;
   const drain = () => {
+    if (!buffer) return;
+    if (splitCR && buffer.startsWith("\n")) buffer = buffer.slice(1);
+    splitCR = false;
     for (;;) {
       const end = buffer.search(/\r\n|\n|\r/);
       if (end === -1) return;
+      splitCR = buffer[end] === "\r" && end === buffer.length - 1;
       const line = buffer.slice(0, end);
       buffer = buffer.slice(end + (buffer.startsWith("\r\n", end) ? 2 : 1));
       handleLine(line);
@@ -219,11 +244,14 @@ const SERVER_EVENT_KEYS: Record<string, string> = {
   setup_update: "status",
   models_update: "models",
   model_update: "model",
+  image_models_update: "models",
+  storage_update: "summary",
 };
 
 const CHAT_EVENT_KEYS: Record<string, string> = {
   user_message: "message",
   done: "message",
+  image_generated: "image",
   reasoning_delta: "delta",
   content_delta: "delta",
   error: "error",
@@ -287,6 +315,50 @@ export interface SendMessageBody {
   attachments?: ChatAttachment[];
   /** Rewrites this earlier question and drops everything that came after it. */
   editMessageId?: string;
+  /** "image" always paints a picture. Left out, the server decides from the wording. */
+  mode?: "image";
+}
+
+// ─────────────────────────────── Tolerant readers ───────────────────────────────
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** A list that may arrive bare or wrapped, for example `[…]` or `{ models: […] }`. */
+function asList<T>(value: unknown, ...keys: string[]): T[] {
+  if (Array.isArray(value)) return value as T[];
+  const record = asRecord(value);
+  for (const key of keys) {
+    if (record && Array.isArray(record[key])) return record[key] as T[];
+  }
+  return [];
+}
+
+/**
+ * The folder a conversation ended up linked to. The server may answer with the conversation, the
+ * folder's details, or a wrapper around either, so every shape is read.
+ */
+export function readWorkspacePath(value: unknown, requested: string | null): string | null {
+  const record = asRecord(value);
+  if (!record) return requested;
+  for (const candidate of [record, asRecord(record.conversation), asRecord(record.workspace)]) {
+    if (!candidate) continue;
+    if (candidate.workspacePath === null) return null;
+    if (typeof candidate.workspacePath === "string") return candidate.workspacePath || null;
+  }
+  for (const candidate of [asRecord(record.workspace), asRecord(record.info), record]) {
+    if (candidate && typeof candidate.path === "string" && candidate.path) return candidate.path;
+  }
+  return requested;
+}
+
+export interface WorkspaceFile {
+  path: string;
+  content: string;
+  size: number;
 }
 
 export const api = {
@@ -365,6 +437,62 @@ export const api = {
       if (event) onEvent(event);
     });
   },
+
+  // Images
+  listImageModels: async (signal?: AbortSignal) =>
+    asList<ImageModelState>(await request<unknown>("/api/image-models", { signal }), "models"),
+  deleteImageModel: (modelId: string) =>
+    request<unknown>(`/api/image-models/${id(modelId)}`, { method: "DELETE" }),
+  /** The picture itself, for saving. An `<a download>` cannot save from another origin. */
+  fetchImage: async (url: string, signal?: AbortSignal): Promise<Blob> => {
+    let response: Response;
+    try {
+      response = await fetch(resolveApiUrl(url), { signal });
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      throw new ApiError(UNREACHABLE_MESSAGE, 0);
+    }
+    if (!response.ok) throw new ApiError("That image couldn't be loaded.", response.status);
+    return response.blob();
+  },
+
+  // Storage
+  getStorage: (signal?: AbortSignal) => request<StorageSummary>("/api/storage", { signal }),
+  cleanupStorage: (aggressive = false) =>
+    request<StorageCleanupResult>("/api/storage/cleanup", { method: "POST", body: { aggressive } }),
+
+  // Workspace: a local folder linked to one conversation
+  setWorkspace: async (conversationId: string, path: string | null): Promise<string | null> =>
+    readWorkspacePath(
+      await request<unknown>(`/api/conversations/${id(conversationId)}/workspace`, {
+        method: "POST",
+        body: { path },
+      }),
+      path,
+    ),
+  getWorkspaceTree: async (conversationId: string, signal?: AbortSignal) =>
+    asList<WorkspaceEntry>(
+      await request<unknown>(`/api/conversations/${id(conversationId)}/workspace/tree`, { signal }),
+      "entries",
+      "tree",
+    ),
+  getWorkspaceFile: (conversationId: string, path: string, signal?: AbortSignal) =>
+    request<WorkspaceFile>(
+      `/api/conversations/${id(conversationId)}/workspace/file?path=${encodeURIComponent(path)}`,
+      { signal },
+    ),
+  applyWorkspaceFile: (conversationId: string, path: string, content: string) =>
+    request<WorkspaceApplyResult>(`/api/conversations/${id(conversationId)}/workspace/apply`, {
+      method: "POST",
+      body: { path, content },
+    }),
+  undoWorkspaceApply: (conversationId: string, undoToken: string) =>
+    request<{ path?: string; restored?: boolean }>(
+      `/api/conversations/${id(conversationId)}/workspace/undo`,
+      { method: "POST", body: { undoToken } },
+    ),
+  getWorkspaceGit: (conversationId: string, signal?: AbortSignal) =>
+    request<WorkspaceGitStatus>(`/api/conversations/${id(conversationId)}/workspace/git`, { signal }),
 
   // Settings
   getSettings: (signal?: AbortSignal) => request<AppSettings>("/api/settings", { signal }),

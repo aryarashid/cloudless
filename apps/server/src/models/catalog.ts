@@ -264,3 +264,25 @@ export function recommendModelsForHardware(
   // download's own disk check reports a clear "free up space" error.
   return toPicks(slotsFor("compact").slice(0, 1));
 }
+
+/**
+ * Apple MLX builds of each catalog model, for the MLX engine on Apple silicon.
+ * Every repo was checked live on Hugging Face (2026-11-29). Same weights family
+ * and 4-bit size class as the GGUF, so a model keeps its character across engines.
+ */
+export const MLX_MODEL_MAP: Readonly<Record<string, string>> = Object.freeze({
+  "qwen3-0.6b": "mlx-community/Qwen3-0.6B-4bit",
+  "qwen3-1.7b": "mlx-community/Qwen3-1.7B-4bit",
+  "llama3.2-3b": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+  "gemma3-4b": "mlx-community/gemma-3-4b-it-4bit",
+  "qwen3-4b": "mlx-community/Qwen3-4B-4bit",
+  "qwen3-8b": "mlx-community/Qwen3-8B-4bit",
+  "gemma3-12b": "mlx-community/gemma-3-12b-it-4bit",
+  "qwen3-14b": "mlx-community/Qwen3-14B-4bit",
+  "gemma3-27b": "mlx-community/gemma-3-27b-it-4bit",
+  "qwen3-32b": "mlx-community/Qwen3-32B-4bit",
+});
+
+export function getMlxRepoForModel(modelId: string): string | null {
+  return Object.prototype.hasOwnProperty.call(MLX_MODEL_MAP, modelId) ? MLX_MODEL_MAP[modelId]! : null;
+}

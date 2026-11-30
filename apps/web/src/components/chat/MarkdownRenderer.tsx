@@ -1,169 +1,74 @@
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { PanelRightOpenIcon } from "lucide-react";
 import {
   Children,
+  createContext,
   isValidElement,
   memo,
-  useDeferredValue,
-  useEffect,
+  use,
   useMemo,
-  useRef,
-  useState,
   type ReactNode,
 } from "react";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
-import { cn, copyText, openExternal } from "~/lib/utils";
+import { useOpenInWorkbench } from "~/components/workbench/context";
+import { isInlineVisual, lineCount, MIN_ARTIFACT_LINES, parseFences, readFenceInfo } from "~/lib/artifacts";
+import { cn, openExternal } from "~/lib/utils";
 
-// ───────────────────────────── Syntax highlighting ─────────────────────────────
+import { CodeSurface, CopyButton, HeaderAction, languageName, useHighlighter } from "./code";
+import { InlineVisual } from "./InlineVisual";
 
-type Highlighter = typeof import("highlight.js/lib/common").default;
+// ───────────────────────────────── Render context ─────────────────────────────────
 
-let highlighter: Highlighter | null = null;
-let highlighterLoading: Promise<Highlighter> | null = null;
+type Element = NonNullable<ExtraProps["node"]>;
 
-/** Loaded on first use, so opening the app never waits on the grammar files. */
-function loadHighlighter(): Promise<Highlighter> {
-  highlighterLoading ??= import("highlight.js/lib/common").then((module) => {
-    highlighter = module.default;
-    return module.default;
-  });
-  return highlighterLoading;
+interface RenderState {
+  /** The reply is still arriving. */
+  streaming: boolean;
+  /**
+   * While streaming, a block that reaches this far into the text may still be growing. Null when
+   * the last block is known to be closed.
+   */
+  openFrom: number | null;
 }
 
-function useHighlighter(): Highlighter | null {
-  const [ready, setReady] = useState(highlighter !== null);
-  useEffect(() => {
-    if (ready) return;
-    let cancelled = false;
-    void loadHighlighter()
-      .then(() => {
-        if (!cancelled) setReady(true);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [ready]);
-  return ready ? highlighter : null;
-}
-
-const LANGUAGE_NAMES: Record<string, string> = {
-  js: "JavaScript",
-  jsx: "JavaScript",
-  javascript: "JavaScript",
-  ts: "TypeScript",
-  tsx: "TypeScript",
-  typescript: "TypeScript",
-  py: "Python",
-  python: "Python",
-  sh: "Shell",
-  bash: "Shell",
-  zsh: "Shell",
-  shell: "Shell",
-  html: "HTML",
-  xml: "XML",
-  css: "CSS",
-  json: "JSON",
-  yaml: "YAML",
-  yml: "YAML",
-  md: "Markdown",
-  markdown: "Markdown",
-  sql: "SQL",
-  rb: "Ruby",
-  rs: "Rust",
-  go: "Go",
-  cpp: "C++",
-  "c++": "C++",
-  cs: "C#",
-  csharp: "C#",
-  kt: "Kotlin",
-  swift: "Swift",
-  java: "Java",
-  php: "PHP",
-  c: "C",
-};
-
-function languageName(language: string, engine: Highlighter | null): string {
-  if (!language) return "Code";
-  const key = language.toLowerCase();
-  return LANGUAGE_NAMES[key] ?? engine?.getLanguage(key)?.name ?? language;
-}
+const SETTLED: RenderState = { streaming: false, openFrom: null };
+const RenderContext = createContext<RenderState>(SETTLED);
 
 // ───────────────────────────────── Code block ─────────────────────────────────
 
-function CopyButton({ text, className }: { text: string; className?: string }) {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<number | undefined>(undefined);
-
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-
-  return (
-    <button
-      aria-label={copied ? "Copied" : "Copy code"}
-      className={cn(
-        "flex h-6 items-center gap-1.5 rounded-md px-1.5 text-xs tabular-nums outline-none transition-[background-color,color,scale] duration-150 hover:bg-foreground/6 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring",
-        copied ? "text-success-foreground" : "text-muted-foreground hover:text-foreground",
-        className,
-      )}
-      onClick={() => {
-        void copyText(text).then((ok) => {
-          if (!ok) return;
-          setCopied(true);
-          window.clearTimeout(timer.current);
-          timer.current = window.setTimeout(() => setCopied(false), 1600);
-        });
-      }}
-      type="button"
-    >
-      {copied ? (
-        <CheckIcon aria-hidden="true" className="size-3.5 animate-fade" strokeWidth={2.5} />
-      ) : (
-        <CopyIcon aria-hidden="true" className="size-3.5" />
-      )}
-      {copied ? "Copied" : "Copy"}
-    </button>
-  );
-}
-
-function CodeBlock({ code, language }: { code: string; language: string }) {
+function CodeBlock({
+  code,
+  language,
+  filename,
+  settled,
+}: {
+  code: string;
+  language: string;
+  filename: string | null;
+  /** The block is whole, so it can be handed to the Workbench. */
+  settled: boolean;
+}) {
   const engine = useHighlighter();
-  // Highlighting follows a beat behind while a reply streams in, so typing stays smooth.
-  const deferredCode = useDeferredValue(code);
-
-  const highlighted = useMemo(() => {
-    const key = language.toLowerCase();
-    if (!engine || !key || !engine.getLanguage(key)) return null;
-    try {
-      return engine.highlight(deferredCode, { language: key, ignoreIllegals: true }).value;
-    } catch {
-      return null;
-    }
-  }, [engine, language, deferredCode]);
-
-  // While the highlighted copy lags behind the text, show the plain text so nothing looks cut off.
-  const html = deferredCode === code ? highlighted : null;
+  const openInWorkbench = useOpenInWorkbench();
+  const offerWorkbench =
+    settled && openInWorkbench !== null && language !== "" && lineCount(code) >= MIN_ARTIFACT_LINES;
 
   return (
     <div className="not-prose my-4 overflow-hidden rounded-xl border bg-code-surface">
-      <div className="flex h-9 select-none items-center justify-between gap-2 border-b bg-code-header ps-2 pe-1.5">
-        <span className="flex h-5.5 min-w-0 items-center truncate rounded-md border bg-background/70 px-1.5 font-medium text-[11px] text-muted-foreground tracking-[0.01em] dark:bg-white/[0.04]">
-          {languageName(language, engine)}
+      <div className="flex h-9 select-none items-center gap-2 border-b bg-code-header ps-2 pe-1.5">
+        <span className="flex h-5.5 min-w-0 items-center truncate rounded-md border bg-background/70 px-1.5 font-medium text-[11px] text-muted-foreground tracking-[0.01em] dark:bg-foreground/[0.04]">
+          {filename ? <span className="font-mono text-foreground">{filename}</span> : languageName(language, engine)}
         </span>
+        <span className="flex-1" />
+        {offerWorkbench && (
+          <HeaderAction label="Workbench" onClick={() => openInWorkbench(code)}>
+            <PanelRightOpenIcon aria-hidden="true" />
+          </HeaderAction>
+        )}
         <CopyButton className="shrink-0" text={code} />
       </div>
-      <pre
-        className="scroll-quiet m-0 overflow-x-auto px-3.5 py-3 font-mono text-[0.8125rem] text-foreground leading-[1.6] outline-none [tab-size:2] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-        // Wide code scrolls sideways, so the keyboard needs a way in.
-        tabIndex={0}
-      >
-        {html === null ? (
-          <code className="select-text">{code}</code>
-        ) : (
-          // highlight.js escapes the source text, so the markup holds only its own span tags.
-          <code className="select-text" dangerouslySetInnerHTML={{ __html: html }} />
-        )}
-      </pre>
+      <CodeSurface code={code} language={language} />
     </div>
   );
 }
@@ -175,21 +80,37 @@ function textOf(node: ReactNode): string {
   return "";
 }
 
+/** A fenced block: a live visual when it draws something, otherwise highlighted code. */
+function Fence({ node, children }: { node?: Element; children?: ReactNode }) {
+  const state = use(RenderContext);
+  const child = Children.toArray(children).find((entry) =>
+    isValidElement<{ className?: string; children?: ReactNode }>(entry),
+  );
+  const props = isValidElement<{ className?: string; children?: ReactNode }>(child) ? child.props : undefined;
+  const code = textOf(props?.children ?? children).replace(/\n$/, "");
+
+  // The info line: a language, and sometimes a file name or a title after it.
+  const written = /language-(\S+)/.exec(props?.className ?? "")?.[1] ?? "";
+  const codeNode = node?.children.find((entry): entry is Element => entry.type === "element");
+  const meta = typeof codeNode?.data?.meta === "string" ? codeNode.data.meta : "";
+  const info = readFenceInfo(`${written} ${meta}`);
+
+  const end = node?.position?.end.offset;
+  const growing = state.streaming && state.openFrom !== null && (end === undefined || end >= state.openFrom);
+
+  if (isInlineVisual(info.language, code) || (growing && /^(cloudless-viz|viz|svg)$/.test(info.language))) {
+    return <InlineVisual code={code} language={info.language} pending={growing} title={info.title} />;
+  }
+  return <CodeBlock code={code} filename={info.filename} language={info.language} settled={!state.streaming} />;
+}
+
 // ─────────────────────────────────── Renderer ───────────────────────────────────
 
 const SAFE_LINK = /^(https?:|mailto:)/i;
 
 const components: Components = {
-  pre({ children }) {
-    const child = Children.toArray(children).find((entry) =>
-      isValidElement<{ className?: string; children?: ReactNode }>(entry),
-    );
-    const props = isValidElement<{ className?: string; children?: ReactNode }>(child)
-      ? child.props
-      : undefined;
-    const language = /language-([\w+#.-]+)/.exec(props?.className ?? "")?.[1] ?? "";
-    const code = textOf(props?.children ?? children).replace(/\n$/, "");
-    return <CodeBlock code={code} language={language} />;
+  pre({ node, children }) {
+    return <Fence node={node}>{children}</Fence>;
   },
   a({ href, children }) {
     const external = typeof href === "string" && SAFE_LINK.test(href);
@@ -220,7 +141,10 @@ const components: Components = {
 
 const remarkPlugins = [remarkGfm];
 
-/** Renders an assistant reply: prose, lists, tables, quotes, links and highlighted code. */
+/**
+ * Renders an assistant reply: prose, lists, tables, quotes, links, highlighted code, and live
+ * visuals for the blocks that draw something.
+ */
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   streaming = false,
@@ -231,11 +155,23 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   streaming?: boolean;
   className?: string;
 }) {
+  // A visual is only run once its block is whole. While the reply streams, the block at the very
+  // end of the text is the one that may still be growing.
+  const state = useMemo<RenderState>(() => {
+    if (!streaming) return SETTLED;
+    const length = content.trimEnd().length;
+    const last = content.includes("```") || content.includes("~~~") ? parseFences(content).at(-1) : undefined;
+    const closedAtEnd = last?.closed === true && /(?:`{3,}|~{3,})[ \t]*$/.test(content.trimEnd());
+    return { streaming: true, openFrom: closedAtEnd ? null : length };
+  }, [content, streaming]);
+
   return (
     <div className={cn("prose-cloudless", streaming && "prose-streaming", className)}>
-      <Markdown components={components} remarkPlugins={remarkPlugins}>
-        {content}
-      </Markdown>
+      <RenderContext value={state}>
+        <Markdown components={components} remarkPlugins={remarkPlugins}>
+          {content}
+        </Markdown>
+      </RenderContext>
     </div>
   );
 });

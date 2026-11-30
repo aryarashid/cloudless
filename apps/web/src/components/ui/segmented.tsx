@@ -1,0 +1,66 @@
+import type { ReactNode } from "react";
+
+import { cn } from "~/lib/utils";
+
+export interface SegmentedOption<Value extends string> {
+  value: Value;
+  label: string;
+  icon?: ReactNode;
+  /** Shown after the label, for example a count. */
+  badge?: ReactNode;
+}
+
+/** A small set of choices in one pill, one of which is always on. */
+export function Segmented<Value extends string>({
+  value,
+  onChange,
+  options,
+  label,
+  size = "sm",
+  className,
+}: {
+  value: Value;
+  onChange: (value: Value) => void;
+  options: readonly SegmentedOption<Value>[];
+  /** Names the group for screen readers. */
+  label: string;
+  size?: "xs" | "sm";
+  className?: string;
+}) {
+  return (
+    <div
+      aria-label={label}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-foreground/[0.055] p-0.5",
+        className,
+      )}
+      role="radiogroup"
+    >
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <button
+            aria-checked={active}
+            className={cn(
+              "flex items-center gap-1.5 rounded-[0.4375rem] font-medium outline-none transition-[background-color,color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5",
+              size === "xs" ? "h-5 px-1.5 text-[11px]" : "h-6 px-2 text-xs",
+              active
+                ? "bg-card text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.08),0_0_0_1px_var(--border)]"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+            key={option.value}
+            onClick={() => {
+              if (!active) onChange(option.value);
+            }}
+            role="radio"
+            type="button"
+          >
+            {option.icon}
+            {option.label}
+            {option.badge}
+          </button>
+        );
+      })}
+    </div>
+  );
+}

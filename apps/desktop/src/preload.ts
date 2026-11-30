@@ -24,6 +24,7 @@ const bridge: DesktopBridge = {
   setTheme: (theme) => ipcRenderer.invoke("cloudless:set-theme", theme),
   showItemInFolder: (path) => ipcRenderer.invoke("cloudless:show-in-folder", path),
   getModelsDir: () => ipcRenderer.invoke("cloudless:get-models-dir"),
+  pickFolder: () => ipcRenderer.invoke("cloudless:pick-folder"),
   onMenuAction: (listener) => {
     menuListeners.add(listener);
     for (const action of pendingMenuActions.splice(0)) listener(action);

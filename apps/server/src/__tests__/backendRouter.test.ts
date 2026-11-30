@@ -1,0 +1,547 @@
+import { EventEmitter } from "node:events";
+import { describe, expect, it, vi } from "vitest";
+import type { HardwareProfile } from "@cloudless/shared";
+import type {
+  CloudlessPaths,
+  StreamChunk,
+  StreamCompletionOptions,
+  StreamCompletionResult,
+} from "../engineTypes.js";
+import { classifyGpuVendor, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
+import { getMlxRepoForModel, MLX_MODEL_MAP, MODEL_CATALOG } from "../models/catalog.js";
+import { AdaptiveInferenceRouter, type MlxEngine } from "../runtime/backendRouter.js";
+import { planSdReleaseAssets, sdReleaseAssetCandidates } from "../runtime/imageRuntime.js";
+import { judgeDeviceListing, planReleaseAssets, releaseAssetCandidates } from "../runtime/llamaRuntime.js";
+import type { MlxDetection } from "../runtime/mlxRuntime.js";
+
+/* ------------------------------------------------------------------------ */
+/* llama.cpp release ladder                                                 */
+/* ------------------------------------------------------------------------ */
+
+/** Asset names from the live b12849 release (2026-11-29). */
+const LLAMA_ASSETS = [
+  "cudart-llama-b12849-bin-ubuntu-cuda-12.8-x64.tar.gz",
+  "cudart-llama-b12849-bin-ubuntu-cuda-13.5-x64.tar.gz",
+  "cudart-llama-bin-win-cuda-12.4-x64.zip",
+  "cudart-llama-bin-win-cuda-13.5-x64.zip",
+  "llama-b12849-bin-macos-arm64.tar.gz",
+  "llama-b12849-bin-macos-x64.tar.gz",
+  "llama-b12849-bin-ubuntu-arm64.tar.gz",
+  "llama-b12849-bin-ubuntu-cuda-12.8-x64.tar.gz",
+  "llama-b12849-bin-ubuntu-cuda-13.5-x64.tar.gz",
+  "llama-b12849-bin-ubuntu-rocm-10.0-x64.tar.gz",
+  "llama-b12849-bin-ubuntu-vulkan-arm64.tar.gz",
+  "llama-b12849-bin-ubuntu-vulkan-x64.tar.gz",
+  "llama-b12849-bin-ubuntu-x64.tar.gz",
+  "llama-b12849-bin-win-cpu-arm64.zip",
+  "llama-b12849-bin-win-cpu-x64.zip",
+  "llama-b12849-bin-win-cuda-12.4-x64.zip",
+  "llama-b12849-bin-win-cuda-13.5-x64.zip",
+  "llama-b12849-bin-win-rocm-10.0-x64.zip",
+  "llama-b12849-bin-win-vulkan-x64.zip",
+];
+const llamaRelease = {
+  tag_name: "b12849",
+  assets: LLAMA_ASSETS.map((name) => ({ name, browser_download_url: `https://example.test/${name}` })),
+};
+
+describe("releaseAssetCandidates", () => {
+  it.each<[NodeJS.Platform, string, GpuBackend, string[]]>([
+    ["darwin", "arm64", "metal", ["macos-arm64.tar.gz"]],
+    ["darwin", "x64", "cpu", ["macos-x64.tar.gz"]],
+    ["win32", "x64", "cuda", ["win-cuda-12.4-x64.zip", "win-vulkan-x64.zip", "win-cpu-x64.zip"]],
+    ["win32", "x64", "vulkan", ["win-vulkan-x64.zip", "win-cpu-x64.zip"]],
+    ["win32", "x64", "cpu", ["win-cpu-x64.zip"]],
+    ["win32", "arm64", "vulkan", ["win-cpu-arm64.zip"]],
+    ["linux", "x64", "cuda", ["ubuntu-cuda-12.8-x64.tar.gz", "ubuntu-vulkan-x64.tar.gz", "ubuntu-x64.tar.gz"]],
+    ["linux", "x64", "rocm", ["ubuntu-rocm-*-x64.tar.gz", "ubuntu-vulkan-x64.tar.gz", "ubuntu-x64.tar.gz"]],
+    ["linux", "x64", "vulkan", ["ubuntu-vulkan-x64.tar.gz", "ubuntu-x64.tar.gz"]],
+    ["linux", "x64", "cpu", ["ubuntu-x64.tar.gz"]],
+    ["linux", "arm64", "vulkan", ["ubuntu-vulkan-arm64.tar.gz", "ubuntu-arm64.tar.gz"]],
+    ["linux", "arm64", "cpu", ["ubuntu-arm64.tar.gz"]],
+    ["freebsd", "x64", "cpu", []],
+  ])("%s %s %s", (platform, arch, gpu, expected) => {
+    expect(releaseAssetCandidates(platform, arch, gpu)).toEqual(expected);
+  });
+});
+
+describe("planReleaseAssets", () => {
+  it("pairs Windows CUDA with its cudart zip and keeps the fallbacks in order", () => {
+    const plans = planReleaseAssets(releaseAssetCandidates("win32", "x64", "cuda"), [llamaRelease]);
+    expect(plans.map((p) => [p.main.name, p.cudart?.name ?? null, p.backend])).toEqual([
+      ["llama-b12849-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip", "cuda"],
+      ["llama-b12849-bin-win-vulkan-x64.zip", null, "vulkan"],
+      ["llama-b12849-bin-win-cpu-x64.zip", null, "cpu"],
+    ]);
+  });
+
+  it("pairs Linux CUDA with the tagged cudart tarball", () => {
+    const [cuda] = planReleaseAssets(releaseAssetCandidates("linux", "x64", "cuda"), [llamaRelease]);
+    expect(cuda?.main.name).toBe("llama-b12849-bin-ubuntu-cuda-12.8-x64.tar.gz");
+    expect(cuda?.cudart?.name).toBe("cudart-llama-b12849-bin-ubuntu-cuda-12.8-x64.tar.gz");
+  });
+
+  it("matches the ROCm build whatever its toolkit version", () => {
+    const plans = planReleaseAssets(releaseAssetCandidates("linux", "x64", "rocm"), [llamaRelease]);
+    expect(plans.map((p) => p.main.name)).toEqual([
+      "llama-b12849-bin-ubuntu-rocm-10.0-x64.tar.gz",
+      "llama-b12849-bin-ubuntu-vulkan-x64.tar.gz",
+      "llama-b12849-bin-ubuntu-x64.tar.gz",
+    ]);
+  });
+
+  it("skips a CUDA build whose release lacks the runtime", () => {
+    const noCudart = { ...llamaRelease, assets: llamaRelease.assets.filter((a) => !a.name.startsWith("cudart")) };
+    const plans = planReleaseAssets(releaseAssetCandidates("win32", "x64", "cuda"), [noCudart]);
+    expect(plans[0]?.backend).toBe("vulkan");
+  });
+
+  it("builds pinned URLs when GitHub is unreachable", () => {
+    const plans = planReleaseAssets(releaseAssetCandidates("win32", "x64", "cuda"), null, "b12847");
+    expect(plans[0]?.main.url).toBe(
+      "https://github.com/ggml-org/llama.cpp/releases/download/b12847/llama-b12847-bin-win-cuda-12.4-x64.zip",
+    );
+    expect(plans[0]?.cudart?.name).toBe("cudart-llama-bin-win-cuda-12.4-x64.zip");
+    const linux = planReleaseAssets(releaseAssetCandidates("linux", "x64", "rocm"), null, "b12847");
+    // A version wildcard can't be pinned, so ROCm starts at Vulkan offline.
+    expect(linux.map((p) => p.main.name)).toEqual(["llama-b12847-bin-ubuntu-vulkan-x64.tar.gz", "llama-b12847-bin-ubuntu-x64.tar.gz"]);
+  });
+});
+
+describe("judgeDeviceListing", () => {
+  const listing = (line: string) => `Available devices:\n  ${line}\n`;
+  it("accepts a GPU build that sees its GPU", () => {
+    expect(judgeDeviceListing("cuda", listing("CUDA0: NVIDIA GeForce RTX 4090 (24564 MiB, 23000 MiB free)"))).toBe(true);
+    expect(judgeDeviceListing("vulkan", listing("Vulkan0: AMD Radeon RX 7900 XTX (24560 MiB, 24000 MiB free)"))).toBe(true);
+    expect(judgeDeviceListing("rocm", listing("ROCm0: AMD Radeon RX 7900 XTX (24560 MiB, 24000 MiB free)"))).toBe(true);
+  });
+  it("rejects a GPU build that only found the CPU", () => {
+    expect(judgeDeviceListing("cuda", "Available devices:\n")).toBe(false);
+    expect(judgeDeviceListing("vulkan", listing("BLAS: OpenBLAS (0 MiB, 0 MiB free)"))).toBe(false);
+  });
+  it("passes output it doesn't recognise, and CPU builds", () => {
+    expect(judgeDeviceListing("cuda", "error: unknown argument: --list-devices")).toBe(true);
+    expect(judgeDeviceListing("cpu", "Available devices:\n")).toBe(true);
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+/* sd.cpp release ladder                                                    */
+/* ------------------------------------------------------------------------ */
+
+const SD_ASSETS = [
+  "cudart-sd-bin-win-cu12-x64.zip",
+  "sd-master-b3319c0-bin-Darwin-macOS-26.7.2-arm64.zip",
+  "sd-master-b3319c0-bin-Linux-Ubuntu-24.04-x86_64-rocm-10.1.0.zip",
+  "sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64-vulkan.zip",
+  "sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64.zip",
+  "sd-master-b3319c0-bin-win-cpu-x64.zip",
+  "sd-master-b3319c0-bin-win-cuda12-x64.zip",
+  "sd-master-b3319c0-bin-win-rocm-10.1.0-x64.zip",
+  "sd-master-b3319c0-bin-win-vulkan-x64.zip",
+];
+const sdRelease = {
+  tag_name: "master-1158-b3319c0",
+  assets: SD_ASSETS.map((name) => ({ name, browser_download_url: `https://example.test/${name}` })),
+};
+
+describe("sdReleaseAssetCandidates", () => {
+  const pick = (platform: NodeJS.Platform, arch: string, gpu: GpuBackend) =>
+    planSdReleaseAssets(sdReleaseAssetCandidates(platform, arch, gpu), [sdRelease]).map((p) => [
+      p.name,
+      p.cudart?.name ?? null,
+    ]);
+
+  it("macOS arm64 uses the Metal build; macOS x64 has none", () => {
+    expect(pick("darwin", "arm64", "metal")).toEqual([["sd-master-b3319c0-bin-Darwin-macOS-26.7.2-arm64.zip", null]]);
+    expect(sdReleaseAssetCandidates("darwin", "x64", "cpu")).toEqual([]);
+  });
+
+  it("Windows CUDA brings cudart, then falls back to Vulkan and CPU", () => {
+    expect(pick("win32", "x64", "cuda")).toEqual([
+      ["sd-master-b3319c0-bin-win-cuda12-x64.zip", "cudart-sd-bin-win-cu12-x64.zip"],
+      ["sd-master-b3319c0-bin-win-vulkan-x64.zip", null],
+      ["sd-master-b3319c0-bin-win-cpu-x64.zip", null],
+    ]);
+  });
+
+  it("Windows Vulkan and CPU", () => {
+    expect(pick("win32", "x64", "vulkan").map(([name]) => name)).toEqual([
+      "sd-master-b3319c0-bin-win-vulkan-x64.zip",
+      "sd-master-b3319c0-bin-win-cpu-x64.zip",
+    ]);
+    expect(pick("win32", "x64", "cpu").map(([name]) => name)).toEqual(["sd-master-b3319c0-bin-win-cpu-x64.zip"]);
+  });
+
+  it("Linux Vulkan (also used for CUDA, which sd.cpp doesn't ship), ROCm and CPU", () => {
+    const vulkanLadder = ["sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64-vulkan.zip", "sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64.zip"];
+    expect(pick("linux", "x64", "vulkan").map(([name]) => name)).toEqual(vulkanLadder);
+    expect(pick("linux", "x64", "cuda").map(([name]) => name)).toEqual(vulkanLadder);
+    expect(pick("linux", "x64", "rocm").map(([name]) => name)).toEqual([
+      "sd-master-b3319c0-bin-Linux-Ubuntu-24.04-x86_64-rocm-10.1.0.zip",
+      ...vulkanLadder,
+    ]);
+    expect(pick("linux", "x64", "cpu").map(([name]) => name)).toEqual(["sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64.zip"]);
+  });
+
+  it("uses the pinned build, cudart included, when GitHub is unreachable", () => {
+    const plans = planSdReleaseAssets(sdReleaseAssetCandidates("win32", "x64", "cuda"), null);
+    expect(plans[0]?.fromApi).toBe(false);
+    expect(plans[0]?.cudart?.url).toMatch(/\/master-1158-b3319c0\/cudart-sd-bin-win-cu12-x64\.zip$/);
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+/* Catalog and profiler                                                     */
+/* ------------------------------------------------------------------------ */
+
+describe("MLX_MODEL_MAP", () => {
+  it("has an mlx-community 4-bit build for every catalog model", () => {
+    expect(MODEL_CATALOG).toHaveLength(10);
+    for (const model of MODEL_CATALOG) {
+      expect(getMlxRepoForModel(model.id)).toMatch(/^mlx-community\/.+-4bit$/);
+    }
+    expect(Object.keys(MLX_MODEL_MAP).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
+    expect(getMlxRepoForModel("not-a-model")).toBeNull();
+    expect(getMlxRepoForModel("toString")).toBeNull();
+  });
+});
+
+describe("GPU classification", () => {
+  it("classifies vendors by name", () => {
+    expect(classifyGpuVendor("NVIDIA GeForce RTX 4070")).toBe("nvidia");
+    expect(classifyGpuVendor("AMD Radeon RX 7800 XT")).toBe("amd");
+    expect(classifyGpuVendor("Intel(R) Arc(TM) A770 Graphics")).toBe("intel");
+    expect(classifyGpuVendor("Intel(R) Iris(R) Xe Graphics")).toBe("intel");
+    expect(classifyGpuVendor("Parcel Search Device")).toBe("other");
+    expect(classifyGpuVendor(null)).toBe("none");
+  });
+  it("prefers the server-side backend over the shared value", () => {
+    expect(gpuBackendOf({ gpuAcceleration: "vulkan", gpuBackend: "rocm" })).toBe("rocm");
+    expect(gpuBackendOf({ gpuAcceleration: "cuda" })).toBe("cuda");
+  });
+});
+
+/* ------------------------------------------------------------------------ */
+/* AdaptiveInferenceRouter                                                  */
+/* ------------------------------------------------------------------------ */
+
+const paths: CloudlessPaths = {
+  dataDir: "/tmp/cloudless-test",
+  modelsDir: "/tmp/cloudless-test/models",
+  imageModelsDir: "/tmp/cloudless-test/image-models",
+  imagesDir: "/tmp/cloudless-test/images",
+  runtimeDir: "/tmp/cloudless-test/runtime",
+  sdRuntimeDir: "/tmp/cloudless-test/runtime/sd",
+  dbPath: "/tmp/cloudless-test/cloudless.db",
+  logsDir: "/tmp/cloudless-test/logs",
+};
+
+function hardware(overrides: Partial<HardwareProfile> = {}): HardwareProfile {
+  return {
+    platform: "darwin",
+    arch: "arm64",
+    cpuModel: "Apple M4",
+    cpuCores: 10,
+    totalMemoryBytes: 32 * 1024 ** 3,
+    totalMemoryGB: 32,
+    availableMemoryGB: 20,
+    freeDiskBytes: 200 * 1024 ** 3,
+    freeDiskGB: 200,
+    gpuAcceleration: "metal",
+    gpuName: "Apple M4 GPU",
+    isAppleSilicon: true,
+    tier: "performance",
+    tierLabel: "Powerful",
+    summary: "Apple M4",
+    ...overrides,
+  };
+}
+
+const okResult = (content: string): StreamCompletionResult => ({
+  content,
+  reasoning: null,
+  reasoningDurationMs: null,
+  tokensPerSecond: 42,
+  aborted: false,
+});
+
+type StreamImpl = (options: StreamCompletionOptions, onChunk: (chunk: StreamChunk) => void) => Promise<StreamCompletionResult>;
+
+class FakeEngine extends EventEmitter {
+  active: string | null = null;
+  loading: string | null = null;
+  streamImpl: StreamImpl = async (options, onChunk) => {
+    if (this.active !== options.modelId) {
+      options.onModelLoading?.();
+      this.active = options.modelId;
+      options.onModelReady?.();
+    }
+    onChunk({ type: "content", delta: "hi" });
+    return okResult("hi");
+  };
+  readonly stream = vi.fn((options: StreamCompletionOptions, onChunk: (chunk: StreamChunk) => void) =>
+    this.streamImpl(options, onChunk),
+  );
+  readonly stop = vi.fn(async () => {
+    this.active = null;
+    this.loading = null;
+    this.emit("active_model_changed", { activeModelId: null, loadingModelId: null });
+  });
+  getActiveModelId() {
+    return this.active;
+  }
+  getLoadingModelId() {
+    return this.loading;
+  }
+}
+
+class FakeLlama extends FakeEngine {
+  detectRuntime = vi.fn(async () => ({ path: "/bin/llama-server", source: "managed" as const }));
+  ensureRuntime = vi.fn(async () => "/bin/llama-server");
+  getRuntimeInfo = () => ({ ready: true, source: "managed" as const, path: "/bin/llama-server", progress: 1 });
+  ensureModelLoaded = vi.fn(async (modelId: string) => {
+    this.active = modelId;
+  });
+  streamChatCompletion = this.stream;
+  generateQuickTitle = vi.fn(async () => "Llama title");
+  backend: GpuBackend = "metal";
+  getInstalledBackend = () => this.backend;
+}
+
+class FakeMlx extends FakeEngine implements MlxEngine {
+  available = true;
+  installable = false;
+  detectMlx = vi.fn(async (): Promise<MlxDetection> => ({
+    supported: true,
+    available: this.available,
+    source: this.available ? "managed" : null,
+    command: null,
+    version: null,
+    canInstallMlx: this.installable,
+    uvPath: null,
+  }));
+  installMlx = vi.fn(async () => {
+    this.available = true;
+    return this.detectMlx();
+  });
+  isAvailable() {
+    return this.available;
+  }
+  canInstallMlx() {
+    return this.installable && !this.available;
+  }
+  isServing(modelId: string) {
+    return this.active === modelId;
+  }
+  ensureModelLoaded = vi.fn(async (modelId: string) => {
+    this.active = modelId;
+  });
+  streamChatCompletion = this.stream;
+  generateQuickTitle = vi.fn(async () => "MLX title");
+}
+
+function setup(hw = hardware(), preference?: "auto" | "mlx" | "llama") {
+  const llama = new FakeLlama();
+  const mlx = new FakeMlx();
+  const router = new AdaptiveInferenceRouter(paths, hw, { llama, mlx, preference });
+  return { llama, mlx, router };
+}
+
+function chatOptions(overrides: Partial<StreamCompletionOptions> = {}): StreamCompletionOptions {
+  return {
+    modelId: "qwen3-8b",
+    modelPath: "/models/qwen3-8b.gguf",
+    contextLength: 32768,
+    messages: [{ role: "user", content: "Hello" }],
+    ...overrides,
+  };
+}
+
+describe("AdaptiveInferenceRouter", () => {
+  it("routes to Apple MLX on Apple silicon when MLX is installed", async () => {
+    const { llama, mlx, router } = setup();
+    const chunks: StreamChunk[] = [];
+    const result = await router.streamChatCompletion(chatOptions(), (chunk) => chunks.push(chunk));
+    expect(result.content).toBe("hi");
+    expect(mlx.stream).toHaveBeenCalledTimes(1);
+    expect(llama.stream).not.toHaveBeenCalled();
+    expect(chunks).toEqual([{ type: "content", delta: "hi" }]);
+    expect(router.getActiveModelId()).toBe("qwen3-8b");
+    expect(router.getAccelerationInfo()).toMatchObject({
+      activeEngine: "mlx",
+      backend: "mlx",
+      label: "Apple MLX",
+      mlxAvailable: true,
+      preference: "auto",
+    });
+  });
+
+  it("uses Metal llama-server when MLX is not installed", async () => {
+    const { llama, mlx, router } = setup();
+    mlx.available = false;
+    mlx.installable = true;
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    expect(mlx.stream).not.toHaveBeenCalled();
+    expect(router.getAccelerationInfo()).toMatchObject({
+      activeEngine: "llama.cpp",
+      backend: "metal",
+      label: "Apple Metal",
+      mlxAvailable: false,
+      canInstallMlx: true,
+    });
+  });
+
+  it("falls back to Metal when MLX fails to load, and stays there for that model", async () => {
+    const { llama, mlx, router } = setup();
+    mlx.streamImpl = async (options) => {
+      options.onModelLoading?.();
+      throw new Error("Apple MLX stopped while loading (code 1).");
+    };
+    const onModelLoading = vi.fn();
+    const onModelReady = vi.fn();
+    const updates: unknown[] = [];
+    router.on("acceleration_update", (info) => updates.push(info));
+
+    const result = await router.streamChatCompletion(chatOptions({ onModelLoading, onModelReady }), () => undefined);
+    expect(result.content).toBe("hi");
+    expect(mlx.stream).toHaveBeenCalledTimes(1);
+    expect(mlx.stop).toHaveBeenCalled();
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    expect(onModelLoading).toHaveBeenCalledTimes(1);
+    expect(onModelReady).toHaveBeenCalledTimes(1);
+    const info = router.getAccelerationInfo();
+    expect(info).toMatchObject({ activeEngine: "llama.cpp", backend: "metal" });
+    expect(info.detail).toMatch(/Apple MLX couldn't load this model/);
+    expect(updates.length).toBeGreaterThan(0);
+
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(mlx.stream).toHaveBeenCalledTimes(1);
+    expect(llama.stream).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not replay a reply that failed mid-stream", async () => {
+    const { llama, mlx, router } = setup();
+    mlx.streamImpl = async (_options, onChunk) => {
+      onChunk({ type: "content", delta: "partial" });
+      throw new Error("connection reset");
+    };
+    await expect(router.streamChatCompletion(chatOptions(), () => undefined)).rejects.toThrow("connection reset");
+    expect(llama.stream).not.toHaveBeenCalled();
+  });
+
+  it("does not start llama.cpp after the user stops a failing MLX load", async () => {
+    const { llama, mlx, router } = setup();
+    const controller = new AbortController();
+    mlx.streamImpl = async () => {
+      controller.abort();
+      throw new Error("aborted during load");
+    };
+    const result = await router.streamChatCompletion(chatOptions({ signal: controller.signal }), () => undefined);
+    expect(result.aborted).toBe(true);
+    expect(llama.stream).not.toHaveBeenCalled();
+  });
+
+  it("honors preference 'llama' even when MLX is available", async () => {
+    const { llama, mlx, router } = setup(hardware(), "llama");
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    expect(mlx.stream).not.toHaveBeenCalled();
+    expect(router.getAccelerationInfo()).toMatchObject({ activeEngine: "llama.cpp", preference: "llama" });
+  });
+
+  it("switching to 'llama' frees the MLX model; switching back uses MLX again", async () => {
+    const { llama, mlx, router } = setup();
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(mlx.active).toBe("qwen3-8b");
+    await router.setPreference("llama");
+    expect(mlx.stop).toHaveBeenCalled();
+    expect(router.getAccelerationInfo()).toMatchObject({ preference: "llama", activeEngine: "llama.cpp" });
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    await router.setPreference("auto");
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    // llama.cpp gives up the model before MLX loads it.
+    expect(llama.stop).toHaveBeenCalled();
+    expect(mlx.stream).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses llama.cpp for models without an MLX build", async () => {
+    const { llama, mlx, router } = setup();
+    await router.streamChatCompletion(chatOptions({ modelId: "custom-model" }), () => undefined);
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    expect(mlx.stream).not.toHaveBeenCalled();
+  });
+
+  it("never uses MLX off Apple silicon and reports the CUDA backend", async () => {
+    const { llama, mlx, router } = setup(
+      hardware({ platform: "win32", arch: "x64", isAppleSilicon: false, gpuAcceleration: "cuda" }),
+    );
+    llama.backend = "cuda";
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    expect(mlx.stream).not.toHaveBeenCalled();
+    expect(mlx.detectMlx).not.toHaveBeenCalled();
+    expect(router.getAccelerationInfo()).toMatchObject({
+      activeEngine: "llama.cpp",
+      backend: "cuda",
+      label: "NVIDIA CUDA",
+      mlxAvailable: false,
+      canInstallMlx: false,
+    });
+  });
+
+  it("reports ROCm in the label while keeping the shared backend union", () => {
+    const { llama, router } = setup(
+      hardware({ platform: "linux", arch: "x64", isAppleSilicon: false, gpuAcceleration: "vulkan" }),
+    );
+    llama.backend = "rocm";
+    expect(router.getAccelerationInfo()).toMatchObject({ backend: "vulkan", label: "AMD ROCm" });
+  });
+
+  it("falls back on ensureModelLoaded too", async () => {
+    const { llama, mlx, router } = setup();
+    mlx.ensureModelLoaded.mockRejectedValueOnce(new Error("unsupported model type"));
+    await router.ensureModelLoaded("gemma3-4b", "/models/gemma.gguf", 8192);
+    expect(llama.ensureModelLoaded).toHaveBeenCalledWith("gemma3-4b", "/models/gemma.gguf", 8192);
+    expect(router.getActiveModelId()).toBe("gemma3-4b");
+  });
+
+  it("enableMlx installs MLX and starts routing to it", async () => {
+    const { llama, mlx, router } = setup();
+    mlx.available = false;
+    mlx.installable = true;
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    const info = await router.enableMlx();
+    expect(mlx.installMlx).toHaveBeenCalled();
+    expect(info.mlxAvailable).toBe(true);
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(mlx.stream).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes titles to the serving engine and stops both engines", async () => {
+    const { llama, mlx, router } = setup();
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    await expect(router.generateQuickTitle("qwen3-8b", "/m", 4096, "q", "a")).resolves.toBe("MLX title");
+    await router.stop();
+    expect(mlx.stop).toHaveBeenCalled();
+    expect(llama.stop).toHaveBeenCalled();
+    await expect(router.generateQuickTitle("qwen3-8b", "/m", 4096, "q", "a")).resolves.toBe("Llama title");
+  });
+
+  it("re-emits llama runtime events and a combined model state", () => {
+    const { llama, mlx, router } = setup();
+    const runtimeUpdates: unknown[] = [];
+    const modelStates: unknown[] = [];
+    router.on("runtime_update", (info) => runtimeUpdates.push(info));
+    router.on("active_model_changed", (state) => modelStates.push(state));
+    llama.emit("runtime_update", { ready: true });
+    mlx.loading = "qwen3-8b";
+    mlx.emit("active_model_changed", { activeModelId: null, loadingModelId: "qwen3-8b" });
+    expect(runtimeUpdates).toEqual([{ ready: true }]);
+    expect(modelStates).toEqual([{ activeModelId: null, loadingModelId: "qwen3-8b" }]);
+    expect(router.getRuntimeInfo().ready).toBe(true);
+  });
+});

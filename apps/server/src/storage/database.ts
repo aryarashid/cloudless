@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type { AppSettings, ChatAttachment, ChatMessage, Conversation } from "@cloudless/shared";
+import type { AppSettings, ChatAttachment, ChatMessage, Conversation, GeneratedImage } from "@cloudless/shared";
 
 const defaultSettings: AppSettings = {
   theme: "system",
@@ -12,15 +12,19 @@ const defaultSettings: AppSettings = {
   systemPrompt: "",
   localApiEnabled: false,
   temperature: 0.7,
+  storageBudgetGB: 0,
+  autoCleanupEnabled: true,
 };
 
 type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePreview">;
-type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinned">>;
+type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinned" | "workspacePath">>;
 type NewMessage = Pick<ChatMessage, "conversationId" | "role" | "content"> &
   Partial<Omit<ChatMessage, "conversationId" | "role" | "content">>;
 type JsonStore = { conversations: StoredConversation[]; messages: ChatMessage[]; settings: AppSettings };
-type ConversationRow = Omit<Conversation, "pinned"> & { pinned: number };
-type MessageRow = Omit<ChatMessage, "aborted" | "attachments"> & { aborted: number; attachments: string | null };
+type ConversationRow = Omit<Conversation, "pinned" | "workspacePath"> & { pinned: number; workspace_path: string | null };
+type MessageRow = Omit<ChatMessage, "aborted" | "attachments" | "images"> & {
+  aborted: number; attachments: string | null; images: string | null;
+};
 type MessagePosition = { rowid: number; createdAt: number };
 
 const conversationSelect = `
@@ -31,16 +35,24 @@ const conversationSelect = `
   FROM conversations c`;
 
 function fromConversationRow(row: unknown): Conversation {
-  const conversation = row as ConversationRow;
-  return { ...conversation, pinned: Boolean(conversation.pinned), lastMessagePreview: preview(conversation.lastMessagePreview) };
+  const { workspace_path: workspacePath, pinned, ...conversation } = row as ConversationRow;
+  return { ...conversation, workspacePath, pinned: Boolean(pinned), lastMessagePreview: preview(conversation.lastMessagePreview) };
 }
 
-function fromMessageRow({ attachments, aborted, ...row }: MessageRow): ChatMessage {
-  return { ...row, aborted: Boolean(aborted), attachments: attachments === null ? null : JSON.parse(attachments) as ChatAttachment[] };
+function fromMessageRow({ attachments, images, aborted, ...row }: MessageRow): ChatMessage {
+  return {
+    ...row, aborted: Boolean(aborted),
+    attachments: attachments === null ? null : JSON.parse(attachments) as ChatAttachment[],
+    images: images === null ? null : JSON.parse(images) as GeneratedImage[],
+  };
 }
 
 function cloneMessage(message: ChatMessage): ChatMessage {
-  return { ...message, attachments: message.attachments?.map((attachment) => ({ ...attachment })) ?? null };
+  return {
+    ...message,
+    attachments: message.attachments?.map((attachment) => ({ ...attachment })) ?? null,
+    images: message.images?.map((image) => ({ ...image })) ?? null,
+  };
 }
 
 function preview(content: string): string {
@@ -77,7 +89,11 @@ export class CloudlessDatabase {
       const data: JsonStore = jsonExists
         ? JSON.parse(readFileSync(this.jsonPath, "utf8")) as JsonStore
         : { conversations: [], messages: [], settings: defaultSettings };
-      this.json = { ...data, settings: { ...defaultSettings, ...data.settings } };
+      this.json = {
+        ...data,
+        conversations: data.conversations.map((conversation) => ({ ...conversation, workspacePath: conversation.workspacePath ?? null })),
+        settings: { ...defaultSettings, ...data.settings },
+      };
       return;
     }
 
@@ -93,13 +109,13 @@ export class CloudlessDatabase {
         this.sqlite!.exec(`
         CREATE TABLE IF NOT EXISTS conversations (
           id TEXT PRIMARY KEY, title TEXT NOT NULL, modelId TEXT NOT NULL,
-          createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, pinned INTEGER NOT NULL
+          createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, pinned INTEGER NOT NULL, workspace_path TEXT
         ) STRICT;
         CREATE TABLE IF NOT EXISTS messages (
           id TEXT PRIMARY KEY, conversationId TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
           role TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')), content TEXT NOT NULL,
           reasoning TEXT, reasoningDurationMs REAL, modelId TEXT, createdAt INTEGER NOT NULL,
-          tokensPerSecond REAL, aborted INTEGER NOT NULL, attachments TEXT
+          tokensPerSecond REAL, aborted INTEGER NOT NULL, attachments TEXT, images TEXT
         ) STRICT;
         CREATE INDEX IF NOT EXISTS messages_conversation_created ON messages(conversationId, createdAt);
         CREATE INDEX IF NOT EXISTS conversations_updated ON conversations(updatedAt DESC);
@@ -109,6 +125,12 @@ export class CloudlessDatabase {
         const columns = this.sqlite!.prepare("PRAGMA table_info(messages)").all();
         if (!columns.some((column) => column.name === "attachments")) {
           this.sqlite!.exec("ALTER TABLE messages ADD COLUMN attachments TEXT");
+        }
+        if (!columns.some((column) => column.name === "images")) {
+          this.sqlite!.exec("ALTER TABLE messages ADD COLUMN images TEXT");
+        }
+        if (!this.sqlite!.prepare("PRAGMA table_info(conversations)").all().some((column) => column.name === "workspace_path")) {
+          this.sqlite!.exec("ALTER TABLE conversations ADD COLUMN workspace_path TEXT");
         }
         this.sqlite!.prepare("INSERT OR IGNORE INTO settings VALUES (1, ?)").run(JSON.stringify(defaultSettings));
       });
@@ -210,10 +232,10 @@ export class CloudlessDatabase {
   createConversation(modelId: string, title = "New chat"): Conversation {
     const now = Date.now();
     const conversation: StoredConversation = {
-      id: randomUUID(), title, modelId, createdAt: now, updatedAt: now, pinned: false,
+      id: randomUUID(), title, modelId, createdAt: now, updatedAt: now, pinned: false, workspacePath: null,
     };
     if (this.sqlite) {
-      this.sqlite.prepare("INSERT INTO conversations VALUES (?, ?, ?, ?, ?, 0)")
+      this.sqlite.prepare("INSERT INTO conversations (id, title, modelId, createdAt, updatedAt, pinned) VALUES (?, ?, ?, ?, ?, 0)")
         .run(conversation.id, title, modelId, now, now);
     } else {
       this.writeJson({ ...this.state, conversations: [...this.state.conversations, conversation] });
@@ -229,11 +251,12 @@ export class CloudlessDatabase {
       title: patch.title ?? current.title,
       modelId: patch.modelId ?? current.modelId,
       pinned: patch.pinned ?? current.pinned,
+      workspacePath: patch.workspacePath === undefined ? current.workspacePath ?? null : patch.workspacePath,
       updatedAt: Date.now(),
     };
     if (this.sqlite) {
-      this.sqlite.prepare("UPDATE conversations SET title = ?, modelId = ?, pinned = ?, updatedAt = ? WHERE id = ?")
-        .run(next.title, next.modelId, Number(next.pinned), next.updatedAt, id);
+      this.sqlite.prepare("UPDATE conversations SET title = ?, modelId = ?, pinned = ?, workspace_path = ?, updatedAt = ? WHERE id = ?")
+        .run(next.title, next.modelId, Number(next.pinned), next.workspacePath, next.updatedAt, id);
     } else {
       const { messageCount: _count, lastMessagePreview: _preview, ...stored } = next;
       this.writeJson({ ...this.state, conversations: this.state.conversations.map((item) => item.id === id ? stored : item) });
@@ -275,6 +298,7 @@ export class CloudlessDatabase {
     const message: ChatMessage = {
       id: input.id ?? randomUUID(), conversationId: input.conversationId, role: input.role,
       content: input.content, attachments: input.attachments?.map((attachment) => ({ ...attachment })) ?? null,
+      images: input.images?.map((image) => ({ ...image })) ?? null,
       reasoning: input.reasoning ?? null,
       reasoningDurationMs: input.reasoningDurationMs ?? null, modelId: input.modelId ?? null,
       createdAt: input.createdAt ?? Date.now(), tokensPerSecond: input.tokensPerSecond ?? null,
@@ -284,11 +308,12 @@ export class CloudlessDatabase {
     if (this.sqlite) {
       this.transaction(() => {
         this.sqlite!.prepare(`INSERT INTO messages
-          (id, conversationId, role, content, reasoning, reasoningDurationMs, modelId, createdAt, tokensPerSecond, aborted, attachments)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+          (id, conversationId, role, content, reasoning, reasoningDurationMs, modelId, createdAt, tokensPerSecond, aborted, attachments, images)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(message.id, message.conversationId, message.role, message.content, message.reasoning,
             message.reasoningDurationMs, message.modelId, message.createdAt, message.tokensPerSecond,
-            Number(message.aborted), message.attachments ? JSON.stringify(message.attachments) : null);
+            Number(message.aborted), message.attachments ? JSON.stringify(message.attachments) : null,
+            message.images ? JSON.stringify(message.images) : null);
         this.sqlite!.prepare("UPDATE conversations SET updatedAt = ? WHERE id = ?").run(now, message.conversationId);
       });
     } else {
@@ -391,6 +416,24 @@ export class CloudlessDatabase {
       this.writeJson({ ...this.state, settings });
     }
     return { ...settings };
+  }
+
+  listReferencedImageIds(): Set<string> {
+    const ids = new Set<string>();
+    if (this.sqlite) {
+      for (const row of this.sqlite.prepare("SELECT images FROM messages WHERE images IS NOT NULL").iterate()) {
+        for (const { id } of JSON.parse(row.images as string) as GeneratedImage[]) ids.add(id);
+      }
+    } else {
+      for (const message of this.state.messages) {
+        for (const { id } of message.images ?? []) ids.add(id);
+      }
+    }
+    return ids;
+  }
+
+  checkpointWal(): void {
+    if (!this.closed) this.sqlite?.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   }
 
   close(): void {

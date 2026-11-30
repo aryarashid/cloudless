@@ -7,7 +7,7 @@ interface MarkProps extends Omit<SVGProps<SVGSVGElement>, "children"> {
   /** Rendered width and height in pixels. */
   size?: number;
   /**
-   * `tile` is the app icon: a white sun over a sky-blue square.
+   * `tile` is the app icon: a gold sun on a paper-white horizon, under a cerulean sky.
    * `glyph` is the bare emblem in the current text colour, for small or monochrome spots.
    */
   variant?: "tile" | "glyph";
@@ -16,7 +16,8 @@ interface MarkProps extends Omit<SVGProps<SVGSVGElement>, "children"> {
 
 /**
  * The Cloudless emblem: a sun resting on a clear horizon, with one shorter line below it as its
- * reflection. Three shapes on a 32-unit grid, so it stays crisp down to 16 pixels.
+ * reflection. Three shapes on a 32-unit grid, every edge on a half pixel, so it stays crisp from
+ * 16 pixels up. The colour does the rest: cerulean sky, horizon gold, warm paper.
  */
 export function CloudlessMark({
   size = 32,
@@ -25,9 +26,12 @@ export function CloudlessMark({
   className,
   ...props
 }: MarkProps) {
-  const gradientId = useId();
+  const id = useId();
+  const sky = `${id}sky`;
+  const glow = `${id}glow`;
+  const sun = `${id}sun`;
   const tile = variant === "tile";
-  const ink = tile ? "#fff" : "currentColor";
+  const ink = tile ? "#FFFDF9" : "currentColor";
 
   return (
     <svg
@@ -45,25 +49,36 @@ export function CloudlessMark({
       {tile && (
         <>
           <defs>
-            <linearGradient gradientUnits="userSpaceOnUse" id={gradientId} x1="16" x2="16" y1="0" y2="32">
-              <stop offset="0" stopColor="#60A5FA" />
-              <stop offset="1" stopColor="#1D4ED8" />
+            <linearGradient gradientUnits="userSpaceOnUse" id={sky} x1="16" x2="16" y1="0" y2="32">
+              <stop offset="0" stopColor="#3D8BEA" />
+              <stop offset=".66" stopColor="#1D63C8" />
+              <stop offset="1" stopColor="#164C9E" />
+            </linearGradient>
+            {/* Warm light gathering where the sun meets the horizon. */}
+            <radialGradient cx="16" cy="18.5" gradientUnits="userSpaceOnUse" id={glow} r="13">
+              <stop offset="0" stopColor="#FFD58A" stopOpacity=".5" />
+              <stop offset="1" stopColor="#FFD58A" stopOpacity="0" />
+            </radialGradient>
+            <linearGradient gradientUnits="userSpaceOnUse" id={sun} x1="16" x2="16" y1="10" y2="17.5">
+              <stop offset="0" stopColor="#FFE7B0" />
+              <stop offset="1" stopColor="#F3B04C" />
             </linearGradient>
           </defs>
-          <rect fill={`url(#${gradientId})`} height="32" rx="7.5" width="32" />
+          <rect fill={`url(#${sky})`} height="32" rx="7.5" width="32" />
+          <rect fill={`url(#${glow})`} height="32" rx="7.5" width="32" />
           {/* A hairline highlight along the top edge, as on a physical key cap. */}
           <rect
             height="31"
             rx="7"
             stroke="#fff"
-            strokeOpacity=".18"
+            strokeOpacity=".2"
             width="31"
             x=".5"
             y=".5"
           />
         </>
       )}
-      <path d="M8.5 17.5a7.5 7.5 0 0 1 15 0Z" fill={ink} />
+      <path d="M8.5 17.5a7.5 7.5 0 0 1 15 0Z" fill={tile ? `url(#${sun})` : ink} />
       <path d="M6.5 21.5h19" stroke={ink} strokeLinecap="round" strokeWidth="2" />
       <path d="M11.5 25.5h9" stroke={ink} strokeLinecap="round" strokeOpacity=".6" strokeWidth="2" />
     </svg>
@@ -81,9 +96,10 @@ export function CloudlessWordmark({
   return (
     <span className={cn("inline-flex items-center gap-2", className)}>
       <CloudlessMark size={size} />
+      {/* The name is set in the serif, a touch larger, since a serif reads smaller than a sans. */}
       <span
-        className="font-semibold text-foreground tracking-[-0.025em]"
-        style={{ fontSize: Math.round(size * 0.68) }}
+        className="text-display text-foreground leading-none"
+        style={{ fontSize: Math.round(size * 0.8), fontWeight: 520 }}
       >
         Cloudless
       </span>

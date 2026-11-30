@@ -1,16 +1,24 @@
 import type { EventEmitter } from "node:events";
 import type {
+  GeneratedImage,
   HardwareProfile,
+  ImageModelDefinition,
+  ImageModelState,
   ModelDefinition,
   ModelState,
   RuntimeSource,
   SetupStatus,
+  StorageCleanupResult,
+  StorageSummary,
 } from "@cloudless/shared";
 
 export interface CloudlessPaths {
   dataDir: string;
   modelsDir: string;
+  imageModelsDir: string;
+  imagesDir: string;
   runtimeDir: string;
+  sdRuntimeDir: string;
   dbPath: string;
   logsDir: string;
 }
@@ -45,6 +53,20 @@ export interface StreamCompletionResult {
   aborted: boolean;
 }
 
+export interface ImageGenerationOptions {
+  prompt: string;
+  modelId?: string;
+  width?: number;
+  height?: number;
+  signal?: AbortSignal;
+  onStatus?: (status: {
+    stage: "preparing_engine" | "downloading_model" | "generating";
+    modelName: string;
+    progress?: number;
+    detail: string;
+  }) => void;
+}
+
 export interface IModelManager extends EventEmitter {
   initialize(): Promise<void>;
   getHardware(): HardwareProfile;
@@ -54,7 +76,7 @@ export interface IModelManager extends EventEmitter {
   getInstalledModels(): ModelState[];
   startDownload(modelId: string): Promise<ModelState>;
   pauseDownload?(modelId: string): void;
-  cancelDownload(modelId: string): Promise<void>;
+  cancelDownload(modelId: string): void;
   deleteModel(modelId: string): Promise<void>;
   markActive(modelId: string | null, loadingModelId?: string | null): void;
   getCatalog(): ModelDefinition[];
@@ -79,6 +101,40 @@ export interface ILlamaRuntime extends EventEmitter {
     assistantMessage: string,
   ): Promise<string | null>;
   stop(): Promise<void>;
+}
+
+export interface IImageRuntime extends EventEmitter {
+  initialize(): Promise<void>;
+  getModels(): ImageModelState[];
+  getRecommendedModel(): ImageModelDefinition;
+  deleteModel(modelId: string): Promise<void>;
+  generateImage(options: ImageGenerationOptions): Promise<GeneratedImage>;
+  getImagePath(imageId: string): string | null;
+  deleteImageFile(imageId: string): Promise<void>;
+  stop(): Promise<void>;
+}
+
+export interface IStorageManager extends EventEmitter {
+  initialize(): Promise<void>;
+  recordModelUsed(modelId: string): void;
+  getLastUsedAt(modelId: string): number | null;
+  getSummary(options?: { budgetGB?: number; autoCleanupEnabled?: boolean }): Promise<StorageSummary>;
+  runHygiene(options?: {
+    aggressive?: boolean;
+    budgetGB?: number;
+    autoCleanupEnabled?: boolean;
+    referencedImageIds?: ReadonlySet<string>;
+    protectedModelIds?: ReadonlySet<string>;
+  }): Promise<StorageCleanupResult>;
+  ensureSpaceForDownload(
+    requiredBytes: number,
+    options?: {
+      budgetGB?: number;
+      autoCleanupEnabled?: boolean;
+      referencedImageIds?: ReadonlySet<string>;
+      protectedModelIds?: ReadonlySet<string>;
+    },
+  ): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
 }
 
 export interface ISetupOrchestrator extends EventEmitter {
