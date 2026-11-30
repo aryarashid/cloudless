@@ -2007,10 +2007,19 @@ export interface ToolExecutionContext {
   /** Live memory setting. Checked when `remember` runs and again right before it writes. */
   isMemoryEnabled?: () => boolean;
   /**
-   * True when past-chat search needs the user's one-time approval first: the conversation has a
-   * linked folder, so an untrusted instruction file could be steering the model.
+   * True when past-chat search needs the user's one-time approval first: the conversation has
+   * untrusted context (linked folder/instructions, attachments, or fetched web/browser content).
    */
   pastChatsRequireApproval?: () => boolean;
+  /**
+   * True when outbound web requests (`web_fetch`, `web_search`) need the user's one-time approval
+   * first (defaults to `pastChatsRequireApproval`, plus any conversation that has read past chats).
+   */
+  webEgressRequiresApproval?: () => boolean;
+  /** Records that untrusted external web or browser content entered this conversation. */
+  onUntrustedContentLoaded?: () => void;
+  /** Records that cross-chat history was searched or read into this conversation. */
+  onPastChatsAccessed?: () => void;
   onMemoryUpdated?: (event: { action: "add" | "patch" | "remove"; entry: MemoryEntry; previousContent?: string }) => void;
   /** Searches other conversations (the current one is excluded by the caller). */
   searchPastChats?: (query: string, limit: number) => MessageSearchHit[];
@@ -2339,7 +2348,7 @@ async function executeAgentToolInner(
         // Never send a credential to the search engine, whatever steered the model to include one.
         const query = redactSecrets(str("query").trim()).text;
         if (!query) throw new Error("query is required.");
-        if (ctx.pastChatsRequireApproval?.()) {
+        if ((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.()) {
           const label = "Search the web";
           const allowed = await approve({
             toolName: call.name,
@@ -2352,6 +2361,7 @@ async function executeAgentToolInner(
           if (ctx.signal.aborted) throw new Error("Stopped.");
         }
         const results = await webRead((signal) => runWebSearch(query, num("maxResults") ?? 5, signal));
+        ctx.onUntrustedContentLoaded?.();
         return {
           ok: true,
           summary: `${results.length} result${results.length === 1 ? "" : "s"}`,
@@ -2370,7 +2380,7 @@ async function executeAgentToolInner(
         if (redactSecrets(url).redactedCount > 0) {
           throw new Error("Refused to fetch a URL that contains a secret or credential.");
         }
-        if (ctx.pastChatsRequireApproval?.()) {
+        if ((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.()) {
           const label = "Fetch web page";
           const allowed = await approve({
             toolName: call.name,
@@ -2384,6 +2394,7 @@ async function executeAgentToolInner(
         }
         // runWebFetch redacts the whole page before shortening it.
         const page = await webRead((signal) => runWebFetch(url, num("maxChars") ?? 10_000, signal));
+        ctx.onUntrustedContentLoaded?.();
         return {
           ok: true,
           summary: page.title ? page.title.slice(0, 60) : "Page loaded",
@@ -2487,12 +2498,15 @@ async function executeAgentToolInner(
           userInitiated: false,
           ...options,
         });
+        if (!html.trim() && url) ctx.onUntrustedContentLoaded?.();
         return previewOutcome(snapshot);
       }
 
       case "browser_snapshot": {
         const { controller, options } = await browser();
-        return previewOutcome(await controller.snapshot(options));
+        const snapshot = await controller.snapshot(options);
+        ctx.onUntrustedContentLoaded?.();
+        return previewOutcome(snapshot);
       }
 
       case "browser_click": {
@@ -2783,6 +2797,7 @@ async function executeAgentToolInner(
           }
           picked.sort((a, b) => a.index - b.index);
           const messages = picked.map((item) => item.entry);
+          ctx.onPastChatsAccessed?.();
           return { ok: true, summary: title.slice(0, 60), content: JSON.stringify({ ok: true, title, messages }) };
         }
         const limit = Math.min(Math.max(1, Math.floor(num("limit") ?? 5)), 10);
@@ -2790,6 +2805,7 @@ async function executeAgentToolInner(
         const hits = ctx.searchPastChats(query, limit).map((hit) => ({
           ...hit, conversationTitle: redactSecrets(hit.conversationTitle).text, snippet: redactSecrets(hit.snippet).text,
         }));
+        ctx.onPastChatsAccessed?.();
         return {
           ok: true,
           summary: `${hits.length} match${hits.length === 1 ? "" : "es"}`,

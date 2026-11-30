@@ -49,6 +49,8 @@ type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePrevie
   compaction?: StoredCompaction | null;
   memorySnapshot?: string | null;
   workflowSnapshot?: string | null;
+  untrustedContext?: boolean;
+  pastChatsAccessed?: boolean;
 };
 type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinned" | "workspacePath" | "ignoreInstructionFile">> & {
   /** Identity of the linked folder (path, device and inode). Cleared whenever the path changes without one. */
@@ -349,6 +351,8 @@ export class CloudlessDatabase {
           ["memory_snapshot", "TEXT"],
           ["workflow_snapshot", "TEXT"],
           ["ignore_instruction_file", "INTEGER NOT NULL DEFAULT 0"],
+          ["untrusted_context", "INTEGER NOT NULL DEFAULT 0"],
+          ["past_chats_accessed", "INTEGER NOT NULL DEFAULT 0"],
         ];
         for (const [name, type] of added) {
           if (!conversationColumns.has(name)) this.sqlite!.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type}`);
@@ -705,6 +709,41 @@ export class CloudlessDatabase {
       ...this.state,
       conversations: this.state.conversations.map((item) => item.id === id
         ? { ...item, memorySnapshot: memory, workflowSnapshot: workflows } : item),
+    });
+  }
+
+  /** Persisted provenance flags so cross-chat reads and web egress stay gated across turns and restarts. */
+  getConversationTaint(id: string): { untrustedContext: boolean; pastChatsAccessed: boolean } {
+    if (this.sqlite) {
+      const row = this.sqlite.prepare("SELECT untrusted_context, past_chats_accessed FROM conversations WHERE id = ?")
+        .get(id) as { untrusted_context?: number | null; past_chats_accessed?: number | null } | undefined;
+      return {
+        untrustedContext: Boolean(row?.untrusted_context),
+        pastChatsAccessed: Boolean(row?.past_chats_accessed),
+      };
+    }
+    const found = this.state.conversations.find((item) => item.id === id);
+    return {
+      untrustedContext: Boolean(found?.untrustedContext),
+      pastChatsAccessed: Boolean(found?.pastChatsAccessed),
+    };
+  }
+
+  /** Monotonically sets untrusted-context or past-chat-access provenance without touching updatedAt. */
+  markConversationTaint(id: string, patch: { untrustedContext?: boolean; pastChatsAccessed?: boolean }): void {
+    const current = this.getConversationTaint(id);
+    const nextUntrusted = current.untrustedContext || Boolean(patch.untrustedContext);
+    const nextPastChats = current.pastChatsAccessed || Boolean(patch.pastChatsAccessed);
+    if (nextUntrusted === current.untrustedContext && nextPastChats === current.pastChatsAccessed) return;
+    if (this.sqlite) {
+      this.sqlite.prepare("UPDATE conversations SET untrusted_context = ?, past_chats_accessed = ? WHERE id = ?")
+        .run(Number(nextUntrusted), Number(nextPastChats), id);
+      return;
+    }
+    this.writeJson({
+      ...this.state,
+      conversations: this.state.conversations.map((item) => item.id === id
+        ? { ...item, untrustedContext: nextUntrusted, pastChatsAccessed: nextPastChats } : item),
     });
   }
 

@@ -1486,10 +1486,26 @@ export function createApiServer({
         // Re-read on every remember call and again right before it writes.
         isMemoryEnabled: () => db.getSettings().memoryEnabled !== false,
         onMemoryUpdated: (event) => send({ type: "memory_updated", ...event }),
-        // A linked folder's instruction file is untrusted, so with one in play every search or
-        // read of other conversations needs the user's one-time approval.
+        // Untrusted content (linked folder/instructions, attachments, or fetched web/browser data)
+        // requires one-time user approval for any cross-chat read or subsequent outbound web egress.
+        // Reading past chats also gates subsequent outbound web egress in that conversation.
         pastChatsRequireApproval: () =>
-          projectInstructionsLoaded || Boolean(db.getConversation(id)?.workspacePath),
+          projectInstructionsLoaded ||
+          Boolean(db.getConversation(id)?.workspacePath) ||
+          savedMessages.some((message) => Boolean(message.attachments?.length)) ||
+          db.getConversationTaint(id).untrustedContext,
+        webEgressRequiresApproval: () => {
+          const taint = db.getConversationTaint(id);
+          return (
+            projectInstructionsLoaded ||
+            Boolean(db.getConversation(id)?.workspacePath) ||
+            savedMessages.some((message) => Boolean(message.attachments?.length)) ||
+            taint.untrustedContext ||
+            taint.pastChatsAccessed
+          );
+        },
+        onUntrustedContentLoaded: () => db.markConversationTaint(id, { untrustedContext: true }),
+        onPastChatsAccessed: () => db.markConversationTaint(id, { pastChatsAccessed: true }),
         searchPastChats: (query, limit) => db.searchMessages(query, { excludeConversationId: id, limit }),
         readPastChat: (conversationId, messageId) => db.getMessageWindow(conversationId, messageId, 3),
         findWorkflow: (name) => db.findWorkflowByName(name),
