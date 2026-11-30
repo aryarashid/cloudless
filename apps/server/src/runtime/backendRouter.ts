@@ -91,6 +91,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
   /** Models MLX failed to load this session; they go straight to llama.cpp. */
   private readonly mlxFailed = new Map<string, string>();
   private lastFallback: { modelId: string; reason: string } | null = null;
+  private stopEpoch = 0;
   private detectPromise: Promise<void> | null = null;
   private lastModelState = { activeModelId: null as string | null, loadingModelId: null as string | null };
 
@@ -179,22 +180,28 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
   }
 
   async ensureModelLoaded(modelId: string, modelPath: string, contextLength: number, signal?: AbortSignal): Promise<void> {
+    const epoch = this.stopEpoch;
     await this.ensureDetected();
+    if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
     if (this.shouldUseMlx(modelId)) {
       try {
         await this.releaseLlama();
+        if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
         if (signal) await this.mlx.ensureModelLoaded(modelId, contextLength, signal);
         else await this.mlx.ensureModelLoaded(modelId, contextLength);
         this.lastEngine = "mlx";
         this.emitAcceleration();
         return;
       } catch (error) {
-        if (signal?.aborted) throw error;
+        if (signal?.aborted || epoch !== this.stopEpoch) throw error;
         this.noteMlxFailure(modelId, error);
         await this.mlx.stop().catch(() => undefined);
+        if (signal?.aborted || epoch !== this.stopEpoch) throw error;
       }
     }
+    if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
     await this.releaseMlx();
+    if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
     if (signal) await this.llama.ensureModelLoaded(modelId, modelPath, contextLength, signal);
     else await this.llama.ensureModelLoaded(modelId, modelPath, contextLength);
     this.lastEngine = "llama";
@@ -205,8 +212,10 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     options: StreamCompletionOptions,
     onChunk: (chunk: StreamChunk) => void,
   ): Promise<StreamCompletionResult> {
+    const epoch = this.stopEpoch;
     if (options.signal?.aborted) return abortedResult();
     await this.ensureDetected();
+    if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
 
     // Fire loading/ready once, even when a failed MLX load hands over to llama.cpp.
     let loadingSent = false;
@@ -229,6 +238,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
       let streamed = false;
       try {
         await this.releaseLlama();
+        if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
         // MLX calls onModelReady only after its load succeeds, so a failed load never reports ready.
         const result = await this.mlx.streamChatCompletion(routed, (chunk) => {
           streamed = true;
@@ -240,15 +250,15 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
       } catch (error) {
         // A reply already under way can't be replayed through another engine.
         if (streamed) throw error;
-        if (options.signal?.aborted) return abortedResult();
+        if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
         this.noteMlxFailure(options.modelId, error);
         await this.mlx.stop().catch(() => undefined);
-        if (options.signal?.aborted) return abortedResult();
+        if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
       }
     }
 
     await this.releaseMlx();
-    if (options.signal?.aborted) return abortedResult();
+    if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
     const result = await this.llama.streamChatCompletion(routed, onChunk);
     this.lastEngine = "llama";
     this.emitAcceleration();
@@ -267,6 +277,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
   }
 
   async stop(): Promise<void> {
+    this.stopEpoch += 1;
     await Promise.all([this.llama.stop(), this.mlx.stop()]);
   }
 

@@ -16,6 +16,7 @@ import type {
 import { effectiveContextLength } from "../hardware/profiler.js";
 import {
   getModelDefinition,
+  getMlxFilesForModel,
   getMlxRepoForModel,
   getMlxRevisionForModel,
   getMlxSizeBytesForModel,
@@ -49,27 +50,38 @@ const SERVER_BOOTSTRAP =
   "import sys; sys.argv[0] = 'mlx_lm.server'; from mlx_lm.server import main; main()";
 /**
  * Resolves an immutable 40-char Hugging Face snapshot into HF_HOME before mlx_lm.server loads it.
- * Checks offline cache first, but only accepts a local snapshot when config.json, tokenizer files,
- * and every weight file (all shards referenced by model.safetensors.index.json, or a non-empty
- * *.safetensors/*.npz file) are present on disk so interrupted downloads always recover cleanly.
+ * Checks offline cache first, validating every pinned required file (passed as JSON in argv[3], or
+ * strict structural fallback checking config.json, tokenizer vocabulary, and complete shards) both
+ * before accepting local_files_only=True AND after online snapshot_download().
  */
 export const PINNED_SNAPSHOT_BOOTSTRAP = [
-  "import glob, json, os, sys",
+  "import glob, json, os, re, sys",
   "from huggingface_hub import snapshot_download",
   "repo, rev = sys.argv[1], sys.argv[2]",
+  "required = json.loads(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else []",
   "def _nonempty(p): return os.path.isfile(p) and os.path.getsize(p) > 0",
   "def _complete(snap):",
-  "    if not snap or not _nonempty(os.path.join(snap, 'config.json')): return False",
-  "    if not any(_nonempty(os.path.join(snap, t)) for t in ('tokenizer.json', 'tokenizer.model', 'tokenizer_config.json')): return False",
+  "    if not snap or not os.path.isdir(snap): return False",
+  "    if required:",
+  "        return all(_nonempty(os.path.join(snap, rel)) for rel in required)",
+  "    if not _nonempty(os.path.join(snap, 'config.json')): return False",
+  "    if not any(_nonempty(os.path.join(snap, t)) for t in ('tokenizer.json', 'tokenizer.model', 'vocab.json')): return False",
   "    idx = os.path.join(snap, 'model.safetensors.index.json')",
   "    if os.path.isfile(idx):",
   "        try:",
-  "            wm = json.load(open(idx, 'r', encoding='utf-8')).get('weight_map') or {}",
+  "            with open(idx, 'r', encoding='utf-8') as f:",
+  "                wm = json.load(f).get('weight_map') or {}",
   "            shards = set(wm.values())",
   "            return bool(shards) and all(_nonempty(os.path.join(snap, s)) for s in shards)",
   "        except Exception:",
   "            return False",
   "    weights = glob.glob(os.path.join(snap, '*.safetensors')) + glob.glob(os.path.join(snap, '*.npz'))",
+  "    if not weights: return False",
+  "    for w in weights:",
+  "        m = re.search(r'-(\\d+)-of-(\\d+)\\.(?:safetensors|npz)$', os.path.basename(w))",
+  "        if m:",
+  "            # Sharded weights require model.safetensors.index.json and every numbered shard.",
+  "            return False",
   "    return any(_nonempty(w) for w in weights)",
   "local = None",
   "try:",
@@ -77,7 +89,10 @@ export const PINNED_SNAPSHOT_BOOTSTRAP = [
   "    if _complete(cand): local = cand",
   "except Exception:",
   "    local = None",
-  "print(local if local else snapshot_download(repo_id=repo, revision=rev))",
+  "out = local if local else snapshot_download(repo_id=repo, revision=rev)",
+  "if not _complete(out):",
+  "    raise RuntimeError('Incomplete MLX snapshot: missing required model files')",
+  "print(out)",
 ].join("\n");
 /** Pinned mlx-lm release installed into Cloudless's managed venv. */
 const PINNED_MLX_LM_SPEC = "mlx-lm==0.32.2";
@@ -499,7 +514,15 @@ export class MlxRuntime extends EventEmitter {
           throw new Error("Could not find Python for the installed Apple MLX runtime to resolve pinned weights.");
         }
         try {
-          const snapshotPath = await this.resolvePinnedSnapshot(python, repo, revision, childEnv, effectiveSignal);
+          const requiredFiles = getMlxFilesForModel(modelId) ?? [];
+          const snapshotPath = await this.resolvePinnedSnapshot(
+            python,
+            repo,
+            revision,
+            requiredFiles,
+            childEnv,
+            effectiveSignal,
+          );
           if (snapshotPath) modelTarget = snapshotPath;
         } catch (error) {
           this.setModelState(null, null);
@@ -607,12 +630,13 @@ export class MlxRuntime extends EventEmitter {
     python: { cmd: string; args: string[] },
     repo: string,
     revision: string,
+    requiredFiles: readonly string[],
     env: NodeJS.ProcessEnv,
     signal?: AbortSignal,
   ): Promise<string> {
     const output = await runCancellableOutput(
       python.cmd,
-      [...python.args, "-c", PINNED_SNAPSHOT_BOOTSTRAP, repo, revision],
+      [...python.args, "-c", PINNED_SNAPSHOT_BOOTSTRAP, repo, revision, JSON.stringify(requiredFiles)],
       env,
       signal,
       this.loadTimeoutMs,

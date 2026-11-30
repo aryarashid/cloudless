@@ -623,7 +623,7 @@ describe("MLX pinned snapshot helpers", () => {
         runtimeDir: path.join(dataDir, "runtime"),
         logsDir: path.join(dataDir, "logs"),
       };
-      const runtime = new MlxRuntime(testPaths, hardware());
+      const runtime = new MlxRuntime(testPaths, hardware(), { platform: "darwin", arch: "arm64" });
       const mlxSize = getMlxSizeBytesForModel("qwen3.5-0.8b")!;
       expect(mlxSize).toBe(652029391); // > 550 MB budget boundary even though GGUF is 532 MB
       const budgetRemaining = 550 * 1024 * 1024;
@@ -646,73 +646,99 @@ describe("MLX pinned snapshot helpers", () => {
     }
   });
 
-  it("rejects incomplete offline MLX snapshots (config.json only) and accepts complete caches offline", async () => {
+  it("rejects incomplete offline and online MLX snapshots (missing shard, missing tokenizer vocab, config-only) and accepts complete caches offline", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-snap-"));
     try {
       const stubPkg = path.join(dir, "stub");
       const snapDir = path.join(dir, "snap");
+      const completeDir = path.join(dir, "complete");
       await mkdir(stubPkg, { recursive: true });
       await mkdir(snapDir, { recursive: true });
+      await mkdir(completeDir, { recursive: true });
 
-      // Stub huggingface_hub: records whether online snapshot_download was called.
+      const requiredFiles = [
+        "config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "model.safetensors.index.json",
+        "model-00001-of-00002.safetensors",
+        "model-00002-of-00002.safetensors",
+      ];
+      for (const rel of requiredFiles) {
+        await writeFile(
+          path.join(completeDir, rel),
+          rel === "model.safetensors.index.json"
+            ? JSON.stringify({ weight_map: { a: "model-00001-of-00002.safetensors", b: "model-00002-of-00002.safetensors" } })
+            : "{}",
+        );
+      }
+
+      // Stub huggingface_hub: offline returns TEST_LOCAL_DIR, online records marker and returns TEST_ONLINE_DIR.
       await writeFile(
         path.join(stubPkg, "huggingface_hub.py"),
         [
           "import os",
           "def snapshot_download(repo_id, revision=None, local_files_only=False):",
-          "    snap = os.environ['TEST_SNAP_DIR']",
           "    if local_files_only:",
-          "        return snap",
+          "        return os.environ['TEST_LOCAL_DIR']",
           "    open(os.environ['TEST_ONLINE_MARKER'], 'w').write('online')",
-          "    return snap",
+          "    return os.environ['TEST_ONLINE_DIR']",
         ].join("\n"),
       );
 
-      // 1. Interrupted snapshot with config.json only -> MUST fall through to online download.
-      await writeFile(path.join(snapDir, "config.json"), "{}");
-      const marker1 = path.join(dir, "online-1");
-      await execFileAsync("python3", ["-c", PINNED_SNAPSHOT_BOOTSTRAP, "mlx-community/test", "a".repeat(40)], {
-        env: { ...process.env, PYTHONPATH: stubPkg, TEST_SNAP_DIR: snapDir, TEST_ONLINE_MARKER: marker1 },
-      });
-      await expect(realpath(marker1)).resolves.toBeTruthy();
+      const runBootstrap = (localDir: string, onlineDir: string, marker: string, reqJson: string) =>
+        execFileAsync("python3", ["-c", PINNED_SNAPSHOT_BOOTSTRAP, "mlx-community/test", "a".repeat(40), reqJson], {
+          env: {
+            ...process.env,
+            PYTHONPATH: stubPkg,
+            TEST_LOCAL_DIR: localDir,
+            TEST_ONLINE_DIR: onlineDir,
+            TEST_ONLINE_MARKER: marker,
+          },
+        });
 
-      // 2. Complete single-file cache -> MUST succeed offline without calling online download.
-      await writeFile(path.join(snapDir, "tokenizer_config.json"), "{}");
-      await writeFile(path.join(snapDir, "model.safetensors"), Buffer.alloc(64));
-      const marker2 = path.join(dir, "online-2");
-      const { stdout } = await execFileAsync(
-        "python3",
-        ["-c", PINNED_SNAPSHOT_BOOTSTRAP, "mlx-community/test", "a".repeat(40)],
-        { env: { ...process.env, PYTHONPATH: stubPkg, TEST_SNAP_DIR: snapDir, TEST_ONLINE_MARKER: marker2 } },
-      );
-      expect(stdout.trim()).toBe(snapDir);
-      await expect(realpath(marker2)).rejects.toThrow();
+      // 1. Interrupted cache with only model-00001-of-00002.safetensors (missing index + shard 2) -> falls through to online!
+      const partialShardDir = path.join(dir, "partial-shard");
+      await mkdir(partialShardDir, { recursive: true });
+      await writeFile(path.join(partialShardDir, "config.json"), "{}");
+      await writeFile(path.join(partialShardDir, "tokenizer.json"), "{}");
+      await writeFile(path.join(partialShardDir, "model-00001-of-00002.safetensors"), Buffer.alloc(32));
+      const markerShard = path.join(dir, "online-shard");
+      await runBootstrap(partialShardDir, completeDir, markerShard, JSON.stringify(requiredFiles));
+      await expect(realpath(markerShard)).resolves.toBeTruthy();
 
-      // 3. Sharded index missing one shard -> MUST fall through to online download.
-      await writeFile(
-        path.join(snapDir, "model.safetensors.index.json"),
-        JSON.stringify({ weight_map: { a: "shard-1.safetensors", b: "shard-2.safetensors" } }),
-      );
-      await writeFile(path.join(snapDir, "shard-1.safetensors"), Buffer.alloc(16));
-      const marker3 = path.join(dir, "online-3");
-      await execFileAsync("python3", ["-c", PINNED_SNAPSHOT_BOOTSTRAP, "mlx-community/test", "a".repeat(40)], {
-        env: { ...process.env, PYTHONPATH: stubPkg, TEST_SNAP_DIR: snapDir, TEST_ONLINE_MARKER: marker3 },
-      });
-      await expect(realpath(marker3)).resolves.toBeTruthy();
+      // 1b. Same partial-shard cache even without explicit requiredFiles list -> structural fallback also rejects numbered shard without index!
+      const markerShardFallback = path.join(dir, "online-shard-fb");
+      await runBootstrap(partialShardDir, completeDir, markerShardFallback, "[]");
+      await expect(realpath(markerShardFallback)).resolves.toBeTruthy();
 
-      // 4. All shards present -> succeeds offline.
-      await writeFile(path.join(snapDir, "shard-2.safetensors"), Buffer.alloc(16));
-      const marker4 = path.join(dir, "online-4");
-      await execFileAsync("python3", ["-c", PINNED_SNAPSHOT_BOOTSTRAP, "mlx-community/test", "a".repeat(40)], {
-        env: { ...process.env, PYTHONPATH: stubPkg, TEST_SNAP_DIR: snapDir, TEST_ONLINE_MARKER: marker4 },
-      });
-      await expect(realpath(marker4)).rejects.toThrow();
+      // 2. Partial cache with tokenizer_config.json + weights but NO tokenizer.json/vocab -> falls through to online!
+      const partialTokDir = path.join(dir, "partial-tok");
+      await mkdir(partialTokDir, { recursive: true });
+      await writeFile(path.join(partialTokDir, "config.json"), "{}");
+      await writeFile(path.join(partialTokDir, "tokenizer_config.json"), "{}");
+      await writeFile(path.join(partialTokDir, "model.safetensors"), Buffer.alloc(64));
+      const markerTok = path.join(dir, "online-tok");
+      await runBootstrap(partialTokDir, completeDir, markerTok, "[]");
+      await expect(realpath(markerTok)).resolves.toBeTruthy();
+
+      // 3. Even after online fallback, an incomplete snapshot MUST fail rather than returning a broken directory.
+      const markerBrokenOnline = path.join(dir, "online-broken");
+      await expect(
+        runBootstrap(partialTokDir, partialTokDir, markerBrokenOnline, JSON.stringify(requiredFiles)),
+      ).rejects.toThrow(/Incomplete MLX snapshot/);
+
+      // 4. Complete cache with all pinned required files -> succeeds offline without touching online download!
+      const markerComplete = path.join(dir, "online-complete");
+      const { stdout } = await runBootstrap(completeDir, completeDir, markerComplete, JSON.stringify(requiredFiles));
+      expect(stdout.trim()).toBe(completeDir);
+      await expect(realpath(markerComplete)).rejects.toThrow();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it("cancels an active manual MLX snapshot subprocess in stop() before it can complete", async () => {
+  it("cancels an active manual MLX snapshot subprocess in router.stop() without falling back to llama.cpp", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-stop-"));
     const prevEnv = process.env.CLOUDLESS_MLX_PYTHON;
     try {
@@ -740,8 +766,12 @@ describe("MLX pinned snapshot helpers", () => {
         runtimeDir: path.join(dir, "runtime"),
         logsDir: path.join(dir, "logs"),
       };
-      const runtime = new MlxRuntime(testPaths, hardware());
-      const loadPromise = runtime.ensureModelLoaded("qwen3.5-0.8b", 4096);
+      const hw = hardware();
+      const llama = new FakeLlama();
+      const mlx = new MlxRuntime(testPaths, hw, { platform: "darwin", arch: "arm64" });
+      const router = new AdaptiveInferenceRouter(testPaths, hw, { llama, mlx });
+
+      const loadPromise = router.ensureModelLoaded("qwen3.5-0.8b", "/models/qwen.gguf", 4096);
       loadPromise.catch(() => undefined);
 
       // Wait until the snapshot subprocess is definitely running.
@@ -753,9 +783,11 @@ describe("MLX pinned snapshot helpers", () => {
       await expect(realpath(startedMarker)).resolves.toBeTruthy();
 
       const t0 = Date.now();
-      await runtime.stop();
+      await router.stop();
       expect(Date.now() - t0).toBeLessThan(2500);
       await expect(loadPromise).rejects.toThrow(/stopped/i);
+      // Stopping the router must NEVER fall back to llama.cpp or mark MLX as failed.
+      expect(llama.ensureModelLoaded).not.toHaveBeenCalled();
 
       // Give a moment to confirm the terminated subprocess never writes finishedMarker.
       await new Promise((r) => setTimeout(r, 250));

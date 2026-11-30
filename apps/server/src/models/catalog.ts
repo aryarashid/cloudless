@@ -141,7 +141,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     specialty: "reasoning",
     tagline: "Dedicated step-by-step math and logic on 12–16 GB laptops.",
     description:
-      "DeepSeek's R1-0528 reasoning model distilled into a compact 8B footprint. Optional specialist: once installed, Auto routes math, proofs, and multi-step logic here.",
+      "DeepSeek's R1-0528 reasoning model distilled into a compact 8B footprint. Optional specialist: once installed on 12–16 GB machines, Auto routes math, proofs, and multi-step logic here.",
     supportsReasoning: true,
     contextLength: 131072,
     parameterLabel: "8B",
@@ -465,6 +465,25 @@ export const MLX_MODEL_BYTES: Readonly<Record<string, number>> = Object.freeze({
   "qwen3.5-35b-a3b": 20418624545,
 });
 
+/** Required non-empty files at each pinned MLX revision above (verified live via Hugging Face tree API, 2026-11-29). */
+export const MLX_MODEL_FILES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  "qwen3.5-0.8b": ["config.json", "model.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"],
+  "qwen3.5-2b": ["config.json", "model.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"],
+  "gemma4-e2b": ["config.json", "generation_config.json", "model.safetensors", "model.safetensors.index.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json"],
+  "qwen3.5-4b": ["config.json", "model.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"],
+  "gemma4-e4b": ["config.json", "generation_config.json", "model.safetensors", "model.safetensors.index.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json"],
+  "deepseek-r1-8b": ["config.json", "model.safetensors", "model.safetensors.index.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"],
+  "qwen3.5-9b": ["config.json", "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"],
+  "gemma4-12b": ["config.json", "generation_config.json", "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors", "model.safetensors.index.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json"],
+  "gpt-oss-20b": ["config.json", "generation_config.json", "model-00001-of-00003.safetensors", "model-00002-of-00003.safetensors", "model-00003-of-00003.safetensors", "model.safetensors.index.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"],
+  "devstral-small-2507": ["config.json", "generation_config.json", "model-00001-of-00003.safetensors", "model-00002-of-00003.safetensors", "model-00003-of-00003.safetensors", "model.safetensors.index.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"],
+  "inkling-2-mini": ["config.json", "generation_config.json", "model-00001-of-00004.safetensors", "model-00002-of-00004.safetensors", "model-00003-of-00004.safetensors", "model-00004-of-00004.safetensors", "model.safetensors.index.json", "tokenizer.json", "tokenizer_config.json"],
+  "gemma4-26b-a4b": ["config.json", "generation_config.json", "model-00001-of-00003.safetensors", "model-00002-of-00003.safetensors", "model-00003-of-00003.safetensors", "model.safetensors.index.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json"],
+  "qwen3.8-27b": ["config.json", "generation_config.json", "model-00001-of-00003.safetensors", "model-00002-of-00003.safetensors", "model-00003-of-00003.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"],
+  "gemma4-31b": ["config.json", "generation_config.json", "model-00001-of-00004.safetensors", "model-00002-of-00004.safetensors", "model-00003-of-00004.safetensors", "model-00004-of-00004.safetensors", "model.safetensors.index.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json"],
+  "qwen3.5-35b-a3b": ["config.json", "generation_config.json", "model-00001-of-00004.safetensors", "model-00002-of-00004.safetensors", "model-00003-of-00004.safetensors", "model-00004-of-00004.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"],
+});
+
 export function getMlxRepoForModel(modelId: string): string | null {
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_MAP, modelId) ? MLX_MODEL_MAP[modelId]! : null;
 }
@@ -475,4 +494,8 @@ export function getMlxRevisionForModel(modelId: string): string | null {
 
 export function getMlxSizeBytesForModel(modelId: string): number | null {
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_BYTES, modelId) ? MLX_MODEL_BYTES[modelId]! : null;
+}
+
+export function getMlxFilesForModel(modelId: string): readonly string[] | null {
+  return Object.prototype.hasOwnProperty.call(MLX_MODEL_FILES, modelId) ? MLX_MODEL_FILES[modelId]! : null;
 }

@@ -7,10 +7,12 @@ import type { HardwareProfile } from "@cloudless/shared";
 import type { CloudlessPaths, IModelManager } from "../engineTypes.js";
 import { classifyHardwareTier } from "../hardware/profiler.js";
 import {
+  getMlxFilesForModel,
   getMlxRepoForModel,
   getMlxRevisionForModel,
   getMlxSizeBytesForModel,
   MLX_MODEL_BYTES,
+  MLX_MODEL_FILES,
   MLX_MODEL_MAP,
   MLX_MODEL_REVISIONS,
   MODEL_CATALOG,
@@ -112,10 +114,13 @@ describe("model catalog", () => {
       expect(Number.isSafeInteger(MLX_MODEL_BYTES[id]), id).toBe(true);
       expect(MLX_MODEL_BYTES[id], id).toBeGreaterThan(0);
       expect(getMlxSizeBytesForModel(id), id).toBe(MLX_MODEL_BYTES[id]);
+      expect(MLX_MODEL_FILES[id]!.length, id).toBeGreaterThanOrEqual(4);
+      expect(getMlxFilesForModel(id), id).toBe(MLX_MODEL_FILES[id]);
     }
     expect(Object.keys(MLX_MODEL_MAP).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
     expect(Object.keys(MLX_MODEL_REVISIONS).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
     expect(Object.keys(MLX_MODEL_BYTES).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
+    expect(Object.keys(MLX_MODEL_FILES).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
     expect(MODEL_CATALOG.find((m) => m.id === "gemma4-26b-a4b")!.quantization).toBe("UD-Q4_K_M");
     expect(MODEL_CATALOG.find((m) => m.id === "inkling-2-mini")!.quantization).toBe("UD-Q4_K_M");
     expect(new Set(MODEL_CATALOG.map((m) => m.shortName)).size).toBe(MODEL_CATALOG.length);
