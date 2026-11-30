@@ -1,0 +1,569 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3119D7A45BA0FC808F54ACDE /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A6FD5419BAFB9C3F4D32234 /* SettingsView.swift */; };
+		426723E1EBCC56F7B4155683 /* ModelDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E602655A72208A0B972E9F6 /* ModelDownloader.swift */; };
+		4E790129854BAE222894950E /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0823344DBC7B47093DD27B20 /* Theme.swift */; };
+		4F749EBC477DB1F6A0FD643A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 462D4056CF84C59F74DEA101 /* Assets.xcassets */; };
+		53798B90C5ECC37D7C4D457D /* MobileCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D14DDD98F6ADA14EFEC101AD /* MobileCatalog.swift */; };
+		74E47B4FB2889FF899692E9E /* CloudlessApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9114C381E5EC610A49D522A4 /* CloudlessApp.swift */; };
+		8C7572753098D5FD0B3B50A0 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6F1BB402995AB79839CEDEAB /* PrivacyInfo.xcprivacy */; };
+		8F807169189879B94B5DF81B /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 758057F6993D20F6BA36AA8D /* ChatStore.swift */; };
+		A27A3F2522E931DBED028821 /* LlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31306376BD9F319FEFDCE6C /* LlamaEngine.swift */; };
+		B4E5FA66E4FDC57B75F2B522 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5834DC7F3FAA43DC024CA7 /* ChatView.swift */; };
+		CB0DAAC5B93F7E0225A2304E /* CloudlessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA611F3039895DAA91253BF9 /* CloudlessTests.swift */; };
+		E6DE898DF9326ECA6D20898E /* CloudlessViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BAEBC43CCE0E08F18E7B9FC /* CloudlessViewModel.swift */; };
+		E827C9A4EB8C71B86408A7EA /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E9FDCD635ED27035D3F99F /* ChatModels.swift */; };
+		F266E15036B4E2F089146C12 /* CloudlessChartView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B1385F17EC40D404EB43F8 /* CloudlessChartView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		65A77F393655C40B6ADF567B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 415B290E2BB5316265AB2649 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F4EE8C4FCAE904BF41B71892;
+			remoteInfo = Cloudless;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		0823344DBC7B47093DD27B20 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		0F5834DC7F3FAA43DC024CA7 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
+		3A6FD5419BAFB9C3F4D32234 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		3DE17E7618CCAA8AD6AE35BD /* CloudlessTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CloudlessTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		462D4056CF84C59F74DEA101 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		6BAEBC43CCE0E08F18E7B9FC /* CloudlessViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessViewModel.swift; sourceTree = "<group>"; };
+		6F1BB402995AB79839CEDEAB /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		758057F6993D20F6BA36AA8D /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
+		78E9FDCD635ED27035D3F99F /* ChatModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatModels.swift; sourceTree = "<group>"; };
+		7E602655A72208A0B972E9F6 /* ModelDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelDownloader.swift; sourceTree = "<group>"; };
+		9114C381E5EC610A49D522A4 /* CloudlessApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessApp.swift; sourceTree = "<group>"; };
+		96B1385F17EC40D404EB43F8 /* CloudlessChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessChartView.swift; sourceTree = "<group>"; };
+		B34CC0A460B1ECB54DA05C7A /* Cloudless.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Cloudless.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D14DDD98F6ADA14EFEC101AD /* MobileCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCatalog.swift; sourceTree = "<group>"; };
+		F0CAA2D446D9145DB544891D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		F31306376BD9F319FEFDCE6C /* LlamaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaEngine.swift; sourceTree = "<group>"; };
+		FA611F3039895DAA91253BF9 /* CloudlessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessTests.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		1559E739819106E50B93A226 /* Cloudless */ = {
+			isa = PBXGroup;
+			children = (
+				F0CAA2D446D9145DB544891D /* Info.plist */,
+				FE078FFE9BE7F544C1943B0D /* App */,
+				52E7BFCFD305737FEEECEDAA /* Engine */,
+				98552F5D0F03E21C40220603 /* Models */,
+				4E6ACFD7B10F2F34BCFCEBE3 /* Resources */,
+				5E59AC0A1E07C7C8106351A6 /* Storage */,
+				9B61E96D882348EDC510A2CA /* Views */,
+			);
+			path = Cloudless;
+			sourceTree = "<group>";
+		};
+		25DAEF68E3B0768E44A54EB5 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B34CC0A460B1ECB54DA05C7A /* Cloudless.app */,
+				3DE17E7618CCAA8AD6AE35BD /* CloudlessTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		4E6ACFD7B10F2F34BCFCEBE3 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				462D4056CF84C59F74DEA101 /* Assets.xcassets */,
+				6F1BB402995AB79839CEDEAB /* PrivacyInfo.xcprivacy */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		52E7BFCFD305737FEEECEDAA /* Engine */ = {
+			isa = PBXGroup;
+			children = (
+				F31306376BD9F319FEFDCE6C /* LlamaEngine.swift */,
+				7E602655A72208A0B972E9F6 /* ModelDownloader.swift */,
+			);
+			path = Engine;
+			sourceTree = "<group>";
+		};
+		5E59AC0A1E07C7C8106351A6 /* Storage */ = {
+			isa = PBXGroup;
+			children = (
+				758057F6993D20F6BA36AA8D /* ChatStore.swift */,
+			);
+			path = Storage;
+			sourceTree = "<group>";
+		};
+		745426D8ADCFC1E3F4F5DB18 = {
+			isa = PBXGroup;
+			children = (
+				1559E739819106E50B93A226 /* Cloudless */,
+				F74A833A82467E0B36A3CE8C /* CloudlessTests */,
+				25DAEF68E3B0768E44A54EB5 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		98552F5D0F03E21C40220603 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				78E9FDCD635ED27035D3F99F /* ChatModels.swift */,
+				D14DDD98F6ADA14EFEC101AD /* MobileCatalog.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		9B61E96D882348EDC510A2CA /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				0F5834DC7F3FAA43DC024CA7 /* ChatView.swift */,
+				96B1385F17EC40D404EB43F8 /* CloudlessChartView.swift */,
+				3A6FD5419BAFB9C3F4D32234 /* SettingsView.swift */,
+				0823344DBC7B47093DD27B20 /* Theme.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		F74A833A82467E0B36A3CE8C /* CloudlessTests */ = {
+			isa = PBXGroup;
+			children = (
+				FA611F3039895DAA91253BF9 /* CloudlessTests.swift */,
+			);
+			path = CloudlessTests;
+			sourceTree = "<group>";
+		};
+		FE078FFE9BE7F544C1943B0D /* App */ = {
+			isa = PBXGroup;
+			children = (
+				9114C381E5EC610A49D522A4 /* CloudlessApp.swift */,
+				6BAEBC43CCE0E08F18E7B9FC /* CloudlessViewModel.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		7528CBD4C92CF61DEE814956 /* CloudlessTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 420894D19E8CF18091E3F4D5 /* Build configuration list for PBXNativeTarget "CloudlessTests" */;
+			buildPhases = (
+				A689945FAC170CA251B86E7E /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				4405A0836B7896B6B19756D4 /* PBXTargetDependency */,
+			);
+			name = CloudlessTests;
+			packageProductDependencies = (
+			);
+			productName = CloudlessTests;
+			productReference = 3DE17E7618CCAA8AD6AE35BD /* CloudlessTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		F4EE8C4FCAE904BF41B71892 /* Cloudless */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0CE891CD859CC5D065AD5D03 /* Build configuration list for PBXNativeTarget "Cloudless" */;
+			buildPhases = (
+				58C364F793EA6ED437E5B002 /* Sources */,
+				F39E7905914C320807295BD8 /* Embed llama.framework (device) */,
+				2D971BCB88F3F210915EED50 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Cloudless;
+			packageProductDependencies = (
+			);
+			productName = Cloudless;
+			productReference = B34CC0A460B1ECB54DA05C7A /* Cloudless.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		415B290E2BB5316265AB2649 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					7528CBD4C92CF61DEE814956 = {
+						DevelopmentTeam = N2UQ9LCAR6;
+						ProvisioningStyle = Automatic;
+					};
+					F4EE8C4FCAE904BF41B71892 = {
+						DevelopmentTeam = N2UQ9LCAR6;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = F0DBED6415F6894940F8BACC /* Build configuration list for PBXProject "Cloudless" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 745426D8ADCFC1E3F4F5DB18;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 25DAEF68E3B0768E44A54EB5 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				F4EE8C4FCAE904BF41B71892 /* Cloudless */,
+				7528CBD4C92CF61DEE814956 /* CloudlessTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		2D971BCB88F3F210915EED50 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4F749EBC477DB1F6A0FD643A /* Assets.xcassets in Resources */,
+				8C7572753098D5FD0B3B50A0 /* PrivacyInfo.xcprivacy in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		F39E7905914C320807295BD8 /* Embed llama.framework (device) */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Embed llama.framework (device)";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "sh \"$SRCROOT/scripts/embed-llama-framework.sh\"";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		58C364F793EA6ED437E5B002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E827C9A4EB8C71B86408A7EA /* ChatModels.swift in Sources */,
+				8F807169189879B94B5DF81B /* ChatStore.swift in Sources */,
+				B4E5FA66E4FDC57B75F2B522 /* ChatView.swift in Sources */,
+				74E47B4FB2889FF899692E9E /* CloudlessApp.swift in Sources */,
+				F266E15036B4E2F089146C12 /* CloudlessChartView.swift in Sources */,
+				E6DE898DF9326ECA6D20898E /* CloudlessViewModel.swift in Sources */,
+				A27A3F2522E931DBED028821 /* LlamaEngine.swift in Sources */,
+				53798B90C5ECC37D7C4D457D /* MobileCatalog.swift in Sources */,
+				426723E1EBCC56F7B4155683 /* ModelDownloader.swift in Sources */,
+				3119D7A45BA0FC808F54ACDE /* SettingsView.swift in Sources */,
+				4E790129854BAE222894950E /* Theme.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A689945FAC170CA251B86E7E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CB0DAAC5B93F7E0225A2304E /* CloudlessTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		4405A0836B7896B6B19756D4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = F4EE8C4FCAE904BF41B71892 /* Cloudless */;
+			targetProxy = 65A77F393655C40B6ADF567B /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		58BD080827355FBDA17F3B45 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = N2UQ9LCAR6;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ai.cloudless.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Cloudless.app/Cloudless";
+			};
+			name = Debug;
+		};
+		742C75D8F6657B5B2476AD84 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_PREVIEWS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		95BFF0126C8313FF099FAD3C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = N2UQ9LCAR6;
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(SRCROOT)/Frameworks/llama.xcframework/ios-arm64",
+				);
+				INFOPLIST_FILE = Cloudless/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LD_RUNPATH_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"-framework",
+					llama,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ai.cloudless.ios;
+				PRODUCT_NAME = Cloudless;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		DB60D5C6D8CA40EBC3C83870 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = N2UQ9LCAR6;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ai.cloudless.ios.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Cloudless.app/Cloudless";
+			};
+			name = Release;
+		};
+		E0CA0DF6E72A8FC2BB7BF6B0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = N2UQ9LCAR6;
+				"FRAMEWORK_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"$(SRCROOT)/Frameworks/llama.xcframework/ios-arm64",
+				);
+				INFOPLIST_FILE = Cloudless/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LD_RUNPATH_SEARCH_PATHS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
+					"$(inherited)",
+					"-framework",
+					llama,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = ai.cloudless.ios;
+				PRODUCT_NAME = Cloudless;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		F16AF5C15986F80C456187D4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_PREVIEWS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		0CE891CD859CC5D065AD5D03 /* Build configuration list for PBXNativeTarget "Cloudless" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				95BFF0126C8313FF099FAD3C /* Debug */,
+				E0CA0DF6E72A8FC2BB7BF6B0 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		420894D19E8CF18091E3F4D5 /* Build configuration list for PBXNativeTarget "CloudlessTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				58BD080827355FBDA17F3B45 /* Debug */,
+				DB60D5C6D8CA40EBC3C83870 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		F0DBED6415F6894940F8BACC /* Build configuration list for PBXProject "Cloudless" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				742C75D8F6657B5B2476AD84 /* Debug */,
+				F16AF5C15986F80C456187D4 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 415B290E2BB5316265AB2649 /* Project object */;
+}

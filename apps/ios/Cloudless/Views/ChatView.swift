@@ -1,0 +1,597 @@
+import SwiftUI
+import UIKit
+
+public struct ChatView: View {
+    @Bindable var vm: CloudlessViewModel
+    @FocusState private var composerFocused: Bool
+
+    private let starterPrompts: [(title: String, detail: String, prompt: String)] = [
+        ("Chart quarterly output", "Native chart from Q1–Q4 data", "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW): Q1 24, Q2 29, Q3 31, Q4 38."),
+        ("Summarize meeting notes", "Action items and decisions", "Help me turn raw meeting notes into three crisp sections: Decisions, Action Items, and Open Questions."),
+        ("Draft a concise note", "Plain prose without filler", "Draft a short, direct thank-you note to a teammate who stayed late to fix a release blocker."),
+        ("Explain a concept clearly", "Step-by-step mental model", "Explain how cryptographic SHA-256 verification protects downloaded files in three concise paragraphs."),
+    ]
+
+    public init(vm: CloudlessViewModel) {
+        self.vm = vm
+    }
+
+    public var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if let conv = vm.activeConversation, !conv.messages.isEmpty {
+                    conversationTimeline(conv)
+                } else {
+                    emptyState
+                }
+
+                if let err = vm.activeGenerationError {
+                    errorBanner(err)
+                }
+
+                composerBar
+            }
+            .background(CloudlessTheme.canvas)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        vm.showHistorySheet = true
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                            .foregroundStyle(CloudlessTheme.inkPrimary)
+                    }
+                    .accessibilityLabel("Conversations")
+                }
+
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 7) {
+                        BrandMark(size: 18)
+                        Text(vm.activeConversation?.title ?? "Cloudless")
+                            .font(.system(.subheadline, weight: .semibold))
+                            .foregroundStyle(CloudlessTheme.inkPrimary)
+                            .lineLimit(1)
+                    }
+                }
+
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        vm.newChat()
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                            .foregroundStyle(CloudlessTheme.inkPrimary)
+                    }
+                    .accessibilityLabel("New chat")
+
+                    Button {
+                        vm.showSettings = true
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .foregroundStyle(CloudlessTheme.inkPrimary)
+                    }
+                    .accessibilityLabel("Settings")
+                }
+            }
+            .sheet(isPresented: $vm.showSettings) {
+                SettingsView(vm: vm)
+            }
+            .sheet(isPresented: $vm.showHistorySheet) {
+                HistorySheet(vm: vm)
+            }
+        }
+    }
+
+    private var emptyState: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                Spacer(minLength: 28)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        BrandMark(size: 26)
+                        Text("New conversation")
+                            .font(.system(.title2, weight: .semibold))
+                            .foregroundStyle(CloudlessTheme.inkPrimary)
+                    }
+                    Text(vm.statusCaption)
+                        .font(.subheadline)
+                        .foregroundStyle(CloudlessTheme.inkSecondary)
+                }
+
+                if !vm.isReadyToChat {
+                    setupCard
+                }
+
+                VStack(spacing: 0) {
+                    ForEach(Array(starterPrompts.enumerated()), id: \.offset) { idx, item in
+                        Button {
+                            vm.sendPrompt(item.prompt)
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(item.title)
+                                    .font(.system(.subheadline, weight: .medium))
+                                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                                Spacer(minLength: 8)
+                                Text(item.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(CloudlessTheme.inkMuted)
+                                    .lineLimit(1)
+                            }
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if idx < starterPrompts.count - 1 {
+                            Divider().overlay(CloudlessTheme.hairline)
+                        }
+                    }
+                }
+                .padding(.horizontal, 2)
+                .overlay(alignment: .top) { Divider().overlay(CloudlessTheme.hairline) }
+                .overlay(alignment: .bottom) { Divider().overlay(CloudlessTheme.hairline) }
+
+                Spacer(minLength: 20)
+            }
+            .padding(.horizontal, 20)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private var setupCard: some View {
+        let starter = MobileCatalog.defaultStarterModel(ramGB: vm.hardware.totalMemoryGB)
+        let activeProgress = vm.activeDownloads[starter.id]
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                RoleGlyph(role: starter.role, size: 14)
+                Text("Recommended for this device")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CloudlessTheme.inkSecondary)
+                Spacer()
+                Text("\(vm.hardware.totalMemoryGB) GB RAM")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(CloudlessTheme.inkMuted)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(starter.displayName) · \(starter.parameterLabel)")
+                    .font(.system(.headline, weight: .semibold))
+                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                Text("\(starter.formattedSize) · Pinned Hugging Face commit with SHA-256 verification.")
+                    .font(.caption)
+                    .foregroundStyle(CloudlessTheme.inkSecondary)
+            }
+
+            if let progress = activeProgress {
+                VStack(alignment: .leading, spacing: 6) {
+                    ProgressView(value: progress.fraction)
+                        .tint(CloudlessTheme.accent)
+                    HStack {
+                        Text(progress.phase == .verifying ? "Verifying SHA-256…" : "\(Int(progress.fraction * 100))% downloaded")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                        Spacer()
+                        Button("Cancel") { vm.cancelDownload(starter) }
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Button {
+                        vm.startDownload(starter)
+                    } label: {
+                        Text("Download \(starter.shortName)")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(CloudlessTheme.inkPrimary)
+                            .foregroundStyle(CloudlessTheme.canvas)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        vm.showSettings = true
+                    } label: {
+                        Text("All models")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(CloudlessTheme.canvas)
+                            .foregroundStyle(CloudlessTheme.inkPrimary)
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(CloudlessTheme.hairline, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if let err = vm.downloadErrors[starter.id] {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(16)
+        .background(CloudlessTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(CloudlessTheme.hairline, lineWidth: 1)
+        )
+    }
+
+    private func conversationTimeline(_ conv: Conversation) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    ForEach(conv.messages) { msg in
+                        MessageRow(
+                            message: msg,
+                            isLastAssistant: msg.id == conv.messages.last?.id && msg.role == .assistant,
+                            isStreaming: vm.isGenerating && msg.id == conv.messages.last?.id,
+                            onRegenerate: { vm.regenerateLastReply() }
+                        )
+                        .id(msg.id)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: conv.messages.last?.content) { _, _ in
+                if let lastID = conv.messages.last?.id {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        proxy.scrollTo(lastID, anchor: .bottom)
+                    }
+                }
+            }
+        }
+    }
+
+    private func errorBanner(_ message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(CloudlessTheme.sunGold)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(CloudlessTheme.inkPrimary)
+                .lineLimit(3)
+            Spacer()
+            Button {
+                vm.activeGenerationError = nil
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption2)
+                    .foregroundStyle(CloudlessTheme.inkSecondary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(CloudlessTheme.surface)
+        .overlay(alignment: .top) { Divider().overlay(CloudlessTheme.hairline) }
+    }
+
+    private var composerBar: some View {
+        VStack(spacing: 8) {
+            VStack(spacing: 8) {
+                TextField("Ask anything", text: $vm.composerText, axis: .vertical)
+                    .lineLimit(1...6)
+                    .font(.body)
+                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                    .focused($composerFocused)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        if !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            vm.sendPrompt()
+                        }
+                    }
+
+                HStack(spacing: 10) {
+                    modelPickerMenu
+
+                    Spacer()
+
+                    if vm.isGenerating {
+                        Button {
+                            vm.stopGeneration()
+                        } label: {
+                            Image(systemName: "stop.fill")
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(CloudlessTheme.canvas)
+                                .frame(width: 30, height: 30)
+                                .background(CloudlessTheme.inkPrimary)
+                                .clipShape(Circle())
+                        }
+                        .accessibilityLabel("Stop generating")
+                    } else {
+                        let canSend = !vm.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        Button {
+                            vm.sendPrompt()
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(canSend ? CloudlessTheme.canvas : CloudlessTheme.inkMuted)
+                                .frame(width: 30, height: 30)
+                                .background(canSend ? CloudlessTheme.inkPrimary : CloudlessTheme.surfaceElevated)
+                                .clipShape(Circle())
+                        }
+                        .disabled(!canSend)
+                        .accessibilityLabel("Send message")
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(CloudlessTheme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(composerFocused ? CloudlessTheme.accent.opacity(0.6) : CloudlessTheme.hairline, lineWidth: 1)
+            )
+            .padding(.horizontal, 14)
+            .padding(.top, 6)
+            .padding(.bottom, 10)
+        }
+        .background(CloudlessTheme.canvas)
+    }
+
+    private var modelPickerMenu: some View {
+        Menu {
+            Button {
+                vm.modelSelection = .auto
+            } label: {
+                Label("Auto (picks best local model)", systemImage: vm.modelSelection == .auto ? "checkmark" : "scope")
+            }
+
+            if !vm.installedModelIDs.isEmpty {
+                Divider()
+                ForEach(MobileCatalog.all.filter { vm.installedModelIDs.contains($0.id) }) { model in
+                    Button {
+                        vm.modelSelection = .model(model.id)
+                    } label: {
+                        let selected = vm.modelSelection == .model(model.id)
+                        Label("\(model.displayName) (\(model.role.label))", systemImage: selected ? "checkmark" : "cpu")
+                    }
+                }
+            }
+
+            Divider()
+            Button {
+                vm.showSettings = true
+            } label: {
+                Label("Manage models & storage…", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            HStack(spacing: 6) {
+                RoleGlyph(role: selectedRole, size: 13)
+                Text(vm.modelSelection.displayName)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(CloudlessTheme.inkMuted)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(CloudlessTheme.canvas)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(CloudlessTheme.hairline, lineWidth: 1))
+        }
+    }
+
+    private var selectedRole: ModelRole? {
+        switch vm.modelSelection {
+        case .auto: return nil
+        case .model(let id): return MobileCatalog.model(id: id)?.role
+        }
+    }
+}
+
+private struct MessageRow: View {
+    let message: ChatMessage
+    let isLastAssistant: Bool
+    let isStreaming: Bool
+    let onRegenerate: () -> Void
+
+    @State private var showThinking = false
+    @State private var copied = false
+
+    var body: some View {
+        if message.role == .user {
+            HStack {
+                Spacer(minLength: 44)
+                Text(message.content)
+                    .font(.body)
+                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(CloudlessTheme.userBubble)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .textSelection(.enabled)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                if !message.reasoning.isEmpty {
+                    DisclosureGroup(isExpanded: $showThinking) {
+                        Text(message.reasoning)
+                            .font(.caption)
+                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.top, 6)
+                    } label: {
+                        let sec = Int((message.thinkingSeconds ?? 0).rounded())
+                        Text(isStreaming && message.content.isEmpty ? "Thinking…" : "Thought for \(max(1, sec))s")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                    }
+                    .tint(CloudlessTheme.inkMuted)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(CloudlessTheme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                if message.content.isEmpty && isStreaming {
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.75)
+                        Text("Generating locally…")
+                            .font(.caption)
+                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                    }
+                } else {
+                    let segments = CloudlessChartParser.splitSegments(message.content)
+                    ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
+                        switch segment {
+                        case .markdown(let text):
+                            markdownText(text)
+                                .textSelection(.enabled)
+                        case .chart(let spec):
+                            CloudlessChartView(spec: spec)
+                        case .chartBuilding:
+                            HStack(spacing: 8) {
+                                ProgressView().scaleEffect(0.75)
+                                Text("Building chart…")
+                                    .font(.caption)
+                                    .foregroundStyle(CloudlessTheme.inkSecondary)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(CloudlessTheme.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                    }
+                }
+
+                if !isStreaming && !message.content.isEmpty {
+                    HStack(spacing: 14) {
+                        Button {
+                            UIPasteboard.general.string = message.content
+                            copied = true
+                            Task {
+                                try? await Task.sleep(for: .seconds(1.5))
+                                copied = false
+                            }
+                        } label: {
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                .font(.caption)
+                                .foregroundStyle(CloudlessTheme.inkMuted)
+                        }
+                        .accessibilityLabel("Copy reply")
+
+                        if isLastAssistant {
+                            Button(action: onRegenerate) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.caption)
+                                    .foregroundStyle(CloudlessTheme.inkMuted)
+                            }
+                            .accessibilityLabel("Regenerate reply")
+                        }
+
+                        if let label = message.modelLabel {
+                            Text(label)
+                                .font(.caption2)
+                                .foregroundStyle(CloudlessTheme.inkMuted)
+                        }
+
+                        if let tps = message.tokensPerSecond, tps > 0 {
+                            Text("\(Int(tps.rounded())) tok/s")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(CloudlessTheme.inkMuted)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private func markdownText(_ text: String) -> some View {
+        if let attributed = try? AttributedString(
+            markdown: text,
+            options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        ) {
+            Text(attributed)
+                .font(.body)
+                .foregroundStyle(CloudlessTheme.inkPrimary)
+                .lineSpacing(3)
+        } else {
+            Text(text)
+                .font(.body)
+                .foregroundStyle(CloudlessTheme.inkPrimary)
+                .lineSpacing(3)
+        }
+    }
+}
+
+private struct HistorySheet: View {
+    @Bindable var vm: CloudlessViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if vm.filteredConversations.isEmpty {
+                    ContentUnavailableView(
+                        vm.searchQuery.isEmpty ? "No conversations yet" : "No matches",
+                        systemImage: "bubble.left.and.bubble.right",
+                        description: Text(vm.searchQuery.isEmpty ? "All chats are stored privately on this device." : "Try a different search term.")
+                    )
+                } else {
+                    ForEach(vm.filteredConversations) { conv in
+                        Button {
+                            vm.selectConversation(conv.id)
+                            dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(conv.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                                    .lineLimit(1)
+                                HStack {
+                                    Text("\(conv.messages.count) messages")
+                                    Text("·")
+                                    Text(conv.updatedAt, style: .relative)
+                                }
+                                .font(.caption2)
+                                .foregroundStyle(CloudlessTheme.inkMuted)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button(role: .destructive) {
+                                vm.deleteConversation(conv.id)
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $vm.searchQuery, prompt: "Search local history")
+            .navigationTitle("Conversations")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Close") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        vm.newChat()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                    }
+                }
+            }
+        }
+    }
+}

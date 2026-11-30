@@ -268,14 +268,32 @@
                 </a>
               </td>
             </tr>
+            <tr>
+              <td><strong>Android (ARM64)</strong></td>
+              <td>Android 10 or later, 4 GB+ RAM, signed .apk</td>
+              <td class="num">
+                <a class="dl-link platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/latest">
+                  <span>Download .apk</span>
+                </a>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>iPhone &amp; iPad</strong></td>
+              <td>iOS 17 or later, native SwiftUI + Metal (build via Xcode)</td>
+              <td class="num">
+                <a class="dl-link" href="https://github.com/aryarashid/cloudless/tree/main/apps/ios">
+                  <span>iOS source</span>
+                </a>
+              </td>
+            </tr>
           </tbody>
         </table>
       </div>
 
       <details class="first-launch">
-        <summary>First launch on macOS (unsigned open-source build)</summary>
-        <p>Cloudless is ad-hoc signed without a paid Apple Developer certificate, so macOS Gatekeeper blocks the first launch. After dragging <code>Cloudless.app</code> to Applications, open it once, then choose <strong>Open Anyway</strong> in <strong>System Settings &gt; Privacy &amp; Security</strong>, or clear the quarantine flag in Terminal:</p>
-        <pre><code>xattr -dr com.apple.quarantine /Applications/Cloudless.app</code></pre>
+        <summary>Signing, notarization, and SHA-256 verification</summary>
+        <p><strong>macOS</strong> releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled so Gatekeeper opens <code>Cloudless.app</code> directly and enables automatic updates. <strong>Android</strong> APKs are release-signed with Cloudless's upload key, and every GitHub Release includes a <code>SHA256SUMS.txt</code> manifest covering macOS, Windows, Linux, and Android downloads.</p>
+        <pre><code>shasum -a 256 -c SHA256SUMS.txt</code></pre>
       </details>
     </section>
   </main>

@@ -35,23 +35,39 @@ A notebook never asked for your email address. Your AI should feel just as perso
 
 ## Install
 
-Download the latest installer from [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest) (macOS Apple Silicon and Intel DMG, Windows 64-bit installer, and Linux x86_64 AppImage).
+Download the latest installers from [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest):
 
-> **First launch on community builds:** Releases built in GitHub Actions are ad-hoc signed without an Apple notarization or Windows Authenticode certificate.
-> - **macOS:** Open the `.dmg`, drag **Cloudless** into Applications, open it once, then go to **System Settings -> Privacy & Security** and click **Open Anyway** (if macOS shows a damaged-app notice, run `xattr -dr com.apple.quarantine /Applications/Cloudless.app` in Terminal).
-> - **Windows:** If SmartScreen prompts on first run, choose **More info -> Run anyway**.
+- **macOS (Apple Silicon & Intel):** `.dmg` and `.zip`, Developer ID signed, Apple notarized, and stapled (enables native automatic updates with zero Gatekeeper prompts).
+- **Windows (64-bit):** `.exe` installer.
+- **Linux (x86_64):** `.AppImage`.
+- **Android (ARM64):** Release-signed `.apk` and `.aab` with bundled `llama.cpp` runtime (`apps/android`).
+- **iPhone & iPad:** Native SwiftUI + Apple Metal app (`apps/ios`, bundle ID `ai.cloudless.ios`, build from Xcode or via Xcode Cloud).
+
+Every release publishes a `SHA256SUMS.txt` manifest covering all desktop and mobile packages (`shasum -a 256 -c SHA256SUMS.txt`).
 
 When online, Cloudless checks GitHub Releases for new versions when you choose **Cloudless -> Check for Updates...** or from **Settings -> This Computer**.
 
 ## Development
 
-Requires Node.js 24+ and `pnpm`.
+Requires Node.js 24+ and `pnpm` for Desktop/Web, Xcode 16+ for iOS (`apps/ios`), and JDK 17 + Android SDK for Android (`apps/android`).
 
 ```bash
 pnpm install
 pnpm build
 pnpm dev            # Run local server (4317) + web app (5173)
 pnpm dev:desktop    # Launch the Electron desktop app against dev servers
+```
+
+### Mobile apps
+
+```bash
+# iOS (fetches SHA-256 verified llama.cpp b12852 XCFramework)
+sh apps/ios/scripts/fetch-llama-xcframework.sh
+open apps/ios/Cloudless.xcodeproj
+
+# Android (fetches SHA-256 verified llama.cpp b12852 arm64 runtime)
+sh apps/android/scripts/fetch-llama-android.sh
+cd apps/android && ./gradlew testDebugUnitTest assembleDebug
 ```
 
 ## Verification and packaging

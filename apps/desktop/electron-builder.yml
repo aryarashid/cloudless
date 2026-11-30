@@ -2,6 +2,7 @@ appId: ai.cloudless.desktop
 productName: Cloudless
 npmRebuild: false
 afterPack: ../../scripts/adhoc-sign-mac.cjs
+afterSign: ../../scripts/notarize-mac.cjs
 publish:
   provider: github
   owner: aryarashid
@@ -22,7 +23,11 @@ mac:
   icon: resources/icon.icns
   artifactName: Cloudless-${version}-mac-${arch}.${ext}
   category: public.app-category.productivity
-  identity: null
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.inherit.plist
+  notarize: false
   minimumSystemVersion: "13.3"
   target:
     - target: dmg

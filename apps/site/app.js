@@ -56,11 +56,15 @@ function setupDownload() {
     "mac-arm64": { pattern: /-mac-arm64\.dmg$/i, cta: "Download .dmg" },
     "mac-x64": { pattern: /-mac-x64\.dmg$/i, cta: "Download .dmg" },
     win: { pattern: /\.exe$/i, cta: "Download .exe" },
-    linux: { pattern: /\.AppImage$/i, cta: "Download .AppImage" }
+    linux: { pattern: /\.AppImage$/i, cta: "Download .AppImage" },
+    android: { pattern: /-android-arm64\.apk$/i, cta: "Download .apk" }
   };
 
   async function detectTarget() {
-    if (mobile) return { kind: "other", label: "Get Cloudless for desktop", detail: "Desktop app" };
+    if (/Android/i.test(navigator.userAgent)) {
+      return { kind: "android", label: "Download for Android", detail: "Android (ARM64)" };
+    }
+    if (mobile) return { kind: "other", label: "Get Cloudless", detail: "Desktop, iOS & Android" };
     if (/Mac/i.test(platform)) {
       let arch = "unknown";
       try {

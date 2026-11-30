@@ -1,0 +1,298 @@
+import Foundation
+
+public enum ModelRole: String, Codable, CaseIterable, Sendable {
+    case fast
+    case balanced
+    case smart
+
+    public var label: String {
+        switch self {
+        case .fast: return "Fast"
+        case .balanced: return "Balanced"
+        case .smart: return "Smart"
+        }
+    }
+
+    public var barCount: Int {
+        switch self {
+        case .fast: return 1
+        case .balanced: return 2
+        case .smart: return 3
+        }
+    }
+}
+
+public enum ModelSelection: Hashable, Codable, Sendable {
+    case auto
+    case model(String)
+
+    public var displayName: String {
+        switch self {
+        case .auto:
+            return "Auto"
+        case .model(let id):
+            return MobileCatalog.model(id: id)?.shortName ?? id
+        }
+    }
+}
+
+public struct MobileModelDefinition: Identifiable, Hashable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let shortName: String
+    public let family: String
+    public let role: ModelRole
+    public let tagline: String
+    public let description: String
+    public let parameterLabel: String
+    public let quantization: String
+    public let minRamGB: Int
+    public let recommendedRamGB: Int
+    public let sizeBytes: Int64
+    public let contextLength: Int
+    public let hfRepo: String
+    public let hfFile: String
+    public let hfRevision: String
+    public let sha256: String
+
+    public var downloadURL: URL {
+        URL(string: "https://huggingface.co/\(hfRepo)/resolve/\(hfRevision)/\(hfFile)")!
+    }
+
+    public var formattedSize: String {
+        ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+    }
+}
+
+public enum MobileCatalog {
+    /// Curated on-device GGUF catalog sharing exact pinned 40-char Hugging Face
+    /// revisions and verified SHA-256 digests with Cloudless Desktop.
+    public static let all: [MobileModelDefinition] = [
+        MobileModelDefinition(
+            id: "qwen3.5-0.8b",
+            displayName: "Qwen 3.5 Mini",
+            shortName: "Mini",
+            family: "Qwen",
+            role: .fast,
+            tagline: "Instant replies on any iPhone.",
+            description: "Compact 0.8B model that loads in seconds and stays responsive on every iPhone with 4 GB RAM or more.",
+            parameterLabel: "0.8B",
+            quantization: "Q4_K_M",
+            minRamGB: 4,
+            recommendedRamGB: 6,
+            sizeBytes: 532_517_120,
+            contextLength: 4096,
+            hfRepo: "unsloth/Qwen3.5-0.8B-GGUF",
+            hfFile: "Qwen3.5-0.8B-Q4_K_M.gguf",
+            hfRevision: "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+            sha256: "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
+        ),
+        MobileModelDefinition(
+            id: "qwen3.5-2b",
+            displayName: "Qwen 3.5 Swift",
+            shortName: "Swift",
+            family: "Qwen",
+            role: .fast,
+            tagline: "Snappy everyday assistant for 6 GB+ devices.",
+            description: "Balanced speed and clarity for daily writing, summaries, and quick step-by-step reasoning.",
+            parameterLabel: "2B",
+            quantization: "Q4_K_M",
+            minRamGB: 6,
+            recommendedRamGB: 8,
+            sizeBytes: 1_280_835_840,
+            contextLength: 4096,
+            hfRepo: "unsloth/Qwen3.5-2B-GGUF",
+            hfFile: "Qwen3.5-2B-Q4_K_M.gguf",
+            hfRevision: "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+            sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223"
+        ),
+        MobileModelDefinition(
+            id: "qwen3.5-4b",
+            displayName: "Qwen 3.5 Everyday",
+            shortName: "Everyday",
+            family: "Qwen",
+            role: .smart,
+            tagline: "Deep reasoning for code, math, and analysis.",
+            description: "A capable 4B model that reasons step-by-step on modern 8 GB iPhones and Apple Silicon iPads.",
+            parameterLabel: "4B",
+            quantization: "Q4_K_M",
+            minRamGB: 8,
+            recommendedRamGB: 8,
+            sizeBytes: 2_740_937_888,
+            contextLength: 8192,
+            hfRepo: "unsloth/Qwen3.5-4B-GGUF",
+            hfFile: "Qwen3.5-4B-Q4_K_M.gguf",
+            hfRevision: "e87f176479d0855a907a41277aca2f8ee7a09523",
+            sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
+        ),
+        MobileModelDefinition(
+            id: "gemma4-e2b",
+            displayName: "Gemma 4 Light",
+            shortName: "Gemma Light",
+            family: "Gemma",
+            role: .balanced,
+            tagline: "Natural writing and clear explanations.",
+            description: "Google's compact Gemma 4 model tuned for warm prose, multilingual clarity, and structured answers.",
+            parameterLabel: "E2B",
+            quantization: "Q4_K_M",
+            minRamGB: 6,
+            recommendedRamGB: 8,
+            sizeBytes: 3_106_738_272,
+            contextLength: 4096,
+            hfRepo: "unsloth/gemma-4-E2B-it-GGUF",
+            hfFile: "gemma-4-E2B-it-Q4_K_M.gguf",
+            hfRevision: "0314792d7f1f7e229411f620751375812bb9faf2",
+            sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8"
+        ),
+    ]
+
+    public static func model(id: String) -> MobileModelDefinition? {
+        all.first { $0.id == id }
+    }
+
+    public static func recommendedModelIDs(ramGB: Int) -> [String] {
+        if ramGB >= 8 {
+            return ["qwen3.5-2b", "qwen3.5-4b"]
+        } else if ramGB >= 6 {
+            return ["qwen3.5-0.8b", "qwen3.5-2b"]
+        } else {
+            return ["qwen3.5-0.8b"]
+        }
+    }
+
+    public static func defaultStarterModel(ramGB: Int) -> MobileModelDefinition {
+        if ramGB >= 6, let swift = model(id: "qwen3.5-2b") {
+            return swift
+        }
+        return all[0]
+    }
+}
+
+public struct DeviceHardwareInfo: Sendable {
+    public let totalMemoryGB: Int
+    public let freeDiskBytes: Int64
+    public let isSimulator: Bool
+    public let engineLabel: String
+
+    public static func current() -> DeviceHardwareInfo {
+        let bytes = ProcessInfo.processInfo.physicalMemory
+        let gb = max(4, Int((Double(bytes) / 1_073_741_824.0).rounded()))
+        let free = (try? URL(fileURLWithPath: NSHomeDirectory())
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage) ?? 0
+        #if targetEnvironment(simulator)
+        let sim = true
+        let label = "Simulator (Apple Metal on device)"
+        #else
+        let sim = false
+        let label = "Apple Metal · llama.cpp b12852"
+        #endif
+        return DeviceHardwareInfo(
+            totalMemoryGB: gb,
+            freeDiskBytes: free,
+            isSimulator: sim,
+            engineLabel: label
+        )
+    }
+}
+
+public struct PromptRouteDecision: Equatable, Sendable {
+    public let role: ModelRole
+    public let enableThinking: Bool
+    public let wantsChart: Bool
+    public let reason: String
+}
+
+public enum PromptRouter {
+    private static let reasoningHints = [
+        "prove", "proof", "algorithm", "complexity", "debug", "refactor", "architecture",
+        "derive", "calculate", "equation", "integral", "probability", "step by step",
+        "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
+        "typescript", "swift", "kotlin", "python", "rust", "c++", "bug", "error", "fix"
+    ]
+
+    private static let chartVerbs = [
+        "plot", "chart", "graph", "visualize", "visualise", "bar chart",
+        "line chart", "donut chart", "area chart", "kpi"
+    ]
+
+    private static let proseOverrideHints = [
+        "thank-you note", "thank you note", "email", "letter", "poem", "what is a ",
+        "explain what a ", "define "
+    ]
+
+    public static func classify(_ prompt: String) -> PromptRouteDecision {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+
+        let hasProseOverride = proseOverrideHints.contains { lower.contains($0) }
+        let wantsChart = !hasProseOverride && chartVerbs.contains { lower.contains($0) }
+
+        if wantsChart {
+            return PromptRouteDecision(role: .balanced, enableThinking: false, wantsChart: true, reason: "Structured chart")
+        }
+
+        let hasCodeFence = trimmed.contains("```")
+        let hasReasoningCue = reasoningHints.contains { lower.contains($0) }
+        let hasArithmetic = lower.range(of: #"\d+\s*[\*\+\-\/\^×÷]\s*\d+"#, options: .regularExpression) != nil
+
+        if hasCodeFence || hasReasoningCue || hasArithmetic || trimmed.count > 420 {
+            return PromptRouteDecision(role: .smart, enableThinking: true, wantsChart: false, reason: "Deep reasoning")
+        }
+
+        if trimmed.count < 85 && !lower.contains("write ") && !lower.contains("draft ") {
+            return PromptRouteDecision(role: .fast, enableThinking: false, wantsChart: false, reason: "Quick answer")
+        }
+
+        return PromptRouteDecision(role: .balanced, enableThinking: false, wantsChart: false, reason: "Everyday writing")
+    }
+
+    public static func pickInstalledModel(
+        for decision: PromptRouteDecision,
+        installedIDs: [String]
+    ) -> MobileModelDefinition? {
+        let installed = installedIDs.compactMap { MobileCatalog.model(id: $0) }
+        guard !installed.isEmpty else { return nil }
+
+        if let exact = installed.first(where: { $0.role == decision.role }) {
+            return exact
+        }
+        switch decision.role {
+        case .smart:
+            return installed.max(by: { $0.sizeBytes < $1.sizeBytes })
+        case .fast:
+            return installed.min(by: { $0.sizeBytes < $1.sizeBytes })
+        case .balanced:
+            let sorted = installed.sorted(by: { $0.sizeBytes < $1.sizeBytes })
+            return sorted[sorted.count / 2]
+        }
+    }
+}
+
+public struct ParsedAssistantReply: Equatable, Sendable {
+    public let reasoning: String
+    public let content: String
+    public let isThinking: Bool
+}
+
+public enum ThinkParser {
+    public static func parse(_ raw: String) -> ParsedAssistantReply {
+        let openTag = "<think>"
+        let closeTag = "</think>"
+        guard let openRange = raw.range(of: openTag) else {
+            return ParsedAssistantReply(reasoning: "", content: raw, isThinking: false)
+        }
+        let afterOpen = raw[openRange.upperBound...]
+        if let closeRange = afterOpen.range(of: closeTag) {
+            let reasoning = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let before = String(raw[..<openRange.lowerBound])
+            let after = String(afterOpen[closeRange.upperBound...])
+            let content = (before + after).trimmingCharacters(in: .whitespacesAndNewlines)
+            return ParsedAssistantReply(reasoning: reasoning, content: content, isThinking: false)
+        } else {
+            let reasoning = String(afterOpen).trimmingCharacters(in: .whitespacesAndNewlines)
+            let before = String(raw[..<openRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return ParsedAssistantReply(reasoning: reasoning, content: before, isThinking: true)
+        }
+    }
+}

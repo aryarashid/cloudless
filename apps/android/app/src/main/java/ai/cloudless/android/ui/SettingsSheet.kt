@@ -1,0 +1,330 @@
+package ai.cloudless.android.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import ai.cloudless.android.CloudlessUiState
+import ai.cloudless.android.CloudlessViewModel
+import ai.cloudless.android.engine.DownloadPhase
+import ai.cloudless.android.models.AppearancePreference
+import ai.cloudless.android.models.MobileCatalog
+import ai.cloudless.android.models.MobileModelDefinition
+import ai.cloudless.android.models.formatBytes
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsSheet(
+    state: CloudlessUiState,
+    vm: CloudlessViewModel,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalCloudlessPalette.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = palette.canvas,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Settings", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close settings", tint = palette.inkPrimary)
+                }
+            }
+
+            // Local Models
+            SectionBlock("LOCAL MODELS") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.hairline)
+                ) {
+                    Column {
+                        MobileCatalog.all.forEachIndexed { idx, model ->
+                            ModelRow(model, state, vm)
+                            if (idx < MobileCatalog.all.lastIndex) {
+                                HorizontalDivider(color = palette.hairline, modifier = Modifier.padding(start = 42.dp))
+                            }
+                        }
+                    }
+                }
+                Text(
+                    "Every weight downloads from a pinned 40-character Hugging Face commit and is verified against its SHA-256 digest before loading.",
+                    fontSize = 12.sp,
+                    color = palette.inkMuted
+                )
+            }
+
+            // Storage
+            SectionBlock("STORAGE") {
+                val usage = state.storageUsage
+                val ratio = usage.limitBytes?.let { lim ->
+                    if (lim > 0) (usage.totalBytes.toFloat() / lim.toFloat()).coerceIn(0f, 1f) else 0f
+                } ?: 0f
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.hairline)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(formatBytes(usage.totalBytes), fontSize = 18.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                                state.settings.storageLimitGB?.let { gb ->
+                                    Text("of $gb GB limit", fontSize = 12.sp, color = palette.inkSecondary)
+                                }
+                            }
+                            Text("${formatBytes(usage.freeDiskBytes)} free", fontSize = 12.sp, color = palette.inkMuted)
+                        }
+
+                        if (usage.limitBytes != null) {
+                            LinearProgressIndicator(
+                                progress = { ratio },
+                                color = if (ratio > 0.85f) palette.sunGold else palette.accent,
+                                trackColor = palette.surfaceElevated,
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                            )
+                        }
+
+                        StorageLine("Models", formatBytes(usage.modelsBytes))
+                        StorageLine("Chat history", formatBytes(usage.historyBytes))
+                        StorageLine("Temporary cache", formatBytes(usage.cacheBytes))
+
+                        HorizontalDivider(color = palette.hairline)
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            val options: List<Pair<String, Int?>> = listOf("4 GB" to 4, "8 GB" to 8, "16 GB" to 16, "Unlimited" to null)
+                            options.forEach { (label, gb) ->
+                                val selected = state.settings.storageLimitGB == gb
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) palette.inkPrimary else palette.canvas)
+                                        .clickable { vm.setStorageLimit(gb) }
+                                        .padding(vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        label,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (selected) palette.canvas else palette.inkPrimary
+                                    )
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { vm.clearCache() },
+                            border = BorderStroke(1.dp, palette.hairline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Clean up temporary cache", color = palette.inkPrimary, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+
+            // Appearance
+            SectionBlock("APPEARANCE") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.surface)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AppearancePreference.entries.forEach { pref ->
+                        val selected = state.settings.appearance == pref
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (selected) palette.canvas else Color.Transparent)
+                                .clickable { vm.setAppearance(pref) }
+                                .padding(vertical = 9.dp)
+                        ) {
+                            Text(
+                                pref.label,
+                                fontSize = 13.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) palette.inkPrimary else palette.inkSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Device info
+            SectionBlock("THIS DEVICE") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.hairline)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StorageLine("Engine", if (state.localBinaryReady) "llama.cpp b12852 (arm64)" else "Bundled runtime unavailable")
+                        StorageLine("Memory", "${state.deviceRamGB} GB RAM")
+                        StorageLine("Privacy", "Local only · Zero telemetry")
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun SectionBlock(title: String, content: @Composable () -> Unit) {
+    val palette = LocalCloudlessPalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.7.sp, color = palette.inkMuted)
+        content()
+    }
+}
+
+@Composable
+private fun StorageLine(label: String, value: String) {
+    val palette = LocalCloudlessPalette.current
+    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+        Text(label, fontSize = 13.sp, color = palette.inkSecondary)
+        Text(value, fontSize = 13.sp, color = palette.inkPrimary)
+    }
+}
+
+@Composable
+private fun ModelRow(model: MobileModelDefinition, state: CloudlessUiState, vm: CloudlessViewModel) {
+    val palette = LocalCloudlessPalette.current
+    val installed = state.installedModelIds.contains(model.id)
+    val recommended = state.recommendedModelIds.contains(model.id)
+    val progress = state.activeDownloads[model.id]
+    val error = state.downloadErrors[model.id]
+
+    Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(modifier = Modifier.padding(top = 3.dp)) {
+                RoleGlyph(role = model.role, size = 15.dp)
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(model.displayName, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                    if (recommended) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.accent.copy(alpha = 0.14f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text("Recommended", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                        }
+                    }
+                }
+                Text(model.tagline, fontSize = 13.sp, color = palette.inkSecondary)
+                Text(
+                    "${model.parameterLabel} · ${model.quantization} · ${model.formattedSize}",
+                    fontSize = 11.sp,
+                    color = palette.inkMuted
+                )
+            }
+
+            when {
+                installed -> {
+                    IconButton(onClick = { vm.deleteModel(model) }) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Delete ${model.displayName}", tint = palette.inkSecondary)
+                    }
+                }
+                progress != null -> {
+                    TextButton(onClick = { vm.cancelDownload(model) }) {
+                        Text("Cancel", fontSize = 12.sp, color = palette.inkSecondary)
+                    }
+                }
+                else -> {
+                    IconButton(onClick = { vm.startDownload(model) }) {
+                        Icon(Icons.Outlined.Download, contentDescription = "Download ${model.displayName}", tint = palette.accent)
+                    }
+                }
+            }
+        }
+
+        if (progress != null) {
+            LinearProgressIndicator(
+                progress = { progress.fraction },
+                color = palette.accent,
+                trackColor = palette.surfaceElevated,
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+            )
+            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                val status = if (progress.phase == DownloadPhase.VERIFYING) "Verifying SHA-256…" else "${(progress.fraction * 100).toInt()}%"
+                Text(status, fontSize = 11.sp, color = palette.inkSecondary)
+                if (progress.phase == DownloadPhase.DOWNLOADING && progress.speedBytesPerSecond > 0) {
+                    Text(String.format("%.1f MB/s", progress.speedBytesPerSecond / 1_048_576.0), fontSize = 11.sp, color = palette.inkMuted)
+                }
+            }
+        }
+
+        if (!error.isNullOrBlank()) {
+            Text(error, fontSize = 12.sp, color = Color(0xFFDC2626))
+        }
+    }
+}
