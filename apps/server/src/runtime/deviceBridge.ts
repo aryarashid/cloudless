@@ -203,18 +203,19 @@ export class DeviceBridgeService implements IDeviceBridgeController {
   private async launchDevice(device: SimulatorDevice, caller: AbortSignal): Promise<SimulatorDevice> {
     const signal = AbortSignal.any([caller, AbortSignal.timeout(120_000)]);
     if (device.platform === "ios") {
-      // select() observed Shutdown. An explicit boot reports a conflict if another owner won the race.
+      // select() observed Shutdown. Finish the boot ownership handshake independently of caller
+      // cancellation so Cloudless never shuts down a simulator another owner (e.g. Xcode) booted.
       signal.throwIfAborted();
       let bootAccepted = false;
       try {
-        await run("xcrun", ["simctl", "boot", device.id], signal, 125_000);
+        await run("xcrun", ["simctl", "boot", device.id], undefined, 30_000);
         bootAccepted = true;
+        signal.throwIfAborted();
         await run("xcrun", ["simctl", "bootstatus", device.id], signal, 125_000);
         signal.throwIfAborted();
         return { ...device, state: "booted" };
       } catch (error) {
-        // Cancellation can interrupt simctl after CoreSimulator accepted its boot request.
-        if (bootAccepted || signal.aborted) {
+        if (bootAccepted) {
           await run("xcrun", ["simctl", "shutdown", device.id], undefined, 10_000).catch(() => {});
         }
         throw error;

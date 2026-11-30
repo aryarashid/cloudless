@@ -221,11 +221,14 @@ export class BrowserPreviewService {
   click(selector: string, options: ActionOptions = {}) { return this.capture("/click", { selector, ...options }); }
   type(selector: string, text: string, clear = true, options: ActionOptions = {}) { return this.capture("/type", { selector, text, clear, ...options }); }
   evaluate(expression: string, options: ActionOptions = {}) { return this.request<{ value: unknown }>("/evaluate", { expression, ...options }); }
-  async resize(width: number, height: number, options: NetworkOptions = {}) {
+  async resize(width: number, height: number, options: ActionOptions = {}) {
     options.signal?.throwIfAborted();
     width = viewport(width, 1024, 1920);
     height = viewport(height, 768, 1200);
     if (this.bridgeUrl) return this.capture("/resize", { width, height, ...options });
+    if (this.staticPage && options.expectedSessionId !== undefined && options.expectedSessionId !== this.staticPage.sessionId) {
+      throw new Error("The browser preview changed since the last snapshot. Take a fresh snapshot first.");
+    }
     if (this.staticPage) Object.assign(this.staticPage, { width, height });
     return this.snapshot();
   }

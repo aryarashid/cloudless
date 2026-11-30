@@ -364,21 +364,24 @@ export class CloudlessDatabase {
   }
 
   /**
-   * The conversation's latest user message, if it was saved with this client message id. A
-   * client retrying a send it never got an answer for reuses it instead of adding a duplicate.
+   * Finds a user message previously saved in this conversation with the given client message id.
+   * A client retrying a send it never got an acknowledgement for resolves it idempotently instead
+   * of inserting a duplicate, even if newer messages arrived in the meantime.
    */
-  findLatestUserMessageByClientId(conversationId: string, clientMessageId: string): ChatMessage | undefined {
+  findUserMessageByClientId(conversationId: string, clientMessageId: string): ChatMessage | undefined {
     if (this.sqlite) {
       const row = this.sqlite.prepare(`SELECT * FROM messages WHERE conversationId = ? AND role = 'user'
-        ORDER BY createdAt DESC, rowid DESC LIMIT 1`).get(conversationId) as unknown as MessageRow | undefined;
-      return row && row.client_message_id === clientMessageId ? fromMessageRow(row) : undefined;
+        AND client_message_id = ? ORDER BY createdAt DESC, rowid DESC LIMIT 1`)
+        .get(conversationId, clientMessageId) as unknown as MessageRow | undefined;
+      return row ? fromMessageRow(row) : undefined;
     }
-    let latest: StoredMessage | undefined;
+    let found: StoredMessage | undefined;
     for (const message of this.state.messages) {
       if (message.conversationId !== conversationId || message.role !== "user") continue;
-      if (!latest || message.createdAt >= latest.createdAt) latest = message;
+      if (message.clientMessageId !== clientMessageId) continue;
+      if (!found || message.createdAt >= found.createdAt) found = message;
     }
-    return latest && latest.clientMessageId === clientMessageId ? cloneMessage(latest) : undefined;
+    return found ? cloneMessage(found) : undefined;
   }
 
   /**

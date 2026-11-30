@@ -171,6 +171,14 @@ export function trimMessagesToContext(
       activeCost += messageTokenCost(compacted) - messageTokenCost(item);
       active[i] = compacted;
     }
+    // Drop the oldest completed assistant+tool groups BEFORE ever shortening the user request.
+    if (systemCost + activeCost > budget && active.length > 1) {
+      const head = active[0]!.role === "user" ? [active[0]!] : [];
+      const groups = groupMessages(active.slice(head.length));
+      while (groups.length && systemCost + cost(head) + cost(groups.flat()) > budget) groups.shift();
+      active.splice(0, active.length, ...head, ...groups.flat());
+      activeCost = cost(active);
+    }
     // Only then clamp the user request itself so the turn still fits.
     const head = active[0];
     if (head && systemCost + activeCost > budget) {
@@ -180,15 +188,6 @@ export function trimMessagesToContext(
       active[0] = clamped;
       activeCost += messageTokenCost(clamped) - current;
     }
-  }
-
-  // Still over: drop the oldest completed assistant+tool groups together, after the user turn.
-  if (systemCost + activeCost > budget && active.length > 1) {
-    const head = active[0]!.role === "user" ? [active[0]!] : [];
-    const groups = groupMessages(active.slice(head.length));
-    while (groups.length && systemCost + cost(head) + cost(groups.flat()) > budget) groups.shift();
-    active.splice(0, active.length, ...head, ...groups.flat());
-    activeCost = cost(active);
   }
   // Still over: images go first, then the system prompt and the request are clamped to fit.
   if (systemCost + activeCost > budget) {

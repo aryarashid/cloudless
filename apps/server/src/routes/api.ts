@@ -646,11 +646,12 @@ export function createApiServer({
       // First use since a restart: the folder must still be the one that was linked.
       const current = pinWorkspaceRoot(path);
       const stored = db.getWorkspaceIdentity(id);
-      if (stored !== null && stored !== current.key) {
+      if (stored === null) {
+        throw new WorkspaceChangedError("This workspace link needs to be confirmed. Link the folder again to continue.");
+      }
+      if (stored !== current.key) {
         throw new WorkspaceChangedError("The workspace folder was replaced while Cloudless was closed. Link it again to continue.");
       }
-      // Folders linked before identities were stored are recorded on first use.
-      if (stored === null) db.setWorkspaceIdentity(id, current.key);
       pinned = current;
       workspacePins.set(id, pinned);
     }
@@ -785,30 +786,35 @@ export function createApiServer({
         if (closing) return;
         const written: ChatAttachment[] = [];
         const attachments: ChatAttachment[] = [];
-        for (const file of message.attachments ?? []) {
-          if (!file.dataUrl || file.imageUrl) {
-            attachments.push(file);
-            continue;
+        try {
+          for (const file of message.attachments ?? []) {
+            if (!file.dataUrl || file.imageUrl) {
+              attachments.push(file);
+              continue;
+            }
+            const { dataUrl, ...rest } = file;
+            const match = imageDataUrlPattern.exec(dataUrl);
+            const bytes = match ? Buffer.from(match[2]!, "base64") : undefined;
+            const mime = bytes && bytes.byteLength <= maxImageAttachmentBytes ? imageMimeFromMagic(bytes) : undefined;
+            if (!bytes || !mime) {
+              attachments.push(file);
+              continue;
+            }
+            await mkdir(attachmentsDir, { recursive: true, mode: 0o700 });
+            const imageId = `attach_${randomBytes(16).toString("hex")}`;
+            await writeFile(join(attachmentsDir, `${imageId}.${attachmentExtensions[mime]}`), bytes, { mode: 0o600, flag: "wx" });
+            const stored = { ...rest, kind: "image" as const, mimeType: mime, imageUrl: `/api/images/${imageId}` };
+            written.push(stored);
+            attachments.push(stored);
           }
-          const { dataUrl, ...rest } = file;
-          const match = imageDataUrlPattern.exec(dataUrl);
-          const bytes = match ? Buffer.from(match[2]!, "base64") : undefined;
-          const mime = bytes && bytes.byteLength <= maxImageAttachmentBytes ? imageMimeFromMagic(bytes) : undefined;
-          if (!bytes || !mime) {
-            attachments.push(file);
-            continue;
+          if (!written.length) continue;
+          // A message deleted or edited meanwhile is left alone, and no orphaned file stays behind.
+          if (!db.updateMessageAttachments(conversationId, message.id, attachments, message.attachments ?? null)) {
+            await deleteAttachmentFiles([{ attachments: written }]);
           }
-          await mkdir(attachmentsDir, { recursive: true, mode: 0o700 });
-          const imageId = `attach_${randomBytes(16).toString("hex")}`;
-          await writeFile(join(attachmentsDir, `${imageId}.${attachmentExtensions[mime]}`), bytes, { mode: 0o600, flag: "wx" });
-          const stored = { ...rest, kind: "image" as const, mimeType: mime, imageUrl: `/api/images/${imageId}` };
-          written.push(stored);
-          attachments.push(stored);
-        }
-        if (!written.length) continue;
-        // A message deleted or edited meanwhile is left alone, and no orphaned file stays behind.
-        if (!db.updateMessageAttachments(conversationId, message.id, attachments, message.attachments ?? null)) {
-          await deleteAttachmentFiles([{ attachments: written }]);
+        } catch (error) {
+          if (written.length) await deleteAttachmentFiles([{ attachments: written }]).catch(() => {});
+          throw error;
         }
       }
     })().finally(() => legacyImageMigrations.delete(conversationId));
@@ -1096,11 +1102,26 @@ export function createApiServer({
       const mode = optionalString(body, "mode") ?? "auto";
       if (mode !== "auto" && mode !== "chat" && mode !== "image") throw new HttpError(400, "Invalid message mode.");
       const lastUserIndex = history.findLastIndex((message) => message.role === "user");
-      // A client retrying a send whose user message was already saved reuses that message instead
-      // of adding a duplicate, and the reply is generated again.
-      const replay = !regenerate && editMessageId === undefined && clientMessageId !== undefined && lastUserIndex !== -1
-        ? db.findLatestUserMessageByClientId(id, clientMessageId) : undefined;
-      const anchorIndex = regenerate || (replay && history[lastUserIndex]?.id === replay.id) ? lastUserIndex : -1;
+      // A client retrying a send whose user message was already saved resolves it idempotently
+      // across the whole conversation: never duplicate it, and never erase or rerun a reply that
+      // already exists or was superseded by newer messages.
+      const replay = !regenerate && editMessageId === undefined && clientMessageId !== undefined
+        ? db.findUserMessageByClientId(id, clientMessageId) : undefined;
+      if (replay) {
+        const replayIndex = history.findIndex((message) => message.id === replay.id);
+        const tail = replayIndex === -1 ? [] : history.slice(replayIndex + 1);
+        const nextUserOffset = tail.findIndex((message) => message.role === "user");
+        const turnReplies = nextUserOffset === -1 ? tail : tail.slice(0, nextUserOffset);
+        const existingReply = turnReplies.findLast((message) => message.role === "assistant");
+        if (existingReply || replayIndex !== history.length - 1) {
+          startSse(res);
+          trackStream(res);
+          send({ type: "user_message", message: withoutImageData(replay) });
+          send({ type: "done", message: existingReply ?? replay });
+          return;
+        }
+      }
+      const anchorIndex = regenerate ? lastUserIndex : replay ? history.length - 1 : -1;
       const anchor = anchorIndex === -1 ? undefined : history[anchorIndex];
       if (regenerate && !anchor) throw new HttpError(400, "There is no user message to regenerate.");
       const promptInput = anchor?.content ?? input;
@@ -1160,7 +1181,7 @@ export function createApiServer({
       let userMessage;
       if (anchor) {
         userMessage = anchor;
-        db.deleteMessagesAfter(id, userMessage.id);
+        if (regenerate) db.deleteMessagesAfter(id, userMessage.id);
       } else if (editMessageId !== undefined) {
         userMessage = db.replaceMessageAndTruncateAfter(id, editMessageId, input, attachments);
         if (!userMessage) throw new HttpError(404, "User message not found in this conversation.");
@@ -1265,9 +1286,9 @@ export function createApiServer({
         // A failed summary falls back to plain trimming; the turn still runs.
         if (signal.aborted) throw new Error("Stopped.");
       }
-      // Tool schemas are sent beside the messages, so leave room for them.
-      const toolReserve = estimateTokens(JSON.stringify(tools)) + 256;
-      let loopMessages = trimMessagesToContext(rawMessages, contextLength, toolReserve);
+      // Tool schemas are sent beside the messages, so leave room for them when tools are included.
+      const toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
+      let rawLoopMessages = rawMessages;
       const generatedImages: GeneratedImage[] = [];
       const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {
         imageRuntime,
@@ -1349,14 +1370,16 @@ export function createApiServer({
               send({ type: "content_delta", delta: chunk.delta });
             }
           });
+          let roundMessages = trimMessagesToContext(rawLoopMessages, contextLength, roundTools ? toolReserve : 0);
           const roundResult = await useRuntime(async () => {
             try {
-              return await runRound(loopMessages);
+              return await runRound(roundMessages);
             } catch (error) {
               // Engines without vision support reject image parts. Retry once as text.
-              if (streamedThisRound || signal.aborted || !messagesHaveImages(loopMessages)) throw error;
-              loopMessages = flattenImageParts(loopMessages);
-              return runRound(loopMessages);
+              if (streamedThisRound || signal.aborted || !messagesHaveImages(roundMessages)) throw error;
+              rawLoopMessages = flattenImageParts(rawLoopMessages);
+              roundMessages = flattenImageParts(roundMessages);
+              return runRound(roundMessages);
             }
           }, signal);
 
@@ -1373,8 +1396,8 @@ export function createApiServer({
             break;
           }
 
-          loopMessages = [
-            ...loopMessages,
+          rawLoopMessages = [
+            ...rawLoopMessages,
             {
               role: "assistant",
               content: roundResult.content || null,
@@ -1410,7 +1433,7 @@ export function createApiServer({
               ok: outcome.ok,
               summary: outcome.summary,
             });
-            loopMessages.push({
+            rawLoopMessages.push({
               role: "tool",
               tool_call_id: call.id,
               name: call.name,
@@ -1418,7 +1441,6 @@ export function createApiServer({
             });
           }
           if (aborted) break;
-          loopMessages = trimMessagesToContext(loopMessages, contextLength, toolReserve);
         }
       } catch (error) {
         if (!signal.aborted) throw error;
@@ -2102,9 +2124,19 @@ export function createApiServer({
         const updated = db.updateSettings(patch);
         if (patch.webAccessEnabled !== undefined) webPolicyRevision += 1;
         if (patch.webAccessEnabled === false) {
-          // Going offline stops every web read in flight and closes any public page the preview shows.
+          // Going offline stops every web read in flight and confirms the preview disconnected.
           for (const read of [...activeWebReadControllers]) read.abort();
-          await browserPreview?.closeIfExternal?.({ policyRevision: webPolicyRevision }).catch(() => {});
+          if (browserPreview?.closeIfExternal) {
+            try {
+              await browserPreview.closeIfExternal({ policyRevision: webPolicyRevision });
+            } catch {
+              try {
+                await browserPreview.close?.();
+              } catch {
+                throw new HttpError(503, "Could not confirm the preview browser disconnected from external pages. Close the preview and try again.");
+              }
+            }
+          }
         }
         if (patch.storageBudgetGB !== undefined || patch.autoCleanupEnabled !== undefined) publishStorageUsage();
         return json(res, updated);

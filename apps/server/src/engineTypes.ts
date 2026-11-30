@@ -217,7 +217,7 @@ export interface IBrowserPreviewController {
   resize(
     width: number,
     height: number,
-    options?: { allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal },
+    options?: { expectedSessionId?: string; allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal },
   ): Promise<BrowserPreviewSnapshot>;
   reload(options?: { allowExternalNetwork?: boolean; policyRevision?: number; signal?: AbortSignal }): Promise<BrowserPreviewSnapshot>;
   closeIfExternal?(options?: { policyRevision?: number; signal?: AbortSignal }): Promise<void>;

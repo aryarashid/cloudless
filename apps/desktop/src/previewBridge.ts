@@ -428,7 +428,11 @@ export async function startPreviewBridge() {
       } finally { finish(); }
     };
     if (!revoke) abandonedOnClose.add(onClosed);
-    res.once("close", () => { if (!started) finish(); });
+    res.once("close", () => {
+      if (res.writableFinished) return;
+      if (started && !revoke) destroy();
+      finish();
+    });
     req.once("close", () => { if (!req.complete && !started) finish(); });
     const chunks: Buffer[] = [];
     let size = 0;

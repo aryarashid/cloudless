@@ -2036,8 +2036,9 @@ async function executeAgentToolInner(
         const width = num("width");
         const height = num("height");
         if (width === undefined || height === undefined) throw new Error("width and height are required.");
+        const expectedSessionId = requireSessionId();
         const { controller, options } = await browser();
-        return previewOutcome(await controller.resize(Math.round(width), Math.round(height), options));
+        return previewOutcome(await controller.resize(Math.round(width), Math.round(height), { ...options, expectedSessionId }));
       }
 
       case "device_list": {

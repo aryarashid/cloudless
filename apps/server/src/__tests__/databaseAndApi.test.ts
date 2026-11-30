@@ -1219,7 +1219,7 @@ describe("Round 2 hardening", () => {
     await readChat(await request(route, "POST", { content: "again" }));
   });
 
-  it("S25: a retried send with the same clientMessageId reuses the saved user message", async () => {
+  it("S25: a retried send with the same clientMessageId returns the saved outcome without duplicating or rerunning", async () => {
     const engine = await startApi();
     const chat = db.createConversation(modelId);
     const route = `/api/conversations/${chat.id}/messages`;
@@ -1228,16 +1228,19 @@ describe("Round 2 hardening", () => {
     const users = db.listMessages(chat.id).filter((message) => message.role === "user");
     expect(users).toHaveLength(1);
     expect(retried.find((event) => event.type === "user_message")).toMatchObject({ message: { id: users[0]!.id } });
-    // The reply is generated again, replacing the earlier one rather than stacking another.
-    expect(engine.stream).toHaveBeenCalledTimes(2);
+    // The completed reply is returned idempotently without re-running the engine or truncating history.
+    expect(engine.stream).toHaveBeenCalledTimes(1);
     expect(db.listMessages(chat.id).map((message) => message.role)).toEqual(["user", "assistant"]);
     // The id is never returned to clients.
     expect(JSON.stringify(await json(`/api/conversations/${chat.id}`))).not.toContain("client-1");
-    // A new id is a new message, and an old id no longer matches once a newer message exists.
+    // A new id creates a new message; retrying an older id still resolves idempotently without duplicating.
     await readChat(await request(route, "POST", { content: "next", clientMessageId: "client-2" }));
-    await readChat(await request(route, "POST", { content: "hello", clientMessageId: "client-1" }));
+    expect(engine.stream).toHaveBeenCalledTimes(2);
+    const staleRetry = await readChat(await request(route, "POST", { content: "hello", clientMessageId: "client-1" }));
+    expect(staleRetry.find((event) => event.type === "user_message")).toMatchObject({ message: { id: users[0]!.id } });
+    expect(engine.stream).toHaveBeenCalledTimes(2);
     expect(db.listMessages(chat.id).filter((message) => message.role === "user").map((message) => message.content))
-      .toEqual(["hello", "next", "hello"]);
+      .toEqual(["hello", "next"]);
   });
 
   it("S30: re-sends a stored image only for the message being edited, and deletes files no message references", async () => {
@@ -1350,18 +1353,22 @@ describe("Round 2 hardening", () => {
     expect(db.getWorkspaceIdentity(chat.id)).toBeNull();
   });
 
-  it("S2: records the identity of a folder linked before identities were stored on first use", async () => {
+  it("S2: requires an explicit relink for legacy workspaces without a stored identity", async () => {
     requestToken = "legacy-link-token";
     const repo = join(dataDir, "legacy");
     await mkdir(repo);
     await writeFile(join(repo, "a.txt"), "x");
     const chat = db.createConversation(modelId);
-    db.updateConversation(chat.id, { workspacePath: await realpath(repo) });
+    const real = await realpath(repo);
+    db.updateConversation(chat.id, { workspacePath: real });
     expect(db.getWorkspaceIdentity(chat.id)).toBeNull();
-    const before = db.getConversation(chat.id)!.updatedAt;
     await startApi(undefined, { apiToken: requestToken });
+    const rejected = await request(`/api/conversations/${chat.id}/workspace/file?path=a.txt`);
+    expect(rejected.status).toBe(409);
+    expect(db.getWorkspaceIdentity(chat.id)).toBeNull();
+    // Explicitly relinking records the identity and allows access.
+    await json(`/api/conversations/${chat.id}/workspace`, "POST", { path: real });
+    expect(db.getWorkspaceIdentity(chat.id)).toContain(real);
     await json(`/api/conversations/${chat.id}/workspace/file?path=a.txt`);
-    expect(db.getWorkspaceIdentity(chat.id)).toContain(await realpath(repo));
-    expect(db.getConversation(chat.id)!.updatedAt).toBe(before);
   });
 });
