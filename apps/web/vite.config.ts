@@ -23,6 +23,7 @@ export default defineConfig({
     proxy: {
       "/api": { target: SERVER_URL, changeOrigin: true },
       "/v1": { target: SERVER_URL, changeOrigin: true },
+      "/visual-frame": { target: SERVER_URL, changeOrigin: true },
     },
   },
   build: {

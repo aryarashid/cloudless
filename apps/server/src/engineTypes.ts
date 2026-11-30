@@ -88,7 +88,7 @@ export interface ILlamaRuntime extends EventEmitter {
   getRuntimeInfo(): { ready: boolean; source: RuntimeSource; path: string | null; progress: number };
   getActiveModelId(): string | null;
   getLoadingModelId(): string | null;
-  ensureModelLoaded(modelId: string, modelPath: string, contextLength: number): Promise<void>;
+  ensureModelLoaded(modelId: string, modelPath: string, contextLength: number, signal?: AbortSignal): Promise<void>;
   streamChatCompletion(
     options: StreamCompletionOptions,
     onChunk: (chunk: StreamChunk) => void,
@@ -133,8 +133,11 @@ export interface IStorageManager extends EventEmitter {
       autoCleanupEnabled?: boolean;
       referencedImageIds?: ReadonlySet<string>;
       protectedModelIds?: ReadonlySet<string>;
+      reservationId?: string;
     },
   ): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
+  reserveDownloadBytes?(id: string, bytes: number): void;
+  releaseDownloadBytes?(id: string): void;
 }
 
 export interface ISetupOrchestrator extends EventEmitter {

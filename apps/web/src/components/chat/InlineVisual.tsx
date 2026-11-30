@@ -62,6 +62,7 @@ export const InlineVisual = memo(function InlineVisual({
   const blockType = blockKind(language, code);
   const kind = blockType === "code" ? "viz" : blockType;
   const title = givenTitle?.trim() || visualTitle(code) || "Interactive visual";
+  const HeaderIcon = kind === "html" ? CodeXmlIcon : ChartNoAxesColumnIcon;
 
   if (pending) {
     return (
@@ -82,7 +83,7 @@ export const InlineVisual = memo(function InlineVisual({
   return (
     <figure className="not-prose group/visual my-4 overflow-hidden rounded-2xl border bg-card shadow-surface">
       <figcaption className="flex h-10 select-none items-center gap-2 border-b bg-code-header ps-3 pe-1.5">
-        <ChartNoAxesColumnIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
+        <HeaderIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
         <span className="min-w-0 flex-1 truncate font-medium text-[0.8125rem] text-foreground" title={title}>
           {title}
         </span>
@@ -122,7 +123,7 @@ export const InlineVisual = memo(function InlineVisual({
           showCloseButton={false}
         >
           <div className="flex h-11 shrink-0 items-center gap-2 border-b ps-4 pe-2">
-            <ChartNoAxesColumnIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
+            <HeaderIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
             <DialogTitle className="min-w-0 flex-1 truncate font-medium text-sm">{title}</DialogTitle>
             <HeaderAction
               label={kind === "svg" ? "Download SVG" : "Download HTML"}

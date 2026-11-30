@@ -117,10 +117,39 @@ const TONE_EDIT =
 
 const INTERROGATIVE_START =
   /^\s*(?:why|how|what|which|who|where|when|explain|tell\s+me|(?:can|could|would)\s+you\s+(?:explain|tell\s+me))\b/;
-const CHART_FOLLOW_UP =
-  /\b(?:(?:switch|change|turn|convert)\s+(?:it|this|that|the\s+(?:chart|graph|plot))\s+(?:to|into)\b|(?:make|keep)\s+(?:it|this|that|the\s+(?:title|labels?|bars?|lines?|colors?|legend|axis|axes|chart|graph|plot))\b|(?:add|include|remove|drop|rename|sort|filter|highlight|update|change|adjust|tweak|replace)\s+(?:the\s+|a\s+)?(?:20\d\d|q[1-4]\b|year|series|bar|bars|line|lines|label|labels|title|subtitle|legend|axis|axes|color|colors|colour|colours|unit|units|takeaway|point|points|data|value|values|column|columns|row|rows|slice|slices|metric|metrics|stacked|horizontal|vertical)|stacked|horizontal|vertical|donut|pie|bar|area|line\s+chart)\b/;
-const CODE_FOLLOW_UP =
-  /\b(?:(?:fix|debug|update|change|rename|refactor|adjust|tweak|remove|replace|style|center|align|hide|show|disable|enable)\s+(?:it|this|that|the\s+(?:[\w-]+\s+){0,2}(?:button|reset|input|form|modal|header|footer|nav|sidebar|layout|theme|colors?|font|title|label|error|bug|crash|loop|timer|counter|state|handler|function|method|class|component|script|query|endpoint|route|style|styles|css|html|padding|margin|spacing|border|icon|table|list|card))|(?:make|keep)\s+(?:it|this|that|the\s+(?:[\w-]+\s+){0,2}(?:button|reset|input|form|layout|table|card|nav|page|app|site|ui))\s+(?:dark|darker|light|lighter|bigger|smaller|wider|narrower|responsive|mobile|centered|sticky|accessible|faster|simpler|cleaner|compact|blue|red|green|black|white|bold))\b/;
+const EXPLICIT_PROSE_EXIT =
+  /\b(?:explain\s+(?:it|this|that)\s+in\s+prose|in\s+prose\s+instead|as\s+(?:plain\s+)?(?:prose|text)|just\s+explain\s+(?:it|this|that)|write\s+it\s+(?:out\s+)?in\s+(?:prose|words))\b/;
+const STYLE_ADJECTIVE_SRC =
+  String.raw`(?:(?:more|less)\s+)?(?:dark|darker|light|lighter|bigger|smaller|wider|narrower|taller|shorter|responsive|mobile|centered|sticky|accessible|faster|simpler|cleaner|compact|spacious|colorful|cluttered|minimal|minimalist|rounded|readable|crisp|sharp|subtle|smooth|snappy|interactive|bold|blue|red|green|black|white|amber|brass|slate|stacked|horizontal|vertical)`;
+const CHART_OBJECT_NOUN_SRC =
+  String.raw`(?:title|subtitle|labels?|bars?|lines?|colors?|colours?|legend|axis|axes|chart|graph|plot|series|unit|units|takeaway|point|points|data|values?|columns?|rows?|slices?|metrics?|gridlines?|tooltip|scale)`;
+const NON_CHART_SERIES_OBJECT =
+  /\b(?:context|background|explanation|details?|sources?|notes?|e-?mails?|letters?|messages?|thank[-\s]?you|meetings?|dinners?|lunch|breakfast|guests?|people|friends?|family|appointments?|schedule|sleep|prose|paragraph|summary|essay|story|poem)\b/;
+const CHART_FOLLOW_UP = new RegExp(
+  [
+    // Explicit format/type conversion: "switch it to a bar chart", "make it a stacked horizontal bar"
+    String.raw`\b(?:switch|change|turn|convert|show|render|display)\s+(?:it|this|that|the\s+(?:chart|graph|plot))\s+(?:to|into|as)\s+(?:a\s+|an\s+)?(?:(?:stacked|horizontal|vertical)\s+)?(?:bar|line|area|pie|donut|comparison|kpi)(?:\s+(?:chart|graph|plot))?\b`,
+    // Styling / property tweak: "make the title blue", "make it more colorful", "make it less cluttered", "make it stacked"
+    String.raw`\b(?:make|keep)\s+(?:(?:it|this|that)\s+${STYLE_ADJECTIVE_SRC}|the\s+${CHART_OBJECT_NOUN_SRC}\s+${STYLE_ADJECTIVE_SRC})\b`,
+    // Explicit chart property edit: "switch the colors", "rename the legend", "sort by value", "add 2025"
+    String.raw`\b(?:switch|change|adjust|tweak|replace|rename|relabel|update|highlight|format)\s+(?:the\s+)?${CHART_OBJECT_NOUN_SRC}\b`,
+    String.raw`\b(?:sort|order|rank)\s+(?:it\s+|them\s+|the\s+bars?\s+|the\s+slices?\s+)?(?:by\s+(?:value|size|name|date|year|ascending|descending)|ascending|descending|highest|lowest)\b`,
+    // "Now do the same for Germany" / "same breakdown for France"
+    String.raw`\b(?:do\s+the\s+same|same\s+(?:thing|chart|breakdown|comparison|plot))\s+(?:for|with)\b`,
+    // Short imperative series/year add or remove: "Add 2025", "Add hydro too", "Remove wind" (guarded against non-chart nouns & counted nouns like "2025 guests")
+    String.raw`^\s*(?:now\s+|also\s+|please\s+)?(?:add|include|remove|drop|exclude|hide|filter\s+out)\s+(?:the\s+|a\s+)?(?:(?:20\d\d|19\d\d|q[1-4])(?:\s+(?:data|values?|figures?|numbers?|too|also|as\s+well|and\b|to\s+the\s+(?:chart|graph|plot)\b)|(?=\s*(?:$|[,.;!?])))|[a-z][\w-]*(?:\s+[a-z][\w-]*){0,2}(?:\s+(?:too|also|as\s+well|series|line|bar|slice|column|row|data))?)\s*[.!]?$`,
+  ].join("|"),
+);
+const CODE_FOLLOW_UP = new RegExp(
+  [
+    // Explicit code/UI action on a target: "add a pause button", "also add dark mode", "add keyboard shortcuts", "fix the reset button"
+    String.raw`\b(?:add|include|support|implement|wire\s+up|hook\s+up|fix|debug|update|change|rename|refactor|adjust|tweak|remove|replace|style|center|align|hide|show|disable|enable)\s+(?:it|this|that|(?:the\s+|a\s+|an\s+)?(?:[\w-]+\s+){0,2}(?:button|reset|pause|play|start|stop|submit|cancel|input|form|modal|dialog|drawer|header|footer|nav|sidebar|layout|theme|dark\s+mode|light\s+mode|keyboard\s+shortcuts?|shortcuts?|hotkeys?|colors?|colours?|font|title|label|error|bug|crash|loop|timer|countdown|counter|break\s+mode|progress(?:\s+ring|\s+bar)?|sound|audio|chime|bell|alert|toast|animation|transition|state|handler|function|method|class|component|script|query|endpoint|route|style|styles|css|html|padding|margin|spacing|border|icon|table|list|card|slider|toggle|switch|checkbox|dropdown|menu|tabs?|tooltip|badge|validation|storage|localstorage|undo|redo))`,
+    // Styling tweak: "make it more colorful", "make it less cluttered", "make the reset button smaller"
+    String.raw`\b(?:make|keep)\s+(?:it|this|that|the\s+(?:[\w-]+\s+){0,2}(?:button|reset|input|form|layout|table|card|nav|page|app|site|ui|timer|text|font|design))\s+${STYLE_ADJECTIVE_SRC}\b`,
+  ].join("|"),
+);
+const CODE_BROKEN_FOLLOW_UP =
+  /\b(?:(?:it|this|that|the\s+[\w-]+)\s+(?:doesn't|does\s+not|isn't|is\s+not|won't|will\s+not|didn't|can't|cannot)\s+(?:work|working|run|start|stop|pause|reset|click|respond|update|save|load|render|compile|open|close|show|hide|toggle|submit|scroll)|(?:nothing\s+happens|it\s+freezes|it\s+crashes|throws?\s+an?\s+error)\b)/;
 
 /* ------------------------------------------------------------------------ */
 /* Routing                                                                  */
@@ -157,9 +186,26 @@ function classify(input: RoutePromptInput): Classification {
   const asksForCode = codeAsk !== null && (writingAsk === null || codeAsk[0].length < writingAsk[0].length);
   const isProseWriteAsk = writingAsk !== null && !asksForCode;
 
+  const trimmed = raw.trim();
+  const isChartFollowUp =
+    Boolean(input.previousAssistantHadChart) &&
+    trimmed.length <= 180 &&
+    !INTERROGATIVE_START.test(lower) &&
+    !EXPLICIT_PROSE_EXIT.test(lower) &&
+    !NON_CHART_SERIES_OBJECT.test(lower) &&
+    !isProseWriteAsk &&
+    !asksForCode &&
+    !looksLikeCode &&
+    !CHART_AS_CODE.test(lower) &&
+    CHART_FOLLOW_UP.test(lower);
+
   const wantsChart =
     !CHART_EXPLAIN.test(lower) &&
+    !EXPLICIT_PROSE_EXIT.test(lower) &&
     ((CHART_NOUN.test(lower) && !CHART_FALSE_FRIEND.test(lower)) || CHART_DATA_ASK.test(lower));
+  if (isChartFollowUp) {
+    return { intent: "chart", complexity: "simple", isFollowUp: true };
+  }
   if (wantsChart && !CHART_AS_CODE.test(lower) && !input.hasWorkspace && !isProseWriteAsk) {
     return { intent: "chart", complexity: "simple" };
   }
@@ -185,15 +231,14 @@ function classify(input: RoutePromptInput): Classification {
     return { intent: "reasoning", complexity: "complex" };
   }
 
-  // Short, targeted follow-ups ("add 2025", "make the title blue", "make it less cluttered", "fix the reset button")
-  // keep active chart/code guidance without hijacking plain questions or unrelated writing/notes.
-  const trimmed = raw.trim();
-  if (trimmed.length <= 180 && !INTERROGATIVE_START.test(lower)) {
-    if (input.previousAssistantHadChart && CHART_FOLLOW_UP.test(lower)) {
-      return { intent: "chart", complexity: "simple", isFollowUp: true };
-    }
+  // Short, targeted follow-ups ("add a pause button", "make it less cluttered", "fix the reset button")
+  // keep active coding guidance without hijacking plain questions or unrelated writing/notes.
+  if (trimmed.length <= 180 && !INTERROGATIVE_START.test(lower) && !EXPLICIT_PROSE_EXIT.test(lower)) {
     if (input.previousAssistantHadCode && CODE_FOLLOW_UP.test(lower)) {
       return { intent: "coding", complexity: "simple", isFollowUp: true };
+    }
+    if (input.previousAssistantHadCode && CODE_BROKEN_FOLLOW_UP.test(lower)) {
+      return { intent: "coding", complexity: "complex", isFollowUp: true };
     }
   }
   // Allow "Why isn't the reset button working?" after a code reply to stay in coding.

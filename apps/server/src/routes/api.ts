@@ -1,10 +1,11 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants, createReadStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
+import { pathToFileURL } from "node:url";
 import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import type {
@@ -39,6 +40,18 @@ const maxJsonBytes = 4 * 1024 * 1024;
 const maxSseBufferBytes = 8 * 1024 * 1024;
 const maxChatAttachments = 5;
 const maxChatAttachmentBytes = 250_000;
+const maxVisualFrames = 64;
+const maxVisualFrameBytes = 2 * 1024 * 1024;
+const visualFrameTtlMs = 30 * 60 * 1000;
+const VISUAL_FRAME_CSP = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  "img-src data:",
+  "font-src data:",
+  "form-action 'none'",
+  "base-uri 'none'",
+].join("; ");
 const blockedStreams = new WeakSet<ServerResponse>();
 const loopbackHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
 const devOrigins = new Set(["http://localhost:5173", "http://127.0.0.1:5173"]);
@@ -282,6 +295,13 @@ function estimateTokens(text: string): number {
   return Math.ceil(text.length / 3.5) + 8;
 }
 
+function clampToTokenBudget(text: string, maxTokens: number): string {
+  const maxChars = Math.max(256, Math.floor(Math.max(1, maxTokens - 8) * 3.5));
+  if (text.length <= maxChars) return text;
+  const notice = "\n\n[Truncated to fit the local model context window]";
+  return `${text.slice(0, Math.max(0, maxChars - notice.length)).trimEnd()}${notice}`;
+}
+
 function trimMessagesToContext(
   messages: ChatCompletionInputMessage[],
   contextLength: number,
@@ -295,8 +315,15 @@ function trimMessagesToContext(
   for (let i = body.length - 1; i >= 0; i--) {
     const item = body[i]!;
     const cost = estimateTokens(item.content);
-    // Only the model knows the exact token count. Keep the latest request whole.
     if (kept.length && used + cost > budget) break;
+    if (!kept.length && used + cost > budget) {
+      // Even a single prompt with large attachments must stay within the active context cap.
+      const remainingTokens = Math.max(256, budget - used);
+      const trimmedContent = clampToTokenBudget(item.content, remainingTokens);
+      kept.push({ ...item, content: trimmedContent });
+      used += estimateTokens(trimmedContent);
+      break;
+    }
     kept.push(item);
     used += cost;
   }
@@ -318,7 +345,19 @@ export function createApiServer({
   const requests = new Set<Promise<void>>();
   const controllers = new Set<AbortController>();
   const conversationRuns = new Map<string, AbortController>();
+  const visualFrames = new Map<string, { html: string; expiresAt: number }>();
   let closing = false;
+
+  function pruneVisualFrames(now = Date.now()): void {
+    for (const [id, entry] of visualFrames) {
+      if (entry.expiresAt <= now) visualFrames.delete(id);
+    }
+    while (visualFrames.size > maxVisualFrames) {
+      const oldest = visualFrames.keys().next().value;
+      if (oldest === undefined) break;
+      visualFrames.delete(oldest);
+    }
+  }
 
   async function readBody(req: IncomingMessage): Promise<JsonObject> {
     const body = await readJson(req);
@@ -735,6 +774,10 @@ export function createApiServer({
       }, ({ type, delta }) => {
         if (stream) sendChunk(type === "content" ? { content: delta } : { reasoning_content: delta });
       }), signal);
+      if (result.aborted && !signal.aborted) {
+        // Upstream inference stream terminated prematurely without a clean finish signal.
+        throw new HttpError(502, "The local model stream ended unexpectedly before finishing the reply.");
+      }
       if (!result.aborted) recordModelUsed(modelId);
       if (stream) {
         sendChunk({}, "stop");
@@ -774,7 +817,11 @@ export function createApiServer({
         yield `\n**${label}**\n\n`;
         if (message.content) yield `${message.content}\n`;
         for (const image of message.images ?? []) {
-          yield `[Generated image: ${markdownInline(image.prompt)}](${origin}/api/images/${encodeURIComponent(image.id)})\n`;
+          const localFile = requiredApiToken ? imageRuntime?.getImagePath(image.id) : null;
+          const href = localFile
+            ? pathToFileURL(localFile).href
+            : `${origin}/api/images/${encodeURIComponent(image.id)}`;
+          yield `[Generated image: ${markdownInline(image.prompt)}](${href})\n`;
         }
         for (const file of message.attachments ?? []) yield `\n${markdownAttachment(file)}\n`;
       }
@@ -874,6 +921,37 @@ export function createApiServer({
       if (!validApiToken(req, requiredApiToken)) {
         throw new HttpError(401, "Missing or invalid Cloudless session token.");
       }
+    }
+    if (route === "/api/visual-frame" && method === "POST") {
+      const body = await readBody(req);
+      const html = optionalString(body, "html");
+      if (!html || !html.trim()) throw new HttpError(400, "html is required.");
+      if (Buffer.byteLength(html, "utf8") > maxVisualFrameBytes) {
+        throw new HttpError(413, "Visual frame HTML is too large.");
+      }
+      const now = Date.now();
+      pruneVisualFrames(now);
+      const id = randomBytes(16).toString("hex");
+      visualFrames.set(id, { html, expiresAt: now + visualFrameTtlMs });
+      return json(res, { id, url: `/visual-frame/${id}` }, 201);
+    }
+    const visualFrameRoute = /^\/visual-frame\/([a-f0-9]{32})$/.exec(route);
+    if (visualFrameRoute?.[1] && (method === "GET" || method === "HEAD")) {
+      const now = Date.now();
+      pruneVisualFrames(now);
+      const entry = visualFrames.get(visualFrameRoute[1]);
+      if (!entry) throw new HttpError(404, "Visual frame not found.");
+      entry.expiresAt = now + visualFrameTtlMs;
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy": VISUAL_FRAME_CSP,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+      });
+      if (method === "HEAD") res.end();
+      else res.end(entry.html);
+      return;
     }
     if (route === "/api/health" && method === "GET") {
       return json(res, {

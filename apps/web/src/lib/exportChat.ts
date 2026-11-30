@@ -2,7 +2,7 @@ import type { ChatMessage } from "@cloudless/shared";
 
 import { api, resolveApiUrl } from "./api";
 import { showError, showToast } from "./toast";
-import { errorMessage } from "./utils";
+import { errorMessage, isDesktop } from "./utils";
 
 /** A safe `<title>.md` file name on every platform. */
 export function markdownFilename(title: string): string {
@@ -33,9 +33,13 @@ function buildMarkdown(title: string, messages: readonly ChatMessage[]): string 
     const text = message.content.trim();
     if (text) blocks.push(text);
     for (const image of message.images ?? []) {
-      const url = new URL(resolveApiUrl("/api/images/" + encodeURIComponent(image.id)), window.location.origin);
       const prompt = image.prompt.replace(/\s+/g, " ").replace(/[\\\[\]<>]/g, "\\$&");
-      blocks.push(`[Generated image: ${prompt}](${url.href})`);
+      if (isDesktop) {
+        blocks.push(`[Generated image: ${prompt}]`);
+      } else {
+        const url = new URL(resolveApiUrl("/api/images/" + encodeURIComponent(image.id)), window.location.origin);
+        blocks.push(`[Generated image: ${prompt}](${url.href})`);
+      }
     }
     for (const file of message.attachments ?? []) {
       const fence = "`".repeat(longestFence(file.content) + 1);

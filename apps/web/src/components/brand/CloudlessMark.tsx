@@ -15,9 +15,10 @@ interface MarkProps extends Omit<SVGProps<SVGSVGElement>, "children"> {
 }
 
 /**
- * The Cloudless optical aperture monogram: a precision viewfinder frame, a single unbroken
- * horizon plane in the lower third, and one quiet zenith point in clear open sky.
- * Built on a 32-unit grid; switches to pure monochrome strokes at <=18px for crisp chrome rendering.
+ * The Cloudless optical aperture monogram: a precision viewfinder frame containing
+ * an open sky arc rising from an unbroken lower-third horizon plane, topped by a
+ * quiet zenith point in clear open sky. Built on a 32-unit grid; switches to pure
+ * monochrome strokes at <=18px for crisp chrome rendering.
  */
 export function CloudlessMark({
   size = 32,
@@ -60,16 +61,17 @@ export function CloudlessMark({
         </>
       )}
       <rect
-        height="21"
-        rx="5"
+        height="23"
+        rx="6"
         stroke={stroke}
         strokeWidth={strokeWidth}
-        width="21"
-        x="5.5"
-        y="5.5"
+        width="23"
+        x="4.5"
+        y="4.5"
       />
-      <path d="M5.5 20.5h21" stroke={stroke} strokeWidth={strokeWidth} />
-      <circle cx="16" cy="13" fill={zenithFill} r={compact ? 2.1 : 2.25} />
+      <path d="M9.5 21.5a6.5 6.5 0 0 1 13 0" stroke={stroke} strokeLinecap="round" strokeWidth={strokeWidth} />
+      <path d="M4.5 21.5h23" stroke={stroke} strokeWidth={strokeWidth} />
+      <circle cx="16" cy="10.25" fill={zenithFill} r={compact ? 1.85 : 2} />
     </svg>
   );
 }

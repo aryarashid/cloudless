@@ -38,9 +38,10 @@
 
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
     <symbol id="i-mark" viewBox="0 0 32 32">
-      <rect x="5.5" y="5.5" width="21" height="21" rx="5" stroke="currentColor" stroke-width="2"/>
-      <path d="M5.5 20.5h21" stroke="currentColor" stroke-width="2"/>
-      <circle cx="16" cy="13" r="2.25" fill="var(--brass)" stroke="none"/>
+      <rect x="4.5" y="4.5" width="23" height="23" rx="6" stroke="currentColor" stroke-width="2"/>
+      <path d="M9.5 21.5a6.5 6.5 0 0 1 13 0" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+      <path d="M4.5 21.5h23" stroke="currentColor" stroke-width="2"/>
+      <circle cx="16" cy="10.25" r="2" fill="var(--brass)" stroke="none"/>
     </symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></symbol>
     <symbol id="i-git" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .9a11.1 11.1 0 0 0-3.5 21.6c.55.1.75-.24.75-.53v-2.1c-3.05.66-3.69-1.3-3.69-1.3-.5-1.27-1.23-1.6-1.23-1.6-1-.68.08-.67.08-.67 1.1.08 1.7 1.14 1.7 1.14.99 1.69 2.6 1.2 3.23.91.1-.71.38-1.2.69-1.47-2.44-.28-5-1.22-5-5.45 0-1.21.43-2.2 1.13-2.97-.1-.28-.49-1.41.11-2.94 0 0 .92-.3 3.03 1.13a10.6 10.6 0 0 1 5.5 0c2.1-1.43 3.02-1.13 3.02-1.13.6 1.53.22 2.66.11 2.94.7.77 1.13 1.76 1.13 2.97 0 4.24-2.57 5.17-5.02 5.44.4.35.75 1.02.75 2.06v3.04c0 .3.2.64.76.53A11.1 11.1 0 0 0 12 .9Z"/></symbol>
@@ -118,7 +119,7 @@
         <div class="frame-stage" id="gallery">
           <figure class="slide" id="panel-chat" aria-labelledby="tab-chat">
             <div class="artboard">
-              <img class="capture" src="./screenshots/hero-daylight.png" alt="Cloudless in Clear Air light mode showing local model status, numbered prompt index, and Auto routing">
+              <img class="capture" src="./screenshots/hero-daylight.png" alt="Cloudless in Clear Air light mode showing local model readiness, workflow starters, and Auto routing">
             </div>
             <figcaption>
               <strong>Quiet conversation</strong>
@@ -178,56 +179,56 @@
     <section class="section manifesto-band" id="manifesto" aria-labelledby="manifesto-title">
       <div class="wrap manifesto-spread">
         <figure class="plate">
-          <div class="arch-plate" role="img" aria-label="Local architecture diagram showing Desktop App, 127.0.0.1 loopback server, local inference engines, and local disk isolated inside the user's machine from optional network requests">
+          <div class="arch-plate" role="img" aria-label="Local architecture diagram showing the Desktop app, local router, local storage, and on-device engines isolated inside your computer from optional network downloads">
             <svg viewBox="0 0 520 430" xmlns="http://www.w3.org/2000/svg">
               <!-- Outer machine enclosure -->
               <rect x="16" y="16" width="488" height="278" rx="14" fill="var(--sheet)" stroke="var(--rule-strong)" stroke-width="1.25"/>
               <circle cx="36" cy="40" r="4" fill="var(--sage)"/>
-              <text x="48" y="44" fill="var(--ink)" font-family="var(--mono)" font-size="11" font-weight="500">ON THIS MACHINE</text>
-              <text x="484" y="44" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)" font-size="10.5">127.0.0.1 LOOPBACK</text>
+              <text x="48" y="44" fill="var(--ink)" font-family="var(--sans)" font-size="12" font-weight="500">Runs on this computer</text>
+              <text x="484" y="44" text-anchor="end" fill="var(--ink-3)" font-family="var(--mono)" font-size="11">127.0.0.1</text>
               <line x1="16" y1="60" x2="504" y2="60" stroke="var(--rule)" stroke-width="1"/>
 
-              <!-- Node 01: Desktop App -->
+              <!-- Desktop App -->
               <rect x="36" y="78" width="208" height="74" rx="9" fill="var(--paper)" stroke="var(--rule-strong)" stroke-width="1"/>
-              <text x="50" y="99" fill="var(--accent)" font-family="var(--mono)" font-size="10" font-weight="500">01  INTERFACE</text>
+              <text x="50" y="99" fill="var(--accent)" font-family="var(--sans)" font-size="11" font-weight="500">Interface</text>
               <text x="50" y="119" fill="var(--ink)" font-family="var(--sans)" font-size="13.5" font-weight="600">Cloudless Desktop</text>
-              <text x="50" y="137" fill="var(--ink-2)" font-family="var(--sans)" font-size="11.5">Sandboxed UI + strict CSP</text>
+              <text x="50" y="137" fill="var(--ink-2)" font-family="var(--sans)" font-size="11.5">Chat, charts, workbench</text>
 
-              <!-- Arrow 01 -> 02 -->
+              <!-- Arrow -->
               <line x1="244" y1="115" x2="274" y2="115" stroke="var(--ink-3)" stroke-width="1.25"/>
               <path d="M269 110.5 L275 115 L269 119.5" fill="none" stroke="var(--ink-3)" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
 
-              <!-- Node 02: Local Server -->
+              <!-- Local Server -->
               <rect x="276" y="78" width="208" height="74" rx="9" fill="var(--paper)" stroke="var(--rule-strong)" stroke-width="1"/>
-              <text x="290" y="99" fill="var(--accent)" font-family="var(--mono)" font-size="10" font-weight="500">02  LOOPBACK API</text>
-              <text x="290" y="119" fill="var(--ink)" font-family="var(--sans)" font-size="13.5" font-weight="600">Local Router</text>
-              <text x="290" y="137" fill="var(--ink-2)" font-family="var(--sans)" font-size="11.5">Per-launch session token</text>
+              <text x="290" y="99" fill="var(--accent)" font-family="var(--sans)" font-size="11" font-weight="500">Local router</text>
+              <text x="290" y="119" fill="var(--ink)" font-family="var(--sans)" font-size="13.5" font-weight="600">Private loopback</text>
+              <text x="290" y="137" fill="var(--ink-2)" font-family="var(--sans)" font-size="11.5">Picks the right local model</text>
 
               <!-- Vertical connectors -->
               <line x1="140" y1="152" x2="140" y2="196" stroke="var(--ink-3)" stroke-width="1.25"/>
               <line x1="380" y1="152" x2="380" y2="196" stroke="var(--ink-3)" stroke-width="1.25"/>
 
-              <!-- Node 03: Local Disk -->
+              <!-- Local Disk -->
               <rect x="36" y="198" width="208" height="76" rx="9" fill="var(--paper)" stroke="var(--rule-strong)" stroke-width="1"/>
-              <text x="50" y="219" fill="var(--sage)" font-family="var(--mono)" font-size="10" font-weight="500">03  STORAGE</text>
-              <text x="50" y="239" fill="var(--ink)" font-family="var(--sans)" font-size="13.5" font-weight="600">Local Disk &amp; SQLite</text>
+              <text x="50" y="219" fill="var(--sage)" font-family="var(--sans)" font-size="11" font-weight="500">Storage</text>
+              <text x="50" y="239" fill="var(--ink)" font-family="var(--sans)" font-size="13.5" font-weight="600">Your own disk</text>
               <text x="50" y="257" fill="var(--ink-2)" font-family="var(--sans)" font-size="11.5">Chats, weights, budget guard</text>
 
-              <!-- Node 04: Inference Engines -->
+              <!-- Inference Engines -->
               <rect x="276" y="198" width="208" height="76" rx="9" fill="var(--paper)" stroke="var(--rule-strong)" stroke-width="1"/>
-              <text x="290" y="219" fill="var(--brass)" font-family="var(--mono)" font-size="10" font-weight="500">04  SILICON</text>
-              <text x="290" y="239" fill="var(--ink)" font-family="var(--sans)" font-size="13.5" font-weight="600">On-Device Engines</text>
+              <text x="290" y="219" fill="var(--brass)" font-family="var(--sans)" font-size="11" font-weight="500">Your silicon</text>
+              <text x="290" y="239" fill="var(--ink)" font-family="var(--sans)" font-size="13.5" font-weight="600">On-device engines</text>
               <text x="290" y="257" fill="var(--ink-2)" font-family="var(--sans)" font-size="11.5">Metal, MLX, CUDA, Vulkan, CPU</text>
 
               <!-- Isolation boundary -->
               <line x1="16" y1="322" x2="504" y2="322" stroke="var(--rule-strong)" stroke-width="1" stroke-dasharray="4 4"/>
-              <rect x="148" y="311" width="224" height="22" rx="11" fill="var(--well)"/>
-              <text x="260" y="325.5" text-anchor="middle" fill="var(--ink-2)" font-family="var(--mono)" font-size="10">NO PROMPTS CROSS THIS LINE</text>
+              <rect x="132" y="310" width="256" height="24" rx="12" fill="var(--well)"/>
+              <text x="260" y="325.5" text-anchor="middle" fill="var(--ink-2)" font-family="var(--sans)" font-size="11" font-weight="500">Nothing you write crosses this line</text>
 
               <!-- Optional network strip -->
               <rect x="16" y="348" width="488" height="66" rx="12" fill="var(--paper)" stroke="var(--rule)" stroke-width="1"/>
-              <text x="36" y="373" fill="var(--ink-3)" font-family="var(--mono)" font-size="10" font-weight="500">NETWORK (OPTIONAL, EXPLICIT ONLY)</text>
-              <text x="36" y="395" fill="var(--ink-2)" font-family="var(--sans)" font-size="11.5">One-time model downloads (Hugging Face) and GitHub Releases update checks.</text>
+              <text x="36" y="373" fill="var(--ink-3)" font-family="var(--sans)" font-size="11" font-weight="500">Optional network</text>
+              <text x="36" y="395" fill="var(--ink-2)" font-family="var(--sans)" font-size="11.5">One-time model downloads from Hugging Face and GitHub Releases update checks.</text>
             </svg>
           </div>
           <figcaption>Your prompt, your files, and the model weights stay inside local loopback.</figcaption>
@@ -307,7 +308,7 @@
       </ul>
 
       <p class="install-note">
-        <strong>First launch on unsigned builds:</strong> Community builds from GitHub Releases are currently unsigned. On macOS, open the disk image, drag Cloudless into Applications, then right-click the app and choose <em>Open</em> (or allow it once in System Settings &gt; Privacy &amp; Security). On Windows, click <em>More info</em> and <em>Run anyway</em> if SmartScreen appears.
+        <strong>First launch on community builds:</strong> Releases from GitHub Actions are ad-hoc signed without an Apple notarization or Windows Authenticode certificate. On macOS, open the disk image, drag Cloudless into Applications, open it once, then go to <em>System Settings &gt; Privacy &amp; Security</em> and click <em>Open Anyway</em> (if macOS shows a damaged-app notice, run <code>xattr -dr com.apple.quarantine /Applications/Cloudless.app</code> in Terminal). On Windows, click <em>More info</em> and <em>Run anyway</em> if SmartScreen appears.
       </p>
 
       <ol class="steps">

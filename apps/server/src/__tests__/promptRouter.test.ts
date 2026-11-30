@@ -75,7 +75,18 @@ describe("routePrompt intent", () => {
     expect(route("Make the title blue", { previousAssistantHadChart: true }).intent).toBe("chart");
     expect(route("Make it more colorful", { previousAssistantHadChart: true }).intent).toBe("chart");
     expect(route("Make it less cluttered", { previousAssistantHadChart: true }).intent).toBe("chart");
+    expect(route("Add hydro too", { previousAssistantHadChart: true }).intent).toBe("chart");
+    expect(route("Remove wind", { previousAssistantHadChart: true }).intent).toBe("chart");
+    expect(route("Sort by value", { previousAssistantHadChart: true }).intent).toBe("chart");
+    expect(route("Now do the same for Germany", { previousAssistantHadChart: true }).intent).toBe("chart");
+    expect(route("Make the title blue", { previousAssistantHadChart: true, hasWorkspace: true }).intent).toBe("chart");
     expect(route("Make the reset button smaller", { previousAssistantHadCode: true }).intent).toBe("coding");
+    expect(route("Make it more colorful", { previousAssistantHadCode: true }).intent).toBe("coding");
+    expect(route("Make it less cluttered", { previousAssistantHadCode: true }).intent).toBe("coding");
+    expect(route("Add a pause button", { previousAssistantHadCode: true }).intent).toBe("coding");
+    expect(route("Also add dark mode", { previousAssistantHadCode: true }).intent).toBe("coding");
+    expect(route("Add keyboard shortcuts", { previousAssistantHadCode: true }).intent).toBe("coding");
+    expect(route("It doesn't work when I click start", { previousAssistantHadCode: true }).intent).toBe("coding");
     expect(route("Why isn't the reset button working?", { previousAssistantHadCode: true }).intent).toBe("coding");
     // Negative cases: plain questions and unrelated prose/notes must NOT inherit chart or coding.
     expect(route("Thanks!", { previousAssistantHadChart: true }).intent).toBe("chat");
@@ -84,7 +95,14 @@ describe("routePrompt intent", () => {
     expect(route("Which source should I include?", { previousAssistantHadChart: true }).intent).toBe("chat");
     expect(route("Add a thank-you note for the neighbor", { previousAssistantHadChart: true }).intent).toBe("chat");
     expect(route("Update: the meeting moved to 3", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("Make it to dinner on time", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("The bar was closed", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("Lets get a pie after this", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("This area grew quietly", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("Add 2025 guests to dinner", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("Remove the takeaway and explain it in prose instead", { previousAssistantHadChart: true }).intent).toBe("chat");
     expect(route("How do I fix my sleep schedule?", { previousAssistantHadCode: true }).intent).toBe("chat");
+    expect(route("Make it to dinner on time", { previousAssistantHadCode: true }).intent).toBe("chat");
     // "in R&D" must not trigger the "in R" code rule.
     expect(route("Chart our spending in R&D from 2020 to 2024").intent).toBe("chart");
   });

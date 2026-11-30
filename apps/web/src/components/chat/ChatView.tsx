@@ -84,11 +84,13 @@ function EmptyState({
   onPick,
   disabled,
   imageAvailable,
+  imageReady,
   installedCount,
 }: {
   onPick: (prompt: string, options?: SendOptions) => void;
   disabled: boolean;
   imageAvailable: boolean;
+  imageReady: boolean;
   installedCount: number;
 }) {
   return (
@@ -102,15 +104,16 @@ function EmptyState({
               On this machine
             </span>
             <span>{installedCount === 1 ? "1 local model" : `${installedCount} local models`}</span>
-            {imageAvailable && <span>Image studio ready</span>}
+            {imageReady && <span>Image studio ready</span>}
           </p>
         </div>
         <h1 className="text-display mt-5 text-balance text-[2.5rem] text-foreground leading-[1.06] narrow:text-[2rem]">
-          What are we working on?
+          Clear sky, private mind.
         </h1>
-        {/* Quiet numbered hairline index: specific local workflows, no 2x2 SaaS card grid. */}
-        <ol className="mt-8 w-full divide-y divide-border border-y border-border">
-          {STARTERS.map((starter, index) => {
+        {/* Quiet hairline list of local workflows, no numbered badges or 2x2 SaaS card grid. */}
+        <ul className="mt-8 w-full divide-y divide-border border-y border-border">
+          {STARTERS.map((starter) => {
+            const Icon = starter.icon;
             const detail =
               starter.image && imageAvailable
                 ? "Painted locally by your on-device image studio"
@@ -118,7 +121,7 @@ function EmptyState({
             return (
               <li className="min-w-0" key={starter.label}>
                 <button
-                  className="group/row flex w-full items-center gap-3.5 px-2 py-3 text-left outline-none transition-[background-color,color,scale] duration-150 ease-snap hover:bg-accent active:scale-[0.96] focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60"
+                  className="group/row flex w-full items-center gap-3.5 px-2 py-3 text-left outline-none transition-[background-color,color,scale] duration-150 ease-snap hover:bg-accent active:scale-[0.99] focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60"
                   disabled={disabled}
                   onClick={() => {
                     if (starter.image && imageAvailable) onPick(starter.image.prompt, { mode: "image" });
@@ -126,9 +129,11 @@ function EmptyState({
                   }}
                   type="button"
                 >
-                  <span className="w-5 shrink-0 font-mono text-[11px] text-secondary-label tabular-nums">
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
+                  <Icon
+                    aria-hidden="true"
+                    className="size-4 shrink-0 text-muted-foreground transition-colors duration-150 group-hover/row:text-foreground"
+                    strokeWidth={1.6}
+                  />
                   <span className="min-w-0 flex-1">
                     <span className="block font-medium text-[0.875rem] text-foreground leading-5">
                       {starter.label}
@@ -146,7 +151,7 @@ function EmptyState({
               </li>
             );
           })}
-        </ol>
+        </ul>
       </div>
     </div>
   );
@@ -323,6 +328,8 @@ export interface ChatViewProps {
   composerRef?: Ref<ComposerHandle>;
   /** This computer can paint pictures. */
   imageAvailable?: boolean;
+  /** At least one local image model is installed on disk. */
+  imageReady?: boolean;
   onSend: (
     text: string,
     attachments: ChatAttachment[],
@@ -344,6 +351,7 @@ export function ChatView({
   modelSelector,
   composerRef,
   imageAvailable = false,
+  imageReady = false,
   onSend,
   onEditMessage,
   onRegenerate,
@@ -432,6 +440,7 @@ export function ChatView({
             <EmptyState
               disabled={!selectedModel}
               imageAvailable={imageAvailable}
+              imageReady={imageReady}
               installedCount={installedCount}
               onPick={(prompt, options) => void onSend(prompt, [], options)}
             />

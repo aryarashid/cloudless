@@ -8,12 +8,13 @@ import { promisify } from "node:util";
 import type { HardwareProfile } from "@cloudless/shared";
 import type {
   CloudlessPaths,
+  IStorageManager,
   StreamChunk,
   StreamCompletionOptions,
   StreamCompletionResult,
 } from "../engineTypes.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
-import { getMlxRepoForModel } from "../models/catalog.js";
+import { getModelDefinition, getMlxRepoForModel } from "../models/catalog.js";
 import {
   buildTitleMessages,
   cleanTitle,
@@ -125,6 +126,7 @@ export class MlxRuntime extends EventEmitter {
   private readonly loadTimeoutMs: number;
   private readonly platform: NodeJS.Platform;
   private readonly arch: string;
+  private storageManager: IStorageManager | null = null;
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -328,11 +330,37 @@ export class MlxRuntime extends EventEmitter {
     return this.activeModelId === modelId && this.server !== null && !this.server.exited;
   }
 
+  /** Wires storage budget checks before uncached MLX weight warm-ups. */
+  setStorageManager(storageManager: IStorageManager | null): void {
+    this.storageManager = storageManager;
+  }
+
   ensureModelLoaded(modelId: string, contextLength: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) return Promise.reject(abortError());
     const epoch = this.stopEpoch;
-    const run = this.switchChain.then(() => this.loadModel(modelId, contextLength, epoch, signal));
+    let started = false;
+    const run = this.switchChain.then(() => {
+      started = true;
+      return this.loadModel(modelId, contextLength, epoch, signal);
+    });
     this.switchChain = run.catch(() => undefined);
-    return run;
+    if (!signal) return run;
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        if (!started) reject(abortError());
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      run.then(
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
   }
 
   private async loadModel(
@@ -349,6 +377,20 @@ export class MlxRuntime extends EventEmitter {
     if (this.isServing(modelId)) return;
     const repo = getMlxRepoForModel(modelId);
     if (!repo) throw new Error("This model has no Apple MLX build.");
+    const mlxCacheDir = path.join(this.paths.dataDir, "mlx-cache");
+    const mlxRepoCacheDir = path.join(mlxCacheDir, "hub", `models--${repo.replace(/\//g, "--")}`);
+    if (this.storageManager && !existsSync(mlxRepoCacheDir)) {
+      const estimatedBytes = getModelDefinition(modelId)?.sizeBytes ?? 0;
+      if (estimatedBytes > 0) {
+        const space = await this.storageManager.ensureSpaceForDownload(estimatedBytes, {
+          protectedModelIds: new Set([modelId]),
+          reservationId: `mlx:${modelId}`,
+        });
+        if (!space.ok) {
+          throw new Error(space.message ?? "Not enough storage budget to cache Apple MLX weights.");
+        }
+      }
+    }
     if (!this.detection.available) await this.detectMlx();
     const command = this.detection.command;
     if (!command) throw new Error("Apple MLX isn't installed.");
@@ -386,7 +428,6 @@ export class MlxRuntime extends EventEmitter {
 
     let child: ChildProcess;
     try {
-      const mlxCacheDir = path.join(this.paths.dataDir, "mlx-cache");
       await mkdir(mlxCacheDir, { recursive: true });
       assertNotStopped();
       child = spawn(command.cmd, args, {

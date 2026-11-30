@@ -157,6 +157,8 @@ export function App() {
   const ready = Boolean(setup?.readyForChat);
   /** This computer has an image studio, so pictures can be asked for. */
   const imageAvailable = imageModels.length > 0;
+  /** At least one local image model is already downloaded on disk. */
+  const imageReady = imageModels.some((model) => model.status === "installed");
 
   const activeConversation = data.findConversation(activeId);
   // Auto is the default: the app picks a model for each message, and decides for itself when a
@@ -710,6 +712,7 @@ export function App() {
           <ChatView
             composerRef={composer}
             imageAvailable={imageAvailable}
+            imageReady={imageReady}
             conversationId={activeId}
             modelSelector={
               <ModelSelector

@@ -7,9 +7,9 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import type { HardwareProfile, ModelDefinition, ModelRole, ModelState } from "@cloudless/shared";
 import { formatBytes } from "@cloudless/shared";
-import type { CloudlessPaths, IModelManager } from "../engineTypes.js";
+import type { CloudlessPaths, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
-import { MODEL_CATALOG, recommendModelsForHardware } from "./catalog.js";
+import { getMlxRepoForModel, MODEL_CATALOG, recommendModelsForHardware } from "./catalog.js";
 
 const GB = 1024 ** 3;
 const PROGRESS_THROTTLE_MS = 150;
@@ -114,19 +114,14 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private initPromise: Promise<void> | null = null;
   /** Where `lastUsedAt` comes from (the StorageManager), wired after construction. */
   private usageSource: { getLastUsedAt(modelId: string): number | null } | null = null;
-  private storageManager: {
-    ensureSpaceForDownload(
-      requiredBytes: number,
-      options?: { protectedModelIds?: ReadonlySet<string> },
-    ): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
-  } | null = null;
+  private storageManager: Pick<
+    IStorageManager,
+    "ensureSpaceForDownload" | "reserveDownloadBytes" | "releaseDownloadBytes"
+  > | null = null;
 
-  setStorageManager(manager: {
-    ensureSpaceForDownload(
-      requiredBytes: number,
-      options?: { protectedModelIds?: ReadonlySet<string> },
-    ): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
-  }): void {
+  setStorageManager(
+    manager: Pick<IStorageManager, "ensureSpaceForDownload" | "reserveDownloadBytes" | "releaseDownloadBytes">,
+  ): void {
     this.storageManager = manager;
   }
 
@@ -401,6 +396,14 @@ export class ModelManager extends EventEmitter implements IModelManager {
     for (const target of [finalPath, partPath]) {
       if (path.resolve(target).startsWith(modelsDir)) await rm(target, { force: true });
     }
+    const mlxRepo = getMlxRepoForModel(modelId);
+    if (mlxRepo) {
+      const mlxHubDir = path.resolve(this.paths.dataDir, "mlx-cache", "hub");
+      const mlxRepoDir = path.resolve(mlxHubDir, `models--${mlxRepo.replace(/\//g, "--")}`);
+      if (mlxRepoDir.startsWith(mlxHubDir + path.sep)) {
+        await rm(mlxRepoDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
     this.update(state, {
       status: "not_installed",
       downloadedBytes: 0,
@@ -509,9 +512,43 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
     let written: number;
     let totalBytes: number;
+    const reservationId = `chat:${definition.id}`;
+    const checkSpace = async (neededBytes: number): Promise<void> => {
+      const needed = Math.max(0, neededBytes);
+      if (this.storageManager) {
+        const protectedModelIds = new Set<string>([definition.id]);
+        for (const m of this.states.values()) {
+          if (m.isActive || m.isLoading) protectedModelIds.add(m.definition.id);
+        }
+        const space = await this.storageManager.ensureSpaceForDownload(needed, {
+          protectedModelIds,
+          reservationId,
+        });
+        if (!space.ok) {
+          throw new FatalDownloadError(
+            space.message ??
+              `Not enough space for ${definition.displayName}. Raise your storage limit or remove an older model.`,
+          );
+        }
+        this.storageManager.reserveDownloadBytes?.(reservationId, needed);
+      } else {
+        const freeBytes = await getFreeDiskBytes(this.paths.modelsDir);
+        if (freeBytes > 0 && freeBytes < needed + DISK_SAFETY_BYTES) {
+          throw new FatalDownloadError(
+            `Not enough disk space. ${definition.displayName} needs ${formatBytes(
+              needed + DISK_SAFETY_BYTES,
+            )} free, but only ${formatBytes(freeBytes)} is available.`,
+          );
+        }
+      }
+    };
     try {
       armStall();
       let offset = await fileSize(partPath);
+      const estimatedRemaining = Math.max(0, definition.sizeBytes - offset);
+      // Enforce storage budget and disk headroom before opening any remote download connection.
+      await checkSpace(estimatedRemaining);
+
       const headers: Record<string, string> = { "User-Agent": USER_AGENT };
       if (offset > 0) headers.Range = `bytes=${offset}-`;
 
@@ -561,30 +598,16 @@ export class ModelManager extends EventEmitter implements IModelManager {
       }
       if (!totalBytes || totalBytes < offset) totalBytes = definition.sizeBytes;
 
-      const remaining = totalBytes - offset;
-      if (this.storageManager) {
-        const protectedModelIds = new Set<string>([definition.id]);
-        for (const m of this.states.values()) {
-          if (m.isActive || m.isLoading) protectedModelIds.add(m.definition.id);
-        }
-        const space = await this.storageManager.ensureSpaceForDownload(remaining, { protectedModelIds });
-        if (!space.ok) {
+      const remaining = Math.max(0, totalBytes - offset);
+      if (remaining > estimatedRemaining) {
+        try {
+          await checkSpace(remaining);
+        } catch (error) {
           await response.body.cancel().catch(() => undefined);
-          throw new FatalDownloadError(
-            space.message ??
-              `Not enough space for ${definition.displayName}. Raise your storage limit or remove an older model.`,
-          );
+          throw error;
         }
       } else {
-        const freeBytes = await getFreeDiskBytes(this.paths.modelsDir);
-        if (freeBytes > 0 && freeBytes < remaining + DISK_SAFETY_BYTES) {
-          await response.body.cancel().catch(() => undefined);
-          throw new FatalDownloadError(
-            `Not enough disk space. ${definition.displayName} needs ${formatBytes(
-              remaining + DISK_SAFETY_BYTES,
-            )} free, but only ${formatBytes(freeBytes)} is available.`,
-          );
-        }
+        this.storageManager?.reserveDownloadBytes?.(reservationId, remaining);
       }
 
       let downloaded = offset;
@@ -642,6 +665,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
       throw error;
     } finally {
       clearTimeout(stallTimer);
+      this.storageManager?.releaseDownloadBytes?.(reservationId);
     }
 
     if (written < totalBytes) {

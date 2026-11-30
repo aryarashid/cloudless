@@ -487,12 +487,15 @@ function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settin
     .map((segment) => `${segment.label} ${formatBytes(segment.bytes)}`)
     .join(", ");
 
+  const [usedAmount, usedUnit] = formatBytes(used).split(" ");
+
   return (
     <Card className="px-4 pt-4 pb-3.5">
       <div className="flex items-end justify-between gap-4">
         <p className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-          <span className="font-medium font-mono text-[1.75rem] text-foreground leading-none tracking-[-0.02em] tabular-nums">
-            {formatBytes(used)}
+          <span className="inline-flex items-baseline gap-1 font-medium font-mono text-[1.75rem] text-foreground leading-none tracking-[-0.04em] tabular-nums">
+            <span>{usedAmount}</span>
+            {usedUnit && <span className="text-[1.0625rem] text-muted-foreground tracking-[-0.01em]">{usedUnit}</span>}
           </span>
           <span className="text-muted-foreground text-sm">{caption}</span>
         </p>

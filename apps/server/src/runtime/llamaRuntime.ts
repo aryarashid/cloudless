@@ -851,11 +851,40 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     contextLength: number,
     signal?: AbortSignal,
   ): Promise<void> {
+    if (signal?.aborted) {
+      const error = new Error("The request was stopped.");
+      error.name = "AbortError";
+      return Promise.reject(error);
+    }
     const epoch = this.stopEpoch;
-    const run = this.switchChain.then(() => this.loadModel(modelId, modelPath, contextLength, epoch, signal));
+    let started = false;
+    const run = this.switchChain.then(() => {
+      started = true;
+      return this.loadModel(modelId, modelPath, contextLength, epoch, signal);
+    });
     // Keep the chain alive after a failure so the next request can try again.
     this.switchChain = run.catch(() => undefined);
-    return run;
+    if (!signal) return run;
+    // If the user stops while queued behind a background warm-up, detach immediately.
+    return new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        if (started) return;
+        const error = new Error("The request was stopped.");
+        error.name = "AbortError";
+        reject(error);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      run.then(
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+        (error) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      );
+    });
   }
 
   private isServing(modelId: string): boolean {

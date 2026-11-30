@@ -361,14 +361,17 @@ describe("chat contracts", () => {
     expect(stream).not.toHaveBeenCalled();
   });
 
-  it("accepts exactly five files and 250,000 UTF-8 bytes without silently truncating the latest prompt", async () => {
+  it("accepts exactly five files and 250,000 UTF-8 bytes, persisting them intact while bounding the model prompt to context", async () => {
     const { stream } = await startApi();
     const chat = db.createConversation(modelId, "Boundary");
     const content = "é".repeat(125_000);
     const attachments = [{ name: "limit.txt", content, size: 250_000 }, ...Array(4).fill(attachment)];
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "", attachments }));
     expect(db.listMessages(chat.id)[0]?.attachments).toEqual(attachments);
-    expect(stream.mock.calls[0]?.[0].messages.at(-1)?.content).toContain(content);
+    const sent = stream.mock.calls[0]?.[0].messages.at(-1)?.content ?? "";
+    expect(sent).toContain('<attached_file name="limit.txt">');
+    expect(sent).toContain("[Truncated to fit the local model context window]");
+    expect(sent.length).toBeLessThan(content.length);
   });
 
   it.each(["sqlite", "json"])("edits a files-only turn atomically with %s storage", async (backend) => {
@@ -853,5 +856,99 @@ describe("v3 HTTP contracts", () => {
     const afterMessages = db.listMessages(chat.id);
     expect(afterMessages).toHaveLength(countBefore + 1);
     expect(afterMessages.at(-1)?.role).toBe("user");
+  });
+
+  it("registers isolated visual frames behind X-Cloudless-Token and serves them with FRAME_CSP", async () => {
+    await startApi(undefined, { apiToken: "frame-token" });
+    const html = "<!doctype html><html><body><script>window.__ok = true;</script></body></html>";
+    expect((await request("/api/visual-frame", "POST", { html })).status).toBe(401);
+    const created = await fetch(base + "/api/visual-frame", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Cloudless-Token": "frame-token" },
+      body: JSON.stringify({ html }),
+    });
+    expect(created.status).toBe(201);
+    const { url } = await created.json();
+    expect(url).toMatch(/^\/visual-frame\/[a-f0-9]{32}$/);
+    // The sandboxed iframe loads GET /visual-frame/:id without the session token and receives its own CSP.
+    const frameRes = await fetch(base + url);
+    expect(frameRes.status).toBe(200);
+    expect(frameRes.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(frameRes.headers.get("content-security-policy")).toContain("script-src 'unsafe-inline'");
+    expect(await frameRes.text()).toBe(html);
+  });
+
+  it("reports upstream truncation as an error on /v1/chat/completions instead of finish_reason stop", async () => {
+    const engine = fakeEngine(dataDir);
+    await startApi(engine);
+    db.updateSettings({ localApiEnabled: true });
+    engine.stream.mockImplementationOnce(async () => ({
+      content: "halfway",
+      reasoning: null,
+      reasoningDurationMs: null,
+      tokensPerSecond: null,
+      aborted: true,
+    }));
+    const nonStream = await request("/v1/chat/completions", "POST", {
+      model: modelId,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(nonStream.status).toBe(502);
+    expect((await nonStream.json()).error.message).toMatch(/ended unexpectedly/i);
+
+    engine.stream.mockImplementationOnce(async () => ({
+      content: "halfway",
+      reasoning: null,
+      reasoningDurationMs: null,
+      tokensPerSecond: null,
+      aborted: true,
+    }));
+    const streamed = await request("/v1/chat/completions", "POST", {
+      model: modelId,
+      stream: true,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    const text = await streamed.text();
+    expect(text).toContain("server_error");
+    expect(text).not.toContain('"finish_reason":"stop"');
+    expect(text).not.toContain("[DONE]");
+  });
+
+  it("exports file:// image links when apiToken is enabled and clamps oversized attachments to the context budget", async () => {
+    const engine = fakeEngine(dataDir);
+    const fakeImagePath = join(paths.imagesDir, "img-export-1.png");
+    await writeFile(fakeImagePath, Buffer.from("png"));
+    const imageRuntime = {
+      getModels: () => [],
+      getImagePath: (id: string) => (id === "img-export-1" ? fakeImagePath : null),
+      deleteImageFile: vi.fn(async () => undefined),
+    } as never;
+    await startApi(engine, { apiToken: "export-token", imageRuntime });
+    const chat = db.createConversation(modelId, "Export check");
+    db.addMessage({
+      conversationId: chat.id,
+      role: "assistant",
+      content: "Here is your picture.",
+      images: [{ id: "img-export-1", prompt: "lighthouse", url: "/api/images/img-export-1", width: 512, height: 512, modelId: "sd-turbo", modelName: "SD Turbo", durationMs: 1200, createdAt: Date.now() }],
+    });
+    const exported = await (await fetch(base + `/api/conversations/${chat.id}/export`, {
+      headers: { "X-Cloudless-Token": "export-token" },
+    })).text();
+    expect(exported).toContain("file://");
+    expect(exported).not.toContain("/api/images/img-export-1");
+
+    const hugeAttachment = "x".repeat(200_000);
+    const chatRes = await fetch(base + `/api/conversations/${chat.id}/messages`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Cloudless-Token": "export-token" },
+      body: JSON.stringify({
+        content: "Summarize this file",
+        attachments: [{ name: "huge.txt", content: hugeAttachment, size: hugeAttachment.length }],
+      }),
+    });
+    await chatRes.text();
+    const sentPrompt = engine.stream.mock.calls.at(-1)?.[0].messages.at(-1)?.content ?? "";
+    expect(sentPrompt.length).toBeLessThan(40_000);
+    expect(sentPrompt).toContain("[Truncated to fit the local model context window]");
   });
 });

@@ -75,6 +75,11 @@ jobs:
           read -r -a targets <<< "$TARGETS"
           pnpm --filter @cloudless/desktop exec electron-builder "${targets[@]}" \
             --config electron-builder.yml "-c.extraMetadata.version=$version" --publish never
+      - name: Verify macOS app signatures
+        if: matrix.platform == 'mac'
+        run: |
+          codesign --verify --deep --strict --verbose=2 apps/desktop/release/mac-arm64/Cloudless.app
+          codesign --verify --deep --strict --verbose=2 apps/desktop/release/mac/Cloudless.app
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}

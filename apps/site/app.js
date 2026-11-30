@@ -15,19 +15,19 @@ const profiles = {
   compact: {
     trio: ["mini", "swift", "everyday"],
     engine: "Metal / Vulkan / CPU",
-    context: "8,192 tokens",
+    context: "4,096 tokens",
     note: "Fits comfortably on 8 GB machines while keeping RAM headroom for your browser and desktop apps."
   },
   standard: {
     trio: ["swift", "gemma", "plus"],
     engine: "MLX / Metal / CUDA / Vulkan",
-    context: "16,384 tokens",
+    context: "8,192 tokens",
     note: "Balances instant replies on the 2B Fast model with Gemma 4 and Qwen 3.5 9B for charts, code, and reasoning."
   },
   performance: {
     trio: ["swift", "plus", "gemmaMoe"],
     engine: "MLX / Metal / CUDA / ROCm",
-    context: "32,768 tokens",
+    context: "16,384 tokens",
     note: "Runs the Gemma 4 26B-A4B mixture-of-experts model locally while activating only 4B parameters per token."
   },
   workstation: {
@@ -170,10 +170,15 @@ function setupDownload() {
     return { kind: "other", label: "Get Cloudless for desktop", detail: "Desktop app" };
   }
 
+  const allowedDownloadPrefix = "https://github.com/aryarashid/cloudless/releases/download/";
+  const allowedReleasePrefix = "https://github.com/aryarashid/cloudless/releases/";
+  const safeDownloadUrl = url => typeof url === "string" && url.startsWith(allowedDownloadPrefix) ? url : null;
+  const safeReleaseUrl = url => typeof url === "string" && url.startsWith(allowedReleasePrefix) ? url : null;
+
   function findAsset(assets, kind) {
     const matcher = assetMatchers[kind];
     if (!matcher) return null;
-    return assets.find(asset => matcher.pattern.test(asset.name || "")) || null;
+    return assets.find(asset => matcher.pattern.test(asset.name || "") && safeDownloadUrl(asset.browser_download_url)) || null;
   }
 
   detectTarget().then(async target => {
@@ -187,14 +192,16 @@ function setupDownload() {
       const release = await response.json();
       const assets = Array.isArray(release.assets) ? release.assets : [];
       const tag = typeof release.tag_name === "string" ? release.tag_name : "";
+      const releaseUrl = safeReleaseUrl(release.html_url);
       if (tag) versionEl.textContent = tag;
 
       if (target.kind !== "mac-unknown") {
         const primary = findAsset(assets, target.kind);
-        if (primary?.browser_download_url) {
-          link.href = primary.browser_download_url;
-        } else if (release.html_url) {
-          link.href = release.html_url;
+        const primaryUrl = safeDownloadUrl(primary?.browser_download_url);
+        if (primaryUrl) {
+          link.href = primaryUrl;
+        } else if (releaseUrl) {
+          link.href = releaseUrl;
           if (target.kind !== "other") labelEl.textContent = `View ${target.detail} release`;
         }
       }
@@ -202,12 +209,13 @@ function setupDownload() {
       for (const anchor of document.querySelectorAll(".platform-link[data-platform]")) {
         const kind = anchor.dataset.platform;
         const asset = findAsset(assets, kind);
-        if (asset?.browser_download_url) {
-          anchor.href = asset.browser_download_url;
+        const assetUrl = safeDownloadUrl(asset?.browser_download_url);
+        if (assetUrl) {
+          anchor.href = assetUrl;
           anchor.querySelector("span").textContent = assetMatchers[kind].cta;
           setAnchorIcon(anchor, "i-download");
-        } else if (release.html_url) {
-          anchor.href = release.html_url;
+        } else if (releaseUrl) {
+          anchor.href = releaseUrl;
           anchor.querySelector("span").textContent = "View release";
           setAnchorIcon(anchor, "i-arrow");
         }

@@ -128,8 +128,33 @@ function offerManualUpdate(): void {
   });
 }
 
+let recoveringInstall: Promise<void> | undefined;
+
+function recoverAfterInstallFailure(): Promise<void> {
+  recoveringInstall ??= (async () => {
+    mayQuit = false;
+    shutdown = undefined;
+    try {
+      if (!devUrl && (!serverChild || serverChild.exitCode !== null || serverChild.signalCode !== null)) {
+        const nextUrl = await loadBundledServer();
+        serverUrl = nextUrl;
+        rendererUrl = nextUrl;
+        if (window && !window.isDestroyed()) {
+          await window.loadURL(rendererUrl);
+        }
+      }
+      offerManualUpdate();
+    } catch (error) {
+      await fatal(error);
+    } finally {
+      recoveringInstall = undefined;
+    }
+  })();
+  return recoveringInstall;
+}
+
 async function installUpdate(): Promise<void> {
-  if (!app.isPackaged || installing || updateCheck || shutdown) return;
+  if (!app.isPackaged || installing || updateCheck || shutdown || recoveringInstall) return;
   if (updateState.status === "available") {
     if (manualUpdate) {
       await shell.openExternal(updateState.releaseUrl ?? releasePage);
@@ -150,9 +175,7 @@ async function installUpdate(): Promise<void> {
       await (shutdown ??= stopServer());
       autoUpdater.quitAndInstall();
     } catch {
-      mayQuit = false;
-      shutdown = undefined;
-      offerManualUpdate();
+      await recoverAfterInstallFailure();
     }
   }
 }
@@ -165,7 +188,7 @@ function configureUpdater(): void {
     if (updateState.status === "downloading") publishUpdate({ ...updateState, progress: percent });
   });
   autoUpdater.on("error", () => {
-    if (installing && !shutdown) offerManualUpdate();
+    if (installing) void recoverAfterInstallFailure();
   });
   if (isMac) {
     nativeUpdater.on("before-quit-for-update", () => {
@@ -478,17 +501,22 @@ async function createWindow(): Promise<BrowserWindow> {
   window = target;
   if (!sessionHooksInstalled) {
     sessionHooksInstalled = true;
-    const apiOrigin = serverUrl ? new URL(serverUrl).origin : origin;
     if (apiToken) {
       target.webContents.session.webRequest.onBeforeSendHeaders(
-        { urls: [`${apiOrigin}/api/*`] },
+        { urls: ["http://127.0.0.1:*/api/*"] },
         (details, callback) => {
-          callback({
-            requestHeaders: {
-              ...details.requestHeaders,
-              "X-Cloudless-Token": apiToken,
-            },
-          });
+          const activeApiOrigin = serverUrl ? new URL(serverUrl).origin : rendererUrl ? new URL(rendererUrl).origin : "";
+          const isTopLevelFrame = !details.frame || details.frame.parent === null;
+          if (activeApiOrigin && details.url.startsWith(`${activeApiOrigin}/api/`) && isTopLevelFrame) {
+            callback({
+              requestHeaders: {
+                ...details.requestHeaders,
+                "X-Cloudless-Token": apiToken,
+              },
+            });
+            return;
+          }
+          callback({ requestHeaders: details.requestHeaders });
         },
       );
     }
@@ -500,15 +528,16 @@ async function createWindow(): Promise<BrowserWindow> {
         "img-src 'self' data: blob:",
         "font-src 'self' data:",
         "connect-src 'self'",
-        "frame-src 'self' blob: data:",
+        "frame-src 'self'",
         "object-src 'none'",
         "base-uri 'self'",
       ].join("; ");
       target.webContents.session.webRequest.onHeadersReceived(
-        { urls: [`${origin}/*`] },
+        { urls: ["http://127.0.0.1:*/*"] },
         (details, callback) => {
+          const activeOrigin = rendererUrl ? new URL(rendererUrl).origin : "";
           const responseHeaders = { ...details.responseHeaders };
-          if (details.resourceType === "mainFrame") {
+          if (activeOrigin && details.url.startsWith(`${activeOrigin}/`) && details.resourceType === "mainFrame") {
             responseHeaders["Content-Security-Policy"] = [csp];
           }
           callback({ responseHeaders });
@@ -530,7 +559,10 @@ async function createWindow(): Promise<BrowserWindow> {
     return { action: "deny" };
   });
   const sameOrigin = (url: string): boolean => {
-    try { return new URL(url).origin === origin; } catch { return false; }
+    try {
+      const activeOrigin = rendererUrl ? new URL(rendererUrl).origin : origin;
+      return new URL(url).origin === activeOrigin;
+    } catch { return false; }
   };
   target.webContents.on("will-navigate", (event, url) => {
     if (!sameOrigin(url)) {

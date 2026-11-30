@@ -12,7 +12,7 @@ import type {
 import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
-import { MODEL_CATALOG } from "../models/catalog.js";
+import { getMlxRepoForModel, MODEL_CATALOG } from "../models/catalog.js";
 
 const GB = 1024 ** 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -130,6 +130,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   private savePromise: Promise<void> = Promise.resolve();
   private hygieneChain: Promise<unknown> = Promise.resolve();
   private initialized = false;
+  private readonly reservedDownloads = new Map<string, number>();
   private readonly modelManager: IModelManager;
   private imageRuntime: (IImageRuntime & ImageRuntimeExtras) | null;
   private readonly checkpointWal: (() => void) | null;
@@ -155,6 +156,27 @@ export class StorageManager extends EventEmitter implements IStorageManager {
 
   setSettingsProvider(getSettings: (() => StorageSettings) | null): void {
     this.getSettings = getSettings;
+  }
+
+  /** Tracks in-flight download bytes so concurrent downloads do not double-spend budget or disk headroom. */
+  reserveDownloadBytes(id: string, bytes: number): void {
+    if (!id) return;
+    const clamped = Math.max(0, Math.round(bytes));
+    if (clamped <= 0) this.reservedDownloads.delete(id);
+    else this.reservedDownloads.set(id, clamped);
+  }
+
+  releaseDownloadBytes(id: string): void {
+    if (!id) return;
+    this.reservedDownloads.delete(id);
+  }
+
+  private totalReservedBytes(excludeId?: string): number {
+    let total = 0;
+    for (const [id, bytes] of this.reservedDownloads) {
+      if (id !== excludeId) total += bytes;
+    }
+    return total;
   }
 
   /**
@@ -526,6 +548,36 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       // a busy database just skips this round
     }
 
+    // 5b. Clear cached MLX weight repos that no installed or active chat model owns.
+    if (aggressive) {
+      const mlxHubDir = path.join(this.paths.dataDir, "mlx-cache", "hub");
+      const keepMlxDirs = new Set<string>();
+      for (const model of this.modelManager.getModels()) {
+        if (model.status === "installed" || model.isActive || model.isLoading) {
+          const repo = getMlxRepoForModel(model.definition.id);
+          if (repo) keepMlxDirs.add(`models--${repo.replace(/\//g, "--")}`);
+        }
+      }
+      try {
+        const entries = await readdir(mlxHubDir, { withFileTypes: true });
+        for (const entry of entries) {
+          if (!entry.isDirectory() || !entry.name.startsWith("models--") || keepMlxDirs.has(entry.name)) continue;
+          const full = path.join(mlxHubDir, entry.name);
+          if (!isInside(mlxHubDir, full)) continue;
+          try {
+            const bytes = sum(await listFiles(full, 8));
+            await rm(full, { recursive: true, force: true });
+            freedBytes += bytes;
+            removedFiles += 1;
+          } catch {
+            // in use or already gone
+          }
+        }
+      } catch {
+        // no mlx-cache/hub yet
+      }
+    }
+
     // Removed `.part` files: rescan so paused downloads don't show stale progress.
     if (chatPartsRemoved) await this.modelManager.initialize().catch(() => undefined);
     if (imagePartsRemoved) await this.imageRuntime?.initialize().catch(() => undefined);
@@ -622,15 +674,17 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     input: Parameters<IStorageManager["ensureSpaceForDownload"]>[1] = {},
   ): Promise<{ ok: boolean; freedBytes: number; message?: string }> {
     const options = this.resolve(input);
-    const neededDisk = Math.max(0, requiredBytes) + SYSTEM_HEADROOM_BYTES;
+    const pendingOtherBytes = this.totalReservedBytes(input.reservationId);
+    const effectiveRequired = Math.max(0, requiredBytes) + pendingOtherBytes;
+    const neededDisk = effectiveRequired + SYSTEM_HEADROOM_BYTES;
     const budgetEnforced = options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB;
 
     const fitsBudget = async (): Promise<{ ok: boolean; usedBytes: number; budgetBytes: number }> => {
       if (!budgetEnforced) return { ok: true, usedBytes: 0, budgetBytes: Number.POSITIVE_INFINITY };
       const summary = await this.getSummary(options);
       return {
-        ok: summary.budgetBytes <= 0 || summary.totalUsedBytes + Math.max(0, requiredBytes) <= summary.budgetBytes,
-        usedBytes: summary.totalUsedBytes,
+        ok: summary.budgetBytes <= 0 || summary.totalUsedBytes + effectiveRequired <= summary.budgetBytes,
+        usedBytes: summary.totalUsedBytes + pendingOtherBytes,
         budgetBytes: summary.budgetBytes,
       };
     };
@@ -651,7 +705,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         const deep = await this.runHygiene({
           ...options,
           aggressive: true,
-          reserveBytes: Math.max(0, requiredBytes),
+          reserveBytes: effectiveRequired,
         } as HygieneOptions);
         freedBytes += deep.freedBytes;
         free = await getFreeDiskBytes(this.paths.dataDir);

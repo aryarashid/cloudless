@@ -43,6 +43,7 @@ async function main(): Promise<void> {
     },
   });
   imageRuntime.setStorageManager(storageManager);
+  runtime.mlx.setStorageManager?.(storageManager);
   modelManager.setUsageSource(storageManager);
   modelManager.setStorageManager(storageManager);
   let server: ReturnType<typeof createApiServer> | undefined;

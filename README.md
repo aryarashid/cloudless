@@ -37,8 +37,8 @@ A notebook never asked for your email address. Your AI should feel just as perso
 
 Download the latest installer from [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest) (macOS Apple Silicon and Intel DMG, Windows 64-bit installer, and Linux x86_64 AppImage).
 
-> **First launch on unsigned builds:** Community builds published from GitHub Actions are currently unsigned.
-> - **macOS:** Open the `.dmg`, drag **Cloudless** into Applications, then right-click **Cloudless** and choose **Open** (or allow it once under **System Settings -> Privacy & Security**).
+> **First launch on community builds:** Releases built in GitHub Actions are ad-hoc signed without an Apple notarization or Windows Authenticode certificate.
+> - **macOS:** Open the `.dmg`, drag **Cloudless** into Applications, open it once, then go to **System Settings -> Privacy & Security** and click **Open Anyway** (if macOS shows a damaged-app notice, run `xattr -dr com.apple.quarantine /Applications/Cloudless.app` in Terminal).
 > - **Windows:** If SmartScreen prompts on first run, choose **More info -> Run anyway**.
 
 When online, Cloudless checks GitHub Releases for new versions when you choose **Cloudless -> Check for Updates...** or from **Settings -> This Computer**.

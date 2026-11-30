@@ -1,6 +1,7 @@
 appId: ai.cloudless.desktop
 productName: Cloudless
 npmRebuild: false
+afterPack: ../../scripts/adhoc-sign-mac.cjs
 publish:
   provider: github
   owner: aryarashid

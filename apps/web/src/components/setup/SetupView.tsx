@@ -205,7 +205,7 @@ export function SetupView({
       <div className="relative flex w-full max-w-[26rem] animate-rise flex-col items-center">
         <CloudlessMark className="rounded-[15px] shadow-elevated" size={64} title="Cloudless" />
 
-        <h1 className="text-display mt-6 text-balance text-center text-[2.125rem] text-foreground leading-[1.1]">
+        <h1 className="mt-6 text-balance text-center font-semibold text-[1.75rem] text-foreground leading-[1.15] tracking-[-0.025em]">
           Clear sky ahead.
         </h1>
         <p className="mt-2 text-center text-muted-foreground text-sm">

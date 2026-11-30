@@ -41,7 +41,7 @@ export const LIVE_PALETTE: ChartPalette = {
   ],
   fontSans: "var(--font-sans)",
   fontMono: "var(--font-mono)",
-  fontDisplay: "var(--font-display)",
+  fontDisplay: "var(--font-sans)",
 };
 
 export const seriesColor = (palette: ChartPalette, index: number): string =>

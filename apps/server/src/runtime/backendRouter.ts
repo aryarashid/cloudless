@@ -3,6 +3,7 @@ import type { HardwareProfile, RuntimeSource } from "@cloudless/shared";
 import type {
   CloudlessPaths,
   ILlamaRuntime,
+  IStorageManager,
   StreamChunk,
   StreamCompletionOptions,
   StreamCompletionResult,
@@ -33,7 +34,8 @@ export interface MlxEngine extends EventEmitter {
   isServing(modelId: string): boolean;
   getActiveModelId(): string | null;
   getLoadingModelId(): string | null;
-  ensureModelLoaded(modelId: string, contextLength: number): Promise<void>;
+  ensureModelLoaded(modelId: string, contextLength: number, signal?: AbortSignal): Promise<void>;
+  setStorageManager?(storageManager: IStorageManager | null): void;
   streamChatCompletion(
     options: StreamCompletionOptions,
     onChunk: (chunk: StreamChunk) => void,
@@ -176,22 +178,25 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     return this.mlx.getLoadingModelId() ?? this.llama.getLoadingModelId();
   }
 
-  async ensureModelLoaded(modelId: string, modelPath: string, contextLength: number): Promise<void> {
+  async ensureModelLoaded(modelId: string, modelPath: string, contextLength: number, signal?: AbortSignal): Promise<void> {
     await this.ensureDetected();
     if (this.shouldUseMlx(modelId)) {
       try {
         await this.releaseLlama();
-        await this.mlx.ensureModelLoaded(modelId, contextLength);
+        if (signal) await this.mlx.ensureModelLoaded(modelId, contextLength, signal);
+        else await this.mlx.ensureModelLoaded(modelId, contextLength);
         this.lastEngine = "mlx";
         this.emitAcceleration();
         return;
       } catch (error) {
+        if (signal?.aborted) throw error;
         this.noteMlxFailure(modelId, error);
         await this.mlx.stop().catch(() => undefined);
       }
     }
     await this.releaseMlx();
-    await this.llama.ensureModelLoaded(modelId, modelPath, contextLength);
+    if (signal) await this.llama.ensureModelLoaded(modelId, modelPath, contextLength, signal);
+    else await this.llama.ensureModelLoaded(modelId, modelPath, contextLength);
     this.lastEngine = "llama";
     this.emitAcceleration();
   }
