@@ -225,8 +225,8 @@ class LlamaServerEngine(
 
     private fun unixHttpGetStatus(socketFile: File, path: String, token: String): Int = runCatching {
         LocalSocket(LocalSocket.SOCKET_STREAM).use { sock ->
-            sock.soTimeout = 2_000
             sock.connect(LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+            sock.soTimeout = 2_000
             val req = "GET $path HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer $token\r\nConnection: close\r\n\r\n"
             sock.outputStream.write(req.toByteArray(Charsets.US_ASCII))
             sock.outputStream.flush()
@@ -267,8 +267,8 @@ class LlamaServerEngine(
                     runCatching { sock.close() }
                 }
             ) {
-                sock.soTimeout = 120_000
                 sock.connect(LocalSocketAddress(socketFile.absolutePath, LocalSocketAddress.Namespace.FILESYSTEM))
+                sock.soTimeout = 120_000
 
                 val headers = buildString {
                     append("POST /v1/chat/completions HTTP/1.1\r\n")
@@ -408,6 +408,8 @@ class LlamaServerEngine(
     }
 }
 
+private val cancelCloseDispatcher = Dispatchers.IO.limitedParallelism(1)
+
 /**
  * Runs a blocking I/O [block] and invokes [closeOnCancel] as soon as coroutine cancellation starts,
  * rather than waiting for the blocked read to unwind first.
@@ -417,7 +419,7 @@ internal suspend fun <T> withCancellableClose(
     block: suspend CoroutineScope.() -> T
 ): T = coroutineScope {
     val finished = AtomicBoolean(false)
-    val cancelWatcher = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+    val cancelWatcher = launch(cancelCloseDispatcher, start = CoroutineStart.UNDISPATCHED) {
         try {
             awaitCancellation()
         } finally {

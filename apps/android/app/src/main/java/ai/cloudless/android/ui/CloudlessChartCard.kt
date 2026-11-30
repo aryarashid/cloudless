@@ -312,8 +312,7 @@ internal fun computeDonutSlices(values: List<Double>): List<DonutSlice> {
         if (value <= 0.0) return@forEachIndexed
         val rawSweep = (value / total * 360.0).toFloat()
         val gap = if (positiveCount > 1 && rawSweep > 3f) 2f else 0f
-        val sweep = (rawSweep - gap).coerceAtLeast(minOf(rawSweep, 1f))
-        slices += DonutSlice(colorIndex = index, startAngle = startAngle, sweepAngle = sweep)
+        slices += DonutSlice(colorIndex = index, startAngle = startAngle, sweepAngle = rawSweep - gap)
         startAngle += rawSweep
     }
     return slices
