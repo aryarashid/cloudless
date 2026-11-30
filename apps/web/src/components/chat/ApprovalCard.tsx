@@ -1,5 +1,14 @@
 import type { ToolApprovalRequest } from "@cloudless/shared";
-import { ChevronDownIcon, FilePenLineIcon, FolderIcon, TerminalIcon, TriangleAlertIcon } from "lucide-react";
+import {
+  BookmarkIcon,
+  ChevronDownIcon,
+  FilePenLineIcon,
+  FolderIcon,
+  SearchIcon,
+  TerminalIcon,
+  TriangleAlertIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { useId, useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -11,6 +20,27 @@ const RISK_NOTE: Record<ToolApprovalRequest["risk"], string> = {
   command: "This runs on your computer.",
   write: "This changes a file in your folder.",
 };
+
+/** How a request is shown: its mark, what the whole of it is called, and one plain line about it. */
+interface ApprovalKind {
+  Icon: LucideIcon;
+  whole: string;
+  note: string;
+}
+
+/** Requests that touch neither a file nor a command line, so they are described in their own words. */
+const KIND_BY_TOOL: Record<string, ApprovalKind> = {
+  remember: { Icon: BookmarkIcon, whole: "full note", note: "This changes what Cloudless remembers." },
+  search_past_chats: { Icon: SearchIcon, whole: "full details", note: "This reads your earlier chats." },
+};
+
+function approvalKind(approval: ToolApprovalRequest): ApprovalKind {
+  const known = Object.hasOwn(KIND_BY_TOOL, approval.toolName) ? KIND_BY_TOOL[approval.toolName] : undefined;
+  if (known) return known;
+  return approval.risk === "command"
+    ? { Icon: TerminalIcon, whole: "full details", note: RISK_NOTE.command }
+    : { Icon: FilePenLineIcon, whole: "full file", note: RISK_NOTE.write };
+}
 
 const CODE_VIEW =
   "scroll-quiet mx-3.5 select-text overflow-auto rounded-lg border bg-inset px-3 py-2 font-mono text-[0.75rem] text-foreground leading-[1.55] outline-none [overflow-wrap:anywhere] [cursor:auto] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
@@ -36,16 +66,16 @@ export function ApprovalCard({
 }) {
   const [sending, setSending] = useState<ApprovalDecision | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const Icon = approval.risk === "command" ? TerminalIcon : FilePenLineIcon;
+  const { Icon, whole, note } = approvalKind(approval);
   const [showFull, setShowFull] = useState(false);
   const fullId = useId();
   const folder = approval.workspacePath?.trim();
   const full = approval.fullContent ?? "";
   // Nothing more to open when the short look already is the whole change.
   const hasFull = full.trim().length > 0 && full.trim() !== approval.detail.trim();
-  const whole = approval.risk === "write" ? "full file" : "full details";
   // Something that could do lasting damage says so, and can only be allowed this one time.
   const warning = highRiskNote(approval);
+  // Only writing a file can be allowed for the whole chat. Everything else is asked each time.
   const offered = approvalDecisions(approval);
 
   const decide = (decision: ApprovalDecision) => {
@@ -149,7 +179,7 @@ export function ApprovalCard({
           aria-live="polite"
           className={problem ? "ms-auto text-destructive-foreground text-xs" : "ms-auto text-secondary-label text-xs"}
         >
-          {problem ?? (warning ? "You'll be asked every time." : RISK_NOTE[approval.risk])}
+          {problem ?? (warning ? "You'll be asked every time." : note)}
         </p>
       </div>
     </section>

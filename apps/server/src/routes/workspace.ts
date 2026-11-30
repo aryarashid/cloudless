@@ -7,7 +7,8 @@ import {
 import { devNull } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { WorkspaceApplyResult, WorkspaceEntry, WorkspaceGitStatus, WorkspaceInfo } from "@cloudless/shared";
-import { redactSecrets } from "../runtime/secretRedactor.js";
+import type { WorkspaceIdentity } from "../runtime/agentTools.js";
+import { dropTrailingPartialToken, redactSecrets } from "../runtime/secretRedactor.js";
 
 const maxFileBytes = 512 * 1024;
 const maxGitDiffBytes = 200 * 1024;
@@ -354,50 +355,103 @@ async function gitInfo(root: string): Promise<{ isGitRepo: boolean; branch: stri
 
 /** Instruction files checked at the workspace root, highest priority first. */
 export const WORKSPACE_INSTRUCTION_FILES = Object.freeze(["AGENTS.md", "CLAUDE.md", ".cursorrules"]);
-/** Most UTF-8 bytes of an instruction file that are ever read into the prompt. */
+/** Most UTF-8 bytes of an instruction file that are ever put into the prompt. */
 export const MAX_INSTRUCTION_FILE_BYTES = 4096;
+/**
+ * Bytes read before redacting. Redaction runs on this larger window, and only then is the text
+ * cut to MAX_INSTRUCTION_FILE_BYTES, so a secret straddling the 4 KB mark is still recognized.
+ */
+export const MAX_INSTRUCTION_READ_BYTES = 16_384;
 const lenientUtf8 = new TextDecoder("utf-8", { fatal: false, ignoreBOM: false });
+
+/** True when `expected.path` is still the pinned folder: a real directory, same canonical path, device and inode. */
+function isSameRoot(expected: Pick<WorkspaceIdentity, "path" | "dev" | "ino">): boolean {
+  try {
+    const info = lstatSync(expected.path, { bigint: true });
+    return !info.isSymbolicLink() && info.isDirectory() && realpathSync(expected.path) === expected.path &&
+      info.dev.toString() === expected.dev && info.ino.toString() === expected.ino;
+  } catch {
+    return false;
+  }
+}
+
+/** Removes replacement characters left at the end by a cut multi-byte sequence (no regex, so no rescans). */
+function dropTrailingReplacementChars(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 0xfffd) end--;
+  return end === text.length ? text : text.slice(0, end);
+}
+
+/** Cuts redacted text to at most `maxBytes` UTF-8 bytes, dropping a split character and a split token. */
+function cutRedactedToBytes(text: string, maxBytes: number): string {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) return text;
+  return dropTrailingPartialToken(dropTrailingReplacementChars(lenientUtf8.decode(bytes.subarray(0, maxBytes))));
+}
+
+/** Reads the first MAX_INSTRUCTION_READ_BYTES of one root-level instruction file, never through a link. */
+function readInstructionFile(file: string): string | null {
+  try {
+    if (!lstatSync(file).isFile()) return null;
+  } catch {
+    return null;
+  }
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) return null;
+    // One extra byte tells whether the read stopped short of the end of the file.
+    const bytes = Buffer.alloc(MAX_INSTRUCTION_READ_BYTES + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const count = readSync(fd, bytes, size, bytes.length - size, null);
+      if (!count) break;
+      size += count;
+    }
+    const cutByRead = size > MAX_INSTRUCTION_READ_BYTES;
+    let text = dropTrailingReplacementChars(lenientUtf8.decode(bytes.subarray(0, Math.min(size, MAX_INSTRUCTION_READ_BYTES))));
+    // A token cut by the read edge is too short for its secret pattern to match, so drop it.
+    if (cutByRead) text = dropTrailingPartialToken(text);
+    return text.replace(/\u0000/g, "");
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /**
  * Finds the first instruction file (AGENTS.md, CLAUDE.md, .cursorrules) at the workspace root.
- * Only regular, singly linked files are read, never through a symlink, and only the first 4 KB.
- * NUL bytes are stripped and secrets redacted. Returns null when none is usable.
+ * Only regular, singly linked files are read, never through a symlink. Up to 16 KB is read and
+ * redacted as a whole, then cut to 4 KB (dropping any token split by a cut). NUL bytes are
+ * stripped. Returns null when none is usable.
+ *
+ * With `identity`, the root must still be exactly that pinned folder (same canonical path, device
+ * and inode) both before and after the read, so a folder swapped in meanwhile is never used.
  */
-export function detectWorkspaceInstructionFile(dirPath: string): { name: string; content: string } | null {
+export function detectWorkspaceInstructionFile(
+  dirPath: string,
+  identity?: Pick<WorkspaceIdentity, "path" | "dev" | "ino">,
+): { name: string; content: string } | null {
   let root: string;
-  try { root = rootDirectory(dirPath); } catch { return null; }
+  if (identity) {
+    if (identity.path !== dirPath || !isSameRoot(identity)) return null;
+    root = identity.path;
+  } else {
+    try { root = rootDirectory(dirPath); } catch { return null; }
+  }
   for (const name of WORKSPACE_INSTRUCTION_FILES) {
-    const file = join(root, name);
-    try {
-      if (!lstatSync(file).isFile()) continue;
-    } catch {
-      continue;
-    }
-    let fd: number;
-    try {
-      fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    } catch {
-      continue;
-    }
-    try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile() || stat.nlink !== 1) continue;
-      const bytes = Buffer.alloc(MAX_INSTRUCTION_FILE_BYTES);
-      let size = 0;
-      while (size < bytes.length) {
-        const count = readSync(fd, bytes, size, bytes.length - size, null);
-        if (!count) break;
-        size += count;
-      }
-      // A cut multi-byte character decodes to U+FFFD at the end; drop it.
-      const text = lenientUtf8.decode(bytes.subarray(0, size)).replace(/\uFFFD+$/, "").replace(/\u0000/g, "").trim();
-      if (!text) continue;
-      return { name, content: redactSecrets(text).text };
-    } catch {
-      continue;
-    } finally {
-      closeSync(fd);
-    }
+    const raw = readInstructionFile(join(root, name));
+    if (raw === null) continue;
+    if (identity && !isSameRoot(identity)) return null;
+    const content = cutRedactedToBytes(redactSecrets(raw).text, MAX_INSTRUCTION_FILE_BYTES).trim();
+    if (!content) continue;
+    return { name, content };
   }
   return null;
 }

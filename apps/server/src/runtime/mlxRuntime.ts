@@ -35,6 +35,8 @@ import {
   errorMessageFrom,
   getFreePort,
   InferenceWatchdog,
+  isTextDelta,
+  isToolCallDelta,
   lastLines,
   ThinkStreamParser,
 } from "./llamaRuntime.js";
@@ -859,6 +861,7 @@ export class MlxRuntime extends EventEmitter {
           const data = line.slice(5).trim();
           if (!data) continue;
           if (data === "[DONE]") {
+            watchdog.receivedProgress();
             done = true;
             sawFinish = true;
             break;
@@ -869,29 +872,34 @@ export class MlxRuntime extends EventEmitter {
           } catch {
             continue;
           }
+          if (!parsed) continue;
           if (parsed.error) throw new Error(errorMessageFrom(JSON.stringify(parsed)));
           const usageTokens = parsed.usage?.completion_tokens;
           if (typeof usageTokens === "number" && usageTokens > 0) completionTokens = usageTokens;
-          const choice = parsed.choices?.[0];
-          if (choice?.finish_reason) {
+          const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
+          if (isTextDelta(choice?.finish_reason) && choice.finish_reason.trim()) {
+            watchdog.receivedProgress();
             sawFinish = true;
             finishReason = choice.finish_reason;
           }
           const delta = choice?.delta;
           if (!delta) continue;
-          if (delta.tool_calls?.length) {
+          const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls.filter(isToolCallDelta) : undefined;
+          if (toolCalls?.length) {
+            watchdog.receivedProgress();
             firstTokenAt ??= Date.now();
             tokenCount += 1;
-            toolAcc.push(delta.tool_calls);
+            toolAcc.push(toolCalls);
           }
           const reasoningDelta = delta.reasoning ?? delta.reasoning_content;
           const contentDelta = delta.content;
-          if (reasoningDelta || contentDelta) {
+          if (isTextDelta(reasoningDelta) || isTextDelta(contentDelta)) {
+            watchdog.receivedProgress();
             firstTokenAt ??= Date.now();
             tokenCount += 1;
           }
-          if (reasoningDelta) handle({ type: "reasoning", delta: reasoningDelta });
-          if (contentDelta) for (const piece of parser.push(contentDelta)) handle(piece);
+          if (isTextDelta(reasoningDelta)) handle({ type: "reasoning", delta: reasoningDelta });
+          if (isTextDelta(contentDelta)) for (const piece of parser.push(contentDelta)) handle(piece);
         }
         if (done) break;
       }

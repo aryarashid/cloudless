@@ -29,11 +29,13 @@ import {
 } from "~/lib/chatStore";
 import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { findModel, isAutoModel, modelLabel } from "~/lib/models";
+import { showToast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
 
 import { ClarifyCard } from "./ClarifyCard";
 import { Composer, type ComposerHandle, type SendOptions } from "./Composer";
 import { MessageBubble, StreamingBubble } from "./MessageBubble";
+import { MemoryChips } from "./TurnActivity";
 
 // ───────────────────────────────── Empty state ─────────────────────────────────
 
@@ -383,7 +385,10 @@ export function ChatView({
   const undoMemory = useCallback(
     (event: MemoryEvent): Promise<void> =>
       conversationId
-        ? undoMemoryUpdate(conversationId, event.entry.id, event.action, event.previousContent)
+        ? undoMemoryUpdate(conversationId, event.eventId).then((result) => {
+            // Nothing was overwritten. The chip is marked too; this says why Undo went away.
+            if (result === "conflict") showToast("That memory has changed since, so it was left as it is.");
+          })
         : Promise.resolve(),
     [conversationId],
   );
@@ -512,6 +517,18 @@ export function ChatView({
                   </li>
                 )}
               </ol>
+
+              {/* What a stopped, failed or replaced reply remembered is still saved, so it can still be undone. */}
+              {session.strandedMemory.length > 0 && (
+                <div className="mt-5 animate-fade">
+                  <p className="mb-1.5 text-secondary-label text-xs">Memory changes from a reply that stopped or was replaced</p>
+                  <MemoryChips
+                    events={session.strandedMemory}
+                    label="Memory changes from a reply that stopped or was replaced"
+                    onUndo={undoMemory}
+                  />
+                </div>
+              )}
 
               {session.error && !streaming && (
                 <div

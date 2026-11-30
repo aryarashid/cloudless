@@ -2,8 +2,19 @@ import type { ChatMessage } from "@cloudless/shared";
 
 import type { WorkflowDraft } from "./api";
 
-/** How long each part of a workflow may be. Kept short so a workflow reads at a glance. */
-export const WORKFLOW_LIMITS = { name: 60, description: 140, instructions: 4000 } as const;
+/**
+ * How long each part of a workflow may be. These are the server's own limits, so anything it has
+ * saved can be opened and saved again here without being cut short. The description may be empty.
+ */
+export const WORKFLOW_NAME_MAX = 60;
+export const WORKFLOW_DESCRIPTION_MAX = 160;
+export const WORKFLOW_INSTRUCTIONS_MAX = 8_000;
+
+export const WORKFLOW_LIMITS = {
+  name: WORKFLOW_NAME_MAX,
+  description: WORKFLOW_DESCRIPTION_MAX,
+  instructions: WORKFLOW_INSTRUCTIONS_MAX,
+} as const;
 
 /** How many of the person's own messages are folded into the suggested steps. */
 const MAX_STEPS = 8;
@@ -58,6 +69,7 @@ export function checkWorkflow(draft: WorkflowDraft): { draft: WorkflowDraft; pro
   if (!tidy.name) problem = "Give the workflow a name.";
   else if (!tidy.instructions) problem = "Say what Cloudless should do.";
   else if (tidy.name.length > WORKFLOW_LIMITS.name) problem = "That name is a little long.";
+  else if (tidy.description.length > WORKFLOW_LIMITS.description) problem = "That description is a little long.";
   else if (tidy.instructions.length > WORKFLOW_LIMITS.instructions) problem = "Those instructions are too long to save.";
   return { draft: tidy, problem };
 }

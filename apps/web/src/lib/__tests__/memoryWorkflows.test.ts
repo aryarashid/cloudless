@@ -3,7 +3,14 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { api, MEMORY_LIMITS, readMemorySnapshot, readWorkflow, readWorkspaceInfo } from "../api";
 import { memoryMeter, memorySnippet } from "../memory";
-import { checkWorkflow, suggestWorkflow, WORKFLOW_LIMITS } from "../workflows";
+import {
+  checkWorkflow,
+  suggestWorkflow,
+  WORKFLOW_DESCRIPTION_MAX,
+  WORKFLOW_INSTRUCTIONS_MAX,
+  WORKFLOW_LIMITS,
+  WORKFLOW_NAME_MAX,
+} from "../workflows";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -59,6 +66,32 @@ it("reads, adds, rewrites and removes memories at the agreed addresses", async (
     { path: "/api/memory/n%201%2Fx", method: "PATCH", body: { content: "Deploys on Thursdays" } },
     { path: "/api/memory/p1", method: "DELETE", body: undefined },
   ]);
+});
+
+it("sends the revision it last saw when asked to, and nothing extra when not", async () => {
+  const calls = serve({ ok: true });
+
+  await api.updateMemory("n1", "Deploys on Thursdays", 1712);
+  await api.deleteMemory("p 1", 1713);
+  // Zero is a revision like any other.
+  await api.updateMemory("n1", "Deploys on Fridays", 0);
+  await api.deleteMemory("p1", 0);
+  await api.updateMemory("n1", "Deploys on Mondays");
+  await api.deleteMemory("p1");
+
+  expect(calls).toEqual([
+    { path: "/api/memory/n1", method: "PATCH", body: { content: "Deploys on Thursdays", expectedUpdatedAt: 1712 } },
+    { path: "/api/memory/p%201?expectedUpdatedAt=1713", method: "DELETE", body: undefined },
+    { path: "/api/memory/n1", method: "PATCH", body: { content: "Deploys on Fridays", expectedUpdatedAt: 0 } },
+    { path: "/api/memory/p1?expectedUpdatedAt=0", method: "DELETE", body: undefined },
+    { path: "/api/memory/n1", method: "PATCH", body: { content: "Deploys on Mondays" } },
+    { path: "/api/memory/p1", method: "DELETE", body: undefined },
+  ]);
+});
+
+it("reports a memory that changed in the meantime as a 409, in the server's own words", async () => {
+  serve(Response.json({ error: "That memory has changed." }, { status: 409 }));
+  await expect(api.deleteMemory("p1", 5)).rejects.toMatchObject({ status: 409, message: "That memory has changed." });
 });
 
 it("passes on the server's own words when a memory will not fit", async () => {
@@ -191,6 +224,34 @@ it("tidies a workflow before saving and says what is missing", () => {
     "Say what Cloudless should do.",
   );
   expect(checkWorkflow({ name: "x".repeat(61), description: "", instructions: "Do it" }).problem).not.toBeNull();
+});
+
+it("takes every workflow the server would, to the character", () => {
+  expect([WORKFLOW_NAME_MAX, WORKFLOW_DESCRIPTION_MAX, WORKFLOW_INSTRUCTIONS_MAX]).toEqual([60, 160, 8000]);
+  expect(WORKFLOW_LIMITS).toEqual({ name: 60, description: 160, instructions: 8000 });
+
+  // The longest of everything the server saves can be opened and saved again untouched.
+  const longest = { name: "n".repeat(60), description: "d".repeat(160), instructions: "i".repeat(8000) };
+  expect(checkWorkflow(longest)).toEqual({ draft: longest, problem: null });
+  // A workflow needs no description at all.
+  expect(checkWorkflow({ ...longest, description: "" }).problem).toBeNull();
+  expect(checkWorkflow({ ...longest, description: "   " })).toMatchObject({ draft: { description: "" }, problem: null });
+
+  // One character more of anything is turned away here, before the server has to.
+  expect(checkWorkflow({ ...longest, name: "n".repeat(61) }).problem).toBe("That name is a little long.");
+  expect(checkWorkflow({ ...longest, description: "d".repeat(161) }).problem).toBe("That description is a little long.");
+  expect(checkWorkflow({ ...longest, instructions: "i".repeat(8001) }).problem).toBe(
+    "Those instructions are too long to save.",
+  );
+});
+
+it("drafts a workflow that fits, however long the chat was", () => {
+  const long = "word ".repeat(400).trim();
+  const draft = suggestWorkflow(null, Array.from({ length: 30 }, (_, index) => message("user", long, index)));
+  expect(draft.name.length).toBeLessThanOrEqual(60);
+  expect(draft.description.length).toBeLessThanOrEqual(160);
+  expect(draft.instructions.length).toBeLessThanOrEqual(8000);
+  expect(checkWorkflow(draft).problem).toBeNull();
 });
 
 // ─────────────────────────── Conversation, settings and folder ───────────────────────────

@@ -513,8 +513,8 @@ export class InferenceWatchdog {
   readonly signal: AbortSignal;
   private readonly firstTokenMs = timeoutFromEnv(process.env.CLOUDLESS_FIRST_TOKEN_TIMEOUT_MS, 90_000);
   private readonly interTokenMs = timeoutFromEnv(process.env.CLOUDLESS_STALL_TIMEOUT_MS, 45_000);
-  private timer?: NodeJS.Timeout;
-  private streaming = false;
+  private transportTimer?: NodeJS.Timeout;
+  private progressTimer?: NodeJS.Timeout;
 
   constructor(userSignal?: AbortSignal) {
     this.signal = userSignal ? AbortSignal.any([userSignal, this.controller.signal]) : this.controller.signal;
@@ -522,35 +522,47 @@ export class InferenceWatchdog {
 
   fetch(url: string, init: RequestInit): Promise<Response> {
     const request = fetch(url, { ...init, signal: this.signal });
-    this.streaming = false;
-    this.arm(this.firstTokenMs);
+    this.clear();
+    this.transportTimer = this.arm(this.firstTokenMs);
+    this.progressTimer = this.arm(this.firstTokenMs);
     return request;
   }
 
   receivedBytes(): void {
-    if (this.streaming) {
-      this.timer?.refresh();
-    } else {
-      this.streaming = true;
-      this.arm(this.interTokenMs);
-    }
+    clearTimeout(this.transportTimer);
+    this.transportTimer = this.arm(this.interTokenMs);
+  }
+
+  receivedProgress(): void {
+    clearTimeout(this.progressTimer);
+    this.progressTimer = this.arm(this.interTokenMs);
   }
 
   get stallError(): InferenceStallError | undefined {
     return this.controller.signal.reason;
   }
 
-  private arm(ms: number): void {
-    this.clear();
-    this.timer = setTimeout(() => {
+  private arm(ms: number): NodeJS.Timeout {
+    return setTimeout(() => {
       if (!this.signal.aborted) this.controller.abort(new InferenceStallError());
-    }, ms);
-    this.timer.unref();
+    }, ms).unref();
   }
 
   clear(): void {
-    clearTimeout(this.timer);
+    clearTimeout(this.transportTimer);
+    clearTimeout(this.progressTimer);
   }
+}
+
+export function isTextDelta(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+export function isToolCallDelta(call: ToolCallDeltaChunk | null): boolean {
+  if (!call || typeof call !== "object") return false;
+  const { id, function: fn } = call;
+  const fields = [id, fn?.name, fn?.arguments];
+  return fields.every((field) => field == null || typeof field === "string") && fields.some(isTextDelta);
 }
 
 interface ServerProcess {
@@ -1308,6 +1320,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           const data = line.slice(5).trim();
           if (!data) continue;
           if (data === "[DONE]") {
+            watchdog.receivedProgress();
             done = true;
             sawFinish = true;
             break;
@@ -1318,29 +1331,34 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           } catch {
             continue;
           }
+          if (!parsed) continue;
           if (parsed.error) throw new Error(errorMessageFrom(JSON.stringify(parsed)));
           const tps = parsed.timings?.predicted_per_second;
           if (typeof tps === "number" && Number.isFinite(tps) && tps > 0) serverTps = tps;
-          const choice = parsed.choices?.[0];
-          if (choice?.finish_reason) {
+          const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
+          if (isTextDelta(choice?.finish_reason) && choice.finish_reason.trim()) {
+            watchdog.receivedProgress();
             sawFinish = true;
             finishReason = choice.finish_reason;
           }
           const delta = choice?.delta;
           if (!delta) continue;
-          if (delta.tool_calls?.length) {
+          const toolCalls = Array.isArray(delta.tool_calls) ? delta.tool_calls.filter(isToolCallDelta) : undefined;
+          if (toolCalls?.length) {
+            watchdog.receivedProgress();
             firstTokenAt ??= Date.now();
             tokenCount += 1;
-            toolAcc.push(delta.tool_calls);
+            toolAcc.push(toolCalls);
           }
           const reasoningDelta = delta.reasoning_content ?? delta.reasoning;
           const contentDelta = delta.content;
-          if (reasoningDelta || contentDelta) {
+          if (isTextDelta(reasoningDelta) || isTextDelta(contentDelta)) {
+            watchdog.receivedProgress();
             firstTokenAt ??= Date.now();
             tokenCount += 1;
           }
-          if (reasoningDelta) handle({ type: "reasoning", delta: reasoningDelta });
-          if (contentDelta) for (const piece of parser.push(contentDelta)) handle(piece);
+          if (isTextDelta(reasoningDelta)) handle({ type: "reasoning", delta: reasoningDelta });
+          if (isTextDelta(contentDelta)) for (const piece of parser.push(contentDelta)) handle(piece);
         }
         if (done) break;
       }

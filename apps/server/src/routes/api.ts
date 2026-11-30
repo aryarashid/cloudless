@@ -18,19 +18,19 @@ import type {
   ILlamaRuntime, IModelManager, ISetupOrchestrator, IStorageManager, StreamCompletionResult,
 } from "../engineTypes.js";
 import {
-  beginCompactionTurn,
   buildLayeredSystemPrompt,
   compactHistoryIfNeeded,
-  COMPACTION_THRESHOLD,
   createThrashState,
   executeOrchestratorTool,
   buildOrchestratorToolDefinitions,
+  messageBudget,
   messageTokenCost,
   ORCHESTRATOR_TOOL_NAMES,
   prefixBlockCharLimit,
   pruneOldToolResults,
   renderMemorySnapshot,
   renderPlan,
+  renderProjectInstructions,
   renderWorkflowIndex,
   routingHintFrom,
   SUMMARIZER_SYSTEM_PROMPT,
@@ -48,6 +48,7 @@ import {
   flattenImageParts,
   imageMimeFromMagic,
   inlineLocalVisualImages,
+  isOneTimeApproval,
   MAX_INLINED_VISUAL_FRAME_BYTES,
   messagesHaveImages,
   pinWorkspaceRoot,
@@ -66,6 +67,7 @@ import {
   MAX_DOCUMENT_BYTES,
 } from "../runtime/documentExtractor.js";
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
+import { InferenceStallError } from "../runtime/llamaRuntime.js";
 import { routePrompt } from "../runtime/promptRouter.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
 import { StoreValidationError, type CloudlessDatabase } from "../storage/database.js";
@@ -200,6 +202,8 @@ const attachmentImageId = /^attach_[a-f0-9]{32}$/;
 const attachmentExtensions = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" } as const;
 const PRIVILEGED_TOKEN_REQUIRED =
   "Privileged host actions require an authenticated Cloudless desktop session or CLOUDLESS_API_TOKEN.";
+/** Approvals an unprivileged session may answer: they guard local data, not host capabilities. */
+const UNPRIVILEGED_APPROVAL_TOOLS: ReadonlySet<string> = new Set(["remember", "search_past_chats"]);
 const NO_VISION_MESSAGE =
   "The active local model does not support image vision yet. Attach text, code, PDF, Word, or Excel files instead.";
 const visualFrameTtlMs = 30 * 60 * 1000;
@@ -557,6 +561,8 @@ export function createApiServer({
     toolName: string;
     /** High-risk approvals can only be allowed once, never for the session. */
     highRisk: boolean;
+    /** One-time approvals (high-risk, commands, memory, past chats) never accept "allow_session". */
+    oneTime: boolean;
     settle: (decision: ApprovalDecision) => void;
   }>();
   /** ask_user questions waiting for an answer. `settle(null)` means stopped or timed out. */
@@ -591,7 +597,8 @@ export function createApiServer({
   /**
    * Suspends a tool call until the user answers in the UI, the run is stopped, or five minutes
    * pass. Stops and timeouts count as a denial. "allow_session" covers that tool for the rest of
-   * this conversation until the server restarts.
+   * this conversation until the server restarts, except for one-time approvals (high-risk,
+   * commands, memory writes and past-chat reads), which are never covered by or stored as a grant.
    */
   function requestApproval(
     conversationId: string,
@@ -601,8 +608,9 @@ export function createApiServer({
   ): Promise<ApprovalDecision> {
     const scope = prompt.workspace?.key ?? "";
     const highRisk = prompt.highRisk === true;
-    // A session grant never covers a high-risk command: each one is shown and approved on its own.
-    if (!highRisk && sessionApprovals.get(conversationId)?.get(scope)?.has(prompt.toolName)) return Promise.resolve("allow_session");
+    const oneTime = isOneTimeApproval(prompt);
+    // A session grant never covers a one-time approval: each one is shown and approved on its own.
+    if (!oneTime && sessionApprovals.get(conversationId)?.get(scope)?.has(prompt.toolName)) return Promise.resolve("allow_session");
     if (signal.aborted || closing) return Promise.resolve("deny");
     const approval: ToolApprovalRequest = {
       id: `appr_${randomBytes(12).toString("hex")}`,
@@ -621,7 +629,7 @@ export function createApiServer({
         if (!pendingApprovals.delete(approval.id)) return;
         if (timer) clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
-        if (decision === "allow_session" && !highRisk) {
+        if (decision === "allow_session" && !oneTime) {
           const scopes = sessionApprovals.get(conversationId) ?? new Map<string, Set<string>>();
           const allowed = scopes.get(scope) ?? new Set<string>();
           allowed.add(prompt.toolName);
@@ -632,7 +640,7 @@ export function createApiServer({
         resolve(decision);
       };
       const onAbort = () => settle("deny");
-      pendingApprovals.set(approval.id, { conversationId, toolName: prompt.toolName, highRisk, settle });
+      pendingApprovals.set(approval.id, { conversationId, toolName: prompt.toolName, highRisk, oneTime, settle });
       timer = setTimeout(() => settle("deny"), approvalTimeoutMs);
       timer.unref();
       signal.addEventListener("abort", onAbort, { once: true });
@@ -669,7 +677,8 @@ export function createApiServer({
       conversationId,
       question: question.question,
       options: question.options,
-      ...(question.allowCustom ? { allowCustom: true } : {}),
+      // Always explicit, so the client and the answer route agree on whether typing is allowed.
+      allowCustom: Boolean(question.allowCustom),
     };
     return new Promise<string>((resolve, reject) => {
       let timer: NodeJS.Timeout | undefined;
@@ -1328,33 +1337,39 @@ export function createApiServer({
       // Host tools (workspace, preview, devices) need an authenticated desktop session.
       const linkedWorkspace = privileged ? db.getConversation(id)?.workspacePath ?? null : null;
       let workspaceContext = "";
+      /** True when this turn's prompt carries an untrusted project instruction file. */
+      let projectInstructionsLoaded = false;
       if (linkedWorkspace) {
         // Pin the folder now if this is its first use since a restart.
         try {
           const verified = currentWorkspace(id);
           const lines = [`[Linked workspace] ${basename(verified.path) || verified.path} at ${verified.path}`];
-          // The instruction file is read only from a verified folder, and only when not switched off.
+          // The instruction file is read only from the verified, pinned folder (checked again
+          // around the read), and only when not switched off. It is fenced as untrusted data.
           if (!db.getConversation(id)?.ignoreInstructionFile) {
-            const file = detectWorkspaceInstructionFile(verified.path);
+            const file = detectWorkspaceInstructionFile(verified.path, verified);
             if (file) {
-              const limit = prefixBlockCharLimit(contextLength, MAX_INSTRUCTION_FILE_BYTES);
-              const content = file.content.length > limit ? `${file.content.slice(0, limit).trimEnd()}\n…` : file.content;
-              lines.push(`[Project instructions from ${file.name}] Follow these for work in this folder unless the user says otherwise.`, content);
+              lines.push(renderProjectInstructions(file.name, file.content, prefixBlockCharLimit(contextLength, MAX_INSTRUCTION_FILE_BYTES)));
+              projectInstructionsLoaded = true;
             }
           }
           workspaceContext = lines.join("\n");
         } catch { /* The workspace tools report the problem when used. */ }
       }
       const memoryEnabled = settings.memoryEnabled !== false;
-      // Memory and the workflow index are frozen on the first turn, so the prompt prefix stays stable.
+      // Memory is frozen on the first turn it is on, so the prompt prefix stays stable. While memory
+      // is off nothing is captured, so turning it on later never resurrects an old snapshot.
       const promptState = db.getPromptState(id);
       let memorySnapshot = promptState?.memorySnapshot ?? null;
-      let workflowSnapshot = promptState?.workflowSnapshot ?? null;
-      if (memorySnapshot === null || workflowSnapshot === null) {
-        memorySnapshot ??= renderMemorySnapshot(db.listMemories(), contextLength);
-        workflowSnapshot ??= renderWorkflowIndex(db.listWorkflows(), contextLength);
-        db.setPromptSnapshots(id, { memorySnapshot, workflowSnapshot });
+      if (memoryEnabled && memorySnapshot === null) {
+        memorySnapshot = renderMemorySnapshot(db.listMemories(), contextLength);
+        db.setPromptSnapshots(id, { memorySnapshot });
       }
+      // The workflow index follows the saved catalog: it is re-rendered every turn but only stored
+      // (and the prefix only changes) when workflows were actually created, edited or deleted.
+      const workflows = db.listWorkflows();
+      const workflowSnapshot = renderWorkflowIndex(workflows, contextLength);
+      if (workflowSnapshot !== promptState?.workflowSnapshot) db.setPromptSnapshots(id, { workflowSnapshot });
       const caps: AgentCapabilities = {
         imageAvailable: Boolean(imageRuntime),
         webAccessEnabled: settings.webAccessEnabled !== false,
@@ -1364,7 +1379,7 @@ export function createApiServer({
         subagentsAvailable: true,
         memoryAvailable: memoryEnabled,
         pastChatsAvailable: true,
-        workflowsAvailable: db.listWorkflows().length > 0,
+        workflowsAvailable: workflows.length > 0,
         planAvailable: true,
         clarifyAvailable: true,
       };
@@ -1382,27 +1397,30 @@ export function createApiServer({
       const systemPrompt = buildLayeredSystemPrompt({
         capabilityGuidance: buildCapabilityGuidance(caps),
         customInstructions: settings.systemPrompt,
-        memorySnapshot: memoryEnabled ? memorySnapshot : "",
+        memorySnapshot: memoryEnabled ? memorySnapshot ?? "" : "",
         workflowIndex: workflowSnapshot,
         workspaceContext,
         routingHint: routingHintFrom(routed.systemGuidance),
       });
       rawMessages.unshift({ role: "system", content: systemPrompt });
-      // An edited or regenerated turn starts without the old checklist; a finished one is dropped.
-      if (regenerate || editMessageId !== undefined) activePlans.delete(id);
-      const carriedPlan = activePlans.get(id);
-      if (carriedPlan && carriedPlan.every((step) => step.status === "done" || step.status === "skipped")) activePlans.delete(id);
+      // Every user turn starts with an empty plan: a checklist from an earlier (stopped or finished)
+      // turn never carries into a new request. Within this turn it survives tool rounds and pruning.
+      activePlans.delete(id);
+      // An edited or regenerated turn also drops the anti-thrash backoff of the history it replaced.
+      if (regenerate || editMessageId !== undefined) compactionThrash.delete(id);
       let thrash = compactionThrash.get(id);
       if (!thrash) compactionThrash.set(id, thrash = createThrashState());
-      beginCompactionTurn(thrash);
+      // Tool schemas are sent beside the messages, so leave room for them when tools are included.
+      // Compaction, cache reuse and trimming all use this same reserve.
+      const toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
       try {
         const compaction = await compactHistoryIfNeeded({
           messages: rawMessages,
           keys: historyKeys,
           contextLength,
+          reservedTokens: toolReserve,
           cache: db.getPromptState(id)?.compaction ?? undefined,
           thrash,
-          activePlan: activePlans.get(id),
           summarize: (transcript) => summarizeHistory(transcript, model, signal),
         });
         rawMessages = compaction.messages;
@@ -1412,7 +1430,7 @@ export function createApiServer({
         // A failed summary falls back to plain trimming; the turn still runs.
         if (signal.aborted) throw new Error("Stopped.");
       }
-      const planState: { steps: PlanStep[] } = { steps: activePlans.get(id) ?? [] };
+      const planState: { steps: PlanStep[] } = { steps: [] };
       const systemWithSummary = typeof rawMessages[0]?.content === "string" ? rawMessages[0].content : systemPrompt;
       let renderedPlan = "";
       /** The plan sits at the very end of the system prompt, so updating it never shifts the cached prefix. */
@@ -1423,8 +1441,6 @@ export function createApiServer({
         const content = next ? `${systemWithSummary}\n\n${next}` : systemWithSummary;
         if (rawLoopMessages[0]?.role === "system") rawLoopMessages[0] = { role: "system", content };
       };
-      // Tool schemas are sent beside the messages, so leave room for them when tools are included.
-      const toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
       let rawLoopMessages = rawMessages;
       applyPlanTail(true);
       const generatedImages: GeneratedImage[] = [];
@@ -1456,14 +1472,21 @@ export function createApiServer({
         memory: {
           list: () => db.listMemories(),
           add: (category, content) => db.addMemory(category, content),
-          update: (memoryId, content) => db.updateMemory(memoryId, content),
-          remove: (memoryId) => db.deleteMemory(memoryId),
+          update: (memoryId, content, expectedUpdatedAt) => db.updateMemory(memoryId, content, expectedUpdatedAt),
+          remove: (memoryId, expectedUpdatedAt) => db.deleteMemory(memoryId, expectedUpdatedAt),
         },
+        // Re-read on every remember call and again right before it writes.
+        isMemoryEnabled: () => db.getSettings().memoryEnabled !== false,
         onMemoryUpdated: (event) => send({ type: "memory_updated", ...event }),
+        // A linked folder's instruction file is untrusted, so with one in play every search or
+        // read of other conversations needs the user's one-time approval.
+        pastChatsRequireApproval: () =>
+          projectInstructionsLoaded || Boolean(db.getConversation(id)?.workspacePath),
         searchPastChats: (query, limit) => db.searchMessages(query, { excludeConversationId: id, limit }),
         readPastChat: (conversationId, messageId) => db.getMessageWindow(conversationId, messageId, 3),
         findWorkflow: (name) => db.findWorkflowByName(name),
         listWorkflowNames: () => db.listWorkflows().map((workflow) => workflow.name),
+        listWorkflows: () => db.listWorkflows(),
         planState,
         onPlanUpdated: (steps) => {
           activePlans.set(id, steps);
@@ -1527,8 +1550,8 @@ export function createApiServer({
             }
           });
           // Over the compaction threshold mid-turn: stub stale tool output before trimming drops whole rounds.
-          const loopCost = rawLoopMessages.reduce((sum, message) => sum + messageTokenCost(message), 0) + toolReserve;
-          if (loopCost > contextLength * COMPACTION_THRESHOLD) {
+          const loopCost = rawLoopMessages.reduce((sum, message) => sum + messageTokenCost(message), 0);
+          if (loopCost > messageBudget(contextLength, roundTools ? toolReserve : 0)) {
             const pruning = pruneOldToolResults(rawLoopMessages);
             if (pruning.pruned) rawLoopMessages = pruning.messages;
           }
@@ -1537,6 +1560,8 @@ export function createApiServer({
             try {
               return await runRound(roundMessages);
             } catch (error) {
+              // A stalled engine was already given its full deadline; retrying would hang again.
+              if (error instanceof InferenceStallError) throw error;
               // Engines without vision support reject image parts. Retry once as text.
               if (streamedThisRound || signal.aborted || !messagesHaveImages(roundMessages)) throw error;
               rawLoopMessages = flattenImageParts(rawLoopMessages);
@@ -2018,7 +2043,7 @@ export function createApiServer({
     }
     const privilegedRoute = route === "/api/devices" || route.startsWith("/api/devices/") ||
       route === "/api/preview" || route.startsWith("/api/preview/") ||
-      /^\/api\/conversations\/[^/]+\/(?:approvals|workspace)(?:\/|$)/.test(route);
+      /^\/api\/conversations\/[^/]+\/workspace(?:\/|$)/.test(route);
     if (privilegedRoute && !privileged) throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
     if (route === "/api/visual-frame" && method === "POST") {
       const body = await readBody(req);
@@ -2053,12 +2078,20 @@ export function createApiServer({
         throw new HttpError(400, "decision must be allow, allow_session, or deny.");
       }
       const pending = pendingApprovals.get(approvalRoute[2]);
+      // Host tools (workspace, devices, preview) need the authenticated desktop session. Memory and
+      // past-chat approvals are not host capabilities (their data is reachable through the API anyway).
+      // Without the session token, unknown ids get the same 403, so nothing about host approvals leaks.
+      if (!privileged && (!pending || !UNPRIVILEGED_APPROVAL_TOOLS.has(pending.toolName))) {
+        throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
+      }
       if (!pending || pending.conversationId !== approvalRoute[1]) {
         throw new HttpError(404, "This approval is no longer waiting.");
       }
       // The approval stays pending, so the user can still allow it once or deny it.
-      if (decision === "allow_session" && pending.highRisk) {
-        throw new HttpError(400, "High-risk commands must be approved one at a time.");
+      if (decision === "allow_session" && pending.oneTime) {
+        throw new HttpError(400, pending.highRisk
+          ? "High-risk commands must be approved one at a time."
+          : "This action must be approved one at a time.");
       }
       pending.settle(decision);
       return json(res, { ok: true, decision });
@@ -2278,14 +2311,28 @@ export function createApiServer({
     const memoryRoute = /^\/api\/memory\/([^/]+)$/.exec(route);
     if (memoryRoute?.[1]) {
       const memoryId = memoryRoute[1];
+      /**
+       * Optional revision guard (query `?expectedUpdatedAt=` or JSON body): when given and the entry
+       * was edited since, the request fails with 409 instead of overwriting the newer edit.
+       */
+      const expectedRevision = (body: JsonObject): number | undefined => {
+        const raw = body.expectedUpdatedAt ?? target.searchParams.get("expectedUpdatedAt") ?? undefined;
+        if (raw === undefined || raw === null || raw === "") return undefined;
+        const value = typeof raw === "number" ? raw : typeof raw === "string" && /^\d{1,16}$/.test(raw) ? Number(raw) : NaN;
+        if (!Number.isSafeInteger(value) || value < 0) throw new HttpError(400, "expectedUpdatedAt must be a timestamp in milliseconds.");
+        return value;
+      };
       if (method === "PATCH") {
-        const content = validateMemoryContent((await readBody(req)).content);
-        const updated = db.updateMemory(memoryId, content);
+        const body = await readBody(req);
+        const expectedUpdatedAt = expectedRevision(body);
+        const content = validateMemoryContent(body.content);
+        const updated = db.updateMemory(memoryId, content, expectedUpdatedAt);
         if (!updated) throw new HttpError(404, "Memory not found.");
         return json(res, updated.entry);
       }
       if (method === "DELETE") {
-        if (!db.deleteMemory(memoryId)) throw new HttpError(404, "Memory not found.");
+        const expectedUpdatedAt = expectedRevision(await readBody(req));
+        if (!db.deleteMemory(memoryId, expectedUpdatedAt)) throw new HttpError(404, "Memory not found.");
         return json(res, { ok: true });
       }
     }

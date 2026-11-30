@@ -78,13 +78,21 @@ export interface StreamState {
 
 /** One change the reply made to what Cloudless remembers. */
 export interface MemoryEvent {
+  /** This change's own name, so one chip is never taken for another on the same entry. */
+  eventId: string;
   action: "add" | "patch" | "remove";
+  /** The entry as this change left it. Its `updatedAt` is the revision an undo is checked against. */
   entry: MemoryEntry;
   /** What the entry said before it was changed. */
   previousContent?: string;
   /** The person took the change back. */
   undone?: boolean;
+  /** The entry was changed again afterwards, so undoing left the newer words alone. */
+  conflict?: boolean;
 }
+
+/** How an undo ended: the change was taken back, or the entry had moved on and was left as it is. */
+export type MemoryUndoResult = "undone" | "conflict";
 
 export interface ContextCompaction {
   summarizedMessages: number;
@@ -139,6 +147,11 @@ export interface ChatSession {
   preview: BrowserPreviewSnapshot | null;
   /** Helpers and summaries behind finished replies, by message id. */
   turnNotes: Readonly<Record<string, TurnNotes>>;
+  /**
+   * Memory changes whose reply is not there to carry them: it was stopped, it failed, or it was
+   * replaced. The changes themselves still stand, so their chips stay under the conversation.
+   */
+  strandedMemory: readonly MemoryEvent[];
 }
 
 export interface SendHooks {
@@ -157,6 +170,7 @@ const EMPTY_SESSION: ChatSession = {
   queued: null,
   preview: null,
   turnNotes: {},
+  strandedMemory: [],
 };
 
 const LOCAL_PREFIX = "local-";
@@ -468,6 +482,8 @@ async function deliver(
         const sent = options.attachments ?? (index === -1 ? undefined : current[index]?.attachments);
         const next = [...(index === -1 ? current : current.slice(0, index)), withPictures(event.message, sent)];
         setSession(conversationId, { messages: next });
+        // The server has taken the turn, so any reply it replaces is gone for good.
+        keepReplacedMemory(conversationId);
         break;
       }
       case "model_loading":
@@ -585,6 +601,7 @@ async function deliver(
             memoryEvents: [
               ...current.memoryEvents,
               {
+                eventId: newMemoryEventId(),
                 action: event.action === "patch" || event.action === "remove" ? event.action : "add",
                 entry: event.entry,
                 ...(typeof event.previousContent === "string" ? { previousContent: event.previousContent } : {}),
@@ -641,6 +658,7 @@ async function deliver(
           stream: null,
           ...(notes ? { turnNotes: { ...finished.turnNotes, [message.id]: notes } } : {}),
         });
+        keepReplacedMemory(conversationId);
         break;
       }
       case "error":
@@ -690,6 +708,8 @@ async function deliver(
       // Its copy in the conversation comes away again, so it is not shown as sent when it was not.
       const unsent = pending.entry && current.queued === pending.entry ? pending.entry : null;
       pending.entry = null;
+      // What the reply remembered before it ended is already saved, so its chips outlive the reply.
+      const remembered = current.stream.memoryEvents;
       setSession(conversationId, {
         messages: unsent || (!acknowledged && (options.regenerate || editMessageId)) ? session.messages :
           partial ? [...current.messages, partial] : current.messages,
@@ -698,6 +718,7 @@ async function deliver(
         ...(unsent
           ? { queued: { ...unsent, sending: false, error: stopped ? null : (outcome.failure ?? REPLY_FAILED) } }
           : {}),
+        ...(remembered.length > 0 ? { strandedMemory: [...current.strandedMemory, ...remembered] } : {}),
       });
       void reconcile(conversationId);
     }
@@ -852,12 +873,20 @@ export function sendQueued(conversationId: string): void {
 
 export type ApprovalDecision = "allow" | "allow_session" | "deny";
 
+/** The only requests that may be allowed for the rest of a chat. Everything else is asked each time. */
+const SESSION_GRANT_TOOLS: ReadonlySet<string> = new Set(["workspace_write_file"]);
+
 /**
- * The answers a request may be given. Something that could do lasting damage is allowed one time
- * or not at all: it is never waved through for the rest of the chat.
+ * The answers a request may be given. Only writing a file in the chat's folder can be allowed for
+ * the rest of the chat. Commands, saving to memory, searching past chats, and anything that could
+ * do lasting damage are allowed one time or not at all.
  */
-export function approvalDecisions(approval: Pick<ToolApprovalRequest, "highRisk">): ApprovalDecision[] {
-  return approval.highRisk === true ? ["allow", "deny"] : ["allow", "allow_session", "deny"];
+export function approvalDecisions(
+  approval: Pick<ToolApprovalRequest, "highRisk" | "toolName">,
+): ApprovalDecision[] {
+  return approval.highRisk !== true && SESSION_GRANT_TOOLS.has(approval.toolName)
+    ? ["allow", "allow_session", "deny"]
+    : ["allow", "deny"];
 }
 
 /** Why a request deserves a second look, in plain words. Null for an ordinary one. */
@@ -881,8 +910,10 @@ export async function resolveApproval(
   decision: ApprovalDecision,
 ): Promise<void> {
   const approval = getSession(conversationId).stream?.pendingApprovals.find((entry) => entry.id === approvalId);
-  // Whatever was clicked, a high-risk request is only ever allowed this one time.
-  const answer = approval && !approvalDecisions(approval).includes(decision) ? "allow" : decision;
+  // Whatever was clicked, "for this chat" is only sent for a request known to offer it. Any other
+  // request, and one this side no longer holds, is allowed this one time.
+  const offered: ApprovalDecision[] = approval ? approvalDecisions(approval) : ["allow", "deny"];
+  const answer = offered.includes(decision) ? decision : "allow";
   await api.resolveApproval(conversationId, approvalId, answer);
   dropApproval(conversationId, approvalId);
 }
@@ -902,81 +933,121 @@ export async function answerClarification(conversationId: string, requestId: str
 
 // ──────────────────────────────────── Memory ────────────────────────────────────
 
-const sameMemoryEvent = (
-  event: MemoryEvent,
-  entryId: string,
-  action: MemoryEvent["action"],
-  previousContent: string | undefined,
-): boolean =>
-  !event.undone &&
-  event.entry.id === entryId &&
-  event.action === action &&
-  // One entry can be rewritten twice in a turn. What it said before tells the two changes apart.
-  (previousContent === undefined || event.previousContent === previousContent);
+let memoryEventCounter = 0;
+const newMemoryEventId = () => `memory-${Date.now().toString(36)}-${(memoryEventCounter += 1)}`;
 
-/** Finds a change still standing, in the reply being written or behind one already finished. */
-function findMemoryEvent(
-  session: ChatSession,
-  entryId: string,
-  action: MemoryEvent["action"],
-  previousContent: string | undefined,
-): MemoryEvent | undefined {
-  const match = (event: MemoryEvent) => sameMemoryEvent(event, entryId, action, previousContent);
+/** A change that can still be taken back: not undone already, and not overtaken by a newer edit. */
+const stillStands = (event: MemoryEvent) => !event.undone && !event.conflict;
+
+/** Finds one change by its own name: in the reply being written, behind a finished one, or stranded. */
+function findMemoryEvent(session: ChatSession, eventId: string): MemoryEvent | undefined {
+  const match = (event: MemoryEvent) => event.eventId === eventId;
   const live = session.stream?.memoryEvents.find(match);
   if (live) return live;
   for (const notes of Object.values(session.turnNotes)) {
     const found = notes.memoryEvents.find(match);
     if (found) return found;
   }
-  return undefined;
+  return session.strandedMemory.find(match);
 }
 
-function markMemoryUndone(conversationId: string, target: MemoryEvent): void {
+/** Marks one change, wherever it is now kept. Everything else keeps what it was already showing. */
+function markMemoryEvent(conversationId: string, eventId: string, mark: Pick<MemoryEvent, "undone" | "conflict">): void {
   const session = getSession(conversationId);
-  const mark = (events: MemoryEvent[]) => events.map((event) => (event === target ? { ...event, undone: true } : event));
-  if (session.stream?.memoryEvents.includes(target)) {
-    patchStream(conversationId, { memoryEvents: mark(session.stream.memoryEvents) });
+  const has = (events: readonly MemoryEvent[]) => events.some((event) => event.eventId === eventId);
+  const revise = (events: readonly MemoryEvent[]) =>
+    events.map((event) => (event.eventId === eventId ? { ...event, ...mark } : event));
+  if (session.stream && has(session.stream.memoryEvents)) {
+    patchStream(conversationId, { memoryEvents: revise(session.stream.memoryEvents) });
     return;
   }
   for (const [messageId, notes] of Object.entries(session.turnNotes)) {
-    if (!notes.memoryEvents.includes(target)) continue;
-    // Only this reply's notes change, so every other message keeps what it was already showing.
+    if (!has(notes.memoryEvents)) continue;
     setSession(conversationId, {
-      turnNotes: { ...session.turnNotes, [messageId]: { ...notes, memoryEvents: mark(notes.memoryEvents) } },
+      turnNotes: { ...session.turnNotes, [messageId]: { ...notes, memoryEvents: revise(notes.memoryEvents) } },
     });
     return;
+  }
+  if (has(session.strandedMemory)) setSession(conversationId, { strandedMemory: revise(session.strandedMemory) });
+}
+
+/**
+ * A reply that was regenerated or edited away takes its notes with it, but what it remembered is
+ * still saved. Its standing changes move under the conversation, so they can still be taken back.
+ */
+function keepReplacedMemory(conversationId: string): void {
+  const session = getSession(conversationId);
+  const shown = new Set(session.messages.map((message) => message.id));
+  const gone = Object.keys(session.turnNotes).filter((messageId) => !shown.has(messageId));
+  if (gone.length === 0) return;
+  const turnNotes = { ...session.turnNotes };
+  const kept: MemoryEvent[] = [];
+  for (const messageId of gone) {
+    kept.push(...(turnNotes[messageId]?.memoryEvents.filter(stillStands) ?? []));
+    delete turnNotes[messageId];
+  }
+  setSession(conversationId, {
+    turnNotes,
+    ...(kept.length > 0 ? { strandedMemory: [...session.strandedMemory, ...kept] } : {}),
+  });
+}
+
+/**
+ * Whether an entry is no longer as a change left it. Asked only after the server has refused a
+ * rewrite, which it also does when the old words are already remembered somewhere else. Null when
+ * memory cannot be read, so nothing is concluded from a guess.
+ */
+async function memoryMovedOn(entry: MemoryEntry): Promise<boolean | null> {
+  try {
+    const memory = await api.getMemory();
+    const current = [...memory.preferences, ...memory.notes].find((item) => item.id === entry.id);
+    return !current || current.updatedAt !== entry.updatedAt;
+  } catch {
+    return null;
   }
 }
 
 /**
- * Takes back something a reply chose to remember. A new entry is removed, a rewritten one gets its
- * old words back, and a forgotten one is remembered again. The chip is marked once that has landed.
+ * Takes back one thing a reply chose to remember. A new entry is removed, a rewritten one gets its
+ * old words back, and a forgotten one is remembered again. The server only goes ahead when the
+ * entry is still as that change left it. If it was edited since, in Settings or by a later reply,
+ * nothing is overwritten: the chip is marked and "conflict" comes back.
  */
-export async function undoMemoryUpdate(
-  conversationId: string,
-  entryId: string,
-  action: MemoryEvent["action"],
-  previousContent?: string,
-): Promise<void> {
-  const target = findMemoryEvent(getSession(conversationId), entryId, action, previousContent);
-  if (action === "add") {
-    try {
-      await api.deleteMemory(entryId);
-    } catch (error) {
-      // Already gone, for example removed in Settings. That is what undoing asked for.
-      if (!(error instanceof ApiError) || error.status !== 404) throw error;
+export async function undoMemoryUpdate(conversationId: string, eventId: string): Promise<MemoryUndoResult> {
+  const target = findMemoryEvent(getSession(conversationId), eventId);
+  if (!target) throw new Error("That can't be undone from here.");
+  if (target.undone) return "undone";
+  if (target.conflict) return "conflict";
+  const { entry, action, previousContent } = target;
+  const expectedUpdatedAt = Number.isFinite(entry.updatedAt) ? entry.updatedAt : undefined;
+  try {
+    if (action === "add") {
+      try {
+        await api.deleteMemory(entry.id, expectedUpdatedAt);
+      } catch (error) {
+        // Already gone, for example removed in Settings. That is what undoing asked for.
+        if (!(error instanceof ApiError) || error.status !== 404) throw error;
+      }
+    } else if (action === "patch") {
+      if (typeof previousContent !== "string") throw new Error("There's no earlier wording to go back to.");
+      await api.updateMemory(entry.id, previousContent, expectedUpdatedAt);
+    } else {
+      await api.addMemory(entry.category, previousContent ?? entry.content);
     }
-  } else if (action === "patch") {
-    const before = previousContent ?? target?.previousContent;
-    if (typeof before !== "string") throw new Error("There's no earlier wording to go back to.");
-    await api.updateMemory(entryId, before);
-  } else {
-    if (!target) throw new Error("That can't be brought back from here.");
-    await api.addMemory(target.entry.category, previousContent ?? target.previousContent ?? target.entry.content);
+  } catch (error) {
+    const refused = error instanceof ApiError && error.status === 409 && expectedUpdatedAt !== undefined;
+    // Changed since this reply touched it. The newer words win, and the chip says so. Removing is
+    // only ever refused for that reason. A rewrite is checked first, so that a refusal for some
+    // other reason is passed on in the server's words and the chip keeps its Undo.
+    if (refused && (action === "add" || (action === "patch" && (await memoryMovedOn(entry)) === true))) {
+      markMemoryEvent(conversationId, eventId, { conflict: true });
+      return "conflict";
+    }
+    throw error;
   }
-  // The store may have moved on while the request was away, so the change is looked up again.
-  const current = findMemoryEvent(getSession(conversationId), entryId, action, previousContent);
-  if (current) markMemoryUndone(conversationId, current);
+  // The chip may have moved while the request was away, so it is found again by its name.
+  markMemoryEvent(conversationId, eventId, { undone: true });
+  return "undone";
 }
 
 /** After an interrupted reply, adopt the server's saved copy when it has caught up. */

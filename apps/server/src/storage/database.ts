@@ -8,6 +8,7 @@ import type {
   SavedWorkflow,
 } from "@cloudless/shared";
 import { MAX_MEMORY_ENTRY_CHARS, MEMORY_LIMITS, MemoryValidationError } from "../runtime/memoryGuard.js";
+import { redactSecrets } from "../runtime/secretRedactor.js";
 
 type StoredSettings = AppSettings & { dismissedModelIds: string[] };
 
@@ -186,12 +187,30 @@ export function buildFtsQuery(search: string): string | null {
   return terms.map((term) => `"${term.toLowerCase()}"*`).join(" ");
 }
 
-/** A short window of `content` around the first match of `needle`. */
-function substringSnippet(content: string, needle: string): string {
-  const flat = content.replace(/\s+/g, " ").trim();
-  const at = flat.toLowerCase().indexOf(needle);
+/** The letter and digit runs of a search, lowercased: the terms an FTS match can hit. */
+function searchTerms(search: string): string[] {
+  return (search.normalize("NFKC").match(/[\p{L}\p{N}]+/gu) ?? []).slice(0, 12).map((term) => term.toLowerCase());
+}
+
+/**
+ * A short plain-text window of `content` around the earliest of `needles`. The content is
+ * redacted first, so no cut and no highlight can ever land inside a credential.
+ */
+function redactedExcerpt(content: string, needles: readonly string[]): string {
+  const flat = redactSecrets(content).text.replace(/\s+/g, " ").trim();
+  const lower = flat.toLowerCase();
+  let at = -1;
+  let length = 0;
+  for (const needle of needles) {
+    if (!needle) continue;
+    const index = lower.indexOf(needle);
+    if (index !== -1 && (at === -1 || index < at)) {
+      at = index;
+      length = needle.length;
+    }
+  }
   const start = Math.max(0, at - 80);
-  const end = Math.min(flat.length, (at === -1 ? 0 : at + needle.length) + 120);
+  const end = Math.min(flat.length, (at === -1 ? 0 : at + length) + 120);
   return `${start > 0 ? "…" : ""}${flat.slice(start, end)}${end < flat.length ? "…" : ""}`;
 }
 
@@ -207,11 +226,13 @@ function cleanWorkflowFields(input: { name?: unknown; description?: unknown; ins
     }
     out.name = name;
   }
+  // The description is optional (0-160 characters), matching the workflow editor.
   if (input.description !== undefined || !partial) {
-    if (typeof input.description !== "string") throw new StoreValidationError(400, "description must be a string.");
-    const description = line(input.description);
-    if (!description || description.length > WORKFLOW_LIMITS.description) {
-      throw new StoreValidationError(400, `Workflow descriptions must be 1 to ${WORKFLOW_LIMITS.description} characters.`);
+    const raw = input.description ?? "";
+    if (typeof raw !== "string") throw new StoreValidationError(400, "description must be a string.");
+    const description = line(raw);
+    if (description.length > WORKFLOW_LIMITS.description) {
+      throw new StoreValidationError(400, `Workflow descriptions must be at most ${WORKFLOW_LIMITS.description} characters.`);
     }
     out.description = description;
   }
@@ -226,9 +247,14 @@ function cleanWorkflowFields(input: { name?: unknown; description?: unknown; ins
   return out;
 }
 
+/** Clears the persisted compaction summary; used inside edit and truncate transactions. */
+const clearCompactionSql = "compaction_summary = NULL, compaction_covered_key = NULL, compaction_covered_count = NULL";
+
 const FTS_TRIGGERS = [
   "messages_fts_ai", "messages_fts_ad", "messages_fts_au", "conversations_fts_ai", "conversations_fts_au", "conversations_fts_ad",
 ];
+
+const staleMemory = () => new MemoryValidationError(409, "This memory was already edited since then.");
 
 export class CloudlessDatabase {
   private readonly sqlite?: DatabaseSync;
@@ -294,6 +320,7 @@ export class CloudlessDatabase {
           createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL
         ) STRICT;
         CREATE UNIQUE INDEX IF NOT EXISTS workflows_name ON workflows(lower(name));
+        CREATE TABLE IF NOT EXISTS cloudless_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
         `);
         const columns = this.sqlite!.prepare("PRAGMA table_info(messages)").all();
         if (!columns.some((column) => column.name === "attachments")) {
@@ -338,6 +365,12 @@ export class CloudlessDatabase {
    */
   private setupFullTextSearch(): boolean {
     const sqlite = this.sqlite!;
+    // Writes made while the triggers were missing (a build without FTS5, or a dropped trigger)
+    // never reached the index, so its text may be stale even when the row counts line up.
+    const existing = new Set((sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger'").all() as Array<{ name: string }>)
+      .map((row) => row.name));
+    const triggersMissing = FTS_TRIGGERS.some((name) => !existing.has(name));
+    const markedDirty = Boolean(sqlite.prepare("SELECT 1 FROM cloudless_meta WHERE key = 'fts_dirty'").get());
     try {
       sqlite.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
         conversationId UNINDEXED, messageId UNINDEXED, role UNINDEXED, title, content,
@@ -376,7 +409,7 @@ export class CloudlessDatabase {
         // Every message row must sit at its own rowid in the index (a VACUUM can renumber rowids).
         const aligned = indexed === messages + conversations &&
           count("SELECT count(*) AS n FROM messages m JOIN messages_fts f ON f.rowid = m.rowid AND f.messageId = m.id") === messages;
-        if (!aligned) {
+        if (!aligned || triggersMissing || markedDirty) {
           sqlite.exec(`
             DELETE FROM messages_fts;
             INSERT INTO messages_fts(rowid, conversationId, messageId, role, title, content)
@@ -386,13 +419,18 @@ export class CloudlessDatabase {
               SELECT -rowid, id, NULL, 'title', title, '' FROM conversations;
           `);
         }
+        sqlite.exec("DELETE FROM cloudless_meta WHERE key = 'fts_dirty'");
       });
       return true;
     } catch {
-      // No FTS5 in this SQLite build: make sure no trigger references the index.
+      // No FTS5 in this SQLite build: make sure no trigger references the index, and remember
+      // that the index (if a later build has FTS5) must be rebuilt before it is trusted again.
       for (const name of FTS_TRIGGERS) {
         try { sqlite.exec(`DROP TRIGGER IF EXISTS ${name}`); } catch { /* best effort */ }
       }
+      try {
+        sqlite.prepare("INSERT OR REPLACE INTO cloudless_meta (key, value) VALUES ('fts_dirty', '1')").run();
+      } catch { /* best effort */ }
       return false;
     }
   }
@@ -701,33 +739,40 @@ export class CloudlessDatabase {
    * Searches user and assistant messages across conversations. Uses ranked FTS5 when available and
    * falls back to case-insensitive substring matching (also when FTS finds nothing, so mid-word
    * and CJK searches still work). Empty, aborted and system rows are skipped.
+   *
+   * Titles and excerpts are built from raw text that is redacted first; SQLite's snippet() is never
+   * used, because its highlight markers could split a credential so the redactor misses it.
    */
   searchMessages(query: string, options: { excludeConversationId?: string; limit?: number } = {}): MessageSearchHit[] {
     const limit = Math.min(Math.max(1, Math.floor(options.limit ?? 5)), 20);
     const exclude = options.excludeConversationId ?? null;
     const needle = query.trim().toLowerCase();
     if (!needle) return [];
+    type Row = { messageId: string; conversationId: string; role: "user" | "assistant"; createdAt: number; content: string; title: string };
+    const toHit = (row: Row, needles: readonly string[]): MessageSearchHit => ({
+      conversationId: row.conversationId,
+      conversationTitle: redactSecrets(row.title).text,
+      messageId: row.messageId,
+      role: row.role,
+      createdAt: Number(row.createdAt),
+      snippet: redactedExcerpt(row.content, needles),
+    });
     if (this.sqlite) {
       const fts = this.fts ? buildFtsQuery(needle) : null;
       if (fts) {
         try {
           const rows = this.sqlite.prepare(`SELECT f.messageId AS messageId,
               bm25(messages_fts, 0, 0, 0, 2.0, 1.0) AS score,
-              snippet(messages_fts, 4, '«', '»', '…', 24) AS snippet,
-              m.conversationId AS conversationId, m.role AS role, m.createdAt AS createdAt, c.title AS title
+              m.content AS content, m.conversationId AS conversationId, m.role AS role, m.createdAt AS createdAt, c.title AS title
             FROM messages_fts f
             JOIN messages m ON m.id = f.messageId
             JOIN conversations c ON c.id = m.conversationId
             WHERE messages_fts MATCH ? AND f.role IN ('user', 'assistant') AND m.aborted = 0
               AND length(trim(m.content)) > 0 AND (? IS NULL OR m.conversationId <> ?)
-            ORDER BY score LIMIT ?`).all(fts, exclude, exclude, limit) as Array<{
-              messageId: string; snippet: string; conversationId: string; role: "user" | "assistant"; createdAt: number; title: string;
-            }>;
+            ORDER BY score LIMIT ?`).all(fts, exclude, exclude, limit) as Row[];
           if (rows.length) {
-            return rows.map((row) => ({
-              conversationId: row.conversationId, conversationTitle: row.title, messageId: row.messageId,
-              role: row.role, createdAt: Number(row.createdAt), snippet: row.snippet.replace(/\s+/g, " ").trim(),
-            }));
+            const terms = searchTerms(needle);
+            return rows.map((row) => toHit(row, [needle, ...terms]));
           }
         } catch {
           // Fall through to substring search.
@@ -738,13 +783,8 @@ export class CloudlessDatabase {
         FROM messages m JOIN conversations c ON c.id = m.conversationId
         WHERE m.role IN ('user', 'assistant') AND m.aborted = 0 AND length(trim(m.content)) > 0
           AND (? IS NULL OR m.conversationId <> ?) AND (instr(lower(m.content), ?) > 0 OR instr(lower(c.title), ?) > 0)
-        ORDER BY m.createdAt DESC LIMIT ?`).all(exclude, exclude, needle, needle, limit) as Array<{
-          messageId: string; conversationId: string; role: "user" | "assistant"; createdAt: number; content: string; title: string;
-        }>;
-      return rows.map((row) => ({
-        conversationId: row.conversationId, conversationTitle: row.title, messageId: row.messageId, role: row.role,
-        createdAt: Number(row.createdAt), snippet: substringSnippet(row.content, needle),
-      }));
+        ORDER BY m.createdAt DESC LIMIT ?`).all(exclude, exclude, needle, needle, limit) as Row[];
+      return rows.map((row) => toHit(row, [needle]));
     }
     const titles = new Map(this.state.conversations.map((conversation) => [conversation.id, conversation.title]));
     return this.state.messages
@@ -753,35 +793,54 @@ export class CloudlessDatabase {
         (message.content.toLowerCase().includes(needle) || titles.get(message.conversationId)!.toLowerCase().includes(needle)))
       .sort((a, b) => b.createdAt - a.createdAt)
       .slice(0, limit)
-      .map((message) => ({
-        conversationId: message.conversationId, conversationTitle: titles.get(message.conversationId)!, messageId: message.id,
-        role: message.role as "user" | "assistant", createdAt: message.createdAt, snippet: substringSnippet(message.content, needle),
-      }));
+      .map((message) => toHit({
+        messageId: message.id, conversationId: message.conversationId, role: message.role as "user" | "assistant",
+        createdAt: message.createdAt, content: message.content, title: titles.get(message.conversationId)!,
+      }, [needle]));
   }
 
   /**
    * Up to `radius` readable messages on each side of a message (user and assistant turns with
-   * text, never aborted rows), so a search hit can be read in context.
+   * text, never aborted rows), so a search hit can be read in context. On SQLite this reads only
+   * the anchor and at most `radius` rows on each side through the (conversationId, createdAt)
+   * index, selecting only id, role, content and createdAt.
    */
   getMessageWindow(conversationId: string, messageId: string, radius = 3): MessageWindow | undefined {
-    const conversation = this.getConversation(conversationId);
+    const span = Math.min(Math.max(0, Math.floor(radius)), 10);
+    type WindowRow = Pick<ChatMessage, "id" | "role" | "content" | "createdAt">;
+    const pick = ({ id, role, content, createdAt }: WindowRow): WindowRow => ({ id, role, content, createdAt: Number(createdAt) });
+    if (this.sqlite) {
+      const conversation = this.sqlite.prepare("SELECT title FROM conversations WHERE id = ?").get(conversationId) as
+        { title: string } | undefined;
+      if (!conversation) return undefined;
+      const anchor = this.sqlite.prepare(`SELECT rowid, id, role, content, createdAt, aborted FROM messages
+        WHERE conversationId = ? AND id = ?`).get(conversationId, messageId) as
+        (WindowRow & { rowid: number; aborted: number }) | undefined;
+      if (!anchor) return undefined;
+      const readable = "role IN ('user', 'assistant') AND aborted = 0 AND length(trim(content)) > 0";
+      const before = span ? (this.sqlite.prepare(`SELECT id, role, content, createdAt FROM messages
+        WHERE conversationId = ? AND ${readable} AND (createdAt, rowid) < (?, ?)
+        ORDER BY createdAt DESC, rowid DESC LIMIT ?`).all(conversationId, anchor.createdAt, anchor.rowid, span) as WindowRow[]).reverse() : [];
+      const after = span ? this.sqlite.prepare(`SELECT id, role, content, createdAt FROM messages
+        WHERE conversationId = ? AND ${readable} AND (createdAt, rowid) > (?, ?)
+        ORDER BY createdAt, rowid LIMIT ?`).all(conversationId, anchor.createdAt, anchor.rowid, span) as WindowRow[] : [];
+      const hit = (anchor.role === "user" || anchor.role === "assistant") && !anchor.aborted && anchor.content.trim() ? [anchor] : [];
+      return { conversationId, title: conversation.title, messages: [...before, ...hit, ...after].map(pick) };
+    }
+    const conversation = this.state.conversations.find((item) => item.id === conversationId);
     if (!conversation) return undefined;
-    const all = this.listMessages(conversationId);
+    const all = this.state.messages.filter((item) => item.conversationId === conversationId)
+      .sort((a, b) => a.createdAt - b.createdAt);
     const index = all.findIndex((message) => message.id === messageId);
     if (index === -1) return undefined;
     const readable = (message: ChatMessage) =>
       (message.role === "user" || message.role === "assistant") && !message.aborted && Boolean(message.content.trim());
-    const span = Math.min(Math.max(0, Math.floor(radius)), 10);
     const before: ChatMessage[] = [];
     for (let i = index - 1; i >= 0 && before.length < span; i--) if (readable(all[i]!)) before.unshift(all[i]!);
     const after: ChatMessage[] = [];
     for (let i = index + 1; i < all.length && after.length < span; i++) if (readable(all[i]!)) after.push(all[i]!);
     const hit = readable(all[index]!) ? [all[index]!] : [];
-    return {
-      conversationId,
-      title: conversation.title,
-      messages: [...before, ...hit, ...after].map(({ id, role, content, createdAt }) => ({ id, role, content, createdAt })),
-    };
+    return { conversationId, title: conversation.title, messages: [...before, ...hit, ...after].map(pick) };
   }
 
   /**
@@ -916,7 +975,8 @@ export class CloudlessDatabase {
         const anchor = this.sqlite!.prepare("SELECT rowid, createdAt FROM messages WHERE conversationId = ? AND id = ?")
           .get(conversationId, messageId) as MessagePosition | undefined;
         if (anchor && this.deleteSqliteMessagesAfter(conversationId, anchor)) {
-          this.sqlite!.prepare("UPDATE conversations SET updatedAt = ? WHERE id = ?").run(now, conversationId);
+          // The summary may cover deleted turns, so it goes in the same transaction.
+          this.sqlite!.prepare(`UPDATE conversations SET updatedAt = ?, ${clearCompactionSql} WHERE id = ?`).run(now, conversationId);
         }
       });
     } else {
@@ -927,7 +987,7 @@ export class CloudlessDatabase {
       this.writeJson({
         ...this.state, messages,
         conversations: this.state.conversations.map((item) =>
-          item.id === conversationId ? { ...item, updatedAt: now } : item),
+          item.id === conversationId ? { ...item, updatedAt: now, compaction: null } : item),
       });
     }
   }
@@ -944,7 +1004,8 @@ export class CloudlessDatabase {
         const row = this.sqlite!.prepare("UPDATE messages SET content = ?, attachments = ?, client_message_id = NULL WHERE rowid = ? RETURNING *")
           .get(content, attachments ? JSON.stringify(attachments) : null, anchor.rowid) as unknown as MessageRow;
         this.deleteSqliteMessagesAfter(conversationId, anchor);
-        this.sqlite!.prepare("UPDATE conversations SET updatedAt = ? WHERE id = ?").run(now, conversationId);
+        // An edited turn invalidates any summary of it, atomically with the edit.
+        this.sqlite!.prepare(`UPDATE conversations SET updatedAt = ?, ${clearCompactionSql} WHERE id = ?`).run(now, conversationId);
         return fromMessageRow(row);
       });
     }
@@ -956,7 +1017,7 @@ export class CloudlessDatabase {
       ...this.state,
       messages: this.jsonMessagesThrough(conversationId, index).map((item) => item === anchor ? message : item),
       conversations: this.state.conversations.map((item) =>
-        item.id === conversationId ? { ...item, updatedAt: now } : item),
+        item.id === conversationId ? { ...item, updatedAt: now, compaction: null } : item),
     });
     return cloneMessage(message);
   }
@@ -1019,25 +1080,39 @@ export class CloudlessDatabase {
     return { ...entry };
   }
 
-  /** Replaces one entry's content. Returns the updated entry and what it held before. */
-  updateMemory(id: string, content: string): { entry: MemoryEntry; previousContent: string } | undefined {
+  /**
+   * Replaces one entry's content. Returns the updated entry and what it held before. With
+   * `expectedUpdatedAt`, the write only happens if the entry was not edited since that revision
+   * (409 otherwise), so a stale undo or approval never overwrites a newer edit.
+   */
+  updateMemory(id: string, content: string, expectedUpdatedAt?: number): { entry: MemoryEntry; previousContent: string } | undefined {
     const current = this.getMemory(id);
     if (!current) return undefined;
+    if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) throw staleMemory();
     this.checkMemoryRoom(current.category, content, id);
-    const entry: MemoryEntry = { ...current, content, updatedAt: Date.now() };
+    // Strictly increasing, so two edits in the same millisecond still get different revisions.
+    const entry: MemoryEntry = { ...current, content, updatedAt: Math.max(Date.now(), current.updatedAt + 1) };
     if (this.sqlite) {
-      this.sqlite.prepare("UPDATE memories SET content = ?, updatedAt = ? WHERE id = ?").run(content, entry.updatedAt, id);
+      const changed = this.sqlite.prepare("UPDATE memories SET content = ?, updatedAt = ? WHERE id = ? AND updatedAt = ?")
+        .run(content, entry.updatedAt, id, current.updatedAt).changes;
+      if (!Number(changed)) throw staleMemory();
     } else {
       this.writeJson({ ...this.state, memories: this.state.memories.map((item) => item.id === id ? entry : item) });
     }
     return { entry: { ...entry }, previousContent: current.content };
   }
 
-  deleteMemory(id: string): MemoryEntry | undefined {
+  /** Deletes one entry. With `expectedUpdatedAt`, only if it was not edited since then (409 otherwise). */
+  deleteMemory(id: string, expectedUpdatedAt?: number): MemoryEntry | undefined {
     const current = this.getMemory(id);
     if (!current) return undefined;
-    if (this.sqlite) this.sqlite.prepare("DELETE FROM memories WHERE id = ?").run(id);
-    else this.writeJson({ ...this.state, memories: this.state.memories.filter((item) => item.id !== id) });
+    if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) throw staleMemory();
+    if (this.sqlite) {
+      const changed = this.sqlite.prepare("DELETE FROM memories WHERE id = ? AND updatedAt = ?").run(id, current.updatedAt).changes;
+      if (!Number(changed)) throw staleMemory();
+    } else {
+      this.writeJson({ ...this.state, memories: this.state.memories.filter((item) => item.id !== id) });
+    }
     return current;
   }
 

@@ -97,8 +97,39 @@ describe.each(["llama", "mlx"] as const)("%s inference stall watchdog", (backend
     expect(runtime.getActiveModelId()).toBeNull();
   });
 
-  it("allows slow prefill and keeps a stream alive on every kind of byte", async () => {
-    timeouts(2000, 180);
+  it.each(["before the first token", "after a token"])("stops a worker sending only SSE noise %s", async (phase) => {
+    const afterToken = phase === "after a token";
+    timeouts(afterToken ? 2000 : 240, afterToken ? 240 : 2000);
+    const { runtime, child, response } = await fixture(backend);
+    const onChunk = vi.fn();
+    const failure = expect(runtime.streamChatCompletion(turn, onChunk)).rejects.toBeInstanceOf(InferenceStallError);
+    const res = await response;
+    const disconnected = once(res, "close");
+    if (afterToken) res.write(frame({ content: "partial" }));
+    const noise = [
+      ": keep-alive\n\n", "  \n\n", "data: \n\n", "data: {broken}\n\n",
+      "data: null\n\n", frame({}), frame({ role: "assistant", content: "" }),
+      frame({ reasoning: 5, tool_calls: [null, {}, { index: 0, function: { arguments: "" } }] }),
+    ].join("");
+    res.write(noise);
+    const heartbeat = setInterval(() => res.write(noise), 25);
+    // Bound the fixture even if a regression lets heartbeats sustain the request.
+    const end = setTimeout(() => res.end("data: [DONE]\n\n"), 800);
+    try {
+      await failure;
+      await disconnected;
+      expect(res.writableEnded).toBe(false);
+      expect(child.signalCode).toBe("SIGTERM");
+      expect(runtime.getActiveModelId()).toBeNull();
+      expect(onChunk).toHaveBeenCalledTimes(afterToken ? 1 : 0);
+    } finally {
+      clearInterval(heartbeat);
+      clearTimeout(end);
+    }
+  });
+
+  it("allows slow prefill and refreshes progress on reasoning, tool calls, content, and finish reason", async () => {
+    timeouts(2000, 200);
     const { runtime, child, response } = await fixture(backend);
     const fetchSpy = vi.spyOn(globalThis, "fetch");
     onTestFinished(() => { fetchSpy.mockRestore(); });
@@ -110,16 +141,17 @@ describe.each(["llama", "mlx"] as const)("%s inference stall watchdog", (backend
     const res = await response;
     res.flushHeaders();
     await delay(250);
-    const tool = { index: 0, id: "c1", function: { name: "clock", arguments: "{}" } };
-    for (const bytes of [
+    for (const event of [
+      frame({ content: "a" }),
       frame({ reasoning_content: "thinking" }),
-      ": heartbeat\n\n", ": heartbeat\n\n", ": heartbeat\n\n",
-      "da", "ta: ", "{}\n\n",
-      frame({ tool_calls: [tool] }),
-      frame({ tool_calls: [{ index: 0, function: { arguments: "" } }] }),
-      frame({ content: "answer" }),
+      frame({ tool_calls: [{ index: 0, id: "c1", function: { name: "clock" } }] }),
+      frame({ tool_calls: [{ index: 0, function: { arguments: "{}" } }] }),
+      frame({ content: "nswer" }),
+      'data: {"choices":[{"finish_reason":"stop"}]}\n\n',
     ]) {
-      res.write(bytes);
+      res.write(event);
+      await delay(70);
+      res.write(": keep-alive\n\n");
       await delay(70);
     }
     // A complete SSE turn can finish before the server closes its HTTP response.

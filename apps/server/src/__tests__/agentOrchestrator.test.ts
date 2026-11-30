@@ -32,6 +32,7 @@ import {
   type ResolvedSubagentModel,
 } from "../runtime/agentOrchestrator.js";
 import { CloudlessDatabase } from "../storage/database.js";
+import { InferenceStallError } from "../runtime/llamaRuntime.js";
 
 const tmpDirs: string[] = [];
 function makeTmpDir(prefix: string): string {
@@ -461,14 +462,15 @@ async function readEvents(res: Response, onEvent: (event: ChatStreamEvent) => vo
 }
 
 describe("agent HTTP contracts", () => {
-  it("suspends workspace commands on an approval gate and honors allow_session and deny", async () => {
+  it("suspends workspace commands on an approval gate, approves commands one at a time, and keeps allow_session for writes", async () => {
     const commands = ["echo approved-run", "echo second-run"];
     const h = await startHarness(async (opts, onChunk, call) => {
       if (call === 1 || call === 3) {
         return result("", { toolCalls: [{ id: `c${call}`, name: "workspace_run_command", arguments: JSON.stringify({ command: commands[call === 1 ? 0 : 1] }) }] });
       }
-      if (call === 5) {
-        return result("", { toolCalls: [{ id: "c5", name: "workspace_write_file", arguments: JSON.stringify({ path: "notes.txt", content: "hi" }) }] });
+      if (call === 5 || call === 7) {
+        const file = call === 5 ? "notes.txt" : "more.txt";
+        return result("", { toolCalls: [{ id: `c${call}`, name: "workspace_write_file", arguments: JSON.stringify({ path: file, content: "hi" }) }] });
       }
       const last = opts.messages.at(-1);
       onChunk({ type: "content", delta: "done" });
@@ -479,37 +481,50 @@ describe("agent HTTP contracts", () => {
       const link = await h.post(`/api/conversations/${id}/workspace`, { path: h.dir });
       expect(link.status).toBe(200);
 
-      // Turn 1: approve for the session.
+      // Turn 1: commands refuse allow_session (the approval keeps waiting), then run once.
       const first = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "run the tests" }), async (event) => {
         if (event.type !== "approval_required") return;
         expect(event.approval.detail).toBe("echo approved-run");
         expect(event.approval.risk).toBe("command");
         const wrong = await h.post(`/api/conversations/other/approvals/${event.approval.id}`, { decision: "allow" });
         expect(wrong.status).toBe(404);
-        const ok = await h.post(`/api/conversations/${id}/approvals/${event.approval.id}`, { decision: "allow_session" });
+        const session = await h.post(`/api/conversations/${id}/approvals/${event.approval.id}`, { decision: "allow_session" });
+        expect(session.status).toBe(400);
+        expect(((await session.json()) as { error: string }).error).toContain("one at a time");
+        const ok = await h.post(`/api/conversations/${id}/approvals/${event.approval.id}`, { decision: "allow" });
         expect(ok.status).toBe(200);
       });
-      expect(first.some((e) => e.type === "approval_resolved" && e.decision === "allow_session")).toBe(true);
+      expect(first.some((e) => e.type === "approval_resolved" && e.decision === "allow")).toBe(true);
       const firstResult = first.find((e) => e.type === "tool_result");
       expect(firstResult?.type === "tool_result" && firstResult.ok).toBe(true);
       expect(String(h.calls[1]?.messages.at(-1)?.content)).toContain("approved-run");
 
-      // Turn 2: the same tool is already allowed for this conversation.
-      const second = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "again" }));
-      expect(second.some((e) => e.type === "approval_required")).toBe(false);
-      expect(String(h.calls[3]?.messages.at(-1)?.content)).toContain("second-run");
-
-      // Turn 3: writing a file is a different tool and asks again; deny it.
-      const third = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "save notes" }), async (event) => {
+      // Turn 2: the next command asks again; deny it.
+      const second = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "again" }), async (event) => {
         if (event.type === "approval_required") {
-          expect(event.approval.risk).toBe("write");
+          expect(event.approval.detail).toBe("echo second-run");
           await h.post(`/api/conversations/${id}/approvals/${event.approval.id}`, { decision: "deny" });
         }
       });
-      expect(third.some((e) => e.type === "approval_resolved" && e.decision === "deny")).toBe(true);
-      const denied = JSON.parse(String(h.calls[5]?.messages.at(-1)?.content)) as { denied?: boolean };
+      expect(second.some((e) => e.type === "approval_resolved" && e.decision === "deny")).toBe(true);
+      const denied = JSON.parse(String(h.calls[3]?.messages.at(-1)?.content)) as { denied?: boolean };
       expect(denied.denied).toBe(true);
-      expect(third.some((event) => event.type === "done")).toBe(true);
+      expect(second.some((event) => event.type === "done")).toBe(true);
+
+      // Turn 3: file writes can still be allowed for the session...
+      const third = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "save notes" }), async (event) => {
+        if (event.type === "approval_required") {
+          expect(event.approval.risk).toBe("write");
+          expect((await h.post(`/api/conversations/${id}/approvals/${event.approval.id}`, { decision: "allow_session" })).status).toBe(200);
+        }
+      });
+      expect(third.some((e) => e.type === "approval_resolved" && e.decision === "allow_session")).toBe(true);
+      expect(existsSync(path.join(h.dir, "notes.txt"))).toBe(true);
+
+      // Turn 4: ...so the next write runs without asking.
+      const fourth = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "save more" }));
+      expect(fourth.some((e) => e.type === "approval_required")).toBe(false);
+      expect(existsSync(path.join(h.dir, "more.txt"))).toBe(true);
     } finally {
       await h.close();
     }
@@ -523,9 +538,9 @@ describe("agent HTTP contracts", () => {
     mkdirSync(b);
     const steps: Record<number, { name: string; args: Record<string, unknown> }> = {
       1: { name: "workspace_run_command", args: { command: "touch one" } },
-      3: { name: "workspace_run_command", args: { command: "touch two" } },
-      5: { name: "workspace_run_command", args: { command: "touch three" } },
-      7: { name: "workspace_run_command", args: { command: "touch four" } },
+      3: { name: "workspace_write_file", args: { path: "two", content: "2" } },
+      5: { name: "workspace_write_file", args: { path: "three", content: "3" } },
+      7: { name: "workspace_write_file", args: { path: "four", content: "4" } },
       9: { name: "workspace_write_file", args: { path: "notes.txt", content: `${"line\n".repeat(50)}tail` } },
       11: { name: "workspace_run_command", args: { command: "touch six" } },
     };
@@ -582,6 +597,22 @@ describe("agent HTTP contracts", () => {
         expect((await h.send("DELETE", `/api/conversations/${id}`)).status).toBe(200);
       });
       expect(existsSync(path.join(b, "six"))).toBe(false);
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("does not retry a stalled engine as text when the turn has images", async () => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACAQMAAACnuvRZAAAAA1BMVEX/AAAZ4gk3AAAADElEQVQI12NgYGAAAAAEAAEnNCcKAAAAAElFTkSuQmCC";
+    const h = await startHarness(async () => { throw new InferenceStallError(); }, { supportsVision: true });
+    try {
+      const id = await h.conversation();
+      const events = await readEvents(await h.post(`/api/conversations/${id}/messages`, {
+        content: "what is this?",
+        attachments: [{ name: "shot.png", content: "", size: 16, kind: "image", dataUrl: `data:image/png;base64,${png}` }],
+      }));
+      expect(h.calls).toHaveLength(1);
+      expect(events.find((e) => e.type === "error")).toMatchObject({ error: expect.stringContaining("stopped responding") });
     } finally {
       await h.close();
     }

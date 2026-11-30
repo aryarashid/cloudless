@@ -6,8 +6,9 @@ import { Spinner } from "~/components/ui/spinner";
 import { cn, errorMessage } from "~/lib/utils";
 
 /**
- * The reply has stopped to ask something before it goes on. The card shows the question, the
- * answers it suggests, and a place to say something else. One click, or one line and Return,
+ * The reply has stopped to ask something before it goes on. The card shows the question and the
+ * answers it suggests. A place to say something else is shown only when the question allows it,
+ * because the server takes a typed answer on no other terms. One click, or one line and Return,
  * sends the answer and lets the reply carry on.
  */
 export function ClarifyCard({
@@ -23,7 +24,9 @@ export function ClarifyCard({
   const [custom, setCustom] = useState("");
   const questionId = useId();
   const options = request.options.filter((option) => option.label.trim());
-  const allowCustom = request.allowCustom !== false || options.length === 0;
+  // Asked for outright. Left out or false, only the offered answers can be sent.
+  const allowCustom = request.allowCustom === true;
+  const answerable = allowCustom || options.length > 0;
   const typed = custom.trim();
   const busy = sending !== null;
 
@@ -142,7 +145,8 @@ export function ClarifyCard({
           problem ? "text-destructive-foreground" : "text-secondary-label",
         )}
       >
-        {problem ?? "The reply carries on as soon as you answer."}
+        {problem ??
+          (answerable ? "The reply carries on as soon as you answer." : "There's nothing to choose here. Stop the reply to move on.")}
       </p>
     </section>
   );

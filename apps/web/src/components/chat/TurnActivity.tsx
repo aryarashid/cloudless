@@ -228,8 +228,10 @@ const MEMORY_VERB: Record<MemoryEvent["action"], string> = {
 function MemoryChip({ event, onUndo }: { event: MemoryEvent; onUndo?: (event: MemoryEvent) => Promise<void> }) {
   const [undoing, setUndoing] = useState(false);
   const snippet = memorySnippet(event.entry.content);
-  // A change to an entry can only be put back when what it said before is known.
-  const canUndo = Boolean(onUndo) && (event.action !== "patch" || typeof event.previousContent === "string");
+  // A change to an entry can only be put back when what it said before is known, and only while
+  // the entry is still as this change left it.
+  const canUndo =
+    Boolean(onUndo) && !event.conflict && (event.action !== "patch" || typeof event.previousContent === "string");
 
   const undo = () => {
     if (!onUndo || undoing) return;
@@ -269,6 +271,14 @@ function MemoryChip({ event, onUndo }: { event: MemoryEvent; onUndo?: (event: Me
               Undo
             </button>
           )}
+          {event.conflict && (
+            <span
+              className="shrink-0 text-muted-foreground"
+              title="This memory was changed after this reply, so it was left as it is."
+            >
+              · Already changed
+            </span>
+          )}
         </>
       )}
     </li>
@@ -279,22 +289,21 @@ function MemoryChip({ event, onUndo }: { event: MemoryEvent; onUndo?: (event: Me
 export function MemoryChips({
   events,
   onUndo,
+  label = "Memory",
   className,
 }: {
   events: readonly MemoryEvent[];
+  /** What the list is called for someone who cannot see where it sits. */
+  label?: string;
   /** Takes one change back. Resolves once it has landed. */
   onUndo?: (event: MemoryEvent) => Promise<void>;
   className?: string;
 }) {
   return (
-    <ul aria-label="Memory" className={cn("flex flex-wrap items-center gap-1.5", className)}>
-      {events.map((event, index) => (
-        <MemoryChip
-          event={event}
-          // An entry can be changed twice in one reply, so its place keeps the keys apart.
-          key={`${index}:${event.entry.id}:${event.action}`}
-          onUndo={onUndo}
-        />
+    <ul aria-label={label} className={cn("flex flex-wrap items-center gap-1.5", className)}>
+      {events.map((event) => (
+        // Each change has its own name, so a chip keeps its state when the list around it changes.
+        <MemoryChip event={event} key={event.eventId} onUndo={onUndo} />
       ))}
     </ul>
   );

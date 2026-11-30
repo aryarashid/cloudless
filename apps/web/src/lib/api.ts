@@ -768,11 +768,19 @@ export const api = {
   addMemory: async (category: MemoryCategory, content: string): Promise<void> => {
     await request<unknown>("/api/memory", { method: "POST", body: { category, content } });
   },
-  updateMemory: async (entryId: string, content: string): Promise<void> => {
-    await request<unknown>(`/api/memory/${id(entryId)}`, { method: "PATCH", body: { content } });
+  /**
+   * `expectedUpdatedAt` is the revision the caller last saw. With it, the server refuses with a 409
+   * when the entry has changed since, so a newer edit is never overwritten or removed unseen.
+   */
+  updateMemory: async (entryId: string, content: string, expectedUpdatedAt?: number): Promise<void> => {
+    await request<unknown>(`/api/memory/${id(entryId)}`, {
+      method: "PATCH",
+      body: expectedUpdatedAt === undefined ? { content } : { content, expectedUpdatedAt },
+    });
   },
-  deleteMemory: async (entryId: string): Promise<void> => {
-    await request<unknown>(`/api/memory/${id(entryId)}`, { method: "DELETE" });
+  deleteMemory: async (entryId: string, expectedUpdatedAt?: number): Promise<void> => {
+    const query = expectedUpdatedAt === undefined ? "" : `?expectedUpdatedAt=${encodeURIComponent(expectedUpdatedAt)}`;
+    await request<unknown>(`/api/memory/${id(entryId)}${query}`, { method: "DELETE" });
   },
 
   // Workflows: instructions the person saved to use again
