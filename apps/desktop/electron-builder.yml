@@ -1,0 +1,38 @@
+appId: ai.cloudless.desktop
+productName: Cloudless
+npmRebuild: false
+directories:
+  output: release
+  buildResources: resources
+files:
+  - dist-electron/**
+  - "!node_modules/**"
+extraResources:
+  - from: ../server/dist/server.mjs
+    to: server.mjs
+  - from: ../web/dist
+    to: web
+mac:
+  icon: resources/icon.icns
+  category: public.app-category.productivity
+  identity: null
+  minimumSystemVersion: "13.3"
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+  extraResources:
+    - from: resources
+      to: .
+      filter:
+        - runtime/${arch}/**
+dmg:
+  artifactName: Cloudless-${version}-mac-${arch}.${ext}
+win:
+  icon: resources/icon.png
+  target: nsis
+linux:
+  icon: resources/icon.png
+  category: Utility
+  target: AppImage

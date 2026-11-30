@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+// Run after building @cloudless/shared and @cloudless/server.
+// --live-model downloads the smallest GGUF that fits the detected RAM into the temporary install.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { access, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+
+const args = process.argv.slice(2);
+assert(args.every(arg => arg === "--live-model"), "Usage: node scripts/smoke-test-e2e.mjs [--live-model]");
+const live = args.includes("--live-model");
+const bundle = fileURLToPath(new URL("../apps/server/dist/server.mjs", import.meta.url));
+await access(bundle).catch(() => {
+  throw new Error("Build @cloudless/shared and @cloudless/server before running the smoke test.");
+});
+
+async function readAnswer(response) {
+  assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/);
+  let answer = "";
+  let finalMessage;
+  let buffer = "";
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    buffer += chunk;
+    let separator;
+    while ((separator = /\r?\n\r?\n/.exec(buffer))) {
+      const frame = buffer.slice(0, separator.index);
+      buffer = buffer.slice(separator.index + separator[0].length);
+      const lines = frame.split(/\r?\n/).filter(line => line.startsWith("data:"));
+      if (!lines.length) continue;
+      const event = JSON.parse(lines.map(line => line.slice(5)).join("\n"));
+      if (event.type === "error") throw new Error(event.error);
+      if (event.type === "content_delta") answer += event.delta;
+      if (event.type === "done") finalMessage = event.message;
+    }
+  }
+  assert.equal(buffer.trim(), "", "Stream ended inside an SSE frame");
+  assert(answer.trim(), "No assistant content was streamed");
+  assert.equal(finalMessage?.aborted, false, "The stream must finish normally");
+  assert.equal(finalMessage.content, answer);
+  return finalMessage;
+}
+
+function deadline(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function exercise(base, dataDir, signal) {
+  async function request(path, body, timeout = 15_000) {
+    const response = await fetch(base + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+    });
+    assert(response.ok, `${path} returned HTTP ${response.status}`);
+    return response;
+  }
+  const json = async (path, body, timeout) => (await request(path, body, timeout)).json();
+  assert.equal((await json("/api/health")).ok, true);
+  const system = await json("/api/system");
+  assert.equal(system.paths.dataDir, dataDir);
+  assert(system.hardware.totalMemoryBytes > 0, "Expected detected machine memory");
+  const status = await json("/api/setup/status");
+  assert.equal(status.hardware.tier, system.hardware.tier);
+  assert(typeof status.readyForChat === "boolean");
+  const models = await json("/api/models");
+  assert(models.length > 0, "Empty model catalog");
+  const model = models.map(item => item.definition)
+    .filter(item => item.minRamGB <= system.hardware.totalMemoryGB)
+    .sort((a, b) => a.sizeBytes - b.sizeBytes)[0];
+  assert(model, "No catalog model fits detected RAM");
+  const chat = await json("/api/conversations", { title: "Smoke test", modelId: model.id });
+  assert(chat.id);
+  const route = `/api/conversations/${encodeURIComponent(chat.id)}`;
+  assert.equal((await json(route)).conversation.id, chat.id);
+  console.log("Passed health, hardware, setup, model catalog and conversation checks.");
+  if (!live) return;
+
+  console.log(`Installing ${model.displayName} in the isolated data directory for live inference.`);
+  const downloadTimeout = 10 * 60_000;
+  await json(`/api/models/${encodeURIComponent(model.id)}/download`, {}, downloadTimeout);
+  const expires = Date.now() + downloadTimeout;
+  for (;;) {
+    const state = (await json("/api/models")).find(item => item.definition.id === model.id);
+    assert(state, "Downloaded model disappeared from the catalog");
+    if (state.status === "installed") break;
+    if (state.status === "error") throw new Error(state.error || "Model download failed");
+    assert(Date.now() < expires, "Timed out waiting for model installation");
+    await delay(500, undefined, { signal });
+  }
+  const result = await readAnswer(await request(route + "/messages", {
+    modelId: model.id, content: "Reply with the single word Hello. /no_think",
+  }, 5 * 60_000));
+  assert.deepEqual((await json(route)).messages.at(-1), result);
+  console.log(`Passed live model streaming and persistence (${result.content.length} characters).`);
+}
+
+const dataDir = await mkdtemp(join(tmpdir(), "cloudless-smoke-"));
+const posix = process.platform !== "win32";
+const child = spawn(process.execPath, [bundle], {
+  env: {
+    ...process.env, CLOUDLESS_DATA_DIR: dataDir, CLOUDLESS_PORT: "0",
+    CLOUDLESS_DISABLE_AUTO_SETUP: "1", CLOUDLESS_PARENT_PIPE: "1",
+  },
+  detached: posix, stdio: ["pipe", "pipe", "inherit"],
+});
+const exit = new Promise((resolve, reject) => {
+  child.once("error", reject);
+  child.once("exit", (code, signal) => resolve({ code, signal }));
+});
+const stop = new AbortController();
+const interrupt = () => stop.abort(new Error("Smoke test interrupted"));
+process.once("SIGINT", interrupt);
+process.once("SIGTERM", interrupt);
+const lines = createInterface({ input: child.stdout });
+try {
+  const ready = new Promise((resolve, reject) => {
+    lines.on("line", line => {
+      const match = /^CLOUDLESS_SERVER_READY:(http:\/\/127\.0\.0\.1:\d+)$/.exec(line.trim());
+      if (match) resolve(match[1]);
+    });
+    lines.once("close", () => reject(new Error("Server closed stdout before announcing a port")));
+  });
+  const verify = async () => {
+    const base = await deadline(ready, 30_000, "Server startup timed out");
+    await exercise(base, dataDir, stop.signal);
+  };
+  await Promise.race([
+    verify(),
+    exit.then(({ code, signal }) => { throw new Error(`Server exited early (${code ?? signal})`); }),
+    new Promise((_, reject) => stop.signal.addEventListener("abort", () => reject(stop.signal.reason), { once: true })),
+  ]);
+} finally {
+  stop.abort();
+  let cleanExit = false;
+  try {
+    if (child.exitCode === null && child.signalCode === null) child.stdin.end();
+    const result = await deadline(exit, 15_000, "Server shutdown timed out");
+    assert.equal(result.code, 0, `Server shutdown failed (${result.code ?? result.signal})`);
+    if (posix && child.pid) {
+      assert.throws(() => process.kill(-child.pid, 0), { code: "ESRCH" }, "A subprocess survived server shutdown");
+    }
+    cleanExit = true;
+  } finally {
+    // Kill only the process group we created, including llama-server if shutdown failed.
+    if (!cleanExit && child.pid) {
+      try {
+        if (posix) process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      }
+      catch (error) { if (error.code !== "ESRCH") throw error; }
+    }
+    lines.close();
+    process.removeListener("SIGINT", interrupt);
+    process.removeListener("SIGTERM", interrupt);
+    await rm(dataDir, { recursive: true, force: true });
+  }
+}
+console.log("Passed server shutdown and removed temporary data.");

@@ -1,0 +1,34 @@
+import tailwindcss from "@tailwindcss/vite";
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+const SERVER_URL = "http://127.0.0.1:4317";
+
+// Resolved without node:path so the config typechecks with the DOM lib alone.
+const srcDir = decodeURIComponent(new URL("./src", import.meta.url).pathname).replace(
+  /^\/([A-Za-z]:\/)/,
+  "$1",
+);
+
+export default defineConfig({
+  // Relative asset URLs, so the built page also loads from a file or custom protocol in Electron.
+  base: "./",
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: { "~": srcDir },
+  },
+  server: {
+    port: 5173,
+    strictPort: false,
+    proxy: {
+      "/api": { target: SERVER_URL, changeOrigin: true },
+      "/v1": { target: SERVER_URL, changeOrigin: true },
+    },
+  },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    target: "es2022",
+    chunkSizeWarningLimit: 900,
+  },
+});

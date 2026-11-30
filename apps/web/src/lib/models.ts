@@ -1,0 +1,120 @@
+import { formatBytes, formatEta } from "@cloudless/shared";
+import type { ModelRole, ModelState, SetupStatus } from "@cloudless/shared";
+
+export const ROLE_ORDER: readonly ModelRole[] = ["fast", "balanced", "smart"];
+
+export const ROLE_LABEL: Record<ModelRole, string> = {
+  fast: "Fast",
+  balanced: "Balanced",
+  smart: "Smart",
+};
+
+export const ROLE_BLURB: Record<ModelRole, string> = {
+  fast: "Quick answers for everyday questions",
+  balanced: "A thoughtful all-rounder for most things",
+  smart: "Takes its time on harder problems",
+};
+
+/** The role a model plays on this computer: its recommended slot, else its catalogue role. */
+export function modelRole(model: ModelState): ModelRole {
+  return model.recommendedRole ?? model.definition.role;
+}
+
+/** What people call a model: "Fast", "Balanced" or "Smart" for the trio, its short name otherwise. */
+export function modelLabel(model: ModelState): string {
+  if (model.recommended) return ROLE_LABEL[modelRole(model)];
+  return model.definition.shortName || model.definition.displayName;
+}
+
+export function modelTagline(model: ModelState): string {
+  return model.definition.tagline || ROLE_BLURB[modelRole(model)];
+}
+
+export function isInstalled(model: ModelState): boolean {
+  return model.status === "installed";
+}
+
+/** Queued, downloading or being checked after a download. */
+export function isInProgress(model: ModelState): boolean {
+  return model.status === "queued" || model.status === "downloading" || model.status === "verifying";
+}
+
+/** Download progress from 0 to 1, taken from bytes when known so the server's scale never matters. */
+export function downloadFraction(model: ModelState): number {
+  if (model.status === "installed" || model.status === "verifying") return 1;
+  const total = model.totalBytes || model.definition.sizeBytes;
+  if (total > 0 && model.downloadedBytes > 0) {
+    return Math.min(1, Math.max(0, model.downloadedBytes / total));
+  }
+  const reported = Number.isFinite(model.progress) ? model.progress : 0;
+  return Math.min(1, Math.max(0, reported > 1 ? reported / 100 : reported));
+}
+
+export function percentLabel(fraction: number): string {
+  return `${Math.floor(Math.min(1, Math.max(0, fraction)) * 100)}%`;
+}
+
+export function modelSizeLabel(model: ModelState): string {
+  return formatBytes(model.totalBytes || model.definition.sizeBytes);
+}
+
+/** "1.2 GB of 4.1 GB · 24 MB/s · 2m left", leaving out whatever is not known yet. */
+export function downloadDetail(model: ModelState): string {
+  const total = model.totalBytes || model.definition.sizeBytes;
+  const parts: string[] = [];
+  if (total > 0) parts.push(`${formatBytes(model.downloadedBytes)} of ${formatBytes(total)}`);
+  if (model.speedBytesPerSec > 0) parts.push(`${formatBytes(model.speedBytesPerSec)}/s`);
+  const eta = formatEta(model.etaSeconds);
+  if (eta) parts.push(eta);
+  return parts.join(" · ");
+}
+
+function byRole(a: ModelState, b: ModelState): number {
+  return ROLE_ORDER.indexOf(modelRole(a)) - ROLE_ORDER.indexOf(modelRole(b));
+}
+
+/** The models picked for this computer, ordered Fast, Balanced, Smart. */
+export function recommendedModels(models: ModelState[], setup?: SetupStatus | null): ModelState[] {
+  const ids = setup?.recommendedModelIds ?? [];
+  const picked = models.filter((model) => model.recommended || ids.includes(model.definition.id));
+  return [...picked].sort(byRole);
+}
+
+/** Everything else in the library that this computer can run. */
+export function otherModels(models: ModelState[], setup?: SetupStatus | null): ModelState[] {
+  const recommended = new Set(recommendedModels(models, setup).map((model) => model.definition.id));
+  return models
+    .filter((model) => !recommended.has(model.definition.id))
+    .sort((a, b) => byRole(a, b) || a.definition.sizeBytes - b.definition.sizeBytes);
+}
+
+export function findModel(models: ModelState[], modelId: string | null | undefined): ModelState | undefined {
+  return modelId ? models.find((model) => model.definition.id === modelId) : undefined;
+}
+
+/** The download the person is most likely waiting on: the active one, else the next in the queue. */
+export function activeDownload(models: ModelState[]): ModelState | undefined {
+  return (
+    models.find((model) => model.status === "downloading") ??
+    models.find((model) => model.status === "verifying") ??
+    models.find((model) => model.status === "queued")
+  );
+}
+
+/** Picks the model to chat with: the person's choice when it is ready, else the best one that is. */
+export function resolveSelectedModel(
+  models: ModelState[],
+  setup: SetupStatus | null,
+  preferredId: string | null,
+): ModelState | undefined {
+  const ready = (modelId: string | null | undefined) => {
+    const model = findModel(models, modelId);
+    return model && isInstalled(model) ? model : undefined;
+  };
+  return (
+    ready(preferredId) ??
+    ready(setup?.activeModelId) ??
+    recommendedModels(models, setup).find(isInstalled) ??
+    models.find(isInstalled)
+  );
+}

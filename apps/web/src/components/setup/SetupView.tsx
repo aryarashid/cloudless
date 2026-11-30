@@ -1,0 +1,288 @@
+import type { HardwareProfile, ModelState, SetupStatus } from "@cloudless/shared";
+import { CheckIcon, LockIcon, RotateCwIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
+
+import { CloudlessMark, RoleGlyph } from "~/components/brand/CloudlessMark";
+import { Button } from "~/components/ui/button";
+import { ProgressBar } from "~/components/ui/progress";
+import { Spinner } from "~/components/ui/spinner";
+import {
+  activeDownload,
+  downloadDetail,
+  downloadFraction,
+  isInProgress,
+  isInstalled,
+  modelLabel,
+  modelRole,
+  modelTagline,
+  percentLabel,
+  recommendedModels,
+  ROLE_BLURB,
+  ROLE_LABEL,
+  ROLE_ORDER,
+} from "~/lib/models";
+import { cn } from "~/lib/utils";
+
+/** The strip along the top that moves the window. Shown on screens with no titlebar of their own. */
+export function WindowDragStrip() {
+  return <div aria-hidden="true" className="app-drag fixed inset-x-0 top-0 z-10 h-12" />;
+}
+
+function hardwareSummary(hardware: HardwareProfile | undefined): string {
+  if (!hardware) return "";
+  if (hardware.summary?.trim()) return hardware.summary.trim();
+  const memory = hardware.totalMemoryGB ? `${Math.round(hardware.totalMemoryGB)} GB` : "";
+  return [hardware.cpuModel?.trim(), memory].filter(Boolean).join(" · ");
+}
+
+function normalize(progress: number): number {
+  if (!Number.isFinite(progress)) return 0;
+  return Math.min(1, Math.max(0, progress > 1 ? progress / 100 : progress));
+}
+
+/** Turns a failure into something a person can act on, whatever the server reported. */
+function friendlyError(error: string): string {
+  if (/network|internet|offline|enotfound|econn|etimedout|timed out|fetch failed|dns|socket/i.test(error)) {
+    return "Cloudless couldn't reach the internet to finish downloading. Check your connection, then try again.";
+  }
+  if (/enospc|no space|disk (is )?full|not enough (disk|space|storage)/i.test(error)) {
+    return "There isn't enough free space on this computer to finish. Free up some storage, then try again.";
+  }
+  if (/eacces|eperm|permission/i.test(error)) {
+    return "Cloudless wasn't allowed to save its files. Try again, or restart Cloudless if it keeps happening.";
+  }
+  return "Something interrupted setup. Trying again usually fixes it, and it picks up where it left off.";
+}
+
+interface Stage {
+  headline: string;
+  detail: string;
+  /** From 0 to 1, or null while there is nothing to measure yet. */
+  progress: number | null;
+}
+
+function describeStage(setup: SetupStatus, trio: ModelState[]): Stage {
+  const first = trio.find((model) => !isInstalled(model)) ?? trio[0];
+  const downloading = activeDownload(trio);
+  const firstName = first ? modelLabel(first) : ROLE_LABEL.fast;
+
+  switch (setup.phase) {
+    case "idle":
+    case "detecting":
+      return {
+        headline: "Getting to know your computer",
+        detail: "Choosing the models that will run best here.",
+        progress: null,
+      };
+    case "preparing_runtime":
+      return {
+        headline: "Getting a few things ready",
+        detail: "This only happens once.",
+        progress: setup.runtimeProgress > 0 ? normalize(setup.runtimeProgress) : null,
+      };
+    case "downloading_first": {
+      const current = downloading ?? first;
+      return {
+        headline: `Getting ${current ? modelLabel(current) : firstName} ready first so you can start chatting right away`,
+        detail: current ? downloadDetail(current) : "",
+        progress: current ? downloadFraction(current) : null,
+      };
+    }
+    case "warming_up":
+      return {
+        headline: `Almost there. Warming up ${firstName}`,
+        detail: "Your first chat opens in a moment.",
+        progress: 1,
+      };
+    case "ready":
+      return { headline: "All set", detail: "Opening Cloudless.", progress: 1 };
+    default:
+      return {
+        headline: setup.headline || "Setting things up",
+        detail: setup.detail || "",
+        progress: downloading ? downloadFraction(downloading) : null,
+      };
+  }
+}
+
+function ModelRow({ model, isNext }: { model: ModelState; isNext: boolean }) {
+  const role = modelRole(model);
+  const installed = isInstalled(model);
+  const active = model.status === "downloading" || model.status === "verifying";
+
+  let status: ReactNode;
+  if (installed) {
+    status = (
+      <span className="flex items-center gap-1 text-success-foreground">
+        <CheckIcon aria-hidden="true" className="size-3.5" strokeWidth={2.5} />
+        Ready
+      </span>
+    );
+  } else if (active) {
+    status = (
+      <span className="font-medium text-foreground tabular-nums">
+        {model.status === "verifying" ? "Finishing" : percentLabel(downloadFraction(model))}
+      </span>
+    );
+  } else if (model.status === "error") {
+    status = <span className="text-destructive-foreground">Paused</span>;
+  } else {
+    status = <span>{isNext || isInProgress(model) ? "Up next" : "Later"}</span>;
+  }
+
+  return (
+    <li className="flex items-center gap-3 px-4 py-3">
+      <span
+        className={cn(
+          "flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-200",
+          installed || active ? "bg-primary-soft text-primary" : "bg-foreground/5 text-muted-foreground",
+        )}
+      >
+        <RoleGlyph role={role} />
+      </span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium text-foreground text-sm leading-5">{modelLabel(model)}</span>
+        <span className="block truncate text-muted-foreground text-xs leading-4.5">
+          {modelTagline(model)}
+        </span>
+      </span>
+      <span className="shrink-0 text-muted-foreground text-xs">{status}</span>
+    </li>
+  );
+}
+
+/** Placeholder rows shown before the server has chosen the models for this computer. */
+function PendingRows() {
+  return (
+    <>
+      {ROLE_ORDER.map((role) => (
+        <li className="flex items-center gap-3 px-4 py-3" key={role}>
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/5 text-muted-foreground">
+            <RoleGlyph role={role} />
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block font-medium text-foreground text-sm leading-5">{ROLE_LABEL[role]}</span>
+            <span className="block truncate text-muted-foreground text-xs leading-4.5">
+              {ROLE_BLURB[role]}
+            </span>
+          </span>
+        </li>
+      ))}
+    </>
+  );
+}
+
+export function SetupView({
+  setup,
+  models,
+  onRetry,
+}: {
+  setup: SetupStatus;
+  models: ModelState[];
+  onRetry: () => Promise<void> | void;
+}) {
+  const [retrying, setRetrying] = useState(false);
+  const trio = recommendedModels(models, setup);
+  const summary = hardwareSummary(setup.hardware);
+  const failed = setup.phase === "error" || Boolean(setup.error);
+  const stage = describeStage(setup, trio);
+  const nextId = trio.find((model) => !isInstalled(model))?.definition.id;
+
+  const retry = async () => {
+    setRetrying(true);
+    try {
+      await onRetry();
+    } finally {
+      setRetrying(false);
+    }
+  };
+
+  return (
+    <div className="relative flex h-full flex-col items-center justify-center overflow-y-auto bg-background px-6 py-16">
+      <WindowDragStrip />
+
+      <div className="flex w-full max-w-[26rem] animate-rise flex-col items-center">
+        <CloudlessMark className="rounded-[14px] shadow-elevated" size={60} title="Cloudless" />
+
+        <h1 className="mt-6 text-balance text-center font-semibold text-[1.625rem] text-foreground leading-tight tracking-[-0.03em]">
+          Setting up Cloudless
+        </h1>
+
+        <p className="mt-3 inline-flex min-h-7 items-center rounded-full border bg-card px-3 text-muted-foreground text-xs">
+          {summary ? (
+            <>
+              Tailored for your&nbsp;<span className="font-medium text-foreground">{summary}</span>
+            </>
+          ) : (
+            "Getting to know your computer"
+          )}
+        </p>
+
+        <section
+          aria-label="Models being prepared"
+          className="mt-8 w-full overflow-hidden rounded-2xl border bg-card shadow-elevated"
+        >
+          <ul className="divide-y">
+            {trio.length > 0 ? (
+              trio.map((model) => (
+                <ModelRow
+                  isNext={model.definition.id === nextId}
+                  key={model.definition.id}
+                  model={model}
+                />
+              ))
+            ) : (
+              <PendingRows />
+            )}
+          </ul>
+
+          <div className="border-t bg-muted/60 px-4 py-4">
+            {failed ? (
+              <div aria-live="assertive" role="alert">
+                <p className="font-medium text-foreground text-sm">Setup needs another try</p>
+                <p className="mt-1 text-pretty text-muted-foreground text-sm leading-relaxed">
+                  {friendlyError(setup.error ?? "")}
+                </p>
+                <Button
+                  className="mt-4 w-full"
+                  disabled={retrying}
+                  onClick={() => void retry()}
+                  size="lg"
+                >
+                  {retrying ? <Spinner /> : <RotateCwIcon />}
+                  Try again
+                </Button>
+              </div>
+            ) : (
+              <div aria-live="polite">
+                <p className="text-pretty font-medium text-foreground text-sm leading-snug">
+                  {stage.headline}
+                </p>
+                <div className="mt-3 flex items-center gap-2.5">
+                  {stage.progress === null ? (
+                    <>
+                      <Spinner size="sm" tone="muted" />
+                      <span className="text-muted-foreground text-xs">{stage.detail}</span>
+                    </>
+                  ) : (
+                    <ProgressBar label={stage.headline} value={stage.progress} />
+                  )}
+                </div>
+                {stage.progress !== null && (
+                  <p className="mt-2 min-h-4 text-muted-foreground text-xs tabular-nums">
+                    {stage.detail}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <p className="mt-6 flex items-center gap-1.5 text-secondary-label text-xs">
+          <LockIcon aria-hidden="true" className="size-3" />
+          Everything runs on this computer. Nothing you write leaves it.
+        </p>
+      </div>
+    </div>
+  );
+}
