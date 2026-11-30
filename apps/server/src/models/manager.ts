@@ -316,6 +316,21 @@ export class ModelManager extends EventEmitter implements IModelManager {
     return this.mmprojFinalPath(state.definition);
   }
 
+  /** Resolved `.part` file paths currently being written (weights + vision projectors). */
+  getActivePartPaths(): ReadonlySet<string> {
+    const active = new Set<string>();
+    for (const modelId of this.downloads.keys()) {
+      const state = this.states.get(modelId);
+      if (state) active.add(path.resolve(this.partPath(state.definition)));
+    }
+    for (const modelId of this.mmprojDownloads.keys()) {
+      const state = this.states.get(modelId);
+      const part = state ? this.mmprojPartPath(state.definition) : null;
+      if (part) active.add(path.resolve(part));
+    }
+    return active;
+  }
+
   /**
    * Ensures a multimodal model's verified `--mmproj` vision projector is downloaded
    * on disk. Safe to call concurrently (single-flight per model) and aborts cleanly.

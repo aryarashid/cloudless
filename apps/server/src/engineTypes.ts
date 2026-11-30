@@ -119,6 +119,8 @@ export interface IModelManager extends EventEmitter {
   getMmprojPath?(modelId: string): string | null;
   /** Ensures a multimodal model's verified `--mmproj` projector is downloaded on disk. */
   ensureMmproj?(modelId: string, signal?: AbortSignal): Promise<string | null>;
+  /** Resolved `.part` file paths currently being written (weights + vision projectors). */
+  getActivePartPaths?(): ReadonlySet<string>;
 }
 
 export interface ILlamaRuntime extends EventEmitter {

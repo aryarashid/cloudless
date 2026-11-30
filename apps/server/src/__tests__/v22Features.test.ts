@@ -291,6 +291,42 @@ describe("v2.2 vision routing & automatic MLX optimization", () => {
       await rm(tmp, { recursive: true, force: true });
     }
   });
+
+  it("preserves a llama preference chosen while background autoOptimizeMlx is in flight", async () => {
+    const tmp = await mkdtemp(path.join(os.tmpdir(), "cloudless-v22-race-"));
+    try {
+      vi.stubEnv("CLOUDLESS_DATA_DIR", tmp);
+      const paths = resolveCloudlessPaths();
+      const { llama, mlx } = createStubs();
+      let finishInstall!: () => void;
+      const installReady = new Promise<void>((resolve) => {
+        finishInstall = resolve;
+      });
+      mlx.installMlx = vi.fn(async () => {
+        await installReady;
+        return {
+          supported: true,
+          available: true,
+          source: "managed" as const,
+          command: { cmd: "/mlx/python", args: ["-m", "mlx_lm.server"] },
+          version: "0.32.2",
+          canInstallMlx: false,
+          uvPath: "/opt/homebrew/bin/uv",
+        };
+      });
+      const router = new AdaptiveInferenceRouter(paths, APPLE_SILICON, { llama, mlx });
+      const bg = router.autoOptimizeMlx();
+      await new Promise((r) => setTimeout(r, 10));
+      await router.setPreference("llama");
+      finishInstall();
+      await bg;
+      expect(router.getPreference()).toBe("llama");
+      expect(router.getAccelerationInfo().activeEngine).toBe("llama.cpp");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("v2.2 local speech utilities and HTTP routes", () => {

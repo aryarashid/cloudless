@@ -480,13 +480,16 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     return true;
   }
 
-  /** `.part` files a download is writing to right now. */
+  /** `.part` files a download is writing to right now (weights and vision projectors). */
   private activePartPaths(): Set<string> {
     const active = new Set<string>();
     for (const model of this.modelManager.getModels()) {
       if (ACTIVE_DOWNLOAD.has(model.status)) {
         active.add(path.resolve(this.paths.modelsDir, `${model.definition.hfFile}.part`));
       }
+    }
+    for (const part of this.modelManager.getActivePartPaths?.() ?? []) {
+      active.add(path.resolve(part));
     }
     for (const model of this.imageRuntime?.getModels() ?? []) {
       if (ACTIVE_DOWNLOAD.has(model.status)) {

@@ -346,7 +346,12 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
         if (this.preference === "llama" || this.mlx.isAvailable() || !this.mlx.canInstallMlx()) {
           return this.mlx.isAvailable();
         }
-        await this.enableMlx();
+        await this.mlx.installMlx();
+        this.detectPromise = Promise.resolve();
+        this.mlxFailed.clear();
+        this.lastFallback = null;
+        // Preserve any preference change made by the user while background install ran.
+        this.emitAcceleration();
         return this.mlx.isAvailable();
       } catch {
         return false;

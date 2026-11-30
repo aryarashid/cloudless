@@ -494,8 +494,9 @@ export function Composer({
         className="scroll-quiet block max-h-56 min-h-[3.25rem] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[0.9375rem] text-foreground leading-[1.55] outline-none placeholder:text-placeholder"
         id="composer-field"
         onChange={(event) => {
-          // Typing takes over from dictation, so spoken words never overwrite typed ones.
-          if (dictation.listening) dictation.cancel();
+          // Typing takes over from dictation, so spoken words (including in-flight local transcription)
+          // never overwrite manual edits.
+          if (dictation.listening || dictation.transcribing) dictation.cancel();
           updateValue(event.target.value);
         }}
         onKeyDown={(event) => {

@@ -2299,7 +2299,6 @@ export function createApiServer({
     }
     if (route === "/api/speech/transcribe" && method === "POST") {
       if (!speechRuntime) throw new HttpError(503, "Local voice dictation is unavailable.");
-      const controller = trackGeneration(res);
       const contentType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
       let wavBuffer: Buffer;
       let language: string | undefined;
@@ -2313,6 +2312,7 @@ export function createApiServer({
         wavBuffer = Buffer.from(audioBase64, "base64");
         language = optionalString(body, "language");
       }
+      const controller = trackGeneration(res);
       try {
         const result = await speechRuntime.transcribeWav(wavBuffer, { language, signal: controller.signal });
         return json(res, result);
