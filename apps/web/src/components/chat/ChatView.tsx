@@ -20,6 +20,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
 import type { ChatSession } from "~/lib/chatStore";
 import { isLocalMessage } from "~/lib/chatStore";
+import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { findModel, isAutoModel, modelLabel } from "~/lib/models";
 import { cn } from "~/lib/utils";
 
@@ -506,6 +507,7 @@ export function ChatView({
       <div className={cn("mx-auto w-full max-w-[46rem] shrink-0 px-6 pb-4 narrow:px-3", !empty && "pt-2")}>
         <Composer
           canSend={historyReady && Boolean(selectedModel)}
+          conversationKey={conversationId ?? NEW_CHAT_DRAFT_KEY}
           imageAvailable={imageAvailable}
           modelSelector={modelSelector}
           onSend={onSend}

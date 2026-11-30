@@ -14,6 +14,7 @@ const defaultSettings: StoredSettings = {
   dismissedModelIds: [],
   systemPrompt: "",
   localApiEnabled: false,
+  webAccessEnabled: true,
   temperature: 0.7,
   storageBudgetGB: 0,
   autoCleanupEnabled: true,

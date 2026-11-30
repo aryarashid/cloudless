@@ -3,6 +3,8 @@ import type { ChatAttachment } from "@cloudless/shared";
 /** Most files one message can carry, and the largest each may be. The server enforces the same limits. */
 export const MAX_ATTACHMENTS = 5;
 export const MAX_ATTACHMENT_BYTES = 250_000;
+/** Pasted text at or above this length becomes a clean file chip so long logs do not flood the composer. */
+export const LARGE_PASTE_CHARS = 8_000;
 
 /** Offered in the file picker. Other plain-text files still work when dropped or chosen. */
 export const ATTACHMENT_ACCEPT = [
@@ -99,4 +101,34 @@ export async function readAttachments(
 /** True when a drag carries files, as opposed to selected text or a link. */
 export function dragHasFiles(event: DragEvent): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes("Files");
+}
+
+/**
+ * Turns a very long plain-text paste into a file attachment chip so logs, CSVs, and code dumps
+ * stay readable without lagging the composer. Returns null when the paste should stay inline.
+ */
+export function createPastedTextAttachment(
+  text: string,
+  existing: readonly ChatAttachment[],
+): ChatAttachment | null {
+  if (text.length < LARGE_PASTE_CHARS) return null;
+  if (!text.trim()) return null;
+  if (existing.length >= MAX_ATTACHMENTS) return null;
+  const size = new TextEncoder().encode(text).byteLength;
+  if (size <= 0 || size > MAX_ATTACHMENT_BYTES) return null;
+
+  const taken = new Set(existing.map((file) => file.name));
+  let name = "Pasted text.txt";
+  let suffix = 2;
+  while (taken.has(name)) {
+    name = `Pasted text ${suffix}.txt`;
+    suffix += 1;
+  }
+
+  return {
+    name,
+    size,
+    content: text,
+    mimeType: "text/plain",
+  };
 }

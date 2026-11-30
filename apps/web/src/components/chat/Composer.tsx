@@ -13,7 +13,21 @@ import {
 import { IconButton } from "~/components/ui/icon-button";
 import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import { ATTACHMENT_ACCEPT, formatFileSize, MAX_ATTACHMENTS, readAttachments } from "~/lib/attachments";
+import {
+  ATTACHMENT_ACCEPT,
+  createPastedTextAttachment,
+  formatFileSize,
+  MAX_ATTACHMENTS,
+  readAttachments,
+} from "~/lib/attachments";
+import {
+  clearDraft,
+  loadDraftAttachments,
+  loadDraftText,
+  NEW_CHAT_DRAFT_KEY,
+  saveDraftAttachments,
+  saveDraftText,
+} from "~/lib/draftStore";
 import { showToast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
 
@@ -33,6 +47,8 @@ export interface SendOptions {
 
 export interface ComposerProps {
   ref?: Ref<ComposerHandle>;
+  /** Identifies the open conversation so unsent drafts stay isolated per chat. */
+  conversationKey?: string;
   /** Sends the message. Return false to keep the draft, for example when the send could not start. */
   onSend: (
     text: string,
@@ -77,6 +93,7 @@ function FileChip({ file, onRemove }: { file: ChatAttachment; onRemove: () => vo
 /** The message box: grows with the text, Enter sends, Shift+Enter adds a line. */
 export function Composer({
   ref,
+  conversationKey = NEW_CHAT_DRAFT_KEY,
   onSend,
   onStop,
   streaming,
@@ -87,29 +104,50 @@ export function Composer({
   modelSelector,
   imageAvailable = false,
 }: ComposerProps) {
-  const [value, setValue] = useState("");
+  const [value, setValue] = useState(() => loadDraftText(conversationKey));
   // On for one message: the next one is an ordinary reply again unless it is switched back on.
   const [imageChoice, setImageChoice] = useState(false);
   const imageMode = imageChoice && imageAvailable;
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
+  const [attachments, setAttachments] = useState<ChatAttachment[]>(() => loadDraftAttachments(conversationKey));
   const [sending, setSending] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const draftKeyRef = useRef(conversationKey);
+  draftKeyRef.current = conversationKey;
   // Read by `addFiles`, which can run again before the first batch has been read.
   const attached = useRef(attachments);
   attached.current = attachments;
 
+  // Swap drafts cleanly when switching conversations so unsent text and files never bleed across chats.
+  const loadedKey = useRef(conversationKey);
+  useEffect(() => {
+    if (loadedKey.current === conversationKey) return;
+    loadedKey.current = conversationKey;
+    setValue(loadDraftText(conversationKey));
+    setAttachments(loadDraftAttachments(conversationKey));
+    setImageChoice(false);
+  }, [conversationKey]);
+
+  const updateValue = (next: string) => {
+    setValue(next);
+    saveDraftText(draftKeyRef.current, next);
+  };
+
   const addFiles = (files: readonly File[]) => {
     if (files.length === 0) return;
+    const targetKey = draftKeyRef.current;
     void readAttachments(files, attached.current).then(({ attachments: added, problems }) => {
       for (const problem of problems) showToast(problem);
       if (added.length === 0) return;
-      setAttachments((current) => {
-        const names = new Set(current.map((file) => `${file.name}:${file.size}`));
-        const fresh = added.filter((file) => !names.has(`${file.name}:${file.size}`));
-        return [...current, ...fresh].slice(0, MAX_ATTACHMENTS);
-      });
-      field.current?.focus();
+      const base = targetKey === draftKeyRef.current ? attached.current : loadDraftAttachments(targetKey);
+      const names = new Set(base.map((file) => `${file.name}:${file.size}`));
+      const fresh = added.filter((file) => !names.has(`${file.name}:${file.size}`));
+      const next = [...base, ...fresh].slice(0, MAX_ATTACHMENTS);
+      saveDraftAttachments(targetKey, next);
+      if (targetKey === draftKeyRef.current) {
+        setAttachments(next);
+        field.current?.focus();
+      }
     });
   };
 
@@ -135,9 +173,11 @@ export function Composer({
 
   const submit = async () => {
     if (!ready) return;
+    const submitKey = draftKeyRef.current;
     const text = value.trim();
     const files = attachments;
     const asImage = imageMode;
+    clearDraft(submitKey);
     setValue("");
     setAttachments([]);
     setImageChoice(false);
@@ -146,9 +186,13 @@ export function Composer({
       const accepted = await onSend(text, files, asImage ? { mode: "image" } : undefined);
       // Put everything back if nothing was sent, unless the person has started a new draft.
       if (accepted === false) {
-        setValue((current) => current || text);
-        setAttachments((current) => (current.length > 0 ? current : files));
-        setImageChoice(asImage);
+        if (!loadDraftText(submitKey)) saveDraftText(submitKey, text);
+        if (loadDraftAttachments(submitKey).length === 0) saveDraftAttachments(submitKey, files);
+        if (draftKeyRef.current === submitKey) {
+          setValue((current) => current || text);
+          setAttachments((current) => (current.length > 0 ? current : files));
+          setImageChoice(asImage);
+        }
       }
     } finally {
       setSending(false);
@@ -171,7 +215,11 @@ export function Composer({
               file={file}
               key={`${file.name}:${file.size}`}
               onRemove={() => {
-                setAttachments((current) => current.filter((entry) => entry !== file));
+                setAttachments((current) => {
+                  const next = current.filter((entry) => entry !== file);
+                  saveDraftAttachments(draftKeyRef.current, next);
+                  return next;
+                });
                 field.current?.focus();
               }}
             />
@@ -185,7 +233,7 @@ export function Composer({
       <textarea
         className="scroll-quiet block max-h-56 min-h-[3.25rem] w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-[0.9375rem] text-foreground leading-[1.55] outline-none placeholder:text-placeholder"
         id="composer-field"
-        onChange={(event) => setValue(event.target.value)}
+        onChange={(event) => updateValue(event.target.value)}
         onKeyDown={(event) => {
           // Enter confirms a suggestion while composing in an input method, so leave it alone then.
           if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -193,11 +241,23 @@ export function Composer({
           void submit();
         }}
         onPaste={(event) => {
-          // A file copied in Finder or Explorer attaches. Pasted text goes into the field as usual.
+          // A file copied in Finder or Explorer attaches. Very long text pastes become a tidy file chip.
           const files = Array.from(event.clipboardData.files);
-          if (files.length === 0) return;
+          if (files.length > 0) {
+            event.preventDefault();
+            addFiles(files);
+            return;
+          }
+          const pastedText = event.clipboardData.getData("text/plain");
+          const pastedFile = createPastedTextAttachment(pastedText, attached.current);
+          if (!pastedFile) return;
           event.preventDefault();
-          addFiles(files);
+          setAttachments((current) => {
+            const next = [...current, pastedFile].slice(0, MAX_ATTACHMENTS);
+            saveDraftAttachments(draftKeyRef.current, next);
+            return next;
+          });
+          showToast(`Long paste attached as ${pastedFile.name}`);
         }}
         placeholder={imageMode ? "Describe the image you'd like" : placeholder}
         ref={field}

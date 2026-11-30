@@ -23,9 +23,31 @@ export interface CloudlessPaths {
   logsDir: string;
 }
 
+export interface ToolDefinition {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface ToolCallRecord {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
 export interface ChatCompletionInputMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
+  role: "system" | "user" | "assistant" | "tool";
+  content: string | null;
+  tool_calls?: Array<{
+    id: string;
+    type: "function";
+    function: { name: string; arguments: string };
+  }>;
+  tool_call_id?: string;
+  name?: string;
 }
 
 export interface StreamChunk {
@@ -38,6 +60,7 @@ export interface StreamCompletionOptions {
   modelPath: string;
   contextLength: number;
   messages: ChatCompletionInputMessage[];
+  tools?: ToolDefinition[];
   temperature?: number;
   enableThinking?: boolean;
   signal?: AbortSignal;
@@ -52,6 +75,7 @@ export interface StreamCompletionResult {
   tokensPerSecond: number | null;
   aborted: boolean;
   finishReason?: string | null;
+  toolCalls?: ToolCallRecord[];
 }
 
 export interface ImageGenerationOptions {

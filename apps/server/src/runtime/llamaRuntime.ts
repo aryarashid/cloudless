@@ -19,6 +19,11 @@ import type {
   StreamCompletionOptions,
   StreamCompletionResult,
 } from "../engineTypes.js";
+import {
+  extractInlineToolCalls,
+  ToolCallAccumulator,
+  type ToolCallDeltaChunk,
+} from "./agentTools.js";
 
 const execFileAsync = promisify(execFile);
 const USER_AGENT = "Cloudless/1.0 (local runtime installer)";
@@ -1100,6 +1105,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     let serverTps: number | null = null;
     let aborted = false;
     let finishReason: string | null = null;
+    const toolAcc = new ToolCallAccumulator();
 
     const finish = (): StreamCompletionResult => {
       const end = Date.now();
@@ -1109,14 +1115,24 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         const seconds = (end - firstTokenAt) / 1000;
         if (seconds > 0) tokensPerSecond = (tokenCount - 1) / seconds;
       }
+      let finalContent = content.trim();
+      let toolCalls = toolAcc.finish();
+      if (toolCalls.length === 0 && options.tools?.length && finalContent.includes("<tool_call>")) {
+        const fallback = extractInlineToolCalls(finalContent);
+        if (fallback.toolCalls.length > 0) {
+          finalContent = fallback.cleanedContent;
+          toolCalls = fallback.toolCalls;
+        }
+      }
       return {
-        content: content.trim(),
+        content: finalContent,
         reasoning: reasoning.trim() ? reasoning.trim() : null,
         reasoningDurationMs:
           reasoningStart !== null && reasoningEnd !== null ? reasoningEnd - reasoningStart : null,
         tokensPerSecond: tokensPerSecond !== null ? Math.round(tokensPerSecond * 10) / 10 : null,
         aborted,
         ...(finishReason ? { finishReason } : {}),
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
       };
     };
 
@@ -1181,6 +1197,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           stream: true,
           temperature: options.temperature ?? 0.7,
           cache_prompt: true,
+          ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
           // Qwen3 reads this to skip (or force) its thinking block; templates
           // without the variable ignore it (verified with Gemma 3 on b12847).
           ...(typeof options.enableThinking === "boolean"
@@ -1228,6 +1245,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           }
           const delta = choice?.delta;
           if (!delta) continue;
+          if (delta.tool_calls?.length) {
+            firstTokenAt ??= Date.now();
+            tokenCount += 1;
+            toolAcc.push(delta.tool_calls);
+          }
           const reasoningDelta = delta.reasoning_content ?? delta.reasoning;
           const contentDelta = delta.content;
           if (reasoningDelta || contentDelta) {
@@ -1379,7 +1401,12 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
 
 interface SseChunk {
   choices?: Array<{
-    delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null };
+    delta?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+      tool_calls?: ToolCallDeltaChunk[];
+    };
     finish_reason?: string | null;
   }>;
   timings?: { predicted_per_second?: number };

@@ -1,5 +1,6 @@
 import type { ChatAttachment, ChatMessage } from "@cloudless/shared";
 import {
+  AlertCircleIcon,
   CheckIcon,
   ChevronRightIcon,
   ChevronUpIcon,
@@ -14,6 +15,7 @@ import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
+import { Spinner } from "~/components/ui/spinner";
 import { formatFileSize } from "~/lib/attachments";
 import type { StreamState } from "~/lib/chatStore";
 import { cn, copyText, isMac } from "~/lib/utils";
@@ -410,6 +412,7 @@ export function StreamingBubble({
 }) {
   const hasContent = stream.content.length > 0;
   const hasReasoning = stream.reasoning.trim().length > 0;
+  const hasTools = stream.toolEvents.length > 0;
   const thinking = hasReasoning && !hasContent;
   // A picture is on its way: asked for outright, or the reply has turned to painting one.
   const painting =
@@ -417,7 +420,7 @@ export function StreamingBubble({
     ((stream.imageRequested || stream.phase === "imaging") && stream.images.length === 0 && !hasContent);
 
   let waiting: string | null = null;
-  if (!hasContent && !hasReasoning && !painting && stream.images.length === 0) {
+  if (!hasContent && !hasReasoning && !painting && !hasTools && stream.images.length === 0) {
     waiting =
       stream.phase === "loading_model"
         ? `Warming up ${stream.loadingModelName || modelName || "the model"}`
@@ -437,6 +440,30 @@ export function StreamingBubble({
           reasoning={stream.reasoning}
           startedAt={stream.reasoningStartedAt}
         />
+      )}
+      {hasTools && (
+        <ul aria-label="Local tool activity" className="mb-3 flex flex-col gap-1">
+          {stream.toolEvents.map((tool) => (
+            <li
+              className="flex items-center gap-2 text-muted-foreground text-xs leading-5"
+              key={tool.id}
+            >
+              {tool.status === "running" ? (
+                <Spinner size="xs" />
+              ) : tool.status === "done" ? (
+                <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-success-foreground" strokeWidth={2.25} />
+              ) : (
+                <AlertCircleIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning-foreground" />
+              )}
+              <span className="font-medium text-foreground/85">{tool.label}</span>
+              {(tool.summary || tool.detail) && (
+                <span className="min-w-0 truncate text-secondary-label">
+                  {tool.summary || tool.detail}
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
       )}
       {(stream.images.length > 0 || painting) && (
         <div className={cn("flex flex-col items-start gap-3", hasContent && "mb-4")}>

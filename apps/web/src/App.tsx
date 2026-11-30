@@ -49,6 +49,7 @@ import {
   useStreamingConversationIds,
   type SendHooks,
 } from "~/lib/chatStore";
+import { clearDraft } from "~/lib/draftStore";
 import { exportConversation } from "~/lib/exportChat";
 import { useIsNarrow, useMediaQuery, useStableCallback } from "~/lib/hooks";
 import { AUTO_MODEL_ID, findModel, isAutoModel, isInstalled, resolveSelectedModel } from "~/lib/models";
@@ -437,6 +438,7 @@ export function App() {
     const removed = await data.removeConversation(conversationId);
     if (!removed) return;
     forgetConversation(conversationId);
+    clearDraft(conversationId);
     if (conversationId === activeId) newChat();
   };
 

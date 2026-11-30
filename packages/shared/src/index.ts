@@ -269,6 +269,8 @@ export interface AppSettings {
   dismissedModelIds?: string[];
   systemPrompt: string;
   localApiEnabled: boolean;
+  /** Lets Cloudless use local web search and page-reading tools when needed. Turn off for strict offline mode. */
+  webAccessEnabled?: boolean;
   temperature: number;
   storageBudgetGB?: number;
   autoCleanupEnabled?: boolean;
@@ -286,6 +288,8 @@ export type ChatStreamEvent =
   | { type: "user_message"; message: ChatMessage }
   | { type: "model_loading"; modelId: string; modelName: string }
   | { type: "model_ready"; modelId: string }
+  | { type: "tool_call"; id: string; name: string; label: string; detail?: string }
+  | { type: "tool_result"; id: string; name: string; label: string; ok: boolean; summary?: string }
   | {
       type: "image_status";
       stage: "preparing_engine" | "downloading_model" | "generating";

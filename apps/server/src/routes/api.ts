@@ -9,13 +9,21 @@ import { pathToFileURL } from "node:url";
 import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import type {
-  AppSettings, ChatAttachment, ChatMessage, ChatStreamEvent, Conversation, HardwareProfile, ImageModelState,
+  AppSettings, ChatAttachment, ChatMessage, ChatStreamEvent, Conversation, GeneratedImage, HardwareProfile, ImageModelState,
   ModelState, ServerEvent, StorageCleanupResult, StorageSummary,
 } from "@cloudless/shared";
 import type {
   ChatCompletionInputMessage, CloudlessPaths, IImageRuntime, ILlamaRuntime, IModelManager, ISetupOrchestrator, IStorageManager,
   StreamCompletionResult,
 } from "../engineTypes.js";
+import {
+  buildCapabilityGuidance,
+  buildToolDefinitions,
+  describeToolCall,
+  executeAgentTool,
+  inlineLocalVisualImages,
+  type AgentCapabilities,
+} from "../runtime/agentTools.js";
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
 import { routePrompt } from "../runtime/promptRouter.js";
 import type { CloudlessDatabase } from "../storage/database.js";
@@ -178,12 +186,23 @@ function readAttachments(body: JsonObject): ChatAttachment[] | undefined {
 }
 
 function promptContent({ content, attachments, images }: ChatMessage): string {
-  if (!content && images?.length) return images.map((image) => `[Generated image: ${image.prompt}]`).join("\n");
-  if (!attachments?.length) return content;
-  const escapeText = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-  return [content, ...attachments.map((file) =>
-    `<attached_file name="${escapeText(file.name).replaceAll('"', "&quot;")}">\n${escapeText(file.content)}\n</attached_file>`)]
-    .filter(Boolean).join("\n\n");
+  const parts: string[] = [];
+  if (content) parts.push(content);
+  if (images?.length) {
+    parts.push(
+      images
+        .map((image) => `[Generated local image: /api/images/${image.id} (${image.width}x${image.height}) for prompt "${image.prompt}"]`)
+        .join("\n"),
+    );
+  }
+  if (attachments?.length) {
+    const escapeText = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+    parts.push(
+      ...attachments.map((file) =>
+        `<attached_file name="${escapeText(file.name).replaceAll('"', "&quot;")}">\n${escapeText(file.content)}\n</attached_file>`),
+    );
+  }
+  return parts.join("\n\n");
 }
 
 function markdownInline(value: string): string {
@@ -304,6 +323,12 @@ function clampToTokenBudget(text: string, maxTokens: number): string {
   return `${text.slice(0, Math.max(0, maxChars - notice.length)).trimEnd()}${notice}`;
 }
 
+function messageTokenCost(item: ChatCompletionInputMessage): number {
+  const textLen = item.content?.length ?? 0;
+  const toolsLen = item.tool_calls ? JSON.stringify(item.tool_calls).length : 0;
+  return estimateTokens("x".repeat(textLen + toolsLen));
+}
+
 function trimMessagesToContext(
   messages: ChatCompletionInputMessage[],
   contextLength: number,
@@ -312,16 +337,16 @@ function trimMessagesToContext(
   const system = messages[0]?.role === "system" ? messages[0] : undefined;
   const body = system ? messages.slice(1) : messages;
 
-  let used = system ? estimateTokens(system.content) : 0;
+  let used = system ? messageTokenCost(system) : 0;
   const kept: ChatCompletionInputMessage[] = [];
   for (let i = body.length - 1; i >= 0; i--) {
     const item = body[i]!;
-    const cost = estimateTokens(item.content);
+    const cost = messageTokenCost(item);
     if (kept.length && used + cost > budget) break;
     if (!kept.length && used + cost > budget) {
       // Even a single prompt with large attachments must stay within the active context cap.
       const remainingTokens = Math.max(256, budget - used);
-      const trimmedContent = clampToTokenBudget(item.content, remainingTokens);
+      const trimmedContent = clampToTokenBudget(item.content ?? "", remainingTokens);
       kept.push({ ...item, content: trimmedContent });
       used += estimateTokens(trimmedContent);
       break;
@@ -329,7 +354,10 @@ function trimMessagesToContext(
     kept.push(item);
     used += cost;
   }
-  if (kept.at(-1)?.role === "assistant") kept.pop();
+  // Never start the kept slice with an orphaned tool result or bare assistant reply.
+  while (kept.length > 0 && (kept.at(-1)?.role === "tool" || (kept.at(-1)?.role === "assistant" && !kept.at(-1)?.tool_calls?.length))) {
+    kept.pop();
+  }
   kept.reverse();
   return system ? [system, ...kept] : kept;
 }
@@ -671,45 +699,159 @@ export function createApiServer({
       const contextLength = effectiveContextLength(model.definition.contextLength, hardware.tier);
       const enableThinking = requestedThinking ?? routed.enableThinking;
       const settings = db.getSettings();
+      const caps: AgentCapabilities = {
+        imageAvailable: Boolean(imageRuntime),
+        webAccessEnabled: settings.webAccessEnabled !== false,
+        workspacePath: conversation.workspacePath ?? null,
+      };
+      const tools = buildToolDefinitions(caps);
       const rawMessages: ChatCompletionInputMessage[] = savedMessages
-        .filter((message) => !message.aborted || Boolean(message.content))
+        .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length))
         .map((message) => ({ role: message.role, content: promptContent(message) }));
-      const systemPrompt = [routed.systemGuidance, settings.systemPrompt].map((s) => s.trim()).filter(Boolean).join("\n\n");
+      const systemPrompt = [routed.systemGuidance, buildCapabilityGuidance(caps), settings.systemPrompt]
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .join("\n\n");
       if (systemPrompt) rawMessages.unshift({ role: "system", content: systemPrompt });
-      const messages = trimMessagesToContext(rawMessages, contextLength);
-      let result: StreamCompletionResult;
+      let loopMessages = trimMessagesToContext(rawMessages, contextLength);
+      const generatedImages: GeneratedImage[] = [];
+      const MAX_TOOL_ROUNDS = 6;
+      let lastTps: number | null = null;
+      let totalReasoningMs: number | null = null;
+      let aborted = false;
+
       try {
-        result = await useRuntime(() => runtime.streamChatCompletion({
-          modelId, modelPath: model.localPath, contextLength,
-          messages, temperature: settings.temperature, enableThinking, signal,
-          onModelLoading: () => send({ type: "model_loading", modelId, modelName: model.definition.displayName }),
-          onModelReady: () => send({ type: "model_ready", modelId }),
-        }, (chunk) => {
-          if (chunk.type === "reasoning") {
-            partialReasoning += chunk.delta;
-            reasoningStart ??= Date.now();
-          } else {
-            partialContent += chunk.delta;
-            if (reasoningStart !== undefined) reasoningEnd ??= Date.now();
+        for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+          if (signal.aborted) {
+            aborted = true;
+            break;
           }
-          send({ type: chunk.type === "reasoning" ? "reasoning_delta" : "content_delta", delta: chunk.delta });
-        }), signal);
+          const isFinalRound = round === MAX_TOOL_ROUNDS - 1;
+          const roundTools = isFinalRound || tools.length === 0 ? undefined : tools;
+          let roundContentPrefix = "";
+          if (round > 0 && partialContent.trim().length > 0 && !partialContent.endsWith("\n\n")) {
+            roundContentPrefix = partialContent.endsWith("\n") ? "\n" : "\n\n";
+          }
+          let emittedPrefix = false;
+          const roundResult = await useRuntime(() => runtime.streamChatCompletion({
+            modelId, modelPath: model.localPath, contextLength,
+            messages: loopMessages,
+            ...(roundTools ? { tools: roundTools } : {}),
+            temperature: settings.temperature, enableThinking, signal,
+            onModelLoading: () => send({ type: "model_loading", modelId, modelName: model.definition.displayName }),
+            onModelReady: () => send({ type: "model_ready", modelId }),
+          }, (chunk) => {
+            if (chunk.type === "reasoning") {
+              partialReasoning += chunk.delta;
+              reasoningStart ??= Date.now();
+              send({ type: "reasoning_delta", delta: chunk.delta });
+            } else {
+              if (!emittedPrefix && roundContentPrefix) {
+                emittedPrefix = true;
+                partialContent += roundContentPrefix;
+                send({ type: "content_delta", delta: roundContentPrefix });
+              }
+              partialContent += chunk.delta;
+              if (reasoningStart !== undefined) reasoningEnd ??= Date.now();
+              send({ type: "content_delta", delta: chunk.delta });
+            }
+          }), signal);
+
+          if (roundResult.tokensPerSecond !== null) lastTps = roundResult.tokensPerSecond;
+          if (roundResult.reasoningDurationMs !== null) {
+            totalReasoningMs = (totalReasoningMs ?? 0) + roundResult.reasoningDurationMs;
+          }
+          if (roundResult.aborted || signal.aborted) {
+            aborted = true;
+            break;
+          }
+          const toolCalls = roundResult.toolCalls ?? [];
+          if (toolCalls.length === 0 || isFinalRound) {
+            break;
+          }
+
+          loopMessages = [
+            ...loopMessages,
+            {
+              role: "assistant",
+              content: roundResult.content || null,
+              tool_calls: toolCalls.map((tc) => ({
+                id: tc.id,
+                type: "function" as const,
+                function: { name: tc.name, arguments: tc.arguments },
+              })),
+            },
+          ];
+
+          for (const call of toolCalls) {
+            if (signal.aborted) {
+              aborted = true;
+              break;
+            }
+            const desc = describeToolCall(call);
+            send({
+              type: "tool_call",
+              id: call.id,
+              name: call.name,
+              label: desc.label,
+              ...(desc.detail ? { detail: desc.detail } : {}),
+            });
+            const outcome = await executeAgentTool(call, {
+              caps,
+              imageRuntime,
+              signal,
+              generatedImages,
+              onImageStatus: (status) => send({ type: "image_status", ...status }),
+              onImageGenerated: (image) => send({ type: "image_generated", image }),
+            });
+            send({
+              type: "tool_result",
+              id: call.id,
+              name: call.name,
+              label: desc.label,
+              ok: outcome.ok,
+              summary: outcome.summary,
+            });
+            loopMessages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              name: call.name,
+              content: outcome.content,
+            });
+          }
+          if (aborted) break;
+          loopMessages = trimMessagesToContext(loopMessages, contextLength);
+        }
       } catch (error) {
         if (!signal.aborted) throw error;
-        result = {
-          content: partialContent, reasoning: partialReasoning || null,
-          reasoningDurationMs: reasoningStart === undefined ? null : (reasoningEnd ?? Date.now()) - reasoningStart,
-          tokensPerSecond: null, aborted: true,
-        };
+        aborted = true;
       }
-      if (!db.hasMessage(id, userMessage.id)) return;
+
+      const result: StreamCompletionResult = {
+        content: partialContent.trim(),
+        reasoning: partialReasoning.trim() ? partialReasoning.trim() : null,
+        reasoningDurationMs: totalReasoningMs ?? (reasoningStart === undefined ? null : (reasoningEnd ?? Date.now()) - reasoningStart),
+        tokensPerSecond: aborted ? null : lastTps,
+        aborted,
+      };
+      if (!db.hasMessage(id, userMessage.id)) {
+        for (const img of generatedImages) await imageRuntime?.deleteImageFile(img.id).catch(() => {});
+        return;
+      }
       // Avoid persisting empty aborted rows when the user stops before the first token arrives.
-      if (result.aborted && !result.content.trim() && !result.reasoning?.trim()) {
+      if (result.aborted && !result.content.trim() && !result.reasoning?.trim() && generatedImages.length === 0) {
         conversationRuns.delete(id);
         return;
       }
-      const message = db.addMessage({ ...result, conversationId: id, role: "assistant", modelId });
+      const message = db.addMessage({
+        ...result,
+        ...(generatedImages.length > 0 ? { images: generatedImages } : {}),
+        conversationId: id,
+        role: "assistant",
+        modelId,
+      });
       if (!result.aborted) recordModelUsed(modelId);
+      if (generatedImages.length > 0) publishStorageUsage();
       send({ type: "done", message });
       conversationRuns.delete(id);
       if (!signal.aborted && !result.aborted && result.content.trim() && firstExchange && conversation.title === "New chat") {
@@ -935,7 +1077,8 @@ export function createApiServer({
       const now = Date.now();
       pruneVisualFrames(now);
       const id = randomBytes(16).toString("hex");
-      visualFrames.set(id, { html, expiresAt: now + visualFrameTtlMs });
+      const inlinedHtml = await inlineLocalVisualImages(html, imageRuntime);
+      visualFrames.set(id, { html: inlinedHtml, expiresAt: now + visualFrameTtlMs });
       return json(res, { id, url: `/visual-frame/${id}` }, 201);
     }
     const visualFrameRoute = /^\/visual-frame\/([a-f0-9]{32})$/.exec(route);
@@ -1144,6 +1287,8 @@ export function createApiServer({
         }
         const localApiEnabled = optionalBoolean(body, "localApiEnabled");
         if (localApiEnabled !== undefined) patch.localApiEnabled = localApiEnabled;
+        const webAccessEnabled = optionalBoolean(body, "webAccessEnabled");
+        if (webAccessEnabled !== undefined) patch.webAccessEnabled = webAccessEnabled;
         if (body.temperature !== undefined) {
           const temp = body.temperature;
           if (typeof temp !== "number" || !Number.isFinite(temp) || temp < 0 || temp > 2) {

@@ -5,7 +5,16 @@ import { api, isAbortError } from "./api";
 import { errorMessage } from "./utils";
 
 /** What the assistant is doing right now, in the order it usually happens. */
-export type StreamPhase = "sending" | "loading_model" | "thinking" | "writing" | "imaging";
+export type StreamPhase = "sending" | "loading_model" | "thinking" | "tooling" | "writing" | "imaging";
+
+export interface ToolActivityItem {
+  id: string;
+  name: string;
+  label: string;
+  detail?: string;
+  status: "running" | "done" | "error";
+  summary?: string;
+}
 
 /** Where a picture is in its making. */
 export interface ImageProgress {
@@ -35,6 +44,8 @@ export interface StreamState {
   image: ImageProgress | null;
   /** Pictures finished during this turn, shown until the saved reply arrives. */
   images: GeneratedImage[];
+  /** Local tools invoked during this turn (image generation, HTML check, web search, workspace). */
+  toolEvents: ToolActivityItem[];
   /** The turn was asked to paint, either by the Image toggle or by repeating an image reply. */
   imageRequested: boolean;
   stopping: boolean;
@@ -304,6 +315,7 @@ export async function sendMessage(
       loadingModelName: null,
       image: null,
       images: [],
+      toolEvents: [],
       imageRequested: options.mode === "image",
       stopping: false,
     },
@@ -342,6 +354,38 @@ export async function sendMessage(
           patchStream(conversationId, { phase: "sending", loadingModelName: null });
         }
         break;
+      case "tool_call": {
+        flushText(conversationId);
+        const current = getSession(conversationId).stream;
+        if (current) {
+          const item: ToolActivityItem = {
+            id: event.id,
+            name: event.name,
+            label: event.label,
+            detail: event.detail,
+            status: "running",
+          };
+          patchStream(conversationId, {
+            phase: "tooling",
+            loadingModelName: null,
+            toolEvents: [...current.toolEvents.filter((entry) => entry.id !== event.id), item],
+          });
+        }
+        break;
+      }
+      case "tool_result": {
+        const current = getSession(conversationId).stream;
+        if (current) {
+          patchStream(conversationId, {
+            toolEvents: current.toolEvents.map((entry) =>
+              entry.id === event.id
+                ? { ...entry, status: event.ok ? "done" : "error", summary: event.summary }
+                : entry,
+            ),
+          });
+        }
+        break;
+      }
       case "image_status":
         patchStream(conversationId, {
           phase: "imaging",

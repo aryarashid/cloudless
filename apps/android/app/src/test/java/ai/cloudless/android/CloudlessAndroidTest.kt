@@ -232,4 +232,20 @@ class CloudlessAndroidTest {
         assertTrue(computeDonutSlices(listOf(0.0, 0.0)).isEmpty())
         assertTrue(computeDonutSlices(listOf(-1.0, Double.NaN, Double.POSITIVE_INFINITY)).isEmpty())
     }
+
+    @Test
+    fun draftBucketIsolatesDraftsPerConversation() {
+        val bucket = DraftBucket()
+        bucket.save("conv-a", "Hello A")
+        bucket.save("conv-b", "Hello B")
+        bucket.save(null, "Unsent new chat")
+
+        assertEquals("Hello A", bucket.load("conv-a"))
+        assertEquals("Hello B", bucket.load("conv-b"))
+        assertEquals("Unsent new chat", bucket.load(null))
+
+        bucket.clear("conv-a")
+        assertEquals("", bucket.load("conv-a"))
+        assertEquals("Hello B", bucket.load("conv-b"))
+    }
 }

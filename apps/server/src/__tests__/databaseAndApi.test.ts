@@ -15,6 +15,7 @@ import type { ChatMessage, ChatStreamEvent, HardwareProfile, ModelState, ServerE
 import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer } from "../routes/api.js";
+import { buildCapabilityGuidance } from "../runtime/agentTools.js";
 import { SYSTEM_GUIDANCE } from "../runtime/promptRouter.js";
 import { CloudlessDatabase } from "../storage/database.js";
 
@@ -326,7 +327,12 @@ async function useJsonFallback() {
 }
 
 // General chat and attachment turns receive only clean prose guidance (never chart/code/CSS prompts).
-const guidance = { role: "system", content: SYSTEM_GUIDANCE.chat };
+const defaultCapabilities = buildCapabilityGuidance({ imageAvailable: false, webAccessEnabled: true, workspacePath: null });
+const systemPromptFor = (intent: keyof typeof SYSTEM_GUIDANCE) => ({
+  role: "system",
+  content: `${SYSTEM_GUIDANCE[intent]}\n\n${defaultCapabilities}`,
+});
+const guidance = systemPromptFor("chat");
 
 describe("chat contracts", () => {
   it.each(["", "Read this"])("persists attachments and sends escaped file contents with prompt %j", async (content) => {
@@ -457,11 +463,11 @@ describe("chat contracts", () => {
     await startApi(engine);
     const chat = db.createConversation(modelId);
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Write a thank-you note to Alex for making the chart." }));
-    expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.writing });
+    expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual(systemPromptFor("writing"));
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Make a bar chart of solar growth from 2010 to 2024" }));
-    expect(engine.stream.mock.calls[1]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.chart });
+    expect(engine.stream.mock.calls[1]?.[0].messages[0]).toEqual(systemPromptFor("chart"));
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Build a landing page in React" }));
-    expect(engine.stream.mock.calls[2]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.coding });
+    expect(engine.stream.mock.calls[2]?.[0].messages[0]).toEqual(systemPromptFor("coding"));
   });
 
   it("keeps the system prompt and recent complete turns within the running model's context", async () => {
@@ -839,7 +845,7 @@ describe("v3 HTTP contracts", () => {
       content: "Add 2025",
       editMessageId: firstUser.id,
     }));
-    expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual({ role: "system", content: SYSTEM_GUIDANCE.chat });
+    expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual(systemPromptFor("chat"));
 
     // An empty aborted reply (stopped before first token) must not persist a blank assistant row.
     engine.stream.mockImplementationOnce(async () => ({
