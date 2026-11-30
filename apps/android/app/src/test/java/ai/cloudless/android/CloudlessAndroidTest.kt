@@ -1,5 +1,6 @@
 package ai.cloudless.android
 
+import ai.cloudless.android.engine.withCancellableClose
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.CloudlessChartParser
 import ai.cloudless.android.models.Conversation
@@ -10,11 +11,26 @@ import ai.cloudless.android.models.ModelRole
 import ai.cloudless.android.models.PromptRouter
 import ai.cloudless.android.models.ThinkParser
 import ai.cloudless.android.storage.ChatStore
+import ai.cloudless.android.ui.computeDonutSlices
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class CloudlessAndroidTest {
     @Test
@@ -98,5 +114,122 @@ class CloudlessAndroidTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun cancellableCloseUnblocksBlockingSocketReadOnCancel() = runBlocking {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val accepted = CountDownLatch(1)
+            val serverThread = Thread {
+                runCatching {
+                    server.accept().use { peer ->
+                        accepted.countDown()
+                        // Hold peer open silently until the client closes on cancel.
+                        peer.getInputStream().read()
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+
+            Socket("127.0.0.1", server.localPort).use { client ->
+                client.soTimeout = 30_000
+                assertTrue("Server accepted connection", accepted.await(2, TimeUnit.SECONDS))
+
+                val enteredRead = CountDownLatch(1)
+                val closeInvoked = AtomicBoolean(false)
+                val sawCancel = AtomicBoolean(false)
+
+                val job = launch(Dispatchers.Default) {
+                    try {
+                        withCancellableClose(
+                            closeOnCancel = {
+                                closeInvoked.set(true)
+                                runCatching { client.shutdownInput() }
+                                runCatching { client.close() }
+                            }
+                        ) {
+                            BufferedReader(InputStreamReader(client.getInputStream())).use { reader ->
+                                enteredRead.countDown()
+                                reader.readLine()
+                            }
+                        }
+                    } catch (_: CancellationException) {
+                        sawCancel.set(true)
+                    }
+                }
+
+                assertTrue("Coroutine entered blocking read", enteredRead.await(2, TimeUnit.SECONDS))
+                Thread.sleep(50)
+
+                val startNs = System.nanoTime()
+                job.cancel()
+                withTimeout(2_000L) { job.join() }
+                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+
+                assertTrue("Cancellation closed the socket", closeInvoked.get())
+                assertTrue("Client socket was closed", client.isClosed)
+                assertTrue("Coroutine ended with CancellationException", sawCancel.get())
+                assertTrue("Cancelled read returned promptly (took ${elapsedMs}ms)", elapsedMs < 2_000L)
+            }
+            serverThread.join(1_000)
+        }
+    }
+
+    @Test
+    fun cancellableCloseSkipsCallbackOnNormalCompletionAndErrors() = runBlocking {
+        val normalClosed = AtomicBoolean(false)
+        val value = withCancellableClose(closeOnCancel = { normalClosed.set(true) }) { "ok" }
+        assertEquals("ok", value)
+        assertFalse(normalClosed.get())
+
+        val errorClosed = AtomicBoolean(false)
+        try {
+            withCancellableClose<Unit>(closeOnCancel = { errorClosed.set(true) }) {
+                throw IllegalStateException("boom")
+            }
+            fail("Expected IllegalStateException")
+        } catch (e: IllegalStateException) {
+            assertEquals("boom", e.message)
+        }
+        assertFalse(errorClosed.get())
+    }
+
+    @Test
+    fun donutSlicesNormalizePositiveFractionalTotalsAndHandleZeroTotal() {
+        val fractional = computeDonutSlices(listOf(0.2, 0.3))
+        val scaled = computeDonutSlices(listOf(20.0, 30.0))
+        assertEquals(2, fractional.size)
+        assertEquals(scaled.size, fractional.size)
+        for (i in fractional.indices) {
+            assertEquals(scaled[i].colorIndex, fractional[i].colorIndex)
+            assertEquals(scaled[i].startAngle, fractional[i].startAngle, 0.01f)
+            assertEquals(scaled[i].sweepAngle, fractional[i].sweepAngle, 0.01f)
+        }
+        // 40% = 144deg (minus 2deg gap -> 142deg), 60% = 216deg (minus 2deg gap -> 214deg).
+        assertEquals(-90f, fractional[0].startAngle, 0.01f)
+        assertEquals(142f, fractional[0].sweepAngle, 0.01f)
+        assertEquals(54f, fractional[1].startAngle, 0.01f)
+        assertEquals(214f, fractional[1].sweepAngle, 0.01f)
+
+        // Single fractional positive slice renders a complete 360-degree ring.
+        val single = computeDonutSlices(listOf(0.25))
+        assertEquals(1, single.size)
+        assertEquals(-90f, single[0].startAngle, 0.01f)
+        assertEquals(360f, single[0].sweepAngle, 0.01f)
+
+        // Zero-valued slices are omitted while preserving legend color indices.
+        val withZero = computeDonutSlices(listOf(0.0, 0.25, 0.75))
+        assertEquals(2, withZero.size)
+        assertEquals(1, withZero[0].colorIndex)
+        assertEquals(2, withZero[1].colorIndex)
+        assertEquals(88f, withZero[0].sweepAngle, 0.01f)
+        assertEquals(268f, withZero[1].sweepAngle, 0.01f)
+
+        // Zero, negative, NaN, and empty totals return no slices.
+        assertTrue(computeDonutSlices(emptyList()).isEmpty())
+        assertTrue(computeDonutSlices(listOf(0.0, 0.0)).isEmpty())
+        assertTrue(computeDonutSlices(listOf(-1.0, Double.NaN, Double.POSITIVE_INFINITY)).isEmpty())
     }
 }
