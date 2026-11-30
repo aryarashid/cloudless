@@ -54,9 +54,9 @@ export const FRAME_TOKENS = [
 export type FrameToken = (typeof FRAME_TOKENS)[number];
 
 const FONT_SANS =
-  '"IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif';
+  '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
 const FONT_MONO =
-  '"IBM Plex Mono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace';
+  'ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace';
 
 /** Used when the live values cannot be read. Kept in step with index.css. */
 export const FALLBACK_THEMES: { light: FrameTheme; dark: FrameTheme } = {

@@ -518,7 +518,44 @@ describe("StorageManager", () => {
     }
   });
 
-  it("re-checks full image size against the storage budget when a partial download restarts after 416 or ignored Range", async () => {
+  it("does not resurrect a released reservation when an async reconciler finishes late", async () => {
+    const paths = await tempPaths();
+    const manager = new StorageManager(paths, hardware(16, 500), { modelManager: new FakeModelManager([]) as unknown as IModelManager });
+    await manager.initialize();
+    const baseSummary = await manager.getSummary({ budgetGB: 15 });
+    const spy = vi.spyOn(manager, "getSummary").mockImplementation(async () => ({
+      ...baseSummary,
+      totalUsedBytes: 10 * GB,
+      budgetGB: 15,
+      budgetBytes: 15 * GB,
+    }));
+    try {
+      expect((await manager.ensureSpaceForDownload(4 * GB, { budgetGB: 15, reservationId: "mlx:racy" })).ok).toBe(true);
+      let resolveMeasure!: (value: number) => void;
+      const measurePromise = new Promise<number>((resolve) => {
+        resolveMeasure = resolve;
+      });
+      manager.setReservationReconciler("mlx:racy", () => measurePromise);
+
+      // Start a second admission that awaits our reconciler, then release "mlx:racy" while it is in flight.
+      const pendingAdmission = manager.ensureSpaceForDownload(4 * GB, { budgetGB: 15, reservationId: "gguf:next" });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      manager.releaseDownloadBytes("mlx:racy");
+      resolveMeasure(4 * GB);
+
+      // Since "mlx:racy" was released, 10 + 4 = 14 GiB <= 15 GiB must succeed and "mlx:racy" must NOT come back.
+      expect((await pendingAdmission).ok).toBe(true);
+      manager.releaseDownloadBytes("gguf:next");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    ["416 Range Not Satisfiable", () => new Response(null, { status: 416 })],
+    ["mismatched 206 Content-Range", () => new Response("bad", { status: 206, headers: { "content-range": "bytes 0-2/100" } })],
+    ["200 ignoring Range", () => new Response("full-stream", { status: 200 })],
+  ])("re-checks full image size against the storage budget when a valid partial restarts (%s)", async (_label, makeResponse) => {
     const paths = await tempPaths();
     const storage = new StorageManager(paths, hardware(16, 500), { modelManager: new FakeModelManager([]) as unknown as IModelManager });
     await storage.initialize();
@@ -527,9 +564,14 @@ describe("StorageManager", () => {
     const model = IMAGE_MODEL_CATALOG[0]!; // sd-turbo (~4.86 GiB)
     const partPath = join(paths.imageModelsDir, `${model.hfFile}.part`);
 
-    // Seed a 3 GiB sparse partial file (1.86 GiB left to fetch).
+    // Seed a 3 GiB sparse partial file with a valid safetensors header (>2 byte header length + '{') so initialize() retains it.
     const { open } = await import("node:fs/promises");
     const fh = await open(partPath, "w");
+    const headerJson = '{"__metadata__":{}}';
+    const headerPrefix = Buffer.alloc(8 + headerJson.length);
+    headerPrefix.writeBigUInt64LE(BigInt(headerJson.length), 0);
+    headerPrefix.write(headerJson, 8, "utf8");
+    await fh.write(headerPrefix, 0, headerPrefix.length, 0);
     await fh.truncate(3 * GB);
     await fh.close();
     await runtime.initialize();
@@ -542,14 +584,18 @@ describe("StorageManager", () => {
       budgetGB: 15,
       budgetBytes: 15 * GB,
     }));
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async () => {
+    let sawRangeHeader = "";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementationOnce(async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      sawRangeHeader = headers.get("range") ?? "";
       // Simulate another download consuming 3 GiB while the initial 1.86 GiB reservation was held.
       otherUsed = 12 * GB;
-      return new Response(null, { status: 416 });
+      return makeResponse();
     });
     try {
-      // Initial check fits (9 + 1.86 <= 15), but on 416 restart full 4.86 GiB exceeds 15 GiB (12 + 4.86 > 15) and must fail!
+      // Initial check fits (9 + 1.86 <= 15), requests Range, then on restart full 4.86 GiB exceeds 15 GiB (12 + 4.86 > 15).
       await expect(runtime.ensureImageModel(model.id)).rejects.toThrow(/storage limit|space/i);
+      expect(sawRangeHeader).toBe(`bytes=${3 * GB}-`);
     } finally {
       fetchSpy.mockRestore();
       summarySpy.mockRestore();

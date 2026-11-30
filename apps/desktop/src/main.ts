@@ -471,7 +471,7 @@ function installIpc(): void {
 }
 
 function background(): string {
-  return nativeTheme.shouldUseDarkColors ? "#111214" : "#f5f6f4";
+  return nativeTheme.shouldUseDarkColors ? "#141416" : "#ffffff";
 }
 
 function syncBackground(): void {

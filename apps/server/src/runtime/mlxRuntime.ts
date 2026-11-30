@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { constants as fsConstants, createWriteStream, existsSync, type WriteStream } from "node:fs";
-import { access, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { access, mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -42,9 +42,14 @@ const LOG_ROTATE_BYTES = 5 * 1024 * 1024;
 /** Runs the server module directly; works on old and new mlx-lm releases alike. */
 const SERVER_BOOTSTRAP =
   "import sys; sys.argv[0] = 'mlx_lm.server'; from mlx_lm.server import main; main()";
-/** Resolves an immutable 40-char Hugging Face snapshot into HF_HOME before mlx_lm.server loads it. */
-const PINNED_SNAPSHOT_BOOTSTRAP =
-  "import sys; from huggingface_hub import snapshot_download; print(snapshot_download(repo_id=sys.argv[1], revision=sys.argv[2]))";
+/** Resolves an immutable 40-char Hugging Face snapshot into HF_HOME before mlx_lm.server loads it (offline-first). */
+const PINNED_SNAPSHOT_BOOTSTRAP = [
+  "import sys",
+  "from huggingface_hub import snapshot_download",
+  "repo, rev = sys.argv[1], sys.argv[2]",
+  "try:\n    print(snapshot_download(repo_id=repo, revision=rev, local_files_only=True))",
+  "except Exception:\n    print(snapshot_download(repo_id=repo, revision=rev))",
+].join("\n");
 /** Pinned mlx-lm release installed into Cloudless's managed venv. */
 const PINNED_MLX_LM_SPEC = "mlx-lm==0.32.2";
 /** No browser origin may call the local server. */
@@ -58,6 +63,8 @@ export interface MlxDetection {
   source: MlxSource | null;
   /** Command that starts the server, before the per-launch arguments. */
   command: { cmd: string; args: string[] } | null;
+  /** Python interpreter belonging to this MLX installation, used for pinned snapshot resolution. */
+  python?: { cmd: string; args: string[] } | null;
   version: string | null;
   /** `uv` was found, so Cloudless can install an isolated MLX on request. */
   canInstallMlx: boolean;
@@ -200,6 +207,7 @@ export class MlxRuntime extends EventEmitter {
       available: found !== null,
       source: found?.source ?? null,
       command: found?.command ?? null,
+      python: found?.python ?? null,
       version: found?.version ?? null,
       canInstallMlx: uvPath !== null,
       uvPath,
@@ -211,6 +219,7 @@ export class MlxRuntime extends EventEmitter {
   private async findMlx(): Promise<{
     source: MlxSource;
     command: { cmd: string; args: string[] };
+    python: { cmd: string; args: string[] } | null;
     version: string | null;
   } | null> {
     // 1. An explicit Python, then Cloudless's own isolated venv.
@@ -221,19 +230,34 @@ export class MlxRuntime extends EventEmitter {
     for (const { python, source } of pythons) {
       if (!(await isExecutable(python))) continue;
       const version = await importMlxVersion(python);
-      if (version !== null) return { source, command: { cmd: python, args: ["-c", SERVER_BOOTSTRAP] }, version };
+      if (version !== null) {
+        return {
+          source,
+          command: { cmd: python, args: ["-c", SERVER_BOOTSTRAP] },
+          python: { cmd: python, args: [] },
+          version,
+        };
+      }
     }
 
     // 2. `mlx_lm.server` installed with pipx, uv tool or Homebrew.
     const server = await findOnPath("mlx_lm.server");
-    if (server) return { source: "path", command: { cmd: server, args: [] }, version: null };
+    if (server) {
+      const python = await resolvePythonForExecutable(server);
+      return { source: "path", command: { cmd: server, args: [] }, python, version: null };
+    }
 
     // 3. The system Python, when it already has mlx-lm.
     const system = await findOnPath("python3");
     if (system) {
       const version = await importMlxVersion(system);
       if (version !== null) {
-        return { source: "system", command: { cmd: system, args: ["-c", SERVER_BOOTSTRAP] }, version };
+        return {
+          source: "system",
+          command: { cmd: system, args: ["-c", SERVER_BOOTSTRAP] },
+          python: { cmd: system, args: [] },
+          version,
+        };
       }
     }
     return null;
@@ -382,13 +406,18 @@ export class MlxRuntime extends EventEmitter {
     if (this.isServing(modelId)) return;
     const repo = getMlxRepoForModel(modelId);
     if (!repo) throw new Error("This model has no Apple MLX build.");
+    const revision = getMlxRevisionForModel(modelId);
     const mlxCacheDir = path.join(this.paths.dataDir, "mlx-cache");
     const mlxRepoCacheDir = path.join(mlxCacheDir, "hub", `models--${repo.replace(/\//g, "--")}`);
     const reservationId = `mlx:${modelId}`;
     let reservedMlx = false;
     if (this.storageManager) {
       const estimatedBytes = getModelDefinition(modelId)?.sizeBytes ?? 0;
-      const cachedBytes = await directoryBytes(mlxRepoCacheDir);
+      // Count only bytes belonging to the target pinned revision so an older cached revision never skips admission.
+      const [cachedBytes, baselineRepoBytes] = await Promise.all([
+        cachedMlxRevisionBytes(mlxRepoCacheDir, revision),
+        directoryBytes(mlxRepoCacheDir),
+      ]);
       const remainingMlx = Math.max(0, estimatedBytes - cachedBytes);
       if (remainingMlx > 0) {
         const space = await this.storageManager.ensureSpaceForDownload(remainingMlx, {
@@ -398,11 +427,12 @@ export class MlxRuntime extends EventEmitter {
         if (!space.ok) {
           throw new Error(space.message ?? "Not enough storage budget to cache Apple MLX weights.");
         }
-        // Reconcile the live reservation against bytes written to mlxRepoCacheDir
-        // so concurrent downloads never double-count MLX cache growth.
+        // Reconcile the live reservation against new bytes written to mlxRepoCacheDir
+        // since this warm-up started, so concurrent downloads never double-count MLX growth.
         this.storageManager.setReservationReconciler?.(reservationId, async () => {
-          const onDisk = await directoryBytes(mlxRepoCacheDir);
-          return Math.max(0, estimatedBytes - onDisk);
+          const currentRepoBytes = await directoryBytes(mlxRepoCacheDir);
+          const writtenSinceStart = Math.max(0, currentRepoBytes - baselineRepoBytes);
+          return Math.max(0, remainingMlx - writtenSinceStart);
         });
         reservedMlx = true;
       }
@@ -426,10 +456,16 @@ export class MlxRuntime extends EventEmitter {
 
       // Resolve pinned 40-char Hugging Face commit into HF_HOME so MLX never tracks a floating branch.
       let modelTarget = repo;
-      const revision = getMlxRevisionForModel(modelId);
       if (revision) {
+        const python =
+          this.detection.python ??
+          (this.detection.source === "path" ? await resolvePythonForExecutable(command.cmd) : { cmd: command.cmd, args: [] });
+        if (!python) {
+          this.setModelState(null, null);
+          throw new Error("Could not find Python for the installed Apple MLX runtime to resolve pinned weights.");
+        }
         try {
-          const snapshotPath = await this.resolvePinnedSnapshot(command.cmd, repo, revision, childEnv, signal);
+          const snapshotPath = await this.resolvePinnedSnapshot(python, repo, revision, childEnv, signal);
           if (snapshotPath) modelTarget = snapshotPath;
         } catch (error) {
           this.setModelState(null, null);
@@ -531,15 +567,15 @@ export class MlxRuntime extends EventEmitter {
   }
 
   private async resolvePinnedSnapshot(
-    pythonCmd: string,
+    python: { cmd: string; args: string[] },
     repo: string,
     revision: string,
     env: NodeJS.ProcessEnv,
     signal?: AbortSignal,
   ): Promise<string> {
     const output = await runCancellableOutput(
-      pythonCmd,
-      ["-c", PINNED_SNAPSHOT_BOOTSTRAP, repo, revision],
+      python.cmd,
+      [...python.args, "-c", PINNED_SNAPSHOT_BOOTSTRAP, repo, revision],
       env,
       signal,
       this.loadTimeoutMs,
@@ -986,6 +1022,89 @@ function runCancellable(
   timeoutMs: number,
 ): Promise<void> {
   return runCancellableOutput(cmd, args, env, signal, timeoutMs).then(() => undefined);
+}
+
+/**
+ * Finds the Python interpreter backing a PATH-installed `mlx_lm.server` console script
+ * by inspecting its `#!` shebang, then sibling `python3`/`python` binaries in the same bin folder.
+ */
+export async function resolvePythonForExecutable(
+  executablePath: string,
+): Promise<{ cmd: string; args: string[] } | null> {
+  const resolved = await realpath(executablePath).catch(() => executablePath);
+  try {
+    const handle = await open(resolved, "r");
+    try {
+      const buf = Buffer.alloc(512);
+      const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+      const firstLine = buf.subarray(0, bytesRead).toString("utf8").split(/\r?\n/, 1)[0]?.trim() ?? "";
+      const isPythonPath = (candidate: string) => /^python(\d+(\.\d+)*)?$/i.test(path.basename(candidate));
+      if (firstLine.startsWith("#!")) {
+        const shebang = firstLine.slice(2).trim();
+        // Handle `#!/usr/bin/env [-S] python3` as well as direct Python interpreter paths (including paths with spaces).
+        if (shebang === "/usr/bin/env" || shebang.startsWith("/usr/bin/env ")) {
+          const rest = shebang.slice("/usr/bin/env".length).trim().split(/\s+/).filter(Boolean);
+          const candidate = rest.find((token) => !token.startsWith("-"));
+          if (candidate && isPythonPath(candidate)) {
+            if (path.isAbsolute(candidate) && (await isExecutable(candidate))) return { cmd: candidate, args: [] };
+            const onPath = await findOnPath(candidate);
+            if (onPath) return { cmd: onPath, args: [] };
+            return { cmd: "/usr/bin/env", args: [candidate] };
+          }
+        } else if (shebang) {
+          if (isPythonPath(shebang) && (await isExecutable(shebang))) return { cmd: shebang, args: [] };
+          const [interp] = shebang.split(/\s+/);
+          if (interp && isPythonPath(interp) && (await isExecutable(interp))) return { cmd: interp, args: [] };
+        }
+      }
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    // Non-readable or binary executable; fall through to sibling Python check.
+  }
+  for (const dir of new Set([path.dirname(resolved), path.dirname(executablePath)])) {
+    for (const name of ["python3", "python"]) {
+      const sibling = path.join(dir, name);
+      if (await isExecutable(sibling)) return { cmd: sibling, args: [] };
+    }
+  }
+  return null;
+}
+
+/**
+ * Measures bytes already cached specifically for `revision` inside a Hugging Face
+ * `models--*` repo cache directory. Follows snapshot symlinks (deduplicating by
+ * realpath) so an unrelated older revision in `snapshots/<old>` contributes 0 bytes.
+ */
+export async function cachedMlxRevisionBytes(mlxRepoCacheDir: string, revision: string | null): Promise<number> {
+  if (!revision) return directoryBytes(mlxRepoCacheDir);
+  const snapshotDir = path.join(mlxRepoCacheDir, "snapshots", revision);
+  const seen = new Set<string>();
+  const walk = async (dir: string, depth: number): Promise<number> => {
+    if (depth < 0) return 0;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return 0;
+    }
+    let total = 0;
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        total += await walk(full, depth - 1);
+      } else if (entry.isFile() || entry.isSymbolicLink()) {
+        const target = await realpath(full).catch(() => full);
+        if (seen.has(target)) continue;
+        seen.add(target);
+        const info = await stat(target).catch(() => null);
+        if (info?.isFile()) total += info.size;
+      }
+    }
+    return total;
+  };
+  return walk(snapshotDir, 6);
 }
 
 async function directoryBytes(dir: string, depth = 6): Promise<number> {

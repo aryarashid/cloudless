@@ -228,11 +228,11 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     parameterLabel: "24B",
     minRamGB: 24,
     recommendedRamGB: 32,
-    sizeBytes: 14334433280,
+    sizeBytes: 14333918432,
     hfRepo: "unsloth/Devstral-Small-2507-GGUF",
     hfFile: "Devstral-Small-2507-Q4_K_M.gguf",
     hfRevision: "8d0c7eb7bf0142cc3b94c88450eddcc7720e4488",
-    sha256: "5578b1cd073399d837d7ff7e80f27a1eb02bc8db601408469f2f7c1f9c888122",
+    sha256: "5578b1cd0733b496cdb2d309d9a275de2ea31681793c8f05f70f3adfa65a26c4",
   }),
   define({
     id: "inkling-2-mini",

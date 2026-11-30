@@ -1,3 +1,6 @@
+import { chmod, mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
 import type { HardwareProfile } from "@cloudless/shared";
@@ -12,7 +15,7 @@ import { getMlxRepoForModel, MLX_MODEL_MAP, MODEL_CATALOG } from "../models/cata
 import { AdaptiveInferenceRouter, type MlxEngine } from "../runtime/backendRouter.js";
 import { planSdReleaseAssets, sdReleaseAssetCandidates } from "../runtime/imageRuntime.js";
 import { judgeDeviceListing, planReleaseAssets, releaseAssetCandidates } from "../runtime/llamaRuntime.js";
-import type { MlxDetection } from "../runtime/mlxRuntime.js";
+import { cachedMlxRevisionBytes, resolvePythonForExecutable, type MlxDetection } from "../runtime/mlxRuntime.js";
 
 /* ------------------------------------------------------------------------ */
 /* llama.cpp release ladder                                                 */
@@ -543,5 +546,60 @@ describe("AdaptiveInferenceRouter", () => {
     expect(runtimeUpdates).toEqual([{ ready: true }]);
     expect(modelStates).toEqual([{ activeModelId: null, loadingModelId: "qwen3.5-9b" }]);
     expect(router.getRuntimeInfo().ready).toBe(true);
+  });
+});
+
+describe("MLX pinned snapshot helpers", () => {
+  it("resolves the backing Python interpreter from a PATH mlx_lm.server shebang or sibling bin", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-py-"));
+    try {
+      const fakePython = path.join(dir, "python3");
+      await writeFile(fakePython, "#!/bin/sh\nexit 0\n");
+      await chmod(fakePython, 0o755);
+
+      const shebangServer = path.join(dir, "mlx_lm.server");
+      await writeFile(shebangServer, `#!${fakePython}\nfrom mlx_lm.server import main\n`);
+      await chmod(shebangServer, 0o755);
+      expect(await resolvePythonForExecutable(shebangServer)).toEqual({ cmd: fakePython, args: [] });
+
+      // A shell wrapper must not be mistaken for Python; it falls back to sibling python3.
+      const shellWrapper = path.join(dir, "mlx_lm.server.sh");
+      await writeFile(shellWrapper, "#!/bin/sh\nexec python3 -m mlx_lm.server \"$@\"\n");
+      await chmod(shellWrapper, 0o755);
+      expect(await resolvePythonForExecutable(shellWrapper)).toEqual({ cmd: fakePython, args: [] });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts only bytes belonging to the target pinned MLX revision, never an older cached revision", async () => {
+    const repoDir = await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-rev-"));
+    try {
+      const blobsDir = path.join(repoDir, "blobs");
+      const oldRev = "1111111111111111111111111111111111111111";
+      const newRev = "2222222222222222222222222222222222222222";
+      const oldSnap = path.join(repoDir, "snapshots", oldRev);
+      const newSnap = path.join(repoDir, "snapshots", newRev);
+      await mkdir(blobsDir, { recursive: true });
+      await mkdir(oldSnap, { recursive: true });
+      await mkdir(newSnap, { recursive: true });
+
+      const oldBlob = path.join(blobsDir, "old-blob");
+      const newBlob = path.join(blobsDir, "new-blob");
+      await writeFile(oldBlob, Buffer.alloc(4096));
+      await writeFile(newBlob, Buffer.alloc(1024));
+      await symlink(oldBlob, path.join(oldSnap, "model.safetensors"));
+
+      // Before newRev has any snapshot links, oldRev's 4096 bytes must NOT credit newRev.
+      expect(await cachedMlxRevisionBytes(repoDir, newRev)).toBe(0);
+      expect(await cachedMlxRevisionBytes(repoDir, oldRev)).toBe(4096);
+
+      // Once newRev links newBlob (even via two symlinks), it counts 1024 once.
+      await symlink(newBlob, path.join(newSnap, "model.safetensors"));
+      await symlink(newBlob, path.join(newSnap, "model-alias.safetensors"));
+      expect(await cachedMlxRevisionBytes(repoDir, newRev)).toBe(1024);
+    } finally {
+      await rm(repoDir, { recursive: true, force: true });
+    }
   });
 });

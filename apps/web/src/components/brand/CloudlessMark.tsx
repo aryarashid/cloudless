@@ -7,17 +7,17 @@ interface MarkProps extends Omit<SVGProps<SVGSVGElement>, "children"> {
   /** Rendered width and height in pixels. */
   size?: number;
   /**
-   * `tile` is the anodized obsidian app emblem with crisp aperture geometry and a brass zenith point.
-   * `glyph` is the frameless optical aperture monogram in the current ink colour (monochrome at <=18px).
+   * `tile` is the anodized obsidian app emblem with a brass sun disc above a chalk horizon rule.
+   * `glyph` is the frameless sun-and-horizon mark in the current ink colour.
    */
   variant?: "tile" | "glyph";
   title?: string;
 }
 
 /**
- * The Cloudless open-sky C mark: a crisp architectural aperture ring opening toward
- * the upper right, paired with a warm brass sun orb in the gap. Zero frame, zero
- * horizon bar, zero avatar silhouette; scales cleanly from 16px chrome to 1024px icon.
+ * The Cloudless sun-and-horizon mark: a single warm brass sun disc floating in clear sky
+ * above one crisp horizon rule. Zero frame, zero spinner gap, zero hill silhouette;
+ * scales cleanly from 16px chrome to 1024px macOS icon.
  */
 export function CloudlessMark({
   size = 32,
@@ -28,9 +28,8 @@ export function CloudlessMark({
 }: MarkProps) {
   const tile = variant === "tile";
   const compact = !tile && size <= 18;
-  const stroke = tile ? "#184687" : "currentColor";
-  const strokeWidth = compact ? 3.5 : 3.2;
-  const sunFill = tile ? "#C98324" : "var(--highlight)";
+  const horizonStroke = tile ? "#F5F6F8" : "currentColor";
+  const sunFill = tile ? "#E0A03E" : "var(--highlight)";
 
   return (
     <svg
@@ -47,11 +46,11 @@ export function CloudlessMark({
     >
       {tile && (
         <>
-          <rect fill="#F6F8FB" height="32" rx="7.5" width="32" />
+          <rect fill="#16181C" height="32" rx="7.5" width="32" />
           <rect
             height="31"
             rx="7"
-            stroke="#0F1C2E"
+            stroke="#FFFFFF"
             strokeOpacity="0.12"
             width="31"
             x="0.5"
@@ -59,17 +58,20 @@ export function CloudlessMark({
           />
         </>
       )}
-      <path
-        d={tile ? "M17.4 8.2A8 8 0 1 0 23.8 14.6" : "M17.2 6.4A9.6 9.6 0 1 0 25.6 14.8"}
-        stroke={stroke}
-        strokeLinecap="butt"
-        strokeWidth={tile ? 3.4 : strokeWidth}
-      />
       <circle
-        cx={tile ? 22.8 : 23.4}
-        cy={tile ? 9.2 : 8.6}
+        cx="16"
+        cy={tile ? 12 : 11.5}
         fill={sunFill}
-        r={tile ? 2.8 : compact ? 2.85 : 3}
+        r={tile ? 4.6 : compact ? 5.2 : 5}
+      />
+      <line
+        stroke={horizonStroke}
+        strokeLinecap="round"
+        strokeWidth={tile ? 2.6 : compact ? 3.2 : 2.8}
+        x1={tile ? 7 : 5}
+        x2={tile ? 25 : 27}
+        y1={tile ? 22.5 : 23}
+        y2={tile ? 22.5 : 23}
       />
     </svg>
   );

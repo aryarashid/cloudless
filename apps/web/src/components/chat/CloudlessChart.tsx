@@ -78,8 +78,9 @@ function TypeIcon({ type, className }: { type: ChartType; className?: string }) 
   return <Icon aria-hidden="true" className={className} />;
 }
 
-/** The serif the app uses for headlines, written out for a file that is opened elsewhere. */
-const EXPORT_DISPLAY_FONT = '"Instrument Serif", "Iowan Old Style", Georgia, "Times New Roman", serif';
+/** Native OS display sans written into exported standalone SVG files. */
+const EXPORT_DISPLAY_FONT =
+  '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
 
 function exportPalette(): ChartPalette {
   const { tokens } = currentFrameTheme();

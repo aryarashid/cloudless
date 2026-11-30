@@ -81,7 +81,7 @@ function setupDownload() {
         else if (data?.architecture === "x86") arch = "x64";
       } catch { /* Firefox omits userAgentData */ }
       if (arch === "arm64" || /aarch64|arm64/i.test(navigator.userAgent)) {
-        return { kind: "linux-arm", label: "View Linux releases", detail: "Linux ARM64 (x86_64 AppImage available)" };
+        return { kind: "linux-arm", label: "View Linux releases", detail: "Linux ARM64 (build from source)" };
       }
       return { kind: "linux", label: "Download for Linux", detail: "Linux (x86_64)" };
     }

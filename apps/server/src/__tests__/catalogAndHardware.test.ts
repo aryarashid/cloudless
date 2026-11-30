@@ -89,7 +89,7 @@ const EXPECTED = [
   ["qwen3.5-9b", "Qwen", "unsloth/Qwen3.5-9B-GGUF", "Qwen3.5-9B-Q4_K_M.gguf", 5680522464, 14, "balanced", "mlx-community/Qwen3.5-9B-4bit"],
   ["gemma4-12b", "Gemma", "unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf", 7121861440, 16, "balanced", "mlx-community/gemma-4-12B-it-4bit"],
   ["gpt-oss-20b", "OpenAI", "unsloth/gpt-oss-20b-GGUF", "gpt-oss-20b-Q4_K_M.gguf", 11624759488, 20, "balanced", "mlx-community/gpt-oss-20b-MXFP4-Q4"],
-  ["devstral-small-2507", "Mistral", "unsloth/Devstral-Small-2507-GGUF", "Devstral-Small-2507-Q4_K_M.gguf", 14334433280, 24, "smart", "mlx-community/Devstral-Small-2507-4bit"],
+  ["devstral-small-2507", "Mistral", "unsloth/Devstral-Small-2507-GGUF", "Devstral-Small-2507-Q4_K_M.gguf", 14333918432, 24, "smart", "mlx-community/Devstral-Small-2507-4bit"],
   ["inkling-2-mini", "Inkling", "unsloth/Inkling-2-Mini-GGUF", "Inkling-2-Mini-UD-Q4_K_M.gguf", 16610544608, 28, "smart", "mlx-community/Inkling-2-Mini-4bit"],
   ["gemma4-26b-a4b", "Gemma", "unsloth/gemma-4-26B-A4B-it-GGUF", "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf", 16947541728, 24, "balanced", "mlx-community/gemma-4-26b-a4b-it-4bit"],
   ["qwen3.8-27b", "Qwen", "unsloth/Qwen3.8-27B-GGUF", "Qwen3.8-27B-UD-Q4_K_M.gguf", 16564259744, 32, "smart", "mlx-community/Qwen3.8-27B-4bit"],

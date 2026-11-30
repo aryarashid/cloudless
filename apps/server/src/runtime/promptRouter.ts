@@ -283,29 +283,47 @@ function roleOf(model: ModelState): ModelRole {
 }
 
 function pickAutoModel(installed: readonly ModelState[], prefs: readonly ModelRole[], intent: PromptIntent): ModelState | null {
-  // If the user explicitly installed an optional specialist matching this intent
-  // (e.g. Devstral for coding, DeepSeek R1 for reasoning), prefer it automatically.
-  if (intent === "coding" || intent === "reasoning") {
-    const specialists = installed.filter((model) => model.definition.specialty === intent);
-    if (specialists.length > 0) {
-      specialists.sort((a, b) => b.definition.sizeBytes - a.definition.sizeBytes || a.definition.id.localeCompare(b.definition.id));
-      return specialists[0]!;
-    }
-  }
+  let rolePick: ModelState | null = null;
+  // For general role selection, skip optional specialists belonging to a *different*
+  // intent (for example, a non-reasoning coding specialist should not hijack reasoning
+  // prompts away from a general Smart model). Fall back to all installed models of the
+  // role only when no general model exists for that role.
+  const compatible = (model: ModelState) =>
+    !model.definition.specialty || model.definition.specialty === intent;
   for (const role of prefs) {
-    const candidates = installed.filter((model) => roleOf(model) === role);
-    if (candidates.length === 0) continue;
+    const allForRole = installed.filter((model) => roleOf(model) === role);
+    if (allForRole.length === 0) continue;
+    const generalCandidates = allForRole.filter(compatible);
+    const candidates = generalCandidates.length > 0 ? generalCandidates : allForRole;
     // Fast wants the quickest; balanced and smart want the most capable.
     const preferSmall = role === "fast";
     candidates.sort((a, b) => {
+      if (intent === "reasoning" && a.definition.supportsReasoning !== b.definition.supportsReasoning) {
+        return a.definition.supportsReasoning ? -1 : 1;
+      }
       const bySize = preferSmall
         ? a.definition.sizeBytes - b.definition.sizeBytes
         : b.definition.sizeBytes - a.definition.sizeBytes;
       return bySize || a.definition.id.localeCompare(b.definition.id);
     });
-    return candidates[0]!;
+    rolePick = candidates[0]!;
+    break;
   }
-  return null;
+  // If the user explicitly installed an optional specialist matching this intent
+  // (e.g. Devstral for coding, DeepSeek R1 for reasoning), prefer it when it is
+  // in the same or higher capacity class as the tier's default role pick (so a
+  // compact 8B specialist never downgrades a 26B+ Workstation model).
+  if (intent === "coding" || intent === "reasoning") {
+    const specialists = installed.filter((model) => model.definition.specialty === intent);
+    if (specialists.length > 0) {
+      specialists.sort((a, b) => b.definition.sizeBytes - a.definition.sizeBytes || a.definition.id.localeCompare(b.definition.id));
+      const bestSpecialist = specialists[0]!;
+      if (!rolePick || bestSpecialist.definition.sizeBytes >= rolePick.definition.sizeBytes * 0.8) {
+        return bestSpecialist;
+      }
+    }
+  }
+  return rolePick;
 }
 
 export function routePrompt(input: RoutePromptInput): RoutePromptResult {

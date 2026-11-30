@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cloudless — Private local AI for your computer</title>
+  <title>Cloudless: Private local AI for your computer</title>
   <meta name="description" content="Private local chat, charts, live code preview, and image generation on macOS, Windows, and Linux. Free, open source, and runs offline with no account.">
   <meta name="theme-color" content="#FFFFFF">
   <meta property="og:type" content="website">
@@ -36,8 +36,8 @@
 
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true">
     <symbol id="i-mark" viewBox="0 0 32 32">
-      <path d="M17.2 6.4A9.6 9.6 0 1 0 25.6 14.8" stroke="currentColor" stroke-width="3.2" stroke-linecap="butt"/>
-      <circle cx="23.4" cy="8.6" r="3" fill="var(--brass)" stroke="none"/>
+      <circle cx="16" cy="11.5" r="5" fill="var(--brass)" stroke="none"/>
+      <line x1="5" y1="23" x2="27" y2="23" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/>
     </symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></symbol>
     <symbol id="i-git" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .9a11.1 11.1 0 0 0-3.5 21.6c.55.1.75-.24.75-.53v-2.1c-3.05.66-3.69-1.3-3.69-1.3-.5-1.27-1.23-1.6-1.23-1.6-1-.68.08-.67.08-.67 1.1.08 1.7 1.14 1.7 1.14.99 1.69 2.6 1.2 3.23.91.1-.71.38-1.2.69-1.47-2.44-.28-5-1.22-5-5.45 0-1.21.43-2.2 1.13-2.97-.1-.28-.49-1.41.11-2.94 0 0 .92-.3 3.03 1.13a10.6 10.6 0 0 1 5.5 0c2.1-1.43 3.02-1.13 3.02-1.13.6 1.53.22 2.66.11 2.94.7.77 1.13 1.76 1.13 2.97 0 4.24-2.57 5.17-5.02 5.44.4.35.75 1.02.75 2.06v3.04c0 .3.2.64.76.53A11.1 11.1 0 0 0 12 .9Z"/></symbol>
@@ -152,7 +152,7 @@
     <section class="section wrap" id="about" aria-labelledby="about-title">
       <div class="prose-block">
         <h2 id="about-title">Built to stay on your desk</h2>
-        <p>Cloudless bundles a local inference runtime and downloads open-weight models directly from pinned Hugging Face commits, verifying every SHA-256 digest before a weight file ever loads. Conversations live in a local SQLite database inside your user folder. No account, no telemetry, and no prompt leaves your machine.</p>
+        <p>Cloudless bundles a local inference runtime and downloads open-weight models directly from pinned Hugging Face commits, verifying every newly downloaded GGUF and image weight against its SHA-256 digest before it loads. Conversations live in a local SQLite database inside your user folder. No account, no telemetry, and no prompt leaves your machine.</p>
         <p>Instead of making you manage quantization flags or pick a checkpoint for every message, Auto inspects your hardware once and keeps a compact three-model trio ready: a fast model for quick exchanges, a balanced model for everyday writing and charts, and a deeper reasoning model for hard code or analysis. If you install an optional coding or reasoning specialist, Auto routes matching prompts there automatically.</p>
         <p>Everything runs natively through Apple MLX or Metal on Apple Silicon, and CUDA, ROCm, Vulkan, or CPU on Windows and Linux. An optional localhost OpenAI-compatible endpoint is available in Settings when you want local tools to share the same loaded model.</p>
       </div>
@@ -213,7 +213,7 @@
         </table>
       </div>
 
-      <p class="table-note">Optional models available in Settings &gt; Models without adding to initial setup: <strong>Gemma 4 12B</strong> (7.1 GB), <strong>DeepSeek R1 8B</strong> (reasoning specialist, 5.0 GB), <strong>Mistral Devstral Small</strong> (coding specialist, 14.3 GB), <strong>Qwen 3.8 27B</strong> (16.6 GB), <strong>Gemma 4 31B</strong> (18.3 GB), and <strong>Qwen 3.5 35B MoE</strong> (22.0 GB). Every weight is pinned to a 40-character Hugging Face revision and checked against its SHA-256 hash.</p>
+      <p class="table-note">Optional models available in Settings &gt; Models without adding to initial setup: <strong>Gemma 4 12B</strong> (6.6 GB), <strong>DeepSeek R1 8B</strong> (reasoning specialist, 4.7 GB), <strong>Mistral Devstral Small</strong> (coding specialist, 13.4 GB), <strong>Qwen 3.8 27B</strong> (15.4 GB), <strong>Gemma 4 31B</strong> (17.1 GB), and <strong>Qwen 3.5 35B MoE</strong> (20.5 GB). Every newly downloaded GGUF weight is pinned to a 40-character Hugging Face revision and checked against its SHA-256 hash; Apple MLX weights are pinned to immutable 40-character commits.</p>
     </section>
 
     <section class="section wrap" id="releases" aria-labelledby="releases-title">

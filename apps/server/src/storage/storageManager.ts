@@ -194,6 +194,8 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       entries.map(async ([id, measure]) => {
         try {
           const remaining = Math.max(0, Math.round(await measure()));
+          // Do not resurrect a reservation that was released or replaced while measurement was in flight.
+          if (this.reservationReconcilers.get(id) !== measure) return;
           if (remaining <= 0) this.reservedDownloads.delete(id);
           else this.reservedDownloads.set(id, remaining);
         } catch {

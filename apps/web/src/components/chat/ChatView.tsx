@@ -1,13 +1,8 @@
 import type { ChatAttachment, ChatMessage, ModelState } from "@cloudless/shared";
 import {
   ArrowDownIcon,
-  ChartSplineIcon,
-  CodeXmlIcon,
   FilePlus2Icon,
-  PenLineIcon,
   RotateCwIcon,
-  SunIcon,
-  type LucideIcon,
 } from "lucide-react";
 import {
   useCallback,
@@ -20,7 +15,6 @@ import {
   type Ref,
 } from "react";
 
-import { CloudlessMark } from "~/components/brand/CloudlessMark";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
@@ -38,7 +32,6 @@ interface Starter {
   label: string;
   detail: string;
   prompt: string;
-  icon: LucideIcon;
   /** Sent to the image studio when this computer has one. */
   image?: { prompt: string };
 }
@@ -46,24 +39,21 @@ interface Starter {
 const STARTERS: readonly Starter[] = [
   {
     label: "Chart quarterly output",
-    detail: "Line chart with supplied Q1 through Q4 figures",
+    detail: "Line chart with supplied Q1–Q4 figures",
     prompt:
       "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW added): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW added): Q1 24, Q2 29, Q3 31, Q4 38.",
-    icon: ChartSplineIcon,
   },
   {
     label: "Build a focus timer",
-    detail: "Single-file HTML countdown with live Workbench preview",
+    detail: "Single-file HTML with live Workbench preview",
     prompt:
       "Build a focus timer app in a single HTML file: a 25 minute countdown with start, pause and reset, a progress ring, and a short break mode. Keep it clean and keyboard friendly.",
-    icon: CodeXmlIcon,
   },
   {
     label: "Draft a thank-you note",
     detail: "Short and direct, in plain prose",
     prompt:
       "Help me write a warm, short thank-you note to a colleague who stayed late to help me finish a project.",
-    icon: PenLineIcon,
   },
   {
     label: "Illustrate a coastal lighthouse",
@@ -75,7 +65,6 @@ const STARTERS: readonly Starter[] = [
       prompt:
         "A sunlit coastal lighthouse on a cliff at golden hour, calm sea, clear sky, warm light, painterly detail",
     },
-    icon: SunIcon,
   },
 ];
 
@@ -93,24 +82,22 @@ function EmptyState({
   installedCount: number;
 }) {
   void imageAvailable;
-  const readiness = installedCount === 1 ? "1 local model ready" : `${installedCount} local models ready`;
+  const readiness = installedCount === 1 ? "1 local model ready." : `${installedCount} local models ready.`;
   return (
-    <div className="relative mx-auto flex w-full max-w-[42rem] flex-1 flex-col justify-center px-6 py-10 narrow:px-4">
+    <div className="relative mx-auto flex w-full max-w-[38rem] flex-1 flex-col justify-center px-6 py-10 narrow:px-4">
       <div className="flex w-full flex-col">
-        <div className="flex items-center gap-2.5">
-          <CloudlessMark className="text-foreground" size={22} variant="glyph" />
-          <h1 className="text-display text-[1.375rem] text-foreground leading-[1.2]">
-            New conversation
-          </h1>
-        </div>
+        <h1 className="text-display text-[1.375rem] text-foreground leading-[1.2]">
+          New conversation
+        </h1>
         <p className="mt-1.5 text-[0.8125rem] text-muted-foreground leading-5 tabular-nums">
-          {readiness}
-          {imageReady ? " · Image studio available" : " · Runs locally with no cloud account"}
+          {readiness} {imageReady ? "Image studio available." : "Everything stays on this computer."}
         </p>
 
-        <ul aria-label="Example prompts" className="mt-6 grid grid-cols-2 gap-2 narrow:grid-cols-1">
+        <ul
+          aria-label="Example prompts"
+          className="mt-6 divide-y divide-border/70 border-border/70 border-y"
+        >
           {STARTERS.map((starter) => {
-            const Icon = starter.icon;
             const detail =
               starter.image && imageReady
                 ? "Painted locally by your image studio"
@@ -118,7 +105,7 @@ function EmptyState({
             return (
               <li className="min-w-0" key={starter.label}>
                 <button
-                  className="group/row flex h-full w-full items-start gap-2.5 rounded-[8px] border border-border bg-muted/45 px-3 py-2.5 text-left outline-none transition-[background-color,border-color,scale] duration-150 ease-snap hover:border-input hover:bg-muted/85 active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
+                  className="group/row flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 rounded-[5px] px-2 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
                   disabled={disabled}
                   onClick={() => {
                     if (starter.image && imageReady) onPick(starter.image.prompt, { mode: "image" });
@@ -126,18 +113,11 @@ function EmptyState({
                   }}
                   type="button"
                 >
-                  <Icon
-                    aria-hidden="true"
-                    className="mt-0.5 size-3.5 shrink-0 text-muted-foreground transition-colors duration-150 group-hover/row:text-foreground"
-                    strokeWidth={1.65}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block font-medium text-[0.8125rem] text-foreground leading-[1.35]">
-                      {starter.label}
-                    </span>
-                    <span className="mt-0.5 block text-pretty text-[0.75rem] text-muted-foreground leading-[1.35]">
-                      {detail}
-                    </span>
+                  <span className="font-medium text-[0.8125rem] text-foreground leading-[1.35]">
+                    {starter.label}
+                  </span>
+                  <span className="text-[0.75rem] text-muted-foreground leading-[1.35] transition-colors duration-150 group-hover/row:text-foreground/80">
+                    {detail}
                   </span>
                 </button>
               </li>

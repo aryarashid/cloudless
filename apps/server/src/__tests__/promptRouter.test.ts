@@ -211,7 +211,7 @@ describe("routePrompt Auto model", () => {
     expect(route("hi there!", { installedModels: smartOnly }).resolvedModelId).toBe("qwen3.8-27b");
   });
 
-  it("prefers installed coding or reasoning specialists automatically for matching intents", () => {
+  it("prefers installed coding or reasoning specialists when in the same capacity class, without downgrading a larger Workstation Smart model", () => {
     const withSpecialists = [...TRIO, installed("devstral-small-2507"), installed("deepseek-r1-8b")];
     expect(route("Build a landing page for my bakery", { installedModels: withSpecialists }).resolvedModelId).toBe(
       "devstral-small-2507",
@@ -220,6 +220,18 @@ describe("routePrompt Auto model", () => {
       "deepseek-r1-8b",
     );
     expect(route("hi there!", { installedModels: withSpecialists }).resolvedModelId).toBe("qwen3.5-2b");
+
+    // On a Workstation machine with Inkling 2 Mini (16.6 GB), installing compact DeepSeek R1 8B (5.0 GB)
+    // must NOT downgrade reasoning prompts away from Inkling 2 Mini.
+    const workstationWithSmallSpecialist = [
+      installed("qwen3.5-2b", "fast"),
+      installed("gpt-oss-20b", "balanced"),
+      installed("inkling-2-mini", "smart"),
+      installed("deepseek-r1-8b"),
+    ];
+    expect(
+      route("Prove that the square root of 2 is irrational", { installedModels: workstationWithSmallSpecialist }).resolvedModelId,
+    ).toBe("inkling-2-mini");
   });
 
   it("uses the trio role over the catalog role", () => {
