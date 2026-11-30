@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { constants as fsConstants, createWriteStream, existsSync, type WriteStream } from "node:fs";
+import { constants as fsConstants, createReadStream, createWriteStream, existsSync, type WriteStream } from "node:fs";
 import {
   access,
   chmod,
@@ -76,7 +76,10 @@ export const IMAGE_MODEL_CATALOG: readonly ImageModelDefinition[] = Object.freez
     sizeBytes: 5_214_561_328,
     hfRepo: "stabilityai/sd-turbo",
     hfFile: "sd_turbo.safetensors",
-    downloadUrl: "https://huggingface.co/stabilityai/sd-turbo/resolve/main/sd_turbo.safetensors",
+    hfRevision: "b261bac6fd2cf515557d5d0707481eafa0485ec2",
+    sha256: "3f067a1b943cf162f2b8f8588f6cf5824bd5b4c7d1d88d87164b9ca123616549",
+    downloadUrl:
+      "https://huggingface.co/stabilityai/sd-turbo/resolve/b261bac6fd2cf515557d5d0707481eafa0485ec2/sd_turbo.safetensors",
     steps: 4,
     cfgScale: 1.0,
     defaultWidth: 512,
@@ -91,8 +94,10 @@ export const IMAGE_MODEL_CATALOG: readonly ImageModelDefinition[] = Object.freez
     sizeBytes: 6_938_081_905,
     hfRepo: "stabilityai/sdxl-turbo",
     hfFile: "sd_xl_turbo_1.0_fp16.safetensors",
+    hfRevision: "71153311d3dbb46851df1931d3ca6e939de83304",
+    sha256: "e869ac7d6942cb327d68d5ed83a40447aadf20e0c3358d98b2cc9e270db0da26",
     downloadUrl:
-      "https://huggingface.co/stabilityai/sdxl-turbo/resolve/main/sd_xl_turbo_1.0_fp16.safetensors",
+      "https://huggingface.co/stabilityai/sdxl-turbo/resolve/71153311d3dbb46851df1931d3ca6e939de83304/sd_xl_turbo_1.0_fp16.safetensors",
     steps: 4,
     cfgScale: 1.0,
     defaultWidth: 768,
@@ -900,12 +905,14 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     };
     this.update(state, { status: "queued", error: null, speedBytesPerSec: 0, etaSeconds: null });
 
+    const reservationId = `image:${definition.id}`;
     try {
       await mkdir(this.paths.imageModelsDir, { recursive: true });
       const remaining = Math.max(0, definition.sizeBytes - (await fileSize(partPath)));
       if (this.storageManager) {
-        const space = await this.storageManager.ensureSpaceForDownload(remaining + DISK_SAFETY_BYTES, {
+        const space = await this.storageManager.ensureSpaceForDownload(remaining, {
           protectedModelIds: new Set([definition.id]),
+          reservationId,
         });
         if (!space.ok) {
           throw new FatalDownloadError(
@@ -970,6 +977,8 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         error: message,
       });
       throw new Error(message);
+    } finally {
+      this.storageManager?.releaseDownloadBytes?.(reservationId);
     }
   }
 
@@ -1072,6 +1081,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
             speed = speed === 0 ? instant : speed * 0.7 + instant * 0.3;
             windowStart = now;
             windowBytes = 0;
+            this.storageManager?.reserveDownloadBytes?.(`image:${definition.id}`, Math.max(0, total - downloaded));
           }
           const progress = partialProgress(downloaded, total);
           this.update(
@@ -1123,6 +1133,13 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     if (size !== state.definition.sizeBytes || !(await verifySafetensorsHeader(partPath))) {
       await rm(partPath, { force: true });
       throw new FatalDownloadError("The downloaded file isn't a valid image model. Please try again.");
+    }
+    if (state.definition.sha256) {
+      const actual = await sha256File(partPath, signal);
+      if (actual !== state.definition.sha256.toLowerCase()) {
+        await rm(partPath, { force: true });
+        throw new FatalDownloadError("The downloaded image model failed its integrity check (SHA-256 mismatch). Please try again.");
+      }
     }
     if (signal.aborted) throw abortError("Download stopped");
     await rename(partPath, finalPath);
@@ -1729,4 +1746,20 @@ async function listFilesDeep(dir: string, depth = 3): Promise<string[]> {
     else if (entry.isDirectory() && depth > 0) out.push(...(await listFilesDeep(full, depth - 1)));
   }
   return out;
+}
+
+async function sha256File(filePath: string, signal?: AbortSignal): Promise<string> {
+  const hash = createHash("sha256");
+  const stream = createReadStream(filePath);
+  const onAbort = () => stream.destroy(abortError("Download stopped"));
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    for await (const chunk of stream) {
+      if (signal?.aborted) throw abortError("Download stopped");
+      hash.update(chunk as Buffer);
+    }
+    return hash.digest("hex");
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
 }

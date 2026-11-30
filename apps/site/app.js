@@ -166,7 +166,18 @@ function setupDownload() {
       return { kind: "mac-unknown", label: "Download for Mac", detail: "Apple Silicon or Intel" };
     }
     if (/Win/i.test(platform)) return { kind: "win", label: "Download for Windows", detail: "Windows" };
-    if (/Linux/i.test(platform)) return { kind: "linux", label: "Download for Linux", detail: "Linux" };
+    if (/Linux/i.test(platform)) {
+      let arch = "unknown";
+      try {
+        const data = await navigator.userAgentData?.getHighEntropyValues?.(["architecture"]);
+        if (data?.architecture === "arm") arch = "arm64";
+        else if (data?.architecture === "x86") arch = "x64";
+      } catch { /* Firefox omits userAgentData */ }
+      if (arch === "arm64" || /aarch64|arm64/i.test(navigator.userAgent)) {
+        return { kind: "linux-arm", label: "View Linux releases", detail: "Linux (x86_64 AppImage)" };
+      }
+      return { kind: "linux", label: "Download for Linux", detail: "Linux (x86_64)" };
+    }
     return { kind: "other", label: "Get Cloudless for desktop", detail: "Desktop app" };
   }
 
@@ -182,7 +193,8 @@ function setupDownload() {
   }
 
   detectTarget().then(async target => {
-    link.href = target.kind === "mac-unknown" ? "#releases" : releasesPage;
+    const jumpToPlatforms = target.kind === "mac-unknown" || target.kind === "linux-arm";
+    link.href = jumpToPlatforms ? "#releases" : releasesPage;
     labelEl.textContent = target.label;
     platformEl.textContent = target.detail;
 
@@ -195,7 +207,7 @@ function setupDownload() {
       const releaseUrl = safeReleaseUrl(release.html_url);
       if (tag) versionEl.textContent = tag;
 
-      if (target.kind !== "mac-unknown") {
+      if (!jumpToPlatforms) {
         const primary = findAsset(assets, target.kind);
         const primaryUrl = safeDownloadUrl(primary?.browser_download_url);
         if (primaryUrl) {

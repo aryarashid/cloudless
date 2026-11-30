@@ -74,6 +74,8 @@ export interface ModelDefinition {
   sizeBytes: number;
   hfRepo: string;
   hfFile: string;
+  hfRevision?: string;
+  sha256?: string;
   downloadUrl: string;
   quantization: string;
 }
@@ -104,6 +106,8 @@ export interface ImageModelDefinition {
   sizeBytes: number;
   hfRepo: string;
   hfFile: string;
+  hfRevision?: string;
+  sha256?: string;
   downloadUrl: string;
   steps: number;
   cfgScale: number;

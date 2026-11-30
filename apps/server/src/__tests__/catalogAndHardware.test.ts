@@ -105,7 +105,9 @@ describe("model catalog", () => {
     for (const model of MODEL_CATALOG) {
       const url = new URL(model.downloadUrl);
       expect(url.origin, model.id).toBe("https://huggingface.co");
-      expect(decodeURIComponent(url.pathname)).toBe(`/${model.hfRepo}/resolve/main/${model.hfFile}`);
+      expect(model.hfRevision, model.id).toMatch(/^[a-f0-9]{40}$/);
+      expect(model.sha256, model.id).toMatch(/^[a-f0-9]{64}$/);
+      expect(decodeURIComponent(url.pathname)).toBe(`/${model.hfRepo}/resolve/${model.hfRevision}/${model.hfFile}`);
       expect(model.hfFile).toMatch(/\.gguf$/i);
       expect(Number.isSafeInteger(model.sizeBytes)).toBe(true);
       expect(model.sizeBytes).toBeGreaterThan(0);

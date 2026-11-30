@@ -69,9 +69,9 @@ export function CloudlessMark({
         x="4.5"
         y="4.5"
       />
-      <path d="M9.5 21.5a6.5 6.5 0 0 1 13 0" stroke={stroke} strokeLinecap="round" strokeWidth={strokeWidth} />
-      <path d="M4.5 21.5h23" stroke={stroke} strokeWidth={strokeWidth} />
-      <circle cx="16" cy="10.25" fill={zenithFill} r={compact ? 1.85 : 2} />
+      <path d="M4.5 18.75Q16 12.25 27.5 18.75" stroke={stroke} strokeWidth={strokeWidth} />
+      <path d="M4.5 21.75h23" stroke={stroke} strokeWidth={strokeWidth} />
+      <circle cx="20.25" cy="10.25" fill={zenithFill} r={compact ? 1.8 : 1.95} />
     </svg>
   );
 }

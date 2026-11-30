@@ -1099,6 +1099,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     let tokenCount = 0;
     let serverTps: number | null = null;
     let aborted = false;
+    let finishReason: string | null = null;
 
     const finish = (): StreamCompletionResult => {
       const end = Date.now();
@@ -1115,6 +1116,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           reasoningStart !== null && reasoningEnd !== null ? reasoningEnd - reasoningStart : null,
         tokensPerSecond: tokensPerSecond !== null ? Math.round(tokensPerSecond * 10) / 10 : null,
         aborted,
+        ...(finishReason ? { finishReason } : {}),
       };
     };
 
@@ -1220,7 +1222,10 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           const tps = parsed.timings?.predicted_per_second;
           if (typeof tps === "number" && Number.isFinite(tps) && tps > 0) serverTps = tps;
           const choice = parsed.choices?.[0];
-          if (choice?.finish_reason) sawFinish = true;
+          if (choice?.finish_reason) {
+            sawFinish = true;
+            finishReason = choice.finish_reason;
+          }
           const delta = choice?.delta;
           if (!delta) continue;
           const reasoningDelta = delta.reasoning_content ?? delta.reasoning;

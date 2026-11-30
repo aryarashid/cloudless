@@ -43,7 +43,8 @@ export function VisualFrame({
   latestTheme.current = theme;
   const [height, setHeight] = useState(STARTING_HEIGHT);
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
-  const [fallbackSrcDoc, setFallbackSrcDoc] = useState<string | null>(null);
+  const [frameError, setFrameError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   // Built once per piece of code. A theme change is sent to the running page, not rebuilt into a
   // new one, so a chart keeps its state and never flashes when the app goes dark.
@@ -58,7 +59,7 @@ export function VisualFrame({
     const controller = new AbortController();
     let active = true;
     setFrameSrc(null);
-    setFallbackSrcDoc(null);
+    setFrameError(null);
     void fetch(resolveApiUrl("/api/visual-frame"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -66,23 +67,29 @@ export function VisualFrame({
       signal: controller.signal,
     })
       .then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) {
+          const detail = await response
+            .json()
+            .then((body: { error?: unknown }) => (typeof body.error === "string" ? body.error : null))
+            .catch(() => null);
+          throw new Error(detail || `Preview server returned HTTP ${response.status}.`);
+        }
         const payload = (await response.json()) as { url?: unknown };
         if (typeof payload.url !== "string" || !payload.url.startsWith("/visual-frame/")) {
           throw new Error("Invalid visual frame URL.");
         }
         if (active) setFrameSrc(resolveApiUrl(payload.url));
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!active || controller.signal.aborted) return;
-        // Fallback for offline/unit environments where the local API server is not running.
-        setFallbackSrcDoc(documentHtml);
+        const message = error instanceof Error && error.message ? error.message : "Could not load the live preview.";
+        setFrameError(message);
       });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [documentHtml]);
+  }, [documentHtml, attempt]);
 
   const postTheme = useCallback(() => {
     const next = latestTheme.current;
@@ -110,6 +117,31 @@ export function VisualFrame({
     return () => window.removeEventListener("message", onMessage);
   }, [fit, postTheme]);
 
+  if (frameError) {
+    return (
+      <div
+        className={cn(
+          "flex w-full flex-col items-center justify-center gap-2.5 bg-card px-6 py-8 text-center",
+          fit === "fill" ? "h-full" : "min-h-[10rem]",
+          className,
+        )}
+        role="alert"
+      >
+        <p className="font-medium text-foreground text-sm">Couldn't load the live preview</p>
+        <p className="max-w-sm text-pretty text-muted-foreground text-xs leading-relaxed">
+          {frameError} Switch to Code above to inspect or download the source.
+        </p>
+        <button
+          className="mt-1 inline-flex h-7 items-center rounded-lg border bg-background px-2.5 font-medium text-foreground text-xs transition-colors hover:bg-accent active:scale-[0.96]"
+          onClick={() => setAttempt((count) => count + 1)}
+          type="button"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
+
   return (
     <iframe
       className={cn(
@@ -121,7 +153,6 @@ export function VisualFrame({
       referrerPolicy="no-referrer"
       sandbox="allow-scripts"
       src={frameSrc ?? undefined}
-      srcDoc={frameSrc ? undefined : (fallbackSrcDoc ?? undefined)}
       style={fit === "content" ? { height } : undefined}
       title={title}
     />

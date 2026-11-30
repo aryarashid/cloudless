@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { constants as fsConstants, createWriteStream, existsSync, type WriteStream } from "node:fs";
-import { access, mkdir, rename, rm, stat } from "node:fs/promises";
+import { access, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -379,118 +379,127 @@ export class MlxRuntime extends EventEmitter {
     if (!repo) throw new Error("This model has no Apple MLX build.");
     const mlxCacheDir = path.join(this.paths.dataDir, "mlx-cache");
     const mlxRepoCacheDir = path.join(mlxCacheDir, "hub", `models--${repo.replace(/\//g, "--")}`);
-    if (this.storageManager && !existsSync(mlxRepoCacheDir)) {
+    const reservationId = `mlx:${modelId}`;
+    let reservedMlx = false;
+    if (this.storageManager) {
       const estimatedBytes = getModelDefinition(modelId)?.sizeBytes ?? 0;
-      if (estimatedBytes > 0) {
-        const space = await this.storageManager.ensureSpaceForDownload(estimatedBytes, {
+      const cachedBytes = await directoryBytes(mlxRepoCacheDir);
+      const remainingMlx = Math.max(0, estimatedBytes - cachedBytes);
+      if (remainingMlx > 0) {
+        const space = await this.storageManager.ensureSpaceForDownload(remainingMlx, {
           protectedModelIds: new Set([modelId]),
-          reservationId: `mlx:${modelId}`,
+          reservationId,
         });
         if (!space.ok) {
           throw new Error(space.message ?? "Not enough storage budget to cache Apple MLX weights.");
         }
+        reservedMlx = true;
       }
     }
-    if (!this.detection.available) await this.detectMlx();
-    const command = this.detection.command;
-    if (!command) throw new Error("Apple MLX isn't installed.");
-
-    await this.stopServer();
-    this.setModelState(null, modelId);
-
-    let port: number;
     try {
-      port = await getFreePort();
-      assertNotStopped();
-    } catch (error) {
-      this.setModelState(null, null);
-      throw error;
-    }
-    const maxTokens = effectiveContextLength(contextLength, this.hardware.tier);
-    const args = [
-      ...command.args,
-      "--model",
-      repo,
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--allowed-origins",
-      NO_BROWSER_ORIGIN,
-      // The server default is 512, which would cut answers short.
-      "--max-tokens",
-      String(maxTokens),
-    ];
+      if (!this.detection.available) await this.detectMlx();
+      const command = this.detection.command;
+      if (!command) throw new Error("Apple MLX isn't installed.");
 
-    this.stderrTail = "";
-    await this.openLog();
-    this.writeLog(`\n[${new Date().toISOString()}] starting ${command.cmd} mlx_lm.server ${repo} :${port}\n`);
+      await this.stopServer();
+      this.setModelState(null, modelId);
 
-    let child: ChildProcess;
-    try {
-      await mkdir(mlxCacheDir, { recursive: true });
-      assertNotStopped();
-      child = spawn(command.cmd, args, {
-        stdio: ["ignore", "pipe", "pipe"],
-        env: {
-          ...process.env,
-          PYTHONUNBUFFERED: "1",
-          HF_HUB_DISABLE_TELEMETRY: "1",
-          HF_HOME: mlxCacheDir,
-        },
-      });
-    } catch (error) {
-      this.setModelState(null, null);
-      throw error;
-    }
-    const server: MlxServer = { child, port, modelId, repo, exited: false };
-    this.server = server;
-    this.installExitHook();
+      let port: number;
+      try {
+        port = await getFreePort();
+        assertNotStopped();
+      } catch (error) {
+        this.setModelState(null, null);
+        throw error;
+      }
+      const maxTokens = effectiveContextLength(contextLength, this.hardware.tier);
+      const args = [
+        ...command.args,
+        "--model",
+        repo,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        String(port),
+        "--allowed-origins",
+        NO_BROWSER_ORIGIN,
+        // The server default is 512, which would cut answers short.
+        "--max-tokens",
+        String(maxTokens),
+      ];
 
-    const onOutput = (data: Buffer) => {
-      const text = data.toString("utf8");
-      this.writeLog(text);
-      this.stderrTail = (this.stderrTail + text).slice(-4000);
-    };
-    child.stdout?.on("data", onOutput);
-    child.stderr?.on("data", onOutput);
+      this.stderrTail = "";
+      await this.openLog();
+      this.writeLog(`\n[${new Date().toISOString()}] starting ${command.cmd} mlx_lm.server ${repo} :${port}\n`);
 
-    const exited = new Promise<never>((_, reject) => {
-      const fail = (detail: string) => {
-        server.exited = true;
-        reject(new Error(detail));
+      let child: ChildProcess;
+      try {
+        await mkdir(mlxCacheDir, { recursive: true });
+        assertNotStopped();
+        child = spawn(command.cmd, args, {
+          stdio: ["ignore", "pipe", "pipe"],
+          env: {
+            ...process.env,
+            PYTHONUNBUFFERED: "1",
+            HF_HUB_DISABLE_TELEMETRY: "1",
+            HF_HOME: mlxCacheDir,
+          },
+        });
+      } catch (error) {
+        this.setModelState(null, null);
+        throw error;
+      }
+      const server: MlxServer = { child, port, modelId, repo, exited: false };
+      this.server = server;
+      this.installExitHook();
+
+      const onOutput = (data: Buffer) => {
+        const text = data.toString("utf8");
+        this.writeLog(text);
+        this.stderrTail = (this.stderrTail + text).slice(-4000);
       };
-      child.once("error", (error) => fail(`Couldn't start Apple MLX: ${error.message}`));
-      child.once("exit", (code, signal) => {
-        server.exited = true;
-        const unexpected = this.server === server;
-        if (unexpected) {
-          this.server = null;
-          if (this.activeModelId === modelId || this.loadingModelId === modelId) this.setModelState(null, null);
-        }
-        this.emit("server_exit", { modelId, code, signal, unexpected });
-        fail(`Apple MLX stopped while loading (${signal ?? `code ${code}`}). ${lastLines(this.stderrTail)}`);
-      });
-    });
-    exited.catch(() => undefined);
+      child.stdout?.on("data", onOutput);
+      child.stderr?.on("data", onOutput);
 
-    const loadAbort = new AbortController();
-    const waitSignal = signal ? AbortSignal.any([loadAbort.signal, signal]) : loadAbort.signal;
-    try {
-      await Promise.race([this.waitForHealth(port, waitSignal), exited]);
-      assertNotStopped();
-      // Weights load (and download, the first time) on the first request.
-      await Promise.race([this.warmUp(port, waitSignal), exited]);
-      assertNotStopped();
-    } catch (error) {
-      if (this.server === server) await this.stopServer();
-      this.setModelState(null, null);
-      if (signal?.aborted) throw abortError();
-      throw error;
+      const exited = new Promise<never>((_, reject) => {
+        const fail = (detail: string) => {
+          server.exited = true;
+          reject(new Error(detail));
+        };
+        child.once("error", (error) => fail(`Couldn't start Apple MLX: ${error.message}`));
+        child.once("exit", (code, signal) => {
+          server.exited = true;
+          const unexpected = this.server === server;
+          if (unexpected) {
+            this.server = null;
+            if (this.activeModelId === modelId || this.loadingModelId === modelId) this.setModelState(null, null);
+          }
+          this.emit("server_exit", { modelId, code, signal, unexpected });
+          fail(`Apple MLX stopped while loading (${signal ?? `code ${code}`}). ${lastLines(this.stderrTail)}`);
+        });
+      });
+      exited.catch(() => undefined);
+
+      const loadAbort = new AbortController();
+      const waitSignal = signal ? AbortSignal.any([loadAbort.signal, signal]) : loadAbort.signal;
+      try {
+        await Promise.race([this.waitForHealth(port, waitSignal), exited]);
+        assertNotStopped();
+        // Weights load (and download, the first time) on the first request.
+        await Promise.race([this.warmUp(port, waitSignal), exited]);
+        assertNotStopped();
+      } catch (error) {
+        if (this.server === server) await this.stopServer();
+        this.setModelState(null, null);
+        if (signal?.aborted) throw abortError();
+        throw error;
+      } finally {
+        loadAbort.abort();
+      }
+      this.setModelState(modelId, null);
     } finally {
-      loadAbort.abort();
+      if (reservedMlx) this.storageManager?.releaseDownloadBytes?.(reservationId);
     }
-    this.setModelState(modelId, null);
   }
 
   private async waitForHealth(port: number, signal: AbortSignal): Promise<void> {
@@ -558,6 +567,7 @@ export class MlxRuntime extends EventEmitter {
     let tokenCount = 0;
     let completionTokens: number | null = null;
     let aborted = false;
+    let finishReason: string | null = null;
 
     const finish = (): StreamCompletionResult => {
       const end = Date.now();
@@ -575,6 +585,7 @@ export class MlxRuntime extends EventEmitter {
           reasoningStart !== null && reasoningEnd !== null ? reasoningEnd - reasoningStart : null,
         tokensPerSecond: tokensPerSecond !== null ? Math.round(tokensPerSecond * 10) / 10 : null,
         aborted,
+        ...(finishReason ? { finishReason } : {}),
       };
     };
 
@@ -673,7 +684,10 @@ export class MlxRuntime extends EventEmitter {
           const usageTokens = parsed.usage?.completion_tokens;
           if (typeof usageTokens === "number" && usageTokens > 0) completionTokens = usageTokens;
           const choice = parsed.choices?.[0];
-          if (choice?.finish_reason) sawFinish = true;
+          if (choice?.finish_reason) {
+            sawFinish = true;
+            finishReason = choice.finish_reason;
+          }
           const delta = choice?.delta;
           if (!delta) continue;
           const reasoningDelta = delta.reasoning ?? delta.reasoning_content;
@@ -909,4 +923,21 @@ function runCancellable(
       else reject(new Error(`${path.basename(cmd)} ${args[0]} failed (${exitSignal ?? `code ${code}`}): ${lastLines(tail, 2)}`));
     });
   });
+}
+
+async function directoryBytes(dir: string, depth = 6): Promise<number> {
+  if (depth < 0) return 0;
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) total += await directoryBytes(full, depth - 1);
+    else if (entry.isFile()) total += await stat(full).then((s) => s.size, () => 0);
+  }
+  return total;
 }

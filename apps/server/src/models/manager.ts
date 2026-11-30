@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { createWriteStream, rmSync } from "node:fs";
+import { createReadStream, createWriteStream, rmSync } from "node:fs";
 import { mkdir, open, readdir, rename, rm, stat, truncate, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -543,11 +544,11 @@ export class ModelManager extends EventEmitter implements IModelManager {
       }
     };
     try {
-      armStall();
       let offset = await fileSize(partPath);
       const estimatedRemaining = Math.max(0, definition.sizeBytes - offset);
       // Enforce storage budget and disk headroom before opening any remote download connection.
       await checkSpace(estimatedRemaining);
+      armStall();
 
       const headers: Record<string, string> = { "User-Agent": USER_AGENT };
       if (offset > 0) headers.Range = `bytes=${offset}-`;
@@ -600,12 +601,14 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
       const remaining = Math.max(0, totalBytes - offset);
       if (remaining > estimatedRemaining) {
+        clearTimeout(stallTimer);
         try {
           await checkSpace(remaining);
         } catch (error) {
           await response.body.cancel().catch(() => undefined);
           throw error;
         }
+        armStall();
       } else {
         this.storageManager?.reserveDownloadBytes?.(reservationId, remaining);
       }
@@ -636,7 +639,10 @@ export class ModelManager extends EventEmitter implements IModelManager {
             windowStart = now;
             windowBytes = 0;
           }
-          const left = total - downloaded;
+          const left = Math.max(0, total - downloaded);
+          if (elapsed >= 500) {
+            this.storageManager?.reserveDownloadBytes?.(reservationId, left);
+          }
           this.update(
             state,
             {
@@ -705,6 +711,15 @@ export class ModelManager extends EventEmitter implements IModelManager {
         "The downloaded file isn't a valid model. Please try the download again.",
       );
     }
+    if (state.definition.sha256) {
+      const actual = await sha256File(partPath, signal);
+      if (actual !== state.definition.sha256.toLowerCase()) {
+        await rm(partPath, { force: true });
+        throw new FatalDownloadError(
+          "The downloaded model failed its integrity check (SHA-256 mismatch). Please try again.",
+        );
+      }
+    }
     if (signal.aborted) throw new DownloadCancelled();
     await rename(partPath, finalPath);
   }
@@ -735,5 +750,21 @@ function friendlyError(message: string): string {
     return "Couldn't reach the download server. Check your internet connection and try again.";
   }
   return message;
+}
+
+async function sha256File(filePath: string, signal?: AbortSignal): Promise<string> {
+  const hash = createHash("sha256");
+  const stream = createReadStream(filePath);
+  const onAbort = () => stream.destroy(new DownloadCancelled());
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try {
+    for await (const chunk of stream) {
+      if (signal?.aborted) throw new DownloadCancelled();
+      hash.update(chunk as Buffer);
+    }
+    return hash.digest("hex");
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 

@@ -48,6 +48,7 @@ describe("buildFrameDocument", () => {
     );
     expect(page.match(/Content-Security-Policy/g)).toHaveLength(1);
     expect(page).not.toContain("evil.example");
+    expect(page).not.toContain("<base");
     expect(page).toContain("<style>.x{}</style>");
     expect(page).toContain('<body class="app">');
     expect(page).toContain('FIT="fill"');

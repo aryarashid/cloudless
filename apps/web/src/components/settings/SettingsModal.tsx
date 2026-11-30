@@ -92,7 +92,7 @@ const TABS: readonly { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "models", label: "Models", icon: LayersIcon },
   { id: "storage", label: "Storage", icon: HardDriveIcon },
   { id: "appearance", label: "Appearance", icon: PaletteIcon },
-  { id: "computer", label: "This Computer", icon: LaptopIcon },
+  { id: "computer", label: "This computer", icon: LaptopIcon },
 ];
 
 // ─────────────────────────────── Shared pieces ───────────────────────────────

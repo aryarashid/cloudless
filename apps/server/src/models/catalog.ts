@@ -7,6 +7,10 @@ const ROLE_LABELS: Record<ModelRole, string> = {
 };
 
 type CatalogSeed = Omit<ModelDefinition, "downloadUrl" | "roleLabel" | "quantization"> & {
+  /** Immutable Hugging Face commit SHA. */
+  hfRevision: string;
+  /** Expected lowercase SHA-256 hex digest of the GGUF file. */
+  sha256: string;
   /** Defaults to Q4_K_M. */
   quantization?: string;
 };
@@ -16,16 +20,16 @@ function define(seed: CatalogSeed): ModelDefinition {
     ...seed,
     roleLabel: ROLE_LABELS[seed.role],
     quantization: seed.quantization ?? "Q4_K_M",
-    downloadUrl: `https://huggingface.co/${seed.hfRepo}/resolve/main/${seed.hfFile}`,
+    downloadUrl: `https://huggingface.co/${seed.hfRepo}/resolve/${seed.hfRevision}/${seed.hfFile}`,
   };
 }
 
 /**
- * Qwen 3.5 and Gemma 4, Q4_K_M GGUF builds from unsloth. Every URL and byte
- * size was checked live on Hugging Face (2026-11-29). Qwen 3.5 was also run on
- * the bundled llama-server (build 12849): it loads, streams, and honors
- * `chat_template_kwargs.enable_thinking`. `contextLength` is the model's native
- * window; llamaRuntime caps it per hardware tier.
+ * Qwen 3.5 and Gemma 4, Q4_K_M GGUF builds from unsloth. Every commit SHA, byte
+ * size, and LFS SHA-256 digest was verified live on Hugging Face (2026-11-29).
+ * Qwen 3.5 was also run on the bundled llama-server (build 12849): it loads,
+ * streams, and honors `chat_template_kwargs.enable_thinking`. `contextLength` is
+ * the model's native window; llamaRuntime caps it per hardware tier.
  */
 export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   define({
@@ -45,6 +49,8 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sizeBytes: 532517120,
     hfRepo: "unsloth/Qwen3.5-0.8B-GGUF",
     hfFile: "Qwen3.5-0.8B-Q4_K_M.gguf",
+    hfRevision: "6ab461498e2023f6e3c1baea90a8f0fe38ab64d0",
+    sha256: "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
   }),
   define({
     id: "qwen3.5-2b",
@@ -63,6 +69,8 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sizeBytes: 1280835840,
     hfRepo: "unsloth/Qwen3.5-2B-GGUF",
     hfFile: "Qwen3.5-2B-Q4_K_M.gguf",
+    hfRevision: "f6d5376be1edb4d416d56da11e5397a961aca8ae",
+    sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
   }),
   define({
     id: "gemma4-e2b",
@@ -81,6 +89,8 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sizeBytes: 3106738272,
     hfRepo: "unsloth/gemma-4-E2B-it-GGUF",
     hfFile: "gemma-4-E2B-it-Q4_K_M.gguf",
+    hfRevision: "0314792d7f1f7e229411f620751375812bb9faf2",
+    sha256: "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8",
   }),
   define({
     id: "qwen3.5-4b",
@@ -99,6 +109,8 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sizeBytes: 2740937888,
     hfRepo: "unsloth/Qwen3.5-4B-GGUF",
     hfFile: "Qwen3.5-4B-Q4_K_M.gguf",
+    hfRevision: "e87f176479d0855a907a41277aca2f8ee7a09523",
+    sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
   }),
   define({
     id: "gemma4-e4b",
@@ -117,6 +129,8 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sizeBytes: 4977171584,
     hfRepo: "unsloth/gemma-4-E4B-it-GGUF",
     hfFile: "gemma-4-E4B-it-Q4_K_M.gguf",
+    hfRevision: "bfc15c382204943c3a8fff0c750b94ae2364d7a3",
+    sha256: "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
   }),
   define({
     id: "qwen3.5-9b",
@@ -135,6 +149,8 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sizeBytes: 5680522464,
     hfRepo: "unsloth/Qwen3.5-9B-GGUF",
     hfFile: "Qwen3.5-9B-Q4_K_M.gguf",
+    hfRevision: "3885219b6810b007914f3a7950a8d1b469d598a5",
+    sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
   }),
   define({
     id: "gemma4-26b-a4b",
@@ -153,6 +169,8 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sizeBytes: 16947541728,
     hfRepo: "unsloth/gemma-4-26B-A4B-it-GGUF",
     hfFile: "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+    hfRevision: "c099eb48e663fd284577b04978a94ffccb261841",
+    sha256: "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
     quantization: "UD-Q4_K_M",
   }),
   define({
@@ -172,6 +190,8 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sizeBytes: 16740812704,
     hfRepo: "unsloth/Qwen3.5-27B-GGUF",
     hfFile: "Qwen3.5-27B-Q4_K_M.gguf",
+    hfRevision: "3221f178a6b842d04f1fb42f1c413534adcc0a6a",
+    sha256: "84b5f7f112156d63836a01a69dc3f11a6ba63b10a23b8ca7a7efaf52d5a2d806",
   }),
   define({
     id: "gemma4-31b",
@@ -190,6 +210,8 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sizeBytes: 18323733440,
     hfRepo: "unsloth/gemma-4-31B-it-GGUF",
     hfFile: "gemma-4-31B-it-Q4_K_M.gguf",
+    hfRevision: "c1ac76e99d5513b141e8adde7288b85c3f9c32ec",
+    sha256: "38bd64c852c4b460434cc7162fa9bdcf242faf86502581a754cb72956bb17f84",
   }),
   define({
     id: "qwen3.5-35b-a3b",
@@ -208,6 +230,8 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sizeBytes: 22016023168,
     hfRepo: "unsloth/Qwen3.5-35B-A3B-GGUF",
     hfFile: "Qwen3.5-35B-A3B-Q4_K_M.gguf",
+    hfRevision: "bc014a17be43adabd7066b7a86075ff935c6a4e2",
+    sha256: "3b46d1066bc91cc2d613e3bc22ce691dd77e6f0d33c9060690d24ce6de494375",
   }),
 ]);
 

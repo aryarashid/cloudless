@@ -51,6 +51,7 @@ export interface StreamCompletionResult {
   reasoningDurationMs: number | null;
   tokensPerSecond: number | null;
   aborted: boolean;
+  finishReason?: string | null;
 }
 
 export interface ImageGenerationOptions {

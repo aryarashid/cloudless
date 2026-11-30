@@ -107,7 +107,7 @@ const PLAN_ASK = /\b(?:schedule|itinerary|plan|seating|roster|timetable|allocate
 const WRITING_VERB_SRC =
   String.raw`\b(?:write|draft|rewrite|re-write|compose|summari[sz]e|proofread|polish|edit|reword|rephrase|shorten|tighten|translate|respond\s+to|reply\s+to|help\s+me\s+(?:write|word|say))\b`;
 const WRITING_OBJECT_SRC =
-  String.raw`\b(?:e-?mails?|notes?|letters?|essays?|bios?|biography|cover\s+letters?|messages?|texts?|posts?|tweets?|captions?|toasts?|speech(?:es)?|poems?|stor(?:y|ies)|paragraphs?|summar(?:y|ies)|replies|reply|response|thank[-\s]?you|apology|invitations?|announcements?|resumes?|cv|linkedin|newsletter|blog|article|eulogy|card|wishes|review|statement|proposal|memo|outline)\b`;
+  String.raw`\b(?:e-?mails?|notes?|letters?|essays?|bios?|biography|cover\s+letters?|messages?|texts?|posts?|tweets?|captions?|toasts?|speech(?:es)?|poems?|stor(?:y|ies)|paragraphs?|summar(?:y|ies)|replies|reply|response|thank[-\s]?you|apology|invitations?|announcements?|resumes?|cv|linkedin|newsletter|blog|article|eulogy|card|wishes|review|statement|proposal|memo|outline|readme|changelog|documentation|docs?)\b`;
 /** A verb followed within five words by its object: "write a short thank-you note". */
 const near = (verb: string, object: string) => new RegExp(`${verb}\\s+(?:[\\w'’-]+\\s+){0,5}?${object}`);
 const CODE_ASK = near(CODE_VERB_SRC, CODE_OBJECT_SRC);
@@ -124,7 +124,7 @@ const STYLE_ADJECTIVE_SRC =
 const CHART_OBJECT_NOUN_SRC =
   String.raw`(?:title|subtitle|labels?|bars?|lines?|colors?|colours?|legend|axis|axes|chart|graph|plot|series|unit|units|takeaway|point|points|data|values?|columns?|rows?|slices?|metrics?|gridlines?|tooltip|scale)`;
 const NON_CHART_SERIES_OBJECT =
-  /\b(?:context|background|explanation|details?|sources?|notes?|e-?mails?|letters?|messages?|thank[-\s]?you|meetings?|dinners?|lunch|breakfast|guests?|people|friends?|family|appointments?|schedule|sleep|prose|paragraph|summary|essay|story|poem)\b/;
+  /\b(?:context|background|explanation|details?|sources?|notes?|e-?mails?|letters?|messages?|thank[-\s]?you|meetings?|dinners?|lunch|breakfast|guests?|people|friends?|family|appointments?|schedule|sleep|prose|paragraph|summary|essay|story|poem|button|buttons|header|footer|nav|sidebar|modal|dialog|drawer|input|form|slider|toggle|mic|theme|dark\s+mode|light\s+mode|shortcuts?|hotkeys?|readme|changelog|documentation)\b/;
 const CHART_FOLLOW_UP = new RegExp(
   [
     // Explicit format/type conversion: "switch it to a bar chart", "make it a stacked horizontal bar"
@@ -220,10 +220,11 @@ function classify(input: RoutePromptInput): Classification {
     return { intent: "coding", complexity: complex ? "complex" : "simple" };
   }
 
-  // An explicit writing job (email, note, essay...) wins over analytical words in it.
+  // An explicit writing job (email, note, essay, README...) wins over analytical words in it.
   if (writingAsk !== null || TONE_EDIT.test(lower)) {
     const short = raw.length <= 160 && !input.hasAttachments;
-    return { intent: "writing", complexity: short ? "simple" : "complex" };
+    const isCodeDocFollowUp = Boolean(input.previousAssistantHadCode) && /\b(?:readme|changelog|documentation|docs?)\b/.test(lower);
+    return { intent: "writing", complexity: short ? "simple" : "complex", ...(isCodeDocFollowUp ? { isFollowUp: true } : {}) };
   }
 
   const constraintCount = PLAN_ASK.test(lower) ? (lower.match(PLAN_CONSTRAINT)?.length ?? 0) : 0;
@@ -241,14 +242,22 @@ function classify(input: RoutePromptInput): Classification {
       return { intent: "coding", complexity: "complex", isFollowUp: true };
     }
   }
-  // Allow "Why isn't the reset button working?" after a code reply to stay in coding.
+  // Allow targeted code-debugging and code-inspection questions ("Why isn't the reset button working?", "What does line 12 do?")
+  // after a code reply to stay in coding, without hijacking everyday questions like "Why is the train running late?".
+  const CODE_DEBUG_SUBJECT =
+    /\b(?:why\s+(?:isn't|doesn't|won't|aren't|don't|did|is)\s+(?:it|this|that|the\s+(?:[\w-]+\s+)?(?:button|reset|pause|start|stop|timer|countdown|input|form|modal|header|footer|nav|sidebar|layout|theme|script|function|method|class|component|code|page|app|style|css|html|file|endpoint|route|query|state|handler|loop|tab|slider|toggle|preview|chart)))\b/;
+  const CODE_INSPECT_QUESTION =
+    /\b(?:line\s+\d+|lines?\s+\d+\s*[-–to]+\s*\d+|(?:this|that|the)\s+(?:function|method|class|block|loop|snippet|code|file|component|regex|query|css|style|script|handler|hook|props|state|variable))\b/;
   if (
     trimmed.length <= 180 &&
     input.previousAssistantHadCode &&
-    /\b(?:why\s+(?:isn't|doesn't|won't|aren't|don't|did|is)\s+(?:it|this|that|the\s+\w+))\b/.test(lower) &&
+    CODE_DEBUG_SUBJECT.test(lower) &&
     /\b(?:working|work|compile|compiling|run|running|render|rendering|firing|triggering|updating|clicking|saving|loading|button|script|function|code|component|page|app|style|css|error|bug)\b/.test(lower)
   ) {
     return { intent: "coding", complexity: "complex", isFollowUp: true };
+  }
+  if (trimmed.length <= 180 && input.previousAssistantHadCode && CODE_INSPECT_QUESTION.test(lower)) {
+    return { intent: "coding", complexity: "simple", isFollowUp: true };
   }
 
   return { intent: "chat", complexity: "simple" };

@@ -153,11 +153,16 @@ describe("verifySafetensorsHeader", () => {
 });
 
 describe("ImageRuntime", () => {
-  it("lists the catalog with exact sizes", () => {
+  it("lists the catalog with exact sizes and pinned HF commits + SHA-256 digests", () => {
     expect(IMAGE_MODEL_CATALOG.map((m) => [m.id, m.sizeBytes])).toEqual([
       ["sd-turbo", 5214561328],
       ["sdxl-turbo", 6938081905],
     ]);
+    for (const model of IMAGE_MODEL_CATALOG) {
+      expect(model.hfRevision).toMatch(/^[a-f0-9]{40}$/);
+      expect(model.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(model.downloadUrl).toContain(`/resolve/${model.hfRevision}/`);
+    }
   });
 
   it("recommends Clear Studio with 14 GB+ and room, Swift otherwise", async () => {
@@ -454,5 +459,33 @@ describe("StorageManager", () => {
     const huge = await manager.ensureSpaceForDownload(1024 ** 5 * 50);
     expect(huge.ok).toBe(false);
     expect(huge.message).toMatch(/needs/);
+  });
+
+  it("serializes concurrent download admissions so combined reservations cannot exceed the budget", async () => {
+    const paths = await tempPaths();
+    const manager = new StorageManager(paths, hardware(16, 500), { modelManager: new FakeModelManager([]) as unknown as IModelManager });
+    await manager.initialize();
+    // Simulate 9 GiB already used under a 15 GiB budget: one 4 GiB download fits (13 <= 15), two do not (17 > 15).
+    const baseSummary = await manager.getSummary({ budgetGB: 15 });
+    const spy = vi.spyOn(manager, "getSummary").mockImplementation(async () => ({
+      ...baseSummary,
+      totalUsedBytes: 9 * GB,
+      budgetGB: 15,
+      budgetBytes: 15 * GB,
+    }));
+    try {
+      const [first, second] = await Promise.all([
+        manager.ensureSpaceForDownload(4 * GB, { budgetGB: 15, reservationId: "dl-a" }),
+        manager.ensureSpaceForDownload(4 * GB, { budgetGB: 15, reservationId: "dl-b" }),
+      ]);
+      expect([first.ok, second.ok].sort()).toEqual([false, true]);
+      manager.releaseDownloadBytes("dl-a");
+      manager.releaseDownloadBytes("dl-b");
+      // Once released, another 4 GiB admission succeeds.
+      expect((await manager.ensureSpaceForDownload(4 * GB, { budgetGB: 15, reservationId: "dl-c" })).ok).toBe(true);
+      manager.releaseDownloadBytes("dl-c");
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

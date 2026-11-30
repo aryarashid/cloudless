@@ -51,6 +51,8 @@ const VISUAL_FRAME_CSP = [
   "font-src data:",
   "form-action 'none'",
   "base-uri 'none'",
+  "frame-ancestors 'self'",
+  "sandbox allow-scripts",
 ].join("; ");
 const blockedStreams = new WeakSet<ServerResponse>();
 const loopbackHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
@@ -779,13 +781,14 @@ export function createApiServer({
         throw new HttpError(502, "The local model stream ended unexpectedly before finishing the reply.");
       }
       if (!result.aborted) recordModelUsed(modelId);
+      const finishReason = result.finishReason || "stop";
       if (stream) {
-        sendChunk({}, "stop");
+        sendChunk({}, finishReason);
         if (!res.destroyed && !res.writableEnded) res.end("data: [DONE]\n\n");
       } else {
         json(res, {
           ...meta, object: "chat.completion", choices: [{
-            index: 0, finish_reason: "stop", message: {
+            index: 0, finish_reason: finishReason, message: {
               role: "assistant", content: result.content,
               ...(result.reasoning === null ? {} : { reasoning_content: result.reasoning }),
             },

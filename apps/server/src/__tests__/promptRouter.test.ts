@@ -88,6 +88,7 @@ describe("routePrompt intent", () => {
     expect(route("Add keyboard shortcuts", { previousAssistantHadCode: true }).intent).toBe("coding");
     expect(route("It doesn't work when I click start", { previousAssistantHadCode: true }).intent).toBe("coding");
     expect(route("Why isn't the reset button working?", { previousAssistantHadCode: true }).intent).toBe("coding");
+    expect(route("What does line 12 do?", { previousAssistantHadCode: true }).intent).toBe("coding");
     // Negative cases: plain questions and unrelated prose/notes must NOT inherit chart or coding.
     expect(route("Thanks!", { previousAssistantHadChart: true }).intent).toBe("chat");
     expect(route("Why did wind change so little after 2020?", { previousAssistantHadChart: true }).intent).toBe("chat");
@@ -101,19 +102,30 @@ describe("routePrompt intent", () => {
     expect(route("This area grew quietly", { previousAssistantHadChart: true }).intent).toBe("chat");
     expect(route("Add 2025 guests to dinner", { previousAssistantHadChart: true }).intent).toBe("chat");
     expect(route("Remove the takeaway and explain it in prose instead", { previousAssistantHadChart: true }).intent).toBe("chat");
+    expect(route("Add a pause button", { previousAssistantHadChart: true }).intent).not.toBe("chart");
+    expect(route("Remove the header", { previousAssistantHadChart: true }).intent).not.toBe("chart");
+    expect(route("Drop the mic", { previousAssistantHadChart: true }).intent).not.toBe("chart");
     expect(route("How do I fix my sleep schedule?", { previousAssistantHadCode: true }).intent).toBe("chat");
+    expect(route("Why is the train running late?", { previousAssistantHadCode: true }).intent).toBe("chat");
     expect(route("Make it to dinner on time", { previousAssistantHadCode: true }).intent).toBe("chat");
     // "in R&D" must not trigger the "in R" code rule.
     expect(route("Chart our spending in R&D from 2020 to 2024").intent).toBe("chart");
   });
 
-  it("keeps the active model sticky on short follow-up edits in Auto mode", () => {
+  it("keeps the active model sticky on short follow-up edits and code-doc follow-ups in Auto mode", () => {
     const first = route("Add 2025 and switch the colors", {
       previousAssistantHadChart: true,
       previousModelId: "qwen3.5-9b",
     });
     expect(first.intent).toBe("chart");
     expect(first.resolvedModelId).toBe("qwen3.5-9b");
+
+    const readme = route("Now write a short README for it", {
+      previousAssistantHadCode: true,
+      previousModelId: "qwen3.5-9b",
+    });
+    expect(readme.intent).toBe("writing");
+    expect(readme.resolvedModelId).toBe("qwen3.5-9b");
   });
 
   it("forces image mode, and never makes images in chat mode or from attachments", () => {

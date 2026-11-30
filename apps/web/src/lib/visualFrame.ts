@@ -232,8 +232,6 @@ export function buildFrameDocument(code: string, options: FrameOptions): string 
     `<meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">`,
     '<meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
-    // Links open nowhere: the sandbox allows no popups, and the frame itself stays put.
-    '<base target="_blank">',
     `<title>${title}</title>`,
     `<style id="cloudless-theme">${themeCss(options.theme)}</style>`,
     `<style>${BASE_CSS}${svg ? SVG_CSS : ""}${fit === "fill" ? "html,body{min-height:100%}html{height:100%}" : ""}</style>`,

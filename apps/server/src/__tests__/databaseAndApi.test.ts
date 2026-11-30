@@ -873,9 +873,53 @@ describe("v3 HTTP contracts", () => {
     // The sandboxed iframe loads GET /visual-frame/:id without the session token and receives its own CSP.
     const frameRes = await fetch(base + url);
     expect(frameRes.status).toBe(200);
-    expect(frameRes.headers.get("content-security-policy")).toContain("default-src 'none'");
-    expect(frameRes.headers.get("content-security-policy")).toContain("script-src 'unsafe-inline'");
+    const frameCsp = frameRes.headers.get("content-security-policy") ?? "";
+    expect(frameCsp).toContain("default-src 'none'");
+    expect(frameCsp).toContain("script-src 'unsafe-inline'");
+    expect(frameCsp).toContain("frame-ancestors 'self'");
+    expect(frameCsp).toContain("sandbox allow-scripts");
     expect(await frameRes.text()).toBe(html);
+  });
+
+  it("preserves upstream finish_reason such as length on /v1/chat/completions", async () => {
+    const engine = fakeEngine(dataDir);
+    await startApi(engine);
+    db.updateSettings({ localApiEnabled: true });
+
+    engine.stream.mockImplementationOnce(async () => ({
+      content: "Cut off at max tokens",
+      reasoning: null,
+      reasoningDurationMs: null,
+      tokensPerSecond: 12,
+      aborted: false,
+      finishReason: "length",
+    }));
+    const nonStream = await request("/v1/chat/completions", "POST", {
+      model: modelId,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(nonStream.status).toBe(200);
+    expect((await nonStream.json()).choices[0].finish_reason).toBe("length");
+
+    engine.stream.mockImplementationOnce(async (_req, emit) => {
+      emit({ type: "content", delta: "Cut off" });
+      return {
+        content: "Cut off",
+        reasoning: null,
+        reasoningDurationMs: null,
+        tokensPerSecond: 12,
+        aborted: false,
+        finishReason: "length",
+      };
+    });
+    const streamed = await request("/v1/chat/completions", "POST", {
+      model: modelId,
+      stream: true,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    const body = await streamed.text();
+    expect(body).toContain('"finish_reason":"length"');
+    expect(body).toContain("[DONE]");
   });
 
   it("reports upstream truncation as an error on /v1/chat/completions instead of finish_reason stop", async () => {

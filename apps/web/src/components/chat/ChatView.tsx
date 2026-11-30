@@ -5,9 +5,9 @@ import {
   ChartSplineIcon,
   CodeXmlIcon,
   FilePlus2Icon,
-  FrameIcon,
   PenLineIcon,
   RotateCwIcon,
+  SunIcon,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -76,7 +76,7 @@ const STARTERS: readonly Starter[] = [
       prompt:
         "A sunlit coastal lighthouse on a cliff at golden hour, calm sea, clear sky, warm light, painterly detail",
     },
-    icon: FrameIcon,
+    icon: SunIcon,
   },
 ];
 
@@ -115,7 +115,7 @@ function EmptyState({
           {STARTERS.map((starter) => {
             const Icon = starter.icon;
             const detail =
-              starter.image && imageAvailable
+              starter.image && imageReady
                 ? "Painted locally by your on-device image studio"
                 : starter.detail;
             return (
@@ -124,7 +124,7 @@ function EmptyState({
                   className="group/row flex w-full items-center gap-3.5 px-2 py-3 text-left outline-none transition-[background-color,color,scale] duration-150 ease-snap hover:bg-accent active:scale-[0.99] focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60"
                   disabled={disabled}
                   onClick={() => {
-                    if (starter.image && imageAvailable) onPick(starter.image.prompt, { mode: "image" });
+                    if (starter.image && imageReady) onPick(starter.image.prompt, { mode: "image" });
                     else onPick(starter.prompt);
                   }}
                   type="button"
@@ -545,7 +545,7 @@ export function ChatView({
           warmingLabel={warmingLabel}
         />
         <p className="mt-2 truncate text-center text-[11px] text-secondary-label">
-          Runs privately on this computer, with no cloud. Double-check anything important.
+          Private on this machine. Verify critical figures and code.
         </p>
       </div>
     </div>

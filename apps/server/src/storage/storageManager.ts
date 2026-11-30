@@ -129,6 +129,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   private saveTimer: NodeJS.Timeout | null = null;
   private savePromise: Promise<void> = Promise.resolve();
   private hygieneChain: Promise<unknown> = Promise.resolve();
+  private admissionChain: Promise<unknown> = Promise.resolve();
   private initialized = false;
   private readonly reservedDownloads = new Map<string, number>();
   private readonly modelManager: IModelManager;
@@ -605,9 +606,13 @@ export class StorageManager extends EventEmitter implements IStorageManager {
               await this.imageRuntime?.deleteModel(candidate.id);
             }
             evictedModelIds.push(candidate.id);
-            freedBytes += candidate.bytes;
             removedFiles += 1;
-            overBy -= candidate.bytes;
+            // Re-measure actual disk usage because deleting a chat model may also clear its MLX cache.
+            const afterDelete = await this.getSummary(options);
+            const actualDelta = Math.max(candidate.bytes, before.totalUsedBytes - afterDelete.totalUsedBytes);
+            freedBytes += actualDelta;
+            before.totalUsedBytes = afterDelete.totalUsedBytes;
+            overBy = afterDelete.totalUsedBytes + reserveBytes - afterDelete.budgetBytes;
           } catch {
             // keep going with the next candidate
           }
@@ -665,17 +670,27 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   /* ------------------------------ downloads ------------------------------ */
 
   /**
-   * Makes sure `requiredBytes` fit while leaving the system 4 GB. When space is
-   * tight it cleans up first: stale leftovers, then, only if auto-cleanup is
-   * on, every unused partial and over-budget models.
+   * Makes sure `requiredBytes` fit while leaving the system 4 GB. Calls are
+   * serialized and atomically record `reservationId` on approval so concurrent
+   * downloads cannot double-spend the storage budget or disk headroom.
    */
-  async ensureSpaceForDownload(
+  ensureSpaceForDownload(
+    requiredBytes: number,
+    input: Parameters<IStorageManager["ensureSpaceForDownload"]>[1] = {},
+  ): Promise<{ ok: boolean; freedBytes: number; message?: string }> {
+    const run = this.admissionChain.then(() => this.doEnsureSpaceForDownload(requiredBytes, input));
+    this.admissionChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async doEnsureSpaceForDownload(
     requiredBytes: number,
     input: Parameters<IStorageManager["ensureSpaceForDownload"]>[1] = {},
   ): Promise<{ ok: boolean; freedBytes: number; message?: string }> {
     const options = this.resolve(input);
+    const requested = Math.max(0, requiredBytes);
     const pendingOtherBytes = this.totalReservedBytes(input.reservationId);
-    const effectiveRequired = Math.max(0, requiredBytes) + pendingOtherBytes;
+    const effectiveRequired = requested + pendingOtherBytes;
     const neededDisk = effectiveRequired + SYSTEM_HEADROOM_BYTES;
     const budgetEnforced = options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB;
 
@@ -689,10 +704,15 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       };
     };
 
+    const approve = (freedBytes: number) => {
+      if (input.reservationId) this.reserveDownloadBytes(input.reservationId, requested);
+      return { ok: true, freedBytes };
+    };
+
     let free = await getFreeDiskBytes(this.paths.dataDir);
     let budget = await fitsBudget();
     const diskOk = free <= 0 || free >= neededDisk;
-    if (diskOk && budget.ok) return { ok: true, freedBytes: 0 };
+    if (diskOk && budget.ok) return approve(0);
 
     let freedBytes = 0;
     const gentle = await this.runHygiene({ ...options, aggressive: false });
@@ -732,7 +752,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         )} storage limit (${formatBytes(remaining)} left). Raise the limit or remove a model in Settings > Storage.`,
       };
     }
-    return { ok: true, freedBytes };
+    return approve(freedBytes);
   }
 
   /** Flushes pending metadata. */
