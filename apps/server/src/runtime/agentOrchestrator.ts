@@ -610,7 +610,12 @@ export async function compactHistoryIfNeeded(options: {
     }
   }
   const nextCache: CompactionCache = { coveredKey: keys.slice(0, tailStart).join("|"), coveredCount: tailStart, summary };
-  const saved = total(messages) - total(compactedMessages);
+  // For incremental summaries, compare against the previous cached prompt (summary + its tail)
+  // rather than the raw full history so low-value repeated compactions trigger anti-thrash backoff.
+  const baselineTokens = cache && cacheApplies
+    ? total(withSummary(system, cache.summary, body.slice(cache.coveredCount)))
+    : total(messages);
+  const saved = baselineTokens - total(compactedMessages);
   if (thrash) {
     thrash.lastSavedTokens = saved;
     // Saving too little means the next turns would summarize again for nothing. Back off.

@@ -45,6 +45,7 @@ import {
   pinWorkspaceRoot,
   READ_ONLY_TOOL_NAMES,
   runWebFetch,
+  runWorkspaceCommand,
   type ApprovalPrompt,
   type ToolExecutionContext,
 } from "../runtime/agentTools.js";
@@ -1798,5 +1799,149 @@ describe("untrusted-input gates", () => {
     }
     expect(rebuilt).toBe(escapedInstructions);
     expect(chunks).toBeGreaterThan(1);
+  });
+
+  it("Codex review + task-completion reliability: clarifications persist, capped command output drops split tokens, incremental compaction savings trigger backoff, past-chat read keeps anchor, and placeholder HTML / failing tool loops break cleanly", async () => {
+    // C2: command hitting the 256 KiB output cap drops an incomplete trailing credential before redaction.
+    const tmpWs = makeTmpDir("cloudless-cmd-cap-");
+    const cmdRes = await runWorkspaceCommand(
+      tmpWs,
+      `node -e 'process.stderr.write("a".repeat(262100) + " postgres://admin:correct-horse-battery-staple@db.local/app")'`,
+    );
+    expect(cmdRes.stderr).not.toContain("correct-horse-battery-staple");
+
+    // C3: incremental compaction compares against the cached prompt, so tiny incremental savings trigger backoff.
+    const thrash = { backoffTurns: 0, lastAttemptAt: 0, lastSavedTokens: 0 };
+    const body = [
+      ...Array.from({ length: 6 }, (_, idx) => ({
+        role: (idx % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+        content: `old-${idx} ${"o".repeat(2_800)}`,
+      })),
+      { role: "user" as const, content: `mid-6 ${"m".repeat(500)}` },
+      { role: "assistant" as const, content: `mid-7 ${"m".repeat(500)}` },
+      { role: "user" as const, content: `tail-8 ${"t".repeat(1_600)}` },
+      { role: "assistant" as const, content: `tail-9 ${"t".repeat(1_600)}` },
+      { role: "user" as const, content: `tail-10 ${"t".repeat(1_600)}` },
+    ];
+    const fullMsgs = [{ role: "system" as const, content: "s".repeat(4_800) }, ...body];
+    const keys = body.map((_, idx) => `m${idx}`);
+    const prevCache = {
+      coveredCount: 6,
+      coveredKey: keys.slice(0, 6).join("|"),
+      summary: "Previous summary " + "p".repeat(1_200),
+    };
+    const inc = await compactHistoryIfNeeded({
+      messages: fullMsgs,
+      keys,
+      contextLength: 4_096,
+      cache: prevCache,
+      thrash,
+      summarize: async () => "Incremental summary " + "y".repeat(1_600),
+    });
+    expect(inc.compacted).toBeDefined();
+    expect(thrash.lastSavedTokens).toBeLessThan(Math.max(400, 4_096 * 0.1));
+    expect(thrash.backoffTurns).toBeGreaterThan(0);
+
+    // C4: past-chat window with 7 long multibyte messages stays <= 12 KiB and preserves the anchor message.
+    const anchorId = "msg-anchor";
+    const bigKoreanWindow = {
+      conversationId: "c1",
+      title: "Korean chat",
+      messages: Array.from({ length: 7 }, (_, i) => ({
+        id: i === 3 ? anchorId : `msg-${i}`,
+        role: (i % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+        createdAt: 1000 + i,
+        content: (i === 3 ? "ANCHOR_SENTINEL " : "") + "가".repeat(2_800),
+      })),
+    };
+    const readOut = await executeAgentTool(call("search_past_chats", { conversationId: "c1", messageId: anchorId }), {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: null, pastChatsAvailable: true },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      searchPastChats: () => [],
+      readPastChat: () => bigKoreanWindow,
+    });
+    expect(Buffer.byteLength(readOut.content, "utf8")).toBeLessThanOrEqual(12 * 1024);
+    const parsedWindow = JSON.parse(readOut.content) as { ok: boolean; messages: Array<{ id: string; content: string }> };
+    expect(parsedWindow.ok).toBe(true);
+    const anchorEntry = parsedWindow.messages.find((m) => m.id === anchorId);
+    expect(anchorEntry).toBeDefined();
+    expect(anchorEntry!.content).toContain("ANCHOR_SENTINEL");
+
+    // T1: verify_html and browser_open reject plain placeholder text instead of returning ok:true.
+    const badVerify = await executeAgentTool(call("verify_html", { html: "placeholder" }), {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: null },
+      signal: new AbortController().signal,
+      generatedImages: [],
+    });
+    expect(badVerify.ok).toBe(false);
+    expect(badVerify.content).toContain("fenced ```html index.html");
+    const badOpen = await executeAgentTool(call("browser_open", { html: "x" }), {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: null, browserPreviewAvailable: true },
+      signal: new AbortController().signal,
+      generatedImages: [],
+    });
+    expect(badOpen.ok).toBe(false);
+    expect(badOpen.content).toContain("fenced ```html index.html");
+
+    // C1 + T3: ask_user clarification persists into the next turn's prompt context, and consecutive
+    // failing tool calls break early into a final-answer round with an explicit handoff note.
+    let turn = 0;
+    const h = await startHarness(async (opts, onChunk, callNum) => {
+      if (turn === 1 && callNum === 1) {
+        return result("", {
+          toolCalls: [{
+            id: "c1",
+            name: "ask_user",
+            arguments: JSON.stringify({ question: "Output format?", options: [{ label: "Markdown" }, { label: "JSON" }] }),
+          }],
+        });
+      }
+      if (turn === 1 && callNum === 2) {
+        onChunk({ type: "content", delta: "Ready for your document." });
+        return result("Ready for your document.");
+      }
+      if (turn === 2) {
+        onChunk({ type: "content", delta: "Formatted it." });
+        return result("Formatted it.");
+      }
+      if (turn === 3 && callNum <= 5) {
+        return result("Trying preview...", {
+          toolCalls: [{ id: `b${callNum}`, name: "verify_html", arguments: JSON.stringify({ html: "placeholder" }) }],
+        });
+      }
+      onChunk({ type: "content", delta: "```html index.html\n<h1>Real site</h1>\n```" });
+      return result("```html index.html\n<h1>Real site</h1>\n```");
+    });
+    try {
+      const id = await h.conversation();
+      turn = 1;
+      await readEvents(
+        await h.post(`/api/conversations/${id}/messages`, { content: "Help me format a doc" }),
+        async (event) => {
+          if (event.type === "clarify_required") {
+            await h.post(`/api/conversations/${id}/clarify/${event.request.id}`, { answer: "JSON" });
+          }
+        },
+      );
+      turn = 2;
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Here is the text: hello" }));
+      // Next turn's rebuilt history includes the persisted clarification Q&A even though the reply didn't repeat "JSON".
+      const turn2Prompt = JSON.stringify(h.calls[2]?.messages ?? []);
+      expect(turn2Prompt).toContain("Output format?");
+      expect(turn2Prompt).toContain("JSON");
+
+      // Turn 3: 2 consecutive failing placeholder rounds break immediately into a tools-disabled final round.
+      turn = 3;
+      const beforeTurn3 = h.calls.length;
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "build a website" }));
+      const turn3Calls = h.calls.slice(beforeTurn3);
+      expect(turn3Calls).toHaveLength(3);
+      expect(turn3Calls[2]?.tools).toBeUndefined();
+      const finalRoundText = JSON.stringify(turn3Calls[2]?.messages ?? []);
+      expect(finalRoundText).toContain("Tool calls are finished for this turn");
+    } finally {
+      await h.close();
+    }
   });
 });

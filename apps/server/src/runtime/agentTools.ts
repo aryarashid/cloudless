@@ -535,7 +535,7 @@ export function buildCapabilityGuidance(caps: AgentCapabilities): string {
     );
   }
   lines.push(
-    "- Verification: Call `verify_html` to check your HTML/JS for syntax errors, missing element IDs, and broken image URLs, and fix any issues before finishing.",
+    "- Verification: For a standalone HTML page in chat, write the complete HTML directly in a fenced ```html index.html code block (Cloudless renders it automatically in Workbench). Only call `verify_html` with a complete HTML document—never pass placeholder text like \"placeholder\" or \"x\".",
   );
   if (caps.webAccessEnabled) {
     lines.push(
@@ -549,7 +549,7 @@ export function buildCapabilityGuidance(caps: AgentCapabilities): string {
   }
   if (caps.browserPreviewAvailable) {
     lines.push(
-      "- Browser Preview: Use browser_open, browser_snapshot, browser_click, browser_type, browser_evaluate, and browser_resize to load pages, test interactions, and check layout at different widths. Fix any console errors or broken images you find.",
+      "- Browser Preview: Use browser_open (only with a live URL or complete HTML document, never placeholder text), browser_snapshot, browser_click, browser_type, browser_evaluate, and browser_resize to inspect running apps or test interactions. Fix any console errors or broken images you find.",
     );
   }
   if (caps.deviceBridgeAvailable) {
@@ -578,7 +578,7 @@ export function buildCapabilityGuidance(caps: AgentCapabilities): string {
     );
   }
   lines.push(
-    "- Never tell the user you cannot generate images, verify HTML, or access the web when those tools are listed above. Use the tools directly and iterate until the work is genuinely complete.",
+    "- Never tell the user you cannot generate images, verify HTML, or access the web when those tools are listed above. Do not repeatedly announce what you are about to write; output the complete answer or code directly.",
   );
   return lines.join("\n");
 }
@@ -1187,6 +1187,15 @@ export interface HtmlVerificationResult {
   summary: string;
 }
 
+/** True when text is empty or plain placeholder words without any HTML tag markup. */
+function isPlaceholderHtml(html: string): boolean {
+  const trimmed = html.trim();
+  return !trimmed || !/<[a-zA-Z][\s\S]*>/.test(trimmed);
+}
+
+const PLACEHOLDER_HTML_ERROR =
+  'html must be a complete HTML document, not placeholder text. If you are building a standalone page in chat, stop calling verify_html/browser_open and output the full page directly in your reply as a fenced ```html index.html code block (Cloudless renders it automatically in Workbench).';
+
 export function verifyHtmlDocument(
   html: string,
   hasLocalImage: (imageId: string) => boolean = () => true,
@@ -1196,6 +1205,9 @@ export function verifyHtmlDocument(
 
   if (!html.trim()) {
     return { ok: false, issues: ["HTML document is empty."], warnings, summary: "Empty HTML." };
+  }
+  if (isPlaceholderHtml(html)) {
+    return { ok: false, issues: [PLACEHOLDER_HTML_ERROR], warnings, summary: "Placeholder text, not HTML." };
   }
 
   // 1. Check inline <script> syntax without executing code.
@@ -1723,15 +1735,26 @@ export function runWorkspaceCommand(
     };
     const stopForShutdown = () => terminate("stopped");
     runningCommands.add(stopForShutdown);
-    const collect = (target: Buffer[]) => (chunk: Buffer) => {
-      if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) return;
+    let stdoutCut = false;
+    let stderrCut = false;
+    const collect = (target: Buffer[], onCut: () => void) => (chunk: Buffer) => {
+      if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) {
+        onCut();
+        return;
+      }
       const room = COMMAND_MAX_OUTPUT_BYTES - outputBytes;
-      target.push(chunk.byteLength > room ? chunk.subarray(0, room) : chunk);
-      outputBytes += Math.min(chunk.byteLength, room);
+      if (chunk.byteLength > room) {
+        target.push(chunk.subarray(0, room));
+        outputBytes += room;
+        onCut();
+      } else {
+        target.push(chunk);
+        outputBytes += chunk.byteLength;
+      }
       if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) terminate("output");
     };
-    child.stdout?.on("data", collect(stdout));
-    child.stderr?.on("data", collect(stderr));
+    child.stdout?.on("data", collect(stdout, () => { stdoutCut = true; }));
+    child.stderr?.on("data", collect(stderr, () => { stderrCut = true; }));
 
     const timer = setTimeout(() => terminate("timeout"), timeoutMs);
     timer.unref();
@@ -1749,9 +1772,14 @@ export function runWorkspaceCommand(
       const note = reason === "timeout"
         ? `\n[Stopped after ${Math.round(timeoutMs / 1000)}s timeout]`
         : reason === "stopped" ? "\n[Stopped]" : reason === "output" ? "\n[Output limit reached; command stopped]" : "";
-      // Redact before cutting, so a cut can never leave half a secret unrecognized.
-      const out = redactSecrets(Buffer.concat(stdout).toString("utf8"));
-      const err = redactSecrets(`${Buffer.concat(stderr).toString("utf8")}${extraError}`);
+      // Drop any trailing token split at the 256 KiB capture cap before redacting, so a truncated
+      // credential (e.g. `postgres://user:pass` cut before `@`) can never pass through unredacted.
+      const rawOut = Buffer.concat(stdout).toString("utf8");
+      const rawErr = Buffer.concat(stderr).toString("utf8");
+      const safeOut = stdoutCut || reason === "output" ? dropTrailingPartialToken(rawOut) : rawOut;
+      const safeErr = stderrCut || reason === "output" ? dropTrailingPartialToken(rawErr) : rawErr;
+      const out = redactSecrets(safeOut);
+      const err = redactSecrets(`${safeErr}${extraError}`);
       const secretsRedacted = out.redactedCount + err.redactedCount;
       resolve({
         exitCode,
@@ -2449,6 +2477,7 @@ async function executeAgentToolInner(
         const url = str("url").trim();
         const html = str("html");
         if (!url && !html.trim()) throw new Error("url or html is required.");
+        if (html.trim() && isPlaceholderHtml(html)) throw new Error(PLACEHOLDER_HTML_ERROR);
         const { controller, options } = await browser();
         const snapshot = await controller.open({
           ...(html.trim() ? { html } : { url }),
@@ -2685,12 +2714,75 @@ async function executeAgentToolInner(
         if (reading) {
           const window = ctx.readPastChat!(conversationId, messageId);
           if (!window) throw new Error("That message was not found.");
-          // Redact the whole message first, then shorten it.
-          const messages = window.messages.map((message) => {
-            const cut = truncateRedacted(redactSecrets(message.content).text, 3_000);
-            return { id: message.id, role: message.role, createdAt: message.createdAt, content: cut.truncated ? `${cut.text}…` : cut.text };
-          });
-          const title = redactSecrets(window.title).text;
+          // Budget the entire JSON response to <= 12 KiB (under the 16 KiB tool cap), reserving
+          // space for the requested anchor message first before adding neighboring context.
+          const PAST_CHAT_WINDOW_MAX_BYTES = 12 * 1024;
+          const title = truncateRedacted(redactSecrets(window.title).text, 200).text;
+          const baseBytes = Buffer.byteLength(JSON.stringify({ ok: true, title, messages: [] }), "utf8");
+          let remainingBytes = Math.max(256, PAST_CHAT_WINDOW_MAX_BYTES - baseBytes);
+          const fitEntry = (
+            message: { id: string; role: string; createdAt: number; content: string },
+            budgetBytes: number,
+          ) => {
+            const redacted = redactSecrets(message.content).text;
+            const build = (charLimit: number) => {
+              const cut = truncateRedacted(redacted, charLimit);
+              return {
+                id: message.id,
+                role: message.role,
+                createdAt: message.createdAt,
+                content: cut.truncated ? `${cut.text}…` : cut.text,
+              };
+            };
+            let hi = Math.min(redacted.length, 3_000);
+            let candidate = build(hi);
+            const sizeOf = (entry: ReturnType<typeof build>) => Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
+            if (sizeOf(candidate) <= budgetBytes) return { entry: candidate, bytes: sizeOf(candidate) };
+            let lo = 0;
+            let best = build(0);
+            let bestBytes = sizeOf(best);
+            if (bestBytes > budgetBytes) return null;
+            hi = Math.max(0, hi - 1);
+            while (lo <= hi) {
+              const mid = Math.floor((lo + hi) / 2);
+              const next = build(mid);
+              const bytes = sizeOf(next);
+              if (bytes <= budgetBytes) {
+                best = next;
+                bestBytes = bytes;
+                lo = mid + 1;
+              } else {
+                hi = mid - 1;
+              }
+            }
+            return { entry: best, bytes: bestBytes };
+          };
+          const anchorIndex = Math.max(0, window.messages.findIndex((m) => m.id === messageId));
+          const order: number[] = [anchorIndex];
+          for (let delta = 1; delta < window.messages.length; delta++) {
+            if (anchorIndex - delta >= 0) order.push(anchorIndex - delta);
+            if (anchorIndex + delta < window.messages.length) order.push(anchorIndex + delta);
+          }
+          const picked: Array<{ index: number; entry: { id: string; role: string; createdAt: number; content: string } }> = [];
+          for (let step = 0; step < order.length; step++) {
+            const idx = order[step]!;
+            const isAnchor = step === 0;
+            // Give the anchor up to 6 KiB first; share remaining budget across neighbors.
+            const cap = isAnchor ? Math.min(6 * 1024, remainingBytes) : remainingBytes;
+            if (!isAnchor && cap < 160) break;
+            const fitted = fitEntry(window.messages[idx]!, cap);
+            if (!fitted) {
+              if (isAnchor) {
+                const minimal = { id: window.messages[idx]!.id, role: window.messages[idx]!.role, createdAt: window.messages[idx]!.createdAt, content: "" };
+                picked.push({ index: idx, entry: minimal });
+              }
+              break;
+            }
+            picked.push({ index: idx, entry: fitted.entry });
+            remainingBytes -= fitted.bytes;
+          }
+          picked.sort((a, b) => a.index - b.index);
+          const messages = picked.map((item) => item.entry);
           return { ok: true, summary: title.slice(0, 60), content: JSON.stringify({ ok: true, title, messages }) };
         }
         const limit = Math.min(Math.max(1, Math.floor(num("limit") ?? 5)), 10);

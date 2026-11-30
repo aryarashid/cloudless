@@ -297,6 +297,11 @@ export interface Conversation {
   lastMessagePreview: string;
 }
 
+export interface ClarificationRecord {
+  question: string;
+  answer: string;
+}
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -304,6 +309,7 @@ export interface ChatMessage {
   content: string;
   attachments?: ChatAttachment[] | null;
   images?: GeneratedImage[] | null;
+  clarifications?: ClarificationRecord[] | null;
   reasoning: string | null;
   reasoningDurationMs: number | null;
   modelId: string | null;

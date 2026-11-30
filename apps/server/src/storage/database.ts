@@ -100,8 +100,8 @@ type ConversationRow = {
   workspace_path: string | null; ignore_instruction_file?: number | null;
   messageCount: number; lastMessagePreview: string;
 };
-type MessageRow = Omit<ChatMessage, "aborted" | "attachments" | "images"> & {
-  aborted: number; attachments: string | null; images: string | null; client_message_id?: string | null;
+type MessageRow = Omit<ChatMessage, "aborted" | "attachments" | "images" | "clarifications"> & {
+  aborted: number; attachments: string | null; images: string | null; clarifications?: string | null; client_message_id?: string | null;
 };
 type MessagePosition = { rowid: number; createdAt: number };
 type PromptStateRow = {
@@ -145,11 +145,12 @@ function fromConversationRow(row: unknown): Conversation {
   }, Number(value.messageCount), value.lastMessagePreview);
 }
 
-function fromMessageRow({ attachments, images, aborted, client_message_id: _clientId, ...row }: MessageRow): ChatMessage {
+function fromMessageRow({ attachments, images, clarifications, aborted, client_message_id: _clientId, ...row }: MessageRow): ChatMessage {
   return {
     ...row, aborted: Boolean(aborted),
     attachments: attachments === null ? null : JSON.parse(attachments) as ChatAttachment[],
     images: images === null ? null : JSON.parse(images) as GeneratedImage[],
+    ...(clarifications ? { clarifications: JSON.parse(clarifications) as ChatMessage["clarifications"] } : {}),
   };
 }
 
@@ -158,6 +159,7 @@ function cloneMessage({ clientMessageId: _clientId, ...message }: StoredMessage)
     ...message,
     attachments: message.attachments?.map((attachment) => ({ ...attachment })) ?? null,
     images: message.images?.map((image) => ({ ...image })) ?? null,
+    ...(message.clarifications?.length ? { clarifications: message.clarifications.map((item) => ({ ...item })) } : {}),
   };
 }
 
@@ -331,6 +333,9 @@ export class CloudlessDatabase {
         }
         if (!columns.some((column) => column.name === "client_message_id")) {
           this.sqlite!.exec("ALTER TABLE messages ADD COLUMN client_message_id TEXT");
+        }
+        if (!columns.some((column) => column.name === "clarifications")) {
+          this.sqlite!.exec("ALTER TABLE messages ADD COLUMN clarifications TEXT");
         }
         const conversationColumns = new Set(this.sqlite!.prepare("PRAGMA table_info(conversations)").all()
           .map((column) => column.name as string));
@@ -918,6 +923,7 @@ export class CloudlessDatabase {
       id: input.id ?? randomUUID(), conversationId: input.conversationId, role: input.role,
       content: input.content, attachments: input.attachments?.map((attachment) => ({ ...attachment })) ?? null,
       images: input.images?.map((image) => ({ ...image })) ?? null,
+      ...(input.clarifications?.length ? { clarifications: input.clarifications.map((item) => ({ ...item })) } : {}),
       reasoning: input.reasoning ?? null,
       reasoningDurationMs: input.reasoningDurationMs ?? null, modelId: input.modelId ?? null,
       createdAt: input.createdAt ?? Date.now(), tokensPerSecond: input.tokensPerSecond ?? null,
@@ -928,12 +934,14 @@ export class CloudlessDatabase {
       this.transaction(() => {
         this.sqlite!.prepare(`INSERT INTO messages
           (id, conversationId, role, content, reasoning, reasoningDurationMs, modelId, createdAt, tokensPerSecond, aborted, attachments, images,
-            client_message_id)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+            clarifications, client_message_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(message.id, message.conversationId, message.role, message.content, message.reasoning,
             message.reasoningDurationMs, message.modelId, message.createdAt, message.tokensPerSecond,
             Number(message.aborted), message.attachments ? JSON.stringify(message.attachments) : null,
-            message.images ? JSON.stringify(message.images) : null, clientMessageId);
+            message.images ? JSON.stringify(message.images) : null,
+            message.clarifications?.length ? JSON.stringify(message.clarifications) : null,
+            clientMessageId);
         this.sqlite!.prepare("UPDATE conversations SET updatedAt = ? WHERE id = ?").run(now, message.conversationId);
       });
     } else {

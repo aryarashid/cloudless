@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import type {
-  AppSettings, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, Conversation, GeneratedImage, HardwareProfile,
+  AppSettings, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, Conversation, GeneratedImage, HardwareProfile,
   ClarifyOption, ClarifyQuestionRequest, ImageModelState, ModelRole, ModelState, PlanStep, ServerEvent, StorageCleanupResult,
   StorageSummary, ToolApprovalRequest, WorkspaceInfo,
 } from "@cloudless/shared";
@@ -399,8 +399,15 @@ function escapeText(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function promptText({ content, attachments, images }: ChatMessage, includeImages: boolean): string {
+function promptText({ content, attachments, images, clarifications }: ChatMessage, includeImages: boolean): string {
   const parts: string[] = [];
+  if (clarifications?.length) {
+    parts.push(
+      clarifications
+        .map((item) => `[Clarification asked: "${item.question}" | User answered: "${item.answer}"]`)
+        .join("\n"),
+    );
+  }
   if (content) parts.push(content);
   if (images?.length) {
     parts.push(
@@ -1385,14 +1392,14 @@ export function createApiServer({
       };
       const tools = [...buildToolDefinitions(caps), ...buildOrchestratorToolDefinitions()];
       const historyMessages = savedMessages
-        .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length));
+        .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length) || Boolean(message.clarifications?.length));
       const latestUserIndex = historyMessages.findLastIndex((message) => message.role === "user");
       if (vision && latestUserIndex !== -1) {
         historyMessages[latestUserIndex] = await withImageData(historyMessages[latestUserIndex]!, turnImageData);
       }
       let rawMessages: ChatCompletionInputMessage[] = historyMessages
         .map((message, index) => ({ role: message.role, content: promptContent(message, vision && index === latestUserIndex) }));
-      const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}`);
+      const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);
       // Stable layer, then context, then the volatile routing hint. The summary and plan follow.
       const systemPrompt = buildLayeredSystemPrompt({
         capabilityGuidance: buildCapabilityGuidance(caps),
@@ -1444,6 +1451,7 @@ export function createApiServer({
       let rawLoopMessages = rawMessages;
       applyPlanTail(true);
       const generatedImages: GeneratedImage[] = [];
+      const clarifications: ClarificationRecord[] = [];
       const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {
         imageRuntime,
         ...(privileged && browserPreview ? { browserPreview } : {}),
@@ -1493,7 +1501,11 @@ export function createApiServer({
           applyPlanTail();
           send({ type: "plan_updated", steps });
         },
-        askUser: (question) => requestClarification(id, question, signal, send),
+        askUser: async (question) => {
+          const answer = await requestClarification(id, question, signal, send);
+          clarifications.push({ question: question.question, answer });
+          return answer;
+        },
       };
       const orchestrator: OrchestratorDeps = {
         runtime,
@@ -1506,7 +1518,10 @@ export function createApiServer({
         emit: send,
         temperature: settings.temperature,
       };
-      const MAX_TOOL_ROUNDS = 6;
+      const MAX_TOOL_ROUNDS = 10;
+      const seenToolSignatures = new Map<string, number>();
+      let consecutiveFailureRounds = 0;
+      let forceFinalRound = false;
       let lastTps: number | null = null;
       let totalReasoningMs: number | null = null;
       let aborted = false;
@@ -1517,7 +1532,7 @@ export function createApiServer({
             aborted = true;
             break;
           }
-          const isFinalRound = round === MAX_TOOL_ROUNDS - 1;
+          const isFinalRound = round === MAX_TOOL_ROUNDS - 1 || forceFinalRound;
           const roundTools = isFinalRound || tools.length === 0 ? undefined : tools;
           let roundContentPrefix = "";
           if (round > 0 && partialContent.trim().length > 0 && !partialContent.endsWith("\n\n")) {
@@ -1555,7 +1570,16 @@ export function createApiServer({
             const pruning = pruneOldToolResults(rawLoopMessages);
             if (pruning.pruned) rawLoopMessages = pruning.messages;
           }
-          let roundMessages = trimMessagesToContext(rawLoopMessages, contextLength, roundTools ? toolReserve : 0);
+          const roundInput: ChatCompletionInputMessage[] = round > 0 && isFinalRound
+            ? [
+                ...rawLoopMessages,
+                {
+                  role: "user",
+                  content: "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply.",
+                },
+              ]
+            : rawLoopMessages;
+          let roundMessages = trimMessagesToContext(roundInput, contextLength, roundTools ? toolReserve : 0);
           const roundResult = await useRuntime(async () => {
             try {
               return await runRound(roundMessages);
@@ -1596,11 +1620,17 @@ export function createApiServer({
             },
           ];
 
+          let roundSuccesses = 0;
+          let repeatTriggered = false;
           for (const call of toolCalls) {
             if (signal.aborted) {
               aborted = true;
               break;
             }
+            const sig = `${call.name}:${call.arguments.trim()}`;
+            const sigCount = (seenToolSignatures.get(sig) ?? 0) + 1;
+            seenToolSignatures.set(sig, sigCount);
+            if (sigCount >= 3) repeatTriggered = true;
             const desc = describeToolCall(call);
             send({
               type: "tool_call",
@@ -1612,6 +1642,7 @@ export function createApiServer({
             const outcome = ORCHESTRATOR_TOOL_NAMES.has(call.name)
               ? await executeOrchestratorTool(call, orchestrator, 0)
               : await executeAgentTool(call, { ...toolContext, caps });
+            if (outcome.ok) roundSuccesses++;
             send({
               type: "tool_result",
               id: call.id,
@@ -1628,6 +1659,10 @@ export function createApiServer({
             });
           }
           if (aborted) break;
+          consecutiveFailureRounds = roundSuccesses === 0 ? consecutiveFailureRounds + 1 : 0;
+          if (repeatTriggered || consecutiveFailureRounds >= 2) {
+            forceFinalRound = true;
+          }
         }
       } catch (error) {
         if (!signal.aborted) throw error;
@@ -1646,13 +1681,14 @@ export function createApiServer({
         return;
       }
       // Avoid persisting empty aborted rows when the user stops before the first token arrives.
-      if (result.aborted && !result.content.trim() && !result.reasoning?.trim() && generatedImages.length === 0) {
+      if (result.aborted && !result.content.trim() && !result.reasoning?.trim() && generatedImages.length === 0 && clarifications.length === 0) {
         conversationRuns.delete(id);
         return;
       }
       const message = db.addMessage({
         ...result,
         ...(generatedImages.length > 0 ? { images: generatedImages } : {}),
+        ...(clarifications.length > 0 ? { clarifications } : {}),
         conversationId: id,
         role: "assistant",
         modelId,
