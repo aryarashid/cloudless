@@ -723,6 +723,20 @@ describe("workspace reading tools", () => {
     expect(clean.json.skipped).toBeUndefined();
   });
 
+  it("keeps a regex search case-insensitive when its only capitals are in escapes such as \\S", async () => {
+    const dir = makeTmpDir();
+    writeFiles(dir, { "n.ts": "// TODO: fix\n// todo: later\nFunction x\nfunction y\n" });
+    const ctx = contextFor(dir);
+    for (const query of ["todo\\S", "todo\\W", "todo\\D", "to\\Bdo", "\\x2F\\x2F todo"]) {
+      const result = await runTool(ctx, "workspace_search", { query, regex: true });
+      expect(result.json.matches, query).toEqual(["n.ts:1: // TODO: fix", "n.ts:2: // todo: later"]);
+    }
+    expect((await runTool(ctx, "workspace_search", { query: "function\\s+\\S+", regex: true })).json.total).toBe(2);
+    // A capital the person typed still makes the search exact.
+    expect((await runTool(ctx, "workspace_search", { query: "TODO\\S", regex: true })).json.matches).toEqual(["n.ts:1: // TODO: fix"]);
+    expect((await runTool(ctx, "workspace_search", { query: "[A-Z]unction", regex: true })).json.matches).toEqual(["n.ts:3: Function x"]);
+  });
+
   it("stops a runaway regex instead of hanging", async () => {
     const dir = makeTmpDir();
     writeFileSync(path.join(dir, "a.txt"), `${"a".repeat(40)}!\n`);

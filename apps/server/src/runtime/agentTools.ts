@@ -3627,7 +3627,9 @@ interface TextMatcher {
  * stops the search instead of the server.
  */
 function buildMatcher(query: string, regex: boolean, deadline: number): TextMatcher {
-  const insensitive = !/\p{Lu}/u.test(query);
+  // In a pattern, the capital in an escape such as \S, \W, \D, \B or \x2F is not a capital the person typed.
+  const typed = regex ? query.replace(/\\(?:x[\da-f]{2}|u[\da-f]{4}|c[a-z]|p\{[^}]*\}|[\s\S])/gi, "") : query;
+  const insensitive = !/\p{Lu}/u.test(typed);
   if (!regex) {
     const needle = insensitive ? query.toLowerCase() : query;
     const has = (text: string) => (insensitive ? text.toLowerCase() : text).includes(needle);
