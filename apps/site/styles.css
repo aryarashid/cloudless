@@ -47,6 +47,11 @@
   box-sizing: border-box;
 }
 
+/* The hidden attribute beats every display rule, so controls that need app.js stay out of sight until it runs. */
+[hidden] {
+  display: none !important;
+}
+
 html {
   background: var(--bg);
   color: var(--ink);
