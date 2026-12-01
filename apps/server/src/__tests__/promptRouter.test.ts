@@ -371,4 +371,48 @@ describe("questions and writing asks that mention a picture", () => {
     expect(detectImageIntent(text)).toEqual({ isImageRequest: true, imagePrompt: prompt });
     expect(route(text).intent).toBe("image");
   });
+
+  // "do" opens a request far more often than a question, also without "a" or a number after it.
+  it.each([
+    "do pixel art of a dragon",
+    "Can you do pixel art of a dragon?",
+    "Would you do pixel art of a dragon?",
+    "do concept art of a spaceship",
+    "do fan art of Pikachu",
+    "hey, do fan art of Pikachu please",
+    "do five sketches of a dog",
+    "do several sketches of a dog",
+    "do more pictures of the fox",
+    "do cute stickers of a corgi",
+    "do portraits of my three cats",
+    "Would love a picture of a fox",
+    "Why not a picture of a fox?",
+  ])("paints the request %j", (text) => {
+    expect(detectImageIntent(text).isImageRequest).toBe(true);
+    expect(route(text).intent).toBe("image");
+  });
+
+  it.each([
+    "Isn't a photo of my passport enough?",
+    "Isn’t a photo of my passport enough?",
+    "Doesn't a picture of an ID count as valid ID?",
+    "Wouldn't a photo of the receipt be enough?",
+    "Don't photos of receipts count as proof?",
+    "Can't a photo of the receipt count as proof?",
+    "Won't a picture of the damage be enough for the claim?",
+  ])("answers the negated question %j in words", (text) => {
+    expect(detectImageIntent(text)).toEqual({ isImageRequest: false, imagePrompt: "" });
+    expect(route(text).intent).not.toBe("image");
+  });
+
+  // What the question mark decides for "do", for better and for worse.
+  it("reads a bare \"do\" as a question only when the sentence ends with a question mark", () => {
+    expect(detectImageIntent("Do photos of receipts count as proof of purchase?").isImageRequest).toBe(false);
+    // Left over: without the question mark this question paints.
+    expect(detectImageIntent("Do photos of receipts count as proof of purchase").isImageRequest).toBe(true);
+    // Left over: a request typed with a question mark is answered in words.
+    expect(detectImageIntent("do pixel art of a dragon?").isImageRequest).toBe(false);
+    // Left over: a number after "do" still reads as a request, question mark or not.
+    expect(detectImageIntent("Do two photos of the same person need to match?").isImageRequest).toBe(true);
+  });
 });

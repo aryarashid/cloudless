@@ -125,11 +125,18 @@ const MODIFIER =
 /**
  * Question words, auxiliaries and instruction verbs. "Is a photo of my passport enough?" and
  * "Explain the art of negotiation" ask about a picture or a title, not for one, so these words
- * cannot come before the noun in a request that opens with the noun. "Do a sketch of my dog" and
- * "do two sketches of a dog" are still requests.
+ * cannot come before the noun in a request that opens with the noun. The negated forms ask too:
+ * "Isn't a photo of my passport enough?". "Would love a picture of a fox" and "Why not a picture
+ * of a fox?" are requests.
  */
 const QUESTION_LEAD =
-  "is|are|was|were|do(?!\\s+(?:me\\s+|us\\s+)?(?:an?|another|some|one|two|three|four|\\d+)\\b)|does|did|has|have|had|can|could|should|would|will|what|why|how|when|where|explain|describe|summari[sz]e|tell|define";
+  "(?:is|are|was|were|does|did|has|have|had|could|should)(?:n['’]t)?|can(?:['’]t|not)?|don['’]t|won['’]t|would(?:n['’]t|(?!\\s+(?:love|like)\\b))|will|what|why(?!\\s+not\\b)|how|when|where|explain|describe|summari[sz]e|tell|define";
+/**
+ * "do" opens a request far more often than a question: "do pixel art of a dragon", "do more
+ * pictures of the fox". It counts as a question word only in a sentence that ends with a question
+ * mark, and never before an article or a number: "Do a sketch of my dog?" is still a request.
+ */
+const DO_QUESTION_LEAD = "do(?!\\s+(?:me\\s+|us\\s+)?(?:an?|another|some|one|two|three|four|\\d+)\\b)";
 /** Nouns that make "image of X" wording generic: they are dropped from the prompt. */
 const GENERIC_NOUNS = /^(?:an?\s+|the\s+|some\s+)?(?:images?|pictures?|pics?)\s+(?:of|showing|depicting|featuring|with|where)\s+/i;
 
@@ -227,8 +234,11 @@ function detectInSentence(sentence: string): ImageIntent | null {
   }
 
   // "an image of a red fox", "picture of a sunset please", "i want a wallpaper of ..."
+  // "Can you do pixel art of a dragon?" ends with a question mark and is still a request.
+  const asked = /\?[!\s]*$/.test(sentence) && !/\byou\b/i.test(LEADING_FILLER.exec(sentence)?.[0] ?? "");
+  const questionLead = asked ? `${QUESTION_LEAD}|${DO_QUESTION_LEAD}` : QUESTION_LEAD;
   const nounLed = new RegExp(
-    `^(?:(?:i\\s+(?:want|need|would\\s+like|'d\\s+like)|can\\s+i\\s+(?:get|have|see)|may\\s+i\\s+have)\\s+)?((?:an?\\s+|the\\s+|some\\s+)?(?:(?!(?:${QUESTION_LEAD})\\b)${MODIFIER}){0,3}?(?:${IMAGE_NOUNS})\\s+(?:of|showing|depicting|featuring)\\s+.+)$`,
+    `^(?:(?:i\\s+(?:want|need|would\\s+like|'d\\s+like)|can\\s+i\\s+(?:get|have|see)|may\\s+i\\s+have)\\s+)?((?:an?\\s+|the\\s+|some\\s+)?(?:(?!(?:${questionLead})\\b)${MODIFIER}){0,3}?(?:${IMAGE_NOUNS})\\s+(?:of|showing|depicting|featuring)\\s+.+)$`,
     "i",
   ).exec(body);
   if (nounLed) {
