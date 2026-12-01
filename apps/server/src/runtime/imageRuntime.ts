@@ -1320,10 +1320,11 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
           report(1, "Image engine ready");
           return binary;
         } catch (error) {
-          if (error instanceof SdVerificationError) throw error;
           const message = error instanceof Error ? error.message : String(error);
-          failures.push(message);
           this.writeLog(`[${new Date().toISOString()}] image engine ${plan.name} failed: ${message}\n`);
+          // A download that fails its check ends the install. No other build is tried.
+          if (error instanceof SdVerificationError) throw error;
+          failures.push(message);
           if (index < plans.length - 1) report(0, "Trying another image engine build");
         }
       }

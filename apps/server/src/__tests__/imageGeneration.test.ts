@@ -175,8 +175,10 @@ describe("Pinned image engine installation", () => {
     vi.stubGlobal("process", { ...process, platform: "win32", arch: "x64" });
     const runtime = new ImageRuntime(paths, { ...hardware(32), gpuAcceleration: "cuda" });
     vi.spyOn(runtime as unknown as EngineInstaller, "detectSdBinary").mockResolvedValue(null);
+    const log = vi.spyOn(runtime as unknown as { writeLog(text: string): void }, "writeLog");
     await expect(runtime.ensureSdBinary()).rejects.toThrow(VERIFIED_DOWNLOAD_ERROR);
     expect(fetcher).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(VERIFIED_DOWNLOAD_ERROR));
     expect(await exists(join(fakeDir, "probed"))).toBe(false);
     expect(await readdir(paths.sdRuntimeDir)).toEqual([]);
   });
