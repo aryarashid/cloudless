@@ -141,6 +141,11 @@ export interface ChatSession {
   stream: StreamState | null;
   /** The last reply failed. Shown under the conversation with a way to retry. */
   error: string | null;
+  /**
+   * An edit the server never took (it was rejected, or the link dropped first). The history went
+   * back to how it was, so this is the only copy of what was typed. "Try again" sends it again.
+   */
+  failedEdit: { messageId: string; text: string } | null;
   /** Waiting for the reply in progress to finish. Held, not sent, after a stop or a failure. */
   queued: QueuedMessage | null;
   /** The built-in browser as the assistant last left it. */
@@ -167,6 +172,7 @@ const EMPTY_SESSION: ChatSession = {
   loadError: null,
   stream: null,
   error: null,
+  failedEdit: null,
   queued: null,
   preview: null,
   turnNotes: {},
@@ -426,6 +432,7 @@ async function deliver(
     messages,
     loaded: true,
     error: null,
+    failedEdit: null,
     stream: {
       phase: "sending",
       content: "",
@@ -715,6 +722,8 @@ async function deliver(
           partial ? [...current.messages, partial] : current.messages,
         stream: null,
         error: unsent ? null : (outcome.failure ?? (stopped || partial ? null : REPLY_FAILED)),
+        // Stopping an edit is a choice; only one that failed is kept for another try.
+        failedEdit: editMessageId && !acknowledged && !stopped ? { messageId: editMessageId, text: content } : null,
         ...(unsent
           ? { queued: { ...unsent, sending: false, error: stopped ? null : (outcome.failure ?? REPLY_FAILED) } }
           : {}),
@@ -1081,7 +1090,7 @@ export function stopGeneration(conversationId: string): void {
 }
 
 export function dismissError(conversationId: string): void {
-  if (getSession(conversationId).error) setSession(conversationId, { error: null });
+  if (getSession(conversationId).error) setSession(conversationId, { error: null, failedEdit: null });
 }
 
 // ──────────────────────────────────── Hooks ────────────────────────────────────

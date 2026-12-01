@@ -47,4 +47,21 @@ it("restores the whole local history when an edit is rejected and the reload fai
   await loadConversation(id);
   await sendMessage(id, "too long", { editMessageId: question.id });
   expect(useChatSession(id)).toMatchObject({ messages: original, stream: null, error: "Message exceeds context" });
+  // "Try again" must resend this edit, not regenerate the last question in the chat.
+  expect(useChatSession(id).failedEdit).toEqual({ messageId: question.id, text: "too long" });
+});
+
+it("forgets a failed edit once another turn starts", async () => {
+  const fresh = { ...answer, id: "new-answer", content: "new reply" };
+  const events: ChatStreamEvent[] = [{ type: "user_message", message: { ...question, id: "next" } }, { type: "done", message: fresh }];
+  vi.stubGlobal("fetch", vi.fn()
+    .mockResolvedValueOnce(Response.json({ messages: original }))
+    .mockResolvedValueOnce(Response.json({ error: "Message exceeds context" }, { status: 400 }))
+    .mockRejectedValueOnce(new TypeError("unreachable"))
+    .mockResolvedValueOnce(new Response(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(""))));
+  await loadConversation(id);
+  await sendMessage(id, "too long", { editMessageId: question.id });
+  expect(useChatSession(id).failedEdit).not.toBeNull();
+  await sendMessage(id, "a new question", { modelId: "fast" });
+  expect(useChatSession(id).failedEdit).toBeNull();
 });

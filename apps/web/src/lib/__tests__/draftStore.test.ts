@@ -15,6 +15,7 @@ import {
   resetDraftStoreForTests,
   saveDraftAttachments,
   saveDraftText,
+  moveDraft,
 } from "../draftStore";
 
 function installMemoryStorage(): void {
@@ -61,6 +62,25 @@ describe("draftStore", () => {
     clearDraft("chat-a");
     expect(loadDraftText("chat-a")).toBe("");
     expect(loadDraftAttachments("chat-a")).toEqual([]);
+    expect(loadDraftText("chat-b")).toBe("Draft for B");
+  });
+
+  it("moves an unsent draft to the chat it now belongs to", () => {
+    const file = { name: "notes.txt", size: 5, content: "hello" };
+    saveDraftText(NEW_CHAT_DRAFT_KEY, "Half-written thought");
+    saveDraftAttachments(NEW_CHAT_DRAFT_KEY, [file]);
+
+    moveDraft(NEW_CHAT_DRAFT_KEY, "chat-new");
+    expect(loadDraftText("chat-new")).toBe("Half-written thought");
+    expect(loadDraftAttachments("chat-new")).toEqual([file]);
+    expect(loadDraftText(NEW_CHAT_DRAFT_KEY)).toBe("");
+    expect(loadDraftAttachments(NEW_CHAT_DRAFT_KEY)).toEqual([]);
+
+    // Nothing to move leaves the destination's own draft alone.
+    saveDraftText("chat-b", "Draft for B");
+    moveDraft(NEW_CHAT_DRAFT_KEY, "chat-b");
+    expect(loadDraftText("chat-b")).toBe("Draft for B");
+    moveDraft("chat-b", "chat-b");
     expect(loadDraftText("chat-b")).toBe("Draft for B");
   });
 

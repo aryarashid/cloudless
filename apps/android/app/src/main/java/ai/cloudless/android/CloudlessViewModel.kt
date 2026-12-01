@@ -32,7 +32,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
-import kotlin.math.roundToInt
+import kotlin.math.ceil
 
 data class CloudlessUiState(
     val conversations: List<Conversation> = emptyList(),
@@ -74,7 +74,7 @@ data class CloudlessUiState(
             installedModelIds.isEmpty() -> "Download a local model to begin"
             else -> {
                 val n = installedModelIds.size
-                "$n local ${if (n == 1) "model" else "models"} ready · Everything stays on this device"
+                "$n local ${if (n == 1) "model" else "models"} ready. Everything stays on this device."
             }
         }
 }
@@ -91,7 +91,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         val am = application.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
-        (info.totalMem / 1_073_741_824.0).roundToInt().coerceAtLeast(4)
+        ramGbFromBytes(info.totalMem).coerceAtLeast(4)
     }.getOrDefault(8)
 
     private val _state: MutableStateFlow<CloudlessUiState>
@@ -409,15 +409,15 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (e: Throwable) {
                 if (activeGenerationId == generationId) {
                     _state.update { s ->
-                        val cleaned = s.conversations.map { c ->
-                            if (c.id == convId) {
-                                c.copy(messages = c.messages.filterNot { it.id == assistantId && it.content.isEmpty() && it.reasoning.isEmpty() })
-                            } else c
-                        }
-                        s.copy(conversations = cleaned, activeError = e.message ?: "Generation failed.")
+                        s.copy(activeError = e.message ?: "Generation failed.")
                     }
                 }
             } finally {
+                _state.update { s ->
+                    s.copy(conversations = s.conversations.map { c ->
+                        if (c.id == convId) c.copy(messages = dropEmptyAssistantMessage(c.messages, assistantId)) else c
+                    })
+                }
                 store.saveConversations(_state.value.conversations)
                 if (activeGenerationId == generationId) {
                     activeGenerationId = null
@@ -494,3 +494,8 @@ internal class DraftBucket {
         map.remove(key(conversationId))
     }
 }
+
+internal fun ramGbFromBytes(bytes: Long): Int = ceil(bytes / 1_073_741_824.0).toInt()
+
+internal fun dropEmptyAssistantMessage(messages: List<ChatMessage>, messageId: String): List<ChatMessage> =
+    messages.filterNot { it.id == messageId && it.role == MessageRole.ASSISTANT && it.content.isEmpty() && it.reasoning.isEmpty() }

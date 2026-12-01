@@ -85,7 +85,7 @@ fun SettingsSheet(
             }
 
             // Local Models
-            SectionBlock("LOCAL MODELS") {
+            SectionBlock("Local models") {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = palette.surface,
@@ -108,7 +108,7 @@ fun SettingsSheet(
             }
 
             // Storage
-            SectionBlock("STORAGE") {
+            SectionBlock("Storage") {
                 val usage = state.storageUsage
                 val ratio = usage.limitBytes?.let { lim ->
                     if (lim > 0) (usage.totalBytes.toFloat() / lim.toFloat()).coerceIn(0f, 1f) else 0f
@@ -184,7 +184,7 @@ fun SettingsSheet(
             }
 
             // Appearance
-            SectionBlock("APPEARANCE") {
+            SectionBlock("Appearance") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -216,7 +216,7 @@ fun SettingsSheet(
             }
 
             // Device info
-            SectionBlock("THIS DEVICE") {
+            SectionBlock("This device") {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = palette.surface,
@@ -224,8 +224,8 @@ fun SettingsSheet(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         StorageLine("Engine", if (state.localBinaryReady) "llama.cpp b12852 (arm64)" else "Bundled runtime unavailable")
-                        StorageLine("Memory", "${state.deviceRamGB} GB RAM")
-                        StorageLine("Privacy", "Local only · Zero telemetry")
+                        StorageLine("Memory", "${state.deviceRamGB} GB")
+                        StorageLine("Privacy", "Local only, no telemetry")
                     }
                 }
             }
@@ -239,7 +239,7 @@ fun SettingsSheet(
 private fun SectionBlock(title: String, content: @Composable () -> Unit) {
     val palette = LocalCloudlessPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.7.sp, color = palette.inkMuted)
+        Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.inkMuted)
         content()
     }
 }
@@ -282,7 +282,7 @@ private fun ModelRow(model: MobileModelDefinition, state: CloudlessUiState, vm: 
                 }
                 Text(model.tagline, fontSize = 13.sp, color = palette.inkSecondary)
                 Text(
-                    "${model.parameterLabel} · ${model.quantization} · ${model.formattedSize}",
+                    "${model.parameterLabel} / ${model.quantization} / ${model.formattedSize}",
                     fontSize = 11.sp,
                     color = palette.inkMuted
                 )

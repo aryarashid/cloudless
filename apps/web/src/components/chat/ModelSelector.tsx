@@ -77,8 +77,9 @@ function ModelRow({
   const name = model.definition.shortName || model.definition.displayName;
 
   return (
+    // No aria-label: the row's own text names it, including whether it is selected, still
+    // downloading or needs a download. A label would replace all of that.
     <MenuItem
-      aria-label={`${modelLabel(model)}. ${modelTagline(model)}`}
       className="h-auto min-h-0 gap-3 rounded-lg px-2 py-2 sm:min-h-0"
       // Choosing a ready model closes the menu. Starting a download keeps it open to show progress.
       closeOnClick={installed}
@@ -178,7 +179,6 @@ export function ModelSelector({
 
       <MenuPopup align="start" className="w-[21rem] rounded-xl" side="top" sideOffset={8}>
         <MenuItem
-          aria-label={`${AUTO_LABEL}. ${AUTO_TAGLINE}`}
           className="h-auto min-h-0 gap-3 rounded-lg px-2 py-2 sm:min-h-0"
           onClick={onSelectAuto}
         >

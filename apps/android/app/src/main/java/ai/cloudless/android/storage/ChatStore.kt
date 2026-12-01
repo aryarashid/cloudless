@@ -33,6 +33,8 @@ class ChatStore(private val baseDir: File) {
 
     init {
         ensureDirs()
+        // No downloads are active when the store starts after a previous process exits.
+        modelsDir.listFiles()?.filter { it.isFile && it.name.endsWith(".part") }?.forEach { it.delete() }
     }
 
     private fun ensureDirs() {

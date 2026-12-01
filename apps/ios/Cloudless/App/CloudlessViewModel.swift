@@ -81,7 +81,7 @@ public final class CloudlessViewModel {
             return "Download a local model to begin"
         }
         let count = installedModelIDs.count
-        return "\(count) local \(count == 1 ? "model" : "models") ready · Everything stays on this device"
+        return "\(count) local \(count == 1 ? "model" : "models") ready. Everything stays on this device."
     }
 
     public func refreshInstalledModels() {
@@ -296,10 +296,10 @@ public final class CloudlessViewModel {
             } catch {
                 if !Task.isCancelled && activeGenerationID == generationID {
                     activeGenerationError = error.localizedDescription
-                    removeEmptyAssistantMessage(conversationID: convID, messageID: assistantID)
                 }
             }
 
+            removeEmptyAssistantMessage(conversationID: convID, messageID: assistantID)
             if activeGenerationID == generationID {
                 isGenerating = false
                 generationTask = nil
@@ -380,11 +380,11 @@ When the user asks for a chart or graph, include a fenced ```cloudless-chart blo
     }
 
     private func removeEmptyAssistantMessage(conversationID: UUID, messageID: UUID) {
-        guard let cIdx = conversations.firstIndex(where: { $0.id == conversationID }),
-              let mIdx = conversations[cIdx].messages.firstIndex(where: { $0.id == messageID }) else { return }
-        let msg = conversations[cIdx].messages[mIdx]
-        if msg.content.isEmpty && msg.reasoning.isEmpty {
-            conversations[cIdx].messages.remove(at: mIdx)
-        }
+        guard let cIdx = conversations.firstIndex(where: { $0.id == conversationID }) else { return }
+        conversations[cIdx].messages = dropEmptyAssistantMessage(conversations[cIdx].messages, messageID: messageID)
     }
+}
+
+func dropEmptyAssistantMessage(_ messages: [ChatMessage], messageID: UUID) -> [ChatMessage] {
+    messages.filter { !($0.id == messageID && $0.role == .assistant && $0.content.isEmpty && $0.reasoning.isEmpty) }
 }

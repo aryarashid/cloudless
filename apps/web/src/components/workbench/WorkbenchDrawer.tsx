@@ -1047,6 +1047,13 @@ export function WorkbenchDrawer({ open, docked, onClose, ...panel }: WorkbenchPr
   // Only its position and opacity move, so the conversation is laid out once and not every frame.
   const [present, setPresent] = useState(open);
   if (open && !present) setPresent(true);
+  // Moving to a chat whose Workbench is closed is not a close. It goes at once, with no glide,
+  // so one chat's files are never seen sliding away over another.
+  const [shownFor, setShownFor] = useState(panel.conversationId);
+  if (shownFor !== panel.conversationId) {
+    setShownFor(panel.conversationId);
+    if (!open && present) setPresent(false);
+  }
   useEffect(() => {
     if (open) return;
     const timer = window.setTimeout(() => setPresent(false), DRAWER_EXIT_MS);

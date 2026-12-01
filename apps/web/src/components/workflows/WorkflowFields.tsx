@@ -56,7 +56,7 @@ export function WorkflowFields({
       </div>
       <div>
         <label className="mb-1 block font-medium text-foreground text-xs" htmlFor={`${id}-description`}>
-          What it's for <span className="font-normal text-secondary-label">· optional</span>
+          What it's for <span className="font-normal text-secondary-label">(optional)</span>
         </label>
         <input
           autoComplete="off"

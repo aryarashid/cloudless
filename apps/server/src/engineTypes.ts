@@ -169,6 +169,11 @@ export interface IImageRuntime extends EventEmitter {
   generateImage(options: ImageGenerationOptions): Promise<GeneratedImage>;
   getImagePath(imageId: string): string | null;
   deleteImageFile(imageId: string): Promise<void>;
+  /**
+   * A finished image is held against storage cleanup until its message is saved. Call this once
+   * the message is stored (or the turn has ended without one) to hand it back to normal cleanup.
+   */
+  releaseImageHolds?(imageIds: readonly string[]): void;
   stop(): Promise<void>;
 }
 

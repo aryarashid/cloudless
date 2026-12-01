@@ -213,7 +213,8 @@ export function ImagePlaceholder({ progress }: { progress: ImageProgress | null 
               )}
               <span className="min-w-0 truncate">{label}</span>
               {percent !== null && (
-                <span className="ms-auto shrink-0 text-muted-foreground text-sm tabular-nums">{percent}%</span>
+                // The bar below carries the number. Read aloud here, it would repeat the whole line at every percent.
+                <span aria-hidden="true" className="ms-auto shrink-0 text-muted-foreground text-sm tabular-nums">{percent}%</span>
               )}
             </p>
             <p className={cn("mt-1 truncate text-muted-foreground text-xs", !detail && "invisible")}>

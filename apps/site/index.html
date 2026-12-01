@@ -6,7 +6,9 @@
   <title>Cloudless: Private local AI for your computer</title>
   <meta name="description" content="Private local chat, charts, live code preview, and image generation on macOS, Windows, and Linux. Free, open source, and runs offline with no account.">
   <meta name="theme-color" content="#FFFFFF">
+  <link rel="canonical" href="https://aryarashid.github.io/cloudless/">
   <meta property="og:type" content="website">
+  <meta property="og:url" content="https://aryarashid.github.io/cloudless/">
   <meta property="og:title" content="Cloudless">
   <meta property="og:description" content="Private local AI for macOS, Windows, and Linux. Free and open source.">
   <meta property="og:image" content="https://aryarashid.github.io/cloudless/screenshots/hero-daylight.png">
@@ -214,7 +216,7 @@
         </table>
       </div>
 
-      <p class="table-note">Optional models available in Settings &gt; Models without adding to initial setup: <strong>Gemma 4 12B</strong> (6.6 GB), <strong>DeepSeek R1 8B</strong> (reasoning specialist, 4.7 GB), <strong>Nous Hermes 4 14B</strong> (8.4 GB), <strong>Microsoft Phi-4 Reasoning+</strong> (reasoning specialist, 8.4 GB), <strong>Mistral Devstral Small</strong> (coding specialist, 13.4 GB), <strong>Mistral Small 3.2 24B</strong> (with vision, 13.3 GB), <strong>Qwen 3.8 27B</strong> (15.4 GB), <strong>Gemma 4 31B</strong> (17.1 GB), <strong>GLM 4.7 Flash</strong> (17.1 GB), <strong>Qwen 3 Coder 30B</strong> (coding specialist, 17.3 GB), <strong>Qwen 3.5 35B MoE</strong> (20.5 GB), and <strong>NVIDIA Nemotron 3.5 Lightning</strong> (23.5 GB). Every newly downloaded GGUF weight is pinned to a 40-character Hugging Face revision and checked against its SHA-256 hash; Apple MLX weights are pinned to immutable 40-character commits.</p>
+      <p class="table-note">Optional models available in Settings &gt; Models without adding to initial setup: <strong>Gemma 4 Light</strong> (2.9 GB), <strong>Gemma 4 12B</strong> (6.6 GB), <strong>DeepSeek R1 8B</strong> (reasoning specialist, 4.7 GB), <strong>Nous Hermes 4 14B</strong> (8.4 GB), <strong>Microsoft Phi-4 Reasoning+</strong> (reasoning specialist, 8.4 GB), <strong>Mistral Devstral Small</strong> (coding specialist, 13.3 GB), <strong>Mistral Small 3.2 24B</strong> (with vision, 13.3 GB), <strong>Qwen 3.8 27B</strong> (15.4 GB), <strong>Gemma 4 31B</strong> (17.1 GB), <strong>GLM 4.7 Flash</strong> (17.1 GB), <strong>Qwen 3 Coder 30B</strong> (coding specialist, 17.3 GB), <strong>Qwen 3.5 35B MoE</strong> (20.5 GB), and <strong>NVIDIA Nemotron 3.5 Lightning</strong> (23.5 GB). Every newly downloaded GGUF weight is pinned to a 40-character Hugging Face revision and checked against its SHA-256 hash; Apple MLX weights are pinned to immutable 40-character commits.</p>
     </section>
 
     <section class="section wrap" id="releases" aria-labelledby="releases-title">
@@ -294,7 +296,7 @@
       <details class="first-launch">
         <summary>Signing, notarization, and SHA-256 verification</summary>
         <p><strong>macOS</strong> releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled so Gatekeeper opens <code>Cloudless.app</code> directly and enables automatic updates. <strong>Android</strong> APKs are release-signed with Cloudless's upload key, and every GitHub Release includes a <code>SHA256SUMS.txt</code> manifest covering macOS, Windows, Linux, and Android downloads.</p>
-        <pre><code>shasum -a 256 -c SHA256SUMS.txt</code></pre>
+        <pre><code>shasum -a 256 --ignore-missing -c SHA256SUMS.txt</code></pre>
       </details>
     </section>
   </main>

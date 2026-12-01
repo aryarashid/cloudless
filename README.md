@@ -48,7 +48,7 @@ Download the latest installers from [GitHub Releases](https://github.com/aryaras
 - **Android (ARM64):** Release-signed `.apk` and `.aab` with bundled `llama.cpp` runtime (`apps/android`).
 - **iPhone & iPad:** Native SwiftUI + Apple Metal app (`apps/ios`, bundle ID `ai.cloudless.ios`, build from Xcode or via Xcode Cloud).
 
-Every release publishes a `SHA256SUMS.txt` manifest covering all desktop and mobile packages (`shasum -a 256 -c SHA256SUMS.txt`).
+Every release publishes a `SHA256SUMS.txt` manifest covering all desktop and mobile packages (`shasum -a 256 --ignore-missing -c SHA256SUMS.txt`).
 
 When online, Cloudless checks GitHub Releases for new versions when you choose **Cloudless -> Check for Updates...** or from **Settings -> This Computer**.
 
@@ -83,7 +83,7 @@ pnpm test
 pnpm build
 node scripts/smoke-test-e2e.mjs               # Local API & SQLite/JSON smoke test
 node scripts/smoke-test-e2e.mjs --live-model  # Real model download + llama-server stream test
-pnpm dist:mac                                 # Build macOS DMG + ZIP + latest-mac.yml
+pnpm dist:mac                                 # Build an Apple Silicon .dmg
 ```
 
 ## Attribution and license

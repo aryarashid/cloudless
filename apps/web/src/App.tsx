@@ -67,7 +67,7 @@ import {
   useStreamingConversationIds,
   type SendHooks,
 } from "~/lib/chatStore";
-import { clearDraft } from "~/lib/draftStore";
+import { clearDraft, moveDraft, NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { exportConversation } from "~/lib/exportChat";
 import { useIsNarrow, useMediaQuery, useStableCallback } from "~/lib/hooks";
 import { AUTO_MODEL_ID, findModel, isAutoModel, isInstalled, resolveSelectedModel } from "~/lib/models";
@@ -121,6 +121,9 @@ const isImageReply = (message: ChatMessage | undefined): boolean =>
 /** Setup is asked to start at most this often, so a server that stays idle is not flooded. */
 const AUTO_START_INTERVAL_MS = 15_000;
 
+const SLOW_START_NOTICE =
+  "This is taking longer than usual. Cloudless is still trying, so there's nothing you need to do.";
+
 /** Shown while the app waits for its server, which takes a moment after launch. */
 function ConnectingView() {
   const [slow, setSlow] = useState(false);
@@ -134,18 +137,24 @@ function ConnectingView() {
       <div aria-hidden="true" className="horizon-glow" />
       <WindowDragStrip />
       <CloudlessMark className="relative rounded-[15px] shadow-elevated" size={64} title="Cloudless" />
-      <div aria-live="polite" className="relative flex flex-col items-center gap-2 text-center">
-        <p className="flex items-center gap-2 text-muted-foreground text-sm">
+      <div className="relative flex flex-col items-center gap-2 text-center">
+        <p className="flex items-center gap-2 text-muted-foreground text-sm" role="status">
           <Spinner size="sm" />
           Starting Cloudless
         </p>
+        {/* Always laid out, so nothing jumps when it appears. Hidden from screen readers until it
+            applies; the line under it is what says so aloud, at the moment it becomes true. */}
         <p
+          aria-hidden="true"
           className={cn(
             "max-w-xs text-pretty text-secondary-label text-xs leading-relaxed transition-opacity duration-200",
             slow ? "opacity-100" : "opacity-0",
           )}
         >
-          This is taking longer than usual. Cloudless is still trying, so there's nothing you need to do.
+          {SLOW_START_NOTICE}
+        </p>
+        <p aria-live="polite" className="sr-only">
+          {slow ? SLOW_START_NOTICE : ""}
         </p>
       </div>
     </div>
@@ -288,6 +297,8 @@ export function App() {
       const conversation = await api.createConversation({ modelId: selectedModelId });
       primeConversation(conversation.id);
       data.addConversation(conversation);
+      // Anything still being written goes with the chat, so it is not left behind for the next new one.
+      moveDraft(NEW_CHAT_DRAFT_KEY, conversation.id);
       setActiveId(conversation.id);
       // Whatever the Workbench was showing for the unsent chat now belongs to this one.
       setBenches((all) =>
@@ -362,12 +373,24 @@ export function App() {
     });
   });
 
+  /** "Try again" under a failed turn. An edit that never reached the server is sent again as that edit. */
+  const retryFailedTurn = () => {
+    const failedEdit = session.failedEdit;
+    const edited = failedEdit && session.messages.find((message) => message.id === failedEdit.messageId);
+    if (failedEdit && edited) editMessage(edited, failedEdit.text);
+    else regenerate();
+  };
+
   // ─────────────────────────────── Workbench ───────────────────────────────
 
   const wide = useMediaQuery(WIDE_QUERY);
   const [benches, setBenches] = useState<Record<string, BenchState>>({});
   const benchKey = activeId ?? NEW_CHAT;
   const bench = benches[benchKey] ?? BENCH_CLOSED;
+  // The Workbench is loaded the first time it is opened, then stays mounted, so closing it can
+  // glide out. Unmounting it on close would cut the exit short.
+  const [benchSeen, setBenchSeen] = useState(false);
+  if (bench.open && !benchSeen) setBenchSeen(true);
   const patchBench = useCallback((key: string, patch: Partial<BenchState>) => {
     setBenches((all) => ({ ...all, [key]: { ...(all[key] ?? BENCH_CLOSED), ...patch } }));
   }, []);
@@ -796,7 +819,9 @@ export function App() {
             )}
             {artifacts.length > 0 || workspacePath || session.preview ? (
               <button
-                aria-label={bench.open ? "Close Workbench" : "Open Workbench"}
+                aria-label={
+                  bench.open ? "Close Workbench" : bench.fresh ? "Open Workbench, new work" : "Open Workbench"
+                }
                 aria-pressed={bench.open}
                 className={cn(
                   "app-no-drag ms-1 flex h-7 shrink-0 animate-glide items-center gap-1.5 rounded-full border ps-2 pe-2.5 font-medium text-xs outline-none transition-[background-color,border-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
@@ -815,7 +840,7 @@ export function App() {
                   </span>
                 )}
                 {bench.fresh && !bench.open && (
-                  <span aria-label="New work" className="size-1.5 rounded-full bg-highlight" role="status" />
+                  <span aria-hidden="true" className="size-1.5 rounded-full bg-highlight" />
                 )}
               </button>
             ) : (
@@ -883,6 +908,7 @@ export function App() {
             models={models}
             onEditMessage={editMessage}
             onRegenerate={regenerate}
+            onRetryFailed={retryFailedTurn}
             onRetryLoad={() => {
               if (activeId) void loadConversation(activeId, true);
             }}
@@ -896,7 +922,7 @@ export function App() {
           />
           </OpenInWorkbenchContext>
         </main>
-        {bench.open && (
+        {benchSeen && (
           <Suspense fallback={null}>
             <WorkbenchDrawer
               artifactId={bench.artifactId}

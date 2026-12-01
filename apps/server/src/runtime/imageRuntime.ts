@@ -365,6 +365,17 @@ function parseContentRange(header: string | null): { start: number | null; total
 
 class FatalDownloadError extends Error {}
 
+/** Waits for shared work, but lets this caller go as soon as its own signal aborts. */
+function waitUnlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 function abortError(message = "Image generation was stopped"): Error {
   const error = new Error(message);
   error.name = "AbortError";
@@ -665,6 +676,8 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
   private readonly downloads = new Map<string, ActiveDownload>();
   private readonly generations = new Set<ActiveGeneration>();
   private readonly inFlightImageIds = new Set<string>();
+  /** Finished images whose message is not saved yet. Cleanup must not treat them as orphans. */
+  private readonly heldImageIds = new Set<string>();
   /** Image models a generation is reading right now. */
   private readonly busyModelIds = new Map<string, number>();
   private storageManager: IStorageManager | null;
@@ -832,7 +845,12 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
 
   /** Image ids whose PNG is being written right now. Storage hygiene must leave them alone. */
   getInFlightImageIds(): ReadonlySet<string> {
-    return new Set(this.inFlightImageIds);
+    return new Set([...this.inFlightImageIds, ...this.heldImageIds]);
+  }
+
+  /** Hands finished images back to normal cleanup once their message is saved or the turn is over. */
+  releaseImageHolds(imageIds: readonly string[]): void {
+    for (const id of imageIds) this.heldImageIds.delete(id);
   }
 
   /** Image models in use by a running generation. Storage eviction must skip them. */
@@ -860,6 +878,13 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     if (signal?.aborted) throw abortError();
 
     let download = this.downloads.get(modelId);
+    if (download?.controller.signal.aborted) {
+      // The last waiter stopped this transfer and it is still winding down. Joining it would
+      // hand this caller a "Download stopped" it never asked for, so wait it out and start over.
+      await download.promise.catch(() => undefined);
+      if (signal?.aborted) throw abortError();
+      return this.ensureImageModel(modelId, onProgress, signal);
+    }
     if (!download) {
       const controller = new AbortController();
       const created: ActiveDownload = { controller, listeners: new Set(), waiters: 0, promise: Promise.resolve("") };
@@ -1462,7 +1487,11 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     };
 
     status("preparing_engine", "Getting the image engine ready", 0);
-    const binary = await this.ensureSdBinary((progress, detail) => status("preparing_engine", detail, progress));
+    // The engine install is shared and keeps going for the next request; Stop only releases this one.
+    const binary = await waitUnlessAborted(
+      this.ensureSdBinary((progress, detail) => status("preparing_engine", detail, progress)),
+      signal,
+    );
     const features = this.sdFeatures ?? (await probeSdBinary(binary));
     if (!features) throw new Error("The image engine couldn't start.");
     if (signal?.aborted) throw abortError();
@@ -1481,6 +1510,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     if (this.llamaRuntime && this.hardware.totalMemoryGB < SHARED_RAM_LIMIT_GB) {
       status("preparing_engine", "Making room in memory", 1);
       await this.llamaRuntime.stop().catch(() => undefined);
+      if (signal?.aborted) throw abortError();
     }
 
     const width = clampDimension(options.width ?? definition.defaultWidth);
@@ -1488,6 +1518,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     const imageId = randomUUID();
     const outputPath = path.join(this.paths.imagesDir, `${imageId}.png`);
     await mkdir(this.paths.imagesDir, { recursive: true });
+    if (signal?.aborted) throw abortError();
 
     const args = [
       "-m", modelPath,
@@ -1516,6 +1547,8 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     } finally {
       this.inFlightImageIds.delete(imageId);
     }
+    // Synchronous with the removal above, so cleanup never sees the image unprotected.
+    this.heldImageIds.add(imageId);
 
     const now = Date.now();
     const state = this.states.get(modelId);
@@ -1543,6 +1576,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     onProgress: ProgressFn,
   ): Promise<void> {
     await this.openLog();
+    if (signal?.aborted) throw abortError();
     this.installExitHook();
     this.writeLog(`\n[${new Date().toISOString()}] sd-cli ${definition.id}\n`);
 
@@ -1653,6 +1687,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
   async deleteImageFile(imageId: string): Promise<void> {
     if (typeof imageId !== "string" || !IMAGE_ID_PATTERN.test(imageId)) return;
     if (this.inFlightImageIds.has(imageId)) return;
+    this.heldImageIds.delete(imageId);
     const dir = path.resolve(this.paths.imagesDir);
     const target = path.resolve(dir, `${imageId}.png`);
     if (path.dirname(target) !== dir) return;

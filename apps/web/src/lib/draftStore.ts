@@ -146,6 +146,21 @@ export function clearDraft(conversationKey: string): void {
   memoryAttachments.delete(conversationKey);
 }
 
+/**
+ * Hands a draft to another conversation, text and files. Used when the unsent "new chat" becomes a
+ * real one by a route other than sending (linking a folder, picking a starter), so what was being
+ * written stays in the chat it was written in. A draft with nothing in it moves nothing.
+ */
+export function moveDraft(fromKey: string, toKey: string): void {
+  if (fromKey === toKey) return;
+  const text = loadDraftText(fromKey);
+  const files = loadDraftAttachments(fromKey);
+  if (!text && files.length === 0) return;
+  if (text) saveDraftText(toKey, text);
+  if (files.length > 0) saveDraftAttachments(toKey, files);
+  clearDraft(fromKey);
+}
+
 export function resetDraftStoreForTests(): void {
   memoryAttachments.clear();
   readsInFlight.clear();

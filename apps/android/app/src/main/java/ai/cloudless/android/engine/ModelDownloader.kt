@@ -67,7 +67,7 @@ class ModelDownloader(private val store: ChatStore) {
                 val limitBytes = storageLimitGB.toLong() * 1_073_741_824L
                 if (usage.modelsBytes + alreadyReserved + model.sizeBytes > limitBytes) {
                     throw IllegalStateException(
-                        "Downloading this model exceeds your $storageLimitGB GB Cloudless storage limit."
+                        "Downloading this model would exceed your $storageLimitGB GB Cloudless storage limit. Raise the cap or remove another model in Settings."
                     )
                 }
             }

@@ -31,6 +31,7 @@ import {
   isMemoryCategory, MEMORY_LIMITS, MemoryValidationError, normalizeMemoryContent, validateMemoryContent,
 } from "./memoryGuard.js";
 import { containsRedactionMarker, dropTrailingPartialToken, redactSecrets, truncateRedacted } from "./secretRedactor.js";
+import { publicAddress } from "./browserPreview.js";
 
 /* ------------------------------------------------------------------------ */
 /* Streaming Tool Call Accumulator & Fallback Inline Parser                 */
@@ -587,35 +588,20 @@ export function buildCapabilityGuidance(caps: AgentCapabilities): string {
 /* SSRF Guard, Web Search, and Local HTML-to-Markdown Reader                */
 /* ------------------------------------------------------------------------ */
 
+/**
+ * True for any address a web fetch must not reach: loopback, private, link-local, CGNAT,
+ * documentation and benchmark ranges, multicast, and IPv6 that is not global unicast (which also
+ * covers NAT64, 6to4 and site-local prefixes that can carry a private IPv4 target). Uses the same
+ * block list as the preview browser, so the two guards cannot drift apart.
+ */
 export function isPrivateOrReservedIp(ip: string): boolean {
   const clean = ip.trim().toLowerCase();
   if (clean.startsWith("::ffff:")) {
     const mapped = clean.slice(7);
     if (net.isIPv4(mapped)) return isPrivateOrReservedIp(mapped);
   }
-  if (net.isIPv4(clean)) {
-    const parts = clean.split(".").map((part) => Number.parseInt(part, 10));
-    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-    const [a, b] = parts as [number, number, number, number];
-    if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    if (a >= 224) return true; // Multicast / reserved
-    return false;
-  }
-  if (net.isIPv6(clean)) {
-    if (clean === "::" || clean === "::1") return true;
-    const firstHextet = clean.split(":")[0] || "";
-    const value = Number.parseInt(firstHextet, 16);
-    if (!Number.isFinite(value)) return true;
-    if ((value & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local
-    if ((value & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local
-    if ((value & 0xff00) === 0xff00) return true; // multicast
-    return false;
-  }
-  return true;
+  if (!net.isIP(clean)) return true;
+  return !publicAddress(clean);
 }
 
 export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family?: number }>>;
@@ -1196,6 +1182,11 @@ function isPlaceholderHtml(html: string): boolean {
 const PLACEHOLDER_HTML_ERROR =
   'html must be a complete HTML document, not placeholder text. If you are building a standalone page in chat, stop calling verify_html/browser_open and output the full page directly in your reply as a fenced ```html index.html code block (Cloudless renders it automatically in Workbench).';
 
+const CLASSIC_SCRIPT_TYPES = new Set([
+  "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript",
+  "application/x-javascript", "text/jscript", "text/livescript", "text/x-javascript",
+]);
+
 export function verifyHtmlDocument(
   html: string,
   hasLocalImage: (imageId: string) => boolean = () => true,
@@ -1222,7 +1213,11 @@ export function verifyHtmlDocument(
       warnings.push(`External script tag #${scriptIndex} will be blocked in the offline sandbox; inline the JS instead.`);
       continue;
     }
-    if (/\btype\s*=\s*["'](?:application\/(?:ld\+)?json|importmap)["']/i.test(attrs)) continue;
+    // Only classic scripts can be compiled here. Modules (import, top-level await), JSON, import
+    // maps, templates and shaders are valid pages but not classic JavaScript.
+    const type = /(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attrs);
+    const scriptType = (type?.[1] ?? type?.[2] ?? type?.[3] ?? "").trim().toLowerCase();
+    if (scriptType && !CLASSIC_SCRIPT_TYPES.has(scriptType)) continue;
     if (!code.trim()) continue;
     try {
       new vm.Script(code, { filename: `inline-script-${scriptIndex}.js` });
@@ -1390,30 +1385,114 @@ export async function inlineLocalVisualImages(
 /* Workspace Safe Command Runner & Tool Dispatcher                          */
 /* ------------------------------------------------------------------------ */
 
-const BLOCKED_COMMAND_PATTERNS = [
+/** Programs that run the next word as a command, so `sudo rm -rf x` is still an rm. */
+const COMMAND_WRAPPERS = new Set(["sudo", "doas", "command", "exec", "nohup", "env", "time", "timeout", "nice", "xargs", "builtin"]);
+/** Shell words that can sit in front of a command: `then rm -rf x`, `{ rm -rf x; }`, `! rm -rf x`. */
+const SHELL_KEYWORDS = new Set(["if", "then", "elif", "else", "do", "while", "until", "{", "(", "!"]);
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+const baseName = (word: string) => word.slice(word.lastIndexOf("/") + 1);
+
+/**
+ * Index of the program word of one simple command: the first word after shell keywords, `VAR=`
+ * assignments, wrapper programs and the wrappers' own options (`nice -n 10`, `xargs -0 -I{}`,
+ * `env -i`). Returns `tokens.length` when there is none.
+ */
+function programIndex(tokens: readonly string[]): number {
+  let wrapped = false;
+  let i = 0;
+  for (; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (SHELL_KEYWORDS.has(token) || ASSIGNMENT.test(token)) continue;
+    if (COMMAND_WRAPPERS.has(baseName(token))) {
+      wrapped = true;
+      continue;
+    }
+    if (wrapped && (token.startsWith("-") || token === "{}" || /^\d+(?:\.\d+)?[smhd]?$/.test(token))) continue;
+    break;
+  }
+  return i;
+}
+
+/**
+ * True when one simple command must never run, even with approval: anything under `sudo`, a
+ * shutdown or reboot, formatting or erasing a disk, a raw `dd` copy, or a forced delete of `/`.
+ * Only the program word counts, so `grep -rn shutdown src` or `cat docs/reboot.md` is fine.
+ */
+function isBlockedSegment(segment: string): boolean {
+  const tokens = splitShellWords(segment);
+  const at = programIndex(tokens);
+  if (tokens.slice(0, at).some((token) => baseName(token).toLowerCase() === "sudo")) return true;
+  const program = baseName(tokens[at] ?? "").toLowerCase();
+  if (!program) return false;
+  const args = tokens.slice(at + 1);
+  if (program === "shutdown" || program === "reboot" || program === "halt" || program.startsWith("mkfs")) return true;
+  if (program === "dd") return args.some((arg) => /^if=/i.test(arg));
+  if (program === "diskutil") return args.some((arg) => /^erase/i.test(arg));
+  if (program === "rm") return isForcefulRm(segment) && args.some((arg) => /^\/+\*?$/.test(arg));
+  return false;
+}
+
+/**
+ * The blunt list: these words anywhere in a command. It cannot tell `reboot` from
+ * `grep reboot notes.md`, but it also cannot be talked around with a wrapper, an option that
+ * takes a value, another shell, or a program that runs its arguments.
+ */
+const BLOCKED_WORDS = [
   /\bsudo\b/i,
   /\brm\s+-[a-z]*r[a-z]*f\s+\/(?:\s|$)/i,
   /\b(?:mkfs|dd\s+if=|shutdown|reboot|halt|diskutil\s+erase)\b/i,
 ];
 
-function assertCommandAllowed(command: string): void {
-  for (const pattern of BLOCKED_COMMAND_PATTERNS) {
-    if (pattern.test(command)) {
-      throw new Error("That command is blocked for safety.");
-    }
+/** Programs that only read or print what they are given, and never run it. */
+const INERT_PROGRAMS = new Set(["grep", "egrep", "fgrep", "rg", "cat", "ls", "echo", "printf", "head", "tail", "wc"]);
+const INERT_GIT_SUBCOMMANDS = new Set(["log", "show", "diff", "status", "blame"]);
+
+/**
+ * True when one simple command plainly cannot run its own arguments: a reader such as `grep`,
+ * `cat` or `ls`, a read-only `git` subcommand, or `npm run <script>` with nothing else. The
+ * program must be the very first word, so a variable in front (`GIT_PAGER=... git log`) or any
+ * wrapper does not count, and neither does an option that names a program to run.
+ */
+function isInertSegment(segment: string): boolean {
+  const tokens = splitShellWords(segment);
+  const program = tokens[0];
+  if (!program) return true;
+  if (INERT_PROGRAMS.has(program)) return !(program === "rg" && tokens.some((token) => /^--(?:pre|hostname-bin)/.test(token)));
+  if (program === "git") return INERT_GIT_SUBCOMMANDS.has(tokens[1] ?? "");
+  if (program === "npm" || program === "pnpm" || program === "yarn") {
+    return tokens.length === 3 && tokens[1] === "run" && /^[\w:.-]+$/.test(tokens[2]!) && !tokens[2]!.startsWith("-");
   }
+  return false;
 }
 
-/** Programs that run the next word as a command, so `sudo rm -rf x` is still an rm. */
-const COMMAND_WRAPPERS = new Set(["sudo", "doas", "command", "exec", "nohup", "env", "time", "nice", "xargs", "builtin"]);
+function assertCommandAllowed(command: string): void {
+  const texts = [command];
+  // `sh -c '...'` and `eval "..."` run their quoted text as a command, so check that text too.
+  if (SHELL_EVAL.test(command)) {
+    texts.push(command.replace(new RegExp(SHELL_EVAL.source, "g"), "$1;").replace(/["'\\]/g, " "));
+  }
+  let blocked = texts.some((text) => splitUnquotedSegments(text).some(isBlockedSegment));
+  // A blocked word that is not in command position is let through to the approval prompt only
+  // when every part of the command is a plain reader. Anything else keeps the old refusal.
+  if (!blocked && BLOCKED_WORDS.some((pattern) => pattern.test(command))) {
+    blocked = !splitUnquotedSegments(command).every(isInertSegment);
+  }
+  if (blocked) throw new Error("That command is blocked for safety.");
+}
 
 /** True when one simple command (no separators) is an `rm` with a recursive or force flag. */
 function isForcefulRm(segment: string): boolean {
   const tokens = splitShellWords(segment);
-  let i = 0;
-  while (i < tokens.length && (COMMAND_WRAPPERS.has(tokens[i]!) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!))) i++;
-  const program = tokens[i];
-  if (!program || !/(?:^|\/)rm$/.test(program)) return false;
+  const isRm = (token: string | undefined) => Boolean(token) && /(?:^|\/)rm$/i.test(token!);
+  let i = programIndex(tokens);
+  if (!isRm(tokens[i])) {
+    // A wrapper option can take a value (`timeout -s KILL 5 rm -rf x`, `env -C dir rm -rf x`),
+    // which hides the program. Behind a wrapper, any later `rm` word is treated as the program.
+    if (!tokens.slice(0, i).some((token) => COMMAND_WRAPPERS.has(baseName(token)))) return false;
+    i = tokens.findIndex((token, at) => at > i && isRm(token));
+    if (i < 0) return false;
+  }
   for (const token of tokens.slice(i + 1)) {
     if (token === "--") break;
     if (token === "--recursive" || token === "--force") return true;
@@ -1527,7 +1606,8 @@ export function classifyCommandRisk(command: string): { highRisk: boolean; reaso
   return direct;
 }
 
-const SHELL_EVAL = /(^|[\s;&|(`]|\$\()(?:(?:\S*\/)?(?:ba|z|da|k|fi)?sh\s+-[a-zA-Z]*c|eval)\b/;
+// Other options may come before `-c`: `bash -l -c '...'`, `bash --login -c '...'`.
+const SHELL_EVAL = /(^|[\s;&|(`]|\$\()(?:(?:\S*\/)?(?:ba|z|da|k|fi)?sh(?:\s+--?[a-zA-Z][a-zA-Z-]*)*?\s+-[a-zA-Z]*c|eval)\b/;
 
 /**
  * Splits a shell command line into simple command segments only at unquoted separators (`&&`, `||`,
@@ -2133,30 +2213,46 @@ const MAX_COMMAND_CHARS = 8_000;
 /** Matches the workspace file limit in routes/workspace.ts. */
 const MAX_WORKSPACE_WRITE_BYTES = 512 * 1024;
 
+/** Redacts every string inside a small JSON-like value (page text can carry keys and tokens). */
+function redactDeep<T>(value: T): T {
+  if (typeof value === "string") return redactSecrets(value).text as T;
+  if (Array.isArray(value)) return value.map((item) => redactDeep(item)) as T;
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactDeep(item)])) as T;
+  }
+  return value;
+}
+
+/**
+ * The part of a page snapshot the model sees. Page text, console output and request URLs come
+ * from whatever the page loaded, so they are redacted like every other tool result. Each field is
+ * redacted whole before it is shortened: a secret cut in half would no longer match its pattern.
+ */
 function compactSnapshot(snapshot: BrowserPreviewSnapshot): Record<string, unknown> {
+  const lines = (items: readonly string[]) => items.slice(0, 10).map((item) => redactSecrets(item).text);
   return {
-    url: snapshot.url,
-    title: snapshot.title,
+    url: redactSecrets(snapshot.url).text,
+    title: redactSecrets(snapshot.title).text,
     width: snapshot.width,
     height: snapshot.height,
     mode: snapshot.mode,
-    consoleErrors: snapshot.consoleErrors.slice(0, 10),
-    pageErrors: snapshot.pageErrors.slice(0, 10),
-    failedRequests: snapshot.failedRequests.slice(0, 10),
+    consoleErrors: lines(snapshot.consoleErrors),
+    pageErrors: lines(snapshot.pageErrors),
+    failedRequests: lines(snapshot.failedRequests),
     brokenImages: snapshot.brokenImages,
     overflowX: snapshot.overflowX,
-    interactiveElements: snapshot.interactiveElements.slice(0, 40),
-    textPreview: snapshot.textPreview.slice(0, 2_000),
+    interactiveElements: redactDeep(snapshot.interactiveElements.slice(0, 40)),
+    textPreview: redactSecrets(snapshot.textPreview).text.slice(0, 2_000),
     ...(snapshot.screenshotUrl ? { screenshotUrl: snapshot.screenshotUrl } : {}),
   };
 }
 
 function snapshotSummary(snapshot: BrowserPreviewSnapshot): string {
   const errors = snapshot.consoleErrors.length + snapshot.pageErrors.length;
-  const parts = [snapshot.title || snapshot.url || "Preview"];
+  const parts = [redactSecrets(snapshot.title || snapshot.url || "Preview").text];
   if (errors) parts.push(`${errors} error${errors === 1 ? "" : "s"}`);
   if (snapshot.brokenImages) parts.push(`${snapshot.brokenImages} broken image${snapshot.brokenImages === 1 ? "" : "s"}`);
-  return parts.join(" · ").slice(0, 80);
+  return parts.join(", ").slice(0, 80);
 }
 
 function denied(label: string): ToolExecutionOutcome {
@@ -2615,9 +2711,9 @@ async function executeAgentToolInner(
         if (currentUrl && isExternalUrl(currentUrl)) ctx.onUntrustedContentLoaded?.();
         let rendered: string;
         try {
-          rendered = JSON.stringify(value) ?? "undefined";
+          rendered = JSON.stringify(redactDeep(value)) ?? "undefined";
         } catch {
-          rendered = String(value);
+          rendered = redactSecrets(String(value)).text;
         }
         return {
           ok: true,

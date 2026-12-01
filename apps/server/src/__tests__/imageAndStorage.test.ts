@@ -330,6 +330,20 @@ describe("StorageManager", () => {
     expect(corrupt.getLastUsedAt("sd-turbo")).toBeNull();
   });
 
+  it("counts the image engine once, although its folder sits inside the engines folder", async () => {
+    const paths = await tempPaths();
+    await writeFile(join(paths.runtimeDir, "llama-server"), Buffer.alloc(700));
+    await writeFile(join(paths.sdRuntimeDir, "sd-cli"), Buffer.alloc(300));
+    await writeFile(join(paths.logsDir, "llama-server.log"), Buffer.alloc(50));
+    await writeFile(paths.dbPath, Buffer.alloc(40));
+    const manager = new StorageManager(paths, hardware(16), { modelManager: new FakeModelManager([]) as unknown as IModelManager });
+    await manager.initialize();
+    const summary = await manager.getSummary({ budgetGB: 20 });
+    expect(summary.enginesBytes).toBe(1000);
+    expect(summary.cacheAndLogsBytes).toBe(50);
+    expect(summary.totalUsedBytes).toBe(1000 + 50 + 40);
+  });
+
   it("measures each category and runs gentle hygiene", async () => {
     const paths = await tempPaths();
     const chatA = join(paths.modelsDir, "a.gguf");

@@ -29,8 +29,8 @@ public enum ModelDownloadError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .insufficientDiskSpace(let req, let avail):
-            let r = ByteCountFormatter.string(fromByteCount: req, countStyle: .file)
-            let a = ByteCountFormatter.string(fromByteCount: avail, countStyle: .file)
+            let r = formatBytes(req)
+            let a = formatBytes(avail)
             return "Not enough free storage (\(r) needed, \(a) available)."
         case .storageLimitExceeded(let limitGB):
             return "Downloading this model would exceed your \(limitGB) GB Cloudless storage limit. Raise the cap or remove another model in Settings."
@@ -63,7 +63,7 @@ public final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
         let config = URLSessionConfiguration.default
         config.waitsForConnectivity = true
         config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 3600
+        config.timeoutIntervalForResource = 24 * 3600
         self.session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
 

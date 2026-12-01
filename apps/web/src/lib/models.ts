@@ -99,6 +99,14 @@ export function findModel(models: ModelState[], modelId: string | null | undefin
   return modelId ? models.find((model) => model.definition.id === modelId) : undefined;
 }
 
+/**
+ * The model setup is loading before the first chat opens. It is one that is already downloaded,
+ * so never the next one waiting to download.
+ */
+export function warmingModel(models: ModelState[], loadingModelId: string | null | undefined): ModelState | undefined {
+  return findModel(models, loadingModelId) ?? models.find(isInstalled);
+}
+
 /** The download the person is most likely waiting on: the active one, else the next in the queue. */
 export function activeDownload(models: ModelState[]): ModelState | undefined {
   return (

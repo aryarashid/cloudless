@@ -376,7 +376,7 @@ export function MemorySection({
   onUpdate,
 }: {
   settings: AppSettings;
-  onUpdate: (patch: Partial<AppSettings>) => Promise<void> | void;
+  onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
 }) {
   const [snapshot, setSnapshot] = useState<MemorySnapshot | null>(null);
   const [problem, setProblem] = useState<string | null>(null);

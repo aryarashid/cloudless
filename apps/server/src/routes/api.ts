@@ -1203,6 +1203,8 @@ export function createApiServer({
     let reasoningEnd: number | undefined;
     // Image files written for this turn that no saved message references yet.
     let uncommittedFiles: ChatAttachment[] = [];
+    // Images this turn made. They stay protected from storage cleanup until the turn is over.
+    let turnImages: readonly GeneratedImage[] = [];
     try {
       const regenerate = optionalBoolean(body, "regenerate") ?? false;
       const input = optionalString(body, "content") ?? "";
@@ -1363,6 +1365,7 @@ export function createApiServer({
               return;
             }
             const message = db.addMessage({ conversationId: id, role: "assistant", content: "", images: [image], modelId: image.modelId });
+            imageRuntime.releaseImageHolds?.([image.id]);
             return { image, message };
           } catch (error) {
             await imageRuntime.deleteImageFile(image.id).catch(() => {});
@@ -1496,6 +1499,7 @@ export function createApiServer({
       let rawLoopMessages = rawMessages;
       applyPlanTail(true);
       const generatedImages: GeneratedImage[] = [];
+      turnImages = generatedImages;
       const clarifications: ClarificationRecord[] = [];
       const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {
         imageRuntime,
@@ -1803,6 +1807,8 @@ export function createApiServer({
       if (!res.headersSent) throw error;
       if (!signal.aborted) send({ type: "error", error: errorMessage(error) });
     } finally {
+      // Saved images are now referenced by their message; unsaved ones are ordinary orphans.
+      if (turnImages.length) imageRuntime?.releaseImageHolds?.(turnImages.map((image) => image.id));
       try {
         if (uncommittedFiles.length) await deleteAttachmentFiles([{ attachments: uncommittedFiles } as ChatMessage]);
       } finally {

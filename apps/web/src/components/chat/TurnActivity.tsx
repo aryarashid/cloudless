@@ -176,8 +176,8 @@ export function PlanChecklist({
         <span className="shrink-0 tabular-nums">{label}</span>
         {/* While closed, the step in hand is named beside the count. Open, the list says it. */}
         {current && (
-          <span className="min-w-0 truncate text-secondary-label group-data-[panel-open]/plan:hidden">
-            · {current.label}
+          <span className="ms-1 min-w-0 truncate text-secondary-label group-data-[panel-open]/plan:hidden">
+            {current.label}
           </span>
         )}
       </CollapsibleTrigger>
@@ -276,7 +276,7 @@ function MemoryChip({ event, onUndo }: { event: MemoryEvent; onUndo?: (event: Me
               className="shrink-0 text-muted-foreground"
               title="This memory was changed after this reply, so it was left as it is."
             >
-              · Already changed
+              Already changed
             </span>
           )}
         </>
