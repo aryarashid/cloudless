@@ -397,7 +397,7 @@ object CloudlessChartParser {
     /** Builds the chart from parsed JSON. A field the model set to null counts as left out. */
     internal fun specFromJson(obj: JSONObject): CloudlessChartSpec? {
         return runCatching {
-            val type = obj.textOr("type", "line")
+            val declaredType = if (obj.isNull("type")) null else obj.optString("type")
             val title = obj.textOr("title").ifBlank { return null }
             val subtitle = obj.textOr("subtitle").ifBlank { null }
             val unit = obj.textOr("unit").ifBlank { null }
@@ -437,6 +437,14 @@ object CloudlessChartParser {
                         )
                     )
                 }
+            }
+
+            // With no type, the content says what to draw. Nothing to draw is not a chart,
+            // so the block stays as JSON the person can read.
+            val type = declaredType ?: when {
+                series.any { it.values.isNotEmpty() } -> "line"
+                metrics.isNotEmpty() -> "kpi"
+                else -> return null
             }
 
             CloudlessChartSpec(type, title, subtitle, unit, labels, series, metrics, takeaway)

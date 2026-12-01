@@ -313,6 +313,29 @@ class CloudlessAndroidTest {
     }
 
     @Test
+    fun chartWithNoTypeIsReadFromItsContent() {
+        // The same inputs as the iPhone test, so both phones read them alike.
+        // Metrics and no type: a KPI card, so the values are shown.
+        val metricsOnly = CloudlessChartParser.parseSpec("""{"title":"Q4","metrics":[{"label":"Revenue","value":"1.2M"}]}""")
+        assertEquals("kpi", metricsOnly?.type)
+        assertEquals(listOf("1.2M"), metricsOnly?.metrics?.map { it.value })
+        // Nothing to draw: it stays a JSON block the person can read, not an empty chart.
+        val nothing = """{"title":"Solar","x":["Q1"],"y":[82]}"""
+        assertEquals(
+            listOf(MessageSegment.Markdown("```json\n$nothing\n```")),
+            CloudlessChartParser.splitSegments("```cloudless-chart\n$nothing\n```")
+        )
+        assertNull(CloudlessChartParser.parseSpec("""{"title":"Empty","series":[{"name":"A","values":[]}]}"""))
+        // A stated type is kept as written.
+        assertEquals("bar", CloudlessChartParser.parseSpec("""{"type":"bar","title":"T","metrics":[{"label":"A","value":1}]}""")?.type)
+
+        // A type set to null counts as left out, read the way a phone reads it.
+        assertEquals("line", CloudlessChartParser.specFromJson(AndroidLikeJson("""{"type":null,"title":"T","series":[{"name":"A","values":[1]}]}"""))?.type)
+        assertEquals("kpi", CloudlessChartParser.specFromJson(AndroidLikeJson("""{"type":null,"title":"Q4","metrics":[{"label":"Revenue","value":"1.2M"}]}"""))?.type)
+        assertNull(CloudlessChartParser.specFromJson(AndroidLikeJson("""{"type":null,"title":"Empty"}""")))
+    }
+
+    @Test
     fun chartParserRepairsTrailingCommas() {
         val reply = """
             Quarterly summary:
