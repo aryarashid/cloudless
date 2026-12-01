@@ -385,24 +385,28 @@ object CloudlessChartParser {
         val cleaned = text
             .replace(trailingCommaRegex, "$1")
             .trim()
+        return runCatching { JSONObject(cleaned) }.getOrNull()?.let { specFromJson(it) }
+    }
+
+    /** Builds the chart from parsed JSON. A field the model set to null counts as left out. */
+    internal fun specFromJson(obj: JSONObject): CloudlessChartSpec? {
         return runCatching {
-            val obj = JSONObject(cleaned)
-            val type = obj.optString("type", "line")
-            val title = obj.optString("title", "").ifBlank { return null }
-            val subtitle = obj.optString("subtitle", "").ifBlank { null }
-            val unit = obj.optString("unit", "").ifBlank { null }
-            val takeaway = obj.optString("takeaway", "").ifBlank { null }
+            val type = obj.textOr("type", "line")
+            val title = obj.textOr("title").ifBlank { return null }
+            val subtitle = obj.textOr("subtitle").ifBlank { null }
+            val unit = obj.textOr("unit").ifBlank { null }
+            val takeaway = obj.textOr("takeaway").ifBlank { null }
 
             val labels = mutableListOf<String>()
             obj.optJSONArray("labels")?.let { arr ->
-                for (i in 0 until arr.length()) labels.add(arr.optString(i))
+                for (i in 0 until arr.length()) labels.add(if (arr.isNull(i)) "" else arr.optString(i))
             }
 
             val series = mutableListOf<CloudlessChartSeries>()
             obj.optJSONArray("series")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
-                    val name = item.optString("name", "Series ${i + 1}")
+                    val name = item.textOr("name", "Series ${i + 1}")
                     val vals = mutableListOf<Double>()
                     item.optJSONArray("values")?.let { vArr ->
                         for (j in 0 until vArr.length()) {
@@ -421,9 +425,9 @@ object CloudlessChartParser {
                     val item = arr.optJSONObject(i) ?: continue
                     metrics.add(
                         CloudlessChartMetric(
-                            label = item.optString("label", ""),
-                            value = item.optString("value", ""),
-                            delta = item.optString("delta", "").ifBlank { null }
+                            label = item.textOr("label"),
+                            value = item.textOr("value"),
+                            delta = item.textOr("delta").ifBlank { null }
                         )
                     )
                 }

@@ -7,6 +7,7 @@ import ai.cloudless.android.engine.inferenceHttpErrorMessage
 import ai.cloudless.android.engine.readInferenceErrorBody
 import ai.cloudless.android.engine.streamDeltaText
 import ai.cloudless.android.models.ChatMessage
+import ai.cloudless.android.models.CloudlessChartMetric
 import ai.cloudless.android.models.CloudlessChartParser
 import ai.cloudless.android.models.CloudlessChartSeries
 import ai.cloudless.android.models.Conversation
@@ -38,6 +39,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
@@ -265,6 +267,25 @@ class CloudlessAndroidTest {
         assertEquals("12500000", wide.tableValue(0))
         assertEquals("0.0005", wide.tableValue(1))
         assertEquals("-9800000", wide.tableValue(2))
+    }
+
+    @Test
+    fun chartFieldsSetToNullCountAsLeftOut() {
+        val raw = """{"type":null,"title":"Optional","subtitle":null,"unit":null,"takeaway":null,"labels":["Q1",null],""" +
+            """"series":[{"name":null,"values":[3,5]}],"metrics":[{"label":"Revenue","value":42,"delta":null}]}"""
+        val spec = CloudlessChartParser.specFromJson(AndroidLikeJson(raw))!!
+        assertEquals("line", spec.type)
+        assertNull(spec.subtitle)
+        assertNull(spec.unit)
+        assertNull(spec.takeaway)
+        assertEquals(listOf("Q1", ""), spec.labels)
+        assertEquals("Series 1", spec.series.single().name)
+        // A number where text is expected is still shown.
+        assertEquals(CloudlessChartMetric("Revenue", "42", null), spec.metrics.single())
+        // The same reply read from its text gives the same chart.
+        assertEquals(spec, CloudlessChartParser.parseSpec(raw))
+        // A null title is no title, so there is no chart to draw.
+        assertNull(CloudlessChartParser.specFromJson(AndroidLikeJson("""{"title":null,"series":[{"name":"A","values":[1]}]}""")))
     }
 
     @Test
@@ -604,5 +625,16 @@ class CloudlessAndroidTest {
  * these tests run on returns the fallback instead, so it cannot show the bug by itself.
  */
 private class AndroidLikeJson(text: String) : JSONObject(text) {
+    init {
+        // Objects inside this one read a null the same way.
+        for (key in keys().asSequence().toList()) put(key, androidLike(get(key)))
+    }
+
     override fun optString(key: String?, defaultValue: String): String = opt(key)?.toString() ?: defaultValue
+}
+
+private fun androidLike(value: Any): Any = when (value) {
+    is JSONArray -> JSONArray().also { out -> for (i in 0 until value.length()) out.put(androidLike(value.get(i))) }
+    is JSONObject -> AndroidLikeJson(value.toString())
+    else -> value
 }
