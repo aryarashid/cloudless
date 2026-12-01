@@ -125,6 +125,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private readonly lastEmit = new Map<string, number>();
   private initialized = false;
   private initPromise: Promise<void> | null = null;
+  /** Free space plus our own model files, measured at the first scan. */
+  private roomForModelsBytes: number | null = null;
   /** Where `lastUsedAt` comes from (the StorageManager), wired after construction. */
   private usageSource: { getLastUsedAt(modelId: string): number | null } | null = null;
   private storageManager: Pick<
@@ -268,8 +270,19 @@ export class ModelManager extends EventEmitter implements IModelManager {
     }
 
     // Count bytes we already hold as available, so the recommendation does not
-    // shrink once the trio has been downloaded.
-    const effectiveFreeBytes = this.hardware.freeDiskBytes + bytesOnDisk;
+    // shrink once the trio has been downloaded. Measured once: our own downloads move
+    // bytes from free space to ours, so the sum holds for the session. Adding today's
+    // bytes to the free space read at start would count this session's downloads twice.
+    this.roomForModelsBytes ??= this.hardware.freeDiskBytes + bytesOnDisk;
+    this.applyRecommendation();
+
+    this.initialized = true;
+    this.emitAll();
+  }
+
+  /** Marks the recommended models. Returns whether any mark changed. */
+  private applyRecommendation(): boolean {
+    const roomBytes = this.roomForModelsBytes ?? this.hardware.freeDiskBytes;
     // Only recommend what the storage limit will let setup download. What is installed already stays recommended.
     const installedIds = new Set<string>();
     for (const state of this.states.values()) {
@@ -285,21 +298,43 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const picks = recommendModelsForHardware(
       {
         ...this.hardware,
-        freeDiskBytes: effectiveFreeBytes,
-        freeDiskGB: Math.round((effectiveFreeBytes / GB) * 10) / 10,
+        freeDiskBytes: roomBytes,
+        freeDiskGB: Math.round((roomBytes / GB) * 10) / 10,
       },
       installedIds,
       budgetGB,
     );
     const roleById = new Map<string, ModelRole>(picks.map((p) => [p.model.id, p.role]));
+    let changed = false;
     for (const state of this.states.values()) {
       const role = roleById.get(state.definition.id) ?? null;
+      if (state.recommendedRole !== role) changed = true;
       state.recommended = role !== null;
       state.recommendedRole = role;
     }
+    return changed;
+  }
 
-    this.initialized = true;
-    this.emitAll();
+  /**
+   * Picks the recommended models again, for when the storage limit changes in Settings.
+   * Setup reads the pick before each download, so it stops heading for models the new limit refuses.
+   */
+  refreshRecommendation(): void {
+    if (!this.initialized) return;
+    if (this.applyRecommendation()) this.emitAll();
+  }
+
+  /**
+   * Models auto-clean must keep while `state` downloads: the model itself and whatever is in use.
+   * A recommended download also keeps the other recommended models. Setup would only fetch
+   * them again, removing this one to fit, without end.
+   */
+  private modelsKeptFor(state: ModelState): Set<string> {
+    const kept = new Set<string>([state.definition.id]);
+    for (const m of this.states.values()) {
+      if (m.isActive || m.isLoading || (state.recommended && m.recommended)) kept.add(m.definition.id);
+    }
+    return kept;
   }
 
   getHardware(): HardwareProfile {
@@ -446,12 +481,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const needed = Math.max(0, mmproj.sizeBytes - offset);
 
     if (this.storageManager) {
-      const protectedModelIds = new Set<string>([definition.id]);
-      for (const m of this.states.values()) {
-        if (m.isActive || m.isLoading) protectedModelIds.add(m.definition.id);
-      }
       const space = await this.storageManager.ensureSpaceForDownload(needed, {
-        protectedModelIds,
+        protectedModelIds: this.modelsKeptFor(state),
         reservationId,
       });
       if (!space.ok) {
@@ -805,12 +836,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const checkSpace = async (neededBytes: number): Promise<void> => {
       const needed = Math.max(0, neededBytes);
       if (this.storageManager) {
-        const protectedModelIds = new Set<string>([definition.id]);
-        for (const m of this.states.values()) {
-          if (m.isActive || m.isLoading) protectedModelIds.add(m.definition.id);
-        }
         const space = await this.storageManager.ensureSpaceForDownload(needed, {
-          protectedModelIds,
+          protectedModelIds: this.modelsKeptFor(state),
           reservationId,
         });
         if (!space.ok) {

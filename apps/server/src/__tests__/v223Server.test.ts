@@ -167,6 +167,66 @@ describe("recommended models and the storage limit", () => {
     await broken.initialize();
     expect(recommendedIds(broken)).toEqual(STANDARD_TRIO);
   });
+
+  it("never removes one recommended model to make room for another", async () => {
+    const paths = await fixturePaths();
+    for (const id of ["qwen3.5-2b", "gemma4-e4b"]) await installModelFile(paths.modelsDir, id);
+    const manager = new ModelManager(paths, machine(60));
+    await manager.initialize();
+    expect(recommendedIds(manager)).toEqual(STANDARD_TRIO);
+    // The limit refuses every download here. What matters is which models auto-clean was told to keep.
+    const kept = new Map<string, string[]>();
+    manager.setStorageManager({
+      ensureSpaceForDownload: async (_bytes, options) => {
+        if (options?.reservationId?.startsWith("chat:")) kept.set(options.reservationId, [...(options.protectedModelIds ?? [])].sort());
+        return { ok: false, freedBytes: 0, message: "Over the storage limit." };
+      },
+      reserveDownloadBytes: vi.fn(), releaseDownloadBytes: vi.fn(),
+    });
+    // Setup downloading the third recommended model must not delete the first two, or it would fetch them again without end.
+    await manager.startDownload("qwen3.5-9b");
+    await vi.waitFor(() => expect(manager.getModel("qwen3.5-9b")?.status).toBe("error"));
+    expect(kept.get("chat:qwen3.5-9b")).toEqual([...STANDARD_TRIO].sort());
+    // A model the person picked themselves may still take the place of an idle one.
+    await manager.startDownload("gpt-oss-20b");
+    await vi.waitFor(() => expect(manager.getModel("gpt-oss-20b")?.status).toBe("error"));
+    expect(kept.get("chat:gpt-oss-20b")).toEqual(["gpt-oss-20b"]);
+  });
+
+  it("picks again when the storage limit is changed in Settings", async () => {
+    let limitGB = 0;
+    const manager = new ModelManager(await fixturePaths(), machine(200), () => limitGB);
+    await manager.initialize();
+    expect(recommendedIds(manager)).toEqual(LARGER_TRIO);
+    const updates = vi.fn();
+    manager.on("models_update", updates);
+    // A 20 GB limit cannot hold the larger trio, so setup must stop heading for it.
+    limitGB = 20;
+    manager.refreshRecommendation();
+    expect(recommendedIds(manager)).toEqual(STANDARD_TRIO);
+    expect(manager.getModel("gpt-oss-20b")?.recommendedRole).toBeNull();
+    expect(updates).toHaveBeenCalled();
+    limitGB = UNLIMITED_STORAGE_BUDGET_GB;
+    manager.refreshRecommendation();
+    expect(recommendedIds(manager)).toEqual(LARGER_TRIO);
+    // Nothing changed: nothing is announced.
+    updates.mockClear();
+    manager.refreshRecommendation();
+    expect(updates).not.toHaveBeenCalled();
+  });
+
+  it("gives the pick a restart would after models were downloaded in this session", async () => {
+    // 79.5 GB free at start: the Automatic limit refuses the larger Smart model, so the standard trio is picked.
+    const paths = await fixturePaths();
+    const manager = new ModelManager(paths, machine(79.5));
+    await manager.initialize();
+    expect(recommendedIds(manager)).toEqual(STANDARD_TRIO);
+    // Setup downloads the trio. Free space fell by its size, so a second look must not count those bytes as free again.
+    for (const id of STANDARD_TRIO) await installModelFile(paths.modelsDir, id);
+    await manager.initialize();
+    expect(manager.getInstalledModels()).toHaveLength(3);
+    expect(recommendedIds(manager)).toEqual(STANDARD_TRIO);
+  });
 });
 
 describe("vision inference errors", () => {

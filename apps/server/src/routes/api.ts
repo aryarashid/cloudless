@@ -2848,6 +2848,11 @@ export function createApiServer({
             }
           }
         }
+        if (patch.storageBudgetGB !== undefined) {
+          // The recommended models must fit the limit, so a new limit means a new pick. Setup follows it.
+          modelManager.refreshRecommendation?.();
+          void setup.refresh().catch(() => undefined);
+        }
         if (patch.storageBudgetGB !== undefined || patch.autoCleanupEnabled !== undefined) publishStorageUsage();
         return json(res, updated);
       }

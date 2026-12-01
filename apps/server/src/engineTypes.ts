@@ -108,6 +108,8 @@ export interface IModelManager extends EventEmitter {
   getModels(): ModelState[];
   getModel(modelId: string): ModelState | undefined;
   getRecommendedModels(): ModelState[];
+  /** Picks the recommended models again after the storage limit changed. */
+  refreshRecommendation?(): void;
   getInstalledModels(): ModelState[];
   startDownload(modelId: string): Promise<ModelState>;
   pauseDownload?(modelId: string): void;
