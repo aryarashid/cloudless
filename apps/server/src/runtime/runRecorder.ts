@@ -38,6 +38,19 @@ export function isAgentSurface(value: unknown): value is AgentSurface {
   return typeof value === "string" && SURFACES.has(value as AgentSurface);
 }
 
+/**
+ * Whether a run is the one "work so far" should describe: it reached the model and either holds
+ * work (steps, a plan, file changes, a check) or ended a normal exchange (done or paused). An image
+ * turn (no rounds) or an empty stopped, interrupted or failed turn is skipped, so it never hides the
+ * work before it.
+ */
+export function runHoldsWork(run: RunRecord): boolean {
+  return run.rounds > 0 && (
+    run.status === "done" || run.status === "paused" || run.toolCount > 0 || run.plan.length > 0 ||
+    run.files.length > 0 || run.lastCheck !== null
+  );
+}
+
 type Loose = Record<string, unknown>;
 const isObject = (value: unknown): value is Loose => typeof value === "object" && value !== null && !Array.isArray(value);
 const finite = (value: unknown, fallback: number) => typeof value === "number" && Number.isFinite(value) ? value : fallback;

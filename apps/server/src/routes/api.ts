@@ -1285,7 +1285,25 @@ export function createApiServer({
       if (clientMessageId !== undefined && !/^[A-Za-z0-9._:-]{1,128}$/.test(clientMessageId)) {
         throw new HttpError(400, "clientMessageId must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
       }
+      // What a regenerate expects to replace: the question it asks again, and (for a cut-off picture)
+      // the run it retries. A window that fell behind another must not replace a newer turn.
+      const expectedUserMessageId = optionalString(body, "expectedUserMessageId");
+      if (expectedUserMessageId !== undefined && (!expectedUserMessageId.trim() || !regenerate)) {
+        throw new HttpError(400, "expectedUserMessageId must identify a user message and is only used with regenerate.");
+      }
+      const expectedRunId = optionalString(body, "expectedRunId");
+      if (expectedRunId !== undefined && (!expectedRunId.trim() || !regenerate)) {
+        throw new HttpError(400, "expectedRunId must identify a run and is only used with regenerate.");
+      }
       const history = db.listMessages(id);
+      // Checked before anything is saved, deleted or started: no await comes between this and the
+      // regenerate's truncation below.
+      if (
+        (expectedUserMessageId !== undefined && history.findLast((message) => message.role === "user")?.id !== expectedUserMessageId) ||
+        (expectedRunId !== undefined && db.latestRun(id)?.id !== expectedRunId)
+      ) {
+        throw new HttpError(409, "This chat changed in another window. Reload it to see the latest.");
+      }
       const editIndex = editMessageId !== undefined
         ? history.findIndex((message) => message.id === editMessageId && message.role === "user")
         : -1;
@@ -1569,13 +1587,11 @@ export function createApiServer({
         }
       }
       // What the previous turn did (plan, files, last command), built by the harness at no model cost.
-      // The latest run that reached the model and either holds work or ended a normal exchange. An
-      // image turn (no rounds) or an empty stopped, interrupted or failed turn must not hide the work
-      // before it; a finished plain exchange still ends the carry-over.
-      const workSoFar = renderWorkSoFar(db.listRuns(id).reverse().find((run) => run.rounds > 0 && (
-        run.status === "done" || run.status === "paused" || run.toolCount > 0 || run.plan.length > 0 ||
-        run.files.length > 0 || run.lastCheck !== null
-      )) ?? null);
+      // The latest run that reached the model and either holds work or ended a normal exchange
+      // (`runHoldsWork`), looked up across all of this chat's runs. Image turns and empty stopped,
+      // interrupted or failed turns never hide the work before them, however many there are; a
+      // finished plain exchange still ends the carry-over.
+      const workSoFar = renderWorkSoFar(db.latestRunWithWork(id) ?? null);
       const historyMessages = savedMessages
         .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length) || Boolean(message.clarifications?.length));
       const latestUserIndex = historyMessages.findLastIndex((message) => message.role === "user");

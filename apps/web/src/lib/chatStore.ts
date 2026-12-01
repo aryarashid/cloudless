@@ -183,6 +183,12 @@ export interface ChatSession {
    * back to how it was, so this is the only copy of what was typed. "Try again" sends it again.
    */
   failedEdit: { messageId: string; text: string } | null;
+  /**
+   * The question of a picture request that failed before a picture was saved, kept beside `error`.
+   * "Try again" paints again while that question is still the last message, even though the
+   * cut-off note (`orphanRun`) went when the failed try began.
+   */
+  failedImage: string | null;
   /** Waiting for the reply in progress to finish. Held, not sent, after a stop or a failure. */
   queued: QueuedMessage | null;
   /** The built-in browser as the assistant last left it. */
@@ -215,6 +221,7 @@ const EMPTY_SESSION: ChatSession = {
   stream: null,
   error: null,
   failedEdit: null,
+  failedImage: null,
   queued: null,
   preview: null,
   turnNotes: {},
@@ -413,6 +420,46 @@ export function canRetryImageRun(session: Pick<ChatSession, "orphanRun" | "messa
   return last?.role === "user" && last.id === run.userMessageId;
 }
 
+/** A reply that is a picture and nothing else, so asking again means painting again. */
+export const isImageReply = (message: ChatMessage | undefined): boolean =>
+  message?.role === "assistant" && (message.images?.length ?? 0) > 0 && !message.content.trim();
+
+/** What asking the last question again sends: its text, and how to send it. */
+export interface AskAgainRequest {
+  content: string;
+  options: Pick<SendOptions, "regenerate" | "attachments" | "mode" | "expectedUserMessageId" | "expectedRunId">;
+}
+
+/**
+ * How to ask the last question again (Regenerate, or Try again under a failed or cut-off turn).
+ * A question the server has is regenerated, naming that question (and, for a cut-off picture, its
+ * run), so a window that fell behind another cannot replace a newer turn. A question that never
+ * reached the server is simply sent again, files and all. A picture is painted again, not answered
+ * in words: after a picture reply, after a picture cut off before it was saved, and after a picture
+ * request that failed.
+ */
+export function askAgainRequest(
+  session: Pick<ChatSession, "messages" | "orphanRun" | "failedImage">,
+  imageAvailable: boolean,
+): AskAgainRequest | null {
+  const question = session.messages.findLast((message) => message.role === "user");
+  if (!question) return null;
+  const last = session.messages.at(-1);
+  const cutOffImage = canRetryImageRun(session);
+  const failedImage = session.failedImage !== null && last?.role === "user" && last.id === session.failedImage;
+  const reached = !isLocalMessage(question);
+  return {
+    content: question.content,
+    options: {
+      regenerate: reached,
+      attachments: question.attachments ?? undefined,
+      mode: imageAvailable && (isImageReply(last) || cutOffImage || failedImage) ? "image" : undefined,
+      ...(reached ? { expectedUserMessageId: question.id } : {}),
+      ...(reached && cutOffImage && session.orphanRun ? { expectedRunId: session.orphanRun.id } : {}),
+    },
+  };
+}
+
 function applyRuns(conversationId: string, runs: readonly RunRecord[], findOrphan: boolean): void {
   const session = getSession(conversationId);
   const shown = new Set(session.messages.map((message) => message.id));
@@ -589,6 +636,13 @@ export interface SendOptions {
   modelId?: string;
   /** Replace the last reply instead of adding a new message. */
   regenerate?: boolean;
+  /**
+   * With `regenerate`: the question this window is asking again. The server refuses when another
+   * window has since added a newer one. Sent only with `regenerate`.
+   */
+  expectedUserMessageId?: string;
+  /** With `regenerate`: the cut-off run this window retries. Refused when a newer run exists. */
+  expectedRunId?: string;
   /** Rewrite this earlier question. Everything after it is dropped and answered afresh. */
   editMessageId?: string;
   attachments?: ChatAttachment[];
@@ -665,6 +719,7 @@ async function deliver(
     loadError: null,
     error: null,
     failedEdit: null,
+    failedImage: null,
     // A new turn carries on from where the last one stopped, so its note goes.
     orphanRun: null,
     stream: {
@@ -956,6 +1011,9 @@ async function deliver(
         content,
         modelId: options.modelId,
         regenerate: options.regenerate || undefined,
+        // What a regenerate expects to replace. The server takes these only with regenerate.
+        expectedUserMessageId: options.regenerate ? options.expectedUserMessageId : undefined,
+        expectedRunId: options.regenerate ? options.expectedRunId : undefined,
         enableThinking: options.enableThinking,
         // A regenerated turn reuses the saved question, files included.
         attachments: options.regenerate ? undefined : attachments,
@@ -992,11 +1050,21 @@ async function deliver(
       pending.entry = null;
       // What the reply remembered before it ended is already saved, so its chips outlive the reply.
       const remembered = current.stream.memoryEvents;
+      const messages = unsent || (!acknowledged && (options.regenerate || editMessageId)) ? session.messages :
+        partial ? [...current.messages, partial] : current.messages;
+      const error = unsent ? null : (outcome.failure ?? (stopped || partial ? null : REPLY_FAILED));
+      // A picture request that failed before a picture was saved is painted again by Try again, for
+      // as long as its question is the last message. A stop is a choice, so it is not kept.
+      const question = messages.at(-1);
+      const failedImage =
+        error && !stopped && options.mode === "image" && current.stream.images.length === 0 && question?.role === "user"
+          ? question.id
+          : null;
       setSession(conversationId, {
-        messages: unsent || (!acknowledged && (options.regenerate || editMessageId)) ? session.messages :
-          partial ? [...current.messages, partial] : current.messages,
+        messages,
         stream: null,
-        error: unsent ? null : (outcome.failure ?? (stopped || partial ? null : REPLY_FAILED)),
+        error,
+        failedImage,
         // Stopping an edit is a choice; only one that failed is kept for another try.
         failedEdit: editMessageId && !acknowledged && !stopped ? { messageId: editMessageId, text: content } : null,
         ...(unsent
@@ -1414,7 +1482,7 @@ export function stopGeneration(conversationId: string): void {
 }
 
 export function dismissError(conversationId: string): void {
-  if (getSession(conversationId).error) setSession(conversationId, { error: null, failedEdit: null });
+  if (getSession(conversationId).error) setSession(conversationId, { error: null, failedEdit: null, failedImage: null });
 }
 
 // ──────────────────────────────────── Hooks ────────────────────────────────────

@@ -343,6 +343,10 @@ export interface SendMessageBody {
   content: string;
   modelId?: string;
   regenerate?: boolean;
+  /** With regenerate: the question being asked again. The server answers 409 if it is no longer the last. */
+  expectedUserMessageId?: string;
+  /** With regenerate: the cut-off run being retried. The server answers 409 if a newer run exists. */
+  expectedRunId?: string;
   /** Whether the model thinks before answering. Left out, the server decides from the model. */
   enableThinking?: boolean;
   attachments?: ChatAttachment[];

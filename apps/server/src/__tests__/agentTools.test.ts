@@ -457,6 +457,65 @@ describe("agentTools & promptRouter multi-step awareness", () => {
     expect(describeToolCall({ id: "1", name: "workspace_run_command", arguments: '{"command":"npm test"}' }).detail).toBe("npm test");
   });
 
+  it("R4-S19: tool activity details and the run record show no part of a key", async () => {
+    const tail = `${"a1B2c3D4e5".repeat(3)}f6G7h8`;
+    const key = `ghp_${tail}`;
+    const describeCall = (name: string, args: Record<string, unknown>) =>
+      describeToolCall({ id: "1", name, arguments: JSON.stringify(args) });
+
+    // An address with a key, encoded or not, shows only its scheme and host.
+    for (const url of [
+      `http://localhost:3000/?k=ghp%5F${tail}`,
+      `http://localhost:3000/?k=ghp%255F${tail}`,
+      `http://localhost:3000/#t=${key}`,
+      "http://user:pass@localhost:3000/",
+    ]) {
+      for (const name of ["browser_open", "device_open_url", "web_fetch"]) {
+        expect(describeCall(name, { url }).detail, `${name} ${url}`).toBe("http://localhost:3000");
+      }
+    }
+    // A key in the host of an app link leaves only the scheme.
+    expect(describeCall("device_open_url", { url: `myapp://ghp%5F${tail}/open` }).detail).toBe("myapp:");
+    // Clean addresses keep their detail; a long one that cannot be cut cleanly shows its scheme and host.
+    expect(describeCall("browser_open", { url: "http://localhost:3000/search?q=hello%20world" }).detail)
+      .toBe("http://localhost:3000/search?q=hello%20world");
+    expect(describeCall("web_fetch", { url: `https://example.com/${"a".repeat(100)}` }).detail).toBe("https://example.com");
+    expect(describeCall("browser_open", { html: "<p>hi</p>" }).detail).toBe("HTML document");
+
+    // Every other detail is redacted before it is cut.
+    const token = "abcdefghijklmnop12345";
+    const command = describeCall("workspace_run_command", { command: `curl -H "Authorization: Bearer ${token}" https://api.example.com` });
+    expect(command.detail).toContain("[REDACTED:auth_header]");
+    expect(command.detail).not.toContain(token);
+    for (const [name, args] of [
+      ["generate_image", { prompt: `a cat holding ${key}` }],
+      ["web_search", { query: `why does ${key} fail` }],
+      ["workspace_read_file", { path: `notes/${key}.txt` }],
+      ["browser_resize", { width: key, height: 600 }],
+      ["remember", { content: `${"word ".repeat(13)}${key}` }],
+    ] as const) {
+      const detail = describeCall(name, args).detail ?? "";
+      expect(detail, name).not.toContain(tail.slice(0, 6));
+      expect(detail, name).not.toContain("ghp_");
+    }
+
+    // The run record keeps the redacted detail, and redacts a detail that skipped describeToolCall.
+    const { RunRecorder, sanitizeRunRecord } = await import("../runtime/runRecorder.js");
+    let stored = sanitizeRunRecord({
+      id: "r1", conversationId: "c1", userMessageId: "u1", messageId: null, status: "running", surface: "chat",
+      startedAt: 1, updatedAt: 1, rounds: 0, budgetReached: false, error: null, tools: [], toolCount: 0, plan: [],
+      subagents: [], compaction: null, memoryEvents: [], files: [], lastCheck: null,
+    });
+    const recorder = new RunRecorder({ updateRun: (_id, patch) => (stored = sanitizeRunRecord({ ...stored, ...patch })) }, stored);
+    const open = describeCall("browser_open", { url: `http://localhost:3000/?k=ghp%5F${tail}` });
+    recorder.onEvent({ type: "tool_call", id: "t1", name: "browser_open", label: open.label, ...(open.detail ? { detail: open.detail } : {}) });
+    recorder.onEvent({ type: "tool_call", id: "t2", name: "workspace_run_command", label: "Running a command", detail: `curl -H "Authorization: Bearer ${token}"` });
+    recorder.finish("done");
+    expect(stored.tools.map((tool) => tool.detail)).toEqual(["http://localhost:3000", 'curl -H "Authorization: Bearer [REDACTED:auth_header]"']);
+    expect(JSON.stringify(stored)).not.toContain(tail.slice(0, 6));
+    expect(JSON.stringify(stored)).not.toContain(token);
+  });
+
   it("caps oversized tool results as valid JSON under 16 KB", () => {
     const capped = capToolResult(JSON.stringify({ ok: true, text: "é".repeat(50_000) }));
     expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(16 * 1024);
@@ -1066,8 +1125,8 @@ describe("Round 1 hardening", () => {
       expect(text).not.toContain("postgres://");
     }
 
-    // Removing a cut-off word never removes the line break before it, so whole lines from the two
-    // streams stay on separate lines.
+    // Lines from the two streams stay on separate lines, even when trimming a stream that may have
+    // been cut off also removed its last line break.
     const lines = await runWorkspaceCommand(dir, `printf 'alpha\\n'; sleep 0.3; printf 'beta\\n' 1>&2; sleep 30`, undefined, 1_000);
     expect(lines.outcome).toBe("timed_out");
     expect(lines.output).toContain("alpha\nbeta");
@@ -1085,14 +1144,67 @@ describe("Round 1 hardening", () => {
       expect(text).not.toContain("fixture-secret");
     }
     expect(result.secretsRedacted).toBeGreaterThan(0);
-    // Whole lines keep their order; only the unfinished word waited for the rest of itself.
+    // Whole lines keep their order.
     expect(result.output.indexOf("ready")).toBeLessThan(result.output.indexOf("warn"));
     expect(result.output.indexOf("warn")).toBeLessThan(result.output.indexOf("done"));
 
-    // An unfinished last word on a command that ended by itself is kept, in the order it was written.
+    // An unfinished last line on a command that ended by itself is kept, in the order it was written,
+    // on a line of its own so the two words never run together.
     const ends = await runWorkspaceCommand(dir, `printf 'first'; sleep 0.3; printf 'second' 1>&2`);
     expect(ends.outcome).toBe("exit_ok");
-    expect(ends.output).toBe("firstsecond");
+    expect(ends.output).toBe("first\nsecond");
+  }, 15_000);
+
+  it.skipIf(process.platform === "win32")("R4-S18: a key at the end of one stream is redacted even when the other stream also ended mid-line", async () => {
+    const dir = makeTmpDir("cloudless-ends-key-");
+    // 36 letters and digits after ghp_.
+    const key = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;
+    // Standard error writes first, so joining the two last words would put `note` right before the key.
+    const result = await runWorkspaceCommand(dir, `printf 'note' 1>&2; sleep 0.3; printf '${key}'`);
+    expect(result.outcome).toBe("exit_ok");
+    expect(result.stdout).not.toContain("ghp_");
+    expect(result.output).not.toContain("ghp_");
+    expect(result.output).not.toContain(key.slice(4));
+    expect(result.output).toContain("note");
+    expect(result.output).toContain("[REDACTED:github_token]");
+    expect(result.secretsRedacted).toBeGreaterThan(0);
+  }, 15_000);
+
+  it.skipIf(process.platform === "win32")("R4-S18: a bearer token is redacted even when the other stream wrote a line between the header and the token", async () => {
+    const dir = makeTmpDir("cloudless-split-header-");
+    const result = await runWorkspaceCommand(
+      dir,
+      `printf 'Authorization: Bearer '; sleep 0.3; printf 'warn\\n' 1>&2; sleep 0.3; printf 'abcdefghijklmnop12345\\n'`,
+    );
+    expect(result.outcome).toBe("exit_ok");
+    for (const text of [result.output, result.stdout]) {
+      expect(text).not.toContain("abcdefghijklmnop12345");
+      expect(text).toContain("Authorization: Bearer [REDACTED:auth_header]");
+    }
+    expect(result.output).toContain("warn");
+    expect(result.secretsRedacted).toBeGreaterThan(0);
+
+    // Windows line endings pass through, with the lines of the two streams in arrival order.
+    const crlf = await runWorkspaceCommand(dir, `printf 'one\\r\\n'; sleep 0.2; printf 'warn\\r\\n' 1>&2; sleep 0.2; printf 'two\\r\\n'`);
+    expect(crlf.outcome).toBe("exit_ok");
+    expect(crlf.output).toBe("one\r\nwarn\r\ntwo\r\n");
+  }, 15_000);
+
+  it.skipIf(process.platform === "win32")("R4-S18: a private key split by the other stream's lines is redacted and the lines stay in order", async () => {
+    const dir = makeTmpDir("cloudless-split-pem-");
+    const begin = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+    const end = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
+    const result = await runWorkspaceCommand(
+      dir,
+      `printf 'start\\n${begin}\\nMIIEsecretbody\\n'; sleep 0.3; printf 'warn\\n' 1>&2; sleep 0.3; printf 'MIIEmorebody\\n${end}\\ndone\\n'`,
+    );
+    expect(result.outcome).toBe("exit_ok");
+    for (const text of [result.output, result.stdout]) {
+      expect(text).not.toContain("MIIE");
+      expect(text).toContain("[REDACTED:private_key]");
+    }
+    expect(result.output.indexOf("start")).toBeLessThan(result.output.indexOf("warn"));
+    expect(result.output.indexOf("warn")).toBeLessThan(result.output.indexOf("done"));
   }, 15_000);
 });
 

@@ -36,7 +36,7 @@ import type { MessageSearchHit, MessageWindow } from "../storage/database.js";
 import {
   isMemoryCategory, MEMORY_LIMITS, MemoryValidationError, normalizeMemoryContent, validateMemoryContent,
 } from "./memoryGuard.js";
-import { containsRedactionMarker, dropTrailingPartialToken, redactSecrets, trailingTokenStart, truncateRedacted } from "./secretRedactor.js";
+import { containsRedactionMarker, dropTrailingPartialToken, redactSecrets, truncateRedacted } from "./secretRedactor.js";
 import { publicAddress } from "./browserPreview.js";
 import {
   autoAllowedPathArguments, BLOCKED_WORDS, classifyCheckKind, isAutoAllowedReadOnlyCommand,
@@ -1767,34 +1767,37 @@ function commandStreamText(pieces: readonly CommandOutputPiece[], stream: Comman
 }
 
 /**
- * Both streams in arrival order, with every word kept whole. A stream's unfinished last word is
- * held back and joined to that stream's next piece, so a word split across two reads is never broken
- * up by the other stream's output: half a key would not match its pattern. At the end each stream's
- * held word is added, in the order the streams wrote them, or dropped when `trim` says that stream
- * may have been cut off. The space or line break before a dropped word stays, so lines from the two
- * streams never run together.
+ * Both streams in arrival order, built only from each stream's own redacted text, so the combined
+ * output never holds anything that redacting one stream removed. A key or header split by the other
+ * stream's output is redacted within its own stream first. When `trim` says a stream may have been
+ * cut off, its last word is dropped before redacting. Each line break a piece wrote brings in that
+ * stream's next redacted line, up to the line breaks its kept text has. Each stream's unfinished last
+ * line comes at the end, in the order the streams last wrote, on a line of its own, so words from the
+ * two streams never run together.
  */
 function combinedCommandOutput(pieces: readonly CommandOutputPiece[], trim: Record<CommandStream, boolean>): string {
-  const held: Record<CommandStream, { text: string; at: number }> = {
-    stdout: { text: "", at: -1 },
-    stderr: { text: "", at: -1 },
-  };
+  const streams = {} as Record<CommandStream, { lines: string[]; breaks: number; used: number; lastAt: number }>;
+  for (const stream of ["stdout", "stderr"] as const) {
+    const text = commandStreamText(pieces, stream);
+    const safe = trim[stream] ? dropTrailingPartialToken(text) : text;
+    // Line breaks are kept, so the redacted lines line up with the line breaks the stream wrote.
+    const lines = redactSecrets(safe, { keepLineBreaks: true }).text.split("\n");
+    streams[stream] = { lines, breaks: safe.split("\n").length - 1, used: 0, lastAt: -1 };
+  }
   let joined = "";
   pieces.forEach(({ stream, text }, index) => {
-    const start = trailingTokenStart(text);
-    if (start > 0) {
-      joined += held[stream].text + text.slice(0, start);
-      held[stream].text = text.slice(start);
-    } else {
-      held[stream].text += text;
+    const state = streams[stream];
+    state.lastAt = index;
+    for (let at = text.indexOf("\n"); at !== -1 && state.used < state.breaks; at = text.indexOf("\n", at + 1)) {
+      joined += `${state.lines[state.used] ?? ""}\n`;
+      state.used++;
     }
-    held[stream].at = index;
   });
   const ends = (["stdout", "stderr"] as const)
-    .filter((stream) => held[stream].text && !trim[stream])
-    .sort((a, b) => held[a].at - held[b].at);
-  for (const stream of ends) joined += held[stream].text;
-  return trim.stdout || trim.stderr ? dropTrailingPartialToken(joined) : joined;
+    .map((stream) => ({ text: streams[stream].lines.slice(streams[stream].breaks).join("\n"), at: streams[stream].lastAt }))
+    .filter((end) => end.text)
+    .sort((a, b) => a.at - b.at);
+  return joined + ends.map((end) => end.text).join("\n");
 }
 
 export function runWorkspaceCommand(
@@ -1896,7 +1899,7 @@ export function runWorkspaceCommand(
     signal?.addEventListener("abort", onAbort, { once: true });
 
     // Progress carries only redacted text. The last word of each stream may still be arriving, even
-    // when the other stream wrote after it, so it is left out until it is complete: half a key would
+    // when the other stream wrote after it, so both streams are treated as cut off: half a key would
     // not match its pattern.
     const progressTimer = options.onProgress
       ? setInterval(() => {
@@ -1936,8 +1939,9 @@ export function runWorkspaceCommand(
       const safeErr = trim.stderr ? dropTrailingPartialToken(rawErr) : rawErr;
       const out = redactSecrets(safeOut);
       const err = redactSecrets(`${safeErr}${extraError}`);
-      // Each stream's cut-off word is removed where it sits in the combined text, not only the last
-      // word of the whole, so a fragment followed by the other stream's output never shows.
+      // The combined text is built from each stream's redacted text, with each cut-off word already
+      // removed, so a fragment or a key split by the other stream's output never shows. The second
+      // pass below also covers the error text added after it.
       const safeCombined = combinedCommandOutput(pieces, trim);
       const output = redactSecrets(`${safeCombined}${extraError}`).text;
       const secretsRedacted = out.redactedCount + err.redactedCount;
@@ -2097,13 +2101,133 @@ function fileExistsInFolder(root: string | null | undefined, rel: string): boole
   }
 }
 
+/** Keeps a leading byte order mark as a character instead of dropping it. Invalid bytes become U+FFFD. */
+const UTF8_DECODER = new TextDecoder("utf-8", { ignoreBOM: true });
+
+/** How many bytes the UTF-8 sequence that starts with `lead` has, or 0 when `lead` cannot start one. */
+function utf8SequenceLength(lead: number): number {
+  if (lead < 0x80) return 1;
+  if (lead >= 0xc2 && lead <= 0xdf) return 2;
+  if (lead >= 0xe0 && lead <= 0xef) return 3;
+  if (lead >= 0xf0 && lead <= 0xf4) return 4;
+  return 0;
+}
+
+/** Decodes one run of `%XX` triplets as UTF-8. Bytes that do not form a valid character keep their `%XX` text. */
+function decodePercentRun(run: string): string {
+  const bytes = new Uint8Array(run.length / 3);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = Number.parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
+  const whole = UTF8_DECODER.decode(bytes);
+  if (!whole.includes("�")) return whole;
+  let out = "";
+  for (let i = 0; i < bytes.length;) {
+    const length = utf8SequenceLength(bytes[i]!);
+    if (length && i + length <= bytes.length) {
+      const piece = UTF8_DECODER.decode(bytes.subarray(i, i + length));
+      if (!piece.includes("�")) {
+        out += piece;
+        i += length;
+        continue;
+      }
+    }
+    out += run.slice(i * 3, i * 3 + 3);
+    i += 1;
+  }
+  return out;
+}
+
+/**
+ * Percent-decodes `text` once. Every valid `%XX` run is decoded; a broken one (`%A`, a lone `%`,
+ * bytes that are not valid UTF-8) is left as written. Never throws.
+ */
+export function percentDecodeTolerant(text: string): string {
+  return text.includes("%") ? text.replace(/(?:%[0-9A-Fa-f]{2})+/g, decodePercentRun) : text;
+}
+
+/** The text as written plus up to three rounds of percent-decoding, stopping when nothing changes. */
+function percentDecodedForms(text: string): string[] {
+  const forms = [text];
+  for (let round = 0; round < 3; round++) {
+    const next = percentDecodeTolerant(forms[forms.length - 1]!);
+    if (next === forms[forms.length - 1]) break;
+    forms.push(next);
+  }
+  return forms;
+}
+
+const carriesSecret = (text: string): boolean => percentDecodedForms(text).some((form) => redactSecrets(form).redactedCount > 0);
+
+/**
+ * True when an address carries a detected secret or a credential: as written, as the browser will
+ * load it (parsing drops tabs and line breaks), percent-decoded up to three times, in any search
+ * param name or value (where `+` reads as a space), in the decoded path, hash or user name, or as
+ * any password at all (`http://user:pass@host`).
+ */
+export function urlCarriesSecret(raw: string): boolean {
+  if (carriesSecret(raw)) return true;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.password) return true;
+  if (carriesSecret(parsed.href)) return true;
+  for (const [name, value] of parsed.searchParams) {
+    if (carriesSecret(name) || carriesSecret(value)) return true;
+  }
+  return [parsed.pathname, parsed.hash, parsed.username].some(carriesSecret);
+}
+
+/** How long a tool activity detail may be. Short ones (commands, queries, links) stop at 80. */
+const TOOL_DETAIL_MAX_CHARS = 200;
+const TOOL_DETAIL_SHORT_CHARS = 80;
+
+/** Redacts first, then cuts without leaving part of a token. Empty text gives undefined. */
+function clipToolDetail(value: string, maxChars: number): string | undefined {
+  return truncateRedacted(redactSecrets(value).text, maxChars).text || undefined;
+}
+
+/** The scheme and host of an address, or only the scheme when the host carries a secret too. */
+function secretFreeOrigin(raw: string): string | undefined {
+  try {
+    const parsed = new URL(raw);
+    const candidates = parsed.host ? [`${parsed.protocol}//${parsed.host}`, parsed.protocol] : [parsed.protocol];
+    return candidates.find((candidate) => candidate.length <= TOOL_DETAIL_SHORT_CHARS && !urlCarriesSecret(candidate));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The activity detail for an address. One that carries a secret shows only its scheme and host.
+ * A long one that cannot be cut cleanly shows its scheme and host too.
+ */
+function urlToolDetail(url: string): string | undefined {
+  if (!url) return undefined;
+  if (urlCarriesSecret(url)) return secretFreeOrigin(url);
+  return clipToolDetail(url, TOOL_DETAIL_SHORT_CHARS) ?? secretFreeOrigin(url);
+}
+
 /**
  * A plain label for a tool call, such as "Reading app.ts" or "Running the tests". With the linked
  * folder's path, a write says "Creating" for a new file and "Editing" for an existing one.
+ *
+ * It is sent as tool activity before the tool runs and kept in the run record, so every detail is
+ * redacted and then cut, and an address with a secret shows only its scheme and host.
  */
 export function describeToolCall(
   call: ToolCallRecord,
   options: { workspacePath?: string | null } = {},
+): { label: string; detail?: string } {
+  const described = describeToolCallUnredacted(call, options);
+  const detail = described.detail === undefined ? undefined : clipToolDetail(described.detail, TOOL_DETAIL_MAX_CHARS);
+  return detail ? { label: described.label, detail } : { label: described.label };
+}
+
+function describeToolCallUnredacted(
+  call: ToolCallRecord,
+  options: { workspacePath?: string | null },
 ): { label: string; detail?: string } {
   // Malformed, null, or non-object arguments describe as empty; execution reports the error.
   const parsed = parseToolArguments(call.arguments);
@@ -2112,7 +2236,7 @@ export function describeToolCall(
     const value = args[key];
     return typeof value === "string" ? value.trim() : "";
   };
-  const short = (value: string) => value.slice(0, 80) || undefined;
+  const short = (value: string) => clipToolDetail(value, TOOL_DETAIL_SHORT_CHARS);
   const fileName = (rel: string) => cleanPurpose(rel.split(/[\\/]/).filter(Boolean).at(-1) ?? "", 60);
   const path = str("path");
   switch (call.name) {
@@ -2123,7 +2247,7 @@ export function describeToolCall(
     case "web_search":
       return { label: "Searching the web", detail: short(str("query")) };
     case "web_fetch":
-      return { label: "Reading a web page", detail: short(str("url")) };
+      return { label: "Reading a web page", detail: urlToolDetail(str("url")) };
     case "workspace_list_files":
       return { label: "Looking through the folder", detail: short(path) };
     case "workspace_read_file":
@@ -2140,11 +2264,11 @@ export function describeToolCall(
       return { label: `${exists === null ? "Writing" : exists ? "Editing" : "Creating"} ${fileName(path)}`, detail: path };
     }
     case "workspace_run_command":
-      return { label: cleanPurpose(str("purpose"), 80) || "Running a command", detail: short(redactSecrets(str("command")).text) };
+      return { label: cleanPurpose(str("purpose"), 80) || "Running a command", detail: short(str("command")) };
     case "read_output":
       return { label: "Reading more output" };
     case "browser_open":
-      return { label: "Checking the page", detail: short(str("url")) ?? (str("html") ? "HTML document" : undefined) };
+      return { label: "Checking the page", detail: str("url") ? urlToolDetail(str("url")) : str("html") ? "HTML document" : undefined };
     case "browser_snapshot":
       return { label: "Checking the page" };
     case "browser_click":
@@ -2162,7 +2286,7 @@ export function describeToolCall(
     case "device_screenshot":
       return { label: "Taking a screenshot", detail: short(str("deviceId")) };
     case "device_open_url":
-      return { label: "Opening a link on the device", detail: short(str("url")) };
+      return { label: "Opening a link on the device", detail: urlToolDetail(str("url")) };
     case "device_tap":
       return { label: "Tapping the screen", detail: `${String(args.x ?? "?")}, ${String(args.y ?? "?")}` };
     case "device_input_text":
@@ -3158,14 +3282,6 @@ async function executeAgentToolInner(
       return true;
     }
   };
-  // The address as the browser will load it: parsing drops tabs and line breaks inside it.
-  const parsedHref = (raw: string): string => {
-    try {
-      return new URL(raw).href;
-    } catch {
-      return raw;
-    }
-  };
   /**
    * A web page on this computer: http or https on a loopback host. Another scheme with a loopback
    * host (myapp://localhost/x) can launch an app on a device, so it is not a local page.
@@ -3181,12 +3297,12 @@ async function executeAgentToolInner(
     }
   };
   /**
-   * Every address the agent opens is checked for secrets as written and as the browser will load it,
-   * before any approval decision, for local and external addresses, whether or not the chat needs
-   * approval for web requests.
+   * Every address the agent opens is checked for secrets (as written, as the browser will load it,
+   * and percent-decoded, see urlCarriesSecret) before any approval decision, for local and external
+   * addresses, whether or not the chat needs approval for web requests.
    */
   const refuseSecretUrl = (url: string): void => {
-    if (redactSecrets(url).redactedCount > 0 || redactSecrets(parsedHref(url)).redactedCount > 0) {
+    if (urlCarriesSecret(url)) {
       throw new Error("Refused to open a URL that contains a secret or credential.");
     }
   };

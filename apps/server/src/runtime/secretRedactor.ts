@@ -128,8 +128,24 @@ const PEM_END_SUFFIX = "PRIVATE KEY-----";
 /** Longest distance from "-----END " to "PRIVATE KEY-----" on a valid END line. */
 const PEM_END_MAX_GAP = 60;
 
+function countLineBreaks(text: string): number {
+  let count = 0;
+  for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) count++;
+  return count;
+}
+
+/**
+ * The replacement for `match`, followed by the line breaks it removed when `keepLineBreaks` is set,
+ * so the redacted text has as many lines as the original.
+ */
+function withLineBreaks(match: string, replacement: string, keepLineBreaks: boolean): string {
+  if (!keepLineBreaks) return replacement;
+  const missing = countLineBreaks(match) - countLineBreaks(replacement);
+  return missing > 0 ? replacement + "\n".repeat(missing) : replacement;
+}
+
 /** Replaces every PEM private key block. An unterminated block is redacted to the end of the text. */
-function redactPem(text: string): RedactionResult {
+function redactPem(text: string, keepLineBreaks: boolean): RedactionResult {
   if (!text.includes("PRIVATE KEY-----")) return { text, redactedCount: 0 };
   const parts: string[] = [];
   let count = 0;
@@ -154,7 +170,7 @@ function redactPem(text: string): RedactionResult {
       }
       search = at + PEM_END_PREFIX.length;
     }
-    parts.push(text.slice(last, start), marker("private_key"));
+    parts.push(text.slice(last, start), withLineBreaks(text.slice(start, end), marker("private_key"), keepLineBreaks));
     count++;
     last = end;
     if (end >= text.length) break;
@@ -186,7 +202,7 @@ function base64UrlRunEnd(text: string, from: number): number {
  * every other `eyJ` inside its first segment shares the same segment end and would fail the same
  * way, so the scan resumes after that segment and never rescans it.
  */
-function redactJwts(text: string): RedactionResult {
+function redactJwts(text: string, keepLineBreaks: boolean): RedactionResult {
   if (!text.includes("eyJ")) return { text, redactedCount: 0 };
   const parts: string[] = [];
   let count = 0;
@@ -212,7 +228,7 @@ function redactJwts(text: string): RedactionResult {
       from = Math.max(at + 1, firstEnd);
       continue;
     }
-    parts.push(text.slice(last, at), marker("jwt"));
+    parts.push(text.slice(last, at), withLineBreaks(text.slice(at, end), marker("jwt"), keepLineBreaks));
     count++;
     last = end;
     from = end;
@@ -228,10 +244,14 @@ function redactJwts(text: string): RedactionResult {
  *
  * Always redact the complete text first and shorten it afterwards: a secret cut in half no longer
  * matches its pattern. Use `truncateRedacted` for the shortening.
+ *
+ * With `keepLineBreaks`, each replacement is followed by the line breaks the secret it replaced had,
+ * so the result has exactly as many "\n" as the input and its lines line up with the input's.
  */
-export function redactSecrets(text: string): RedactionResult {
+export function redactSecrets(text: string, options: { keepLineBreaks?: boolean } = {}): RedactionResult {
   if (!text) return { text, redactedCount: 0 };
-  let { text: out, redactedCount } = redactPem(text);
+  const keepLineBreaks = options.keepLineBreaks === true;
+  let { text: out, redactedCount } = redactPem(text, keepLineBreaks);
   for (const { kind, pattern, replace, accept } of PATTERNS) {
     pattern.lastIndex = 0;
     out = out.replace(pattern, (match: string, ...rest: unknown[]) => {
@@ -243,10 +263,10 @@ export function redactSecrets(text: string): RedactionResult {
       }
       redactedCount++;
       const groups = rest.slice(0, -2).map((group) => (typeof group === "string" ? group : ""));
-      return replace ? replace(match, ...groups) : marker(kind);
+      return withLineBreaks(match, replace ? replace(match, ...groups) : marker(kind), keepLineBreaks);
     });
   }
-  const jwts = redactJwts(out);
+  const jwts = redactJwts(out, keepLineBreaks);
   return { text: jwts.text, redactedCount: redactedCount + jwts.redactedCount };
 }
 

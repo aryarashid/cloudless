@@ -504,6 +504,161 @@ describe("v2.3 run budget and endings", () => {
     expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\][\s\S]*paused|\[Work so far\][\s\S]*steps/i);
   });
 
+  it("R4-S9: keeps the work so far after more picture turns than the activity list holds", async () => {
+    const engine = await startApi((options, _emit, index) => options.tools
+      ? callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`)
+      : answer("Searched nine topics. Next: the last one."));
+    const chat = db.createConversation(modelId);
+    await streamChat(await send(chat.id, "Look through my old chats for anything about gardening"));
+    const paused = (await activity(chat.id)).at(-1)!;
+    expect(paused).toMatchObject({ status: "paused" });
+    // Sixty finished pictures since, recorded straight into the store. They hold no work.
+    for (let i = 0; i < 60; i++) {
+      const image = db.createRun({ conversationId: chat.id, userMessageId: paused.userMessageId, surface: "chat", kind: "image" });
+      db.updateRun(image.id, { status: "done" });
+    }
+    expect(db.listRuns(chat.id).some((run) => run.id === paused.id)).toBe(false);
+
+    engine.stream.mockClear();
+    await streamChat(await send(chat.id, "Keep going"));
+    const next = engine.stream.mock.calls[0]![0].messages[0];
+    expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\][\s\S]*paused|\[Work so far\][\s\S]*steps/i);
+  });
+
+  it.each(["sqlite", "json"])("R4-S9: finds the latest run with work past any number of runs without it (%s)", async (backend) => {
+    if (backend === "json") {
+      db.close();
+      await writeFile(`${paths.dbPath}.json`, JSON.stringify({ messages: [], conversations: [], settings: {} }));
+      db = new CloudlessDatabase(paths.dbPath);
+    }
+    const chat = db.createConversation(modelId);
+    const question = db.addMessage({ conversationId: chat.id, role: "user", content: "Look through my old chats" });
+    expect(db.latestRunWithWork(chat.id)).toBeUndefined();
+    const older = db.createRun({ conversationId: chat.id, userMessageId: question.id, surface: "chat" });
+    db.updateRun(older.id, { status: "done", rounds: 2 });
+    const worked = db.createRun({ conversationId: chat.id, userMessageId: question.id, surface: "chat" });
+    db.updateRun(worked.id, { status: "paused", rounds: 10, toolCount: 9, budgetReached: true });
+    // More than one page (200) of runs with no work: pictures, and turns stopped before their first step.
+    const count = backend === "sqlite" ? 450 : 60;
+    for (let i = 0; i < count; i++) {
+      const empty = db.createRun({ conversationId: chat.id, userMessageId: question.id, surface: "chat", kind: "image" });
+      db.updateRun(empty.id, i % 10 === 0 ? { status: "stopped", rounds: 1 } : { status: "done" });
+    }
+    // A run whose question is gone is never chosen, even with work.
+    const orphan = db.createRun({ conversationId: chat.id, userMessageId: "gone", surface: "chat" });
+    db.updateRun(orphan.id, { status: "done", rounds: 3, toolCount: 1 });
+    expect(db.listRuns(chat.id).some((run) => run.id === worked.id)).toBe(false);
+    expect(db.latestRunWithWork(chat.id)).toMatchObject({ id: worked.id, status: "paused", toolCount: 9 });
+
+    // A finished plain exchange after it still ends the carry-over.
+    const plain = db.createRun({ conversationId: chat.id, userMessageId: question.id, surface: "chat" });
+    db.updateRun(plain.id, { status: "done", rounds: 1 });
+    expect(db.latestRunWithWork(chat.id)?.id).toBe(plain.id);
+    expect(db.latestRunWithWork("nope")).toBeUndefined();
+  });
+
+  const CHAT_CHANGED = "This chat changed in another window. Reload it to see the latest.";
+
+  it("R4-S22: refuses a regenerate whose question is no longer the last one, before changing anything", async () => {
+    const images = fakeImageRuntime();
+    const paint = vi.spyOn(images, "generateImage");
+    // The saved reply is the streamed text, so each round streams its own.
+    const engine = await startApi((_options, emit, index) => {
+      emit({ type: "content", delta: `Reply ${index}.` });
+      return answer(`Reply ${index}.`);
+    }, undefined, images);
+    const chat = db.createConversation(modelId);
+    await streamChat(await send(chat.id, "What is two plus two?"));
+    const first = db.listMessages(chat.id).find((message) => message.role === "user")!;
+    // Another window asks a newer question and gets its answer.
+    await streamChat(await send(chat.id, "And three plus three?"));
+    const history = db.listMessages(chat.id);
+    const runs = (await activity(chat.id)).map((run) => run.id);
+    expect(runs).toHaveLength(2);
+    engine.stream.mockClear();
+
+    // The window that fell behind still shows its first question as the last one.
+    const stale = await send(chat.id, "", { regenerate: true, mode: "image", expectedUserMessageId: first.id });
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).error).toBe(CHAT_CHANGED);
+    expect(db.listMessages(chat.id)).toEqual(history);
+    expect((await activity(chat.id)).map((run) => run.id)).toEqual(runs);
+    expect(engine.stream).not.toHaveBeenCalled();
+    expect(paint).not.toHaveBeenCalled();
+
+    // With the ids it now sees, the same window regenerates the newer question.
+    const last = history.findLast((message) => message.role === "user")!;
+    const events = await streamChat(await send(chat.id, "", {
+      regenerate: true, expectedUserMessageId: last.id, expectedRunId: runs.at(-1),
+    }));
+    const done = events.find((event) => event.type === "done");
+    const reply = done && "message" in done ? done.message : null;
+    expect(reply).toMatchObject({ role: "assistant" });
+    expect(engine.stream).toHaveBeenCalled();
+    expect(db.listMessages(chat.id).map((message) => message.id))
+      .toEqual([...history.slice(0, -1).map((message) => message.id), reply!.id]);
+    expect(reply!.id).not.toBe(history.at(-1)!.id);
+    expect(history.map((message) => message.content)).toEqual(["What is two plus two?", "Reply 0.", "And three plus three?", "Reply 1."]);
+    expect(reply!.content).toBe("Reply 2.");
+  });
+
+  it("R4-S22: Try again on a cut-off picture paints once; a second window's Try again is refused", async () => {
+    let hold = true;
+    const engine = await startApi(() => answer("unused"), undefined, fakeImageRuntime(() => hold));
+    const chat = db.createConversation(modelId);
+    const controller = new AbortController();
+    const response = await send(chat.id, "a green hill", { mode: "image" }, controller.signal);
+    await streamChat(response, (event) => { if (event.type === "image_status") controller.abort(); }).catch(() => {});
+    let orphan!: RunRecord;
+    await vi.waitFor(async () => {
+      [orphan] = await activity(chat.id) as [RunRecord];
+      expect(orphan).toMatchObject({ status: "interrupted", kind: "image", messageId: null });
+    }, { timeout: 4000 });
+
+    // One window's Try again, with what it expects to replace: it paints.
+    hold = false;
+    const retry = { regenerate: true, mode: "image", expectedUserMessageId: orphan.userMessageId, expectedRunId: orphan.id };
+    const events = await streamChat(await send(chat.id, "", retry));
+    const done = events.find((event) => event.type === "done");
+    const painted = done && "message" in done ? done.message : null;
+    expect(painted?.images?.length).toBe(1);
+    const history = db.listMessages(chat.id);
+    const runs = (await activity(chat.id)).map((run) => run.id);
+
+    // The other window still shows the cut-off picture. Its Try again must not erase the saved one.
+    const stale = await send(chat.id, "", retry);
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).error).toBe(CHAT_CHANGED);
+    expect(db.listMessages(chat.id)).toEqual(history);
+    expect(db.listMessages(chat.id).some((message) => message.id === painted?.id)).toBe(true);
+    expect((await activity(chat.id)).map((run) => run.id)).toEqual(runs);
+    expect(engine.stream).not.toHaveBeenCalled();
+  });
+
+  it("R4-S22: takes expected ids only as text, and only with regenerate", async () => {
+    const engine = await startApi(() => answer("A plain reply."));
+    const chat = db.createConversation(modelId);
+    await streamChat(await send(chat.id, "What is two plus two?"));
+    const question = db.listMessages(chat.id).find((message) => message.role === "user")!;
+    const history = db.listMessages(chat.id);
+    engine.stream.mockClear();
+    for (const [extra, status, error] of [
+      [{ expectedUserMessageId: question.id }, 400, /only used with regenerate/],
+      [{ content: "Hi", expectedRunId: "r1" }, 400, /only used with regenerate/],
+      [{ regenerate: true, expectedUserMessageId: "  " }, 400, /must identify a user message/],
+      [{ regenerate: true, expectedRunId: "" }, 400, /must identify a run/],
+      [{ regenerate: true, expectedUserMessageId: 7 }, 400, /must be a string/],
+      [{ regenerate: true, expectedRunId: { id: "r1" } }, 400, /must be a string/],
+      [{ regenerate: true, expectedRunId: "not-the-latest" }, 409, /changed in another window/],
+    ] as const) {
+      const response = await send(chat.id, "", extra);
+      expect(response.status, JSON.stringify(extra)).toBe(status);
+      expect((await response.json()).error).toMatch(error);
+      expect(db.listMessages(chat.id)).toEqual(history);
+    }
+    expect(engine.stream).not.toHaveBeenCalled();
+  });
+
   it("marks runs left running by a previous launch as interrupted", async () => {
     const chat = db.createConversation(modelId);
     const user = db.addMessage({ conversationId: chat.id, role: "user", content: "Fix the build" });
@@ -617,10 +772,10 @@ describe("v2.3 approvals", () => {
     await linkedProject(chat.id);
     // Stands in for the image read: the folder is unlinked after the turn read it but before the
     // turn's later checks. Reading the previous run is the last step before that await.
-    const listRuns = db.listRuns.bind(db);
-    vi.spyOn(db, "listRuns").mockImplementationOnce((conversationId, limit) => {
+    const latestRunWithWork = db.latestRunWithWork.bind(db);
+    const previousRun = vi.spyOn(db, "latestRunWithWork").mockImplementationOnce((conversationId) => {
       db.updateConversation(chatId, { workspacePath: null, workspaceIdentity: null });
-      return listRuns(conversationId, limit);
+      return latestRunWithWork(conversationId);
     });
     const asked: string[] = [];
     await streamChat(await send(chat.id, "Remember that I prefer tea"), async (event) => {
@@ -628,6 +783,8 @@ describe("v2.3 approvals", () => {
       asked.push(event.approval.toolName);
       await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "deny" });
     });
+    // The unlink really happened at the previous-run read, not somewhere else in the turn.
+    expect(previousRun).toHaveBeenCalledTimes(1);
     expect(systemText).toMatch(/<project_brief untrusted="true">/);
     expect(db.getConversation(chat.id)?.workspacePath ?? null).toBeNull();
     expect(db.getConversationTaint(chat.id).untrustedContext).toBe(true);

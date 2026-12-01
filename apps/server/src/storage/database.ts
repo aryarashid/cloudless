@@ -8,7 +8,7 @@ import type {
   RunRecord, SavedWorkflow, SurfaceState, ToolGroup,
 } from "@cloudless/shared";
 import { MAX_MEMORY_ENTRY_CHARS, MEMORY_LIMITS, MemoryValidationError } from "../runtime/memoryGuard.js";
-import { applyRunPatch, isAgentSurface, sanitizeRunRecord, type RunPatch } from "../runtime/runRecorder.js";
+import { applyRunPatch, isAgentSurface, runHoldsWork, sanitizeRunRecord, type RunPatch } from "../runtime/runRecorder.js";
 import { redactSecrets } from "../runtime/secretRedactor.js";
 
 type StoredSettings = AppSettings & { dismissedModelIds: string[] };
@@ -1438,6 +1438,45 @@ export class CloudlessDatabase {
   /** The most recent run whose user message still exists. */
   latestRun(conversationId: string): RunRecord | undefined {
     return this.listRuns(conversationId, 1)[0];
+  }
+
+  /**
+   * The newest run that "work so far" should describe (see `runHoldsWork`), with the same order and
+   * the same "user message still exists" rule as `listRuns`. Looks through every run of the
+   * conversation, so any number of image or empty turns after it cannot hide it.
+   */
+  latestRunWithWork(conversationId: string): RunRecord | undefined {
+    if (this.sqlite) {
+      const page = 200;
+      const statement = this.sqlite.prepare(`SELECT r.rowid AS run_rowid, r.* FROM runs r WHERE r.conversation_id = ? AND EXISTS (
+          SELECT 1 FROM messages m WHERE m.id = r.user_message_id AND m.conversationId = r.conversation_id)
+          AND (r.started_at < ? OR (r.started_at = ? AND r.rowid < ?))
+        ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?`);
+      let startedAt = Number.MAX_SAFE_INTEGER;
+      let rowid = Number.MAX_SAFE_INTEGER;
+      for (;;) {
+        const rows = statement.all(conversationId, startedAt, startedAt, rowid, page) as (RunRow & { run_rowid: number })[];
+        for (const row of rows) {
+          // A damaged record is skipped, not taken as the end.
+          const run = fromRunRow(row);
+          if (run && runHoldsWork(run)) return run;
+        }
+        if (rows.length < page) return undefined;
+        const last = rows.at(-1)!;
+        startedAt = Number(last.started_at);
+        rowid = Number(last.run_rowid);
+      }
+    }
+    const ids = new Set(this.state.messages.filter((message) => message.conversationId === conversationId).map((message) => message.id));
+    const newestFirst = this.state.runs
+      .map((run, index) => ({ run, index }))
+      .filter(({ run }) => run.conversationId === conversationId && ids.has(run.userMessageId))
+      .sort((a, b) => b.run.startedAt - a.run.startedAt || b.index - a.index);
+    for (const { run } of newestFirst) {
+      const clean = sanitizeRunRecord(structuredClone(run), { redact: false });
+      if (runHoldsWork(clean)) return clean;
+    }
+    return undefined;
   }
 
   /** The newest `limit` runs (at most 200) whose user message still exists, oldest first. */

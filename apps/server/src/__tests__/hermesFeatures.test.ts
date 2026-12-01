@@ -119,6 +119,34 @@ describe("redactSecrets", () => {
     expect(redactSecrets(`x ${begin}\nMIIE`).text).toBe("x [REDACTED:private_key]");
   });
 
+  it("R4-S18: keeps every line break when asked, so redacted lines line up with the original", () => {
+    const begin = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+    const end = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
+    const lineBreaks = (text: string) => text.split("\n").length - 1;
+    const cases: Array<[string, string, string]> = [
+      // A PEM block over several lines, terminated and unterminated.
+      [`before\n${begin}\nMIIEabc\nMIIEdef\n${end}\nafter`, "MIIE", "[REDACTED:private_key]"],
+      [`x ${begin}\nMIIEabc\nMIIEdef\n`, "MIIE", "[REDACTED:private_key]"],
+      // A header whose token is on the next line.
+      ["start\nauthorization:\n bearer abcdefghijklmnop12345\nend", "abcdefghijklmnop12345", "[REDACTED:auth_header]"],
+      // A key on one line, with Windows line endings around it.
+      [`one\r\nkey ${FAKE.github}\r\nthree\r\n`, FAKE.github, "[REDACTED:github_token]"],
+    ];
+    for (const [input, secret, kind] of cases) {
+      const kept = redactSecrets(input, { keepLineBreaks: true });
+      expect(kept.text, input).not.toContain(secret);
+      expect(kept.text, input).toContain(kind);
+      expect(lineBreaks(kept.text), input).toBe(lineBreaks(input));
+      expect(kept.redactedCount, input).toBe(redactSecrets(input).redactedCount);
+    }
+    // The first and last lines stay where they were.
+    const pem = redactSecrets(`before\n${begin}\nMIIEabc\n${end}\nafter`, { keepLineBreaks: true }).text;
+    expect(pem).toBe("before\n[REDACTED:private_key]\n\n\nafter");
+    // Without the option nothing changes.
+    expect(redactSecrets(`before\n${begin}\nMIIEabc\n${end}\nafter`).text).toBe("before\n[REDACTED:private_key]\nafter");
+    expect(redactSecrets("plain\ntext", { keepLineBreaks: true })).toEqual({ text: "plain\ntext", redactedCount: 0 });
+  });
+
   it("leaves ordinary code and prose alone", () => {
     for (const text of [
       "const token = getToken();", "pip install sk-learn-compatible-estimator", "password: <your password>",

@@ -4,12 +4,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, ApiError, readActivity } from "../api";
 import {
   approvalDecisions,
+  askAgainRequest,
   canRetryImageRun,
+  dismissError,
   forgetConversation,
   loadConversation,
   primeConversation,
   resolveApproval,
   sendMessage,
+  stopGeneration,
   undoRunChanges,
   useChatSession,
 } from "../chatStore";
@@ -185,6 +188,156 @@ it("S21: paints again in image mode, as a regenerate of the same question", asyn
   expect(session().orphanRun).toBeNull();
   reply.close();
   await sent.catch(() => undefined);
+});
+
+/** Sends what Try again or Regenerate would send for the session as it stands. */
+function askAgain(imageAvailable = true) {
+  const again = askAgainRequest(session(), imageAvailable);
+  if (!again) throw new Error("Nothing to ask again");
+  return sendMessage(id, again.content, { modelId: "fast", ...again.options });
+}
+
+const sentBody = (fetch: ReturnType<typeof vi.fn>, call = 0) => JSON.parse(String(fetch.mock.calls[call]?.[1]?.body));
+
+it("R4-S21: Try again on a cut-off picture that fails still paints again on the next try", async () => {
+  const question = msg("u1", "user", "a red fox in snow");
+  serveHistory([question], {
+    runs: [run({ id: "r1", messageId: null, status: "interrupted", surface: "chat", rounds: 0, kind: "image" })],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(askAgainRequest(session(), true)).toEqual({
+    content: "a red fox in snow",
+    options: { regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1" },
+  });
+
+  // The server takes the retry, then the picture fails before it is saved.
+  const reply = openReply();
+  const fetch = vi.fn().mockResolvedValue(reply.response);
+  vi.stubGlobal("fetch", fetch);
+  const sent = askAgain();
+  await settle();
+  expect(sentBody(fetch)).toMatchObject({ regenerate: true, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1" });
+  reply.emit({ type: "user_message", message: question });
+  reply.emit({ type: "image_status", stage: "generating", modelName: "Image", progress: 0.2, detail: "" });
+  reply.emit({ type: "error", error: "The picture couldn't be made." });
+  reply.close();
+  await sent;
+  await settle();
+  expect(session()).toMatchObject({ error: "The picture couldn't be made.", failedImage: "u1", orphanRun: null, stream: null });
+
+  // The banner's Try again paints again, though the cut-off note is gone.
+  expect(askAgainRequest(session(), true)?.options).toEqual({
+    regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u1",
+  });
+  // Without a picture engine it cannot paint, so it asks in words.
+  expect(askAgainRequest(session(), false)?.options.mode).toBeUndefined();
+  // Once the error is put away, so is the picture retry.
+  dismissError(id);
+  expect(session().failedImage).toBeNull();
+  expect(askAgainRequest(session(), true)?.options.mode).toBeUndefined();
+});
+
+it("R4-S21: a first picture request that fails paints again on Try again, whether or not the server took it", async () => {
+  serveHistory([], { runs: [] });
+  await loadConversation(id);
+  await settle();
+
+  // Refused before the server saved the question: it is sent again as a new picture request.
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "Local image generation is unavailable." }, { status: 503 })));
+  await sendMessage(id, "a blue whale", { modelId: "fast", mode: "image" });
+  await settle();
+  const local = session().messages.at(-1)!;
+  expect(local).toMatchObject({ role: "user", content: "a blue whale" });
+  expect(session()).toMatchObject({ error: "Local image generation is unavailable.", failedImage: local.id });
+  expect(askAgainRequest(session(), true)?.options).toEqual({ regenerate: false, attachments: undefined, mode: "image" });
+
+  // Taken by the server, then failed: regenerated as a picture, naming the saved question.
+  const question = msg("u9", "user", "a blue whale");
+  vi.spyOn(api, "getConversation").mockResolvedValue({ id, messages: [question] } as never);
+  const reply = openReply();
+  const fetch = vi.fn().mockResolvedValue(reply.response);
+  vi.stubGlobal("fetch", fetch);
+  const sent = askAgain();
+  await settle();
+  // The next send puts the old flag away.
+  expect(session().failedImage).toBeNull();
+  expect(sentBody(fetch)).toMatchObject({ content: "a blue whale", mode: "image" });
+  expect(sentBody(fetch).regenerate).toBeUndefined();
+  reply.emit({ type: "user_message", message: question });
+  reply.emit({ type: "error", error: "The picture couldn't be made." });
+  reply.close();
+  await sent;
+  await settle();
+  expect(session()).toMatchObject({ error: "The picture couldn't be made.", failedImage: "u9" });
+  expect(askAgainRequest(session(), true)?.options).toEqual({
+    regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u9",
+  });
+});
+
+it("R4-S21: a stopped picture request is not kept for painting again", async () => {
+  const question = msg("u1", "user", "a red fox in snow");
+  serveHistory([question], { runs: [] });
+  await loadConversation(id);
+  await settle();
+  const reply = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply.response));
+  vi.spyOn(api, "stopConversation").mockResolvedValue(undefined as never);
+  const sent = sendMessage(id, question.content, { modelId: "fast", regenerate: true, mode: "image" });
+  await settle();
+  reply.emit({ type: "user_message", message: question });
+  await settle();
+  stopGeneration(id);
+  // Even when the stop comes back as an error, a stop is a choice.
+  reply.emit({ type: "error", error: "Image generation stopped" });
+  reply.close();
+  await sent;
+  await settle();
+  expect(session().failedImage).toBeNull();
+});
+
+it("R4-S22: Regenerate names the question it replaces, and only a regenerate sends expected ids", async () => {
+  serveHistory([msg("u1", "user", "What is two plus two?"), msg("a1", "assistant", "Four.")], { runs: [worked] });
+  await loadConversation(id);
+  await settle();
+  expect(askAgainRequest(session(), true)).toEqual({
+    content: "What is two plus two?",
+    options: { regenerate: true, attachments: undefined, mode: undefined, expectedUserMessageId: "u1" },
+  });
+  const reply = openReply();
+  const fetch = vi.fn().mockResolvedValue(reply.response);
+  vi.stubGlobal("fetch", fetch);
+  const sent = askAgain();
+  await settle();
+  expect(sentBody(fetch)).toMatchObject({ regenerate: true, expectedUserMessageId: "u1" });
+  expect(sentBody(fetch).expectedRunId).toBeUndefined();
+  reply.close();
+  await sent.catch(() => undefined);
+  await settle();
+
+  // A plain send never carries them, even if asked to.
+  const second = openReply();
+  const plain = vi.fn().mockResolvedValue(second.response);
+  vi.stubGlobal("fetch", plain);
+  const next = sendMessage(id, "Thanks", { modelId: "fast", expectedUserMessageId: "u1", expectedRunId: "r1" });
+  await settle();
+  expect(sentBody(plain).expectedUserMessageId).toBeUndefined();
+  expect(sentBody(plain).expectedRunId).toBeUndefined();
+  second.close();
+  await next.catch(() => undefined);
+});
+
+it("R4-S22: a chat changed in another window shows the server's plain message, not a crash", async () => {
+  serveHistory([msg("u1", "user", "What is two plus two?"), msg("a1", "assistant", "Four.")], { runs: [worked] });
+  await loadConversation(id);
+  await settle();
+  const before = session().messages;
+  const changed = "This chat changed in another window. Reload it to see the latest.";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: changed }, { status: 409 })));
+  await askAgain();
+  await settle();
+  expect(session()).toMatchObject({ error: changed, stream: null });
+  expect(session().messages).toEqual(before);
 });
 
 it("never lets a late activity read replace notes from a reply that just finished", async () => {

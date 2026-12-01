@@ -316,6 +316,22 @@ describe.skipIf(process.platform === "win32")("command runner outcomes", () => {
     expect(JSON.stringify(seen)).not.toContain("fixture-progress");
     expect(JSON.stringify(seen)).not.toContain("dummy:fixture");
   });
+
+  it("R4-S18: progress never shows a bearer token whose header came before a line from the other stream", async () => {
+    const dir = makeTmpDir();
+    const seen: Array<{ elapsedMs: number; tail?: string }> = [];
+    const result = await runWorkspaceCommand(
+      dir,
+      `printf 'Authorization: Bearer '; sleep 0.2; printf 'warn\\n' 1>&2; sleep 0.2; printf 'abcdefghijklmnop12345\\n'; sleep 0.6`,
+      undefined,
+      10_000,
+      { onProgress: (progress) => seen.push(progress), progressIntervalMs: 100 },
+    );
+    expect(result.outcome).toBe("exit_ok");
+    expect(seen.some((progress) => progress.tail?.includes("warn"))).toBe(true);
+    expect(seen.some((progress) => progress.tail?.includes("[REDACTED:auth_header]"))).toBe(true);
+    expect(JSON.stringify(seen)).not.toContain("abcdefghijklmnop12345");
+  });
 });
 
 describe.skipIf(process.platform === "win32")("workspace_run_command", () => {
@@ -1355,5 +1371,80 @@ describe("browser preview: local pages online", () => {
     const plain = previewContext({ online: true, egressNeedsApproval: false });
     expect((await runTool(plain.ctx, "browser_open", { url: "http://localhost:3000/login?next=home" })).ok).toBe(true);
     expect(plain.prompts).toEqual([]);
+  });
+
+  it("R4-S19: refuses a key hidden by percent-encoding, plus signs, the path, the hash or a password, before any card", async () => {
+    const tail = `${"a1B2c3D4e5".repeat(3)}f6G7h8`;
+    const encodedKey = `ghp%5F${tail}`;
+    const refusedTargets = [
+      `http://localhost:3000/?k=${encodedKey}`,
+      // Encoded twice: the page or a redirect may decode it again.
+      `http://localhost:3000/?k=ghp%255F${tail}`,
+      `http://localhost:3000/?k=ghp%25255F${tail}`,
+      // A search param reads + as a space, which completes the header pattern.
+      "http://localhost:3000/?q=Authorization:+Bearer+abcdefghijklmnop12345",
+      `http://localhost:3000/files/${encodedKey}`,
+      `http://localhost:3000/#token=${encodedKey}`,
+      `http://${encodedKey}@localhost:3000/`,
+      // The browser drops the tab, which makes %5F whole again.
+      `http://localhost:3000/?k=ghp%5\tF${tail}`,
+      `https://example.com/?k=sk%2Dant%2D${FAKE_KEY.slice("sk-ant-".length)}`,
+      `myapp://localhost/open?k=${encodedKey}`,
+      // Any password is a credential, whatever it looks like.
+      "http://user:pass@localhost:3000/",
+    ];
+    const message = "Refused to open a URL that contains a secret or credential.";
+    for (const target of refusedTargets) {
+      for (const egressNeedsApproval of [false, true]) {
+        const preview = previewContext({ online: true, egressNeedsApproval });
+        const opened = await runTool(preview.ctx, "browser_open", { url: target });
+        expect(opened.ok, target).toBe(false);
+        expect(String(opened.json.error), target).toBe(message);
+        expect(opened.content, target).not.toContain(tail);
+        expect(preview.prompts, target).toEqual([]);
+        expect(preview.opened, target).toEqual([]);
+
+        const device = deviceContext({ egressNeedsApproval });
+        const onDevice = await runTool(device.ctx, "device_open_url", { deviceId: "sim-1", url: target });
+        expect(onDevice.ok, target).toBe(false);
+        expect(String(onDevice.json.error), target).toBe(message);
+        expect(device.prompts, target).toEqual([]);
+        expect(device.openedUrls, target).toEqual([]);
+      }
+    }
+
+    // Ordinary addresses with percent-encoding, broken escapes or a lone % still open without a card.
+    const openTargets = [
+      "http://localhost:3000/search?q=hello%20world",
+      "http://localhost:3000/a%E0%A4%A?x=%",
+      "http://localhost:3000/?p=%&sale=50%25+off#top%2",
+      "http://localhost:3000/%F0%9F%98%80/%FF%ED%A0%80",
+    ];
+    for (const target of openTargets) {
+      const preview = previewContext({ online: true, egressNeedsApproval: false });
+      expect((await runTool(preview.ctx, "browser_open", { url: target })).ok, target).toBe(true);
+      expect(preview.prompts, target).toEqual([]);
+      expect(preview.opened, target).toHaveLength(1);
+      const device = deviceContext({ egressNeedsApproval: false });
+      expect((await runTool(device.ctx, "device_open_url", { deviceId: "sim-1", url: target })).ok, target).toBe(true);
+      expect(device.openedUrls, target).toEqual([target]);
+    }
+  });
+
+  it("R4-S19: the tolerant percent-decoder decodes valid escapes and never throws", async () => {
+    const { percentDecodeTolerant } = await import("../runtime/agentTools.js");
+    expect(percentDecodeTolerant("hello%20world")).toBe("hello world");
+    expect(percentDecodeTolerant("ghp%5Fabc")).toBe("ghp_abc");
+    expect(percentDecodeTolerant("%E0%A4%A4")).toBe("त");
+    expect(percentDecodeTolerant("%F0%9F%98%80")).toBe("\u{1F600}");
+    expect(percentDecodeTolerant("%41%E0%A4%A")).toBe("A%E0%A4%A");
+    for (const bad of ["%", "%%", "%A", "%ZZ", "%C3", "%FF", "%ED%A0%80", "%E0%A4%A", "100%", "%%41"]) {
+      expect(() => percentDecodeTolerant(bad), bad).not.toThrow();
+    }
+    expect(percentDecodeTolerant("%")).toBe("%");
+    expect(percentDecodeTolerant("%E0%A4%A")).toBe("%E0%A4%A");
+    expect(percentDecodeTolerant("%ED%A0%80x%C3")).toBe("%ED%A0%80x%C3");
+    expect(percentDecodeTolerant("%%41")).toBe("%A");
+    expect(percentDecodeTolerant("%EF%BB%BFx")).toBe("﻿x");
   });
 });

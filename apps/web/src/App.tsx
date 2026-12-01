@@ -54,9 +54,9 @@ import {
   isSubstantial,
 } from "~/lib/artifacts";
 import {
-  canRetryImageRun,
+  askAgainRequest,
   forgetConversation,
-  isLocalMessage,
+  isImageReply,
   isStreaming,
   loadConversation,
   primeConversation,
@@ -110,10 +110,6 @@ const MENU_ECHO_MS = 400;
 const WIDE_QUERY = "(min-width: 1080px)";
 /** A chat that has not been sent yet has no id, so its Workbench is kept under this name. */
 const NEW_CHAT = "new";
-
-/** A reply that is a picture and nothing else, so asking again means painting again. */
-const isImageReply = (message: ChatMessage | undefined): boolean =>
-  message?.role === "assistant" && (message.images?.length ?? 0) > 0 && !message.content.trim();
 
 /** Setup is asked to start at most this often, so a server that stays idle is not flooded. */
 const AUTO_START_INTERVAL_MS = 15_000;
@@ -342,18 +338,13 @@ export function App() {
 
   const regenerate = () => {
     if (!activeId || !selectedModelId || session.stream) return;
-    const lastQuestion = session.messages.findLast((message) => message.role === "user");
-    if (!lastQuestion) return;
-    void sendMessage(activeId, lastQuestion.content, {
+    // The last question again: regenerated with the ids this window expects to replace, or sent
+    // afresh if it never reached the server; painted again when the turn was a picture.
+    const again = askAgainRequest(session, imageAvailable);
+    if (!again) return;
+    void sendMessage(activeId, again.content, {
       modelId: selectedModelId,
-      // A question that never reached the server is simply sent again, files and all.
-      regenerate: !isLocalMessage(lastQuestion),
-      attachments: lastQuestion.attachments ?? undefined,
-      // A picture is painted again, not answered in words. So is one that was cut off before it was saved.
-      mode:
-        imageAvailable && (isImageReply(session.messages.at(-1)) || canRetryImageRun(session))
-          ? "image"
-          : undefined,
+      ...again.options,
       surfaceHints: surfaceHints(bench),
       hooks: sendHooks(),
     });
