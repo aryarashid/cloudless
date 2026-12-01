@@ -233,6 +233,20 @@ describe("parseChartSpec: what local models actually write", () => {
 
     const datasets = must(`{"type":"area","categories":["a","b"],"datasets":[{"label":"S","data":[1,2]}]}`);
     expect(datasets.series).toEqual([{ name: "S", values: [1, 2] }]);
+
+    // The Chart.js layout keeps the labels beside the datasets, one level down.
+    const chartJs = must(`{"type":"bar","data":{"labels":["Jan","Feb","Mar"],"datasets":[{"label":"Sales","data":[10,20,30]}]}}`);
+    expect(chartJs.labels).toEqual(["Jan", "Feb", "Mar"]);
+    expect(chartJs.series).toEqual([{ name: "Sales", values: [10, 20, 30] }]);
+    const chartJsPie = must(
+      `{"type":"pie","data":{"labels":["Chrome","Safari","Firefox"],"datasets":[{"label":"Browser share","data":[65,19,4]}]}}`,
+    );
+    expect(chartJsPie.labels).toEqual(["Chrome", "Safari", "Firefox"]);
+    const nested = must(`{"type":"line","data":{"categories":["a","b"],"series":[{"name":"S","values":[1,2]}]}}`);
+    expect(nested.labels).toEqual(["a", "b"]);
+    // Labels written at the top level still come first.
+    const both = must(`{"type":"bar","labels":["X","Y"],"data":{"labels":["a","b"],"datasets":[{"label":"S","data":[1,2]}]}}`);
+    expect(both.labels).toEqual(["X", "Y"]);
   });
 
   it("picks a sensible type when none or an unknown one is given", () => {

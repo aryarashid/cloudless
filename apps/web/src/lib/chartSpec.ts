@@ -373,7 +373,11 @@ function readSeries(raw: Dict): { series: RawSeries[]; labels: string[] } {
   if (isDict(source)) {
     // A map of name to values: { "Solar": [40, 230], "Wind": [180, 430] }.
     const nested = pick(source, "series", "datasets");
-    if (Array.isArray(nested)) return readSeries({ ...source, series: nested });
+    if (Array.isArray(nested)) {
+      // Their labels often sit beside them: { data: { labels: […], datasets: […] } }.
+      const inner = readSeries({ ...source, series: nested });
+      return inner.labels.length > 0 ? inner : { ...inner, labels: readLabels(source) };
+    }
     const series: RawSeries[] = [];
     const flat: Point[] = [];
     for (const [name, value] of Object.entries(source)) {
