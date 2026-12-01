@@ -137,6 +137,8 @@ export interface TurnNotes {
   lastCheck?: RunCheck | null;
   /** How the turn ended, when the server recorded it. */
   status?: RunStatus;
+  /** Why the turn failed, in the server's words. Null when it did not fail or no reason was saved. */
+  error?: string | null;
   /** The turn stopped at its step budget with work left. */
   budgetReached?: boolean;
   runId?: string;
@@ -529,9 +531,15 @@ function withRun(notes: TurnNotes, run: RunRecord): TurnNotes {
     files: run.files,
     lastCheck: run.lastCheck,
     status: run.status,
+    error: failureReason(run),
     budgetReached: run.budgetReached === true,
     runId: run.id,
   };
+}
+
+/** Why a run failed, when it did and the server saved a reason that can be shown. */
+function failureReason(run: RunRecord): string | null {
+  return run.status === "failed" && typeof run.error === "string" && run.error.trim() ? run.error.trim() : null;
 }
 
 /** Notes for a reply, rebuilt from its saved run. Null when the run did nothing worth showing. */
@@ -566,7 +574,9 @@ function worthNoting(notes: TurnNotes): boolean {
     Boolean(notes.lastCheck) ||
     notes.budgetReached === true ||
     notes.status === "paused" ||
-    notes.status === "interrupted"
+    notes.status === "interrupted" ||
+    // Without its note, the saved part of a failed reply would read as one the person stopped.
+    notes.status === "failed"
   );
 }
 
@@ -1075,6 +1085,16 @@ async function deliver(
       const remembered = current.stream.memoryEvents;
       const messages = unsent || (!acknowledged && (options.regenerate || editMessageId)) ? session.messages :
         partial ? [...current.messages, partial] : current.messages;
+      // The server said the turn failed. The part shown here says so at once, and still does if the
+      // saved copy cannot be read back. That copy brings the rest of the run's record with it.
+      const failedRun = current.stream.run?.status === "failed" ? current.stream.run : null;
+      const failedNote: TurnNotes | null =
+        failedRun && partial && messages.at(-1) === partial
+          ? {
+              subagents: [], compaction: null, planSteps: [], memoryEvents: [],
+              status: "failed", error: failureReason(failedRun), runId: failedRun.id,
+            }
+          : null;
       const error = unsent ? null : (outcome.failure ?? (stopped || partial ? null : REPLY_FAILED));
       // A picture request that failed before a picture was saved is painted again by Try again, for
       // as long as its question is the last message. A stop is a choice, so it is not kept.
@@ -1098,6 +1118,7 @@ async function deliver(
           ? { queued: { ...unsent, sending: false, error: stopped ? null : (outcome.failure ?? REPLY_FAILED) } }
           : {}),
         ...(remembered.length > 0 ? { strandedMemory: [...current.strandedMemory, ...remembered] } : {}),
+        ...(failedNote && partial ? { turnNotes: { ...current.turnNotes, [partial.id]: failedNote } } : {}),
       });
       void reconcile(conversationId);
     }

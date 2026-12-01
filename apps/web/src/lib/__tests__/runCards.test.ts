@@ -133,6 +133,65 @@ it("S21: offers to paint a cut-off picture again, never to carry on in words", (
   expect(plain).not.toContain("<button");
 });
 
+// ─────────────────────────────────── Failed ───────────────────────────────────
+
+const STALLED = "The local model stopped responding. Try sending your message again.";
+const cutShort: ChatMessage = { ...reply, content: "Half an", tokensPerSecond: null, aborted: true };
+
+it("says a reply failed, with the saved reason, instead of calling it stopped", () => {
+  const html = bubble({ message: cutShort, notes: notes({ status: "failed", error: STALLED }), isLast: true });
+  expect(html).toContain(`This reply couldn&#x27;t be finished. ${STALLED}`);
+  expect(html).not.toContain("Stopped");
+  // An older reply says the same. The line does not depend on being the latest.
+  expect(bubble({ message: cutShort, notes: notes({ status: "failed", error: STALLED }) })).toContain(
+    `This reply couldn&#x27;t be finished. ${STALLED}`,
+  );
+});
+
+it("says a reply failed even when no reason was saved", () => {
+  const html = bubble({ message: cutShort, notes: notes({ status: "failed", error: null }) });
+  expect(html).toContain(">This reply couldn&#x27;t be finished.<");
+  expect(html).not.toContain("Stopped");
+});
+
+it("says a reply failed before anything was written, and keeps its receipt", () => {
+  const files = [{ path: "a.ts", action: "edited" as const, undoToken: "u1" }];
+  const html = bubble({
+    message: { ...cutShort, content: "" },
+    notes: notes({ status: "failed", error: STALLED, files, toolCount: 1 }),
+    onUndoChanges: noUndo,
+  });
+  expect(html).toContain(`Failed before anything was written. ${STALLED}`);
+  expect(html).not.toContain("Stopped before anything was written.");
+  expect(html).not.toContain("couldn&#x27;t be finished");
+  expect(html).toContain("1 file changed");
+  expect(html).toContain("Undo these changes");
+});
+
+it("never offers to keep going on a failed reply, even one that had reached its step budget", () => {
+  const html = bubble({
+    message: cutShort,
+    notes: notes({ status: "failed", error: STALLED, budgetReached: true, toolCount: 9 }),
+    isLast: true,
+    onContinue: () => undefined,
+  });
+  expect(html).toContain("This reply couldn&#x27;t be finished.");
+  expect(html).not.toContain("Paused to check in");
+  expect(html).not.toContain("Keep going");
+});
+
+it("reads a stopped reply exactly as before", () => {
+  // Pressing Stop leaves no note, or one whose status is "stopped". Neither says anything about failing.
+  for (const stopped of [undefined, notes({ status: "stopped", toolCount: 1 })]) {
+    const html = bubble({ message: cutShort, notes: stopped, isLast: true });
+    expect(html).toContain(">Stopped<");
+    expect(html).not.toMatch(/couldn&#x27;t be finished|failed/i);
+    const empty = bubble({ message: { ...cutShort, content: "" }, notes: stopped, isLast: true });
+    expect(empty).toContain(">Stopped before anything was written.<");
+    expect(empty).not.toMatch(/couldn&#x27;t be finished|failed/i);
+  }
+});
+
 // ─────────────────────────────────── Chrome ───────────────────────────────────
 
 it("keeps the speed inside the reply's details, never on show by default", () => {

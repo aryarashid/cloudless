@@ -17,6 +17,7 @@ import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
 import { attachmentPictureSrc, formatFileSize } from "~/lib/attachments";
 import type { ApprovalDecision, MemoryEvent, RunUndoResult, StreamState, TurnNotes } from "~/lib/chatStore";
+import { failedLine } from "~/lib/runActivity";
 import { cn, copyText, isMac } from "~/lib/utils";
 
 import { ApprovalCard } from "./ApprovalCard";
@@ -349,6 +350,9 @@ function UserMessage({
 
 // ────────────────────────────── Assistant message ──────────────────────────────
 
+/** The reason is the server's sentence: it may be long, and it is worth being able to copy. */
+const FAILED_LINE = "select-text text-pretty [overflow-wrap:anywhere]";
+
 function AssistantMessage({
   message,
   modelName,
@@ -376,15 +380,27 @@ function AssistantMessage({
       : null;
   const images = message.images ?? [];
   const hasText = message.content.trim().length > 0;
+  // The turn failed. That is said in its own line, so the reply is never called "Stopped", which is
+  // what pressing Stop leaves behind.
+  const failed = notes?.status === "failed";
   // A picture carries its own caption, so the row below it stays quiet.
-  const details = [images.length > 0 && !hasText ? null : modelName, speed, message.aborted ? "Stopped" : null].filter(
-    Boolean,
-  );
+  const details = [
+    images.length > 0 && !hasText ? null : modelName,
+    speed,
+    message.aborted && !failed ? "Stopped" : null,
+  ].filter(Boolean);
   const steps = notes?.tools ?? [];
   const stepCount = Math.max(notes?.toolCount ?? 0, steps.length);
   const files = notes?.files ?? [];
   const lastCheck = notes?.lastCheck ?? null;
-  const halted = notes?.status === "paused" || notes?.budgetReached ? "paused" : notes?.status === "interrupted" ? "interrupted" : null;
+  // A failed turn is not carried on from, even one that had also reached its step budget.
+  const halted = failed
+    ? null
+    : notes?.status === "paused" || notes?.budgetReached
+      ? "paused"
+      : notes?.status === "interrupted"
+        ? "interrupted"
+        : null;
   const undoChanges = onUndoChanges ? () => onUndoChanges(message.id) : undefined;
 
   return (
@@ -411,8 +427,12 @@ function AssistantMessage({
         <MarkdownRenderer content={message.content} />
       ) : (
         images.length === 0 && (
-          <p className="text-muted-foreground text-sm">
-            {message.aborted ? "Stopped before anything was written." : "No reply was written."}
+          <p className={cn("text-muted-foreground text-sm", failed && FAILED_LINE)}>
+            {failed
+              ? failedLine(false, notes?.error)
+              : message.aborted
+                ? "Stopped before anything was written."
+                : "No reply was written."}
           </p>
         )
       )}
@@ -427,6 +447,9 @@ function AssistantMessage({
           onUndo={undoChanges}
           undone={notes?.filesUndone}
         />
+      )}
+      {failed && (hasText || images.length > 0) && (
+        <p className={cn("mt-3 text-muted-foreground text-sm", FAILED_LINE)}>{failedLine(true, notes?.error)}</p>
       )}
       {halted && (
         // Carrying on is offered on the latest reply only, where it picks up the work in hand.

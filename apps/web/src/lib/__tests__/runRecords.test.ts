@@ -575,6 +575,110 @@ it("keeps a summary of the steps even when the server sends no run record", asyn
   expect(session().turnNotes.a1?.toolCount).toBe(1);
 });
 
+// ─────────────────────────────────── A failed turn ───────────────────────────────────
+
+const STALLED = "The local model stopped responding. Try sending your message again.";
+const half = (messageId: string): ChatMessage => ({ ...msg(messageId, "assistant", "Half an"), aborted: true });
+
+it("keeps why a turn failed on its saved reply after a reload", async () => {
+  serveHistory([msg("u1", "user"), half("a1")], { runs: [run({ status: "failed", error: STALLED })] });
+  await loadConversation(id);
+  await settle();
+  // A failed run with no steps is still worth showing: without it the reply would read "Stopped".
+  expect(session().turnNotes.a1).toMatchObject({ runId: "r1", status: "failed", error: STALLED });
+  expect(session().orphanRun).toBeNull();
+});
+
+it("says a turn failed right after it fails, on the saved copy of its partial reply", async () => {
+  primeConversation(id);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const failed = run({ id: "r9", userMessageId: "u9", messageId: "a9", status: "failed", error: STALLED });
+  serveHistory([msg("u9", "user"), half("a9")], { runs: [failed] });
+  const turn = sendMessage(id, "write a lot");
+  await settle();
+  stream.emit({ type: "run_started", runId: "r9", surface: "chat" });
+  stream.emit({ type: "user_message", message: msg("u9", "user") });
+  stream.emit({ type: "content_delta", delta: "Half an" });
+  // The order the server uses: the failed run, then the error, and no final message.
+  stream.emit({ type: "run_finished", run: failed });
+  stream.emit({ type: "error", error: STALLED });
+  stream.close();
+  await turn;
+  await settle();
+  expect(session()).toMatchObject({ stream: null, error: STALLED });
+  expect(session().messages.map((message) => message.id)).toEqual(["u9", "a9"]);
+  expect(session().turnNotes.a9).toMatchObject({ runId: "r9", status: "failed", error: STALLED });
+});
+
+it("says a turn failed on the part still on screen when the saved copy cannot be read back", async () => {
+  primeConversation(id);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  vi.spyOn(api, "getConversation").mockRejectedValue(new ApiError("Cloudless isn't responding right now.", 0));
+  const entry = { id: "m1", category: "notes" as const, content: "Uses pnpm", createdAt: 1, updatedAt: 1 };
+  const turn = sendMessage(id, "write a lot");
+  await settle();
+  stream.emit({ type: "user_message", message: msg("u9", "user") });
+  stream.emit({ type: "memory_updated", action: "add", entry });
+  stream.emit({ type: "content_delta", delta: "Half an" });
+  stream.emit({
+    type: "run_finished",
+    run: run({ id: "r9", userMessageId: "u9", messageId: "a9", status: "failed", error: STALLED, files: worked.files }),
+  });
+  stream.emit({ type: "error", error: STALLED });
+  stream.close();
+  await turn;
+  await settle();
+  const part = session().messages.at(-1);
+  expect(part).toMatchObject({ role: "assistant", content: "Half an", aborted: true });
+  expect(session().turnNotes[part!.id]).toMatchObject({ runId: "r9", status: "failed", error: STALLED });
+  // What it remembered is kept once, under the conversation, as for any reply that did not finish.
+  expect(session().turnNotes[part!.id]?.memoryEvents).toEqual([]);
+  expect(session().strandedMemory).toHaveLength(1);
+});
+
+it("does not call a stopped turn failed when its stream closes without a final message", async () => {
+  primeConversation(id);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  vi.spyOn(api, "getConversation").mockRejectedValue(new ApiError("Cloudless isn't responding right now.", 0));
+  vi.spyOn(api, "stopConversation").mockResolvedValue(undefined as never);
+  const turn = sendMessage(id, "write a lot");
+  await settle();
+  stream.emit({ type: "user_message", message: msg("u9", "user") });
+  stream.emit({ type: "content_delta", delta: "Half an" });
+  await settle();
+  stopGeneration(id);
+  stream.emit({ type: "run_finished", run: run({ id: "r9", userMessageId: "u9", messageId: null, status: "stopped" }) });
+  stream.close();
+  await turn;
+  await settle();
+  expect(session()).toMatchObject({ stream: null, error: null, turnNotes: {} });
+  expect(session().messages.at(-1)).toMatchObject({ content: "Half an", aborted: true });
+});
+
+it("keeps a reason only for a failed run, and only one it can show", async () => {
+  serveHistory([msg("u1", "user"), half("a1"), msg("u2", "user"), msg("a2", "assistant")], {
+    runs: [
+      // Nothing readable was saved as the reason. The reply still says it failed.
+      run({ status: "failed", error: 42 as never }),
+      run({ id: "r2", userMessageId: "u2", messageId: "a2", status: "done", toolCount: 1, error: "left over" }),
+    ],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(session().turnNotes.a1).toMatchObject({ status: "failed", error: null });
+  expect(session().turnNotes.a2).toMatchObject({ status: "done", error: null });
+});
+
+it("leaves a stopped turn without a note, so it reads as it always has", async () => {
+  serveHistory([msg("u1", "user"), half("a1")], { runs: [run({ status: "stopped" })] });
+  await loadConversation(id);
+  await settle();
+  expect(session().turnNotes).toEqual({});
+});
+
 it("sends which Workbench tabs were used, and nothing when there are none", async () => {
   primeConversation(id);
   const first = openReply();
