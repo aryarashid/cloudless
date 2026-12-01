@@ -727,7 +727,13 @@ private fun HistoryDrawer(
                     modifier = Modifier.padding(vertical = 12.dp)
                 )
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                val chatListState = rememberLazyListState()
+                // A new chat goes in above the first row. The list holds its place on the old first row,
+                // which leaves the new chat just out of view. Bring a list that was at the top back to the top.
+                LaunchedEffect(filtered.first().id) {
+                    if (chatListState.firstVisibleItemIndex <= 1) chatListState.scrollToItem(0)
+                }
+                LazyColumn(state = chatListState, verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                     items(filtered, key = { it.id }) { conv ->
                         val active = conv.id == state.activeConversationId
                         Row(
