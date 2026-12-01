@@ -3453,10 +3453,11 @@ function linesWord(count: number): string {
 /** Matches `  12| ` style prefixes copied from a ranged read. */
 const LINE_NUMBER_PREFIX = /^\s*\d+\| ?/;
 
-/** Removes line-number prefixes, only when every line carries one. */
+/** Removes line-number prefixes, only when every line carries one. A final newline may follow the last line. */
 function stripLineNumbers(text: string): string | null {
   const lines = text.split("\n");
-  if (!lines.every((line) => LINE_NUMBER_PREFIX.test(line))) return null;
+  const numbered = lines.length > 1 && lines.at(-1) === "" ? lines.slice(0, -1) : lines;
+  if (!numbered.every((line) => LINE_NUMBER_PREFIX.test(line))) return null;
   return lines.map((line) => line.replace(LINE_NUMBER_PREFIX, "")).join("\n");
 }
 
@@ -3571,7 +3572,9 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
     throw new Error("The find text is only line numbers on blank lines. Copy a nearby line with text too, so the place is clear.");
   }
   if (!matches.length && strippedFind !== null) {
-    const strippedReplace = stripLineNumbers(replaceInput) ?? replaceInput;
+    // The find only matches without its line numbers, so a number on any replacement line was
+    // copied from a read too. Each line loses its own; a line without one is kept as it is.
+    const strippedReplace = replaceInput.split("\n").map((line) => line.replace(LINE_NUMBER_PREFIX, "")).join("\n");
     matches = exactMatches(strippedFind, strippedReplace);
     if (!matches.length) matches = looseMatches(strippedFind, strippedReplace);
   }

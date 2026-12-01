@@ -718,6 +718,42 @@ describe("workspace editing tools", () => {
     expect(readFileSync(path.join(dir, "a.py"), "utf8")).toBe("def f():\n    if z:\n        return 9\n    return 2\n");
   });
 
+  it.each([
+    [
+      "a new line typed without a number",
+      "11| const v11 = 11;", "11| const v11 = 111;\nconst extra = 1;",
+      "const v10 = 10;\nconst v11 = 111;\nconst extra = 1;\nconst v12 = 12;\n",
+    ],
+    [
+      "an empty line between numbered lines",
+      "14| const v14 = 14;\n15| const v15 = 15;", "14| const v14 = 140;\n\n15| const v15 = 150;",
+      "const v13 = 13;\nconst v14 = 140;\n\nconst v15 = 150;\nconst v16 = 16;\n",
+    ],
+    [
+      "padded numbers around a new line",
+      " 9| const v9 = 9;\n10| const v10 = 10;", " 9| const v9 = 90;\n  const between = 1;\n10| const v10 = 100;",
+      "const v8 = 8;\nconst v9 = 90;\n  const between = 1;\nconst v10 = 100;\nconst v11 = 11;\n",
+    ],
+    [
+      "a numbered find that ends in a newline",
+      "12| const v12 = 12;\n", "12| const v12 = 120;\n",
+      "const v11 = 11;\nconst v12 = 120;\nconst v13 = 13;\n",
+    ],
+  ])("never writes read line numbers into the file: %s", async (_name, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "v.ts");
+    writeFileSync(file, Array.from({ length: 20 }, (_, i) => `const v${i + 1} = ${i + 1};\n`).join(""));
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "v.ts", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(result.json.ok).toBe(true);
+    const after = readFileSync(file, "utf8");
+    expect(after).not.toMatch(/^\s*\d+\| /m);
+    expect(after).toContain(expected);
+    // The diff the user approves shows the same clean lines.
+    expect(String(ctx.prompts[0]!.fullContent)).not.toMatch(/^\+\s*\d+\| /m);
+  });
+
   it("keeps CRLF endings and a missing final newline", async () => {
     const dir = makeTmpDir();
     writeFileSync(path.join(dir, "w.txt"), "one\r\ntwo\r\nthree");
