@@ -12,7 +12,7 @@ import { gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
 import { getMlxRepoForModel } from "../models/catalog.js";
 import { messagesHaveImages } from "./agentTools.js";
 import { InferenceStallError, LlamaRuntime } from "./llamaRuntime.js";
-import { MlxRuntime, type MlxDetection } from "./mlxRuntime.js";
+import { MlxOfflineError, MlxRuntime, type MlxDetection } from "./mlxRuntime.js";
 
 export type { AccelerationInfo, EnginePreference };
 
@@ -44,6 +44,8 @@ export interface AdaptiveInferenceRouterDeps {
   preference?: EnginePreference;
   /** Optional check so `/api/system` reports vision available only when a multimodal model is installed. */
   hasVisionModel?: () => boolean;
+  /** False in strict offline mode, when MLX may only use weights already on disk. */
+  isNetworkAllowed?: () => boolean;
 }
 
 const BACKEND_LABELS: Record<GpuBackend, string> = {
@@ -90,6 +92,11 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
   private autoOptimizePromise: Promise<boolean> | null = null;
   private readonly hasVisionModel?: () => boolean;
   private lastModelState = { activeModelId: null as string | null, loadingModelId: null as string | null };
+  /** Bumped on every engine choice, so a finishing MLX install never overrides a newer one. */
+  private preferenceRevision = 0;
+  private readonly isNetworkAllowed: () => boolean;
+  /** Models whose MLX weights aren't cached; skipped while offline instead of retried each turn. */
+  private readonly mlxOfflineMisses = new Set<string>();
 
   constructor(
     paths: CloudlessPaths,
@@ -98,11 +105,16 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
   ) {
     super();
     this.llama = deps.llama ?? new LlamaRuntime(paths, hardware);
-    this.mlx = deps.mlx ?? new MlxRuntime(paths, hardware);
+    this.isNetworkAllowed = deps.isNetworkAllowed ?? (() => true);
+    this.mlx = deps.mlx ?? new MlxRuntime(paths, hardware, { isNetworkAllowed: this.isNetworkAllowed });
     this.preference = deps.preference ?? "auto";
     this.hasVisionModel = deps.hasVisionModel;
 
-    const syncModelState = () => this.emitModelState();
+    // Engine handovers (an image turn moving from MLX to llama.cpp) show up in the UI as they happen.
+    const syncModelState = () => {
+      this.emitModelState();
+      this.emitAcceleration();
+    };
     this.llama.on("active_model_changed", syncModelState);
     this.mlx.on("active_model_changed", syncModelState);
     this.llama.on("runtime_update", (info) => this.emit("runtime_update", info));
@@ -128,6 +140,10 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
 
   /** True when this model should run on Apple MLX right now. */
   private shouldUseMlx(modelId: string): boolean {
+    if (this.mlxOfflineMisses.size > 0) {
+      if (this.isNetworkAllowed()) this.mlxOfflineMisses.clear();
+      else if (this.mlxOfflineMisses.has(modelId)) return false;
+    }
     return (
       this.hardware.isAppleSilicon &&
       this.preference !== "llama" &&
@@ -138,6 +154,11 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
   }
 
   private noteMlxFailure(modelId: string, error: unknown): void {
+    if (error instanceof MlxOfflineError) {
+      // Not a failure: the GGUF answers now, and MLX gets its turn once Cloudless is back online.
+      this.mlxOfflineMisses.add(modelId);
+      return;
+    }
     const reason = messageOf(error);
     this.mlxFailed.set(modelId, reason);
     this.lastFallback = { modelId, reason };
@@ -305,6 +326,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
    * llama.cpp and frees any model MLX holds.
    */
   async setPreference(preference: EnginePreference): Promise<void> {
+    this.preferenceRevision += 1;
     if (preference === this.preference && preference !== "mlx") return;
     if (preference === "llama") await this.releaseMlx();
     this.preference = preference;
@@ -318,11 +340,13 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     onProgress?: (progress: number, detail: string) => void,
     signal?: AbortSignal,
   ): Promise<AccelerationInfo> {
+    const revision = this.preferenceRevision;
     await this.mlx.installMlx(onProgress, signal);
     this.detectPromise = Promise.resolve();
     this.mlxFailed.clear();
     this.lastFallback = null;
-    if (this.preference === "llama") this.preference = "auto";
+    // Asking for MLX lifts a llama.cpp lock, unless the person picked an engine again while it installed.
+    if (this.preference === "llama" && revision === this.preferenceRevision) this.preference = "auto";
     this.emitAcceleration();
     return this.getAccelerationInfo();
   }

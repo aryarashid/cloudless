@@ -51,6 +51,8 @@ export function useCloudless() {
   const [acceleration, setAcceleration] = useState<AccelerationInfo | null>(null);
   const [search, setSearch] = useState("");
   const storageRevision = useRef(0);
+  // Live engine events win over HTTP snapshots that were already on their way when they arrived.
+  const accelerationRevision = useRef(0);
 
   const searchRef = useRef(search);
   searchRef.current = search;
@@ -81,6 +83,7 @@ export function useCloudless() {
     const refresh = async () => {
       const attempt = ++generation;
       const query = searchRef.current;
+      const accelerationAtStart = accelerationRevision.current;
       window.clearTimeout(retryTimer);
       try {
         const [nextSettings, list, system] = await Promise.all([
@@ -91,7 +94,9 @@ export function useCloudless() {
         if (cancelled || attempt !== generation) return;
         remember(list);
         setSettings(nextSettings);
-        if (system?.acceleration) setAcceleration(system.acceleration);
+        if (system?.acceleration && accelerationRevision.current === accelerationAtStart) {
+          setAcceleration(system.acceleration);
+        }
         if (searchRef.current === query) setConversations(list);
         setConnection("online");
       } catch {
@@ -121,7 +126,10 @@ export function useCloudless() {
           }
           break;
         case "acceleration_update":
-          if (event.acceleration) setAcceleration(event.acceleration);
+          if (event.acceleration) {
+            ++accelerationRevision.current;
+            setAcceleration(event.acceleration);
+          }
           break;
         default:
           break;
@@ -324,8 +332,9 @@ export function useCloudless() {
 
   const setInferenceEngine = useCallback(async (preference: EnginePreference) => {
     try {
+      const revision = ++accelerationRevision.current;
       const result = await api.setInferenceEngine(preference);
-      if (result?.acceleration) setAcceleration(result.acceleration);
+      if (result?.acceleration && revision === accelerationRevision.current) setAcceleration(result.acceleration);
       setSettings((current) => (current ? { ...current, inferenceEngine: preference } : current));
     } catch (error) {
       showError(errorMessage(error, "Couldn't switch the AI engine. Please try again."));
@@ -334,8 +343,14 @@ export function useCloudless() {
 
   const installMlx = useCallback(async () => {
     try {
+      const revision = ++accelerationRevision.current;
       const result = await api.installMlx();
-      if (result?.acceleration) setAcceleration(result.acceleration);
+      if (result?.acceleration) {
+        const { preference } = result.acceleration;
+        if (revision === accelerationRevision.current) setAcceleration(result.acceleration);
+        // The server saves the engine it ends up on; keep the switcher in step with it.
+        setSettings((current) => (current ? { ...current, inferenceEngine: preference } : current));
+      }
     } catch (error) {
       showError(errorMessage(error, "Apple MLX couldn't be installed right now."));
     }

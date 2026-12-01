@@ -381,6 +381,7 @@ export function Composer({
 
   const toggleDictation = () => {
     if (dictation.listening) dictation.stop();
+    else if (dictation.starting) dictation.cancel();
     else {
       spokenAfter.current = value;
       dictation.start();
@@ -496,7 +497,7 @@ export function Composer({
         onChange={(event) => {
           // Typing takes over from dictation, so spoken words (including in-flight local transcription)
           // never overwrite manual edits.
-          if (dictation.listening || dictation.transcribing) dictation.cancel();
+          if (dictation.starting || dictation.listening || dictation.transcribing) dictation.cancel();
           updateValue(event.target.value);
         }}
         onKeyDown={(event) => {
@@ -608,12 +609,14 @@ export function Composer({
                     ? "Transcribing voice"
                     : dictation.listening
                       ? "Stop dictating"
-                      : "Dictate"
+                      : dictation.starting
+                        ? "Cancel dictation"
+                        : "Dictate"
                 }
-                aria-pressed={dictation.listening}
+                aria-pressed={dictation.listening || dictation.starting}
                 className={cn(
                   "relative flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
-                  dictation.listening
+                  dictation.listening || dictation.starting
                     ? "bg-highlight-soft text-highlight-foreground"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
@@ -637,6 +640,8 @@ export function Composer({
                   ? "Transcribing locally…"
                   : dictation.listening
                     ? "Listening. Click to stop"
+                    : dictation.starting
+                      ? "Waiting for the microphone. Click to cancel"
                     : dictation.support === "local"
                       ? "Dictate privately on this computer"
                       : "Dictate with your browser's speech service"}

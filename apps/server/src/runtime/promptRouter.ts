@@ -89,7 +89,7 @@ const CHART_AS_CODE =
 const CODE_VERB_SRC =
   String.raw`\b(?:write|build|create|make|generate|fix|debug|refactor|implement|code|program|optimi[sz]e|convert|port|rewrite|review|add|update|scaffold|set\s*up|deploy|test|lint|explain)\b`;
 const CODE_OBJECT_SRC =
-  String.raw`\b(?:code|coding|script|scripts|function|functions|method|class|classes|component|components|module|app|apps|application|website|web\s*site|web\s*page|webpage|landing\s+page|frontend|backend|html|css|tailwind|javascript|typescript|js|ts|jsx|tsx|react|next\.?js|vue|svelte|angular|node(?:\.js)?|python|java|kotlin|swift|rust|golang|go\s+program|c\+\+|c#|ruby|php|sql|query|queries|regex|regexp|shell|bash|zsh|powershell|terminal\s+command|command(?:\s+line)?|cli|api|endpoint|program|bug|bugs|unit\s+tests?|tests?\s+suite|dockerfile|docker|kubernetes|yaml|json\s+schema|migration|schema|repo|repository|codebase|compiler|matplotlib|pandas|numpy|algorithm\s+in|3js|three\s*\.?\s*js|threejs|webgl|webgpu|babylon(?:\.?js)?|p5(?:\.?js)?|pixi(?:\.?js)?|phaser|canvas|shader|glsl|wgsl|game|simulation|3d\s+(?:scene|world|city|app|demo|viewer|game|model|environment|canvas)|interactive\s+(?:scene|demo|app|experience|visual|simulation|toy))\b`;
+  String.raw`\b(?:code|coding|script|scripts|function|functions|method|class|classes|component|components|module|app|apps|application|website|web\s*site|web\s*page|webpage|landing\s+page|frontend|backend|html|css|tailwind|javascript|typescript|js|ts|jsx|tsx|react|next\.?js|vue|svelte|angular|node(?:\.js)?|python|java|kotlin|swift|rust|golang|go\s+program|c\+\+|c#|ruby|php|sql|query|queries|regex|regexp|shell|bash|zsh|powershell|terminal\s+command|command(?:\s+line)?|cli|api|endpoint|program|bug|bugs|stack\s*traces?|tracebacks?|exceptions?|segfaults?|core\s+dumps?|unit\s+tests?|tests?\s+suite|dockerfile|docker|kubernetes|yaml|json\s+schema|migration|schema|repo|repository|codebase|compiler|matplotlib|pandas|numpy|algorithm\s+in|3js|three\s*\.?\s*js|threejs|webgl|webgpu|babylon(?:\.?js)?|p5(?:\.?js)?|pixi(?:\.?js)?|phaser|canvas|shader|glsl|wgsl|game|simulation|3d\s+(?:scene|world|city|app|demo|viewer|game|model|environment|canvas)|interactive\s+(?:scene|demo|app|experience|visual|simulation|toy))\b`;
 /** Direct 3D/graphics library or "in 3D" technical mentions even when separated from the verb. */
 const INTERACTIVE_3D_SIGNAL =
   /\b(?:3js|three\s*\.?\s*js|threejs|webgl|webgpu|babylon(?:\.?js)?|p5(?:\.?js)?|pixi(?:\.?js)?|phaser|glsl|wgsl|r3f|react[-\s]?three)\b|\b3d\s+(?:scene|world|city|app|demo|viewer|game|model|environment|canvas)\b|\b(?:make|build|turn|render|convert|create)\b[^.?!\n]{0,40}\bin\s+3d\b/i;
@@ -99,6 +99,16 @@ const OPEN_ENDED_BUILD =
 /** Text that already is code or a stack trace. */
 const CODE_TEXT =
   /```|\b(?:Traceback \(most recent call last\)|TypeError|ReferenceError|SyntaxError|NullPointerException|Segmentation fault|undefined is not a function|cannot read propert(?:y|ies) of)\b|^\s*(?:def |class |function |const |let |import |from \S+ import |#include|SELECT .+ FROM|public static void)/im;
+
+/** "Debug this", "fix the error": with code or an error pasted in, the ask is about the code even when it mentions a chart. */
+const DEBUG_ASK =
+  /\b(?:debug(?:ging)?|fix(?:ing)?|error|errors|exception|crash(?:es|ing)?|bug|bugs|broken|stack\s*trace|traceback)\b/;
+/**
+ * After a code reply, a picture request that points at the build ("add a hero image", "a logo for the site")
+ * stays with the model so it can place the image. A fresh "draw a cat" is still a standalone picture.
+ */
+const PRIOR_BUILD_REFERENCE =
+  /\b(?:add|insert|embed|use|put|place|include|replace|swap|update|change)\b|\b(?:the|my|this|that|our)\s+(?:page|site|website|web\s*page|webpage|app|game|hero|header|banner|background|card|cards|section|design|ui|layout|code|html|css|portfolio|landing\s+page|project|component|logo|favicon|icon|sprite|button)s?\b/;
 
 /** Coding prompts worth thinking about before answering. */
 const COMPLEX_CODE =
@@ -225,7 +235,8 @@ function classify(input: RoutePromptInput): Classification {
   if (isChartFollowUp) {
     return { intent: "chart", complexity: "simple", isFollowUp: true };
   }
-  if (wantsChart && !CHART_AS_CODE.test(lower) && !input.hasWorkspace && !isProseWriteAsk) {
+  const debugsCode = looksLikeCode && DEBUG_ASK.test(lower);
+  if (wantsChart && !CHART_AS_CODE.test(lower) && !input.hasWorkspace && !isProseWriteAsk && !debugsCode) {
     return { intent: "chart", complexity: "simple" };
   }
 
@@ -236,7 +247,7 @@ function classify(input: RoutePromptInput): Classification {
     input.mode !== "chat" &&
     !input.hasAttachments &&
     !input.hasWorkspace &&
-    !input.previousAssistantHadCode &&
+    !(input.previousAssistantHadCode && PRIOR_BUILD_REFERENCE.test(lower)) &&
     !asksForCode &&
     !looksLikeCode &&
     !MULTI_STEP_BUILD_WITH_IMAGES.test(lower)

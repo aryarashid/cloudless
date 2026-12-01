@@ -70,6 +70,7 @@ export const PINNED_SNAPSHOT_BOOTSTRAP = [
   "from huggingface_hub import snapshot_download",
   "repo, rev = sys.argv[1], sys.argv[2]",
   "required = json.loads(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else []",
+  "offline = len(sys.argv) > 4 and sys.argv[4] == '1'",
   "def _nonempty(p): return os.path.isfile(p) and os.path.getsize(p) > 0",
   "def _complete(snap):",
   "    if not snap or not os.path.isdir(snap): return False",
@@ -100,6 +101,9 @@ export const PINNED_SNAPSHOT_BOOTSTRAP = [
   "    if _complete(cand): local = cand",
   "except Exception:",
   "    local = None",
+  "if not local and offline:",
+  "    sys.stderr.write('CLOUDLESS_MLX_OFFLINE_MISS\\n')",
+  "    sys.exit(3)",
   "out = local if local else snapshot_download(repo_id=repo, revision=rev)",
   "if not _complete(out):",
   "    raise RuntimeError('Incomplete MLX snapshot: missing required model files')",
@@ -126,7 +130,22 @@ export interface MlxDetection {
   uvPath: string | null;
 }
 
+/**
+ * Strict offline mode is on and this model's MLX weights aren't fully cached, so MLX would have to
+ * download them. Not a broken MLX: the router quietly uses the installed GGUF instead.
+ */
+export class MlxOfflineError extends Error {
+  constructor() {
+    super("Apple MLX weights for this model aren't downloaded yet, and Cloudless is offline.");
+    this.name = "MlxOfflineError";
+  }
+}
+
+const OFFLINE_MISS_MARKER = "CLOUDLESS_MLX_OFFLINE_MISS";
+
 export interface MlxRuntimeOptions {
+  /** False while strict offline mode is on: MLX may then only use weights already on disk. */
+  isNetworkAllowed?: () => boolean;
   loadTimeoutMs?: number;
   platform?: NodeJS.Platform;
   arch?: string;
@@ -197,6 +216,7 @@ export class MlxRuntime extends EventEmitter {
   private logStream: WriteStream | null = null;
   private exitHookInstalled = false;
   private readonly loadTimeoutMs: number;
+  private readonly isNetworkAllowed: () => boolean;
   private readonly platform: NodeJS.Platform;
   private readonly arch: string;
   private storageManager: IStorageManager | null = null;
@@ -208,6 +228,7 @@ export class MlxRuntime extends EventEmitter {
   ) {
     super();
     this.loadTimeoutMs = options.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS;
+    this.isNetworkAllowed = options.isNetworkAllowed ?? (() => true);
     this.platform = options.platform ?? process.platform;
     this.arch = options.arch ?? process.arch;
     this.detection = {
@@ -525,6 +546,9 @@ export class MlxRuntime extends EventEmitter {
         HF_HUB_DISABLE_TELEMETRY: "1",
         HF_HOME: mlxCacheDir,
       };
+      const offline = !this.isNetworkAllowed();
+      // Strict offline mode: neither the snapshot check nor the server may reach Hugging Face.
+      if (offline) childEnv.HF_HUB_OFFLINE = "1";
       await mkdir(mlxCacheDir, { recursive: true });
       assertNotStopped();
 
@@ -547,6 +571,7 @@ export class MlxRuntime extends EventEmitter {
             requiredFiles,
             childEnv,
             effectiveSignal,
+            offline,
           );
           if (snapshotPath) modelTarget = snapshotPath;
         } catch (error) {
@@ -658,14 +683,21 @@ export class MlxRuntime extends EventEmitter {
     requiredFiles: readonly string[],
     env: NodeJS.ProcessEnv,
     signal?: AbortSignal,
+    offline = false,
   ): Promise<string> {
-    const output = await runCancellableOutput(
-      python.cmd,
-      [...python.args, "-c", PINNED_SNAPSHOT_BOOTSTRAP, repo, revision, JSON.stringify(requiredFiles)],
-      env,
-      signal,
-      this.loadTimeoutMs,
-    );
+    let output: string;
+    try {
+      output = await runCancellableOutput(
+        python.cmd,
+        [...python.args, "-c", PINNED_SNAPSHOT_BOOTSTRAP, repo, revision, JSON.stringify(requiredFiles), offline ? "1" : "0"],
+        env,
+        signal,
+        this.loadTimeoutMs,
+      );
+    } catch (error) {
+      if (offline && error instanceof Error && error.message.includes(OFFLINE_MISS_MARKER)) throw new MlxOfflineError();
+      throw error;
+    }
     const lines = output
       .split(/\r?\n/)
       .map((line) => line.trim())

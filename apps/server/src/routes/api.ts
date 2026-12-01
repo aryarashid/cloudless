@@ -2587,12 +2587,16 @@ export function createApiServer({
           }
           patch.inferenceEngine = inferenceEngine;
         }
-        const updated = db.updateSettings(patch);
-        if (patch.inferenceEngine !== undefined) {
+        // The engine is saved inside the same queued job that switches it, so overlapping
+        // engine requests leave the saved and live engine the same.
+        const { inferenceEngine: enginePatch, ...rest } = patch;
+        let updated = db.updateSettings(rest);
+        if (enginePatch !== undefined) {
           const router = runtime as Partial<Pick<AdaptiveInferenceRouter, "setPreference">>;
-          if (router.setPreference) {
-            await useRuntime(() => router.setPreference!(patch.inferenceEngine!));
-          }
+          updated = await useRuntime(async () => {
+            await router.setPreference?.(enginePatch);
+            return db.updateSettings({ inferenceEngine: enginePatch });
+          });
         }
         if (patch.webAccessEnabled !== undefined) webPolicyRevision += 1;
         if (patch.webAccessEnabled === false) {

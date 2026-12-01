@@ -16,7 +16,7 @@ A notebook never asked for your email address. Your AI should feel just as perso
 
 - **Everything stays on your machine.** Prompts, chats, local folder edits, and generated images run over a token-protected loopback server on your own processor. No account, telemetry, or remote API sits in the middle.
 - **Use the machine you already have.** Cloud inference depends on data centers drawing power and cooling water around the clock. Running locally puts the hardware on your desk to work.
-- **No model jargon.** On first launch, Cloudless inspects your chip, memory, GPU, and free disk space, then sets up three right-sized 2026 open-source models (**Fast**, **Balanced**, **Smart**) from the Qwen 3.5 and Gemma 4 families. Chat opens as soon as Fast is ready while the rest finish quietly in the background.
+- **No model jargon.** On first launch, Cloudless inspects your chip, memory, GPU, and free disk space, then sets up three right-sized 2026 open-source models (**Fast**, **Balanced**, **Smart**) from the Qwen 3.5, Gemma 4, OpenAI gpt-oss, and Inkling 2 families. Settings -> Models offers 21 models in all, including coding, reasoning, and vision options. Chat opens as soon as Fast is ready while the rest finish quietly in the background.
 - **Works offline.** Once your models are downloaded, turn off Wi-Fi and keep working.
 
 ## What it does
@@ -27,6 +27,11 @@ A notebook never asked for your email address. Your AI should feel just as perso
 - **Morphing coding workbench.** Stay in a clean chat by default. When you write code or link a local folder, a **Workbench** drawer opens beside the conversation with multi-file **Code**, live **Preview**, **Diff** (revision or `git diff`), and safe folder browsing with Apply and Undo.
 - **Smart acceleration.** Uses **Apple MLX** on Apple Silicon when installed, with automatic fallback to the bundled native **Apple Metal `llama-server`** (Flash Attention enabled). On Windows and Linux, detects **CUDA**, **ROCm**, or **Vulkan** builds automatically.
 - **Self-cleaning storage.** Tracks disk usage across models, images, and cache, cleans stale downloads and orphaned files, lets you remove older model files in one click, and respects your storage budget.
+- **Sees your images.** Attach a photo or screenshot and vision-capable models (Qwen, Gemma 4, Mistral Small 3.2) read it locally through a verified vision projector.
+- **Private voice dictation.** Click the mic and speak. A local Whisper model transcribes it on your machine, and the audio is never uploaded.
+- **Works in your folders, with your say-so.** Link a local folder and Cloudless can read files, run commands, browse the web, and drive an iOS Simulator or Android Emulator. File writes and shell commands ask for your approval first (Allow once, Allow for this chat, or Deny).
+- **Remembers what matters.** Optional personal memory, full-text search across past chats, saved workflows, and in-turn plans, all stored in a local SQLite database.
+- **Local helpers for big jobs.** Long tasks can split into smaller sub-agents that run on your own models, sized to fit your memory.
 - **Optional Local API.** Turn on an OpenAI-compatible local server (`/v1/models`, `/v1/chat/completions`) in **Settings -> This Computer** when you want other apps to talk to your local models.
 
 | Interactive charts | Coding workbench (Twilight) | Local storage |
@@ -49,7 +54,7 @@ When online, Cloudless checks GitHub Releases for new versions when you choose *
 
 ## Development
 
-Requires Node.js 24+ and `pnpm` for Desktop/Web, Xcode 16+ for iOS (`apps/ios`), and JDK 17 + Android SDK for Android (`apps/android`).
+Requires Node.js 22.16+ (CI uses 24) and `pnpm` for Desktop/Web, Xcode 16+ for iOS (`apps/ios`), and JDK 17 + Android SDK for Android (`apps/android`).
 
 ```bash
 pnpm install
