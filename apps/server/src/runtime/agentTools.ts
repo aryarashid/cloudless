@@ -3558,7 +3558,8 @@ function repeatsReadNumbers(findInput: string, strippedFind: string, replaceInpu
   const lines = replaceInput.split("\n").filter((line) => line.trim());
   let previous = first - 1;
   return lines.length > 0 && lines.every((line, i) => {
-    const m = /^(\s*)(\d+)\|/.exec(line);
+    // A read pads its numbers with spaces, never a tab.
+    const m = /^( *)(\d+)\|/.exec(line);
     if (m === null || m[1]!.length > pad) return false;
     const number = Number(m[2]);
     if (number <= previous || (i === 0 && number > last)) return false;

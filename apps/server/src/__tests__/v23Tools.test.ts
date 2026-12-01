@@ -993,6 +993,20 @@ describe("workspace editing tools", () => {
     expect(readFileSync(file, "utf8")).toBe(expected);
   });
 
+  it("keeps a typed line that starts with a tab and its own line number when the read padded its numbers", async () => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "run.sh");
+    // 12 lines, so a read prints line 3 as " 3| " with one space of padding.
+    const rest = Array.from({ length: 8 }, (_, i) => `echo ${i}\n`).join("");
+    writeFileSync(file, `case "$1" in\n\t1|2) echo low ;;\n\t*) echo other ;;\nesac\n${rest}`);
+    const ctx = contextFor(dir);
+    const read = await runTool(ctx, "workspace_read_file", { path: "run.sh" });
+    expect(String(read.json.content)).toContain(" 3| \t*) echo other ;;");
+    const result = await runTool(ctx, "workspace_edit_file", { path: "run.sh", find: " 3| \t*) echo other ;;", replace: "\t3|4) echo mid ;;" });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(`case "$1" in\n\t1|2) echo low ;;\n\t3|4) echo mid ;;\nesac\n${rest}`);
+  });
+
   it.each([
     ["one line", "foo\nnext\nlast\n", "1| foo\n", "1| bar", "bar\nnext\nlast\n"],
     ["two lines", "a\nb\nc\nd\n", "2| b\n3| c\n", "2| B\n3| C", "a\nB\nC\nd\n"],
