@@ -77,6 +77,12 @@ class CloudlessAndroidTest {
         assertEquals(listOf(system, latest), clipInferenceTurns(listOf(system, oldest, reply, latest), 1025))
         val fits = listOf(system, oldest.copy(content = "Hi"), reply.copy(content = "Hello"), latest)
         assertEquals(fits, clipInferenceTurns(fits, 2048))
+        // Chinese, Japanese and Korean text takes about a token per character, so it is measured in bytes.
+        val denseQuestion = InferenceTurn("user", "日".repeat(4000))
+        val denseReply = InferenceTurn("assistant", "本".repeat(4000))
+        assertEquals(listOf(system, latest), clipInferenceTurns(listOf(system, denseQuestion, denseReply, latest), 4096))
+        val shortDense = listOf(system, denseQuestion.copy(content = "日".repeat(1500)), denseReply.copy(content = "本".repeat(1500)), latest)
+        assertEquals(shortDense, clipInferenceTurns(shortDense, 4096))
     }
 
     @Test

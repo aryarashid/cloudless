@@ -33,13 +33,16 @@ data class InferenceTurn(val role: String, val content: String)
 private const val REPLY_TOKEN_RESERVE = 1024
 
 internal fun clipInferenceTurns(turns: List<InferenceTurn>, contextTokens: Int): List<InferenceTurn> {
-    val characterBudget = (contextTokens - REPLY_TOKEN_RESERVE).coerceAtLeast(0).toLong() * 3
+    // Three UTF-8 bytes per token. Counting bytes keeps Chinese, Japanese and Korean text, which
+    // takes about a token per character, inside the window. Plain English counts the same as before.
+    val byteBudget = (contextTokens - REPLY_TOKEN_RESERVE).coerceAtLeast(0).toLong() * 3
     val lastUserIndex = turns.indexOfLast { it.role == "user" }
-    var characterCount = turns.sumOf { it.content.length.toLong() }
+    val sizes = turns.map { it.content.toByteArray(Charsets.UTF_8).size.toLong() }
+    var byteCount = sizes.sum()
     // Preserve instructions and the current question, even if those alone exceed the estimate.
     val kept = turns.filterIndexed { index, turn ->
-        if (characterCount > characterBudget && turn.role != "system" && index != lastUserIndex) {
-            characterCount -= turn.content.length
+        if (byteCount > byteBudget && turn.role != "system" && index != lastUserIndex) {
+            byteCount -= sizes[index]
             false
         } else true
     }
