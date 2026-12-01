@@ -366,6 +366,42 @@ final class CloudlessTests: XCTestCase {
         assertRoutes(.deep, ["Two KeyErrors in a row"])
     }
 
+    func testPromptRouterReadsArithmeticInAnyDigitsButNotInCJKNumerals() {
+        // Superscripts, fractions, Arabic-Indic and full-width digits, and a no-break or narrow space around the sign.
+        assertRoutes(.deep, [
+            "Solve x\u{B2} + 3x + 2 = 0", "What is \u{BD} + \u{BC}?", "5\u{B2} - 3\u{B2}", "10\u{B3} / 2 = ?",
+            "\u{663} + \u{664}", "\u{FF13}+\u{FF14}", "3\u{A0}+\u{A0}4", "12\u{202F}\u{D7}\u{202F}3"
+        ])
+        // CJK numerals are letters: "can it arrive in three to four days?" and "what is one plus one?".
+        assertRoutes(.fast, ["\u{4E09}-\u{56DB}\u{5929}\u{80FD}\u{5230}\u{5417}", "\u{4E00}+\u{4E00}\u{7B49}\u{4E8E}\u{51E0}"])
+    }
+
+    func testPromptRouterFindsPlainWordsBeforeAJoinerOrCombiningMark() {
+        // "c++" and a code fence, each followed by a joiner.
+        assertRoutes(.deep, ["c++\u{200D}", "```\u{200C}"])
+        assertRoutes(.balanced, ["write \u{200D}it"])
+        // "email" still blocks the chart with a combining mark after it.
+        assertRoutes(.fast, ["Plot the email\u{308} chart"])
+    }
+
+    func testPromptRouterTrimsTheSameEndCharactersAsAndroid() {
+        let a84 = String(repeating: "a", count: 84)
+        let a420 = String(repeating: "a", count: 420)
+        // One end character more does not push a prompt over a length limit.
+        assertRoutes(.fast, [a84 + "\u{85}", a84 + "\u{1F}", "\u{200B}" + a84])
+        assertRoutes(.balanced, [a84 + "a", a420 + "\u{85}", "\u{1E}" + a420])
+        assertRoutes(.deep, [a420 + "a"])
+    }
+
+    func testPromptRouterRoutesTheSameTextTheSameWayHoweverItIsStored() {
+        // An error name with the Persian plural ending after a joiner, and one with an emoji selector.
+        // assertRoutes sends each as typed, as Try again reads it from the saved chats, and as an NSString.
+        assertRoutes(.deep, ["TypeError\u{200C}\u{647}\u{627}", "KeyError\u{FE0F}"])
+        // An "e" with its accent as a separate mark is still a letter after "Error", so this is no error name.
+        // A keycap "1" is a digit, a selector and an enclosing mark, so no sign follows the digit.
+        assertRoutes(.fast, ["aErrore\u{301}", "1\u{FE0F}\u{20E3}+2"])
+    }
+
     func testPromptRouterMeasuresLengthInUTF16UnitsAsAndroidDoes() {
         // 78 characters on screen, 95 UTF-16 units: Thai vowel and tone marks join the letter before them.
         let thai = "วันนี้อากาศเป็นอย่างไรบ้างครับ ช่วยบอกหน่อยว่าควรพกร่มออกไปข้างนอกไหม เพราะฟ้าดูครึ้มมากเลยครับ"

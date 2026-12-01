@@ -233,50 +233,90 @@ public enum PromptRouter {
     /// A hint that ends in "e" drops it before "ing", so "prove" is also matched as "proving".
     private static func wholeWordPattern(_ hints: [String]) -> String {
         let withoutE = hints.filter { $0.hasSuffix("e") }.map { String($0.dropLast()) + "ing" }
-        return #"(?<![\p{Latin}])(?:"# + (hints + withoutE).map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
-            + #")(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?![\p{Latin}])"#
+        return #"(?<!\p{script=Latin})(?:"# + (hints + withoutE).map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+            + #")(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?!\p{script=Latin})"#
     }
 
-    private static let chartPattern = wholeWordPattern(chartVerbs)
-    private static let reasoningPattern = wholeWordPattern(reasoningHints)
+    /// Every pattern is compiled once and run by NSRegularExpression over UTF-16 units, as Android matches.
+    /// String.range(of:options: .regularExpression) picks its engine by how the string is stored, so the
+    /// same text could take two routes. The patterns are fixed text and the unit tests run each one, so
+    /// one that does not compile stops the tests, instead of quietly matching nothing in the app.
+    private static func compiled(_ pattern: String) -> NSRegularExpression {
+        do {
+            return try NSRegularExpression(pattern: pattern)
+        } catch {
+            fatalError("PromptRouter pattern does not compile: \(pattern)")
+        }
+    }
+
+    private static let chartRegex = compiled(wholeWordPattern(chartVerbs))
+    private static let reasoningRegex = compiled(wholeWordPattern(reasoningHints))
 
     /// An error name as typed: a letter before "Error", as in "TypeError" and "OSError", or "error" at the
     /// start of a longer name, as in "errorMessage" and "ErrorBoundary". The e in "Terror" is lower case.
-    private static let errorNamePattern = #"[A-Za-z]Errors?(?![a-z])|(?<![A-Za-z])[Ee]rror(?=[A-Z])"#
+    private static let errorNameRegex = compiled(#"[A-Za-z]Errors?(?![a-z])|(?<![A-Za-z])[Ee]rror(?=[A-Z])"#)
 
     /// An error name typed in one case, such as "keyerror" or "onerror": a whole word that ends in "error".
     /// "terror" ends in it too and is an everyday word, so it is left out. Matched on the lower-cased text.
-    private static let oneCaseErrorNamePattern =
+    private static let oneCaseErrorNameRegex = compiled(
         #"(?<!\p{script=Latin})(?!terrors?(?!\p{script=Latin}))[a-z]+errors?(?!\p{script=Latin})"#
+    )
+
+    /// Two numbers with a sign between them. A number is a run of digits of any script, superscripts,
+    /// subscripts or fractions, so "x² + 3" and "½ + ¼" count. CJK numerals are letters and do not.
+    /// The classes are spelled out because \d and \s differ between this engine and Android's test JVM.
+    private static let arithmeticRegex = compiled(
+        #"[\p{Nd}\p{No}]+[\s\p{Z}\u0085]*[*+\-/^×÷][\s\p{Z}\u0085]*[\p{Nd}\p{No}]+"#
+    )
+
+    /// The characters stripped from both ends of a prompt, the same list as on Android. Swift's
+    /// whitespacesAndNewlines and Kotlin's trim() disagree on U+0085, U+200B and U+001C to U+001F,
+    /// and one such character could carry a prompt over a length limit on one phone only.
+    private static let endCharacters: CharacterSet = {
+        let ranges: [ClosedRange<Unicode.Scalar>] = [
+            "\u{9}"..."\u{D}", "\u{1C}"..."\u{20}", "\u{85}"..."\u{85}", "\u{A0}"..."\u{A0}",
+            "\u{1680}"..."\u{1680}", "\u{2000}"..."\u{200B}", "\u{2028}"..."\u{2029}",
+            "\u{202F}"..."\u{202F}", "\u{205F}"..."\u{205F}", "\u{3000}"..."\u{3000}"
+        ]
+        return ranges.reduce(into: CharacterSet()) { $0.insert(charactersIn: $1) }
+    }()
+
+    private static func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
+        regex.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)) != nil
+    }
+
+    /// A plain substring test over UTF-16 units, as Kotlin's contains is. Swift's contains compares whole
+    /// characters, so it misses "c++" or "email" when a joiner or a combining mark follows.
+    private static func holds(_ text: String, _ part: String) -> Bool {
+        text.range(of: part, options: .literal) != nil
+    }
 
     public static func classify(_ prompt: String) -> PromptRouteDecision {
-        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = prompt.trimmingCharacters(in: endCharacters)
         // One composed letter per accent, so "a" with a separate umlaut mark before a hint blocks it as "ä" does.
         let lower = trimmed.lowercased().precomposedStringWithCanonicalMapping
         // Android and the desktop count UTF-16 units, so the same prompt meets the same length limits here.
         let length = trimmed.utf16.count
 
-        let hasProseOverride = proseOverrideHints.contains { lower.contains($0) }
-        let wantsChart = !hasProseOverride && lower.range(of: chartPattern, options: .regularExpression) != nil
+        let hasProseOverride = proseOverrideHints.contains { holds(lower, $0) }
+        let wantsChart = !hasProseOverride && matches(chartRegex, lower)
 
         if wantsChart {
             return PromptRouteDecision(role: .balanced, enableThinking: false, wantsChart: true, reason: "Structured chart")
         }
 
-        let hasCodeFence = trimmed.contains("```")
+        let hasCodeFence = holds(trimmed, "```")
         // "TypeError" holds "error" inside a longer word, so error names have their own two patterns.
-        let hasErrorName = trimmed.range(of: errorNamePattern, options: .regularExpression) != nil
-            || lower.range(of: oneCaseErrorNamePattern, options: .regularExpression) != nil
+        let hasErrorName = matches(errorNameRegex, trimmed) || matches(oneCaseErrorNameRegex, lower)
         // "c++" ends in punctuation, so a word boundary cannot follow it.
-        let hasReasoningCue = lower.range(of: reasoningPattern, options: .regularExpression) != nil
-            || lower.contains("c++") || hasErrorName
-        let hasArithmetic = lower.range(of: #"\d+\s*[\*\+\-\/\^×÷]\s*\d+"#, options: .regularExpression) != nil
+        let hasReasoningCue = matches(reasoningRegex, lower) || holds(lower, "c++") || hasErrorName
+        let hasArithmetic = matches(arithmeticRegex, lower)
 
         if hasCodeFence || hasReasoningCue || hasArithmetic || length > 420 {
             return PromptRouteDecision(role: .smart, enableThinking: true, wantsChart: false, reason: "Deep reasoning")
         }
 
-        if length < 85 && !lower.contains("write ") && !lower.contains("draft ") {
+        if length < 85 && !holds(lower, "write ") && !holds(lower, "draft ") {
             return PromptRouteDecision(role: .fast, enableThinking: false, wantsChart: false, reason: "Quick answer")
         }
 
