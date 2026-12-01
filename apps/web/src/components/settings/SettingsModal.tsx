@@ -37,7 +37,7 @@ import {
   WorkflowIcon,
   ZapIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { RoleGlyph } from "~/components/brand/CloudlessMark";
 import {
@@ -1503,6 +1503,11 @@ export function SettingsModal({
       ?.querySelector<HTMLElement>(`[data-section="${tab}"]`)
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [narrow, open, tab]);
+
+  // Every section shares one scrolling area, so each one opens at its top, not where the last was left.
+  useLayoutEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [tab]);
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
