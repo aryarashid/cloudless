@@ -962,6 +962,24 @@ describe("workspace editing tools", () => {
   });
 
   it.each([
+    ["the first find line is deleted", "a\n// old\nfoo()\nz\n", "2| // old\n3| foo()", "3|foo()", "a\nfoo()\nz\n"],
+    ["a middle find line is deleted", "a\nb\n// old\nd\nz\n", "2| b\n3| // old\n4| d", "2|b\n4|d", "a\nb\nd\nz\n"],
+    ["a blank first find line is deleted", "a\n\nb\nc\n", "2| \n3| b", "3|B", "a\nB\nc\n"],
+    ["the numbers skip one", "a\nb\nc\nd\n", "2| b\n3| c", "2|B\n4|C", "a\nB\nC\nd\n"],
+    // origin/main wrote the numbers in this one too.
+    ["an empty line stands in for a numbered blank one", "a\nb\n\nd\ne\n", "2| b\n3| \n4| d", "2|B\n\n4|D", "a\nB\n\nD\ne\n"],
+  ])("drops read numbers typed without their space when the replacement leaves out a find line: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "t.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "t.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+    expect(String(ctx.prompts[0]!.fullContent)).not.toMatch(/^\+\s*\d+\|/m);
+  });
+
+  it.each([
     ["a row whose id is its line number", "1|Alice|31\n2|Bob|40\n", "2| 2|Bob|40", "2|Bob|41", "1|Alice|31\n2|Bob|41\n"],
     ["a case arm on its own line number", "1|2) echo low ;;\n*) echo other ;;\n", "1| 1|2) echo low ;;", "1|2) echo LOW ;;", "1|2) echo LOW ;;\n*) echo other ;;\n"],
     ["an indented arm that starts with its line's number", 'case "$1" in\n  1|2) echo low ;;\n  *) echo other ;;\nesac\n', "3|   *) echo other ;;", "  3|4) echo mid ;;", 'case "$1" in\n  1|2) echo low ;;\n  3|4) echo mid ;;\nesac\n'],

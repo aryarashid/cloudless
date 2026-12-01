@@ -3547,17 +3547,23 @@ function leadingSpace(line: string): string {
 
 /**
  * True when a replacement repeats the find's read numbers, with or without the space after the pipe:
- * every line with text has a number, no further in than the find's, counting up from the find's first.
+ * every line with text has a number, no further in than the find's, rising, starting on one of the find's own.
  * False when a line the find names starts with digits and a pipe in the file: there "1|Alice" is the text.
  */
 function repeatsReadNumbers(findInput: string, strippedFind: string, replaceInput: string): boolean {
   if (strippedFind.split("\n").some((line) => LINE_NUMBER_PREFIX.test(line))) return false;
   const first = Number(/\d+/.exec(findInput)?.[0]);
   const pad = Math.max(...findInput.split("\n").map((line) => leadingSpace(line).length));
+  const last = first + findInput.split("\n").filter((line) => line).length - 1;
   const lines = replaceInput.split("\n").filter((line) => line.trim());
+  let previous = first - 1;
   return lines.length > 0 && lines.every((line, i) => {
     const m = /^(\s*)(\d+)\|/.exec(line);
-    return m !== null && m[1]!.length <= pad && Number(m[2]) === first + i;
+    if (m === null || m[1]!.length > pad) return false;
+    const number = Number(m[2]);
+    if (number <= previous || (i === 0 && number > last)) return false;
+    previous = number;
+    return true;
   });
 }
 
