@@ -813,6 +813,7 @@ describe("workspace reading tools", () => {
     // A capital the person typed still makes the search exact.
     expect((await runTool(ctx, "workspace_search", { query: "TODO\\S", regex: true })).json.matches).toEqual(["n.ts:1: // TODO: fix"]);
     expect((await runTool(ctx, "workspace_search", { query: "[A-Z]unction", regex: true })).json.matches).toEqual(["n.ts:3: Function x"]);
+    expect((await runTool(ctx, "workspace_search", { query: "\\/\\/ TODO", regex: true })).json.matches).toEqual(["n.ts:1: // TODO: fix"]);
   });
 
   it("stops a runaway regex instead of hanging", async () => {

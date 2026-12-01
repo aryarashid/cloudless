@@ -3705,7 +3705,9 @@ interface TextMatcher {
  */
 function buildMatcher(query: string, regex: boolean, deadline: number): TextMatcher {
   // In a pattern, the capital in an escape such as \S, \W, \D, \B or \x2F is not a capital the person typed.
-  const typed = regex ? query.replace(/\\(?:x[\da-f]{2}|u[\da-f]{4}|c[a-z]|p\{[^}]*\}|[\s\S])/gi, "") : query;
+  const typed = regex
+    ? query.replace(/\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|c[a-zA-Z]|[pP]\{[^}]*\}|[\s\S])/g, "")
+    : query;
   const insensitive = !/\p{Lu}/u.test(typed);
   if (!regex) {
     const needle = insensitive ? query.toLowerCase() : query;
