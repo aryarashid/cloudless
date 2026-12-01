@@ -477,9 +477,10 @@ export function formatCompact(value: number): string {
     const amount = abs / divisor;
     return `${sign}${trimZeros(amount.toFixed(amount >= 100 ? 0 : amount >= 10 ? 1 : 2))}${suffix}`;
   };
-  if (abs >= 1e12) return scaled(1e12, "T");
-  if (abs >= 1e9) return scaled(1e9, "B");
-  if (abs >= 1e6) return scaled(1e6, "M");
+  // Each unit starts where the one below would round up to 1,000, so 999,800 is 1M and not 1000K.
+  if (abs >= 999.5e9) return scaled(1e12, "T");
+  if (abs >= 999.5e6) return scaled(1e9, "B");
+  if (abs >= 999.5e3) return scaled(1e6, "M");
   if (abs >= 1e4) return scaled(1e3, "K");
   const decimals = abs >= 1000 ? 0 : abs >= 100 ? 1 : abs >= 1 ? 2 : abs >= 0.001 ? 3 : 6;
   return formatValue(Number(value.toFixed(decimals)));

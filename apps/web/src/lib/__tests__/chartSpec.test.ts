@@ -331,6 +331,22 @@ describe("helpers", () => {
     expect(formatCompact(12_000)).toBe("12K");
     expect(formatCompact(1_500_000)).toBe("1.5M");
   });
+
+  it("moves up a unit when rounding would reach a thousand of the smaller one", () => {
+    expect(formatCompact(999_800)).toBe("1M");
+    expect(formatCompact(999_950_000)).toBe("1B");
+    expect(formatCompact(999_999_999_999)).toBe("1T");
+    expect(formatCompact(-999_800)).toBe("−1M");
+    // Just below the point where it rounds up, the smaller unit stays.
+    expect(formatCompact(999_499)).toBe("999K");
+    expect(formatCompact(999_499_999)).toBe("999M");
+    expect(formatCompact(999_499_999_999)).toBe("999B");
+    expect(formatCompact(1_000_000)).toBe("1M");
+    const cards = must(
+      `{"type":"comparison","metrics":[{"label":"Revenue","value":999800},{"label":"Users","value":999950000}]}`,
+    );
+    expect(cards.metrics.map((metric) => metric.display)).toEqual(["1M", "1B"]);
+  });
 });
 
 describe("niceScale", () => {
