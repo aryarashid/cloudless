@@ -8,6 +8,8 @@ export interface WorkspaceData {
   /** Every file and folder Cloudless may show, as a flat list of paths. */
   entries: WorkspaceEntry[];
   git: WorkspaceGitStatus | null;
+  /** The folder was read but its changes were not. A folder without Git is not a failure. */
+  gitFailed: boolean;
   /** What the server knows about the folder itself, such as an instruction file at its top. */
   info: WorkspaceInfo | null;
   loading: boolean;
@@ -30,6 +32,7 @@ export function useWorkspace(
 ): WorkspaceData {
   const [entries, setEntries] = useState<WorkspaceEntry[]>(EMPTY);
   const [git, setGit] = useState<WorkspaceGitStatus | null>(null);
+  const [gitFailed, setGitFailed] = useState(false);
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,6 +43,7 @@ export function useWorkspace(
   useEffect(() => {
     setEntries(EMPTY);
     setGit(null);
+    setGitFailed(false);
     setInfo(null);
     setError(null);
   }, [conversationId, path]);
@@ -50,7 +54,7 @@ export function useWorkspace(
     setLoading(true);
     void Promise.all([
       api.getWorkspace(conversationId, controller.signal),
-      // A folder without Git is fine. Its files are still listed.
+      // The files are still listed when only the changes can't be read.
       api.getWorkspaceGit(conversationId, controller.signal).catch((cause: unknown) => {
         if (isAbortError(cause)) throw cause;
         return null;
@@ -60,6 +64,7 @@ export function useWorkspace(
         setEntries(folder.entries);
         setInfo(folder.info);
         setGit(status);
+        setGitFailed(status === null);
         setError(null);
       })
       .catch((cause: unknown) => {
@@ -72,7 +77,7 @@ export function useWorkspace(
     return () => controller.abort();
   }, [conversationId, path, active, version, readKey]);
 
-  return { entries, git, info, loading, error, refresh };
+  return { entries, git, gitFailed, info, loading, error, refresh };
 }
 
 /** The last part of a path, on either kind of separator. */
