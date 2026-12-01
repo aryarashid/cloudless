@@ -287,8 +287,9 @@ class CloudlessAndroidTest {
         for (quick in listOf(
             "Bugün hava nasıl?", "Bugünkü maç saat kaçta?", "Le prix est fixé", "Mon vélo est fixé au mur",
             "Les préfixes en français", "Ora fixă a întâlnirii", "Was ist ein Präfix?",
-            // An accent typed as its own mark reads the same as the single letter.
-            "fixé le prix", "Les préfixes en français"
+            // An accent typed as its own mark reads the same as the single letter. The marks are written as
+            // escapes, so an editor that joins letter and mark on saving cannot change what is tested.
+            "fixe\u0301 le prix", "Les pre\u0301fixes en franc\u0327ais", "Was ist ein Pra\u0308fix?"
         )) {
             val decision = PromptRouter.classify(quick)
             assertEquals(quick, ModelRole.FAST, decision.role)
@@ -373,7 +374,7 @@ class CloudlessAndroidTest {
             "Why is my TYPEERROR in caps?", "What does perror print?", "img onerror is not firing"
         )
         // A joiner or an emoji mark after the name does not hide where it ends.
-        assertRoute("deep", "TypeError‌ها", "KeyError️")
+        assertRoute("deep", "TypeError\u200C\u0647\u0627", "KeyError\uFE0F")
         // "terror" and words that only look like it are not error names.
         assertRoute(
             "fast",
@@ -411,6 +412,41 @@ class CloudlessAndroidTest {
         assertRoute("chart", "Visualizing my spending by month")
         // Still a whole word: "improving" holds "proving", and "thriving" is not a hint.
         assertRoute("fast", "Improving my sleep", "A thriving garden")
+    }
+
+    @Test
+    fun promptRouterReadsArithmeticInAnyDigitsAndSpaces() {
+        // The same inputs as the iPhone test.
+        // A superscript or a fraction is a number, and so is a digit of any script.
+        assertRoute(
+            "deep",
+            "Solve x\u00B2 + 3x + 2 = 0", "What is \u00BD + \u00BC?", "5\u00B2 - 3\u00B2", "10\u00B3 / 2 = ?",
+            "\u0663 + \u0664", "\uFF13+\uFF14"
+        )
+        // A no-break space or a narrow one around the sign.
+        assertRoute("deep", "3\u00A0+\u00A04", "12\u202F\u00D7\u202F3")
+        // Chinese numerals are letters. The first prompt asks whether it can arrive in three to four days.
+        assertRoute("fast", "\u4E09-\u56DB\u5929\u80FD\u5230\u5417", "\u4E00+\u4E00\u7B49\u4E8E\u51E0")
+    }
+
+    @Test
+    fun promptRouterFindsPlainWordsBesideAJoinerOrCombiningMark() {
+        // The same inputs as the iPhone test. "c++", the code fence, "write " and "email" are compared
+        // unit by unit, so a joiner or a combining mark right after one does not hide it.
+        assertRoute("deep", "c++\u200D", "```\u200C")
+        assertRoute("balanced", "write \u200Dit")
+        // "email" still blocks the chart.
+        assertRoute("fast", "Plot the email\u0308 chart")
+    }
+
+    @Test
+    fun promptRouterTrimsTheSameEndCharactersAsIphone() {
+        // A quick question is under 85 units and the deep model starts above 420, counted after trimming.
+        val a84 = "a".repeat(84)
+        val a420 = "a".repeat(420)
+        assertRoute("fast", a84 + "\u0085", a84 + "\u001F", "\u200B" + a84)
+        assertRoute("balanced", "a".repeat(85), a420 + "\u0085", "\u001E" + a420)
+        assertRoute("deep", "a".repeat(421))
     }
 
     @Test

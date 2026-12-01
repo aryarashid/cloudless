@@ -178,7 +178,24 @@ object PromptRouter {
         "thank-you note", "thank you note", "email", "letter", "poem",
         "what is a ", "explain what a ", "define "
     )
-    private val arithmeticRegex = Regex("""\d+\s*[\*\+\-\/\^×÷]\s*\d+""")
+
+    /**
+     * A sum such as "17 * 23" or "x² + 3". A number is a run of digits of any script, superscripts,
+     * subscripts or fractions. The classes are spelled out because \d and \s mean different things
+     * on the test JVM, on an Android phone and on iPhone.
+     */
+    private val arithmeticRegex =
+        Regex("""[\p{Nd}\p{No}]+[\s\p{Z}\u0085]*[*+\-/^×÷][\s\p{Z}\u0085]*[\p{Nd}\p{No}]+""")
+
+    /**
+     * The characters stripped from both ends of a prompt, the same list as on iPhone. Kotlin's own
+     * trim() keeps U+0085 and U+200B and Swift's keeps U+001C to U+001F, so a prompt right at a
+     * length limit took a different route on each phone.
+     */
+    private fun isEndSpace(c: Char): Boolean =
+        c in '\u0009'..'\u000D' || c in '\u001C'..'\u0020' || c == '\u0085' || c == '\u00A0' ||
+            c == '\u1680' || c in '\u2000'..'\u200B' || c == '\u2028' || c == '\u2029' ||
+            c == '\u202F' || c == '\u205F' || c == '\u3000'
 
     /**
      * Matches a hint only as a whole word or phrase, with a common ending such as "s", "ed" or "ing".
@@ -215,7 +232,7 @@ object PromptRouter {
         Regex("""(?<!\p{script=Latin})(?!terrors?(?!\p{script=Latin}))[a-z]+errors?(?!\p{script=Latin})""")
 
     fun classify(prompt: String): PromptRouteDecision {
-        val trimmed = prompt.trim()
+        val trimmed = prompt.trim(::isEndSpace)
         // Hints are matched against this form. The length limits count the text as typed.
         val lower = Normalizer.normalize(trimmed.lowercase(), Normalizer.Form.NFC)
 
