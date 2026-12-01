@@ -33,6 +33,7 @@ import ai.cloudless.android.ui.timelineScrollFor
 import ai.cloudless.android.ui.usesDarkAppearance
 import androidx.compose.ui.graphics.Color
 import ai.cloudless.android.ui.computeDonutSlices
+import ai.cloudless.android.ui.offersTryAgain
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -452,6 +453,52 @@ class CloudlessAndroidTest {
         assertEquals(ReplyActions(copy = true, regenerate = false), replyActions(content = "Hi", isLastAssistant = false, isStreaming = false))
         assertFalse(replyActions(content = "  ", isLastAssistant = false, isStreaming = false).any)
         assertFalse(replyActions(content = "Hi", isLastAssistant = true, isStreaming = true).any)
+    }
+
+    @Test
+    fun chatEndingWithAQuestionOffersTryAgain() {
+        val question = ChatMessage(role = MessageRole.USER, content = "Plan a trip")
+        val reply = ChatMessage(role = MessageRole.ASSISTANT, content = "Start with the dates.")
+        val followUp = ChatMessage(role = MessageRole.USER, content = "And what should I pack?")
+        // Nothing under the last question, so it can be asked again.
+        assertTrue(offersTryAgain(listOf(question), isGenerating = false))
+        assertTrue(offersTryAgain(listOf(question, reply, followUp), isGenerating = false))
+        // The chat ends with a reply, a reply is on its way, or there is no chat yet.
+        assertFalse(offersTryAgain(listOf(question, reply), isGenerating = false))
+        assertFalse(offersTryAgain(listOf(question), isGenerating = true))
+        assertFalse(offersTryAgain(listOf(question, reply, followUp), isGenerating = true))
+        assertFalse(offersTryAgain(emptyList(), isGenerating = false))
+        assertFalse(offersTryAgain(emptyList(), isGenerating = true))
+    }
+
+    @Test
+    fun chatCutOffBeforeItsReplyOffersTryAgainOnceItIsLoadedAgain() {
+        val dir = Files.createTempDirectory("cloudless-tryagain-test").toFile()
+        try {
+            val store = ChatStore(dir)
+            val question = ChatMessage(role = MessageRole.USER, content = "Plan a trip")
+            val reply = ChatMessage(role = MessageRole.ASSISTANT, content = "Start with the dates.")
+            val followUp = ChatMessage(role = MessageRole.USER, content = "And what should I pack?")
+            val placeholder = ChatMessage(role = MessageRole.ASSISTANT, content = "", modelLabel = "Mini")
+            val thinkingOnly = ChatMessage(role = MessageRole.ASSISTANT, content = "", reasoning = "Working")
+            store.saveConversations(
+                listOf(
+                    Conversation(title = "Cut off", messages = listOf(question, reply, followUp, placeholder)),
+                    Conversation(title = "Answered", messages = listOf(question, reply)),
+                    Conversation(title = "Thinking", messages = listOf(question, thinkingOnly))
+                )
+            )
+            val loaded = store.loadConversations()
+            // The app was closed before the first word: the chat now ends with the question.
+            assertEquals(followUp.id, loaded[0].messages.last().id)
+            assertTrue(offersTryAgain(loaded[0].messages, isGenerating = false))
+            assertFalse(offersTryAgain(loaded[1].messages, isGenerating = false))
+            // A reply that got as far as thinking is kept and has its own Regenerate.
+            assertFalse(offersTryAgain(loaded[2].messages, isGenerating = false))
+            assertTrue(replyActions(loaded[2].messages.last().content, isLastAssistant = true, isStreaming = false).regenerate)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

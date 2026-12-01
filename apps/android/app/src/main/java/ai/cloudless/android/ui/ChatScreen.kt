@@ -74,6 +74,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -415,12 +416,14 @@ private fun ConversationTimeline(
         verticalArrangement = Arrangement.spacedBy(18.dp),
         modifier = Modifier.fillMaxSize().nestedScroll(userScrollWatcher)
     ) {
+        val tryAgain = offersTryAgain(conversation.messages, isGenerating)
         items(conversation.messages, key = { it.id }) { msg ->
             val isLast = msg.id == conversation.messages.lastOrNull()?.id
             MessageRow(
                 message = msg,
                 isLastAssistant = isLast && msg.role == MessageRole.ASSISTANT,
                 isStreaming = isGenerating && isLast,
+                showsTryAgain = tryAgain && isLast,
                 onRegenerate = onRegenerate
             )
         }
@@ -432,6 +435,7 @@ private fun MessageRow(
     message: ChatMessage,
     isLastAssistant: Boolean,
     isStreaming: Boolean,
+    showsTryAgain: Boolean,
     onRegenerate: () -> Unit
 ) {
     val palette = LocalCloudlessPalette.current
@@ -439,19 +443,36 @@ private fun MessageRow(
     var showThinking by remember(message.id) { mutableStateOf(false) }
 
     if (message.role == MessageRole.USER) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = palette.userBubble,
-                modifier = Modifier.padding(start = 44.dp)
-            ) {
-                Text(
-                    text = message.content,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
-                    color = palette.inkPrimary,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                )
+        // The line is part of the question's row, so opening the chat scrolls it into view too.
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.userBubble,
+                    modifier = Modifier.padding(start = 44.dp)
+                ) {
+                    Text(
+                        text = message.content,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                        color = palette.inkPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            if (showsTryAgain) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("No reply was saved.", fontSize = 12.sp, lineHeight = 16.sp, color = palette.inkMuted)
+                    Text(
+                        "Try again",
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.inkPrimary,
+                        modifier = Modifier.clickable(role = Role.Button, onClick = onRegenerate)
+                    )
+                }
             }
         }
     } else {
@@ -570,6 +591,13 @@ internal data class ReplyActions(val copy: Boolean, val regenerate: Boolean) {
  */
 internal fun replyActions(content: String, isLastAssistant: Boolean, isStreaming: Boolean): ReplyActions =
     ReplyActions(copy = !isStreaming && content.isNotBlank(), regenerate = !isStreaming && isLastAssistant)
+
+/**
+ * A chat that ends with the person's question has no reply under it, as when the app was closed
+ * before the first word arrived. Offer to ask it again, unless a reply is on its way.
+ */
+internal fun offersTryAgain(messages: List<ChatMessage>, isGenerating: Boolean): Boolean =
+    !isGenerating && messages.lastOrNull()?.role == MessageRole.USER
 
 @Composable
 private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
