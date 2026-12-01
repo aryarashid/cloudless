@@ -64,7 +64,8 @@ function setupDownload() {
     if (/Android/i.test(navigator.userAgent)) {
       return { kind: "android", label: "Download for Android", detail: "Android (ARM64)" };
     }
-    if (mobile) return { kind: "other", label: "Get Cloudless", detail: "Desktop, iOS & Android" };
+    // No iOS build ships on GitHub Releases, so send iPhone and iPad visitors to the platform table.
+    if (mobile) return { kind: "ios", label: "See iPhone & iPad options", detail: "iPhone & iPad (build from source)" };
     if (/Mac/i.test(platform)) {
       let arch = "unknown";
       try {
@@ -104,7 +105,7 @@ function setupDownload() {
   }
 
   detectTarget().then(async target => {
-    const jumpToPlatforms = target.kind === "mac-unknown" || target.kind === "linux-arm";
+    const jumpToPlatforms = target.kind === "mac-unknown" || target.kind === "linux-arm" || target.kind === "ios";
     link.href = jumpToPlatforms ? "#releases" : releasesPage;
     labelEl.textContent = target.label;
     platformEl.textContent = target.detail;
