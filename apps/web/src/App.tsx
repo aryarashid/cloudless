@@ -983,7 +983,11 @@ export function App() {
               docked={wide}
               ignoreInstructionFile={activeConversation?.ignoreInstructionFile}
               onAttach={attachFromFolder}
-              onClose={() => patchBench(benchKey, { open: false, dismissed: true })}
+              onClose={() => {
+                patchBench(benchKey, { open: false, dismissed: true });
+                // Beside the chat the panel is not a dialog, so nothing hands focus back when it goes.
+                if (wide) focusComposer();
+              }}
               onConnectFolder={connectFolder}
               onDisconnectFolder={disconnectFolder}
               onIgnoreInstructionFile={(ignore) => {
