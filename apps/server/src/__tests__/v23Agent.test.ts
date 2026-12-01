@@ -373,6 +373,33 @@ describe("v2.3 run budget and endings", () => {
     expect(events.at(-1)).toMatchObject({ type: "error", error: expect.stringContaining("fell over") });
   });
 
+  it("records a reply the engine cut short as failed, not as stopped by the app closing", async () => {
+    await startApi((_options, emit) => {
+      emit({ type: "content", delta: "Half an answer" });
+      return { ...answer("Half an answer"), aborted: true };
+    });
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Hello"));
+    const saved = db.listMessages(chat.id).filter((message) => message.role === "assistant");
+    expect(saved).toEqual([expect.objectContaining({ content: "Half an answer", aborted: true })]);
+    expect((await activity(chat.id))[0]).toMatchObject({
+      status: "failed", error: expect.stringContaining("ended unexpectedly"), messageId: saved[0]!.id,
+    });
+    expect(events.find((event) => event.type === "error")).toMatchObject({ error: expect.stringContaining("ended unexpectedly") });
+    expect(events.some((event) => event.type === "done")).toBe(false);
+
+    // Cut short before anything was written: still a failure, with nothing saved.
+    await stopApi();
+    await startApi(() => ({ ...answer(""), aborted: true }));
+    const empty = db.createConversation(modelId);
+    const emptyEvents = await streamChat(await send(empty.id, "Hello"));
+    expect((await activity(empty.id))[0]).toMatchObject({
+      status: "failed", error: expect.stringContaining("ended unexpectedly"), messageId: null,
+    });
+    expect(emptyEvents.some((event) => event.type === "error")).toBe(true);
+    expect(db.listMessages(empty.id).map((message) => message.role)).toEqual(["user"]);
+  });
+
   it("refuses an orchestrator tool the surface does not offer", async () => {
     const engine = await startApi((options, _emit, index) => index === 0
       ? callTool("run_agent_swarm", { tasks: [{ task: "a" }, { task: "b" }] }, "call_swarm")

@@ -576,6 +576,9 @@ function serveWeb(req: IncomingMessage, res: ServerResponse, root: string, route
   return true;
 }
 
+/** The engine closed its stream without finishing, while the app was open and nobody pressed Stop. */
+const STREAM_ENDED_EARLY = "The local model stream ended unexpectedly before finishing the reply.";
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "An unexpected error occurred.";
 }
@@ -1861,6 +1864,8 @@ export function createApiServer({
           if (roundResult.reasoningDurationMs !== null) {
             totalReasoningMs = (totalReasoningMs ?? 0) + roundResult.reasoningDurationMs;
           }
+          // A reply the engine cut short is a failure. Only Stop, a closed window or shutdown is a stop.
+          if (roundResult.aborted && !signal.aborted && !closing) throw new Error(STREAM_ENDED_EARLY);
           if (roundResult.aborted || signal.aborted) {
             aborted = true;
             break;
@@ -2069,7 +2074,7 @@ export function createApiServer({
       }), signal);
       if (result.aborted && !signal.aborted) {
         // Upstream inference stream terminated prematurely without a clean finish signal.
-        throw new HttpError(502, "The local model stream ended unexpectedly before finishing the reply.");
+        throw new HttpError(502, STREAM_ENDED_EARLY);
       }
       if (!result.aborted) recordModelUsed(modelId);
       const finishReason = result.finishReason || "stop";
