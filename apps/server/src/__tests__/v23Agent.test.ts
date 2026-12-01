@@ -504,6 +504,39 @@ describe("v2.3 run budget and endings", () => {
     expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\][\s\S]*paused|\[Work so far\][\s\S]*steps/i);
   });
 
+  it("Continue after a turn cut off before any reply stays on the model that was working", async () => {
+    const smartDefinition = { ...definition, id: "fixture-smart", displayName: "Fixture Smart", role: "smart", hfFile: "smart.gguf" } satisfies ModelState["definition"];
+    const engine = fakeEngine(dataDir, async (options) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      if (typeof asked === "string" && asked.startsWith("Continue")) return answer("Carrying on.");
+      // The first turn is cut off before the model writes anything, so no reply is saved.
+      await new Promise<void>((resolve) => {
+        if (options.signal?.aborted) resolve();
+        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { ...answer(""), aborted: true };
+    });
+    const fast = engine.modelManager.getModels()[0]!;
+    const smart: ModelState = { ...fast, definition: smartDefinition, recommendedRole: "smart", localPath: join(dataDir, "models", "smart.gguf") };
+    const models = [fast, smart];
+    const modelManager = Object.assign(engine.modelManager, {
+      getModels: () => models, getInstalledModels: () => models, getRecommendedModels: () => models,
+      getModel: (id: string) => models.find((model) => model.definition.id === id),
+      getCatalog: () => models.map((model) => model.definition),
+    });
+    await startApi(() => answer("unused"), undefined, undefined, { ...engine, modelManager });
+    const chat = db.createConversation("auto");
+
+    await streamChat(await send(chat.id, "Refactor the auth module across the whole codebase and add tests"), async (event) => {
+      if (event.type === "model_ready") await json(`/api/conversations/${chat.id}/stop`, "POST");
+    });
+    expect(engine.stream.mock.calls[0]![0].modelId).toBe("fixture-smart");
+    expect(db.listMessages(chat.id).map((message) => message.role)).toEqual(["user"]);
+
+    await streamChat(await send(chat.id, "Continue where you left off."));
+    expect(engine.stream.mock.calls.at(-1)![0].modelId).toBe("fixture-smart");
+  });
+
   it("R4-S9: keeps the work so far after more picture turns than the activity list holds", async () => {
     const engine = await startApi((options, _emit, index) => options.tools
       ? callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`)

@@ -170,6 +170,23 @@ describe("routePrompt intent", () => {
     expect(readme.resolvedModelId).toBe("qwen3.5-9b");
   });
 
+  it("keeps the working model when the person says keep going or continue", () => {
+    // The first two are what the Keep going and Continue buttons send. The paused reply ended in prose.
+    for (const content of ["Keep going.", "Continue where you left off.", "keep going", "Continue", "Go on!", "please continue"]) {
+      const inFolder = route(content, { hasWorkspace: true, previousAssistantHadCode: false, previousModelId: "qwen3.5-9b" });
+      expect(inFolder.resolvedModelId, content).toBe("qwen3.5-9b");
+      expect(route(content, { previousModelId: "qwen3.5-9b" }).resolvedModelId, content).toBe("qwen3.5-9b");
+    }
+    // A longer message that only starts the same way is a new request.
+    expect(route("Continue the story about the dragon", { previousModelId: "qwen3.5-9b" }).resolvedModelId).toBe("qwen3.5-2b");
+    expect(route("Go on a walk with me through the plot", { previousModelId: "qwen3.5-9b" }).resolvedModelId).toBe("qwen3.5-2b");
+    // With no earlier model there is nothing to keep, and after a code reply it still thinks.
+    expect(route("Keep going.").resolvedModelId).toBe("qwen3.5-2b");
+    expect(route("Keep going.", { previousAssistantHadCode: true, previousModelId: "gemma4-e4b" })).toMatchObject({
+      intent: "coding", resolvedModelId: "qwen3.5-9b", enableThinking: true,
+    });
+  });
+
   it("forces image mode, and never makes images in chat mode or from attachments", () => {
     const forced = route("a lighthouse at dusk, watercolor", { mode: "image" });
     expect(forced.intent).toBe("image");

@@ -171,6 +171,9 @@ const CODE_BROKEN_FOLLOW_UP =
 /** Continuation / multi-step polish asks after a coding turn ("great now continue", "keep going until you improve it"). */
 const CODE_ITERATE_FOLLOW_UP =
   /\b(?:keep\s+(?:going|iterating|improving|working|building|refining)|(?:great\s+)?(?:now\s+)?continue\b|finish\s+(?:it|this|building|the\s+(?:site|page|app|design))|did\s+you\s+finish|are\s+you\s+done|improve\s+(?:it|this|the\s+design)|more\s+complete|polish\s+(?:it|this|the\s+design))\b/;
+/** A whole message that only says carry on ("Keep going.", "Continue where you left off."), with nothing new to route. */
+const BARE_CONTINUATION =
+  /^\s*(?:please\s+)?(?:keep\s+going|continue(?:\s+where\s+you\s+left\s+off)?|go\s+on)(?:\s+please)?\s*[.!]*\s*$/;
 /** Signals that an ask mentioning images is actually a broader build/design/iteration task for the LLM + generate_image tool. */
 const MULTI_STEP_BUILD_WITH_IMAGES =
   /\b(?:needed\s+images?|missing\s+images?|placeholder\s+images?|doesn't\s+work|does\s+not\s+work|keep\s+going|improve\s+it|design\s+is|still\s+(?:very\s+)?basic|more\s+complete|and\s+tested|for\s+(?:the|my|this)\s+(?:website|site|page|portfolio|app|landing\s+page|hero|cards?))\b/;
@@ -329,6 +332,9 @@ function classify(input: RoutePromptInput): Classification {
   if (trimmed.length <= 180 && input.previousAssistantHadCode && CODE_INSPECT_QUESTION.test(lower)) {
     return { intent: "coding", complexity: "simple", isFollowUp: true };
   }
+
+  // Carrying on is a follow-up, so Auto stays on the model that was doing the work.
+  if (BARE_CONTINUATION.test(lower)) return { intent: "chat", complexity: "simple", isFollowUp: true };
 
   return { intent: "chat", complexity: "simple" };
 }

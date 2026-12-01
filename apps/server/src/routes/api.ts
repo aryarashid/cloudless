@@ -1375,7 +1375,8 @@ export function createApiServer({
         hasImages: promptHasImages,
         hasWorkspace: Boolean(conversation.workspacePath),
         previousAssistantHadChart, previousAssistantHadCode,
-        previousModelId: priorAssistant?.modelId ?? null,
+        // A turn cut off before its reply was saved still left its model on the question.
+        previousModelId: priorHistory.at(-1)?.modelId ?? priorAssistant?.modelId ?? null,
         mode, installedModels, selectedModelId,
       });
       const imagePrompt = imageRuntime && mode !== "chat" && (routed.intent === "image" || retryImage)
