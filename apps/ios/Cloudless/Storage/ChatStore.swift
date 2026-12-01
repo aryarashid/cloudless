@@ -78,7 +78,19 @@ public final class ChatStore {
         guard let data = try? Data(contentsOf: conversationsFile) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([Conversation].self, from: data)) ?? []
+        do {
+            return try decoder.decode([Conversation].self, from: data)
+        } catch {
+            // An unreadable file would be overwritten by the next save. Keep it so history can be recovered.
+            preserveCorruptFile(conversationsFile)
+            return []
+        }
+    }
+
+    private func preserveCorruptFile(_ file: URL) {
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let backup = baseDirectory.appendingPathComponent("conversations.corrupt-\(stamp).json")
+        try? FileManager.default.moveItem(at: file, to: backup)
     }
 
     public func saveConversations(_ conversations: [Conversation]) {

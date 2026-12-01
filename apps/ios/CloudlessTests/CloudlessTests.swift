@@ -167,4 +167,54 @@ final class CloudlessTests: XCTestCase {
         vm.deleteConversation(convB.id)
         XCTAssertEqual(vm.composerText, "Brand new chat")
     }
+
+    func testCorruptConversationsFileIsKeptAsideInsteadOfOverwritten() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-corrupt-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let corrupt = Data(#"[{"id":"4F1C","title":"Trip notes","messages":[{"content":"Book the"#.utf8)
+        try corrupt.write(to: tmp.appendingPathComponent("conversations.json"))
+
+        let store = ChatStore(baseDirectory: tmp)
+        XCTAssertTrue(store.loadConversations().isEmpty)
+        store.saveConversations([Conversation(title: "New")])
+
+        let backups = try FileManager.default.contentsOfDirectory(atPath: tmp.path)
+            .filter { $0.hasPrefix("conversations.corrupt-") }
+        XCTAssertEqual(backups.count, 1)
+        guard let backup = backups.first else { return }
+        XCTAssertEqual(try Data(contentsOf: tmp.appendingPathComponent(backup)), corrupt)
+        XCTAssertEqual(store.loadConversations().map(\.title), ["New"])
+    }
+
+    func testClipInferenceTurnsKeepsSystemPromptAndLatestQuestion() {
+        let long = String(repeating: "x", count: 4_000)
+        let turns = [
+            InferenceTurn(role: "system", content: "Be concise."),
+            InferenceTurn(role: "user", content: long),
+            InferenceTurn(role: "assistant", content: long),
+            InferenceTurn(role: "user", content: "Short follow-up?"),
+        ]
+        let clipped = clipInferenceTurns(turns, contextTokens: 2048)
+        XCTAssertEqual(clipped.map(\.role), ["system", "user"])
+        XCTAssertEqual(clipped.first?.content, "Be concise.")
+        XCTAssertEqual(clipped.last?.content, "Short follow-up?")
+
+        // Short histories pass through unchanged.
+        let short = [InferenceTurn(role: "user", content: "Hi"), InferenceTurn(role: "assistant", content: "Hello"), InferenceTurn(role: "user", content: "Bye")]
+        XCTAssertEqual(clipInferenceTurns(short, contextTokens: 2048).map(\.content), ["Hi", "Hello", "Bye"])
+    }
+
+    func testAlternateInferenceTurnsDropsLeadingReplyAndJoinsRepeats() {
+        // A reply stopped before its first word is removed, leaving two questions in a row.
+        let turns = [
+            InferenceTurn(role: "system", content: "S"),
+            InferenceTurn(role: "assistant", content: "orphan"),
+            InferenceTurn(role: "user", content: "First"),
+            InferenceTurn(role: "user", content: "Second"),
+        ]
+        let fixed = alternateInferenceTurns(turns)
+        XCTAssertEqual(fixed.map(\.role), ["system", "user"])
+        XCTAssertEqual(fixed.last?.content, "First\n\nSecond")
+    }
 }
