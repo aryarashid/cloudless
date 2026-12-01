@@ -1,4 +1,4 @@
-import type { PlanStep, SubagentUpdate } from "@cloudless/shared";
+import type { PlanStep, RunCheck, RunFileChange, SubagentUpdate } from "@cloudless/shared";
 import {
   AlertCircleIcon,
   BookmarkIcon,
@@ -8,18 +8,244 @@ import {
   FoldVerticalIcon,
   MinusIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
-import type { ContextCompaction, MemoryEvent } from "~/lib/chatStore";
+import type { ContextCompaction, MemoryEvent, RunUndoResult } from "~/lib/chatStore";
 import { memorySnippet } from "~/lib/memory";
 import { ROLE_LABEL } from "~/lib/models";
-import { showError } from "~/lib/toast";
-import { cn, errorMessage } from "~/lib/utils";
+import {
+  type ActivityStep,
+  changedFileCount,
+  checkLine,
+  checkPassed,
+  CONTINUE_PROMPT,
+  formatElapsed,
+  interruptedLine,
+  KEEP_GOING_PROMPT,
+  liveToolText,
+  pausedLine,
+  toolSummary,
+  undoReport,
+} from "~/lib/runActivity";
+import { showError, showToast } from "~/lib/toast";
+import { cn, errorMessage, isDesktop } from "~/lib/utils";
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+// ─────────────────────────────────── Steps ───────────────────────────────────
+
+/** A step as the line needs it: live (with a status) or saved (with `ok`). */
+export type StepItem = ActivityStep & { id: string; summary?: string; elapsedMs?: number };
+
+/** Long commands show their time from this point on. */
+const ELAPSED_FROM_MS = 3000;
+
+function stepState(step: StepItem, live: boolean): "running" | "done" | "error" {
+  if (step.status === "error" || step.ok === false) return "error";
+  if (step.status === "running" || (step.status === undefined && step.ok === undefined)) return live ? "running" : "done";
+  return "done";
+}
+
+/**
+ * What a reply did, in one line that updates in place: the step under way while it works ("Reading
+ * app.ts"), a short summary once it is done ("Read 6 files, ran 2 commands"). Opens into every step.
+ * Saved steps read the same after a reload as live ones did.
+ */
+export function ActivityLine({
+  steps,
+  total,
+  live = false,
+}: {
+  steps: readonly StepItem[];
+  /** Every step the reply took, when the record lists only the newest. */
+  total?: number;
+  /** The reply is still being written. */
+  live?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const running = live ? steps.findLast((step) => stepState(step, true) === "running") : undefined;
+  const text = running ? liveToolText(running) : toolSummary(steps, total ?? steps.length);
+  if (!text) return null;
+  const elapsed =
+    running && typeof running.elapsedMs === "number" && running.elapsedMs >= ELAPSED_FROM_MS
+      ? formatElapsed(running.elapsedMs)
+      : null;
+
+  return (
+    <Collapsible className="mb-3" onOpenChange={(next) => setOpen(next)} open={open}>
+      <CollapsibleTrigger className="group/steps -ms-1.5 flex h-7 max-w-full items-center gap-1 rounded-md ps-1 pe-2 text-muted-foreground text-sm outline-none transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[panel-open]:text-foreground">
+        <ChevronRightIcon
+          aria-hidden="true"
+          className="size-3.5 shrink-0 transition-transform duration-200 ease-snap group-data-[panel-open]/steps:rotate-90"
+        />
+        {running && <Spinner className="me-0.5 shrink-0 text-muted-foreground" size="xs" />}
+        <span className="min-w-0 truncate">{text}</span>
+        {elapsed && (
+          <span className="ms-1 shrink-0 font-mono text-[11px] text-secondary-label tabular-nums">{elapsed}</span>
+        )}
+      </CollapsibleTrigger>
+      <CollapsiblePanel>
+        {/* Drawn only while open, so a long run never builds a hidden list. */}
+        {open && (
+          <ol aria-label="Steps" className="ms-[0.3125rem] mt-1 flex flex-col gap-1 border-s ps-3.5 pt-0.5 pb-1">
+            {steps.map((step) => {
+              const state = stepState(step, live);
+              const note = step.summary?.trim();
+              return (
+                <li className="flex min-w-0 items-center gap-2 text-xs leading-5" key={step.id}>
+                  {state === "running" ? (
+                    <Spinner className="shrink-0 text-muted-foreground" size="xs" />
+                  ) : state === "error" ? (
+                    <AlertCircleIcon aria-label="Didn't work" className="size-3.5 shrink-0 text-warning-foreground" />
+                  ) : (
+                    <CheckIcon aria-label="Done" className="size-3.5 shrink-0 text-success-foreground" strokeWidth={2.25} />
+                  )}
+                  <span className="min-w-0 shrink truncate text-foreground/85" title={step.detail}>
+                    {liveToolText(step)}
+                  </span>
+                  {note && (
+                    <span className="min-w-0 flex-1 truncate text-secondary-label" title={note}>
+                      {note}
+                    </span>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+}
+
+// ─────────────────────────────────── Receipt ───────────────────────────────────
+
+const receiptAction =
+  "rounded-sm text-muted-foreground underline decoration-border underline-offset-[3px] outline-none transition-colors duration-150 hover:text-foreground hover:decoration-foreground/40 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60";
+
+/**
+ * A short receipt under a finished reply that changed files or ran a check: how many files, how the
+ * last check went, and a way to undo the changes while that is still possible.
+ */
+export function RunReceipt({
+  files,
+  lastCheck,
+  undone = false,
+  onOpenChanges,
+  onUndo,
+}: {
+  files: readonly RunFileChange[];
+  lastCheck: RunCheck | null;
+  /** The changes were already taken back. */
+  undone?: boolean;
+  /** Shows the changes in the side panel. */
+  onOpenChanges?: () => void;
+  /** Takes the changes back. Offered only while the reply holds undo handles. */
+  onUndo?: () => Promise<RunUndoResult>;
+}) {
+  const [undoing, setUndoing] = useState(false);
+  const [report, setReport] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
+  const count = changedFileCount(files);
+  if (count === 0 && !lastCheck) return null;
+  const canUndo = Boolean(onUndo) && !undone && !report && files.some((file) => file.undoToken);
+
+  const undo = () => {
+    if (!onUndo || undoing) return;
+    setUndoing(true);
+    onUndo()
+      .then((result) => {
+        const said = undoReport(result);
+        if (said.tone === "error") showError(said.text);
+        else if (mounted.current) setReport(said.text);
+        else showToast(said.text, said.tone === "success" ? "success" : "neutral");
+      })
+      .catch((error: unknown) => showError(errorMessage(error, "Those changes couldn't be undone. Try again.")))
+      .finally(() => {
+        if (mounted.current) setUndoing(false);
+      });
+  };
+
+  const changed = `${plural(count, "file")} changed`;
+  return (
+    <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-secondary-label text-xs leading-5">
+      {count > 0 &&
+        (onOpenChanges ? (
+          <button className={receiptAction} onClick={onOpenChanges} type="button">
+            {changed}
+          </button>
+        ) : (
+          <span>{changed}</span>
+        ))}
+      {lastCheck && (
+        <span className="inline-flex min-w-0 items-center gap-1.5" title={lastCheck.command}>
+          <span
+            aria-hidden="true"
+            className={cn(
+              "size-1.5 shrink-0 rounded-full",
+              checkPassed(lastCheck) ? "bg-success-foreground" : "bg-warning-foreground",
+            )}
+          />
+          {checkLine(lastCheck)}
+        </span>
+      )}
+      {canUndo && (
+        <button className={cn(receiptAction, "inline-flex items-center gap-1")} disabled={undoing} onClick={undo} type="button">
+          {undoing && <Spinner size="xs" />}
+          Undo these changes
+        </button>
+      )}
+      {report && <span role="status">{report}</span>}
+    </div>
+  );
+}
+
+// ──────────────────────────────── Paused or stopped ────────────────────────────────
+
+/**
+ * One line for a turn that stopped before it was done: paused at its step budget, or cut off when
+ * the app or window closed. The button carries on from where it stopped.
+ */
+export function RunStatusLine({
+  status,
+  steps,
+  onAction,
+  disabled = false,
+}: {
+  status: "paused" | "interrupted";
+  /** Steps taken so far. */
+  steps: number;
+  /** Sends the message that carries on. Absent where carrying on is not offered. */
+  onAction?: (prompt: string) => void;
+  disabled?: boolean;
+}) {
+  const paused = status === "paused";
+  return (
+    <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground text-sm">
+      <span>{paused ? pausedLine(steps) : interruptedLine(isDesktop)}</span>
+      {onAction && (
+        <Button
+          disabled={disabled}
+          onClick={() => onAction(paused ? KEEP_GOING_PROMPT : CONTINUE_PROMPT)}
+          size="sm"
+          variant="outline"
+        >
+          {paused ? "Keep going" : "Continue"}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 function seconds(milliseconds: number): string {
   const total = Math.max(1, Math.round(milliseconds / 1000));

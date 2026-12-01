@@ -1,6 +1,5 @@
 import type { ChatAttachment, ChatMessage } from "@cloudless/shared";
 import {
-  AlertCircleIcon,
   CheckIcon,
   ChevronRightIcon,
   ChevronUpIcon,
@@ -16,15 +15,22 @@ import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
-import { Spinner } from "~/components/ui/spinner";
 import { attachmentPictureSrc, formatFileSize } from "~/lib/attachments";
-import type { ApprovalDecision, MemoryEvent, StreamState, TurnNotes } from "~/lib/chatStore";
+import type { ApprovalDecision, MemoryEvent, RunUndoResult, StreamState, TurnNotes } from "~/lib/chatStore";
 import { cn, copyText, isMac } from "~/lib/utils";
 
 import { ApprovalCard } from "./ApprovalCard";
 import { ImageCard, ImagePlaceholder } from "./GeneratedImages";
 import { MarkdownRenderer } from "./MarkdownRenderer";
-import { CompactionPill, MemoryChips, PlanChecklist, SubagentCard } from "./TurnActivity";
+import {
+  ActivityLine,
+  CompactionPill,
+  MemoryChips,
+  PlanChecklist,
+  RunReceipt,
+  RunStatusLine,
+  SubagentCard,
+} from "./TurnActivity";
 
 // ─────────────────────────────────── Helpers ───────────────────────────────────
 
@@ -350,6 +356,9 @@ function AssistantMessage({
   onRegenerate,
   notes,
   onUndoMemory,
+  onContinue,
+  onOpenChanges,
+  onUndoChanges,
 }: {
   message: ChatMessage;
   modelName: string | null;
@@ -357,6 +366,9 @@ function AssistantMessage({
   onRegenerate?: () => void;
   notes?: TurnNotes;
   onUndoMemory?: (event: MemoryEvent) => Promise<void>;
+  onContinue?: (prompt: string) => void;
+  onOpenChanges?: () => void;
+  onUndoChanges?: (messageId: string) => Promise<RunUndoResult>;
 }) {
   const speed =
     message.content.trim() && message.tokensPerSecond !== null && message.tokensPerSecond > 0
@@ -368,6 +380,12 @@ function AssistantMessage({
   const details = [images.length > 0 && !hasText ? null : modelName, speed, message.aborted ? "Stopped" : null].filter(
     Boolean,
   );
+  const steps = notes?.tools ?? [];
+  const stepCount = Math.max(notes?.toolCount ?? 0, steps.length);
+  const files = notes?.files ?? [];
+  const lastCheck = notes?.lastCheck ?? null;
+  const halted = notes?.status === "paused" || notes?.budgetReached ? "paused" : notes?.status === "interrupted" ? "interrupted" : null;
+  const undoChanges = onUndoChanges ? () => onUndoChanges(message.id) : undefined;
 
   return (
     <div className="group/message">
@@ -381,6 +399,7 @@ function AssistantMessage({
       )}
       {notes && notes.planSteps.length > 0 && <PlanChecklist steps={notes.planSteps} />}
       {notes && notes.subagents.length > 0 && <SubagentCard subagents={notes.subagents} />}
+      {(steps.length > 0 || stepCount > 0) && <ActivityLine steps={steps} total={stepCount} />}
       {images.length > 0 && (
         <div className={cn("flex flex-col items-start gap-3", hasText && "mb-4")}>
           {images.map((image) => (
@@ -400,6 +419,19 @@ function AssistantMessage({
       {notes && notes.memoryEvents.length > 0 && (
         <MemoryChips className="mt-3" events={notes.memoryEvents} onUndo={onUndoMemory} />
       )}
+      {(files.length > 0 || lastCheck) && (
+        <RunReceipt
+          files={files}
+          lastCheck={lastCheck}
+          onOpenChanges={onOpenChanges}
+          onUndo={undoChanges}
+          undone={notes?.filesUndone}
+        />
+      )}
+      {halted && (
+        // Carrying on is offered on the latest reply only, where it picks up the work in hand.
+        <RunStatusLine onAction={isLast ? onContinue : undefined} status={halted} steps={stepCount || (notes?.planSteps.length ?? 0)} />
+      )}
       <div
         className={cn(
           "-ms-1.5 mt-2 flex h-7 items-center gap-0.5 transition-opacity duration-150 focus-within:opacity-100 group-hover/message:opacity-100",
@@ -417,7 +449,15 @@ function AssistantMessage({
         {details.length > 0 && (
           <span className="ms-2 flex items-center gap-2.5 text-secondary-label text-xs tabular-nums">
             {details.map((item) => (
-              <span className={item === speed ? "font-mono text-[11px]" : undefined} key={item}>
+              <span
+                className={
+                  item === speed
+                    ? // A detail, never default chrome: it shows with the actions on hover or focus.
+                      "font-mono text-[11px] opacity-0 transition-opacity duration-150 group-focus-within/message:opacity-100 group-hover/message:opacity-100"
+                    : undefined
+                }
+                key={item}
+              >
                 {item}
               </span>
             ))}
@@ -441,6 +481,15 @@ export interface MessageBubbleProps {
   notes?: TurnNotes;
   /** Takes back something the reply remembered. Must keep its identity between renders. */
   onUndoMemory?: (event: MemoryEvent) => Promise<void>;
+  /**
+   * Sends the message that carries on after a paused or interrupted turn ("Keep going." or
+   * "Continue where you left off."). Shown on the latest reply only. Must keep its identity.
+   */
+  onContinue?: (prompt: string) => void;
+  /** Shows the reply's file changes in the side panel. Must keep its identity between renders. */
+  onOpenChanges?: () => void;
+  /** Takes back the files a reply changed. Must keep its identity between renders. */
+  onUndoChanges?: (messageId: string) => Promise<RunUndoResult>;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -451,6 +500,9 @@ export const MessageBubble = memo(function MessageBubble({
   onEdit,
   notes,
   onUndoMemory,
+  onContinue,
+  onOpenChanges,
+  onUndoChanges,
 }: MessageBubbleProps) {
   if (message.role === "user") return <UserMessage message={message} onEdit={onEdit} />;
   return (
@@ -459,7 +511,10 @@ export const MessageBubble = memo(function MessageBubble({
       message={message}
       modelName={modelName}
       notes={notes}
+      onContinue={onContinue}
+      onOpenChanges={onOpenChanges}
       onRegenerate={onRegenerate}
+      onUndoChanges={onUndoChanges}
       onUndoMemory={onUndoMemory}
     />
   );
@@ -537,30 +592,7 @@ export function StreamingBubble({
       )}
       {hasPlan && <PlanChecklist live steps={stream.planSteps} />}
       {hasHelpers && <SubagentCard live subagents={stream.subagents} />}
-      {hasTools && (
-        <ul aria-label="Local tool activity" className="mb-3 flex flex-col gap-1">
-          {stream.toolEvents.map((tool) => (
-            <li
-              className="flex items-center gap-2 text-muted-foreground text-xs leading-5"
-              key={tool.id}
-            >
-              {tool.status === "running" ? (
-                <Spinner size="xs" />
-              ) : tool.status === "done" ? (
-                <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-success-foreground" strokeWidth={2.25} />
-              ) : (
-                <AlertCircleIcon aria-hidden="true" className="size-3.5 shrink-0 text-warning-foreground" />
-              )}
-              <span className="font-medium text-foreground/85">{tool.label}</span>
-              {(tool.summary || tool.detail) && (
-                <span className="min-w-0 truncate text-secondary-label">
-                  {tool.summary || tool.detail}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
+      {hasTools && <ActivityLine live steps={stream.toolEvents} />}
       {(stream.images.length > 0 || painting) && (
         <div className={cn("flex flex-col items-start gap-3", hasContent && "mb-4")}>
           {stream.images.map((image) => (

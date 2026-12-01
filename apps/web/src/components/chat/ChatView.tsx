@@ -18,7 +18,7 @@ import {
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
-import type { ApprovalDecision, ChatSession, MemoryEvent } from "~/lib/chatStore";
+import type { ApprovalDecision, ChatSession, MemoryEvent, RunUndoResult } from "~/lib/chatStore";
 import {
   answerClarification,
   isLocalMessage,
@@ -26,6 +26,7 @@ import {
   sendQueued,
   takeQueued,
   undoMemoryUpdate,
+  undoRunChanges,
 } from "~/lib/chatStore";
 import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { findModel, isAutoModel, modelLabel } from "~/lib/models";
@@ -35,7 +36,7 @@ import { cn } from "~/lib/utils";
 import { ClarifyCard } from "./ClarifyCard";
 import { Composer, type ComposerHandle, type SendOptions } from "./Composer";
 import { MessageBubble, StreamingBubble } from "./MessageBubble";
-import { MemoryChips } from "./TurnActivity";
+import { MemoryChips, RunStatusLine } from "./TurnActivity";
 
 // ───────────────────────────────── Empty state ─────────────────────────────────
 
@@ -328,6 +329,8 @@ export interface ChatViewProps {
   onRetryFailed: () => void;
   onStop: () => void;
   onRetryLoad: () => void;
+  /** Shows the folder's changes in the side panel, from the receipt under a reply. */
+  onOpenChanges?: () => void;
 }
 
 export function ChatView({
@@ -347,6 +350,7 @@ export function ChatView({
   onRetryFailed,
   onStop,
   onRetryLoad,
+  onOpenChanges,
 }: ChatViewProps) {
   const { messages, stream } = session;
   const composer = useRef<ComposerHandle>(null);
@@ -408,6 +412,23 @@ export function ChatView({
             if (result === "conflict") showToast("That memory has changed since, so it was left as it is.");
           })
         : Promise.resolve(),
+    [conversationId],
+  );
+
+  // Stable, so the finished replies stay memoised. Reads the newest `onSend` through a ref.
+  const sendRef = useRef(onSend);
+  useLayoutEffect(() => {
+    sendRef.current = onSend;
+  });
+  const carryOn = useCallback((prompt: string) => {
+    void sendRef.current(prompt, []);
+  }, []);
+
+  const undoChanges = useCallback(
+    (messageId: string): Promise<RunUndoResult> =>
+      conversationId
+        ? undoRunChanges(conversationId, messageId)
+        : Promise.resolve({ restored: 0, unavailable: 0, failed: 0 }),
     [conversationId],
   );
 
@@ -511,9 +532,26 @@ export function ChatView({
                           : undefined
                       }
                       onUndoMemory={message.role === "assistant" ? undoMemory : undefined}
+                      onContinue={
+                        message === lastMessage && message.role === "assistant" && !streaming && historyReady
+                          ? carryOn
+                          : undefined
+                      }
+                      onOpenChanges={message.role === "assistant" ? onOpenChanges : undefined}
+                      onUndoChanges={message.role === "assistant" ? undoChanges : undefined}
                     />
                   </li>
                 ))}
+                {/* The latest turn ended with nothing saved, so it is told under the last question. */}
+                {session.orphanRun && !stream && (
+                  <li className="animate-fade">
+                    <RunStatusLine
+                      onAction={historyReady && selectedModel ? carryOn : undefined}
+                      status={session.orphanRun.status === "paused" ? "paused" : "interrupted"}
+                      steps={session.orphanRun.toolCount}
+                    />
+                  </li>
+                )}
                 {stream && (
                   <li className="animate-message [animation-delay:70ms]">
                     <StreamingBubble
