@@ -355,6 +355,31 @@ describe("niceScale", () => {
   it("zooms in when asked not to start from zero", () => {
     expect(niceScale(98, 102, 5, false).ticks).toEqual([98, 99, 100, 101, 102]);
   });
+
+  it("gives every tick its own label when the values sit in a narrow band", () => {
+    expect(formatTicks(niceScale(1.0812, 1.0871, 5, false))).toEqual(["1.08", "1.082", "1.084", "1.086", "1.088"]);
+    expect(formatTicks(niceScale(12310, 12360, 5, false))).toEqual([
+      "12,310", "12,320", "12,330", "12,340", "12,350", "12,360",
+    ]);
+    // Short labels stay short where they already differ.
+    expect(formatTicks(niceScale(12_000, 48_000))).toEqual(["0", "10K", "20K", "30K", "40K", "50K"]);
+
+    for (const values of [
+      [1.0812, 1.0835, 1.0841, 1.0859, 1.0871],
+      [12310, 12322, 12341, 12338, 12360],
+      [97250, 97310, 97400, 97380, 97480],
+      [151.23, 151.31, 151.4, 151.36, 151.48],
+    ]) {
+      const spec = must(JSON.stringify({ type: "line", labels: ["Mon", "Tue", "Wed", "Thu", "Fri"], series: [{ name: "S", values }] }));
+      const layout = layoutCartesian(spec, 640, 300);
+      const labels = layout.ticks.map((tick) => tick.label);
+      expect(new Set(labels).size).toBe(labels.length);
+      // The wider labels still fit beside the plot.
+      const widest = Math.max(...labels.map((label) => textWidth(label, 11, true)));
+      expect(layout.plot.left).toBeGreaterThanOrEqual(widest);
+      expect(renderStandaloneChart(spec, PALETTE)).not.toMatch(/NaN|Infinity|undefined/);
+    }
+  });
 });
 
 // ─────────────────────────────────── Drawing ───────────────────────────────────

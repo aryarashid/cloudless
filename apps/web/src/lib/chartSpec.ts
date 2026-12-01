@@ -543,7 +543,9 @@ export function niceScale(dataMin: number, dataMax: number, target = 5, includeZ
 
 /** Axis labels at one precision, so 0, 0.5, 1 does not turn into 0, 0.5, 1.0. */
 export function formatTicks(scale: AxisScale): string[] {
-  return scale.ticks.map((tick) => formatCompact(tick));
+  const compact = scale.ticks.map((tick) => formatCompact(tick));
+  // A close-up axis can round two ticks to the same short label. Then each is written out in full.
+  return new Set(compact).size === compact.length ? compact : scale.ticks.map((tick) => formatValue(tick));
 }
 
 // ─────────────────────────────────── Normalising ───────────────────────────────────
