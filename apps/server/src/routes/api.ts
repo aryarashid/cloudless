@@ -1977,7 +1977,9 @@ export function createApiServer({
       conversationRuns.delete(id);
       if (!signal.aborted && !result.aborted && result.content.trim() && firstExchange && conversation.title === "New chat") {
         // Never overwrite a title the user changed, including while inference was running.
-        const prompt = userMessage.content.trim() || userMessage.attachments?.map((file) => file.name).join(", ") || "";
+        // The chat is named after its first question, also when that turn's reply was cut off.
+        const firstQuestion = savedMessages.find((item) => item.role === "user") ?? userMessage;
+        const prompt = firstQuestion.content.trim() || firstQuestion.attachments?.map((file) => file.name).join(", ") || "";
         let title: string | null = null;
         try {
           title = await useRuntime(

@@ -537,6 +537,31 @@ describe("v2.3 run budget and endings", () => {
     expect(engine.stream.mock.calls.at(-1)![0].modelId).toBe("fixture-smart");
   });
 
+  it("titles a chat from its first question when the first reply was cut off", async () => {
+    await startApi(async (options, emit) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      if (typeof asked === "string" && asked.startsWith("Continue")) {
+        emit({ type: "content", delta: "Here it is." });
+        return answer("Here it is.");
+      }
+      // The first turn is stopped before the model writes anything.
+      await new Promise<void>((resolve) => {
+        if (options.signal?.aborted) resolve();
+        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { ...answer(""), aborted: true };
+    });
+    const chat = db.createConversation(modelId);
+    await streamChat(await send(chat.id, "Write a long story about a lighthouse"), async (event) => {
+      if (event.type === "model_ready") await json(`/api/conversations/${chat.id}/stop`, "POST");
+    });
+    expect(db.getConversation(chat.id)?.title).toBe("New chat");
+
+    const events = await streamChat(await send(chat.id, "Continue where you left off."));
+    expect(events.find((event) => event.type === "title_updated")).toMatchObject({ title: "Write a long story about a lighthouse" });
+    expect(db.getConversation(chat.id)?.title).toBe("Write a long story about a lighthouse");
+  });
+
   it("R4-S9: keeps the work so far after more picture turns than the activity list holds", async () => {
     const engine = await startApi((options, _emit, index) => options.tools
       ? callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`)
