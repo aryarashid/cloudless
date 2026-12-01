@@ -42,7 +42,7 @@ import {
   autoAllowedPathArguments, BLOCKED_WORDS, classifyCheckKind, isAutoAllowedReadOnlyCommand,
 } from "./commandPolicy.js";
 import {
-  DEFAULT_READ_LINES, MAX_READ_LINES, sliceNumberedLines, splitLines, type OutputStore,
+  DEFAULT_READ_LINES, MAX_READ_LINES, READ_BUDGET_BYTES, sliceNumberedLines, splitLines, type OutputStore,
 } from "./outputStore.js";
 import { BROWSER_TOOL_NAMES, DEVICE_TOOL_NAMES, toolNamesForSurface } from "./surfaces.js";
 
@@ -4232,6 +4232,10 @@ async function executeAgentToolInner(
           files = [scope];
         }
         const matches: string[] = [];
+        // The matches shown stop at a byte budget, like a file read, so the result stays under the
+        // tool result cap and is always a list. The rest are counted in `more`.
+        let matchBytes = 0;
+        let matchesFull = false;
         let total = 0;
         let searched = 0;
         // Files in scope that could not be searched. The ones that are too large are named (up to three).
@@ -4262,9 +4266,17 @@ async function executeAgentToolInner(
             const lines = redactLines(content).lines.map(displayLine);
             for (const line of matcher.lines(lines)) {
               total++;
-              if (matches.length >= maxResults) continue;
+              if (matches.length >= maxResults || matchesFull) continue;
               const text = lines[line]!.trim();
-              matches.push(`${file}:${line + 1}: ${text.length > SEARCH_LINE_CHARS ? `${headChars(text, SEARCH_LINE_CHARS)}...` : text}`);
+              const match = `${file}:${line + 1}: ${text.length > SEARCH_LINE_CHARS ? `${headChars(text, SEARCH_LINE_CHARS)}...` : text}`;
+              // Counted as it is sent: quotes, backslashes and control characters grow in JSON.
+              const cost = Buffer.byteLength(JSON.stringify(match), "utf8") + 1;
+              if (matches.length && matchBytes + cost > READ_BUDGET_BYTES) {
+                matchesFull = true;
+                continue;
+              }
+              matches.push(match);
+              matchBytes += cost;
             }
           }
         } catch (error) {

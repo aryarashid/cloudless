@@ -996,6 +996,27 @@ describe("tool result cap", () => {
     expect(Buffer.byteLength(small)).toBeLessThanOrEqual(512);
     expect(JSON.parse(small).truncated).toBe(true);
   });
+
+  it.each([
+    ["long lines", `needle ${"a".repeat(220)}`],
+    ["long lines of quotes and backslashes", `needle ${"\"\\".repeat(110)}`],
+    ["long lines of non-ASCII text", `needle ${"é漢".repeat(110)}`],
+  ])("keeps a search with many results a normal match list: %s", async (_name, line) => {
+    const dir = makeTmpDir();
+    writeFiles(dir, { "many.txt": `${Array.from({ length: 150 }, () => line).join("\n")}\n` });
+    const result = await runTool(contextFor(dir), "workspace_search", { query: "needle", maxResults: 150 });
+    expect(Buffer.byteLength(result.content)).toBeLessThanOrEqual(16 * 1024);
+    expect(result.json.truncated).toBeUndefined();
+    const matches = result.json.matches as string[];
+    expect(Array.isArray(matches)).toBe(true);
+    expect(result.json.total).toBe(150);
+    expect(matches.length).toBeGreaterThan(10);
+    // The matches shown are the first ones, in order, and the rest are counted.
+    expect(matches.map((match) => match.split(":")[1])).toEqual(matches.map((_, index) => String(index + 1)));
+    expect(result.json.more).toBe(150 - matches.length);
+    expect(result.json.more).toBeGreaterThan(0);
+    expect(String(result.json.note)).toContain(`${150 - matches.length} more matches are not shown.`);
+  });
 });
 
 /* ------------------------------------------------------------------------ */
