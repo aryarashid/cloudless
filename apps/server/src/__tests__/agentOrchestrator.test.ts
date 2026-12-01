@@ -45,7 +45,7 @@ afterEach(() => {
 });
 
 function result(content: string, extra: Partial<StreamCompletionResult> = {}): StreamCompletionResult {
-  return { content, reasoning: null, reasoningDurationMs: null, tokensPerSecond: 30, aborted: false, finishReason: "stop", ...extra };
+  return { engine: "llama", loadMs: null, promptTokensPerSecond: null, content, reasoning: null, reasoningDurationMs: null, tokensPerSecond: 30, aborted: false, finishReason: "stop", ...extra };
 }
 
 /* ------------------------------------------------------------------------ */

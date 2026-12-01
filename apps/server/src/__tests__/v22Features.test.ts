@@ -140,6 +140,7 @@ describe("v2.2 smarter prompt & 3D routing", () => {
 describe("v2.2 vision routing & automatic MLX optimization", () => {
   function createStubs() {
     const llamaStream = vi.fn<ILlamaRuntime["streamChatCompletion"]>(async () => ({
+      engine: "llama", loadMs: null, promptTokensPerSecond: null,
       content: "I see a red square.",
       reasoning: null,
       reasoningDurationMs: null,
@@ -147,6 +148,7 @@ describe("v2.2 vision routing & automatic MLX optimization", () => {
       aborted: false,
     }));
     const mlxStream = vi.fn<MlxEngine["streamChatCompletion"]>(async () => ({
+      engine: "mlx", loadMs: null, promptTokensPerSecond: null,
       content: "MLX text reply.",
       reasoning: null,
       reasoningDurationMs: null,

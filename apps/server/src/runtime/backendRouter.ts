@@ -57,8 +57,11 @@ const BACKEND_LABELS: Record<GpuBackend, string> = {
   cpu: "CPU",
 };
 
-function abortedResult(): StreamCompletionResult {
-  return { content: "", reasoning: null, reasoningDurationMs: null, tokensPerSecond: null, aborted: true };
+function abortedResult(engine: StreamCompletionResult["engine"]): StreamCompletionResult {
+  return {
+    engine, loadMs: null, promptTokensPerSecond: null,
+    content: "", reasoning: null, reasoningDurationMs: null, tokensPerSecond: null, aborted: true,
+  };
 }
 
 function messageOf(error: unknown): string {
@@ -245,9 +248,11 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     onChunk: (chunk: StreamChunk) => void,
   ): Promise<StreamCompletionResult> {
     const epoch = this.stopEpoch;
-    if (options.signal?.aborted) return abortedResult();
+    const needsVision = Boolean(options.mmprojPath) || messagesHaveImages(options.messages);
+    const selectedEngine = () => !needsVision && this.shouldUseMlx(options.modelId) ? "mlx" : "llama";
+    if (options.signal?.aborted) return abortedResult(selectedEngine());
     await this.ensureDetected();
-    if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
+    if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult(selectedEngine());
 
     // Fire loading/ready once, even when a failed MLX load hands over to llama.cpp.
     let loadingSent = false;
@@ -267,12 +272,11 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     };
 
     // Vision turns require llama.cpp with `--mmproj`; mlx_lm.server is text-only.
-    const needsVision = Boolean(options.mmprojPath) || messagesHaveImages(options.messages);
     if (!needsVision && this.shouldUseMlx(options.modelId)) {
       let streamed = false;
       try {
         await this.releaseLlama();
-        if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
+        if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult("mlx");
         // MLX calls onModelReady only after its load succeeds, so a failed load never reports ready.
         const result = await this.mlx.streamChatCompletion(routed, (chunk) => {
           streamed = true;
@@ -285,15 +289,15 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
         // A reply already under way can't be replayed through another engine, and a watchdog stall
         // already restarted MLX so surface its recovery message instead of failing over.
         if (streamed || error instanceof InferenceStallError) throw error;
-        if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
+        if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult("mlx");
         this.noteMlxFailure(options.modelId, error);
         await this.mlx.stop().catch(() => undefined);
-        if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
+        if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult("mlx");
       }
     }
 
     await this.releaseMlx();
-    if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult();
+    if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult("llama");
     const result = await this.llama.streamChatCompletion(routed, onChunk);
     this.lastEngine = "llama";
     this.emitAcceleration();

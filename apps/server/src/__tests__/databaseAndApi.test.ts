@@ -42,6 +42,7 @@ const text = { prompt: "What is two plus two?", reasoning: "Add two twice.", ans
 const completion = {
   content: text.answer, reasoning: text.reasoning, reasoningDurationMs: 8, tokensPerSecond: 12, aborted: false,
 };
+const engineCompletion = { ...completion, engine: "llama" as const, loadMs: null, promptTokensPerSecond: null };
 
 function fakeEngine(dataDir: string) {
   const model: ModelState = {
@@ -64,7 +65,7 @@ function fakeEngine(dataDir: string) {
     emit({ type: "reasoning", delta: text.reasoning });
     emit({ type: "content", delta: "It is " });
     emit({ type: "content", delta: "four." });
-    return completion;
+    return engineCompletion;
   });
   const runtime: ILlamaRuntime = Object.assign(new EventEmitter(), {
     detectRuntime: async () => runtimeInfo, ensureRuntime: async () => runtimePath,
@@ -287,7 +288,7 @@ describe("local HTTP API", () => {
       emit({ type: "content", delta: "Partial" });
       lifecycle.emit("started");
       if (!signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
-      return { ...completion, reasoning: null, content: "Partial", aborted: true };
+      return { ...engineCompletion, reasoning: null, content: "Partial", aborted: true };
     });
     const conversation = db.createConversation(modelId);
     const route = `/api/conversations/${conversation.id}`;
@@ -1051,6 +1052,7 @@ describe("v3 HTTP contracts", () => {
 
     // An empty aborted reply (stopped before first token) must not persist a blank assistant row.
     engine.stream.mockImplementationOnce(async () => ({
+      engine: "llama", loadMs: null, promptTokensPerSecond: null,
       content: "",
       reasoning: null,
       reasoningDurationMs: null,
@@ -1095,6 +1097,7 @@ describe("v3 HTTP contracts", () => {
     db.updateSettings({ localApiEnabled: true });
 
     engine.stream.mockImplementationOnce(async () => ({
+      engine: "llama", loadMs: null, promptTokensPerSecond: null,
       content: "Cut off at max tokens",
       reasoning: null,
       reasoningDurationMs: null,
@@ -1112,6 +1115,7 @@ describe("v3 HTTP contracts", () => {
     engine.stream.mockImplementationOnce(async (_req, emit) => {
       emit({ type: "content", delta: "Cut off" });
       return {
+        engine: "llama", loadMs: null, promptTokensPerSecond: null,
         content: "Cut off",
         reasoning: null,
         reasoningDurationMs: null,
@@ -1135,6 +1139,7 @@ describe("v3 HTTP contracts", () => {
     await startApi(engine);
     db.updateSettings({ localApiEnabled: true });
     engine.stream.mockImplementationOnce(async () => ({
+      engine: "llama", loadMs: null, promptTokensPerSecond: null,
       content: "halfway",
       reasoning: null,
       reasoningDurationMs: null,
@@ -1149,6 +1154,7 @@ describe("v3 HTTP contracts", () => {
     expect((await nonStream.json()).error.message).toMatch(/ended unexpectedly/i);
 
     engine.stream.mockImplementationOnce(async () => ({
+      engine: "llama", loadMs: null, promptTokensPerSecond: null,
       content: "halfway",
       reasoning: null,
       reasoningDurationMs: null,
@@ -1225,7 +1231,7 @@ describe("Round 2 hardening", () => {
       options.onModelReady?.();
       await new Promise((resolve) => setTimeout(resolve, 150));
       emit({ type: "content", delta: "ok" });
-      return { ...completion, content: "ok" };
+      return { ...engineCompletion, content: "ok" };
     });
     await startApi(engine);
     const chat = db.createConversation(modelId);
