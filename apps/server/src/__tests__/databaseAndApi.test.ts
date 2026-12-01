@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, truncate, utimes,
 import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { ModelManager } from "../models/manager.js";
+import { ModelBusyError, ModelManager } from "../models/manager.js";
 import { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
 import { ImageRuntime } from "../runtime/imageRuntime.js";
 import { StorageManager } from "../storage/storageManager.js";
@@ -228,6 +228,14 @@ async function collectServerEvents(response: Response, events: ServerEvent[], si
 }
 
 describe("local HTTP API", () => {
+  it("returns a retryable conflict when a model download overlaps deletion", async () => {
+    const engine = await startApi();
+    vi.spyOn(engine.modelManager, "startDownload").mockRejectedValue(new ModelBusyError("The model is being removed. Try again when it finishes."));
+    const response = await request(`/api/models/${modelId}/download`, "POST", {});
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "The model is being removed. Try again when it finishes." });
+  });
+
   it("exposes health, hardware, setup and model state", async () => {
     const engine = await startApi();
     expect(await json("/api/health")).toMatchObject({ ok: true, readyForChat: true, activeModelId: modelId });
