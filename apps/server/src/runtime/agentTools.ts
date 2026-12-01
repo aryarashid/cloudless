@@ -4501,7 +4501,13 @@ async function executeAgentToolInner(
         const command = str("command").trim();
         if (!command) throw new Error("Command cannot be empty.");
         if (command.length > MAX_COMMAND_CHARS) throw new Error("Command is too long.");
-        assertCommandAllowed(command);
+        try {
+          assertCommandAllowed(command);
+        } catch (error) {
+          // The model gets the whole reason. The activity row shows its first sentence, not a cut one.
+          const reason = error instanceof Error ? error.message : "That command is blocked for safety.";
+          return failed(reason.includes(". ") ? reason.slice(0, reason.indexOf(". ") + 1) : reason, reason);
+        }
         const purpose = cleanPurpose(str("purpose"));
         const timeoutSeconds = Math.min(
           TOOL_COMMAND_MAX_TIMEOUT_S,

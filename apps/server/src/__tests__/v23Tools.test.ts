@@ -489,6 +489,9 @@ describe.skipIf(process.platform === "win32")("workspace_run_command", () => {
       expect(error, command).toMatch(/^That command is blocked for safety because it (?:contains|runs) "[a-z=/ -]+"\. /);
       expect(error, command).toMatch(/in their own terminal\.$/);
       expect(result.content, command).not.toContain(FAKE_KEY);
+      // The activity row shows the first sentence whole, never a sentence cut in the middle.
+      expect(result.summary, command).toBe(error.slice(0, error.indexOf(". ") + 1));
+      expect(result.summary.length, command).toBeLessThanOrEqual(80);
       return error;
     };
     // The word is only mentioned, in a file name or a message: the refusal names it and the way out.
