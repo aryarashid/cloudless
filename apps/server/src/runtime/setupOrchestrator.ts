@@ -297,7 +297,9 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
         this.backgroundModelId = id;
         this.update({ backgroundDownloadsActive: true, detail: backgroundDetail(next) });
         const generation = this.pauseGeneration;
-        const outcome = await this.downloadAndWait(id);
+        // These downloads never remove a model to fit. Removing one recommended model for the
+        // next would only have this pass fetch it again, without end.
+        const outcome = await this.downloadAndWait(id, false);
         if (outcome === "installed") continue;
         // Stopped by our own pause (possibly already resumed): the loop top decides.
         if (outcome === "cancelled" && generation !== this.pauseGeneration) continue;
@@ -348,7 +350,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
   }
 
   /** Starts a download and resolves once it lands, fails or is cancelled. */
-  private downloadAndWait(modelId: string): Promise<DownloadOutcome> {
+  private downloadAndWait(modelId: string, makeRoom = true): Promise<DownloadOutcome> {
     return new Promise<DownloadOutcome>((resolve) => {
       let started = false;
       const settle = (outcome: DownloadOutcome) => {
@@ -375,7 +377,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
         return;
       }
       this.modelManager
-        .startDownload(modelId)
+        .startDownload(modelId, { makeRoom })
         .then((state) => {
           started = true;
           // It may have finished (or already been installed) before we listened.

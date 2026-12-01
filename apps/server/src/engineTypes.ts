@@ -111,7 +111,8 @@ export interface IModelManager extends EventEmitter {
   /** Picks the recommended models again after the storage limit changed. */
   refreshRecommendation?(): void;
   getInstalledModels(): ModelState[];
-  startDownload(modelId: string): Promise<ModelState>;
+  /** `makeRoom: false` never removes another model to fit this one. Setup's background downloads use it. */
+  startDownload(modelId: string, options?: { makeRoom?: boolean }): Promise<ModelState>;
   pauseDownload?(modelId: string): void;
   cancelDownload(modelId: string): void;
   deleteModel(modelId: string): Promise<void>;

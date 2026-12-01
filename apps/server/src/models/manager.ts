@@ -29,6 +29,8 @@ interface ActiveDownload {
   stopMode: StopMode | null;
   /** Set when Download/Resume is pressed while a pause is still winding down. */
   restartAfter: boolean;
+  /** False for setup's background downloads: they never remove a model to fit. */
+  makeRoom: boolean;
   promise: Promise<void>;
 }
 
@@ -326,13 +328,12 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
   /**
    * Models auto-clean must keep while `state` downloads: the model itself and whatever is in use.
-   * A recommended download also keeps the other recommended models. Setup would only fetch
-   * them again, removing this one to fit, without end.
+   * Every other model can go, longest unused first, recommended or not.
    */
   private modelsKeptFor(state: ModelState): Set<string> {
     const kept = new Set<string>([state.definition.id]);
     for (const m of this.states.values()) {
-      if (m.isActive || m.isLoading || (state.recommended && m.recommended)) kept.add(m.definition.id);
+      if (m.isActive || m.isLoading) kept.add(m.definition.id);
     }
     return kept;
   }
@@ -600,8 +601,11 @@ export class ModelManager extends EventEmitter implements IModelManager {
    * Starts (or resumes from the `.part` file) a download and resolves as soon
    * as it is under way. Listen for `model_update` to follow it to `installed`
    * or `error`. Calling it again while a download runs is a no-op.
+   *
+   * `makeRoom: false` is for setup's background downloads. They never remove a model to fit,
+   * or setup would delete one recommended model for the next and fetch it again without end.
    */
-  async startDownload(modelId: string): Promise<ModelState> {
+  async startDownload(modelId: string, options: { makeRoom?: boolean } = {}): Promise<ModelState> {
     const state = this.states.get(modelId);
     if (!state) throw new Error(`Unknown model: ${modelId}`);
     if (!this.initialized) await this.initialize();
@@ -619,6 +623,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
       controller: new AbortController(),
       stopMode: null,
       restartAfter: false,
+      makeRoom: options.makeRoom !== false,
       promise: Promise.resolve(),
     };
     this.downloads.set(modelId, download);
@@ -643,7 +648,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         if (this.downloads.get(modelId) === download) this.downloads.delete(modelId);
         this.update(state, terminal);
         if (download.restartAfter && state.status !== "installed") {
-          void this.startDownload(modelId).catch(() => undefined);
+          void this.startDownload(modelId, { makeRoom: download.makeRoom }).catch(() => undefined);
         }
       });
     return { ...state };
@@ -751,7 +756,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     for (;;) {
       if (signal.aborted) return this.stoppedPatch(state, download);
       try {
-        const finalPath = await this.downloadOnce(state, signal);
+        const finalPath = await this.downloadOnce(state, signal, download.makeRoom);
         return {
           status: "installed",
           localPath: finalPath,
@@ -814,7 +819,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
   }
 
   /** One HTTP attempt. Resolves with the installed file path. */
-  private async downloadOnce(state: ModelState, signal: AbortSignal): Promise<string> {
+  private async downloadOnce(state: ModelState, signal: AbortSignal, makeRoom = true): Promise<string> {
     const { definition } = state;
     const partPath = this.partPath(definition);
     const finalPath = this.finalPath(definition);
@@ -839,6 +844,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
         const space = await this.storageManager.ensureSpaceForDownload(needed, {
           protectedModelIds: this.modelsKeptFor(state),
           reservationId,
+          // Left unset, the person's auto-clean setting decides.
+          ...(makeRoom ? {} : { autoCleanupEnabled: false }),
         });
         if (!space.ok) {
           throw new FatalDownloadError(

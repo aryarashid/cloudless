@@ -582,6 +582,7 @@ it("pauses background downloads over HTTP, broadcasts durable bytes, resumes by 
     return Promise.resolve(new Response(body, { status: range ? 206 : 200, headers }));
   });
   const setup = new SetupOrchestrator(hardware, manager, engine.runtime);
+  const started = vi.spyOn(manager, "startDownload");
   const stop = new AbortController();
   let readEvents: Promise<void> | undefined;
   try {
@@ -591,6 +592,8 @@ it("pauses background downloads over HTTP, broadcasts durable bytes, resumes by 
     readEvents = collectServerEvents(response, events, stop.signal);
     await json("/api/setup/start", "POST", {});
     await vi.waitFor(async () => expect(await readFile(part)).toEqual(chunk));
+    // A download setup starts in the background never removes a model to make room.
+    expect(started.mock.calls).toEqual([[next.id, { makeRoom: false }]]);
     const paused = await json("/api/setup/pause", "POST");
     expect(paused).toMatchObject({ backgroundDownloadsPaused: true, backgroundDownloadsActive: false });
     await vi.waitFor(() => {

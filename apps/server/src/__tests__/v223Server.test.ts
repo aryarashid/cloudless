@@ -168,29 +168,34 @@ describe("recommended models and the storage limit", () => {
     expect(recommendedIds(broken)).toEqual(STANDARD_TRIO);
   });
 
-  it("never removes one recommended model to make room for another", async () => {
+  it("removes no model for a download setup starts in the background, and keeps only the download itself otherwise", async () => {
     const paths = await fixturePaths();
     for (const id of ["qwen3.5-2b", "gemma4-e4b"]) await installModelFile(paths.modelsDir, id);
     const manager = new ModelManager(paths, machine(60));
     await manager.initialize();
     expect(recommendedIds(manager)).toEqual(STANDARD_TRIO);
-    // The limit refuses every download here. What matters is which models auto-clean was told to keep.
-    const kept = new Map<string, string[]>();
+    // The limit refuses every download here. What matters is what each space check was asked to do.
+    const asked: Array<{ kept: string[]; autoCleanupEnabled: boolean | undefined }> = [];
     manager.setStorageManager({
       ensureSpaceForDownload: async (_bytes, options) => {
-        if (options?.reservationId?.startsWith("chat:")) kept.set(options.reservationId, [...(options.protectedModelIds ?? [])].sort());
+        asked.push({ kept: [...(options?.protectedModelIds ?? [])].sort(), autoCleanupEnabled: options?.autoCleanupEnabled });
         return { ok: false, freedBytes: 0, message: "Over the storage limit." };
       },
       reserveDownloadBytes: vi.fn(), releaseDownloadBytes: vi.fn(),
     });
-    // Setup downloading the third recommended model must not delete the first two, or it would fetch them again without end.
-    await manager.startDownload("qwen3.5-9b");
-    await vi.waitFor(() => expect(manager.getModel("qwen3.5-9b")?.status).toBe("error"));
-    expect(kept.get("chat:qwen3.5-9b")).toEqual([...STANDARD_TRIO].sort());
-    // A model the person picked themselves may still take the place of an idle one.
-    await manager.startDownload("gpt-oss-20b");
-    await vi.waitFor(() => expect(manager.getModel("gpt-oss-20b")?.status).toBe("error"));
-    expect(kept.get("chat:gpt-oss-20b")).toEqual(["gpt-oss-20b"]);
+    const refused = async (id: string, options?: { makeRoom?: boolean }) => {
+      asked.length = 0;
+      await manager.startDownload(id, options);
+      await vi.waitFor(() => expect(manager.getModel(id)?.status).toBe("error"));
+      return asked;
+    };
+    // Setup's background download turns auto-clean off for its space check, so it cannot delete the first
+    // two recommended models and then fetch them again without end.
+    expect(await refused("qwen3.5-9b", { makeRoom: false })).toEqual([{ kept: ["qwen3.5-9b"], autoCleanupEnabled: false }]);
+    // The same recommended model started by the person follows the saved setting, and only it is kept.
+    expect(await refused("qwen3.5-9b")).toEqual([{ kept: ["qwen3.5-9b"], autoCleanupEnabled: undefined }]);
+    // So does a model that is not recommended.
+    expect(await refused("gpt-oss-20b")).toEqual([{ kept: ["gpt-oss-20b"], autoCleanupEnabled: undefined }]);
   });
 
   it("picks again when the storage limit is changed in Settings", async () => {
