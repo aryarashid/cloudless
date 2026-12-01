@@ -481,15 +481,18 @@ private fun MessageRow(
                 }
             }
 
-            if (!isStreaming && message.content.isNotBlank()) {
+            val actions = replyActions(message.content, isLastAssistant, isStreaming)
+            if (actions.any) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(
-                        Icons.Outlined.ContentCopy,
-                        contentDescription = "Copy reply",
-                        tint = palette.inkMuted,
-                        modifier = Modifier.size(16.dp).clickable { clipboard.setText(AnnotatedString(message.content)) }
-                    )
-                    if (isLastAssistant) {
+                    if (actions.copy) {
+                        Icon(
+                            Icons.Outlined.ContentCopy,
+                            contentDescription = "Copy reply",
+                            tint = palette.inkMuted,
+                            modifier = Modifier.size(16.dp).clickable { clipboard.setText(AnnotatedString(message.content)) }
+                        )
+                    }
+                    if (actions.regenerate) {
                         Icon(
                             Icons.Outlined.Refresh,
                             contentDescription = "Regenerate reply",
@@ -508,6 +511,17 @@ private fun MessageRow(
         }
     }
 }
+
+internal data class ReplyActions(val copy: Boolean, val regenerate: Boolean) {
+    val any: Boolean get() = copy || regenerate
+}
+
+/**
+ * The actions under a reply once it has stopped. A reply with no answer text, such as one stopped
+ * while the model was still thinking, has nothing to copy but can still be tried again.
+ */
+internal fun replyActions(content: String, isLastAssistant: Boolean, isStreaming: Boolean): ReplyActions =
+    ReplyActions(copy = !isStreaming && content.isNotBlank(), regenerate = !isStreaming && isLastAssistant)
 
 @Composable
 private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {

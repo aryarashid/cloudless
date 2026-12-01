@@ -15,6 +15,8 @@ import ai.cloudless.android.models.ModelRole
 import ai.cloudless.android.models.PromptRouter
 import ai.cloudless.android.models.ThinkParser
 import ai.cloudless.android.storage.ChatStore
+import ai.cloudless.android.ui.ReplyActions
+import ai.cloudless.android.ui.replyActions
 import ai.cloudless.android.ui.computeDonutSlices
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -304,6 +306,40 @@ class CloudlessAndroidTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun emptyReplyLeftByAKilledAppIsDroppedOnLoad() {
+        val dir = Files.createTempDirectory("cloudless-placeholder-test").toFile()
+        try {
+            val store = ChatStore(dir)
+            val question = ChatMessage(role = MessageRole.USER, content = "Plan a trip")
+            val placeholder = ChatMessage(role = MessageRole.ASSISTANT, content = "", modelLabel = "Mini")
+            val thinkingOnly = ChatMessage(role = MessageRole.ASSISTANT, content = "", reasoning = "Working")
+            val emptyQuestion = ChatMessage(role = MessageRole.USER, content = "")
+            store.saveConversations(
+                listOf(
+                    Conversation(title = "Trip", messages = listOf(question, placeholder)),
+                    Conversation(title = "Kept", messages = listOf(question, thinkingOnly, emptyQuestion))
+                )
+            )
+            val loaded = store.loadConversations()
+            assertEquals(listOf(question.id), loaded[0].messages.map { it.id })
+            // A reply that only got as far as thinking is kept, and so is anything the user sent.
+            assertEquals(listOf(question.id, thinkingOnly.id, emptyQuestion.id), loaded[1].messages.map { it.id })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun replyActionsOfferRegenerateOnAReplyWithNoAnswerText() {
+        // Stopped while thinking: nothing to copy, but the reply can be tried again.
+        assertEquals(ReplyActions(copy = false, regenerate = true), replyActions(content = "", isLastAssistant = true, isStreaming = false))
+        assertEquals(ReplyActions(copy = true, regenerate = true), replyActions(content = "Hi", isLastAssistant = true, isStreaming = false))
+        assertEquals(ReplyActions(copy = true, regenerate = false), replyActions(content = "Hi", isLastAssistant = false, isStreaming = false))
+        assertFalse(replyActions(content = "  ", isLastAssistant = false, isStreaming = false).any)
+        assertFalse(replyActions(content = "Hi", isLastAssistant = true, isStreaming = true).any)
     }
 
     @Test
