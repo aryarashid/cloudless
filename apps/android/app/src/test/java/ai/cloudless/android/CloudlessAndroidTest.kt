@@ -171,6 +171,11 @@ class CloudlessAndroidTest {
         assertEquals("0", series.tableValue(1))
         assertEquals("–", series.tableValue(2))
         assertNull(CloudlessChartParser.parseSpec(raw.replace("1234.567", "null")))
+        // Large and tiny values are written out in full, never as 1.25E7.
+        val wide = CloudlessChartParser.parseSpec("""{"title":"A","series":[{"name":"A","values":[12500000,0.0005,-9800000]}]}""")!!.series.single()
+        assertEquals("12500000", wide.tableValue(0))
+        assertEquals("0.0005", wide.tableValue(1))
+        assertEquals("-9800000", wide.tableValue(2))
     }
 
     @Test

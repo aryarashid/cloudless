@@ -264,7 +264,8 @@ data class Conversation(
 data class CloudlessChartSeries(val name: String, val values: List<Double>) {
     fun tableValue(index: Int): String {
         val value = values.getOrNull(index)?.takeIf { it.isFinite() } ?: return "–"
-        return value.toString().removeSuffix(".0")
+        // Double.toString switches to exponent form at 1e7 and below 1e-3, so go through a plain decimal.
+        return java.math.BigDecimal(value.toString()).stripTrailingZeros().toPlainString()
     }
 }
 
