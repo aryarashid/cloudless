@@ -1,11 +1,12 @@
-import type { ChatMessage, RunCheck, RunToolEvent } from "@cloudless/shared";
+import type { ChatMessage, ModelState, RunCheck, RunRecord, RunToolEvent } from "@cloudless/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 
+import { ChatView } from "../../components/chat/ChatView";
 import { MessageBubble, StreamingBubble } from "../../components/chat/MessageBubble";
 import { ActivityLine, RunStatusLine } from "../../components/chat/TurnActivity";
-import type { StreamState, ToolActivityItem, TurnNotes } from "../chatStore";
+import type { ChatSession, StreamState, ToolActivityItem, TurnNotes } from "../chatStore";
 
 const reply: ChatMessage = {
   id: "a1", conversationId: "c", role: "assistant", content: "All fixed.", attachments: null, createdAt: 1,
@@ -178,6 +179,79 @@ it("never offers to keep going on a failed reply, even one that had reached its 
   expect(html).toContain("This reply couldn&#x27;t be finished.");
   expect(html).not.toContain("Paused to check in");
   expect(html).not.toContain("Keep going");
+});
+
+it("says a turn failed before anything was saved, with its reason and a way to ask again", () => {
+  const html = renderToStaticMarkup(
+    createElement(RunStatusLine, {
+      status: "failed", steps: 3, reason: STALLED, onRetry: () => undefined, onAction: () => undefined,
+    }),
+  );
+  // The same words a failed reply with nothing written shows before a reload.
+  expect(html).toContain(`Failed before anything was written. ${STALLED}`);
+  expect(html).toContain("Try again");
+  // Nothing was saved to carry on from.
+  expect(html).not.toMatch(/Continue|Keep going|Stopped when|Paused to check in/);
+
+  // A failed picture request reads the same way.
+  const picture = renderToStaticMarkup(
+    createElement(RunStatusLine, {
+      status: "failed", steps: 0, image: true, reason: STALLED, onRetry: () => undefined, onRetryImage: () => undefined,
+    }),
+  );
+  expect(picture).toContain(`Failed before anything was written. ${STALLED}`);
+  expect(picture).toContain("Try again");
+  expect(picture).not.toContain("Stopped when");
+
+  // With no reason saved, and where asking again is not offered, the line stands alone.
+  const plain = renderToStaticMarkup(createElement(RunStatusLine, { status: "failed", steps: 0, onAction: () => undefined }));
+  expect(plain).toContain(">Failed before anything was written.<");
+  expect(plain).not.toContain("<button");
+});
+
+const question: ChatMessage = { ...reply, id: "u1", role: "user", content: "What is two plus two?", tokensPerSecond: null };
+const lostRun = (patch: Partial<RunRecord> = {}): RunRecord => ({
+  id: "r1", conversationId: "c", userMessageId: "u1", messageId: null, status: "failed", surface: "chat",
+  startedAt: 1, updatedAt: 2, rounds: 0, tools: [], toolCount: 0, plan: [], subagents: [], compaction: null,
+  memoryEvents: [], files: [], lastCheck: null, ...patch,
+});
+/** The chat as it opens after a reload, ending in a question whose turn left nothing saved. */
+const reopened = (orphanRun: RunRecord, props: Record<string, unknown> = {}) => {
+  const session: ChatSession = {
+    messages: [question], loaded: true, loading: false, loadError: null, stream: null, error: null,
+    failedEdit: null, failedImage: null, failedRunGuard: null, queued: null, preview: null, turnNotes: {},
+    strandedMemory: [], orphanRun,
+  };
+  return renderToStaticMarkup(
+    createElement(ChatView, {
+      conversationId: "c", session, models: [], selectedModel: { definition: { id: "fast" } } as ModelState,
+      warmingModel: undefined, modelSelector: null, onSend: () => undefined, onEditMessage: () => undefined,
+      onRegenerate: () => undefined, onRetryFailed: () => undefined, onStop: () => undefined,
+      onRetryLoad: () => undefined, ...props,
+    }),
+  );
+};
+
+it("shows a turn that failed with nothing saved under its question after a reload", () => {
+  const html = reopened(lostRun({ error: STALLED }));
+  expect(html).toContain(`Failed before anything was written. ${STALLED}`);
+  expect(html).toContain("Try again");
+  expect(html).not.toMatch(/Continue|Keep going|Stopped when/);
+
+  // Only a failed run's reason is shown, and a failed picture request is told the same way.
+  const picture = reopened(lostRun({ kind: "image", error: "  " }), { imageAvailable: true });
+  expect(picture).toContain(">Failed before anything was written.<");
+  expect(picture).toContain("Try again");
+  expect(picture).not.toContain("Stopped when");
+
+  // Until a model is ready there is nothing to ask again with.
+  expect(reopened(lostRun({ error: STALLED }), { selectedModel: undefined })).not.toContain("Try again");
+
+  // A turn cut off by a closed window still offers to carry on, as before.
+  const cutOff = reopened(lostRun({ status: "interrupted" }));
+  expect(cutOff).toContain("Stopped when the window closed.");
+  expect(cutOff).toContain("Continue");
+  expect(cutOff).not.toContain("Failed before");
 });
 
 it("reads a stopped reply exactly as before", () => {

@@ -210,7 +210,9 @@ export interface ChatSession {
   strandedMemory: readonly MemoryEvent[];
   /**
    * The latest turn, when it ended without a saved reply because the app or window closed (or it
-   * paused before writing anything). Shown under the last question with a way to carry on.
+   * paused before writing anything), shown under the last question with a way to carry on. Also a
+   * turn that failed before anything was saved, found when the chat opens: it is shown under its
+   * question with a way to ask again.
    */
   orphanRun: RunRecord | null;
 }
@@ -426,17 +428,26 @@ function latestRun(runs: readonly RunRecord[]): RunRecord | null {
   return latest;
 }
 
-/** A turn that ended with nothing saved, but with a way to carry on. */
-const isOrphan = (run: RunRecord | null): run is RunRecord =>
-  Boolean(run && run.messageId === null && (run.status === "interrupted" || run.status === "paused"));
+/**
+ * The latest turn, when it ended with nothing saved. A cut-off or paused one can be carried on. A
+ * failed one can only be asked again, so it counts only while its question is still the last message.
+ */
+function orphanOf(latest: RunRecord | null, messages: readonly ChatMessage[]): RunRecord | null {
+  if (!latest || latest.messageId !== null) return null;
+  if (latest.status === "interrupted" || latest.status === "paused") return latest;
+  const last = messages.at(-1);
+  return latest.status === "failed" && last?.role === "user" && last.id === latest.userMessageId ? latest : null;
+}
 
 /**
- * The latest turn was a picture that was cut off before it was saved, and its question is still the
- * last message, so asking again paints again. Carrying on in words would answer a picture request with text.
+ * The latest turn was a picture that was cut off or failed before it was saved, and its question is
+ * still the last message, so asking again paints again. Carrying on in words would answer a picture
+ * request with text.
  */
 export function canRetryImageRun(session: Pick<ChatSession, "orphanRun" | "messages">): boolean {
   const run = session.orphanRun;
-  if (!run || run.kind !== "image" || run.messageId !== null || run.status !== "interrupted") return false;
+  if (!run || run.kind !== "image" || run.messageId !== null) return false;
+  if (run.status !== "interrupted" && run.status !== "failed") return false;
   const last = session.messages.at(-1);
   return last?.role === "user" && last.id === run.userMessageId;
 }
@@ -460,8 +471,8 @@ export interface AskAgainRequest {
  * run), so a window that fell behind another cannot replace a newer turn. A question that never
  * reached the server is simply sent again, files and all. A picture is painted again, not answered
  * in words: after a picture reply, after a picture cut off before it was saved, and after a picture
- * request that failed. A retry of a cut-off picture that failed before the server took it names the
- * same run again, so the guard it failed with still holds.
+ * request that failed, in this window or before the chat was opened. A retry of a cut-off picture
+ * that failed before the server took it names the same run again, so the guard it failed with still holds.
  */
 export function askAgainRequest(
   session: Pick<ChatSession, "messages" | "orphanRun" | "failedImage" | "failedRunGuard">,
@@ -502,7 +513,7 @@ function applyRuns(conversationId: string, runs: readonly RunRecord[], findOrpha
   const patch: Partial<ChatSession> = {};
   if (turnNotes !== session.turnNotes) patch.turnNotes = turnNotes;
   if (findOrphan && !session.stream) {
-    const orphan = isOrphan(latest) ? latest : null;
+    const orphan = orphanOf(latest, session.messages);
     if (orphan?.id !== session.orphanRun?.id) patch.orphanRun = orphan;
   }
   if (Object.keys(patch).length > 0) setSession(conversationId, patch);
@@ -541,7 +552,7 @@ function withRun(notes: TurnNotes, run: RunRecord): TurnNotes {
 }
 
 /** Why a run failed, when it did and the server saved a reason that can be shown. */
-function failureReason(run: RunRecord): string | null {
+export function failureReason(run: RunRecord): string | null {
   return run.status === "failed" && typeof run.error === "string" && run.error.trim() ? run.error.trim() : null;
 }
 

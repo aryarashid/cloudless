@@ -7,6 +7,7 @@ import {
   askAgainRequest,
   canRetryImageRun,
   dismissError,
+  failureReason,
   forgetConversation,
   isImageReply,
   loadConversation,
@@ -783,6 +784,121 @@ it("leaves a stopped turn without a note, so it reads as it always has", async (
   await loadConversation(id);
   await settle();
   expect(session().turnNotes).toEqual({});
+});
+
+// ───────────────────── A turn that failed before anything was saved ─────────────────────
+
+const failedEarly = (patch: Partial<RunRecord> = {}) =>
+  run({ id: "r1", messageId: null, status: "failed", error: STALLED, surface: "chat", rounds: 0, ...patch });
+
+it("shows a reply that failed before any text under its question after a reload, with the saved reason", async () => {
+  serveHistory([msg("u1", "user", "What is two plus two?")], { runs: [failedEarly()] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toMatchObject({ id: "r1", status: "failed" });
+  expect(failureReason(session().orphanRun!)).toBe(STALLED);
+  // Try again asks the same way the banner's Try again did before the reload.
+  expect(askAgainRequest(session(), true)).toEqual({
+    content: "What is two plus two?",
+    options: { regenerate: true, attachments: undefined, mode: undefined, expectedUserMessageId: "u1" },
+  });
+
+  // With no reason saved the turn is still told as failed.
+  forgetConversation(id);
+  serveHistory([msg("u1", "user")], { runs: [failedEarly({ error: null })] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toMatchObject({ id: "r1", status: "failed" });
+  expect(failureReason(session().orphanRun!)).toBeNull();
+});
+
+it("shows nothing for a failed turn once its question is no longer the last thing in the chat", async () => {
+  // A newer question was sent after the one that failed.
+  serveHistory([msg("u1", "user"), msg("u2", "user")], { runs: [failedEarly()] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toBeNull();
+
+  // The question has a reply under it after all.
+  forgetConversation(id);
+  serveHistory([msg("u1", "user"), msg("a1", "assistant")], { runs: [failedEarly()] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toBeNull();
+
+  // The failed turn was not the latest one for this chat.
+  forgetConversation(id);
+  serveHistory([msg("u1", "user"), msg("a1", "assistant"), msg("u2", "user")], {
+    runs: [failedEarly({ startedAt: 0 }), worked],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toBeNull();
+});
+
+it("shows nothing for a failed turn while another window is answering the same question", async () => {
+  serveHistory([msg("u1", "user")], {
+    runs: [failedEarly(), run({ id: "r2", messageId: null, status: "running", surface: "chat", startedAt: 5 })],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toBeNull();
+});
+
+it("paints again after a reload when the turn that failed was a picture request", async () => {
+  serveHistory([msg("u1", "user", "a red fox in snow")], { runs: [failedEarly({ kind: "image" })] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toMatchObject({ id: "r1", status: "failed", kind: "image" });
+  expect(canRetryImageRun(session())).toBe(true);
+  // It names the failed run, as a cut-off picture does, so a window that fell behind cannot replace a newer turn.
+  expect(askAgainRequest(session(), true)?.options).toEqual({
+    regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1",
+  });
+  // Without a picture engine it cannot paint, so it asks in words.
+  expect(askAgainRequest(session(), false)?.options.mode).toBeUndefined();
+});
+
+it("takes the failed note away once Try again starts a new turn", async () => {
+  serveHistory([msg("u1", "user", "What is two plus two?")], { runs: [failedEarly()] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun?.id).toBe("r1");
+  const reply = openReply();
+  const fetch = vi.fn().mockResolvedValue(reply.response);
+  vi.stubGlobal("fetch", fetch);
+  const sent = askAgain();
+  await settle();
+  expect(sentBody(fetch)).toMatchObject({ content: "What is two plus two?", regenerate: true, expectedUserMessageId: "u1" });
+  expect(sentBody(fetch).mode).toBeUndefined();
+  expect(sentBody(fetch).expectedRunId).toBeUndefined();
+  expect(session().orphanRun).toBeNull();
+  // The question is asked again, not added a second time.
+  expect(session().messages.map((message) => message.id)).toEqual(["u1"]);
+  reply.emit({ type: "user_message", message: msg("u1", "user", "What is two plus two?") });
+  reply.emit({ type: "done", message: msg("a1", "assistant", "Four.") });
+  reply.close();
+  await sent;
+  expect(session()).toMatchObject({ orphanRun: null, error: null });
+});
+
+it("leaves a failure seen in this window to its banner, without a second note under the question", async () => {
+  primeConversation(id);
+  const failed = failedEarly({ id: "r9", userMessageId: "u9" });
+  serveHistory([msg("u9", "user", "What is two plus two?")], { runs: [failed] });
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const turn = sendMessage(id, "What is two plus two?");
+  await settle();
+  stream.emit({ type: "run_started", runId: "r9", surface: "chat" });
+  stream.emit({ type: "user_message", message: msg("u9", "user", "What is two plus two?") });
+  stream.emit({ type: "run_finished", run: failed });
+  stream.emit({ type: "error", error: STALLED });
+  stream.close();
+  await turn;
+  await settle();
+  expect(session()).toMatchObject({ stream: null, error: STALLED, orphanRun: null });
+  expect(session().messages.map((message) => message.id)).toEqual(["u9"]);
 });
 
 it("sends which Workbench tabs were used, and nothing when there are none", async () => {

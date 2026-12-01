@@ -22,6 +22,7 @@ import type { ApprovalDecision, ChatSession, MemoryEvent, RunUndoResult } from "
 import {
   answerClarification,
   canRetryImageRun,
+  failureReason,
   isLocalMessage,
   resolveApproval,
   sendQueued,
@@ -572,13 +573,20 @@ export function ChatView({
                     <RunStatusLine
                       image={session.orphanRun.kind === "image"}
                       onAction={historyReady && selectedModel ? carryOn : undefined}
+                      // A failed turn is asked again the way its banner's Try again asked before the reload.
+                      onRetry={historyReady && selectedModel ? onRetryFailed : undefined}
                       // A cut-off picture is painted again from the same question, never carried on in words.
                       onRetryImage={
                         historyReady && selectedModel && imageAvailable && canRetryImageRun(session)
                           ? onRegenerate
                           : undefined
                       }
-                      status={session.orphanRun.status === "paused" ? "paused" : "interrupted"}
+                      reason={failureReason(session.orphanRun)}
+                      status={
+                        session.orphanRun.status === "paused" || session.orphanRun.status === "failed"
+                          ? session.orphanRun.status
+                          : "interrupted"
+                      }
                       steps={session.orphanRun.toolCount}
                     />
                   </li>
