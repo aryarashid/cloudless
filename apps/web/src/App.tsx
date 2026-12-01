@@ -54,6 +54,7 @@ import {
   isSubstantial,
 } from "~/lib/artifacts";
 import {
+  canRetryImageRun,
   forgetConversation,
   isLocalMessage,
   isStreaming,
@@ -348,8 +349,11 @@ export function App() {
       // A question that never reached the server is simply sent again, files and all.
       regenerate: !isLocalMessage(lastQuestion),
       attachments: lastQuestion.attachments ?? undefined,
-      // A picture is painted again, not answered in words.
-      mode: imageAvailable && isImageReply(session.messages.at(-1)) ? "image" : undefined,
+      // A picture is painted again, not answered in words. So is one that was cut off before it was saved.
+      mode:
+        imageAvailable && (isImageReply(session.messages.at(-1)) || canRetryImageRun(session))
+          ? "image"
+          : undefined,
       surfaceHints: surfaceHints(bench),
       hooks: sendHooks(),
     });

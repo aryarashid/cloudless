@@ -114,6 +114,25 @@ it("says a turn stopped when the window closed, with a way to carry on", () => {
   expect(paused).toContain("Keep going");
 });
 
+it("S21: offers to paint a cut-off picture again, never to carry on in words", () => {
+  const retry = renderToStaticMarkup(
+    createElement(RunStatusLine, {
+      status: "interrupted", steps: 0, image: true, onAction: () => undefined, onRetryImage: () => undefined,
+    }),
+  );
+  expect(retry).toContain("Stopped when the window closed.");
+  expect(retry).toContain("Try again");
+  expect(retry).not.toContain("Continue");
+  // Where painting again is not offered, the note stands alone.
+  const plain = renderToStaticMarkup(
+    createElement(RunStatusLine, { status: "interrupted", steps: 0, image: true, onAction: () => undefined }),
+  );
+  expect(plain).toContain("Stopped when the window closed.");
+  expect(plain).not.toContain("Continue");
+  expect(plain).not.toContain("Try again");
+  expect(plain).not.toContain("<button");
+});
+
 // ─────────────────────────────────── Chrome ───────────────────────────────────
 
 it("keeps the speed inside the reply's details, never on show by default", () => {

@@ -1022,6 +1022,78 @@ describe("Round 1 hardening", () => {
       await pending.catch(() => undefined);
     }
   }, 15_000);
+
+  it.skipIf(process.platform === "win32")("R3-S7: a shell that exits 7 reports exit 7 even when cleanup of a process that ignores SIGTERM runs past the deadline", async () => {
+    const dir = makeTmpDir("cloudless-exit-reap-");
+    const ready = path.join(dir, "ready");
+    // The child stays in the group, keeps the output open and ignores SIGTERM, so cleanup waits the
+    // 2 s grace before SIGKILL. The shell exits only once the trap is in place, well before the 1 s
+    // deadline, which then lands during cleanup.
+    const started = Date.now();
+    const result = await runWorkspaceCommand(
+      dir,
+      `sh -c 'trap "" TERM; echo $$ > ${ready}; sleep 30' & while [ ! -s ${ready} ]; do sleep 0.05; done; exit 7`,
+      undefined,
+      1_000,
+    );
+    expect(Date.now() - started).toBeGreaterThanOrEqual(1_000);
+    expect(result.outcome).toBe("exit_error");
+    expect(result.processExitCode).toBe(7);
+    expect(result.exitCode).toBe(7);
+    expect(result.stderr).not.toMatch(/timeout/i);
+    const child = Number(readFileSync(ready, "utf8").trim());
+    expect(child).toBeGreaterThan(0);
+    expect(() => process.kill(child, 0)).toThrow();
+  }, 15_000);
+
+  it.skipIf(process.platform === "win32")("R3-S18: a credential cut off on standard output never shows, even when standard error wrote after it", async () => {
+    const dir = makeTmpDir("cloudless-cut-interleaved-");
+    // The URL ends before its @, so the redactor cannot recognize it. The pause makes the order of
+    // the two streams certain.
+    const result = await runWorkspaceCommand(
+      dir,
+      `printf 'ready\\npostgres://dummy:fixture-fragment'; sleep 0.3; printf '\\nwarning\\n' 1>&2; sleep 30`,
+      undefined,
+      1_000,
+    );
+    expect(result.outcome).toBe("timed_out");
+    expect(result.output).toContain("ready");
+    expect(result.output).toContain("warning");
+    expect(result.stderr).toContain("warning");
+    for (const text of [result.output, result.stdout, result.stderr]) {
+      expect(text).not.toContain("fixture-fragment");
+      expect(text).not.toContain("dummy:fixture");
+      expect(text).not.toContain("postgres://");
+    }
+
+    // Removing a cut-off word never removes the line break before it, so whole lines from the two
+    // streams stay on separate lines.
+    const lines = await runWorkspaceCommand(dir, `printf 'alpha\\n'; sleep 0.3; printf 'beta\\n' 1>&2; sleep 30`, undefined, 1_000);
+    expect(lines.outcome).toBe("timed_out");
+    expect(lines.output).toContain("alpha\nbeta");
+  }, 15_000);
+
+  it.skipIf(process.platform === "win32")("R3-S18: a credential written in two parts with standard error between them stays whole, so it is redacted", async () => {
+    const dir = makeTmpDir("cloudless-split-interleaved-");
+    const result = await runWorkspaceCommand(
+      dir,
+      `printf 'ready\\npostgres://dummy:fixture'; sleep 0.3; printf 'warn\\n' 1>&2; sleep 0.3; printf -- '-secret@db.example/app\\ndone\\n'`,
+    );
+    expect(result.outcome).toBe("exit_ok");
+    for (const text of [result.output, result.stdout]) {
+      expect(text).not.toContain("dummy:fixture");
+      expect(text).not.toContain("fixture-secret");
+    }
+    expect(result.secretsRedacted).toBeGreaterThan(0);
+    // Whole lines keep their order; only the unfinished word waited for the rest of itself.
+    expect(result.output.indexOf("ready")).toBeLessThan(result.output.indexOf("warn"));
+    expect(result.output.indexOf("warn")).toBeLessThan(result.output.indexOf("done"));
+
+    // An unfinished last word on a command that ended by itself is kept, in the order it was written.
+    const ends = await runWorkspaceCommand(dir, `printf 'first'; sleep 0.3; printf 'second' 1>&2`);
+    expect(ends.outcome).toBe("exit_ok");
+    expect(ends.output).toBe("firstsecond");
+  }, 15_000);
 });
 
 describe("workspace_edit_file find text", () => {

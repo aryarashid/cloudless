@@ -179,6 +179,8 @@ export function sanitizeRunRecord(input: RunRecord, options: { redact?: boolean 
     messageId: typeof value.messageId === "string" ? value.messageId : null,
     status: isRunStatus(value.status) ? value.status : "interrupted",
     surface: isAgentSurface(value.surface) ? value.surface : "chat",
+    // Only set for picture turns, so older records and text turns carry no `kind` at all.
+    ...(value.kind === "image" ? { kind: "image" as const } : {}),
     startedAt,
     updatedAt: finite(value.updatedAt, startedAt),
     rounds: count(value.rounds),

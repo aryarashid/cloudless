@@ -1432,6 +1432,7 @@ export function createApiServer({
         // It is made here, not before the branch, so a chat turn's work so far still reads the previous run.
         const imageRun = db.createRun({
           conversationId: id, userMessageId: userMessage.id, surface: db.getPromptState(id)?.surfaceState?.surface ?? "chat",
+          kind: "image",
         });
         const imageRecorder = new RunRecorder(db, imageRun);
         recorder = imageRecorder;
@@ -1460,12 +1461,17 @@ export function createApiServer({
           return;
         }
         send({ type: "image_generated", image: result.image });
-        if (firstExchange && db.getConversation(id)?.title === "New chat") {
-          const title = imagePrompt.replace(/\s+/g, " ").split(" ").slice(0, 8).join(" ").slice(0, 80).trim();
-          if (title) {
-            db.updateConversation(id, { title });
-            send({ type: "title_updated", conversationId: id, title });
+        // The picture is saved, so a title that cannot be set must not turn the run into a failure.
+        try {
+          if (firstExchange && db.getConversation(id)?.title === "New chat") {
+            const title = imagePrompt.replace(/\s+/g, " ").split(" ").slice(0, 8).join(" ").slice(0, 80).trim();
+            if (title) {
+              db.updateConversation(id, { title });
+              send({ type: "title_updated", conversationId: id, title });
+            }
           }
+        } catch (error) {
+          console.error("Cloudless could not set the chat title:", errorMessage(error));
         }
         const finished = finishRun("done", { messageId: result.message.id });
         if (finished) send({ type: "run_finished", run: finished });
@@ -1563,9 +1569,13 @@ export function createApiServer({
         }
       }
       // What the previous turn did (plan, files, last command), built by the harness at no model cost.
-      // The latest run that reached the model. An image turn or one stopped before its first step
-      // holds no work, so it must not hide the work before it.
-      const workSoFar = renderWorkSoFar(db.listRuns(id, 20).reverse().find((run) => run.rounds > 0) ?? null);
+      // The latest run that reached the model and either holds work or ended a normal exchange. An
+      // image turn (no rounds) or an empty stopped, interrupted or failed turn must not hide the work
+      // before it; a finished plain exchange still ends the carry-over.
+      const workSoFar = renderWorkSoFar(db.listRuns(id).reverse().find((run) => run.rounds > 0 && (
+        run.status === "done" || run.status === "paused" || run.toolCount > 0 || run.plan.length > 0 ||
+        run.files.length > 0 || run.lastCheck !== null
+      )) ?? null);
       const historyMessages = savedMessages
         .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length) || Boolean(message.clarifications?.length));
       const latestUserIndex = historyMessages.findLastIndex((message) => message.role === "user");

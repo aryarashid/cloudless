@@ -21,6 +21,7 @@ import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
 import type { ApprovalDecision, ChatSession, MemoryEvent, RunUndoResult } from "~/lib/chatStore";
 import {
   answerClarification,
+  canRetryImageRun,
   isLocalMessage,
   resolveApproval,
   sendQueued,
@@ -545,7 +546,14 @@ export function ChatView({
                 {session.orphanRun && !stream && (
                   <li className="animate-fade">
                     <RunStatusLine
+                      image={session.orphanRun.kind === "image"}
                       onAction={historyReady && selectedModel ? carryOn : undefined}
+                      // A cut-off picture is painted again from the same question, never carried on in words.
+                      onRetryImage={
+                        historyReady && selectedModel && imageAvailable && canRetryImageRun(session)
+                          ? onRegenerate
+                          : undefined
+                      }
                       status={session.orphanRun.status === "paused" ? "paused" : "interrupted"}
                       steps={session.orphanRun.toolCount}
                     />

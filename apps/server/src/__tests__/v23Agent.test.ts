@@ -378,6 +378,82 @@ describe("v2.3 run budget and endings", () => {
     }, { timeout: 4000 });
   });
 
+  it("S21: marks a picture turn's run as an image run, and keeps it marked when cut off", async () => {
+    let hold = false;
+    const engine = await startApi(() => answer("A plain reply."), undefined, fakeImageRuntime(() => hold));
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "a red fox in snow", { mode: "image" }));
+    const finished = events.find((event) => event.type === "run_finished");
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "done", kind: "image" });
+    expect((await activity(chat.id))[0]).toMatchObject({ kind: "image" });
+
+    // A text turn carries no kind.
+    await streamChat(await send(chat.id, "Thanks", { mode: "chat" }));
+    const text = (await activity(chat.id)).at(-1)!;
+    expect(text.status).toBe("done");
+    expect("kind" in text).toBe(false);
+
+    // A closed window keeps the mark, so the app can offer to paint again.
+    hold = true;
+    const dropped = db.createConversation(modelId);
+    const controller = new AbortController();
+    const response = await send(dropped.id, "a green hill", { mode: "image" }, controller.signal);
+    await streamChat(response, (event) => { if (event.type === "image_status") controller.abort(); }).catch(() => {});
+    await vi.waitFor(async () => {
+      expect(await activity(dropped.id)).toEqual([expect.objectContaining({ status: "interrupted", kind: "image", messageId: null })]);
+    }, { timeout: 4000 });
+
+    // "Try again" regenerates the same question in image mode: it paints, and the question is not added twice.
+    hold = false;
+    engine.stream.mockClear();
+    const retried = await streamChat(await send(dropped.id, "", { regenerate: true, mode: "image" }));
+    const retryDone = retried.find((event) => event.type === "done");
+    const retryMessage = retryDone && "message" in retryDone ? retryDone.message : null;
+    expect(retryMessage?.images?.length).toBe(1);
+    const retryFinished = retried.find((event) => event.type === "run_finished");
+    expect(retryFinished && "run" in retryFinished ? retryFinished.run : null)
+      .toMatchObject({ status: "done", kind: "image", messageId: retryMessage?.id });
+    expect(db.listMessages(dropped.id).filter((message) => message.role === "user").map((message) => message.content))
+      .toEqual(["a green hill"]);
+    expect(engine.stream).not.toHaveBeenCalled();
+
+    // So does a run left running by an earlier launch, and a record saved before kind existed stays valid.
+    const user = db.addMessage({ conversationId: chat.id, role: "user", content: "a blue whale" });
+    const left = db.createRun({ conversationId: chat.id, userMessageId: user.id, surface: "chat", kind: "image" });
+    const old = db.createRun({ conversationId: chat.id, userMessageId: user.id, surface: "chat" });
+    expect(db.markRunningRunsInterrupted()).toBeGreaterThanOrEqual(2);
+    expect(db.getRun(left.id)).toMatchObject({ status: "interrupted", kind: "image" });
+    expect(db.getRun(old.id)).toMatchObject({ status: "interrupted" });
+    expect("kind" in db.getRun(old.id)!).toBe(false);
+  });
+
+  it("S20: a picture turn still finishes done when the chat title cannot be set", async () => {
+    await startApi(() => answer("unused"), undefined, fakeImageRuntime());
+    const chat = db.createConversation(modelId);
+    const updateConversation = db.updateConversation.bind(db);
+    const spy = vi.spyOn(db, "updateConversation").mockImplementation((id, patch) => {
+      if (patch && "title" in patch) throw new Error("The disk is full.");
+      return updateConversation(id, patch);
+    });
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const events = await streamChat(await send(chat.id, "a red fox in snow", { mode: "image" }));
+      expect(spy).toHaveBeenCalledWith(chat.id, expect.objectContaining({ title: expect.any(String) }));
+      const done = events.find((event) => event.type === "done");
+      const messageId = done && "message" in done ? done.message.id : "missing";
+      expect(messageId).not.toBe("missing");
+      const finished = events.find((event) => event.type === "run_finished");
+      expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "done", messageId });
+      expect(events.some((event) => event.type === "title_updated")).toBe(false);
+      expect(events.some((event) => event.type === "error")).toBe(false);
+      expect(await activity(chat.id)).toEqual([expect.objectContaining({ status: "done", messageId })]);
+      expect(db.getConversation(chat.id)?.title).toBe("New chat");
+    } finally {
+      spy.mockRestore();
+      quiet.mockRestore();
+    }
+  });
+
   it("keeps the work so far when an image turn comes between a paused turn and Keep going", async () => {
     const engine = await startApi((options, _emit, index) => options.tools
       ? callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`)
@@ -392,6 +468,40 @@ describe("v2.3 run budget and endings", () => {
     await streamChat(await send(chat.id, "Keep going"));
     const next = engine.stream.mock.calls[0]![0].messages[0];
     expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\]/);
+  });
+
+  it("S9: keeps the work so far when a text turn is stopped before it does anything", async () => {
+    const engine = await startApi(async (options, _emit, index) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      const text = typeof asked === "string" ? asked : "";
+      if (text.startsWith("Write a long story")) {
+        // The model never answers before the turn is stopped, so no tool runs.
+        await new Promise<void>((resolve) => {
+          if (options.signal?.aborted) resolve();
+          else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return { ...answer(""), aborted: true };
+      }
+      if (text.startsWith("Keep going")) return answer("Done.");
+      return options.tools
+        ? callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`)
+        : answer("Searched nine topics. Next: the last one.");
+    });
+    const chat = db.createConversation(modelId);
+    await streamChat(await send(chat.id, "Look through my old chats for anything about gardening"));
+    expect((await activity(chat.id)).at(-1)).toMatchObject({ status: "paused" });
+    // model_ready comes after the round is counted, so the stopped turn has a round but no work.
+    await streamChat(await send(chat.id, "Write a long story"), async (event) => {
+      if (event.type === "model_ready") await json(`/api/conversations/${chat.id}/stop`, "POST");
+    });
+    const stopped = (await activity(chat.id)).at(-1);
+    expect(stopped).toMatchObject({ status: "stopped", toolCount: 0, plan: [], files: [], lastCheck: null });
+    expect(stopped!.rounds).toBeGreaterThan(0);
+
+    engine.stream.mockClear();
+    await streamChat(await send(chat.id, "Keep going"));
+    const next = engine.stream.mock.calls[0]![0].messages[0];
+    expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\][\s\S]*paused|\[Work so far\][\s\S]*steps/i);
   });
 
   it("marks runs left running by a previous launch as interrupted", async () => {

@@ -402,6 +402,17 @@ function latestRun(runs: readonly RunRecord[]): RunRecord | null {
 const isOrphan = (run: RunRecord | null): run is RunRecord =>
   Boolean(run && run.messageId === null && (run.status === "interrupted" || run.status === "paused"));
 
+/**
+ * The latest turn was a picture that was cut off before it was saved, and its question is still the
+ * last message, so asking again paints again. Carrying on in words would answer a picture request with text.
+ */
+export function canRetryImageRun(session: Pick<ChatSession, "orphanRun" | "messages">): boolean {
+  const run = session.orphanRun;
+  if (!run || run.kind !== "image" || run.messageId !== null || run.status !== "interrupted") return false;
+  const last = session.messages.at(-1);
+  return last?.role === "user" && last.id === run.userMessageId;
+}
+
 function applyRuns(conversationId: string, runs: readonly RunRecord[], findOrphan: boolean): void {
   const session = getSession(conversationId);
   const shown = new Set(session.messages.map((message) => message.id));

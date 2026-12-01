@@ -325,6 +325,8 @@ export interface RunRecord {
   messageId: string | null;
   status: RunStatus;
   surface: AgentSurface;
+  /** "image" for a turn that only painted a picture. Absent for every other turn, and on older records. */
+  kind?: "image";
   startedAt: number;
   updatedAt: number;
   /** Model rounds used. */

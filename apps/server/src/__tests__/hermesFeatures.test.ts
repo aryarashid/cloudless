@@ -269,6 +269,10 @@ describe("classifyCommandRisk", () => {
       "git reset [-]-hard", "git reset [-][-]hard", "touch made?", "touch made*",
       "git -c alias.x='reset --hard' x", "git -c core.pager=less log", "git --config-env=core.pager=P log",
       "GIT_PAGER=less git log", "npm test && NODE_OPTIONS=x npm test",
+      // Quotes hide a flag from the text checks, so no quoted command is offered it; --exec-path
+      // makes git run programs from another folder.
+      'git "-c" "alias.demo=status" demo', "git '-c' x=y log", "git --exec-path=/tmp/x status",
+      "git --exec-path /tmp/x status", 'git commit -m "fix"',
     ]) {
       expect(await offered(command), command).toBe(false);
       expect(prompts.at(-1)?.highRisk, command).toBeUndefined();

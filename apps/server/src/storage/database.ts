@@ -1381,11 +1381,15 @@ export class CloudlessDatabase {
   /* ---------------------------------------------------------------------- */
 
   /** Starts the durable record of one assistant turn. Throws when the conversation does not exist. */
-  createRun(input: { conversationId: string; userMessageId: string; surface: RunRecord["surface"] }): RunRecord {
+  createRun(input: {
+    conversationId: string; userMessageId: string; surface: RunRecord["surface"]; kind?: RunRecord["kind"];
+  }): RunRecord {
     const now = Date.now();
+    // `kind` lives in the record JSON only, so no column or migration is needed.
     const run = sanitizeRunRecord({
       id: randomUUID(), conversationId: input.conversationId, userMessageId: input.userMessageId, messageId: null,
-      status: "running", surface: isAgentSurface(input.surface) ? input.surface : "chat", startedAt: now, updatedAt: now,
+      status: "running", surface: isAgentSurface(input.surface) ? input.surface : "chat",
+      ...(input.kind === "image" ? { kind: "image" as const } : {}), startedAt: now, updatedAt: now,
       rounds: 0, budgetReached: false, error: null, tools: [], toolCount: 0, plan: [], subagents: [], compaction: null,
       memoryEvents: [], files: [], lastCheck: null,
     });

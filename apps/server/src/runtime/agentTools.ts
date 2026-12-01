@@ -36,7 +36,7 @@ import type { MessageSearchHit, MessageWindow } from "../storage/database.js";
 import {
   isMemoryCategory, MEMORY_LIMITS, MemoryValidationError, normalizeMemoryContent, validateMemoryContent,
 } from "./memoryGuard.js";
-import { containsRedactionMarker, dropTrailingPartialToken, redactSecrets, truncateRedacted } from "./secretRedactor.js";
+import { containsRedactionMarker, dropTrailingPartialToken, redactSecrets, trailingTokenStart, truncateRedacted } from "./secretRedactor.js";
 import { publicAddress } from "./browserPreview.js";
 import {
   autoAllowedPathArguments, BLOCKED_WORDS, classifyCheckKind, isAutoAllowedReadOnlyCommand,
@@ -1751,6 +1751,52 @@ function safeNotify<T>(hook: ((value: T) => void) | undefined, value: T): void {
   }
 }
 
+type CommandStream = "stdout" | "stderr";
+
+/** Text one stream wrote, decoded as it arrived. Pieces of both streams are kept in arrival order. */
+interface CommandOutputPiece {
+  stream: CommandStream;
+  text: string;
+}
+
+/** Everything one stream wrote. */
+function commandStreamText(pieces: readonly CommandOutputPiece[], stream: CommandStream): string {
+  let text = "";
+  for (const piece of pieces) if (piece.stream === stream) text += piece.text;
+  return text;
+}
+
+/**
+ * Both streams in arrival order, with every word kept whole. A stream's unfinished last word is
+ * held back and joined to that stream's next piece, so a word split across two reads is never broken
+ * up by the other stream's output: half a key would not match its pattern. At the end each stream's
+ * held word is added, in the order the streams wrote them, or dropped when `trim` says that stream
+ * may have been cut off. The space or line break before a dropped word stays, so lines from the two
+ * streams never run together.
+ */
+function combinedCommandOutput(pieces: readonly CommandOutputPiece[], trim: Record<CommandStream, boolean>): string {
+  const held: Record<CommandStream, { text: string; at: number }> = {
+    stdout: { text: "", at: -1 },
+    stderr: { text: "", at: -1 },
+  };
+  let joined = "";
+  pieces.forEach(({ stream, text }, index) => {
+    const start = trailingTokenStart(text);
+    if (start > 0) {
+      joined += held[stream].text + text.slice(0, start);
+      held[stream].text = text.slice(start);
+    } else {
+      held[stream].text += text;
+    }
+    held[stream].at = index;
+  });
+  const ends = (["stdout", "stderr"] as const)
+    .filter((stream) => held[stream].text && !trim[stream])
+    .sort((a, b) => held[a].at - held[b].at);
+  for (const stream of ends) joined += held[stream].text;
+  return trim.stdout || trim.stderr ? dropTrailingPartialToken(joined) : joined;
+}
+
 export function runWorkspaceCommand(
   cwd: string,
   command: string,
@@ -1776,10 +1822,13 @@ export function runWorkspaceCommand(
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    // Both streams in arrival order, for the combined output and progress reports.
-    const combined: Buffer[] = [];
+    // Both streams in arrival order, each piece tagged with its stream, for the results and progress.
+    // Each stream is decoded as it arrives, so a character split across reads stays whole.
+    const pieces: CommandOutputPiece[] = [];
+    const decoders: Record<CommandStream, TextDecoder> = {
+      stdout: new TextDecoder("utf-8", { ignoreBOM: true }),
+      stderr: new TextDecoder("utf-8", { ignoreBOM: true }),
+    };
     let outputBytes = 0;
     let reason: "timeout" | "stopped" | "output" | null = null;
     let settled = false;
@@ -1825,37 +1874,33 @@ export function runWorkspaceCommand(
     runningCommands.add(stopForShutdown);
     let stdoutCut = false;
     let stderrCut = false;
-    const collect = (target: Buffer[], onCut: () => void) => (chunk: Buffer) => {
+    const collect = (stream: CommandStream, onCut: () => void) => (chunk: Buffer) => {
       if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) {
         onCut();
         return;
       }
       const room = COMMAND_MAX_OUTPUT_BYTES - outputBytes;
-      if (chunk.byteLength > room) {
-        target.push(chunk.subarray(0, room));
-        combined.push(chunk.subarray(0, room));
-        outputBytes += room;
-        onCut();
-      } else {
-        target.push(chunk);
-        combined.push(chunk);
-        outputBytes += chunk.byteLength;
-      }
+      const kept = chunk.byteLength > room ? chunk.subarray(0, room) : chunk;
+      outputBytes += kept.byteLength;
+      const text = decoders[stream].decode(kept, { stream: true });
+      if (text) pieces.push({ stream, text });
+      if (kept !== chunk) onCut();
       if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) terminate("output");
     };
-    child.stdout?.on("data", collect(stdout, () => { stdoutCut = true; }));
-    child.stderr?.on("data", collect(stderr, () => { stderrCut = true; }));
+    child.stdout?.on("data", collect("stdout", () => { stdoutCut = true; }));
+    child.stderr?.on("data", collect("stderr", () => { stderrCut = true; }));
 
     const timer = setTimeout(() => terminate("timeout"), timeoutMs);
     timer.unref();
     const onAbort = () => terminate("stopped");
     signal?.addEventListener("abort", onAbort, { once: true });
 
-    // Progress carries only redacted text. The last word may still be arriving, so it is left out
-    // until it is complete: half a key would not match its pattern.
+    // Progress carries only redacted text. The last word of each stream may still be arriving, even
+    // when the other stream wrote after it, so it is left out until it is complete: half a key would
+    // not match its pattern.
     const progressTimer = options.onProgress
       ? setInterval(() => {
-        const sofar = dropTrailingPartialToken(Buffer.concat(combined).toString("utf8"));
+        const sofar = combinedCommandOutput(pieces, { stdout: true, stderr: true });
         const tail = tailChars(redactSecrets(sofar).text, COMMAND_PROGRESS_TAIL_CHARS);
         safeNotify(options.onProgress, { elapsedMs: Date.now() - startedAt, ...(tail ? { tail } : {}) });
       }, Math.max(10, options.progressIntervalMs ?? COMMAND_PROGRESS_INTERVAL_MS))
@@ -1878,16 +1923,22 @@ export function runWorkspaceCommand(
       // Drop any trailing token split at the 256 KiB capture cap, or by stopping the command, before
       // redacting, so a truncated credential (e.g. `postgres://user:pass` cut before `@`) can never
       // pass through unredacted.
-      const rawOut = Buffer.concat(stdout).toString("utf8");
-      const rawErr = Buffer.concat(stderr).toString("utf8");
+      for (const stream of ["stdout", "stderr"] as const) {
+        const rest = decoders[stream].decode();
+        if (rest) pieces.push({ stream, text: rest });
+      }
+      const rawOut = commandStreamText(pieces, "stdout");
+      const rawErr = commandStreamText(pieces, "stderr");
       // A command stopped for any reason, or whose held pipes were closed, may end mid-word.
       const cutShort = pipesHeld || reason !== null;
-      const safeOut = stdoutCut || cutShort ? dropTrailingPartialToken(rawOut) : rawOut;
-      const safeErr = stderrCut || cutShort ? dropTrailingPartialToken(rawErr) : rawErr;
+      const trim: Record<CommandStream, boolean> = { stdout: stdoutCut || cutShort, stderr: stderrCut || cutShort };
+      const safeOut = trim.stdout ? dropTrailingPartialToken(rawOut) : rawOut;
+      const safeErr = trim.stderr ? dropTrailingPartialToken(rawErr) : rawErr;
       const out = redactSecrets(safeOut);
       const err = redactSecrets(`${safeErr}${extraError}`);
-      const rawCombined = Buffer.concat(combined).toString("utf8");
-      const safeCombined = stdoutCut || stderrCut || cutShort ? dropTrailingPartialToken(rawCombined) : rawCombined;
+      // Each stream's cut-off word is removed where it sits in the combined text, not only the last
+      // word of the whole, so a fragment followed by the other stream's output never shows.
+      const safeCombined = combinedCommandOutput(pieces, trim);
       const output = redactSecrets(`${safeCombined}${extraError}`).text;
       const secretsRedacted = out.redactedCount + err.redactedCount;
       const outcome: CommandOutcome = spawnFailed
@@ -1912,12 +1963,13 @@ export function runWorkspaceCommand(
     // When the shell exits, anything it left running in its group is stopped too, so nothing it
     // started outlives the tool call and the pipes close.
     child.once("exit", () => {
+      // The shell ended by itself, so its exit code is the result and the deadline no longer
+      // applies. It is cleared before the cleanup below, which can run past the deadline when
+      // something left in the group ignores SIGTERM. The grace period and the drain bound the wait.
+      if (!reason) clearTimeout(timer);
       void (async () => {
         if (!windows) await reap();
         if (settled) return;
-        // The shell ended by itself, so its exit code is the result. The deadline no longer applies;
-        // the drain below still bounds the wait.
-        if (!reason) clearTimeout(timer);
         // Whatever still holds the pipes left the group (setsid, a daemon) and cannot be stopped
         // from here. Keep what arrived, then stop waiting so the run can end.
         drain = setTimeout(() => {
@@ -2175,12 +2227,14 @@ export function isOneTimeApproval(prompt: Pick<ApprovalPrompt, "toolName" | "hig
 
 /**
  * Whether a command may be offered "Always allow in this folder". The grant is for exact text, so
- * text whose meaning depends on the shell (variables, substitution, escapes, braces, globs), inline
- * git config (an alias or pager can run anything) or a leading NAME=value never qualifies.
+ * text whose meaning depends on the shell (variables, substitution, escapes, quotes, braces, globs),
+ * inline git config (an alias or pager can run anything), git --exec-path (runs git's programs from
+ * another folder) or a leading NAME=value never qualifies. Refusing quotes means the checks below
+ * always see the words the shell will run.
  */
 export function mayAlwaysAllow(command: string): boolean {
-  if (/[$`\\{*?[]/.test(command)) return false;
-  if (/\bgit\b[^\n;&|]*\s(?:-c|--config-env)(?:\s|=)/.test(command)) return false;
+  if (/[$`\\{*?['"]/.test(command)) return false;
+  if (/\bgit\b[^\n;&|]*\s(?:-c|--config-env|--exec-path)(?:\s|=)/.test(command)) return false;
   return !/(?:^|[;&|(]\s*)[A-Za-z_][A-Za-z0-9_]*=/.test(command.trimStart());
 }
 
@@ -3112,12 +3166,35 @@ async function executeAgentToolInner(
       return raw;
     }
   };
-  const needsWebEgressApproval = () => Boolean((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.());
-  const requireExternalUrlApproval = async (url: string, label: string): Promise<ToolExecutionOutcome | null> => {
-    if (!isExternalUrl(url)) return null;
+  /**
+   * A web page on this computer: http or https on a loopback host. Another scheme with a loopback
+   * host (myapp://localhost/x) can launch an app on a device, so it is not a local page.
+   */
+  const isLoopbackWebUrl = (raw: string): boolean => {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      const host = parsed.hostname.toLowerCase();
+      return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+    } catch {
+      return false;
+    }
+  };
+  /**
+   * Every address the agent opens is checked for secrets as written and as the browser will load it,
+   * before any approval decision, for local and external addresses, whether or not the chat needs
+   * approval for web requests.
+   */
+  const refuseSecretUrl = (url: string): void => {
     if (redactSecrets(url).redactedCount > 0 || redactSecrets(parsedHref(url)).redactedCount > 0) {
       throw new Error("Refused to open a URL that contains a secret or credential.");
     }
+  };
+  const needsWebEgressApproval = () => Boolean((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.());
+  /** Any address that is not a local web page gets a one-time card when web requests need approval. */
+  const requireExternalUrlApproval = async (url: string, label: string): Promise<ToolExecutionOutcome | null> => {
+    refuseSecretUrl(url);
+    if (isLoopbackWebUrl(url)) return null;
     if (!needsWebEgressApproval()) return null;
     const allowed = await approve({
       toolName: call.name,
@@ -3136,13 +3213,11 @@ async function executeAgentToolInner(
    * user can allow it for the rest of the chat.
    */
   const requireLocalOnlineApproval = async (url: string, onDevice = false): Promise<ToolExecutionOutcome | null> => {
+    refuseSecretUrl(url);
     // A device or simulator has its own internet access, whatever Cloudless allows.
-    if (isExternalUrl(url) || (!onDevice && !webAccessEnabled()) || !needsWebEgressApproval()) return null;
-    // Check and show the address as the browser will load it: parsing drops tabs and line breaks.
+    if (!isLoopbackWebUrl(url) || (!onDevice && !webAccessEnabled()) || !needsWebEgressApproval()) return null;
+    // Show the address as the browser will load it: parsing drops tabs and line breaks.
     const parsed = new URL(url);
-    if (redactSecrets(parsed.href).redactedCount > 0) {
-      throw new Error("Refused to open a URL that contains a secret or credential.");
-    }
     const label = onDevice ? "Open local page on the device" : "Open local page with internet access";
     const allowed = await approve({
       toolName: call.name,

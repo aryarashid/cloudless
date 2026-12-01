@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { api, ApiError, readActivity } from "../api";
 import {
   approvalDecisions,
+  canRetryImageRun,
   forgetConversation,
   loadConversation,
   primeConversation,
@@ -144,6 +145,46 @@ it("shows an interrupted latest run under the last question, and only the latest
   await loadConversation(id);
   await settle();
   expect(session().orphanRun).toBeNull();
+});
+
+it("S21: offers to paint again only for a cut-off picture whose question is still the last message", async () => {
+  const picture = run({ id: "r2", userMessageId: "u2", messageId: null, status: "interrupted", surface: "chat", rounds: 0, kind: "image" });
+  serveHistory([msg("u1", "user"), msg("a1", "assistant"), msg("u2", "user", "a red fox in snow")], { runs: [worked, picture] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toMatchObject({ id: "r2", kind: "image" });
+  expect(canRetryImageRun(session())).toBe(true);
+
+  // A text turn that was cut off carries on in words instead.
+  expect(canRetryImageRun({ ...session(), orphanRun: { ...picture, kind: undefined } })).toBe(false);
+  // A saved record from before runs had a kind is treated as text.
+  const { kind: _kind, ...older } = picture;
+  expect(canRetryImageRun({ ...session(), orphanRun: older })).toBe(false);
+  // The question is no longer the last message, so painting again would answer the wrong one.
+  expect(canRetryImageRun({ ...session(), messages: [...session().messages, msg("a2", "assistant")] })).toBe(false);
+  expect(canRetryImageRun({ ...session(), orphanRun: { ...picture, userMessageId: "u1" } })).toBe(false);
+  expect(canRetryImageRun({ ...session(), orphanRun: null })).toBe(false);
+});
+
+it("S21: paints again in image mode, as a regenerate of the same question", async () => {
+  serveHistory([msg("u1", "user", "a red fox in snow")], {
+    runs: [run({ id: "r1", messageId: null, status: "interrupted", surface: "chat", rounds: 0, kind: "image" })],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(canRetryImageRun(session())).toBe(true);
+  const reply = openReply();
+  const fetch = vi.fn().mockResolvedValue(reply.response);
+  vi.stubGlobal("fetch", fetch);
+  const sent = sendMessage(id, "a red fox in snow", { modelId: "fast", regenerate: true, mode: "image" });
+  await settle();
+  const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
+  expect(body).toMatchObject({ content: "a red fox in snow", regenerate: true, mode: "image" });
+  // The question is not sent twice, and the note goes once the new turn starts.
+  expect(session().messages.filter((message) => message.role === "user")).toHaveLength(1);
+  expect(session().orphanRun).toBeNull();
+  reply.close();
+  await sent.catch(() => undefined);
 });
 
 it("never lets a late activity read replace notes from a reply that just finished", async () => {

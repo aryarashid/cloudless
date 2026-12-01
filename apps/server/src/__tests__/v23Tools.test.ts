@@ -298,6 +298,24 @@ describe.skipIf(process.platform === "win32")("command runner outcomes", () => {
     expect(JSON.stringify(seen)).not.toContain(FAKE_KEY);
     expect(seen.at(-1)!.elapsedMs).toBeGreaterThan(0);
   });
+
+  it("R3-S18: leaves a credential that is still arriving out of progress, even after the other stream writes", async () => {
+    const dir = makeTmpDir();
+    const seen: Array<{ elapsedMs: number; tail?: string }> = [];
+    // Standard output stops mid-credential (before its @), then standard error writes a line.
+    const result = await runWorkspaceCommand(
+      dir,
+      `printf 'ready\\npostgres://dummy:fixture-progress'; sleep 0.2; printf '\\nwarning\\n' 1>&2; sleep 0.6`,
+      undefined,
+      10_000,
+      { onProgress: (progress) => seen.push(progress), progressIntervalMs: 100 },
+    );
+    expect(result.outcome).toBe("exit_ok");
+    expect(seen.some((progress) => progress.tail?.includes("ready"))).toBe(true);
+    expect(seen.some((progress) => progress.tail?.includes("warning"))).toBe(true);
+    expect(JSON.stringify(seen)).not.toContain("fixture-progress");
+    expect(JSON.stringify(seen)).not.toContain("dummy:fixture");
+  });
 });
 
 describe.skipIf(process.platform === "win32")("workspace_run_command", () => {
@@ -1257,5 +1275,85 @@ describe("browser preview: local pages online", () => {
       expect(quiet.prompts).toEqual([]);
       expect(quiet.opened[0]).toMatchObject({ url, allowExternalNetwork: options.online });
     }
+  });
+
+  function deviceContext(options: { egressNeedsApproval: boolean; decision?: ApprovalDecision }) {
+    const openedUrls: string[] = [];
+    const deviceBridge = { openUrl: async (_id: string, url: string) => { openedUrls.push(url); } };
+    const ctx = contextFor(null, {
+      caps: { imageAvailable: false, webAccessEnabled: true, workspacePath: null, deviceBridgeAvailable: true },
+      deviceBridge: deviceBridge as never,
+      webEgressRequiresApproval: () => options.egressNeedsApproval,
+    }, options.decision ?? "allow");
+    return { ctx, openedUrls, prompts: ctx.prompts };
+  }
+
+  it("S5: an app link with a local host on a device gets a one-time card, never the local page grant", async () => {
+    // The host looks local, but the device hands myapp: links to an app.
+    const url = "myapp://localhost/example";
+    const denied = deviceContext({ egressNeedsApproval: true, decision: "deny" });
+    const refused = await runTool(denied.ctx, "device_open_url", { deviceId: "sim-1", url });
+    expect(refused.ok).toBe(false);
+    expect(refused.denied).toBe(true);
+    expect(denied.openedUrls).toEqual([]);
+    expect(denied.prompts).toHaveLength(1);
+    const prompt = denied.prompts[0]!;
+    expect(prompt).toMatchObject({ toolName: "device_open_url", oneTime: true, detail: url });
+    expect(prompt.grantKey).toBeUndefined();
+    expect(isOneTimeApproval(prompt)).toBe(true);
+    expect(approvalGrantKey(prompt)).not.toBe("local_preview_online");
+
+    // Allowed once, it opens after that one card; the local page card does not follow.
+    const allowed = deviceContext({ egressNeedsApproval: true });
+    expect((await runTool(allowed.ctx, "device_open_url", { deviceId: "sim-1", url })).ok).toBe(true);
+    expect(allowed.prompts).toHaveLength(1);
+    expect(allowed.prompts[0]!.grantKey).toBeUndefined();
+    expect(allowed.openedUrls).toEqual([url]);
+
+    // A local web page on the device still gets the card that can be allowed for the chat.
+    const local = deviceContext({ egressNeedsApproval: true, decision: "deny" });
+    await runTool(local.ctx, "device_open_url", { deviceId: "sim-1", url: "http://localhost:3000/" });
+    expect(local.prompts).toHaveLength(1);
+    expect(local.prompts[0]).toMatchObject({ grantKey: "local_preview_online" });
+    expect(local.prompts[0]!.oneTime).toBeUndefined();
+  });
+
+  it("S19: refuses a URL with a detected key in a clean chat before any card, local or not", async () => {
+    const url = `http://localhost:3000/login?key=${FAKE_KEY}`;
+    const clean = previewContext({ online: true, egressNeedsApproval: false });
+    const refused = await runTool(clean.ctx, "browser_open", { url });
+    expect(refused.ok).toBe(false);
+    expect(refused.denied).toBeUndefined();
+    expect(String(refused.json.error)).toBe("Refused to open a URL that contains a secret or credential.");
+    expect(refused.content).not.toContain(FAKE_KEY);
+    expect(clean.prompts).toEqual([]);
+    expect(clean.opened).toEqual([]);
+
+    // The same holds offline, with a tab the browser drops, and on a device for any address.
+    const split = `${FAKE_KEY.slice(0, 12)}\t${FAKE_KEY.slice(12)}`;
+    for (const [options, target] of [
+      [{ online: false, egressNeedsApproval: false }, url],
+      [{ online: true, egressNeedsApproval: false }, `http://127.0.0.1:3000/login?key=${split}`],
+    ] as const) {
+      const quiet = previewContext(options);
+      expect((await runTool(quiet.ctx, "browser_open", { url: target })).ok, target).toBe(false);
+      expect(quiet.prompts).toEqual([]);
+      expect(quiet.opened).toEqual([]);
+    }
+    for (const target of [url, `myapp://localhost/login?key=${FAKE_KEY}`, `https://example.com/?key=${split}`]) {
+      for (const egressNeedsApproval of [false, true]) {
+        const device = deviceContext({ egressNeedsApproval });
+        const result = await runTool(device.ctx, "device_open_url", { deviceId: "sim-1", url: target });
+        expect(result.ok, target).toBe(false);
+        expect(String(result.json.error), target).toBe("Refused to open a URL that contains a secret or credential.");
+        expect(device.prompts, target).toEqual([]);
+        expect(device.openedUrls, target).toEqual([]);
+      }
+    }
+
+    // A clean local address with no key still opens without a card.
+    const plain = previewContext({ online: true, egressNeedsApproval: false });
+    expect((await runTool(plain.ctx, "browser_open", { url: "http://localhost:3000/login?next=home" })).ok).toBe(true);
+    expect(plain.prompts).toEqual([]);
   });
 });

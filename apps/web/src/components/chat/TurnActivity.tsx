@@ -214,12 +214,15 @@ export function RunReceipt({
 
 /**
  * One line for a turn that stopped before it was done: paused at its step budget, or cut off when
- * the app or window closed. The button carries on from where it stopped.
+ * the app or window closed. The button carries on from where it stopped. A picture that was cut off
+ * is never carried on in words: it offers to paint again, or nothing.
  */
 export function RunStatusLine({
   status,
   steps,
   onAction,
+  image = false,
+  onRetryImage,
   disabled = false,
 }: {
   status: "paused" | "interrupted";
@@ -227,9 +230,25 @@ export function RunStatusLine({
   steps: number;
   /** Sends the message that carries on. Absent where carrying on is not offered. */
   onAction?: (prompt: string) => void;
+  /** The turn was a picture request. */
+  image?: boolean;
+  /** Asks for the same picture again. Absent where that is not offered. */
+  onRetryImage?: () => void;
   disabled?: boolean;
 }) {
   const paused = status === "paused";
+  if (image && !paused) {
+    return (
+      <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground text-sm">
+        <span>{interruptedLine(isDesktop)}</span>
+        {onRetryImage && (
+          <Button disabled={disabled} onClick={onRetryImage} size="sm" variant="outline">
+            Try again
+          </Button>
+        )}
+      </div>
+    );
+  }
   return (
     <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground text-sm">
       <span>{paused ? pausedLine(steps) : interruptedLine(isDesktop)}</span>

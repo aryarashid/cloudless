@@ -262,9 +262,14 @@ function isTokenBoundary(code: number): boolean {
  * fragment is too short for its pattern to recognize, so it is removed rather than shown.
  */
 export function dropTrailingPartialToken(text: string): string {
+  return text.slice(0, trailingTokenStart(text)).trimEnd();
+}
+
+/** Where the trailing token of `text` starts: just after its last boundary, or 0 if it has none. */
+export function trailingTokenStart(text: string): number {
   let end = text.length;
   while (end > 0 && !isTokenBoundary(text.charCodeAt(end - 1))) end--;
-  return text.slice(0, end).trimEnd();
+  return end;
 }
 
 /**
