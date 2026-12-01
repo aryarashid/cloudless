@@ -4376,7 +4376,8 @@ async function executeAgentToolInner(
           ...(tooLarge
             ? [`${notSearched(tooLarge)} over 512 KB: ${tooLargeNames.join(", ")}${tooLarge > tooLargeNames.length ? ` and ${tooLarge - tooLargeNames.length} more` : ""}.`]
             : []),
-          ...(unreadable > 0 ? [`${notSearched(unreadable)} not plain text or could not be read.`] : []),
+          // Images and other non-text files are in most folders, so they are only mentioned when nothing was found.
+          ...(unreadable > 0 && !total ? [`${notSearched(unreadable)} not plain text or could not be read.`] : []),
         ];
         return {
           ok: true,

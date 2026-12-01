@@ -787,14 +787,18 @@ describe("workspace reading tools", () => {
       "No matches in the 1 file searched. 1 file was not searched because it is over 512 KB: big.json. "
       + "1 file was not searched because it is not plain text or could not be read.",
     );
-    // A search with matches still says what it left out, and names at most three large files.
+    // A search with matches still names the large files it left out, at most three. Files that are
+    // not text (images, fonts) are only counted then, so an ordinary search stays short.
     writeFiles(dir, { "b2.json": big, "b3.json": big, "b4.json": big, "src/hit.ts": "a needle\n" });
     const mixed = await runTool(ctx, "workspace_search", { query: "needle" });
     expect(mixed.json).toMatchObject({ matches: ["src/hit.ts:1: a needle"], total: 1, filesSearched: 2, skipped: 5 });
-    expect(mixed.json.note).toBe(
-      "4 files were not searched because they are over 512 KB: b2.json, b3.json, b4.json and 1 more. "
-      + "1 file was not searched because it is not plain text or could not be read.",
-    );
+    expect(mixed.json.note).toBe("4 files were not searched because they are over 512 KB: b2.json, b3.json, b4.json and 1 more.");
+    const onlyBinary = await runTool(ctx, "workspace_search", { query: "needle", path: "src" });
+    expect(onlyBinary.json.note).toBeUndefined();
+    writeFileSync(path.join(dir, "src/font.bin"), Buffer.from([0x00, 0x01]));
+    const withBinary = await runTool(ctx, "workspace_search", { query: "needle", path: "src" });
+    expect(withBinary.json).toMatchObject({ total: 1, skipped: 1 });
+    expect(withBinary.json.note).toBeUndefined();
     // Nothing skipped: the plain answer stays.
     const clean = await runTool(ctx, "workspace_search", { query: "needle", path: "src/small.ts" });
     expect(clean.json.note).toBe("No matches.");
