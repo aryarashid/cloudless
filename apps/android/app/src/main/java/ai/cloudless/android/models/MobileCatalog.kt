@@ -162,7 +162,7 @@ object PromptRouter {
         "prove", "proof", "algorithm", "complexity", "debug", "refactor", "architecture",
         "derive", "calculate", "equation", "integral", "probability", "step by step",
         "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
-        "typescript", "swift", "kotlin", "python", "rust", "c++", "bug", "error", "fix"
+        "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix"
     )
     private val chartVerbs = listOf(
         "plot", "chart", "graph", "visualize", "visualise", "bar chart",
@@ -174,18 +174,29 @@ object PromptRouter {
     )
     private val arithmeticRegex = Regex("""\d+\s*[\*\+\-\/\^×÷]\s*\d+""")
 
+    /**
+     * Matches a hint only as a whole word or phrase, with an optional plural "s".
+     * A plain substring test read "paragraph" as "graph" and "trust" as "rust".
+     */
+    private fun wholeWordRegex(hints: List<String>): Regex =
+        Regex("""\b(?:""" + hints.joinToString("|") { Regex.escape(it) } + """)s?\b""")
+
+    private val chartRegex = wholeWordRegex(chartVerbs)
+    private val reasoningRegex = wholeWordRegex(reasoningHints)
+
     fun classify(prompt: String): PromptRouteDecision {
         val trimmed = prompt.trim()
         val lower = trimmed.lowercase()
 
         val hasProseOverride = proseOverrides.any { lower.contains(it) }
-        val wantsChart = !hasProseOverride && chartVerbs.any { lower.contains(it) }
+        val wantsChart = !hasProseOverride && chartRegex.containsMatchIn(lower)
         if (wantsChart) {
             return PromptRouteDecision(ModelRole.BALANCED, false, true, "Structured chart")
         }
 
         val hasCodeFence = trimmed.contains("```")
-        val hasReasoningCue = reasoningHints.any { lower.contains(it) }
+        // "c++" ends in punctuation, so a word boundary cannot follow it.
+        val hasReasoningCue = reasoningRegex.containsMatchIn(lower) || lower.contains("c++")
         val hasArithmetic = arithmeticRegex.containsMatchIn(lower)
         if (hasCodeFence || hasReasoningCue || hasArithmetic || trimmed.length > 420) {
             return PromptRouteDecision(ModelRole.SMART, true, false, "Deep reasoning")

@@ -184,6 +184,28 @@ class CloudlessAndroidTest {
     }
 
     @Test
+    fun promptRouterMatchesHintsAsWholeWords() {
+        // "graph" inside paragraph or biography, "rust" inside trust and "prove" inside improve are not hints.
+        for (quick in listOf("Shorten this paragraph", "Who wrote the biography of Steve Jobs?", "Do you trust me?", "How do I improve my sleep?", "Proofread this")) {
+            val decision = PromptRouter.classify(quick)
+            assertFalse(quick, decision.wantsChart)
+            assertEquals(quick, ModelRole.FAST, decision.role)
+        }
+        val explainStarter = PromptRouter.classify("Explain how cryptographic SHA-256 verification protects downloaded model weights in three concise paragraphs.")
+        assertFalse(explainStarter.wantsChart)
+        assertEquals(ModelRole.BALANCED, explainStarter.role)
+
+        // Real chart and reasoning requests route as before, including plurals and "C++".
+        val chartStarter = "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW): Q1 24, Q2 29, Q3 31, Q4 38."
+        for (chart in listOf(chartStarter, "Draw a graph of monthly rainfall", "Show two charts of sales by region", "Give me the KPIs for Q4")) {
+            assertTrue(chart, PromptRouter.classify(chart).wantsChart)
+        }
+        for (deep in listOf("Prove that the square root of 2 is irrational", "Write a Rust function", "Is C++ faster than Java?", "Think it through step by step", "Why does this give two errors?")) {
+            assertEquals(deep, ModelRole.SMART, PromptRouter.classify(deep).role)
+        }
+    }
+
+    @Test
     fun thinkParserExtractsReasoning() {
         val done = ThinkParser.parse("<think>17 * 23 = 391</think>The answer is 391.")
         assertEquals("17 * 23 = 391", done.reasoning)
