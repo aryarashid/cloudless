@@ -507,7 +507,14 @@ function flatLine(text: string, max: number): string {
  */
 export function renderWorkSoFar(run: RunRecord | null | undefined, options: { maxChars?: number } = {}): string {
   if (!run) return "";
-  const files = Array.isArray(run.files) ? run.files : [];
+  // The record has one entry per change. List each file once, in first-touched order; "created" wins.
+  const byPath = new Map<string, RunRecord["files"][number]>();
+  for (const file of Array.isArray(run.files) ? run.files : []) {
+    const seen = byPath.get(file.path);
+    if (!seen) byPath.set(file.path, file);
+    else if (file.action === "created") byPath.set(file.path, { ...seen, action: "created" });
+  }
+  const files = [...byPath.values()];
   const plan = Array.isArray(run.plan) ? run.plan : [];
   const toolCount = Number.isFinite(run.toolCount) ? Math.max(0, run.toolCount) : 0;
   // A finished turn whose only work was lookups is already told by its reply. Plans, changed files

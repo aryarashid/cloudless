@@ -179,9 +179,9 @@ export function undoReport(result: { restored: number; unavailable: number; fail
   }
   return {
     tone: "info",
-    text: `Undid ${plural(restored, "change")}. ${plural(unavailable, "file")} changed since, so ${
-      unavailable === 1 ? "it was" : "they were"
-    } left as ${unavailable === 1 ? "it is" : "they are"}.`,
+    text: `Undid ${plural(restored, "change")}. ${plural(unavailable, "change")} ${
+      unavailable === 1 ? "was" : "were"
+    } left as ${unavailable === 1 ? "it is" : "they are"}, because the file changed since.`,
   };
 }
 

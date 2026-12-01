@@ -43,6 +43,7 @@ import {
   ToolCallAccumulator,
   verifyHtmlDocument,
 } from "../runtime/agentTools.js";
+import { OutputStore } from "../runtime/outputStore.js";
 import { routePrompt } from "../runtime/promptRouter.js";
 import { getModelDefinition } from "../models/catalog.js";
 import { CloudlessDatabase } from "../storage/database.js";
@@ -931,4 +932,96 @@ describe("Round 1 hardening", () => {
     expect(() => process.kill(shellGroup, 0)).toThrow();
     await waitForActiveCommands();
   }, 15_000);
+
+  it.skipIf(process.platform === "win32")("S7: Stop settles a command even when a process it started left the group and holds the output", async () => {
+    const dir = makeTmpDir("cloudless-escape-");
+    const pidFile = path.join(dir, "pid");
+    // detached: true calls setsid(), so the sleep leaves the command's group but keeps its stdout and stderr.
+    const js = `const c=require('child_process').spawn('sleep',['30'],{detached:true,stdio:['ignore','inherit','inherit']});require('fs').writeFileSync('${pidFile}',String(c.pid));c.unref()`;
+    const controller = new AbortController();
+    const pending = runWorkspaceCommand(dir, `"${process.execPath}" -e "${js}"; sleep 30`, controller.signal, 20_000);
+    const readPid = () => {
+      try { return Number(readFileSync(pidFile, "utf8").trim()) || 0; } catch { return 0; }
+    };
+    let escaped = 0;
+    try {
+      for (let i = 0; i < 200 && !escaped; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        escaped = readPid();
+      }
+      expect(escaped).toBeGreaterThan(0);
+      controller.abort();
+      const settled = await Promise.race([pending, new Promise<null>((resolve) => setTimeout(() => resolve(null), 6_000))]);
+      expect(settled).not.toBeNull();
+      expect(settled!.outcome).toBe("stopped");
+      expect(settled!.stderr).toContain("[Stopped]");
+      expect(settled!.stderr).toMatch(/left its group/);
+    } finally {
+      escaped ||= readPid();
+      if (escaped) {
+        try { process.kill(escaped, "SIGKILL"); } catch { /* gone */ }
+        let alive = true;
+        for (let i = 0; i < 100 && alive; i++) {
+          try { process.kill(escaped, 0); await new Promise((resolve) => setTimeout(resolve, 20)); }
+          catch (error) { alive = (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+        }
+        expect(alive).toBe(false);
+      }
+      await pending.catch(() => undefined);
+    }
+  }, 15_000);
+});
+
+describe("workspace_edit_file find text", () => {
+  it("S6: refuses a find that is only numbered blank lines", async () => {
+    const dir = makeTmpDir("cloudless-edit-blank-");
+    const file = path.join(dir, "a.txt");
+    writeFileSync(file, "one\n\nthree\n");
+    const prompts: ApprovalPrompt[] = [];
+    const ctx = {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+      signal: new AbortController().signal,
+      generatedImages: [] as GeneratedImage[],
+      requestApproval: async (prompt: ApprovalPrompt) => { prompts.push(prompt); return "allow" as const; },
+    };
+    for (const find of ["2| ", "  2|", "2| \n3| "]) {
+      const result = await executeAgentTool({ id: "e", name: "workspace_edit_file", arguments: JSON.stringify({ path: "a.txt", find, replace: "2| x" }) }, ctx);
+      expect(result.ok, JSON.stringify(find)).toBe(false);
+      expect(String((JSON.parse(result.content) as { error?: unknown }).error)).toMatch(/blank lines/);
+    }
+    expect(prompts).toHaveLength(0);
+    expect(readFileSync(file, "utf8")).toBe("one\n\nthree\n");
+
+    // A numbered blank line next to a line with text still works.
+    const nearText = await executeAgentTool({ id: "e2", name: "workspace_edit_file", arguments: JSON.stringify({ path: "a.txt", find: "1| one\n2| ", replace: "1| ONE\n2| " }) }, ctx);
+    expect(nearText.ok).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe("ONE\n\nthree\n");
+  });
+});
+
+describe("output store long lines", () => {
+  it("S11: pages through a single line longer than the per-line cut", () => {
+    const store = new OutputStore();
+    const id = store.put("c", `${"a".repeat(5_000)}MIDDLE${"b".repeat(5_000)}END`);
+    const parts: string[] = [];
+    let start: number | undefined = 1;
+    for (let reads = 0; start !== undefined && reads < 20; reads++) {
+      const slice: { content: string; nextStartLine?: number } = store.read("c", id, start, 1)!;
+      parts.push(slice.content);
+      start = slice.nextStartLine;
+    }
+    const joined = parts.join("\n");
+    expect(joined).toContain("MIDDLE");
+    expect(joined).toContain("END");
+
+    // A 50,000-char line wraps into 25 lines, and one read stays under the byte budget.
+    const wide = store.read("c", store.put("c", "y".repeat(50_000)))!;
+    expect(wide.totalLines).toBe(25);
+    expect(wide.nextStartLine).toBeDefined();
+    expect(Buffer.byteLength(wide.content)).toBeLessThanOrEqual(12 * 1024);
+
+    // Wrapping never splits an emoji into lone surrogates.
+    const emoji = store.read("c", store.put("c", `x${"😀".repeat(3_000)}`), 1, 400)!;
+    expect(emoji.content).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/);
+  });
 });

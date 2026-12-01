@@ -327,6 +327,24 @@ describe("v2.3 run budget and endings", () => {
     expect(db.getRun(run.id)?.status).toBe("interrupted");
     expect((await activity(chat.id))[0]).toMatchObject({ id: run.id, status: "interrupted" });
   });
+
+  it("records history compaction on the turn's run", async () => {
+    await startApi((options) => String(options.messages[0]?.content).startsWith("You compress chat history")
+      ? answer("## Goal\n- keep going")
+      : answer("ok"));
+    const chat = db.createConversation(modelId);
+    for (let i = 0; i < 12; i++) {
+      db.addMessage({ conversationId: chat.id, role: i % 2 ? "assistant" : "user", content: `${i} ${"long text ".repeat(2_000)}` });
+    }
+    const events = await streamChat(await send(chat.id, "next"));
+    const compacted = events.findIndex((event) => event.type === "context_compacted");
+    expect(compacted).toBeGreaterThan(-1);
+    // The run exists before compaction streams, so its recorder sees the event.
+    expect(events.findIndex((event) => event.type === "run_started")).toBeLessThan(compacted);
+    const finished = events.find((event) => event.type === "run_finished");
+    expect(finished && "run" in finished ? finished.run.compaction : null).toMatchObject({ summarizedMessages: expect.any(Number) });
+    expect(db.latestRun(chat.id)?.compaction?.summarizedMessages).toBeGreaterThan(0);
+  });
 });
 
 describe("v2.3 approvals", () => {
@@ -350,6 +368,53 @@ describe("v2.3 approvals", () => {
     });
     expect(asked).toBe(true);
     expect(db.listMemories()).toHaveLength(1);
+  });
+
+  it("keeps asking before memory writes after the folder is unlinked mid-turn", async () => {
+    let chatId = "";
+    await startApi(async (_options, _emit, index) => {
+      if (index === 0) return callTool("workspace_read_file", { path: "src/app.ts" }, "call_read");
+      if (index === 1) {
+        await json(`/api/conversations/${chatId}/workspace`, "POST", { path: null });
+        return callTool("remember", { action: "add", content: "The user prefers tea", category: "preferences" }, "call_mem");
+      }
+      return answer("Done.");
+    }, "s4-token");
+    const chat = db.createConversation(modelId);
+    chatId = chat.id;
+    await linkedProject(chat.id);
+    const asked: string[] = [];
+    await streamChat(await send(chat.id, "Read app.ts"), async (event) => {
+      if (event.type !== "approval_required") return;
+      asked.push(event.approval.toolName);
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "deny" });
+    });
+    expect(db.getConversation(chat.id)?.workspacePath ?? null).toBeNull();
+    expect(asked).toEqual(["remember"]);
+    expect(db.listMemories()).toHaveLength(0);
+    expect(db.getConversationTaint(chat.id).untrustedContext).toBe(true);
+  });
+
+  it("keeps asking before memory writes in a later turn after the folder is unlinked", async () => {
+    let turn = 0;
+    await startApi((options) => {
+      if (options.messages.at(-1)?.role === "tool") return answer("Done.");
+      return turn++ === 0
+        ? callTool("workspace_read_file", { path: "src/app.ts" }, "call_read")
+        : callTool("remember", { action: "add", content: "The user prefers tea", category: "preferences" }, "call_mem");
+    }, "s4-cross");
+    const chat = db.createConversation(modelId);
+    await linkedProject(chat.id);
+    await streamChat(await send(chat.id, "Read app.ts"));
+    await json(`/api/conversations/${chat.id}/workspace`, "POST", { path: null });
+    const asked: string[] = [];
+    await streamChat(await send(chat.id, "Remember that I prefer tea"), async (event) => {
+      if (event.type !== "approval_required") return;
+      asked.push(event.approval.toolName);
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "deny" });
+    });
+    expect(asked).toEqual(["remember"]);
+    expect(db.listMemories()).toHaveLength(0);
   });
 
   it("runs simple read-only commands without asking and remembers 'always allow' per exact command", async () => {

@@ -43,6 +43,7 @@ import {
   type ResolvedSubagentModel,
 } from "../runtime/agentOrchestrator.js";
 import {
+  approvalGrantKey,
   buildCapabilityGuidance,
   buildToolDefinitions,
   describeToolCall,
@@ -672,7 +673,7 @@ export function createApiServer({
     const scope = prompt.workspace?.key ?? "";
     const highRisk = prompt.highRisk === true;
     const oneTime = isOneTimeApproval(prompt);
-    const grantName = prompt.grantKey ?? prompt.toolName;
+    const grantName = approvalGrantKey(prompt);
     // A session grant never covers a one-time approval: each one is shown and approved on its own.
     if (!oneTime && sessionApprovals.get(conversationId)?.get(scope)?.has(grantName)) return Promise.resolve("allow_session");
     const command = prompt.command?.trim();
@@ -741,8 +742,8 @@ export function createApiServer({
 
   /**
    * Suspends an ask_user call until the user answers, the run is stopped or disconnected, the
-   * conversation is deleted, the server shuts down, or five minutes pass. Resolves with the answer
-   * or rejects so the tool reports that no answer came.
+   * conversation is deleted, or the server shuts down. Resolves with the answer or rejects so the
+   * tool reports that no answer came.
    */
   function requestClarification(
     conversationId: string,
@@ -1511,7 +1512,8 @@ export function createApiServer({
         clarifyAvailable: true,
       };
       // The surface decides tools, guidance and chrome together. It is stored per conversation and
-      // only moves up, so the tool list (the start of the cached prompt) rarely changes.
+      // never drops back to chat, so the tool list (the start of the cached prompt) rarely changes.
+      // A project becomes make while its folder is unlinked, and project again when relinked.
       const previousSurface = promptState?.surfaceState ?? null;
       const surfaceState = decideSurfaceState({
         previous: previousSurface,
@@ -1573,6 +1575,15 @@ export function createApiServer({
       // Tool schemas are sent beside the messages, so leave room for them when tools are included.
       // Compaction, cache reuse and trimming all use this same reserve.
       const toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
+      // Folder content can stay in this chat after an unlink, so a linked folder marks the chat for good.
+      if (db.getConversation(id)?.workspacePath) db.markConversationTaint(id, { untrustedContext: true });
+      // The durable record of this turn. Every streamed event also goes to it from here on.
+      // It comes after workSoFar, which reads the previous run, and before compaction, so the run records it.
+      const run = db.createRun({ conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface });
+      const turnRecorder = new RunRecorder(db, run);
+      recorder = turnRecorder;
+      observeEvent = (event) => turnRecorder.onEvent(event);
+      send({ type: "run_started", runId: run.id, surface: surfaceState.surface });
       try {
         const compaction = await compactHistoryIfNeeded({
           messages: rawMessages,
@@ -1609,18 +1620,13 @@ export function createApiServer({
       /**
        * True when the conversation holds untrusted content: a linked folder or its instruction file,
        * attachments, or fetched web or browser data. Such content could be steering the model.
+       * A folder that was linked during any turn still counts after it is unlinked (the taint latch above).
        */
       const hasUntrustedContext = () =>
         projectInstructionsLoaded ||
         Boolean(db.getConversation(id)?.workspacePath) ||
         savedMessages.some((message) => Boolean(message.attachments?.length)) ||
         db.getConversationTaint(id).untrustedContext;
-      // The durable record of this turn. Every streamed event also goes to it from here on.
-      const run = db.createRun({ conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface });
-      const turnRecorder = new RunRecorder(db, run);
-      recorder = turnRecorder;
-      observeEvent = (event) => turnRecorder.onEvent(event);
-      send({ type: "run_started", runId: run.id, surface: surfaceState.surface });
       /** The tool call running now, so command progress reaches the right activity line. */
       let activeToolCallId = "";
       const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {

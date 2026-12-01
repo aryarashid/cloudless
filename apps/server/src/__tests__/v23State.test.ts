@@ -22,6 +22,7 @@ import {
   USER_QUOTES_HEADER,
   type OrchestratorDeps,
 } from "../runtime/agentOrchestrator.js";
+import { applyWorkspaceEdit, undoWorkspaceEdit } from "../routes/workspace.js";
 import { buildProjectBrief } from "../runtime/projectBrief.js";
 import { RunRecorder, sanitizeRunRecord, type RunStore } from "../runtime/runRecorder.js";
 import { CloudlessDatabase } from "../storage/database.js";
@@ -702,6 +703,16 @@ describe("layered prompt with brief and work so far", () => {
     expect(text).toMatch(/more/);
     expect(renderWorkSoFar(run, { maxChars: 400 }).length).toBeLessThanOrEqual(400);
   });
+
+  it("lists a file changed twice only once, and created wins", () => {
+    const filesLine = (files: RunRecord["files"]) => renderWorkSoFar(baseRun({ files })).split("\n").at(-1);
+    expect(filesLine([{ path: "a.ts", action: "created" }, { path: "a.ts", action: "edited" }]))
+      .toBe("Files changed: a.ts (created)");
+    expect(filesLine([{ path: "a.ts", action: "edited" }, { path: "b.ts", action: "edited" }, { path: "a.ts", action: "created" }]))
+      .toBe("Files changed: a.ts (created), b.ts (edited)");
+    expect(filesLine([{ path: "a.ts", action: "edited" }, { path: "a.ts", action: "edited" }]))
+      .toBe("Files changed: a.ts (edited)");
+  });
 });
 
 describe("orchestrator tools and helpers", () => {
@@ -929,15 +940,37 @@ describe("run recorder", () => {
     expect(snapshot.subagents).toEqual([{ ...subagent, status: "done", summary: "found it" }]);
     expect(snapshot.compaction).toEqual({ summarizedMessages: 6, summaryPreview: "## Goal" });
     expect(snapshot.memoryEvents).toEqual([{ action: "add", entry }]);
-    // One entry per path in first-touched order; "created" wins; the first undo token is kept.
+    // One entry per change, in order, so every undo token is kept.
     expect(snapshot.files).toEqual([
       { path: "src/a.ts", action: "created", undoToken: "u1" },
-      { path: "src/b.ts", action: "created", undoToken: "u2" },
+      { path: "src/b.ts", action: "edited", undoToken: "u2" },
+      { path: "src/a.ts", action: "edited", undoToken: "u3" },
+      { path: "src/b.ts", action: "created", undoToken: "u4" },
     ]);
     expect(snapshot.lastCheck).toMatchObject({ command: "pnpm test", outcome: "exit_ok" });
     expect(snapshot.rounds).toBe(2);
     expect(snapshot.toolCount).toBe(1);
     expect(snapshot.status).toBe("running");
+  });
+
+  it("keeps every undo handle so a file edited twice in one turn can be undone", async () => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "app.ts");
+    writeFileSync(file, "A\n");
+    const first = await applyWorkspaceEdit(dir, "app.ts", "B\n", { expectedPrevious: "A\n" });
+    const second = await applyWorkspaceEdit(dir, "app.ts", "C\n", { expectedPrevious: "B\n" });
+    const run = baseRun({ status: "running" });
+    const { store } = fakeStore(run);
+    const recorder = new RunRecorder(store, run);
+    recorder.recordFile({ path: first.path, action: "edited", undoToken: first.undoToken });
+    recorder.recordFile({ path: second.path, action: "edited", undoToken: second.undoToken });
+    const final = recorder.finish("done", { messageId: "a1" });
+    expect(final.files.map((change) => change.undoToken)).toEqual([first.undoToken, second.undoToken]);
+    // The web undoes newest first, so each undo meets the file as that edit left it.
+    for (const token of final.files.flatMap((change) => (change.undoToken ? [change.undoToken] : [])).reverse()) {
+      expect(await undoWorkspaceEdit(dir, token)).toEqual({ path: "app.ts", restored: true });
+    }
+    expect(readFileSync(file, "utf8")).toBe("A\n");
   });
 
   it("finishes at once, then ignores everything after", () => {

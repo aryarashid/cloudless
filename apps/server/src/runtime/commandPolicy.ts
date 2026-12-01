@@ -11,8 +11,11 @@ export const BLOCKED_WORDS: readonly RegExp[] = [
   /\b(?:mkfs|dd\s+if=|shutdown|reboot|halt|diskutil\s+erase)\b/i,
 ];
 
-/** Programs that only read the folder and print. `echo` is left out: it reads nothing, so asking costs little. */
-const READER_PROGRAMS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "rg", "pwd"]);
+/**
+ * Programs that only read the folder and print. `echo` is left out: it reads nothing, so asking costs little.
+ * `rg` is left out because it searches folders by default and opens files below them that were never checked.
+ */
+const READER_PROGRAMS = new Set(["ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgrep", "pwd"]);
 
 const MAX_AUTO_COMMAND_CHARS = 1_000;
 
@@ -25,10 +28,6 @@ const ALLOWED_TEXT = /^[\p{L}\p{N}\p{M} _\-./,:=+@'"]*$/u;
 
 /** Long options that follow links, run a program, read a list of paths, or write a file. */
 const REFUSED_LONG_OPTIONS: Readonly<Record<string, readonly string[]>> = {
-  rg: [
-    "--pre", "--pre-glob", "--hostname-bin", "--follow", "--search-zip", "--hidden", "--no-ignore", "--unrestricted",
-    "--file", "--ignore-file",
-  ],
   grep: ["--recursive", "--dereference-recursive", "--directories", "--file"],
   egrep: ["--recursive", "--dereference-recursive", "--directories", "--file"],
   fgrep: ["--recursive", "--dereference-recursive", "--directories", "--file"],
@@ -37,9 +36,8 @@ const REFUSED_LONG_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   wc: ["--files0-from"],
 };
 
-/** Letters refused inside a short option cluster (`-rn`, `-uL`). `f` reads patterns from a file. */
+/** Letters refused inside a short option cluster (`-rn`, `-lL`). `f` reads patterns from a file. */
 const REFUSED_SHORT_LETTERS: Readonly<Record<string, string>> = {
-  rg: "Lzu.f",
   grep: "rRSOdf",
   egrep: "rRSOdf",
   fgrep: "rRSOdf",
@@ -113,10 +111,12 @@ function refusedOption(program: string, word: string): boolean {
 
 /**
  * True only for one plain reader command that cannot leave the folder or change anything:
- * `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `egrep`, `fgrep`, `rg` or `pwd`, with no shell syntax,
+ * `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `egrep`, `fgrep` or `pwd`, with no shell syntax,
  * no absolute or `~` path, no `..` part, nothing under `.git`, and no option that follows links,
  * runs a program, recurses with `grep`, waits on a file or writes one. The caller still checks
  * each path argument on disk (no links, inside the pinned folder) before running it unasked.
+ * A `--` anywhere means the command asks first: these tools can take `--` as the value of the
+ * option before it and keep reading options after it.
  */
 export function isAutoAllowedReadOnlyCommand(command: string): boolean {
   // Control characters are refused before trimming, so a trailing CR or tab never slips past.
@@ -131,13 +131,9 @@ export function isAutoAllowedReadOnlyCommand(command: string): boolean {
   if (!READER_PROGRAMS.has(program)) return false;
   const words = splitWords(text);
   if (!words || words[0] !== program) return false;
-  let optionsDone = false;
   for (const word of words.slice(1)) {
-    if (!optionsDone && word === "--") {
-      optionsDone = true;
-      continue;
-    }
-    if (!optionsDone && word.startsWith("-") && word.length > 1) {
+    if (word === "--") return false;
+    if (word.startsWith("-") && word.length > 1) {
       if (refusedOption(program, word)) return false;
       continue;
     }

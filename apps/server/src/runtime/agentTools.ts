@@ -1518,10 +1518,17 @@ function normalizeGitSegment(segment: string): string | null {
 /** Start of a command: the beginning of the text or right after a separator. */
 const AT_COMMAND = String.raw`(?:^|[;&|(\n]\s*)`;
 const HIGH_RISK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/\bgit\s+reset\b[^\n;&|]*\s--hard\b/, "git reset --hard throws away uncommitted changes."],
+  // git accepts any unique start of a long option, so `--h`, `--ha` and `--har` mean `--hard`.
+  [/\bgit\s+reset\b[^\n;&|]*\s--h(?:a|ar|ard)?\b/, "git reset --hard throws away uncommitted changes."],
+  // Only branch creation is left out. Every other checkout may name a path and overwrite its changes.
+  [/\bgit\s+checkout\b(?!\s+-[bB]\s)/, "git checkout can throw away uncommitted changes to files."],
+  // A forced checkout or switch throws changes away even when it only creates or changes branch.
+  [/\bgit\s+(?:checkout|switch)\b[^\n;&|]*\s(?:-[a-zA-Z]*f|--f(?:o(?:r(?:ce?)?)?)?\b|--di)/, "A forced checkout or switch throws away uncommitted changes."],
+  [/\bgit\s+restore\b/, "git restore throws away uncommitted changes to those files."],
   [/\bgit\s+push\b[^\n;&|]*\s(?:--force(?:-with-lease)?\b|-[a-zA-Z]*f\b)/, "A force push can overwrite commits on the remote."],
   [/\bgit\s+push\b[^\n;&|]*\s\+[\w./-]/, "A force push can overwrite commits on the remote."],
-  [/\bgit\s+clean\b[^\n;&|]*\s-[a-zA-Z]*f/, "git clean -f permanently deletes untracked files."],
+  // Every git clean counts: `--force`, its prefixes and `-c clean.requireForce=false` all delete.
+  [/\bgit\s+clean\b/, "git clean permanently deletes untracked files."],
   [/\bfind\b[^\n;&|]*\s-(?:delete\b|exec(?:dir)?\s+(?:\S*\/)?rm\b)/, "find with -delete or -exec rm deletes every match permanently."],
   [/\b(?:curl|wget)\b[^\n;&]*\|\s*(?:sudo\s+)?(?:ba|z|da|k)?sh\b/, "This downloads a script and runs it without showing it first."],
   [/\|\s*(?:sudo\s+)?(?:bash|zsh|sh)\b/, "This pipes output straight into a shell."],
@@ -1537,8 +1544,9 @@ const HIGH_RISK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
 
 /**
  * Flags shell commands that can destroy work or the system: recursive or forced deletes, hard
- * resets, force pushes, piping downloads into a shell, recursive permission changes, raw disk
- * writes and mass process kills. High-risk commands are always approved one at a time.
+ * resets, git checkout, restore and clean, force pushes, piping downloads into a shell, recursive
+ * permission changes, raw disk writes and mass process kills. High-risk commands are always
+ * approved one at a time.
  */
 export function classifyCommandRisk(command: string): { highRisk: boolean; reason?: string } {
   const text = command.slice(0, MAX_COMMAND_CHARS);
@@ -1768,6 +1776,8 @@ export function runWorkspaceCommand(
     let reason: "timeout" | "stopped" | "output" | null = null;
     let settled = false;
     let reaping: Promise<void> | undefined;
+    let pipesHeld = false;
+    let drain: NodeJS.Timeout | undefined;
 
     /**
      * Stops the whole group and resolves only when it is confirmed gone (kill(-pid, 0) reports
@@ -1849,6 +1859,7 @@ export function runWorkspaceCommand(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(drain);
       if (progressTimer) clearInterval(progressTimer);
       signal?.removeEventListener("abort", onAbort);
       runningCommands.delete(stopForShutdown);
@@ -1890,10 +1901,22 @@ export function runWorkspaceCommand(
     // When the shell exits, anything it left running in its group is stopped too, so nothing it
     // started outlives the tool call and the pipes close.
     child.once("exit", () => {
-      if (!windows) void reap();
+      void (async () => {
+        if (!windows) await reap();
+        if (settled) return;
+        // Whatever still holds the pipes left the group (setsid, a daemon) and cannot be stopped
+        // from here. Keep what arrived, then stop waiting so the run can end.
+        drain = setTimeout(() => {
+          if (settled) return;
+          pipesHeld = true;
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        }, COMMAND_KILL_GRACE_MS);
+        drain.unref();
+      })();
     });
     child.once("close", (code) => {
-      void finish(code);
+      void finish(code, pipesHeld ? "\n[A process the command started left its group and kept the output open; it may still be running]" : "");
     });
   });
 }
@@ -2690,6 +2713,8 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
 
   type Match = { start: number; end: number; firstLine: number; lastLine: number; replacement: string };
   const exactMatches = (find: string, replace: string): Match[] => {
+    // An empty find would match at the same place forever.
+    if (!find) return [];
     const found: Match[] = [];
     let from = 0;
     for (;;) {
@@ -2728,6 +2753,9 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
 
   let matches = exactMatches(findInput, replaceInput);
   const strippedFind = matches.length ? null : stripLineNumbers(findInput);
+  if (!matches.length && strippedFind !== null && !strippedFind.trim()) {
+    throw new Error("The find text is only line numbers on blank lines. Copy a nearby line with text too, so the place is clear.");
+  }
   if (!matches.length && strippedFind !== null) {
     const strippedReplace = stripLineNumbers(replaceInput) ?? replaceInput;
     matches = exactMatches(strippedFind, strippedReplace);

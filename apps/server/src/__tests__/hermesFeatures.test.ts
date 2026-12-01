@@ -204,6 +204,12 @@ describe("classifyCommandRisk", () => {
       "sh -c 'rm -rf x'", 'bash -lc "git reset --hard"', 'eval "rm -rf x"', "/bin/zsh -c 'git clean -fd'",
       "echo x | xargs rm -rf", "/bin/rm -rf x", "rm -r -f x", "command rm -rf x", "$(rm -rf x)",
       "git push --force-with-lease", "git push origin +main", "find . -delete", "find . -name '*.o' -exec rm {} +",
+      // git accepts any unique start of a long option, and a config override removes the need for -f.
+      "git clean --force -d", "git clean -d --force", "git clean --forc -d", "git clean --f", "git clean -n",
+      "git -c clean.requireForce=false clean -d", "git reset --h", "git reset --ha", "git reset --har",
+      "git checkout -- .", "git checkout -f", "git checkout --forc", "git checkout src/a.ts", "git -C repo checkout -- .",
+      "git checkout -b x origin/main -f", "git checkout -B x origin/main --force", "git restore .", "git restore -W .",
+      "git restore src/a.ts", "git switch -f main", "git switch --discard-changes main", "git switch --disc main",
     ]) {
       const risk = classifyCommandRisk(command);
       expect(risk.highRisk, command).toBe(true);
@@ -214,9 +220,11 @@ describe("classifyCommandRisk", () => {
   it("leaves everyday commands alone", () => {
     for (const command of [
       "npm test", "pnpm run build", "rm notes.txt", "git rm -r --cached x", "docker run --rm -it img", "git reset HEAD file",
-      "git push origin main", "git clean -n", "chmod +x script.sh", "npm run format", "prettier --check .",
+      "git push origin main", "chmod +x script.sh", "npm run format", "prettier --check .",
       "cmd 2>/dev/null", "echo hi > /dev/null", "echo killall", "pkill node", "ls -la", "echo 'rm -rf /tmp/x'",
       "sh -c 'npm test'", "find . -name '*.ts'", "git push origin main:main",
+      "git reset --help", "git checkout -b feat", "git checkout -B feat origin/main", "git checkout -b fix-flags --track origin/x",
+      "git switch main", "git switch -c feat", "git status", "git log", "git diff",
     ]) expect(classifyCommandRisk(command).highRisk, command).toBe(false);
   });
 });

@@ -339,7 +339,7 @@ export interface RunRecord {
   subagents: SubagentUpdate[];
   compaction: { summarizedMessages: number; summaryPreview: string } | null;
   memoryEvents: RunMemoryEvent[];
-  /** Files the turn created or edited, in first-touched order, at most 100. */
+  /** Each file change the turn made, in order, at most 100. A file edited twice is listed twice. */
   files: RunFileChange[];
   /** The last command the turn ran, with its real outcome. */
   lastCheck: RunCheck | null;

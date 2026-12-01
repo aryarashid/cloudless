@@ -125,24 +125,21 @@ function cleanMemoryEvent(value: Loose): RunMemoryEvent | null {
   return event;
 }
 
-/** One entry per path, in first-touched order. "created" wins, and the first undo handle is kept. */
+/**
+ * One entry per change, in order. A file edited twice keeps both entries, because each undo
+ * handle reverts only its own edit.
+ */
 function cleanFiles(values: unknown[]): RunFileChange[] {
-  const byPath = new Map<string, RunFileChange>();
+  const files: RunFileChange[] = [];
   for (const value of values) {
+    if (files.length >= RUN_LIMITS.files) break;
     if (!isObject(value) || typeof value.path !== "string" || !value.path) continue;
     const path = clip(value.path, RUN_LIMITS.path);
     const action = value.action === "created" ? "created" : "edited";
     const undoToken = typeof value.undoToken === "string" && value.undoToken ? clip(value.undoToken, RUN_LIMITS.id) : undefined;
-    const existing = byPath.get(path);
-    if (existing) {
-      if (action === "created") existing.action = "created";
-      if (!existing.undoToken && undoToken) existing.undoToken = undoToken;
-      continue;
-    }
-    if (byPath.size >= RUN_LIMITS.files) continue;
-    byPath.set(path, undoToken ? { path, action, undoToken } : { path, action });
+    files.push(undoToken ? { path, action, undoToken } : { path, action });
   }
-  return [...byPath.values()];
+  return files;
 }
 
 function cleanCheck(value: unknown, redact: boolean): RunCheck | null {
@@ -162,7 +159,7 @@ const objects = (value: unknown): Loose[] => Array.isArray(value) ? value.filter
 
 /**
  * Returns a run record that is safe and small enough to store: known values only, text redacted
- * and cut to its limit, the newest 80 tools, the first 100 files. Never throws. Running it twice
+ * and cut to its limit, the newest 80 tools, the first 100 file changes. Never throws. Running it twice
  * gives the same result. With `redact: false` it only checks the shape (for rows read back from
  * storage, which were redacted when written).
  */
@@ -266,23 +263,14 @@ export class RunRecorder {
     }
   }
 
-  /** Notes a file the turn created or edited. One entry per path; "created" wins. */
+  /** Notes a file the turn created or edited. One entry per change, so every undo handle is kept. */
   recordFile(change: RunFileChange): void {
     if (this.final) return;
     try {
       if (!change || typeof change.path !== "string" || !change.path) return;
-      const existing = this.record.files.find((file) => file.path === change.path);
-      if (existing) {
-        const action = change.action === "created" ? "created" : existing.action;
-        const undoToken = existing.undoToken ?? (change.undoToken || undefined);
-        if (action === existing.action && undoToken === existing.undoToken) return;
-        existing.action = action;
-        if (undoToken) existing.undoToken = undoToken;
-      } else {
-        if (this.record.files.length >= RUN_LIMITS.files) return;
-        const action = change.action === "created" ? "created" : "edited";
-        this.record.files.push(change.undoToken ? { path: change.path, action, undoToken: change.undoToken } : { path: change.path, action });
-      }
+      if (this.record.files.length >= RUN_LIMITS.files) return;
+      const action = change.action === "created" ? "created" : "edited";
+      this.record.files.push(change.undoToken ? { path: change.path, action, undoToken: change.undoToken } : { path: change.path, action });
       this.changed();
     } catch (error) {
       this.logOnce(error);

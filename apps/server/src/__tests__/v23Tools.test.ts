@@ -53,7 +53,7 @@ describe("command policy: read-only auto-allow", () => {
       "cat package.json", "cat src/app.ts README.md", "head -n 40 src/app.ts", "head -c 200 notes.txt",
       "tail -n 50 server.log", "tail -n +20 src/app.ts", "wc -l src/app.ts", "wc -c a b",
       "grep -n TODO src/app.ts", "grep -o foo notes.txt", "grep -c 'hello world' notes.txt", "grep -i \"login failed\" app.log",
-      "egrep -n foo a.txt", "fgrep -n foo a.txt", "rg TODO", "rg -n useState src", "rg --files", "rg -i 'some phrase' docs",
+      "egrep -n foo a.txt", "fgrep -n foo a.txt",
       "cat café.md", "  ls -la  ",
     ]) {
       expect(isAutoAllowedReadOnlyCommand(command), command).toBe(true);
@@ -83,6 +83,14 @@ describe("command policy: read-only auto-allow", () => {
     }
   });
 
+  it("asks before any rg command, because rg opens files under a folder that were never checked", () => {
+    for (const command of [
+      "rg TODO", "rg -n useState src", "rg --files", "rg -i 'some phrase' docs", "rg --ignore-case x", "rg outside .",
+    ]) {
+      expect(isAutoAllowedReadOnlyCommand(command), command).toBe(false);
+    }
+  });
+
   it("refuses paths that leave the folder", () => {
     for (const command of [
       "cat /etc/passwd", "ls /", "ls /Users", "cat ../secret", "cat src/../../x", "ls ..", "cat a/..", "grep -r x ..",
@@ -102,6 +110,9 @@ describe("command policy: read-only auto-allow", () => {
       "tail -f a.log", "tail -F a.log", "tail --follow a.log", "tail -nf a.log", "tail --follow=name a.log",
       "ls -L", "ls -lL src", "ls --dereference", "ls -H src", "wc --files0-from=list", "cat --output=x a",
       "grep --output x a", "ls -R --output=x",
+      // `--` can be the value of the option before it, so the flags after it are still read as flags.
+      "grep -e -- -rS -e x .", "grep -e -- -r -e x .", "grep --include -- -r -e x .", "rg -e -- --pre=sh x",
+      "rg --regexp -- -L x", "rg -e -- -uu -e x", "ls -D -- -LR .", "grep -- -x a.txt",
     ]) {
       expect(isAutoAllowedReadOnlyCommand(command), command).toBe(false);
     }
@@ -117,7 +128,7 @@ describe("command policy: read-only auto-allow", () => {
       expect(isAutoAllowedReadOnlyCommand(command), command).toBe(false);
     }
     // Full options that are not refused still work.
-    for (const command of ["rg --files", "grep --files-with-matches TODO a.txt", "grep --line-number TODO a.txt", "rg --ignore-case x"]) {
+    for (const command of ["grep --files-with-matches TODO a.txt", "grep --line-number TODO a.txt"]) {
       expect(isAutoAllowedReadOnlyCommand(command), command).toBe(true);
     }
   });
@@ -182,14 +193,15 @@ describe("output store", () => {
     expect(store.read("c1", id, 9_999)).toMatchObject({ startLine: 500, endLine: 500 });
   });
 
-  it("keeps each read under its byte budget and cuts very long lines", () => {
+  it("keeps each read under its byte budget and wraps very long lines", () => {
     const store = new OutputStore();
     const id = store.put("c", lines(300, 1_000));
     const slice = store.read("c", id, 1, 400)!;
     expect(Buffer.byteLength(slice.content)).toBeLessThanOrEqual(12 * 1024);
     expect(slice.nextStartLine).toBe(slice.endLine + 1);
     const wide = store.read("c", store.put("c", "y".repeat(50_000)))!;
-    expect(wide.content).toContain("more characters on this line");
+    expect(wide.totalLines).toBe(25);
+    expect(wide.nextStartLine).toBeDefined();
     expect(Buffer.byteLength(wide.content)).toBeLessThanOrEqual(12 * 1024);
   });
 
@@ -359,6 +371,8 @@ describe.skipIf(process.platform === "win32")("workspace_run_command", () => {
     mkdirSync(path.join(dir, "build"));
     await runTool(ctx, "workspace_run_command", { command: "rm -rf build" });
     expect(ctx.prompts[2]).toMatchObject({ highRisk: true, canAlwaysAllow: false });
+    await runTool(ctx, "workspace_run_command", { command: "git clean --force -d" });
+    expect(ctx.prompts[3]).toMatchObject({ highRisk: true, canAlwaysAllow: false });
   });
 
   it("counts allow_always as allow, also for one-time approvals", async () => {
@@ -381,11 +395,14 @@ describe.skipIf(process.platform === "win32")("workspace_run_command", () => {
     expect(read.ok).toBe(true);
     expect(read.json.outputHead).toBe("alpha\n");
     expect(ctx.prompts).toHaveLength(0);
-    for (const command of ["cat link.txt", "ls linkdir", "cat linkdir/secret.txt", "cat hard.txt", "echo hi", "grep -r alpha ."]) {
+    for (const command of [
+      "cat link.txt", "ls linkdir", "cat linkdir/secret.txt", "cat hard.txt", "echo hi", "grep -r alpha .",
+      "rg outside", "rg outside .", "grep -e -- -r -e alpha .",
+    ]) {
       const result = await runTool(ctx, "workspace_run_command", { command });
       expect(result.json.denied, command).toBe(true);
     }
-    expect(ctx.prompts).toHaveLength(6);
+    expect(ctx.prompts).toHaveLength(9);
     const savedPath = process.env.PATH;
     try {
       process.env.PATH = `.:${savedPath ?? ""}`;

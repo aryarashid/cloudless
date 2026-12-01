@@ -118,7 +118,7 @@ it("reports an undo in plain words, including when it is no longer possible", ()
   });
   expect(undoReport({ restored: 2, unavailable: 1, failed: 0 })).toEqual({
     tone: "info",
-    text: "Undid 2 changes. 1 file changed since, so it was left as it is.",
+    text: "Undid 2 changes. 1 change was left as it is, because the file changed since.",
   });
   expect(undoReport({ restored: 1, unavailable: 0, failed: 1 }).tone).toBe("error");
   expect(undoReport({ restored: 0, unavailable: 0, failed: 0 })).toEqual({ tone: "info", text: "There's nothing to undo." });

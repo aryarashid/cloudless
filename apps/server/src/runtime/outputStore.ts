@@ -9,7 +9,7 @@ export const DEFAULT_READ_LINES = 200;
 export const MAX_READ_LINES = 400;
 /** Bytes of numbered text one read returns at most, so it always fits in one tool result. */
 export const READ_BUDGET_BYTES = 12 * 1024;
-/** Longest line shown whole. Longer lines are cut with a note. */
+/** Longest line shown whole. Stored output wraps longer lines; a file read cuts them with a note. */
 export const MAX_LINE_CHARS = 2_000;
 
 export interface LineSlice {
@@ -36,6 +36,20 @@ function cutLine(line: string, maxChars: number): string {
   const code = line.charCodeAt(end - 1);
   if (code >= 0xd800 && code <= 0xdbff) end -= 1;
   return `${line.slice(0, end)} [${line.length - end} more characters on this line]`;
+}
+
+/** Splits a line longer than maxChars into pieces, never inside a surrogate pair. */
+function wrapLine(line: string, maxChars: number): string[] {
+  if (line.length <= maxChars) return [line];
+  const parts: string[] = [];
+  for (let at = 0; at < line.length; ) {
+    let end = Math.min(line.length, at + maxChars);
+    const code = line.charCodeAt(end - 1);
+    if (end < line.length && code >= 0xd800 && code <= 0xdbff) end -= 1;
+    parts.push(line.slice(at, end));
+    at = end;
+  }
+  return parts;
 }
 
 /** Bytes a line adds once it is inside a JSON string, newline included. */
@@ -133,7 +147,8 @@ export class OutputStore {
     let id: string;
     do id = `out_${randomBytes(5).toString("hex")}`; while (this.entries.has(id));
     const bytes = Buffer.byteLength(kept, "utf8");
-    this.entries.set(id, { conversationId, lines: splitLines(kept), bytes });
+    // Long lines are wrapped so read_output can page through all of them.
+    this.entries.set(id, { conversationId, lines: splitLines(kept).flatMap((line) => wrapLine(line, MAX_LINE_CHARS)), bytes });
     this.totalBytes += bytes;
     return id;
   }
