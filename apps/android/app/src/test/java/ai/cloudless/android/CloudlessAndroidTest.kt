@@ -143,6 +143,10 @@ class CloudlessAndroidTest {
         assertEquals("Local inference server returned HTTP 500.", inferenceHttpErrorMessage(500, unstated))
         assertEquals("Local inference reported an error.", streamErrorMessage(unstated))
         assertEquals("Local inference reported an error.", streamErrorMessage(AndroidLikeJson("{}")))
+        // An empty reason, or one of only spaces, would leave the error bar hidden.
+        for (blank in listOf("""{"error":{"message":""}}""", """{"error":{"message":"   "}}""")) {
+            assertEquals(blank, "Local inference reported an error.", streamErrorMessage(AndroidLikeJson(blank).optJSONObject("error")!!))
+        }
         // A stated reason is still shown.
         val stated = AndroidLikeJson("""{"error":{"code":400,"type":"invalid_request_error","message":"Invalid grammar."}}""").optJSONObject("error")!!
         assertEquals("Invalid grammar.", inferenceHttpErrorMessage(400, stated))

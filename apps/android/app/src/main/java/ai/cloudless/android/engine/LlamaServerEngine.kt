@@ -100,9 +100,12 @@ internal fun inferenceHttpErrorMessage(status: Int, error: JSONObject?): String 
     return message.ifEmpty { "Local inference server returned HTTP $status." }
 }
 
-/** The sentence shown for an error sent in the middle of a streamed reply. A message set to null counts as left out. */
+/**
+ * The sentence shown for an error sent in the middle of a streamed reply. A message set to null,
+ * left empty or made only of spaces counts as left out, because the error bar hides a blank sentence.
+ */
 internal fun streamErrorMessage(error: JSONObject): String =
-    error.textOr("message", "Local inference reported an error.")
+    error.textOr("message").ifBlank { "Local inference reported an error." }
 
 /**
  * The answer text and the thinking text in one piece of a streamed reply. The server opens
