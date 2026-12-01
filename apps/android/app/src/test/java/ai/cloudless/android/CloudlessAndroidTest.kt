@@ -7,6 +7,7 @@ import ai.cloudless.android.engine.inferenceHttpErrorMessage
 import ai.cloudless.android.engine.readInferenceErrorBody
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.CloudlessChartParser
+import ai.cloudless.android.models.CloudlessChartSeries
 import ai.cloudless.android.models.Conversation
 import ai.cloudless.android.models.MessageRole
 import ai.cloudless.android.models.MessageSegment
@@ -16,7 +17,9 @@ import ai.cloudless.android.models.PromptRouter
 import ai.cloudless.android.models.ThinkParser
 import ai.cloudless.android.storage.ChatStore
 import ai.cloudless.android.ui.DaylightPalette
+import ai.cloudless.android.ui.LegendEntry
 import ai.cloudless.android.ui.TwilightPalette
+import ai.cloudless.android.ui.chartLegendEntries
 import ai.cloudless.android.ui.ReplyActions
 import ai.cloudless.android.ui.replyActions
 import androidx.compose.ui.graphics.Color
@@ -499,6 +502,25 @@ class CloudlessAndroidTest {
                 assertTrue("$name muted text on $where is %.2f:1, below 4.5:1".format(Locale.US, ratio), ratio >= 4.5)
             }
         }
+    }
+
+    @Test
+    fun donutLegendNamesEachSliceInItsColour() {
+        val donut = CloudlessChartParser.parseSpec(
+            """{"type":"donut","title":"Budget","labels":["Rent","Food","Transport"],"series":[{"name":"Spend","values":[1200,450,150]}]}"""
+        )!!
+        assertEquals(listOf(LegendEntry("Rent", 0), LegendEntry("Food", 1), LegendEntry("Transport", 2)), chartLegendEntries(donut))
+        // Each entry carries the colour index its slice is drawn with.
+        assertEquals(computeDonutSlices(donut.series.single().values).map { it.colorIndex }, chartLegendEntries(donut).map { it.colorIndex })
+        assertEquals(chartLegendEntries(donut), chartLegendEntries(donut.copy(type = "PIE")))
+        // A label without a name is left out, and its neighbours keep their own colours.
+        assertEquals(listOf(LegendEntry("Rent", 0), LegendEntry("Transport", 2)), chartLegendEntries(donut.copy(labels = listOf("Rent", " ", "Transport"))))
+
+        // Other charts still name their series, a donut without labels falls back to that, and a KPI card has no legend.
+        val bar = donut.copy(type = "bar", series = donut.series + CloudlessChartSeries("Plan", listOf(1000.0, 500.0, 200.0)))
+        assertEquals(listOf(LegendEntry("Spend", 0), LegendEntry("Plan", 1)), chartLegendEntries(bar))
+        assertEquals(listOf(LegendEntry("Spend", 0)), chartLegendEntries(donut.copy(labels = emptyList())))
+        assertTrue(chartLegendEntries(donut.copy(type = "kpi")).isEmpty())
     }
 
     @Test

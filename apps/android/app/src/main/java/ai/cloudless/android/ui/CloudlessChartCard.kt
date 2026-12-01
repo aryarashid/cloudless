@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +34,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.cloudless.android.models.CloudlessChartSpec
@@ -84,17 +86,22 @@ fun CloudlessChartCard(spec: CloudlessChartSpec) {
                 }
             }
 
-            if (spec.series.isNotEmpty() && !spec.type.equals("kpi", ignoreCase = true)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    spec.series.forEachIndexed { idx, s ->
+            val legend = chartLegendEntries(spec)
+            if (legend.isNotEmpty()) {
+                // A donut can have many slices, so the legend wraps onto more lines when it runs out of room.
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    legend.forEach { entry ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Box(
                                 modifier = Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(colors[idx % colors.size])
+                                    .background(colors[entry.colorIndex % colors.size])
                             )
-                            Text(s.name, fontSize = 12.sp, color = palette.inkSecondary)
+                            Text(entry.label, fontSize = 12.sp, color = palette.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -293,6 +300,21 @@ private fun BarCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.ui
             }
         }
     }
+}
+
+internal data class LegendEntry(val label: String, val colorIndex: Int)
+
+/**
+ * A donut is coloured by slice, so its legend names the slices, each with the colour index
+ * [computeDonutSlices] draws it in. Other charts are coloured by series and name those.
+ */
+internal fun chartLegendEntries(spec: CloudlessChartSpec): List<LegendEntry> {
+    if (spec.type.equals("kpi", ignoreCase = true)) return emptyList()
+    if (spec.type.equals("donut", ignoreCase = true) || spec.type.equals("pie", ignoreCase = true)) {
+        val slices = spec.labels.mapIndexed { index, label -> LegendEntry(label, index) }.filter { it.label.isNotBlank() }
+        if (slices.isNotEmpty()) return slices
+    }
+    return spec.series.mapIndexed { index, series -> LegendEntry(series.name, index) }
 }
 
 internal data class DonutSlice(
