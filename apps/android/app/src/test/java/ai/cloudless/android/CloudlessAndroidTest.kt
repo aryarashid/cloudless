@@ -275,6 +275,68 @@ class CloudlessAndroidTest {
     }
 
     @Test
+    fun promptRouterReadsAnAccentedLetterAsPartOfTheWord() {
+        // The same inputs as the iPhone test, so both phones route them alike.
+        // "Bugün" is Turkish for "today" and "fixé" is French for "set". Neither holds a hint.
+        for (quick in listOf(
+            "Bugün hava nasıl?", "Bugünkü maç saat kaçta?", "Le prix est fixé", "Mon vélo est fixé au mur",
+            "Les préfixes en français", "Ora fixă a întâlnirii", "Was ist ein Präfix?",
+            // An accent typed as its own mark reads the same as the single letter.
+            "fixé le prix", "Les préfixes en français"
+        )) {
+            val decision = PromptRouter.classify(quick)
+            assertEquals(quick, ModelRole.FAST, decision.role)
+            assertFalse(quick, decision.enableThinking)
+            assertFalse(quick, decision.wantsChart)
+        }
+        for (noChart in listOf(
+            "Kolik stojí oprava plotů?", "Nous avons vu les télégraphes", "Plotësoje formularin",
+            "Explique le graphène en deux phrases", "Ky është një tekst i plotë"
+        )) {
+            assertFalse(noChart, PromptRouter.classify(noChart).wantsChart)
+        }
+        // A digit or another script beside a hint still counts.
+        for (deep in listOf("How do I fix this in python3?", "这个bug怎么修")) {
+            assertEquals(deep, ModelRole.SMART, PromptRouter.classify(deep).role)
+        }
+        assertTrue(PromptRouter.classify("What is graph2vec?").wantsChart)
+    }
+
+    @Test
+    fun promptRouterCountsErrorNamesAndWordsBuiltOnAHint() {
+        // The same inputs as the iPhone test.
+        for (deep in listOf(
+            "Why do I get a TypeError here?", "What does SyntaxError: invalid syntax mean?", "Two KeyErrors in a row",
+            "Why does the debugger skip my breakpoint?", "How do I test a RegExp in JavaScript?",
+            "Is NoSQL faster for this?", "Review my bugfix"
+        )) {
+            val decision = PromptRouter.classify(deep)
+            assertEquals(deep, ModelRole.SMART, decision.role)
+            assertTrue(deep, decision.enableThinking)
+        }
+        // An error name needs its capital E, so "terror" never counts.
+        for (quick in listOf("why do i get a typeerror here?", "The terror of the seas")) {
+            val decision = PromptRouter.classify(quick)
+            assertEquals(quick, ModelRole.FAST, decision.role)
+            assertFalse(quick, decision.enableThinking)
+        }
+        // The one-word spelling gets the chart, as "scatter plot" does.
+        for (chart in listOf("Make a scatterplot of height vs weight", "Draw a boxplot of these scores")) {
+            assertTrue(chart, PromptRouter.classify(chart).wantsChart)
+        }
+    }
+
+    @Test
+    fun promptRouterMeasuresLengthInUtf16Units() {
+        // 78 characters as a person counts them, 95 as both phones count them, so not a quick question.
+        val thai = "วันนี้อากาศเป็นอย่างไรบ้างครับ ช่วยบอกหน่อยว่าควรพกร่มออกไปข้างนอกไหม เพราะฟ้าดูครึ้มมากเลยครับ"
+        assertEquals(95, thai.length)
+        val decision = PromptRouter.classify(thai)
+        assertEquals(ModelRole.BALANCED, decision.role)
+        assertFalse(decision.wantsChart)
+    }
+
+    @Test
     fun thinkParserExtractsReasoning() {
         val done = ThinkParser.parse("<think>17 * 23 = 391</think>The answer is 391.")
         assertEquals("17 * 23 = 391", done.reasoning)

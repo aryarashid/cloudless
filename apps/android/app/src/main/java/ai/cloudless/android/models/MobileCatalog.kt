@@ -2,6 +2,7 @@ package ai.cloudless.android.models
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.Normalizer
 import java.util.UUID
 import java.util.Locale
 
@@ -163,11 +164,12 @@ object PromptRouter {
         "derive", "calculate", "equation", "integral", "probability", "step by step",
         "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
         "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix",
-        "swiftui", "mysql", "postgresql", "sqlite"
+        "swiftui", "mysql", "postgresql", "sqlite",
+        "nosql", "regexp", "debugger", "buggy", "bugfix"
     )
     private val chartVerbs = listOf(
         "plot", "chart", "graph", "visualize", "visualise", "bar chart",
-        "line chart", "donut chart", "area chart", "kpi"
+        "line chart", "donut chart", "area chart", "kpi", "scatterplot", "boxplot"
     )
     private val proseOverrides = listOf(
         "thank-you note", "thank you note", "email", "letter", "poem",
@@ -178,21 +180,31 @@ object PromptRouter {
     /**
      * Matches a hint only as a whole word or phrase, with a common ending such as "s", "ed" or "ing".
      * A plain substring test read "paragraph" as "graph" and "trust" as "rust".
-     * Only a Latin letter on either side blocks a match, so "python3" and a hint beside Chinese text still count.
-     * The text is lowercased before it is matched.
+     * A letter of the Latin script on either side blocks a match, accented letters included, so
+     * the Turkish "bugün" is not "bug" and the French "fixé" is not "fix".
+     * A digit or text in another script does not block one, so "python3" and a hint beside Chinese text still count.
+     * The text is lowercased and put in NFC form before it is matched, so an accent typed as its own
+     * mark is read as part of its letter.
      */
     private fun wholeWordRegex(hints: List<String>): Regex =
         Regex(
-            """(?<![a-z])(?:""" + hints.joinToString("|") { Regex.escape(it) } +
-                """)(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?![a-z])"""
+            """(?<!\p{script=Latin})(?:""" + hints.joinToString("|") { Regex.escape(it) } +
+                """)(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?!\p{script=Latin})"""
         )
 
     private val chartRegex = wholeWordRegex(chartVerbs)
     private val reasoningRegex = wholeWordRegex(reasoningHints)
 
+    /**
+     * An error name such as "TypeError" holds "error" inside a longer word, so it is read from the
+     * text as typed. The capital E keeps "terror" out.
+     */
+    private val errorNameRegex = Regex("""[a-z]Errors?(?![a-z])""")
+
     fun classify(prompt: String): PromptRouteDecision {
         val trimmed = prompt.trim()
-        val lower = trimmed.lowercase()
+        // Hints are matched against this form. The length limits count the text as typed.
+        val lower = Normalizer.normalize(trimmed.lowercase(), Normalizer.Form.NFC)
 
         val hasProseOverride = proseOverrides.any { lower.contains(it) }
         val wantsChart = !hasProseOverride && chartRegex.containsMatchIn(lower)
@@ -202,7 +214,8 @@ object PromptRouter {
 
         val hasCodeFence = trimmed.contains("```")
         // "c++" ends in punctuation, so a word boundary cannot follow it.
-        val hasReasoningCue = reasoningRegex.containsMatchIn(lower) || lower.contains("c++")
+        val hasReasoningCue = reasoningRegex.containsMatchIn(lower) || lower.contains("c++") ||
+            errorNameRegex.containsMatchIn(trimmed)
         val hasArithmetic = arithmeticRegex.containsMatchIn(lower)
         if (hasCodeFence || hasReasoningCue || hasArithmetic || trimmed.length > 420) {
             return PromptRouteDecision(ModelRole.SMART, true, false, "Deep reasoning")
