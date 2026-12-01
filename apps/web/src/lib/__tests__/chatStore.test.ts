@@ -1,6 +1,7 @@
 import type { ChatMessage, ChatStreamEvent } from "@cloudless/shared";
 import { afterEach, expect, it, vi } from "vitest";
 import { forgetConversation, loadConversation, sendMessage, useChatSession } from "../chatStore";
+import { api } from "../api";
 
 vi.mock("react", async (load) => ({
   ...await load<typeof import("react")>(),
@@ -18,6 +19,7 @@ const original = [question, answer, { ...question, id: "later" }, { ...answer, i
 
 afterEach(() => {
   forgetConversation(id);
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -96,4 +98,46 @@ it("does not restore a forgotten conversation when its history load finishes", a
   finish(Response.json({ messages: original }));
   await loading;
   expect(useChatSession(id)).toMatchObject({ messages: [], loaded: false, loading: false, loadError: null });
+});
+
+it("ignores buffered reply events after a conversation is forgotten", async () => {
+  let emit!: (event: ChatStreamEvent) => void;
+  let finish!: () => void;
+  const onTitle = vi.fn();
+  const onSettled = vi.fn();
+  vi.spyOn(api, "streamMessage").mockImplementation((_id, _body, onEvent) => {
+    emit = onEvent;
+    return new Promise<void>((resolve) => { finish = resolve; });
+  });
+  const sending = sendMessage(id, "hello", { hooks: { onTitle, onSettled } });
+  forgetConversation(id);
+  emit({ type: "user_message", message: question });
+  emit({ type: "done", message: answer });
+  emit({ type: "title_updated", conversationId: id, title: "Forgotten" });
+  finish();
+  await sending;
+  expect(useChatSession(id)).toMatchObject({ messages: [], loaded: false, stream: null });
+  expect(onTitle).not.toHaveBeenCalled();
+  expect(onSettled).not.toHaveBeenCalled();
+});
+
+it("does not end a newer reply when a forgotten stream finishes aborting", async () => {
+  const pending: { emit: (event: ChatStreamEvent) => void; finish: () => void }[] = [];
+  vi.spyOn(api, "streamMessage").mockImplementation((_id, _body, emit) =>
+    new Promise<void>((finish) => { pending.push({ emit, finish }); }),
+  );
+  const reconcile = vi.spyOn(api, "getConversation").mockRejectedValue(new Error("offline"));
+  const old = sendMessage(id, "old");
+  forgetConversation(id);
+  const current = sendMessage(id, "current");
+  pending[0]!.finish();
+  await old;
+  const state = useChatSession(id);
+  // Finish both promises even when the assertions below fail.
+  pending[1]!.emit({ type: "done", message: answer });
+  pending[1]!.finish();
+  await current;
+  expect(state.stream).not.toBeNull();
+  expect(state.messages.map(message => message.content)).toEqual(["current"]);
+  expect(reconcile).not.toHaveBeenCalled();
 });

@@ -474,6 +474,7 @@ async function deliver(
   const pending: { entry: QueuedMessage | null } = { entry: fromQueue };
   // The server has the message now, so its place in the queue is given up.
   const arrived = () => {
+    if (controllers.get(conversationId) !== controller) return;
     const { entry } = pending;
     if (!entry) return;
     pending.entry = null;
@@ -486,6 +487,7 @@ async function deliver(
   };
 
   const handle = (event: ChatStreamEvent) => {
+    if (controllers.get(conversationId) !== controller) return;
     switch (event.type) {
       case "user_message": {
         acknowledged = true;
@@ -715,7 +717,9 @@ async function deliver(
     }
   }
 
-  if (controllers.get(conversationId) === controller) controllers.delete(conversationId);
+  // A forgotten turn may finish aborting after another turn has begun in this chat.
+  if (controllers.get(conversationId) !== controller) return;
+  controllers.delete(conversationId);
 
   if (!outcome.finished) {
     // The stream closed without a final message: it was stopped, it failed, or the link dropped.
