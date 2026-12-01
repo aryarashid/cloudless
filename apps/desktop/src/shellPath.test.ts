@@ -111,6 +111,40 @@ it.skipIf(!hasRealShell)("gives up on a shell that hangs and stops it", async ()
   }, { timeout: 2_000 });
 });
 
+it.skipIf(!hasRealShell)("stops a shell that is still starting when the app quits first", async () => {
+  const pidFile = path.join(home, "quit-pid");
+  let appQuits: (() => void) | undefined;
+  let forgotten = 0;
+  // The time limit is far away: only the app quitting can stop this shell.
+  const asked = askShell(realShell, `printf '%s' "$$" > '${pidFile}'; exec sleep 30`, marker, shellEnv, 20_000, (stop) => {
+    appQuits = stop;
+    return () => { forgotten++; };
+  });
+  await vi.waitFor(() => {
+    expect(readFileSync(pidFile, "utf8")).toMatch(/^\d+$/);
+  }, { timeout: 5_000 });
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  expect(appQuits).toBeTypeOf("function");
+  expect(forgotten).toBe(0);
+  appQuits!();
+  await vi.waitFor(() => {
+    expect(() => process.kill(pid, 0)).toThrow();
+  }, { timeout: 2_000 });
+  expect(await asked).toBe("");
+  // Once the shell is gone there is nothing left to stop.
+  expect(forgotten).toBeGreaterThan(0);
+});
+
+it.skipIf(!hasRealShell)("stops watching for the app to quit once the shell has ended", async () => {
+  const before = process.listenerCount("exit");
+  expect(await askShell(realShell, `printf '%s' '${between("/one")}'`, marker, shellEnv, 4_000)).toContain("/one");
+  await vi.waitFor(() => {
+    expect(process.listenerCount("exit")).toBe(before);
+  }, { timeout: 2_000 });
+  expect(await askShell(path.join(home, "no-such-shell"), "true", marker, shellEnv, 1_000)).toBeUndefined();
+  expect(process.listenerCount("exit")).toBe(before);
+});
+
 it("gives nothing when the shell cannot be started", async () => {
   expect(await askShell(path.join(home, "no-such-shell"), "true", marker, shellEnv, 1_000)).toBeUndefined();
 });

@@ -48,12 +48,21 @@ export function commandPath(current: string | undefined, output: string | undefi
   return entries.length ? [...new Set(entries)].join(":") : undefined;
 }
 
+/** Calls `stop` when the app's own process ends. Returns a function that undoes it. Replaced in tests. */
+export type OnAppExit = (stop: () => void) => () => void;
+
+const onProcessExit: OnAppExit = (stop) => {
+  process.once("exit", stop);
+  return () => { process.removeListener("exit", stop); };
+};
+
 /**
  * Runs the shell as a login, interactive shell so it reads the same startup files as a terminal,
  * and returns what it printed. Returns nothing when it cannot start or takes too long. Never rejects.
  */
 export function askShell(
   shell: string, script: string, marker: string, env: NodeJS.ProcessEnv, timeoutMs = 3_000,
+  onAppExit: OnAppExit = onProcessExit,
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
     let child: ChildProcess;
@@ -72,8 +81,21 @@ export function askShell(
       settled = true;
       resolve(result);
     };
+    // Stops the shell and whatever shares its group. An interactive shell gives each command
+    // it starts a group of its own, so a command that hangs is left to end by itself.
+    const stopShell = () => {
+      if (exited) return;
+      try {
+        if (child.pid) process.kill(-child.pid, "SIGKILL");
+      } catch {
+        child.kill("SIGKILL");
+      }
+    };
+    // The time limit ends with the app. Without this, a shell that hangs would outlive an app that quits first.
+    const forgetAppExit = onAppExit(stopShell);
     child.on("error", () => {
       exited = true;
+      forgetAppExit();
       finish(undefined);
     });
     child.stdout?.setEncoding("utf8");
@@ -86,19 +108,14 @@ export function askShell(
     child.once("close", () => finish(output));
     child.once("exit", () => {
       exited = true;
+      forgetAppExit();
       // The last output can arrive just after the exit. Something left running may keep it open for good.
       setTimeout(() => finish(output), 250);
     });
     setTimeout(() => {
       finish(undefined);
-      if (exited) return;
-      // Stops the shell and whatever shares its group. An interactive shell gives each command
-      // it starts a group of its own, so a command that hangs is left to end by itself.
-      try {
-        if (child.pid) process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
-      }
+      forgetAppExit();
+      stopShell();
     }, timeoutMs);
   });
 }
