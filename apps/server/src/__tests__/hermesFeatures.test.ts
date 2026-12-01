@@ -300,6 +300,268 @@ describe("R4c-Q4 natural output shapes", () => {
   });
 });
 
+describe("R5-S2 wrapped base64 private keys", () => {
+  const wrapLines = (text: string, width: number) => text.match(new RegExp(`.{1,${width}}`, "g"))!;
+  const keys = async () => {
+    const { generateKeyPairSync, randomBytes } = await import("node:crypto");
+    const rsa = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    }).privateKey;
+    // An OpenSSH-shaped key with a random body.
+    const kind = ["OPENSSH", "PRIVATE", "KEY"].join(" ");
+    const body = Buffer.concat([Buffer.from("openssh-key-v1\0"), randomBytes(380)]).toString("base64");
+    const openssh = `-----BEGIN ${kind}-----\n${wrapLines(body, 70).join("\n")}\n-----END ${kind}-----\n`;
+    return { rsa, openssh };
+  };
+
+  it("redacts every line of a key wrapped at 76 or 64 columns, keeps the line after it and the line count", async () => {
+    const { rsa, openssh } = await keys();
+    expect(rsa).not.toBe("");
+    for (const [name, pem] of [["rsa", rsa], ["openssh", openssh]] as const) {
+      const encoded = Buffer.from(pem).toString("base64");
+      for (const width of [76, 64]) {
+        const lines = wrapLines(encoded, width);
+        for (const eol of ["\n", "\r\n"]) {
+          const block = lines.join(eol);
+          for (const text of [
+            `${block}${eol}done${eol}`,
+            `$ base64 key.pem${eol}${block}${eol}done`,
+            `PRIVATE_KEY=${block}${eol}done${eol}`,
+            `  tls.key: ${block}${eol}done`,
+          ]) {
+            const label = `${name} ${width} ${JSON.stringify(eol)} ${text.slice(0, 16)}`;
+            for (const keepLineBreaks of [false, true]) {
+              const result = redactSecrets(text, { keepLineBreaks });
+              for (const line of lines) expect(result.text, label).not.toContain(line.slice(-24));
+              expect(result.text, label).not.toContain("LS0tLS1CRUdJTi");
+              expect(result.text, label).toMatch(/\[REDACTED:(?:private_key|env_secret)\]/);
+              expect(result.text, label).toMatch(/\ndone(?:\r?\n)?$/);
+            }
+            expect(redactSecrets(text, { keepLineBreaks: true }).text.split("\n").length, label).toBe(text.split("\n").length);
+          }
+        }
+      }
+    }
+    // The plain shape gives one marker and the next line.
+    const encoded = Buffer.from(rsa).toString("base64");
+    expect(redactSecrets(`${wrapLines(encoded, 76).join("\n")}\ndone\n`)).toEqual({ text: "[REDACTED:private_key]\ndone\n", redactedCount: 1 });
+  });
+
+  it("leaves a wrapped base64 certificate alone", () => {
+    const body = wrapLines(Buffer.alloc(900, 7).toString("base64"), 64).join("\n");
+    const cert = Buffer.from(`-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`).toString("base64");
+    expect(cert.startsWith("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t")).toBe(true);
+    for (const width of [76, 64]) {
+      const text = `${wrapLines(cert, width).join("\n")}\ndone\n`;
+      expect(redactSecrets(text)).toEqual({ text, redactedCount: 0 });
+      expect(redactSecrets(text, { keepLineBreaks: true })).toEqual({ text, redactedCount: 0 });
+    }
+  });
+
+  it("stays linear on many wrapped lines and on one huge line", () => {
+    const line = `${"A".repeat(76)}\n`;
+    const inputs = [
+      `LS0tLS1CRUdJTi${"A".repeat(62)}\n${line.repeat(50_000)}`,
+      line.repeat(50_000),
+      `LS0tLS1CRUdJTi${"A".repeat(62)}\n${`${"A".repeat(76)} \n`.repeat(50_000)}`,
+      `LS0tLS1CRUdJTi${"A".repeat(62)}\n`.repeat(50_000),
+      `LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t${"A".repeat(40)}\n${line.repeat(50_000)}`,
+      `LS0tLS1CRUdJTi${"A".repeat(2_000_000)}`,
+      "A".repeat(2_000_000),
+      // One huge next line that fails only at its end.
+      `LS0tLS1CRUdJTi${"A".repeat(62)}\n${"A".repeat(2_000_000)} `,
+    ];
+    for (const input of inputs) {
+      for (const keepLineBreaks of [false, true]) {
+        const started = performance.now();
+        redactSecrets(input, { keepLineBreaks });
+        expect(performance.now() - started).toBeLessThan(1_000);
+      }
+    }
+  });
+});
+
+describe("R5-S2 base64 key blocks end on their own", () => {
+  const wrapLines = (text: string, width: number) => text.match(new RegExp(`.{1,${width}}`, "g"))!;
+  const kind = ["OPENSSH", "PRIVATE", "KEY"].join(" ");
+  const opensshPem = async (bodyBytes: number) => {
+    const { randomBytes } = await import("node:crypto");
+    const body = Buffer.concat([Buffer.from("openssh-key-v1\0"), randomBytes(Math.max(0, bodyBytes - 15))]).toString("base64");
+    return `-----BEGIN ${kind}-----\n${wrapLines(body, 70).join("\n")}\n-----END ${kind}-----\n`;
+  };
+  /** A certificate PEM of exactly `size` bytes. */
+  const certPem = (size: number) => {
+    const head = "-----BEGIN CERTIFICATE-----\n";
+    const foot = "\n-----END CERTIFICATE-----\n";
+    const body = wrapLines("MIID".padEnd(size - head.length - foot.length, "A"), 64).join("\n").slice(0, size - head.length - foot.length);
+    return `${head}${body}${foot}`;
+  };
+  const expectKeyGone = (text: string, lines: readonly string[], label: string) => {
+    for (const keepLineBreaks of [false, true]) {
+      const result = redactSecrets(text, { keepLineBreaks });
+      for (const line of lines) expect(result.text, label).not.toContain(line.slice(-24));
+      expect(result.text, label).not.toContain(lines[0]!.slice(0, 24));
+      expect(result.text, label).toMatch(/\ndone(?:\r?\n)?$/);
+      if (keepLineBreaks) expect(result.text.split("\n").length, label).toBe(text.split("\n").length);
+    }
+  };
+
+  it("takes every line of a key of any size and keeps the line after it", async () => {
+    let fullLastLines = 0;
+    for (let size = 200; size < 320; size++) {
+      const encoded = Buffer.from(await opensshPem(size)).toString("base64");
+      for (const width of [76, 64]) {
+        const lines = wrapLines(encoded, width);
+        if (lines.at(-1)!.length >= 60 && !encoded.endsWith("=")) fullLastLines++;
+        for (const eol of ["\n", "\r\n"]) {
+          expectKeyGone(`${lines.join(eol)}${eol}done${eol}`, lines, `${size} ${width} ${JSON.stringify(eol)}`);
+        }
+      }
+    }
+    // The sweep includes keys whose last line is 60 or more characters with no padding.
+    expect(fullLastLines).toBeGreaterThan(10);
+  });
+
+  it("keeps the line after an ssh-keygen sized key whose last line is 60 unpadded characters", async () => {
+    // `ssh-keygen -t ed25519 -C x` writes 387 bytes: at 76 columns the last line is 60 characters.
+    const pem = await opensshPem(234);
+    expect(pem.length).toBe(387);
+    const encoded = Buffer.from(pem).toString("base64");
+    const lines = wrapLines(encoded, 76);
+    expect(lines.at(-1)!.length).toBe(60);
+    expect(encoded.endsWith("=")).toBe(false);
+    for (const eol of ["\n", "\r\n"]) {
+      const text = `${lines.join(eol)}${eol}done${eol}`;
+      expectKeyGone(text, lines, JSON.stringify(eol));
+      expect(redactSecrets(text)).toEqual({ text: `[REDACTED:private_key]${eol}done${eol}`, redactedCount: 1 });
+    }
+    // A first line shortened by a prefix, as `fold -w 76` gives.
+    const folded = wrapLines(`key: ${encoded}`, 76);
+    expect(redactSecrets(`${folded.join("\n")}\ndone\n`)).toEqual({ text: "key: [REDACTED:private_key]\ndone\n", redactedCount: 1 });
+    // A whole key on one line takes no line after it, longer or of the same width.
+    for (const next of ["A".repeat(600), "A".repeat(encoded.length)]) {
+      expect(redactSecrets(`${encoded}\n${next}\ndone\n`)).toEqual({ text: `[REDACTED:private_key]\n${next}\ndone\n`, redactedCount: 1 });
+    }
+  });
+
+  it("redacts a key printed right after a certificate whose last line is 60 or more unpadded characters", async () => {
+    const { generateKeyPairSync } = await import("node:crypto");
+    const rsa = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    }).privateKey;
+    const key = Buffer.from(rsa).toString("base64");
+    // Byte sizes whose base64 ends in a full line, or a line of exactly 60, with no padding.
+    for (const [width, bytesPerLine] of [[76, 57], [64, 48]] as const) {
+      for (const size of [bytesPerLine * 20, bytesPerLine * 19 + 45]) {
+        const cert = Buffer.from(certPem(size)).toString("base64");
+        expect(cert.startsWith("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t")).toBe(true);
+        const certLines = wrapLines(cert, width);
+        const keyLines = wrapLines(key, width);
+        expect(certLines.at(-1)!.length).toBeGreaterThanOrEqual(60);
+        expect(cert.endsWith("=")).toBe(false);
+        const label = `${width} ${certLines.at(-1)!.length}`;
+        for (const text of [
+          `${certLines.join("\n")}\n${keyLines.join("\n")}\ndone\n`,
+          `${keyLines.join("\n")}\n${certLines.join("\n")}\ndone\n`,
+        ]) {
+          expectKeyGone(text, keyLines, label);
+          const result = redactSecrets(text);
+          expect(result.redactedCount, label).toBe(1);
+          for (const line of certLines) expect(result.text, label).toContain(line);
+        }
+        expect(redactSecrets(`${certLines.join("\n")}\n${keyLines.join("\n")}\ndone\n`).text, label)
+          .toBe(`${certLines.join("\n")}\n[REDACTED:private_key]\ndone\n`);
+      }
+    }
+  });
+
+  it("stays linear on many blocks that meet and on rejected blocks before a key", () => {
+    const full = "A".repeat(62);
+    const cert = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t".padEnd(76, "A");
+    const inputs = [
+      `LS0tLS1CRUdJTi${full}\n${"A".repeat(76)}\n`.repeat(25_000),
+      `${cert}\n${"A".repeat(76)}\n`.repeat(25_000),
+      `LS0tLS1CRUdJTi${full}\n${"A".repeat(100_000)} \n`.repeat(20),
+      `LS0tLS1CRUdJTi${full}\n${"A".repeat(60)}\n`.repeat(50_000),
+    ];
+    for (const input of inputs) {
+      for (const keepLineBreaks of [false, true]) {
+        const started = performance.now();
+        redactSecrets(input, { keepLineBreaks });
+        expect(performance.now() - started).toBeLessThan(1_000);
+      }
+    }
+  });
+});
+
+describe("R5-S3 passwords in links of any scheme", () => {
+  const password = ["Dummy", "Fixture", "Pass123"].join("");
+
+  it("redacts only the password, keeping scheme, user and host", () => {
+    const cases: Array<[string, string]> = [
+      [`git clone https://fixture:${password}@example.test/repo.git`, "git clone https://fixture:[REDACTED:password]@example.test/repo.git"],
+      [`fatal: unable to access 'https://fixture:${password}@example.test/repo.git/': 403`,
+        "fatal: unable to access 'https://fixture:[REDACTED:password]@example.test/repo.git/': 403"],
+      [`HTTPS://fixture:${password}@example.test`, "HTTPS://fixture:[REDACTED:password]@example.test"],
+      [`git+ssh://fixture:${password}@example.test/repo`, "git+ssh://fixture:[REDACTED:password]@example.test/repo"],
+      [`ftp://fixture:${password}@example.test:21/file`, "ftp://fixture:[REDACTED:password]@example.test:21/file"],
+      [`redis://:${password}@cache:6379`, "redis://:[REDACTED:password]@cache:6379"],
+      // A database password may still hold `?` or `#`.
+      [`postgres://admin:2024#${password}@db/app`, "postgres://admin:[REDACTED:password]@db/app"],
+      [`mongodb+srv://admin:${password}?x@db/app`, "mongodb+srv://admin:[REDACTED:password]@db/app"],
+      // The checker's regressions: a database password that starts with digits is still a password.
+      ["postgres://admin:123;abc@db/app", "postgres://admin:[REDACTED:password]@db/app"],
+      ["redis://:2024#Pass=word@cache:6379", "redis://:[REDACTED:password]@cache:6379"],
+      ["postgres://admin:5432,x@db/app", "postgres://admin:[REDACTED:password]@db/app"],
+      ["mysql://root:12345?a=b@db", "mysql://root:[REDACTED:password]@db"],
+      ["mongodb://u:99#x=1@h", "mongodb://u:[REDACTED:password]@h"],
+      ["postgres://u:p@sha256:abc/db", "postgres://u:[REDACTED:password]@sha256:abc/db"],
+    ];
+    for (const [text, expected] of cases) expect(redactSecrets(text), text).toEqual({ text: expected, redactedCount: 1 });
+  });
+
+  it("leaves links without a password alone", () => {
+    for (const text of [
+      "https://example.test/repo.git",
+      "ssh://git@example.test/repo.git",
+      "git@github.com:org/repo.git",
+      "https://host:8080/path",
+      "http://localhost:3000/a@b",
+      "http://localhost:3000?email=a@b.com",
+      "http://localhost:3000#to=a@b",
+      "https://x.example/auth?redirect_uri=http://localhost:3000&login_hint=me@example.com",
+      "https://example.test?time=12:30&by=me@example.test",
+      "http://[::1]:3000?to=a@b",
+      "http://localhost:3000,admin@example.test",
+      `docker://alpine:3.19@sha256:${"a1".repeat(32)}`,
+      "mailto:me@example.test",
+    ]) {
+      expect(redactSecrets(text), text).toEqual({ text, redactedCount: 0 });
+    }
+  });
+
+  it("stays linear", () => {
+    const inputs = [
+      "a.".repeat(200_000),
+      "a-".repeat(200_000),
+      "a://a:".repeat(60_000),
+      "x://u:1?".repeat(60_000),
+      `x://u:${"b".repeat(400_000)}`,
+      `x://u:1?${"b".repeat(400_000)}`,
+      `${"a".repeat(64)}://${"u".repeat(256)}:`.repeat(1_000),
+    ];
+    for (const input of inputs) {
+      const started = performance.now();
+      redactSecrets(input);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    }
+  });
+});
+
 /* ------------------------------------------------------------------------ */
 /* Memory guard                                                             */
 /* ------------------------------------------------------------------------ */

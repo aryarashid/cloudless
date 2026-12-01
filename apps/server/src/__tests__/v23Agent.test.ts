@@ -930,3 +930,51 @@ describe("R4c-Q7 stored grants", () => {
     expect((await activity(chat.id)).at(-1)?.lastCheck).toMatchObject({ command: "bin/check", outcome: "exit_ok" });
   });
 });
+
+describe.skipIf(process.platform === "win32")("R5-S4 stored grants through links", () => {
+  it("asks again for a stored grant that goes through a link to a sibling folder, while a link inside still runs", async () => {
+    const { symlink } = await import("node:fs/promises");
+    const { classifyCommandRisk, mayAlwaysAllow, pinWorkspaceRoot } = await import("../runtime/agentTools.js");
+    const outsideGrant = "cd linked && git add note.txt";
+    const insideGrant = "cd lib-link && ./check";
+    // The text checks pass and it is not high-risk, so only the path check can make it ask.
+    expect(mayAlwaysAllow(outsideGrant)).toBe(true);
+    expect(classifyCommandRisk(outsideGrant).highRisk).toBe(false);
+    const commands = [outsideGrant, insideGrant];
+    let turn = 0;
+    await startApi((options, _emit, index) => options.messages.at(-1)?.role === "tool"
+      ? answer("Done.")
+      : callTool("workspace_run_command", { command: commands[turn++]!, purpose: "Run it" }, `call_${index}`), "r5-s4-linked-grant");
+    const chat = db.createConversation(modelId);
+    const root = await linkedProject(chat.id);
+    const sibling = join(dataDir, "sibling");
+    await mkdir(sibling);
+    await writeFile(join(sibling, "note.txt"), "sibling\n");
+    await symlink(sibling, join(root, "linked"));
+    await mkdir(join(root, "packages", "lib"), { recursive: true });
+    await writeFile(join(root, "packages", "lib", "check"), "#!/bin/sh\necho checked\n", { mode: 0o755 });
+    await symlink("./packages/lib", join(root, "lib-link"));
+    // Written straight into storage, as an earlier version could have stored them.
+    const key = pinWorkspaceRoot(root).key;
+    db.addCommandGrant(key, outsideGrant);
+    db.addCommandGrant(key, insideGrant);
+    expect(db.hasCommandGrant(key, outsideGrant)).toBe(true);
+
+    // The grant through the link is not honoured: a card is shown, without Always allow. Denying it runs nothing.
+    const cards: Array<{ canAlwaysAllow?: boolean; detail: string }> = [];
+    let events = await streamChat(await send(chat.id, "Stage the note"), async (event) => {
+      if (event.type !== "approval_required") return;
+      cards.push(event.approval);
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "deny" });
+    });
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.detail).toContain(outsideGrant);
+    expect(cards[0]!.canAlwaysAllow).toBeFalsy();
+    expect(events.find((event) => event.type === "approval_resolved")).toMatchObject({ decision: "deny" });
+
+    // A grant through a link that stays in the folder still runs without a card.
+    events = await streamChat(await send(chat.id, "Run the check"));
+    expect(events.some((event) => event.type === "approval_required")).toBe(false);
+    expect(events.find((event) => event.type === "tool_result")).toMatchObject({ ok: true });
+  });
+});

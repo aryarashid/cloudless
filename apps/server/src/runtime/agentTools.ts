@@ -2284,8 +2284,8 @@ export function textCarriesSecret(text: string): boolean {
  * True when an address carries a detected secret or a credential: anywhere textCarriesSecret finds
  * one, as the browser will load it (parsing drops tabs and line breaks and lowercases the host), in
  * any search param name or value (where `+` reads as a space), in the decoded path, hash or user
- * name, as an AWS key id in any case that is a whole label of the host, or as any password at all
- * (`http://user:pass@host`).
+ * name, as an AWS key id in any case that is a whole label of the host or of the scheme
+ * (`akiaiosfodnn7example://open`), or as any password at all (`http://user:pass@host`).
  */
 export function urlCarriesSecret(raw: string): boolean {
   if (textCarriesSecret(raw)) return true;
@@ -2297,6 +2297,7 @@ export function urlCarriesSecret(raw: string): boolean {
   }
   if (parsed.password) return true;
   if (AWS_KEY_ID_LABEL.test(parsed.hostname)) return true;
+  if (AWS_KEY_ID_LABEL.test(parsed.protocol.slice(0, -1))) return true;
   if (textCarriesSecret(parsed.href)) return true;
   for (const [name, value] of parsed.searchParams) {
     if (textCarriesSecret(name) || textCarriesSecret(value)) return true;
@@ -3198,6 +3199,126 @@ function readerPathsStayInside(root: string, command: string): boolean {
   return true;
 }
 
+/** Most folders alwaysAllowPathsStayInside walks one part of a command from. */
+const ALWAYS_ALLOW_MAX_PATH_STARTS = 32;
+
+/**
+ * The texts in one command word that may name a path, for alwaysAllowPathsStayInside: a plain
+ * word, the value of `--name=value`, and for a short option every text after one of its letters
+ * (`-Clinked`, `-kC./linked`, `-Dx=y`). Each is also split on `=`, `,` and `:`, and each piece is
+ * taken with and without a leading `@` or `+`. A plain option word (`-v`, `--watch`) gives nothing.
+ */
+function alwaysAllowPathCandidates(word: string): string[] {
+  const values: string[] = [];
+  if (word.startsWith("--")) {
+    const at = word.indexOf("=");
+    if (at !== -1) values.push(word.slice(at + 1));
+  } else if (word.startsWith("-")) {
+    const letters = /^-[A-Za-z]*/.exec(word)![0].length;
+    for (let i = 2; i <= letters && i < word.length; i++) values.push(word.slice(i));
+  } else {
+    values.push(word);
+  }
+  const candidates = new Set<string>();
+  for (const value of values) {
+    for (const piece of [value, ...value.split(/[=,:]/)]) {
+      candidates.add(piece);
+      candidates.add(piece.replace(/^[@+]+/, ""));
+    }
+  }
+  candidates.delete("");
+  return [...candidates];
+}
+
+/**
+ * Walks a relative path from `from`, following links. Gives where it ends, or null when a link
+ * leads outside `rootReal`, a link is dangling, or the file system gives an unexpected error.
+ * A part that does not exist ends the walk, and the rest of the path is joined on as written.
+ * An absolute path or a `..` part is refused (mayAlwaysAllow refuses those already).
+ */
+function walkInsideFolder(rootReal: string, from: string, path: string): string | null {
+  if (path.startsWith("/")) return null;
+  const parts = path.split("/");
+  if (parts.includes("..")) return null;
+  let current = from;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    if (!part || part === ".") continue;
+    const next = nodePath.join(current, part);
+    let info;
+    try {
+      info = lstatSync(next);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT" || code === "ENOTDIR") return nodePath.join(next, ...parts.slice(i + 1));
+      return null;
+    }
+    if (!info.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    let real: string;
+    try {
+      real = realpathSync(next);
+    } catch {
+      return null;
+    }
+    if (!isInsideFolder(rootReal, real)) return null;
+    current = real;
+  }
+  return current;
+}
+
+/**
+ * Whether every path an "Always allow" command names stays in this folder when links are
+ * followed. mayAlwaysAllow reads only the text, so `cd linked && git add x`, `make -C linked test`
+ * or `./linked/bin/test` would run in another folder when `linked` links there. The `&&` parts
+ * are walked in order from the folder the command is in at that point (`cd X` moves it to X).
+ * Every word that may hold a path is checked, command words too: each link along it must lead
+ * inside the folder. A missing part is fine. A dangling link or an unexpected error refuses.
+ * `-C dir` moves the folder within one part, also one after another (`make -C packages -C linked`),
+ * so each existing folder a word names is also a start for the words after it in that part.
+ */
+function alwaysAllowPathsStayInside(root: string, command: string): boolean {
+  let rootReal: string;
+  try {
+    rootReal = realpathSync(root);
+  } catch {
+    return false;
+  }
+  const isFolder = (path: string): boolean => {
+    try {
+      return lstatSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  let current = rootReal;
+  for (const segment of command.split(/[ \t]*&&[ \t]*/)) {
+    const words = segment.split(/[ \t]+/).filter(Boolean);
+    const starts = new Set([current]);
+    for (const word of words) {
+      const ends: string[] = [];
+      for (const candidate of alwaysAllowPathCandidates(word)) {
+        for (const start of starts) {
+          const end = walkInsideFolder(rootReal, start, candidate);
+          if (end === null) return false;
+          ends.push(end);
+        }
+      }
+      for (const end of ends) if (isFolder(end)) starts.add(end);
+      // Bounded, and refused past the bound.
+      if (starts.size > ALWAYS_ALLOW_MAX_PATH_STARTS) return false;
+    }
+    if (words[0] === "cd" && words.length === 2) {
+      const moved = walkInsideFolder(rootReal, current, words[1]!);
+      if (moved === null) return false;
+      current = moved;
+    }
+  }
+  return true;
+}
+
 /** A model-written purpose as one short plain line, redacted. */
 function cleanPurpose(raw: string, maxChars = 160): string {
   const line = raw.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
@@ -3271,7 +3392,9 @@ export function redactLines(text: string): RedactedLines {
     for (let k = i; k <= end; k++) prepared[k] = "[REDACTED:private_key]";
     i = end;
   }
-  const whole = redactSecrets(prepared.join("\n"));
+  // keepLineBreaks keeps one output line per input line, so a secret over several lines (a
+  // wrapped base64 key) is redacted whole instead of line by line.
+  const whole = redactSecrets(prepared.join("\n"), { keepLineBreaks: true });
   let lines = whole.text.split("\n");
   let count = whole.redactedCount;
   if (lines.length !== prepared.length) {
@@ -4272,10 +4395,12 @@ async function executeAgentToolInner(
           // The user sees and approves the complete command, never a shortened label. Commands are
           // always approved one at a time: a session grant could let any later command run unseen.
           // "Always allow" is offered only for plain commands whose text shows what runs (see
-          // mayAlwaysAllow), never for a high-risk one.
+          // mayAlwaysAllow) and whose paths stay in the folder through links, never for a high-risk
+          // one. A stored grant is honoured only while this holds.
+          const canAlwaysAllow = !risk.highRisk && mayAlwaysAllow(command) && alwaysAllowPathsStayInside(root.path, command);
           const allowed = await approve({
             toolName: call.name, label: "Run command", detail: command, risk: "command", workspace: root, oneTime: true,
-            command, title: commandTitle(purpose), canAlwaysAllow: !risk.highRisk && mayAlwaysAllow(command),
+            command, title: commandTitle(purpose), canAlwaysAllow,
             ...(purpose ? { purpose } : {}),
             ...(risk.highRisk ? { highRisk: true, highRiskReason: risk.reason } : {}),
           });

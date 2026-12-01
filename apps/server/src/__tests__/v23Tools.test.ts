@@ -1674,4 +1674,152 @@ describe("browser preview: local pages online", () => {
         .toBe("asiapacificfoundation2024app://open");
     });
   });
+
+  describe("R5-S5: an AWS key id as a lower or mixed case app link scheme", () => {
+    const describeCall = (name: string, args: Record<string, unknown>) =>
+      describeToolCall({ id: "1", name, arguments: JSON.stringify(args) });
+    const message = "Refused to open a URL that contains a secret or credential.";
+
+    it("is refused before any card in a clean chat, and the activity detail shows none of the key", async () => {
+      const { urlCarriesSecret } = await import("../runtime/agentTools.js");
+      for (const url of [
+        "akiaiosfodnn7example://open",
+        "akiaiosfodnn7example://open/path?x=1",
+        "akiaiosfodnn7example:open",
+        "AkiaIOSFODNN7Example://open",
+        "asiaIOSFODNN7EXAMPLE://open",
+        "x-akiaiosfodnn7example://open",
+      ]) {
+        expect(urlCarriesSecret(url), url).toBe(true);
+        const device = deviceContext({ egressNeedsApproval: false });
+        const onDevice = await runTool(device.ctx, "device_open_url", { deviceId: "sim-1", url });
+        expect(onDevice.ok, url).toBe(false);
+        expect(String(onDevice.json.error), url).toBe(message);
+        expect(onDevice.content, url).not.toMatch(/iosfodnn7/i);
+        expect(device.prompts, url).toEqual([]);
+        expect(device.openedUrls, url).toEqual([]);
+        const preview = previewContext({ online: true, egressNeedsApproval: false });
+        const opened = await runTool(preview.ctx, "browser_open", { url });
+        expect(opened.ok, url).toBe(false);
+        expect(String(opened.json.error), url).toBe(message);
+        expect(preview.prompts, url).toEqual([]);
+        expect(preview.opened, url).toEqual([]);
+        for (const name of ["device_open_url", "browser_open"]) {
+          const described = describeCall(name, { url });
+          expect(described.detail, `${name} ${url}`).toBeUndefined();
+          expect(JSON.stringify(described), `${name} ${url}`).not.toMatch(/akia|asia|iosfodnn7/i);
+        }
+      }
+      // A clean scheme, and one where the letters are only part of a longer word, still open and show.
+      for (const url of ["myapp://open", "asiapacificfoundation2024app://open"]) {
+        expect(urlCarriesSecret(url), url).toBe(false);
+        const device = deviceContext({ egressNeedsApproval: false });
+        expect((await runTool(device.ctx, "device_open_url", { deviceId: "sim-1", url })).ok, url).toBe(true);
+        expect(device.openedUrls, url).toEqual([url]);
+        expect(describeCall("device_open_url", { url }).detail, url).toBe(url);
+      }
+    });
+  });
+});
+
+describe.skipIf(process.platform === "win32")("R5-S4 Always allow only while paths stay in the folder through links", () => {
+  /** A project folder with a sibling repo next to it. `linked` in the project links to the sibling, or is a real folder. */
+  function projectWithSibling(linkedIsFolder = false) {
+    const parent = makeTmpDir("cloudless-r5s4-");
+    const root = path.join(parent, "project");
+    const sibling = path.join(parent, "sibling");
+    writeFiles(sibling, { "note.txt": "sibling\n", "bin/test": "#!/bin/sh\necho sibling\n" });
+    mkdirSync(path.join(root, "packages", "lib"), { recursive: true });
+    if (linkedIsFolder) mkdirSync(path.join(root, "linked", "bin"), { recursive: true });
+    else symlinkSync(sibling, path.join(root, "linked"));
+    return { root, sibling };
+  }
+
+  /** Whether the card for `command` offers Always allow. The card is denied, so nothing runs. */
+  async function offered(root: string, command: string): Promise<boolean | undefined> {
+    const ctx = contextFor(root, {}, "deny");
+    await runTool(ctx, "workspace_run_command", { command });
+    expect(ctx.prompts, command).toHaveLength(1);
+    return ctx.prompts[0]!.canAlwaysAllow;
+  }
+
+  /** The text checks pass and nothing is high-risk, so only the path check can refuse. */
+  async function expectTextOffered(command: string) {
+    const { classifyCommandRisk, mayAlwaysAllow } = await import("../runtime/agentTools.js");
+    expect(mayAlwaysAllow(command), command).toBe(true);
+    expect(classifyCommandRisk(command).highRisk, command).toBe(false);
+  }
+
+  const throughLinked = [
+    // The checker's examples.
+    "cd linked && git add note.txt", "pytest linked", "make -C linked test", "npm --prefix linked test", "./linked/bin/test",
+    // Neighbours: a path glued to an option, an option value, an argument file, a later part after cd.
+    "make -Clinked test", "make -kClinked test", "make -C./linked test", "npm --prefix=linked test", "git -C linked add note.txt",
+    "cd linked/bin && ./test", "pytest @linked/args.txt", "pytest --rootdir=linked", "make test && pytest linked",
+  ];
+
+  it("does not offer a command whose path goes through a link to a sibling folder", async () => {
+    const { root } = projectWithSibling();
+    for (const command of throughLinked) {
+      await expectTextOffered(command);
+      expect(await offered(root, command), command).toBe(false);
+    }
+  });
+
+  it("offers the same commands when linked is a real folder in the project", async () => {
+    const { root } = projectWithSibling(true);
+    for (const command of throughLinked) {
+      expect(await offered(root, command), command).toBe(true);
+    }
+  });
+
+  it("offers a link that stays inside, and follows cd to the folder it moved to", async () => {
+    const { root } = projectWithSibling();
+    symlinkSync("./packages/lib", path.join(root, "lib-link"));
+    for (const command of [
+      "cd lib-link && npm test", "cd lib-link && ./check", "pytest lib-link", "make -C lib-link test", "cd lib-link && pytest",
+      // After cd, `linked` names packages/linked, which does not exist, not the link at the top.
+      "cd packages && pytest linked", "make test", "npm test",
+    ]) {
+      await expectTextOffered(command);
+      expect(await offered(root, command), command).toBe(true);
+    }
+  });
+
+  it("follows -C to a later folder in the same part, also one -C after another", async () => {
+    const commands = ["make -C packages -C linked test", "git -C packages -C linked add note.txt", "pnpm -C packages test linked"];
+    // packages/linked links to the sibling; nothing named linked is at the top.
+    const { root: linkedRoot, sibling } = projectWithSibling(true);
+    rmSync(path.join(linkedRoot, "linked"), { recursive: true });
+    symlinkSync(sibling, path.join(linkedRoot, "packages", "linked"));
+    // The same layout with packages/linked as a real folder.
+    const { root: folderRoot } = projectWithSibling(true);
+    rmSync(path.join(folderRoot, "linked"), { recursive: true });
+    mkdirSync(path.join(folderRoot, "packages", "linked"));
+    for (const command of commands) {
+      await expectTextOffered(command);
+      expect(await offered(linkedRoot, command), command).toBe(false);
+      expect(await offered(folderRoot, command), command).toBe(true);
+    }
+  });
+
+  it("refuses a dangling link, a link to an outside link, a link named with a colon and a program name that links out", async () => {
+    const cases: Array<[string, (root: string, sibling: string) => void, string[]]> = [
+      ["dangling", (root) => symlinkSync("./missing-target", path.join(root, "dangling")), ["pytest dangling", "./dangling/run"]],
+      ["via", (root) => symlinkSync("./linked", path.join(root, "via")), ["cd via && make test", "pytest via/tests"]],
+      ["run:it", (root, sibling) => symlinkSync(path.join(sibling, "bin", "test"), path.join(root, "run:it")), ["./run:it"]],
+      ["pytest", (root, sibling) => symlinkSync(path.join(sibling, "bin", "test"), path.join(root, "pytest")), ["pytest -q"]],
+    ];
+    for (const [name, link, commands] of cases) {
+      for (const command of commands) {
+        await expectTextOffered(command);
+        // A fresh project each time, so no other link in it refuses the command. These commands do
+        // not name `linked`, so they are offered until the link is added.
+        const { root, sibling } = projectWithSibling();
+        expect(await offered(root, command), `${name}: ${command}`).toBe(true);
+        link(root, sibling);
+        expect(await offered(root, command), `${name}: ${command}`).toBe(false);
+      }
+    }
+  });
 });

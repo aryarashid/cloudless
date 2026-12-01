@@ -189,6 +189,12 @@ export interface ChatSession {
    * cut-off note (`orphanRun`) went when the failed try began.
    */
   failedImage: string | null;
+  /**
+   * The cut-off run a picture retry named (`expectedRunId`), when that retry failed before the
+   * server took it. Kept beside `failedImage`, so Try again names the same run and a window that
+   * fell behind still cannot replace a newer turn.
+   */
+  failedRunGuard: string | null;
   /** Waiting for the reply in progress to finish. Held, not sent, after a stop or a failure. */
   queued: QueuedMessage | null;
   /** The built-in browser as the assistant last left it. */
@@ -222,6 +228,7 @@ const EMPTY_SESSION: ChatSession = {
   error: null,
   failedEdit: null,
   failedImage: null,
+  failedRunGuard: null,
   queued: null,
   preview: null,
   turnNotes: {},
@@ -346,10 +353,12 @@ export async function loadConversation(conversationId: string, force = false): P
       activity.cancel();
       return;
     }
+    const visible = messages.filter((message) => message.role !== "system");
     setSession(conversationId, {
-      messages: messages.filter((message) => message.role !== "system"),
+      messages: visible,
       loaded: true,
       loading: false,
+      failedRunGuard: guardAfterReload(getSession(conversationId), visible),
     });
     activity.ready();
   } catch (error) {
@@ -365,6 +374,16 @@ export async function loadConversation(conversationId: string, force = false): P
 }
 
 const turnCount = (conversationId: string) => turnCounts.get(conversationId) ?? 0;
+
+/**
+ * A kept run guard after the history is read again. It stays while its question is still the last
+ * message: another window's reply may not be saved yet, and dropping the guard then would let Try
+ * again replace that reply once it is.
+ */
+function guardAfterReload(session: ChatSession, messages: readonly ChatMessage[]): string | null {
+  const last = messages.at(-1);
+  return last?.role === "user" && last.id === session.failedImage ? session.failedRunGuard : null;
+}
 
 /**
  * Starts reading what each reply did. `ready` lays the notes beside the messages once both are in;
@@ -436,10 +455,11 @@ export interface AskAgainRequest {
  * run), so a window that fell behind another cannot replace a newer turn. A question that never
  * reached the server is simply sent again, files and all. A picture is painted again, not answered
  * in words: after a picture reply, after a picture cut off before it was saved, and after a picture
- * request that failed.
+ * request that failed. A retry of a cut-off picture that failed before the server took it names the
+ * same run again, so the guard it failed with still holds.
  */
 export function askAgainRequest(
-  session: Pick<ChatSession, "messages" | "orphanRun" | "failedImage">,
+  session: Pick<ChatSession, "messages" | "orphanRun" | "failedImage" | "failedRunGuard">,
   imageAvailable: boolean,
 ): AskAgainRequest | null {
   const question = session.messages.findLast((message) => message.role === "user");
@@ -448,6 +468,7 @@ export function askAgainRequest(
   const cutOffImage = canRetryImageRun(session);
   const failedImage = session.failedImage !== null && last?.role === "user" && last.id === session.failedImage;
   const reached = !isLocalMessage(question);
+  const runGuard = cutOffImage && session.orphanRun ? session.orphanRun.id : failedImage ? session.failedRunGuard : null;
   return {
     content: question.content,
     options: {
@@ -455,7 +476,7 @@ export function askAgainRequest(
       attachments: question.attachments ?? undefined,
       mode: imageAvailable && (isImageReply(last) || cutOffImage || failedImage) ? "image" : undefined,
       ...(reached ? { expectedUserMessageId: question.id } : {}),
-      ...(reached && cutOffImage && session.orphanRun ? { expectedRunId: session.orphanRun.id } : {}),
+      ...(reached && runGuard ? { expectedRunId: runGuard } : {}),
     },
   };
 }
@@ -720,6 +741,7 @@ async function deliver(
     error: null,
     failedEdit: null,
     failedImage: null,
+    failedRunGuard: null,
     // A new turn carries on from where the last one stopped, so its note goes.
     orphanRun: null,
     stream: {
@@ -1060,11 +1082,15 @@ async function deliver(
         error && !stopped && options.mode === "image" && current.stream.images.length === 0 && question?.role === "user"
           ? question.id
           : null;
+      // A guarded retry the server never took keeps its guard for the next try.
+      const failedRunGuard =
+        failedImage && !acknowledged && options.regenerate && options.expectedRunId ? options.expectedRunId : null;
       setSession(conversationId, {
         messages,
         stream: null,
         error,
         failedImage,
+        failedRunGuard,
         // Stopping an edit is a choice; only one that failed is kept for another try.
         failedEdit: editMessageId && !acknowledged && !stopped ? { messageId: editMessageId, text: content } : null,
         ...(unsent
@@ -1418,7 +1444,7 @@ async function reconcile(conversationId: string): Promise<void> {
     const saved = messages.filter((message) => message.role !== "system");
     const localOnly = current.messages.some(isLocalMessage);
     if (saved.length >= current.messages.length || !localOnly) {
-      setSession(conversationId, { messages: saved });
+      setSession(conversationId, { messages: saved, failedRunGuard: guardAfterReload(current, saved) });
       keepReplacedMemory(conversationId);
       // The saved copy of a cut-short reply can carry what it did. A dropped link is not the app
       // closing, so no "stopped when the app closed" note is raised from here.
@@ -1482,7 +1508,9 @@ export function stopGeneration(conversationId: string): void {
 }
 
 export function dismissError(conversationId: string): void {
-  if (getSession(conversationId).error) setSession(conversationId, { error: null, failedEdit: null, failedImage: null });
+  if (getSession(conversationId).error) {
+    setSession(conversationId, { error: null, failedEdit: null, failedImage: null, failedRunGuard: null });
+  }
 }
 
 // ──────────────────────────────────── Hooks ────────────────────────────────────

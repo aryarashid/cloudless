@@ -32,6 +32,7 @@ import {
   inlineLocalVisualImages,
   MAX_HTML_TO_MARKDOWN_INPUT,
   pinWorkspaceRoot,
+  redactLines,
   runWorkspaceCommand,
   asciiLowerCase,
   waitForActiveCommands,
@@ -1530,6 +1531,192 @@ describe("R4c-Q3 carriage-return progress in a cut command", () => {
     expect(seen.some((progress) => progress.tail?.includes("step 1 of 9"))).toBe(true);
     for (const field of [result.output, result.stdout, result.stderr, JSON.stringify(seen)]) expect(field).not.toContain("Hunter2Pass9");
   }, 10_000);
+});
+
+describe("R5-S2 wrapped base64 keys in command output", () => {
+  const wrapLines = (text: string, width: number) => text.match(new RegExp(`.{1,${width}}`, "g"))!;
+  const runCtx = (dir: string) => ({
+    caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+    signal: new AbortController().signal,
+    generatedImages: [] as GeneratedImage[],
+    requestApproval: async () => "allow" as const,
+  });
+
+  it.skipIf(process.platform === "win32")("no line of a key printed by base64 reaches stdout, the combined output, progress or the model", async () => {
+    const { generateKeyPairSync, randomBytes } = await import("node:crypto");
+    const rsa = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    }).privateKey;
+    // An OpenSSH-shaped key with a random body.
+    const kind = ["OPENSSH", "PRIVATE", "KEY"].join(" ");
+    const body = Buffer.concat([Buffer.from("openssh-key-v1\0"), randomBytes(380)]).toString("base64");
+    const openssh = `-----BEGIN ${kind}-----\n${wrapLines(body, 70).join("\n")}\n-----END ${kind}-----\n`;
+
+    const dir = makeTmpDir("cloudless-b64-key-");
+    for (const [name, pem] of [["rsa", rsa], ["openssh", openssh]] as const) {
+      const encoded = Buffer.from(pem).toString("base64");
+      for (const width of [76, 64]) {
+        const label = `${name} ${width}`;
+        const lines = wrapLines(encoded, width);
+        // `base64` on macOS does not wrap, so the wrapped text is written to a file and printed.
+        const file = `${name}-${width}.b64`;
+        writeFileSync(path.join(dir, file), `${lines.join("\n")}\n`);
+        const seen: Array<{ tail?: string }> = [];
+        const result = await runWorkspaceCommand(dir, `cat ${file}; echo done; sleep 0.3`, undefined, 10_000, {
+          onProgress: (progress) => seen.push(progress),
+          progressIntervalMs: 20,
+        });
+        expect(result.outcome, label).toBe("exit_ok");
+        expect(result.stdout, label).toBe("[REDACTED:private_key]\ndone\n");
+        // The combined output keeps each line break the key had.
+        expect(result.output, label).toBe(`[REDACTED:private_key]${"\n".repeat(lines.length)}done\n`);
+        expect(seen.some((progress) => progress.tail?.includes("done")), label).toBe(true);
+        const tool = await executeAgentTool(
+          { id: "c", name: "workspace_run_command", arguments: JSON.stringify({ command: `cat ${file}; echo done` }) },
+          runCtx(dir),
+        );
+        expect(tool.ok, label).toBe(true);
+        expect(tool.content, label).toContain("done");
+        for (const field of [result.output, result.stdout, result.stderr, JSON.stringify(seen), tool.content]) {
+          expect(field, label).not.toContain("LS0tLS1CRUdJTi");
+          for (const line of lines) expect(field, label).not.toContain(line.slice(-24));
+        }
+      }
+    }
+  }, 30_000);
+
+  it("no line of a wrapped base64 key shows when the file is read or searched", async () => {
+    const { generateKeyPairSync } = await import("node:crypto");
+    const rsa = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    }).privateKey;
+    const dir = makeTmpDir("cloudless-b64-read-");
+    for (const width of [76, 64]) {
+      const lines = wrapLines(Buffer.from(rsa).toString("base64"), width);
+      const file = `key-${width}.b64`;
+      writeFileSync(path.join(dir, file), `before\n${lines.join("\n")}\ndone\n`);
+      const read = redactLines(`before\n${lines.join("\n")}\ndone\n`);
+      // One output line per input line: before, the marker, empty lines for the rest of the key, done.
+      expect(read.lines[0]).toBe("before");
+      expect(read.lines[1]).toBe("[REDACTED:private_key]");
+      expect(read.lines[lines.length + 1]).toBe("done");
+      const tool = await executeAgentTool(
+        { id: "r", name: "workspace_read_file", arguments: JSON.stringify({ path: file }) },
+        runCtx(dir),
+      );
+      expect(tool.ok, `${width}`).toBe(true);
+      expect(tool.content).toContain("done");
+      for (const field of [JSON.stringify(read.lines), tool.content]) {
+        expect(field).not.toContain("LS0tLS1CRUdJTi");
+        for (const line of lines) expect(field).not.toContain(line.slice(-24));
+      }
+    }
+  });
+});
+
+describe("R5-S2 a base64 key printed after a certificate in command output", () => {
+  const wrapLines = (text: string, width: number) => text.match(new RegExp(`.{1,${width}}`, "g"))!;
+
+  it.skipIf(process.platform === "win32")("redacts every key line, keeps the certificate and the line after the key", async () => {
+    const { generateKeyPairSync } = await import("node:crypto");
+    const rsa = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    }).privateKey;
+    // 1,140 bytes: at 76 columns the certificate ends in a full line with no padding.
+    const head = "-----BEGIN CERTIFICATE-----\n";
+    const foot = "\n-----END CERTIFICATE-----\n";
+    const size = 1_140 - head.length - foot.length;
+    const certPem = `${head}${wrapLines("MIID".padEnd(size, "A"), 64).join("\n").slice(0, size)}${foot}`;
+    const certLines = wrapLines(Buffer.from(certPem).toString("base64"), 76);
+    expect(certLines.every((line) => line.length === 76)).toBe(true);
+    const keyLines = wrapLines(Buffer.from(rsa).toString("base64"), 76);
+    const dir = makeTmpDir("cloudless-b64-cert-key-");
+    writeFileSync(path.join(dir, "tls.crt.b64"), `${certLines.join("\n")}\n`);
+    writeFileSync(path.join(dir, "tls.key.b64"), `${keyLines.join("\n")}\n`);
+    const command = "cat tls.crt.b64 tls.key.b64; echo done";
+    const result = await runWorkspaceCommand(dir, command, undefined, 10_000);
+    expect(result.outcome).toBe("exit_ok");
+    expect(result.stdout).toBe(`${certLines.join("\n")}\n[REDACTED:private_key]\ndone\n`);
+    expect(result.output).toBe(`${certLines.join("\n")}\n[REDACTED:private_key]${"\n".repeat(keyLines.length)}done\n`);
+    const tool = await executeAgentTool(
+      { id: "c", name: "workspace_run_command", arguments: JSON.stringify({ command }) },
+      {
+        caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+        signal: new AbortController().signal,
+        generatedImages: [] as GeneratedImage[],
+        requestApproval: async () => "allow" as const,
+      },
+    );
+    expect(tool.ok).toBe(true);
+    expect(tool.content).toContain("done");
+    for (const field of [result.output, result.stdout, tool.content]) {
+      for (const line of keyLines) expect(field).not.toContain(line.slice(-24));
+      expect(field).not.toContain(keyLines[0]!.slice(0, 24));
+    }
+  }, 30_000);
+});
+
+describe("R5-S3 passwords in links of any scheme", () => {
+  const password = ["Dummy", "Fixture", "Pass123"].join("");
+  const url = `https://fixture:${password}@example.test/repo.git`;
+  const runCtx = (dir: string) => ({
+    caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+    signal: new AbortController().signal,
+    generatedImages: [] as GeneratedImage[],
+    requestApproval: async () => "allow" as const,
+  });
+
+  it("the activity detail and the run record for a git clone show no password", async () => {
+    const described = describeToolCall({
+      id: "1", name: "workspace_run_command", arguments: JSON.stringify({ command: `git clone ${url}`, purpose: "Clone the repo" }),
+    });
+    expect(described.label).toBe("Clone the repo");
+    expect(JSON.stringify(described)).not.toContain(password);
+    // A clean command still shows.
+    expect(describeToolCall({ id: "2", name: "workspace_run_command", arguments: '{"command":"git clone https://example.test/repo.git"}' }).detail)
+      .toBe("git clone https://example.test/repo.git");
+
+    // A detail that skipped describeToolCall is redacted in the run record.
+    const { RunRecorder, sanitizeRunRecord } = await import("../runtime/runRecorder.js");
+    let stored = sanitizeRunRecord({
+      id: "r1", conversationId: "c1", userMessageId: "u1", messageId: null, status: "running", surface: "chat",
+      startedAt: 1, updatedAt: 1, rounds: 0, budgetReached: false, error: null, tools: [], toolCount: 0, plan: [],
+      subagents: [], compaction: null, memoryEvents: [], files: [], lastCheck: null,
+    });
+    const recorder = new RunRecorder({ updateRun: (_id, patch) => (stored = sanitizeRunRecord({ ...stored, ...patch })) }, stored);
+    recorder.onEvent({ type: "tool_call", id: "t1", name: "workspace_run_command", label: "Running a command", detail: `git clone ${url}` });
+    recorder.finish("done");
+    expect(stored.tools.map((tool) => tool.detail)).toEqual(["git clone https://fixture:[REDACTED:password]@example.test/repo.git"]);
+    expect(JSON.stringify(stored)).not.toContain(password);
+  });
+
+  it.skipIf(process.platform === "win32")("a command that prints the link shows no password in stdout, stderr, the combined output, progress or the model", async () => {
+    const dir = makeTmpDir("cloudless-url-password-");
+    writeFileSync(path.join(dir, "clone.txt"), `Cloning into 'repo'...\nfatal: unable to access '${url}/': 403\n`);
+    for (const command of ["cat clone.txt; sleep 0.3", "cat clone.txt 1>&2; sleep 0.3"]) {
+      const seen: Array<{ tail?: string }> = [];
+      const result = await runWorkspaceCommand(dir, command, undefined, 10_000, {
+        onProgress: (progress) => seen.push(progress),
+        progressIntervalMs: 20,
+      });
+      expect(result.outcome, command).toBe("exit_ok");
+      expect(result.output, command).toBe(
+        "Cloning into 'repo'...\nfatal: unable to access 'https://fixture:[REDACTED:password]@example.test/repo.git/': 403\n",
+      );
+      expect(seen.some((progress) => progress.tail?.includes("[REDACTED:password]")), command).toBe(true);
+      const tool = await executeAgentTool({ id: "c", name: "workspace_run_command", arguments: JSON.stringify({ command }) }, runCtx(dir));
+      expect(tool.content, command).toContain("[REDACTED:password]");
+      for (const field of [result.output, result.stdout, result.stderr, JSON.stringify(seen), tool.content]) {
+        expect(field, command).not.toContain(password);
+      }
+    }
+  }, 15_000);
 });
 
 describe("workspace_edit_file find text", () => {

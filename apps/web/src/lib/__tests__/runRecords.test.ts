@@ -1,5 +1,5 @@
 import type { ChatMessage, ChatStreamEvent, ConversationActivity, RunRecord } from "@cloudless/shared";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, readActivity } from "../api";
 import {
@@ -338,6 +338,142 @@ it("R4-S22: a chat changed in another window shows the server's plain message, n
   await settle();
   expect(session()).toMatchObject({ error: changed, stream: null });
   expect(session().messages).toEqual(before);
+});
+
+describe("R5-S1 a picture retry keeps the run guard it failed with", () => {
+  const changed = "This chat changed in another window. Reload it to see the latest.";
+  const question = msg("u1", "user", "a red fox in snow");
+  const cutOff = run({ id: "r1", messageId: null, status: "interrupted", surface: "chat", rounds: 0, kind: "image" });
+  const refuse = () => Promise.resolve(Response.json({ error: changed }, { status: 409 }));
+
+  /** Opens the chat with a cut-off picture, then holds the next history reads until `release`. */
+  async function openCutOffPicture() {
+    serveHistory([question], { runs: [cutOff] });
+    await loadConversation(id);
+    await settle();
+    expect(canRetryImageRun(session())).toBe(true);
+    let release!: (messages: ChatMessage[]) => void;
+    const held = new Promise<ChatMessage[]>((resolve) => { release = resolve; });
+    const history = vi.spyOn(api, "getConversation").mockImplementation(
+      () => held.then((messages) => ({ id, messages })) as never,
+    );
+    history.mockClear();
+    return { release, history };
+  }
+
+  it("names the same run on the banner's Try again after a 409, before the history comes back", async () => {
+    const { release, history } = await openCutOffPicture();
+    const fetch = vi.fn().mockImplementation(refuse);
+    vi.stubGlobal("fetch", fetch);
+    await askAgain();
+    await settle();
+    expect(sentBody(fetch)).toMatchObject({ regenerate: true, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1" });
+    expect(session()).toMatchObject({ error: changed, failedImage: "u1", failedRunGuard: "r1", orphanRun: null, stream: null });
+    // The conflict starts a history reload at once.
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(askAgainRequest(session(), true)?.options).toEqual({
+      regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1",
+    });
+
+    // The banner's Try again goes out with the same guard, so the server refuses it again.
+    await askAgain();
+    await settle();
+    expect(sentBody(fetch, 1)).toMatchObject({ regenerate: true, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1" });
+    expect(session()).toMatchObject({ error: changed, failedImage: "u1", failedRunGuard: "r1" });
+
+    // The history comes back with the other window's reply: it is shown, and no guard is left over.
+    release([question, msg("a2", "assistant", "A fox.")]);
+    await settle();
+    expect(session().messages.map((message) => message.id)).toEqual(["u1", "a2"]);
+    expect(session().failedRunGuard).toBeNull();
+  });
+
+  it("keeps the guard while a reload still ends in the same question, and drops it once it does not", async () => {
+    const { release } = await openCutOffPicture();
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(refuse));
+    await askAgain();
+    await settle();
+    // The other window's reply is not saved yet, so the reload still ends in the question.
+    release([question]);
+    await settle();
+    expect(session()).toMatchObject({ failedImage: "u1", failedRunGuard: "r1" });
+    expect(askAgainRequest(session(), true)?.options.expectedRunId).toBe("r1");
+
+    // Opening the chat again works the same way.
+    vi.spyOn(api, "getConversation").mockResolvedValue({ id, messages: [question] } as never);
+    await loadConversation(id, true);
+    await settle();
+    expect(session().failedRunGuard).toBe("r1");
+    vi.spyOn(api, "getConversation").mockResolvedValue({ id, messages: [question, msg("a2", "assistant")] } as never);
+    await loadConversation(id, true);
+    await settle();
+    expect(session().failedRunGuard).toBeNull();
+    expect(askAgainRequest(session(), true)?.options.expectedRunId).toBeUndefined();
+  });
+
+  it("puts the guard away with the error", async () => {
+    await openCutOffPicture();
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(refuse));
+    await askAgain();
+    await settle();
+    expect(session().failedRunGuard).toBe("r1");
+    dismissError(id);
+    expect(session()).toMatchObject({ error: null, failedImage: null, failedRunGuard: null });
+    expect(askAgainRequest(session(), true)?.options.expectedRunId).toBeUndefined();
+  });
+
+  it("keeps no guard after a send that succeeds", async () => {
+    await openCutOffPicture();
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(refuse));
+    await askAgain();
+    await settle();
+    expect(session().failedRunGuard).toBe("r1");
+
+    // The banner's Try again is taken and finishes.
+    const reply = openReply();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply.response));
+    const sent = askAgain();
+    await settle();
+    // The new turn puts the old guard away at once.
+    expect(session().failedRunGuard).toBeNull();
+    reply.emit({ type: "user_message", message: question });
+    reply.emit({ type: "done", message: { ...msg("a2", "assistant", ""), images: [{ id: "i1", url: "/i1.png" }] as never } });
+    reply.close();
+    await sent;
+    await settle();
+    expect(session()).toMatchObject({ error: null, failedImage: null, failedRunGuard: null });
+    expect(askAgainRequest(session(), true)?.options.expectedRunId).toBeUndefined();
+  });
+
+  it("keeps no guard for a failed picture send that carried none", async () => {
+    serveHistory([question], { runs: [] });
+    await loadConversation(id);
+    await settle();
+    const fetch = vi.fn().mockImplementation(refuse);
+    vi.stubGlobal("fetch", fetch);
+    await sendMessage(id, question.content, { modelId: "fast", regenerate: true, mode: "image", expectedUserMessageId: "u1" });
+    await settle();
+    expect(sentBody(fetch).expectedRunId).toBeUndefined();
+    expect(session()).toMatchObject({ error: changed, failedImage: "u1", failedRunGuard: null });
+    expect(askAgainRequest(session(), true)?.options).toEqual({
+      regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u1",
+    });
+  });
+
+  it("keeps no guard when the guarded retry is stopped", async () => {
+    await openCutOffPicture();
+    let fail!: (error: unknown) => void;
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise((_resolve, reject) => { fail = reject; })));
+    vi.spyOn(api, "stopConversation").mockRejectedValue(new Error("offline"));
+    const sent = askAgain();
+    await settle();
+    stopGeneration(id);
+    await settle();
+    fail(new DOMException("The operation was aborted.", "AbortError"));
+    await sent;
+    await settle();
+    expect(session()).toMatchObject({ error: null, failedImage: null, failedRunGuard: null });
+  });
 });
 
 it("never lets a late activity read replace notes from a reply that just finished", async () => {
