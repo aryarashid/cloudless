@@ -125,11 +125,11 @@ const MODIFIER =
 /**
  * Question words, auxiliaries and instruction verbs. "Is a photo of my passport enough?" and
  * "Explain the art of negotiation" ask about a picture or a title, not for one, so these words
- * cannot come before the noun in a request that opens with the noun. "Do a sketch of my dog" is
- * still a request.
+ * cannot come before the noun in a request that opens with the noun. "Do a sketch of my dog" and
+ * "do two sketches of a dog" are still requests.
  */
 const QUESTION_LEAD =
-  "is|are|was|were|do(?!\\s+(?:me\\s+|us\\s+)?(?:an?|another|some)\\b)|does|did|has|have|had|can|could|should|would|will|what|why|how|when|where|explain|describe|summari[sz]e|tell|define";
+  "is|are|was|were|do(?!\\s+(?:me\\s+|us\\s+)?(?:an?|another|some|one|two|three|four|\\d+)\\b)|does|did|has|have|had|can|could|should|would|will|what|why|how|when|where|explain|describe|summari[sz]e|tell|define";
 /** Nouns that make "image of X" wording generic: they are dropped from the prompt. */
 const GENERIC_NOUNS = /^(?:an?\s+|the\s+|some\s+)?(?:images?|pictures?|pics?)\s+(?:of|showing|depicting|featuring|with|where)\s+/i;
 

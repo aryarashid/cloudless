@@ -365,6 +365,8 @@ describe("questions and writing asks that mention a picture", () => {
     ["the best possible photo of a mountain at dawn", "the best possible photo of a mountain at dawn"],
     ["Do a sketch of my dog", "Do a sketch of my dog"],
     ["do me a picture of a cat", "do me a picture of a cat"],
+    ["do two sketches of a dog", "do two sketches of a dog"],
+    ["do me 3 pictures of cats", "do me 3 pictures of cats"],
   ])("still paints %j", (text, prompt) => {
     expect(detectImageIntent(text)).toEqual({ isImageRequest: true, imagePrompt: prompt });
     expect(route(text).intent).toBe("image");
