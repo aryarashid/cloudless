@@ -200,6 +200,24 @@ class CloudlessAndroidTest {
     }
 
     @Test
+    fun corruptConversationsFileIsKeptAsideInsteadOfOverwritten() {
+        val dir = Files.createTempDirectory("cloudless-corrupt-test").toFile()
+        try {
+            val corrupt = "[{\"id\":\"a\",\"title\":\"Trip notes\",\"messages\":[{\"id\":\"m\",\"content\":\"Book the"
+            File(dir, "conversations.json").writeText(corrupt)
+            val store = ChatStore(dir)
+            assertTrue(store.loadConversations().isEmpty())
+            store.saveConversations(listOf(Conversation(title = "New")))
+            val backups = dir.listFiles().orEmpty().filter { it.name.startsWith("conversations.corrupt-") }
+            assertEquals(1, backups.size)
+            assertEquals(corrupt, backups.single().readText())
+            assertEquals("New", store.loadConversations().single().title)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun cancellableCloseUnblocksBlockingSocketReadOnCancel() = runBlocking {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             val accepted = CountDownLatch(1)
