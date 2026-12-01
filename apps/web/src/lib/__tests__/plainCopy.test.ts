@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 
 import { EmptyState, STARTERS } from "../../components/chat/ChatView";
 import { languageName } from "../../components/chat/code";
+import { MEMORY_NOTE } from "../../components/settings/MemorySection";
 import {
   AppearanceTab,
   ComputerTab,
@@ -51,6 +52,11 @@ it("keeps custom instructions with memory, not with the theme", () => {
   const memory = renderToStaticMarkup(createElement(MemoryTab, { settings, onUpdate }));
   expect(memory).toContain("Custom instructions");
   expect(memory).toContain("Keep it short.");
+});
+
+it("says a memory change reaches open chats, not only new ones", () => {
+  expect(MEMORY_NOTE).not.toMatch(/next new chat/i);
+  expect(MEMORY_NOTE).toMatch(/from your next message, in any chat\.$/);
 });
 
 it("says how to use a saved workflow rather than where it is filed", () => {
