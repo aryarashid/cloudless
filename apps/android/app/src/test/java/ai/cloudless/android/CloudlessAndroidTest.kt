@@ -6,6 +6,7 @@ import ai.cloudless.android.engine.clipInferenceTurns
 import ai.cloudless.android.engine.inferenceHttpErrorMessage
 import ai.cloudless.android.engine.readInferenceErrorBody
 import ai.cloudless.android.engine.streamDeltaText
+import ai.cloudless.android.engine.streamErrorMessage
 import ai.cloudless.android.models.AppearancePreference
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.CloudlessChartMetric
@@ -132,6 +133,19 @@ class CloudlessAndroidTest {
         for (unreadable in listOf("", "<html>Bad gateway</html>", """{"error":"boom"}""", """{"error":{"message":""}}""")) {
             assertEquals("Local inference server returned HTTP 502.", inferenceHttpErrorMessage(502, unreadable))
         }
+    }
+
+    @Test
+    fun inferenceErrorsWithANullReasonShowTheFallbackText() {
+        // The stand-in reads a null the way a phone does, where the reason would show as the word null.
+        val unstated = AndroidLikeJson("""{"error":{"code":500,"type":null,"message":null}}""").optJSONObject("error")!!
+        assertEquals("Local inference server returned HTTP 500.", inferenceHttpErrorMessage(500, unstated))
+        assertEquals("Local inference reported an error.", streamErrorMessage(unstated))
+        assertEquals("Local inference reported an error.", streamErrorMessage(AndroidLikeJson("{}")))
+        // A stated reason is still shown.
+        val stated = AndroidLikeJson("""{"error":{"code":400,"type":"invalid_request_error","message":"Invalid grammar."}}""").optJSONObject("error")!!
+        assertEquals("Invalid grammar.", inferenceHttpErrorMessage(400, stated))
+        assertEquals("Invalid grammar.", streamErrorMessage(stated))
     }
 
     @Test

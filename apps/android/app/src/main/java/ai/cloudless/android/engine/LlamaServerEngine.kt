@@ -87,15 +87,22 @@ internal fun readInferenceErrorBody(input: InputStream, chunked: Boolean, conten
 }
 
 /** Turns a failed reply from llama-server into the sentence shown in the chat. */
-internal fun inferenceHttpErrorMessage(status: Int, body: String): String {
-    val error = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
-    val type = error?.optString("type", "").orEmpty()
-    val message = error?.optString("message", "").orEmpty().trim()
+internal fun inferenceHttpErrorMessage(status: Int, body: String): String =
+    inferenceHttpErrorMessage(status, runCatching { JSONObject(body).optJSONObject("error") }.getOrNull())
+
+/** The same sentence from the reply's error object. A type or message set to null counts as left out. */
+internal fun inferenceHttpErrorMessage(status: Int, error: JSONObject?): String {
+    val type = error?.textOr("type").orEmpty()
+    val message = error?.textOr("message").orEmpty().trim()
     if (type == "exceed_context_size_error" || message.contains("exceeds the available context size")) {
         return "This message is too long for the model on this phone. Shorten it or start a new chat."
     }
     return message.ifEmpty { "Local inference server returned HTTP $status." }
 }
+
+/** The sentence shown for an error sent in the middle of a streamed reply. A message set to null counts as left out. */
+internal fun streamErrorMessage(error: JSONObject): String =
+    error.textOr("message", "Local inference reported an error.")
 
 /**
  * The answer text and the thinking text in one piece of a streamed reply. The server opens
@@ -404,8 +411,7 @@ class LlamaServerEngine(
                         }
                         val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
                         obj.optJSONObject("error")?.let { errObj ->
-                            val msg = errObj.optString("message", "Local inference reported an error.")
-                            throw IllegalStateException(msg)
+                            throw IllegalStateException(streamErrorMessage(errObj))
                         }
                         val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
                         val (content, reasoning) = streamDeltaText(delta)
