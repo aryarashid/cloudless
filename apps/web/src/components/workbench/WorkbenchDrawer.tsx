@@ -865,7 +865,7 @@ function FolderTab({
               />
             )}
           </p>
-          <p className="truncate text-[11px] text-secondary-label" dir="rtl" title={workspacePath}>
+          <p className="truncate text-left text-[11px] text-secondary-label" dir="rtl" title={workspacePath}>
             {/* Right-to-left clipping keeps the end of a long path, which is the part that tells folders apart. */}
             <bdi>{workspacePath}</bdi>
           </p>

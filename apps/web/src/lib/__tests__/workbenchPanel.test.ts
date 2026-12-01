@@ -39,6 +39,12 @@ it("shows how a file changed as a dot with its word, never a Git letter", () => 
   expect(renderToStaticMarkup(createElement(GitBadge, { status: "??" }))).toContain("New");
 });
 
+it("starts the folder's path under its name, and still clips a long one on the left", () => {
+  const tag = /<p[^>]*dir="rtl"[^>]*>/.exec(panel())?.[0] ?? "";
+  expect(tag).toMatch(/\btruncate\b/);
+  expect(tag).toMatch(/\btext-left\b/);
+});
+
 it("hides the branch badge when no branch is checked out", () => {
   const git = { isGitRepo: true, branch: null, changedFiles: [], diff: "" } as unknown as WorkspaceGitStatus;
   expect(renderToStaticMarkup(createElement(BranchBadge, { git }))).toBe("");
