@@ -88,6 +88,45 @@ final class CloudlessTests: XCTestCase {
         XCTAssertEqual(vm.statusCaption, "2 local models ready. Everything stays on this device.")
     }
 
+    func testMutedAndWarningTextMeetContrastOnTheirBackgrounds() {
+        func luminance(_ color: UIColor) -> Double {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.getRed(&r, green: &g, blue: &b, alpha: &a)
+            func linear(_ c: CGFloat) -> Double {
+                c <= 0.04045 ? Double(c) / 12.92 : pow((Double(c) + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        func contrast(_ a: UIColor, _ b: UIColor) -> Double {
+            let (la, lb) = (luminance(a), luminance(b))
+            return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+        }
+        // Chat screens sit on canvas and surface. Settings and Conversations are sheets,
+        // whose list rows use the lighter elevated background in dark mode.
+        let appearances: [(String, UITraitCollection)] = [
+            ("light", UITraitCollection { $0.userInterfaceStyle = .light }),
+            ("dark", UITraitCollection { $0.userInterfaceStyle = .dark }),
+            ("dark sheet", UITraitCollection { $0.userInterfaceStyle = .dark; $0.userInterfaceLevel = .elevated }),
+        ]
+        let backgrounds: [(String, UIColor)] = [
+            ("canvas", UIColor(CloudlessTheme.canvas)),
+            ("surface", UIColor(CloudlessTheme.surface)),
+            ("list row", .secondarySystemGroupedBackground),
+        ]
+        let texts: [(String, UIColor)] = [
+            ("inkMuted", UIColor(CloudlessTheme.inkMuted)),
+            ("warningText", UIColor(CloudlessTheme.warningText)),
+        ]
+        for (appearance, traits) in appearances {
+            for (backgroundName, background) in backgrounds {
+                for (textName, text) in texts {
+                    let ratio = contrast(text.resolvedColor(with: traits), background.resolvedColor(with: traits))
+                    XCTAssertGreaterThanOrEqual(ratio, 4.5, "\(textName) on \(backgroundName), \(appearance)")
+                }
+            }
+        }
+    }
+
     func testCatalogPinsAndDigestsAreValidHex() {
         XCTAssertGreaterThanOrEqual(MobileCatalog.all.count, 4)
         for model in MobileCatalog.all {

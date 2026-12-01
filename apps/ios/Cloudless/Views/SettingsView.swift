@@ -81,7 +81,7 @@ public struct SettingsView: View {
                         Text("\(model.parameterLabel) / \(model.quantization) / \(model.formattedSize)")
                         if !fitsRam {
                             Text("Needs \(model.minRamGB) GB RAM")
-                                .foregroundStyle(CloudlessTheme.sunGold)
+                                .foregroundStyle(CloudlessTheme.warningText)
                         }
                     }
                     .font(.caption2.monospacedDigit())
