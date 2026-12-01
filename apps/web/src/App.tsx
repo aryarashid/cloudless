@@ -70,6 +70,7 @@ import {
 import { clearDraft, moveDraft, NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { exportConversation } from "~/lib/exportChat";
 import { useIsNarrow, useMediaQuery, useStableCallback } from "~/lib/hooks";
+import { useKeepAwake } from "~/lib/keepAwake";
 import { AUTO_MODEL_ID, findModel, isAutoModel, isInstalled, resolveSelectedModel } from "~/lib/models";
 import { storedTheme, useTheme } from "~/lib/theme";
 import { showError, showToast } from "~/lib/toast";
@@ -185,6 +186,8 @@ export function App() {
 
   const session = useChatSession(activeId);
   const streamingIds = useStreamingConversationIds();
+  // The computer stays awake while any reply is working, so a long task is not cut short by sleep.
+  useKeepAwake(streamingIds.size > 0);
   const ready = Boolean(setup?.readyForChat);
   /** This computer has an image studio, so pictures can be asked for. */
   const imageAvailable = imageModels.length > 0;

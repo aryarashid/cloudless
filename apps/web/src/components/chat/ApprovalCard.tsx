@@ -73,8 +73,8 @@ function lineCount(text: string): string {
 /**
  * A tool is waiting for the person's say-so. The reply is paused until they answer, so the card
  * asks in plain words ("Run the tests?"), says why in one quiet line, and keeps the exact command
- * or change one click away. A risky request, or one that comes with no plain words of its own,
- * shows the command or change straight away: then it is the only explanation there is.
+ * or change one click away. A risky request, or a command that comes with no plain title, shows
+ * the command or change straight away: then it is the only explanation there is.
  */
 export function ApprovalCard({
   approval,
@@ -112,8 +112,9 @@ export function ApprovalCard({
     [approval.contentKind, hidden],
   );
   const hasHidden = hidden.trim().length > 0;
-  // A command with no title or purpose of its own explains itself, so it stays on show.
-  const explained = Boolean(approval.title?.trim() || purpose);
+  // Without a plain title the command is its own explanation, so it stays on show. The purpose is
+  // the assistant's own words, so it alone never hides what would run.
+  const explained = Boolean(approval.title?.trim());
   const [open, setOpen] = useState(() => Boolean(warning) || (layout === "command" && !explained));
   // The short look above the disclosure: a memory or search, or a file write's summary line.
   const summary = layout === "command" ? "" : detail && !(layout === "detail" && open && hasHidden) ? approval.detail : "";

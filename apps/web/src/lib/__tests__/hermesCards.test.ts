@@ -115,6 +115,8 @@ it("keeps a risky or unexplained command on show, and never offers to keep a ris
   expect(risky).not.toContain("Always allow in this folder");
   // An older server sends no title or purpose: the command is the only explanation, so it shows.
   expect(card(command({ title: undefined, purpose: undefined }))).toContain("pnpm test --run");
+  // The purpose is the assistant's own words, so on its own it never hides what would run.
+  expect(card(command({ title: undefined }))).toContain("pnpm test --run");
 });
 
 it("shows a proposed edit as a diff behind 'Show changes'", () => {
