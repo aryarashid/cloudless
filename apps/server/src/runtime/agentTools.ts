@@ -1411,6 +1411,39 @@ function isInertSegment(segment: string): boolean {
   return false;
 }
 
+/** The words a refusal may name. Only ever these, never text taken from the command, which may hold a secret. */
+const BLOCKED_WORD_LABELS: readonly string[] = ["sudo", "shutdown", "reboot", "halt", "mkfs", "dd if=", "diskutil erase", "rm -rf /"];
+const BLOCKED_WORD_LIST = `${BLOCKED_WORD_LABELS.slice(0, -1).join(", ")} or ${BLOCKED_WORD_LABELS.at(-1)}`;
+
+/** The word for the program that makes a simple command blocked (see isBlockedSegment). */
+function blockedProgramWord(segment: string): string {
+  const tokens = splitShellWords(segment);
+  const at = programIndex(tokens);
+  if (tokens.slice(0, at).some((token) => baseName(token).toLowerCase() === "sudo")) return "sudo";
+  const program = baseName(tokens[at] ?? "").toLowerCase();
+  if (program.startsWith("mkfs")) return "mkfs";
+  if (program === "dd") return "dd if=";
+  if (program === "diskutil") return "diskutil erase";
+  if (program === "rm") return "rm -rf /";
+  return program === "reboot" || program === "halt" ? program : "shutdown";
+}
+
+/** Why a command was refused, for the model: the blocked word, and that only the user can run it. */
+function blockedCommandMessage(command: string, texts: readonly string[]): string {
+  const segment = texts.flatMap((text) => splitUnquotedSegments(text)).find(isBlockedSegment);
+  if (segment !== undefined) {
+    return `That command is blocked for safety because it runs "${blockedProgramWord(segment)}". `
+      + `Cloudless never runs ${BLOCKED_WORD_LIST}, even with approval. Only the user can run it, in their own terminal.`;
+  }
+  // The patterns match these words with any spacing and case, so the match is tidied before it is looked up.
+  const found = (BLOCKED_WORDS.map((pattern) => pattern.exec(command)?.[0]).find((match) => match !== undefined) ?? "")
+    .toLowerCase().replace(/\s+/g, " ").trim();
+  const word = BLOCKED_WORD_LABELS.find((label) => label === (found.startsWith("rm ") ? "rm -rf /" : found));
+  return `That command is blocked for safety${word ? ` because it contains "${word}"` : ""}. `
+    + `A command that mentions ${BLOCKED_WORD_LIST} only runs when every part is a plain reader such as grep or cat. `
+    + "Ask the user to run it in their own terminal.";
+}
+
 function assertCommandAllowed(command: string): void {
   const texts = [command];
   // `sh -c '...'` and `eval "..."` run their quoted text as a command, so check that text too.
@@ -1425,7 +1458,7 @@ function assertCommandAllowed(command: string): void {
     // contains one is no longer inert. The segment split does not look inside them.
     blocked = /\$\(|`|[<>]\(/.test(command) || !splitUnquotedSegments(command).every(isInertSegment);
   }
-  if (blocked) throw new Error("That command is blocked for safety.");
+  if (blocked) throw new Error(blockedCommandMessage(command, texts));
 }
 
 /** True when one simple command (no separators) is an `rm` with a recursive or force flag. */

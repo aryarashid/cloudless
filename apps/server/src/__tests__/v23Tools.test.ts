@@ -446,6 +446,50 @@ describe.skipIf(process.platform === "win32")("workspace_run_command", () => {
     expect(existsSync(path.join(dir, "made"))).toBe(true);
   });
 
+  it("says which word blocked a command, and never repeats the command's own text", async () => {
+    const ctx = contextFor(makeTmpDir());
+    const refusal = async (command: string): Promise<string> => {
+      const result = await runTool(ctx, "workspace_run_command", { command });
+      expect(result.ok, command).toBe(false);
+      const error = String(result.json.error);
+      expect(error, command).toMatch(/^That command is blocked for safety because it (?:contains|runs) "[a-z=/ -]+"\. /);
+      expect(error, command).toMatch(/in their own terminal\.$/);
+      expect(result.content, command).not.toContain(FAKE_KEY);
+      return error;
+    };
+    // The word is only mentioned, in a file name or a message: the refusal names it and the way out.
+    for (const [command, word] of [
+      ["true run src/shutdown.test.ts", "shutdown"],
+      ['true commit -m "Fix shutdown hang"', "shutdown"],
+      ["true add src/halt.ts", "halt"],
+      ["npx vitest run src/Reboot.test.ts", "reboot"],
+      ['true note "use SUDO here"', "sudo"],
+      ['true note "mkfs is next"', "mkfs"],
+      ['true note "then dd   if=x"', "dd if="],
+      ['true note "diskutil  erase later"', "diskutil erase"],
+      ['true note "never rm -rf / again"', "rm -rf /"],
+      [`true ${FAKE_KEY} shutdown`, "shutdown"],
+      ['echo "$(echo ok; sudo ls)"', "sudo"],
+    ] as const) {
+      const error = await refusal(command);
+      expect(error, command).toContain(`because it contains "${word}". `);
+      expect(error, command).toContain("only runs when every part is a plain reader such as grep or cat");
+    }
+    // The command itself is one Cloudless never runs: the refusal names the program.
+    for (const [command, word] of [
+      ["sudo ls", "sudo"], [`env sudo echo ${FAKE_KEY}`, "sudo"], ["sh -c 'sudo ls'", "sudo"], ["echo $(sudo ls)", "sudo"],
+      ["shutdown -h now", "shutdown"], ["/sbin/reboot", "reboot"], ["ls && halt", "halt"],
+      ["mkfs.ext4 /dev/sdb", "mkfs"], [`mkfs${FAKE_KEY} /dev/sdb`, "mkfs"],
+      ["dd if=/dev/zero of=/dev/disk2", "dd if="], ["diskutil eraseDisk JHFS+ X disk2", "diskutil erase"],
+      ["rm -fr /", "rm -rf /"], ["rm -rf /*", "rm -rf /"], ['bash -lc "rm -r -f /"', "rm -rf /"],
+    ] as const) {
+      const error = await refusal(command);
+      expect(error, command).toContain(`because it runs "${word}". `);
+      expect(error, command).toContain("even with approval");
+    }
+    expect(ctx.prompts).toHaveLength(0);
+  });
+
   it("runs plain reads without asking, and asks when a path is a link or the PATH is unsafe", async () => {
     const dir = makeTmpDir();
     const outside = makeTmpDir();
