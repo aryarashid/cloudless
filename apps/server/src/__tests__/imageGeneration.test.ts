@@ -1,3 +1,6 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { promisify } from "node:util";
 import { EventEmitter } from "node:events";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -5,7 +8,7 @@ import { join } from "node:path";
 import type { HardwareProfile } from "@cloudless/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudlessPaths, ILlamaRuntime, IStorageManager } from "../engineTypes.js";
-import { IMAGE_MODEL_CATALOG, ImageRuntime } from "../runtime/imageRuntime.js";
+import { IMAGE_MODEL_CATALOG, ImageRuntime, planSdReleaseAssets, resolveSdReleasePlans, sdReleaseAssetCandidates, type SdReleasePlan } from "../runtime/imageRuntime.js";
 
 /**
  * Drives the real spawn / parse / cleanup path against a stand-in `sd-cli`
@@ -101,6 +104,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   process.env = { ...savedEnv };
   await rm(root, { recursive: true, force: true });
 });
@@ -134,6 +139,159 @@ async function waitFor(check: () => Promise<boolean>, ms = 5000) {
 }
 
 const exists = (file: string) => readFile(file).then(() => true, () => false);
+
+type EngineInstaller = {
+  detectSdBinary(): Promise<string | null>;
+  installSdPlan(plan: SdReleasePlan, report: (progress: number, detail: string) => void): Promise<string>;
+  downloadEngine(url: string, destination: string, onProgress: (fraction: number) => void, expectedSha256?: string): Promise<void>;
+};
+
+const PINNED_SD_TAG = "master-1158-b3319c0";
+const VERIFIED_DOWNLOAD_ERROR = "The image engine download couldn't be verified.";
+
+async function engineFixture() {
+  const fixtureDir = join(root, "archive-source");
+  await mkdir(fixtureDir);
+  await writeFile(join(fixtureDir, "sd-cli"), FAKE_SD.replace(
+    'if [ "$1" = "--help" ]; then',
+    'if [ "$1" = "--help" ]; then\n  echo probed > "$FAKE_SD_DIR/probed"',
+  ));
+  await writeFile(join(fixtureDir, "library.txt"), "shared library fixture");
+  const archive = join(root, "fixture.zip");
+  await promisify(execFile)("zip", ["-q", archive, "sd-cli", "library.txt"], { cwd: fixtureDir });
+  const bytes = await readFile(archive);
+  const fetcher = vi.fn(async () => new Response(bytes, { headers: { "content-length": String(bytes.length) } }));
+  vi.stubGlobal("fetch", fetcher);
+  await mkdir(paths.sdRuntimeDir, { recursive: true });
+  const runtime = new ImageRuntime(paths, hardware(32));
+  const installer = runtime as unknown as EngineInstaller;
+  const plan = planSdReleaseAssets(sdReleaseAssetCandidates("darwin", "arm64", "metal"), null)[0]!;
+  return { runtime, installer, plan, bytes, fetcher };
+}
+
+describe("Pinned image engine installation", () => {
+  it("stops the whole installation on a wrong hash without trying another backend", async () => {
+    const { fetcher } = await engineFixture();
+    vi.stubGlobal("process", { ...process, platform: "win32", arch: "x64" });
+    const runtime = new ImageRuntime(paths, { ...hardware(32), gpuAcceleration: "cuda" });
+    vi.spyOn(runtime as unknown as EngineInstaller, "detectSdBinary").mockResolvedValue(null);
+    const log = vi.spyOn(runtime as unknown as { writeLog(text: string): void }, "writeLog");
+    await expect(runtime.ensureSdBinary()).rejects.toThrow(VERIFIED_DOWNLOAD_ERROR);
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining(VERIFIED_DOWNLOAD_ERROR));
+    expect(await exists(join(fakeDir, "probed"))).toBe(false);
+    expect(await readdir(paths.sdRuntimeDir)).toEqual([]);
+  });
+
+  it("has pinned hashes for every supported platform and backend", async () => {
+    const { installer } = await engineFixture();
+    const checked = new Set<string>();
+    const stop = new Error("Checked the hash before downloading");
+    vi.spyOn(installer, "downloadEngine").mockImplementation(async (url, _destination, _progress, expectedHash) => {
+      expect(expectedHash).toMatch(/^[a-f0-9]{64}$/);
+      checked.add(url);
+      throw stop;
+    });
+    for (const [platform, arch, gpu] of [
+      ["darwin", "arm64", "metal"], ["linux", "x64", "rocm"], ["win32", "x64", "cuda"],
+    ] as const) {
+      for (const plan of planSdReleaseAssets(sdReleaseAssetCandidates(platform, arch, gpu), null)) {
+        await expect(installer.installSdPlan(plan, () => {})).rejects.toBe(stop);
+      }
+    }
+    expect(checked.size).toBe(7);
+  });
+
+  it("refuses a wrong archive before unpacking or running it and removes the download", async () => {
+    const { installer, plan } = await engineFixture();
+    const stages: string[] = [];
+    await expect(installer.installSdPlan(plan, (_, detail) => stages.push(detail))).rejects.toThrow(VERIFIED_DOWNLOAD_ERROR);
+    expect(stages).not.toContain("Unpacking the image engine");
+    expect(await exists(join(fakeDir, "probed"))).toBe(false);
+    expect(await readdir(paths.sdRuntimeDir)).toEqual([]);
+  });
+
+  it("refuses an asset with no pinned hash before downloading or unpacking it", async () => {
+    const { installer, plan, fetcher } = await engineFixture();
+    await expect(installer.installSdPlan({ ...plan, name: "unknown-engine.zip" }, () => {})).rejects.toThrow(VERIFIED_DOWNLOAD_ERROR);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await exists(join(fakeDir, "probed"))).toBe(false);
+    expect(await readdir(paths.sdRuntimeDir)).toEqual([]);
+  });
+
+  it("refuses an unlisted CUDA runtime before downloading either archive", async () => {
+    const { installer, fetcher } = await engineFixture();
+    const plan = planSdReleaseAssets(sdReleaseAssetCandidates("win32", "x64", "cuda"), null)[0]!;
+    await expect(installer.installSdPlan({ ...plan, cudart: { ...plan.cudart!, name: "unknown-cudart.zip" } }, () => {}))
+      .rejects.toThrow(VERIFIED_DOWNLOAD_ERROR);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await readdir(paths.sdRuntimeDir)).toEqual([]);
+  });
+
+  it("installs and starts an archive after its hash matches", async () => {
+    const { installer, plan, bytes } = await engineFixture();
+    const download = installer.downloadEngine.bind(installer);
+    const fixtureHash = createHash("sha256").update(bytes).digest("hex");
+    // Keep the real download and hash check, substituting a small test archive's hash.
+    const downloadSpy = vi.spyOn(installer, "downloadEngine").mockImplementation((url, destination, progress, expectedHash) => {
+      expect(expectedHash).toBe("86246d121bbf143065064dfcfb005cdb2f14d5911a7b814187a5fc46a79a4ec8");
+      return download(url, destination, progress, fixtureHash);
+    });
+    const binary = await installer.installSdPlan(plan, () => {});
+    expect(binary).toBe(join(paths.sdRuntimeDir, "sd-cli"));
+    expect(downloadSpy).toHaveBeenCalledOnce();
+    expect(await readFile(join(fakeDir, "probed"), "utf8")).toBe("probed\n");
+    expect(await readdir(paths.sdRuntimeDir)).toEqual(expect.arrayContaining(["sd-cli", "library.txt"]));
+    expect((await readdir(paths.sdRuntimeDir)).some((name) => name.startsWith("."))).toBe(false);
+  });
+
+  it("rejects a wrong CUDA archive before either archive is unpacked", async () => {
+    const { installer, bytes } = await engineFixture();
+    const plan = planSdReleaseAssets(sdReleaseAssetCandidates("win32", "x64", "cuda"), null)[0]!;
+    const download = installer.downloadEngine.bind(installer);
+    const fixtureHash = createHash("sha256").update(bytes).digest("hex");
+    const downloadSpy = vi.spyOn(installer, "downloadEngine").mockImplementation((url, destination, progress, expectedHash) => {
+      expect(expectedHash).toBe(url === plan.url
+        ? "46cb539d4539dcf8981f60a194853c8b7c547675b8808d1e69aab5787f9d81d1"
+        : "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d");
+      return download(url, destination, progress, url === plan.url ? fixtureHash : expectedHash);
+    });
+    const stages: string[] = [];
+    await expect(installer.installSdPlan(plan, (_, detail) => stages.push(detail))).rejects.toThrow(VERIFIED_DOWNLOAD_ERROR);
+    expect(downloadSpy).toHaveBeenCalledTimes(2);
+    expect(stages).not.toContain("Unpacking the image engine");
+    expect(await exists(join(fakeDir, "probed"))).toBe(false);
+    expect(await readdir(paths.sdRuntimeDir)).toEqual([]);
+  });
+
+  it("does not let a release list change the pinned build or download URLs", () => {
+    const candidates = sdReleaseAssetCandidates("win32", "x64", "cuda");
+    const pinned = planSdReleaseAssets(candidates, null);
+    const assets = pinned.flatMap((plan) => [plan, ...(plan.cudart ? [plan.cudart] : [])]);
+    const releases = [
+      { tag_name: "newer-build", assets: assets.map((asset) => ({ name: asset.name.replace("b3319c0", "future"), browser_download_url: "https://example.test/changed.zip" })) },
+      { tag_name: PINNED_SD_TAG, assets: assets.map((asset) => ({ name: asset.name, browser_download_url: "https://example.test/replaced.zip" })) },
+    ];
+    expect(planSdReleaseAssets(candidates, releases)).toEqual(pinned);
+    expect(pinned.every((plan) => plan.tag === PINNED_SD_TAG)).toBe(true);
+  });
+
+  it("resolves every supported platform without fetching a release list", async () => {
+    const fetcher = vi.fn(() => { throw new Error("Release lists must not choose the engine"); });
+    vi.stubGlobal("fetch", fetcher);
+    for (const [platform, arch, gpu] of [
+      ["darwin", "arm64", "metal"], ["linux", "x64", "rocm"], ["win32", "x64", "cuda"],
+    ] as const) {
+      const plans = await resolveSdReleasePlans({ gpuAcceleration: "cpu", gpuBackend: gpu }, platform, arch);
+      expect(plans.length).toBeGreaterThan(0);
+      for (const plan of plans) {
+        expect(plan.tag).toBe(PINNED_SD_TAG);
+        expect(plan.url).toContain(`/releases/download/${PINNED_SD_TAG}/`);
+      }
+    }
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});
 
 describe("ImageRuntime.generateImage", () => {
   it("runs sd-cli with safe argv, reports sampling progress and frees RAM on small machines", async () => {

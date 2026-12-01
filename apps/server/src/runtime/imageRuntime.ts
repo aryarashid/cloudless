@@ -39,10 +39,9 @@ const execFileAsync = promisify(execFile);
 
 const GB = 1024 ** 3;
 const USER_AGENT = "Cloudless/1.0 (local image engine)";
-const SD_RELEASES_API = "https://api.github.com/repos/leejet/stable-diffusion.cpp/releases?per_page=10";
-/** Used when the GitHub API is unreachable or rate-limited. Verified to carry these assets. */
-const SD_FALLBACK_TAG = "master-1158-b3319c0";
-const SD_FALLBACK_ASSETS: Partial<Record<string, string>> = {
+/** This build includes the safetensors bounds fix from master-764-e22272e. */
+const SD_PINNED_TAG = "master-1158-b3319c0";
+const SD_PINNED_ASSETS: Partial<Record<string, string>> = {
   "darwin-arm64": "sd-master-b3319c0-bin-Darwin-macOS-26.7.2-arm64.zip",
   "linux-x64": "sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64.zip",
   "linux-x64-vulkan": "sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64-vulkan.zip",
@@ -52,6 +51,28 @@ const SD_FALLBACK_ASSETS: Partial<Record<string, string>> = {
   "win32-x64-vulkan": "sd-master-b3319c0-bin-win-vulkan-x64.zip",
   "win32-x64-cpu": "sd-master-b3319c0-bin-win-cpu-x64.zip",
 };
+/** Each archive was downloaded and hashed, then checked against the GitHub release API's SHA-256 value. */
+const PINNED_SD_ASSET_DIGESTS: Readonly<Record<string, string>> = Object.freeze({
+  "sd-master-b3319c0-bin-Darwin-macOS-26.7.2-arm64.zip": "86246d121bbf143065064dfcfb005cdb2f14d5911a7b814187a5fc46a79a4ec8",
+  "sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64.zip": "bc1c7a8929de9afd98b87655db44b1f40c1719af8322c4f7c1a85169669d1da7",
+  "sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64-vulkan.zip": "882d6c759fd8aa9ef88be489173eefd50cd661945ab279074109c7c47ca86f2c",
+  "sd-master-b3319c0-bin-Linux-Ubuntu-24.04-x86_64-rocm-10.1.0.zip": "c9cf0796a0558175175a44fe197d33ec7b0578196d3cc583ef45a080b8cb5d8c",
+  "sd-master-b3319c0-bin-win-cuda12-x64.zip": "46cb539d4539dcf8981f60a194853c8b7c547675b8808d1e69aab5787f9d81d1",
+  "cudart-sd-bin-win-cu12-x64.zip": "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d",
+  "sd-master-b3319c0-bin-win-vulkan-x64.zip": "aff51913e94a2b3165fd058660a61fabc882333e57d811154e50ab67bb439555",
+  "sd-master-b3319c0-bin-win-cpu-x64.zip": "100ddf7399cdd90df16b1d257ff71febaad041583c05df673f6234c52994e74d",
+});
+
+class SdVerificationError extends Error {
+  constructor() {
+    super("The image engine download couldn't be verified.");
+  }
+}
+
+function pinnedSdDigest(name: string): string {
+  if (!Object.hasOwn(PINNED_SD_ASSET_DIGESTS, name)) throw new SdVerificationError();
+  return PINNED_SD_ASSET_DIGESTS[name]!;
+}
 const PROGRESS_THROTTLE_MS = 150;
 const STALL_TIMEOUT_MS = 45_000;
 const MAX_NETWORK_RETRIES = 4;
@@ -580,64 +601,29 @@ export interface SdReleasePlan extends SdAsset {
 }
 
 function pinnedSdAsset(key: string): { name: string; url: string } | null {
-  const name = SD_FALLBACK_ASSETS[key];
+  const name = SD_PINNED_ASSETS[key];
   return name
-    ? { name, url: `https://github.com/leejet/stable-diffusion.cpp/releases/download/${SD_FALLBACK_TAG}/${name}` }
+    ? { name, url: `https://github.com/leejet/stable-diffusion.cpp/releases/download/${SD_PINNED_TAG}/${name}` }
     : null;
 }
 
 /**
- * Pairs each candidate with a concrete build (and its CUDA runtime from the same
- * release), newest release first. Uses the pinned build when the API gave
- * nothing. Exported for tests.
+ * Pairs each candidate with the pinned build and its CUDA runtime.
+ * Release lists cannot change the tag, filenames or URLs. Exported for tests.
  */
 export function planSdReleaseAssets(
   candidates: readonly SdAssetCandidate[],
-  releases: readonly GithubRelease[] | null,
+  _releases: readonly GithubRelease[] | null,
 ): SdReleasePlan[] {
   const plans: SdReleasePlan[] = [];
   for (const candidate of candidates) {
-    let plan: SdReleasePlan | null = null;
-    for (const release of releases ?? []) {
-      if (release.draft) continue;
-      const asset = release.assets?.find((a) => candidate.pattern.test(a.name));
-      if (!asset) continue;
-      const cudart = candidate.cudart ? release.assets?.find((a) => candidate.cudart!.pattern.test(a.name)) : undefined;
-      if (candidate.cudart && !cudart) continue;
-      plan = {
-        backend: candidate.backend,
-        name: asset.name,
-        url: asset.browser_download_url,
-        tag: release.tag_name ?? "",
-        fromApi: true,
-        cudart: cudart ? { name: cudart.name, url: cudart.browser_download_url } : null,
-      };
-      break;
+    const pinned = pinnedSdAsset(candidate.fallbackKey);
+    const cudart = candidate.cudart ? pinnedSdAsset(candidate.cudart.fallbackKey) : null;
+    if (pinned && (!candidate.cudart || cudart)) {
+      plans.push({ backend: candidate.backend, ...pinned, tag: SD_PINNED_TAG, fromApi: false, cudart });
     }
-    if (!plan && (!releases || releases.length === 0)) {
-      const pinned = pinnedSdAsset(candidate.fallbackKey);
-      const cudart = candidate.cudart ? pinnedSdAsset(candidate.cudart.fallbackKey) : null;
-      if (pinned && (!candidate.cudart || cudart)) {
-        plan = { backend: candidate.backend, ...pinned, tag: SD_FALLBACK_TAG, fromApi: false, cudart };
-      }
-    }
-    if (plan) plans.push(plan);
   }
   return plans;
-}
-
-async function fetchSdReleases(): Promise<GithubRelease[] | null> {
-  try {
-    const response = await fetch(SD_RELEASES_API, {
-      headers: { "User-Agent": USER_AGENT, Accept: "application/vnd.github+json" },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok) return null;
-    const releases = (await response.json()) as unknown;
-    return Array.isArray(releases) && releases.length > 0 ? (releases as GithubRelease[]) : null;
-  } catch {
-    return null;
-  }
 }
 
 /** Every usable sd.cpp build for this machine, best first. */
@@ -650,14 +636,12 @@ export async function resolveSdReleasePlans(
   if (candidates.length === 0) {
     throw new FatalDownloadError(`Image generation isn't available for ${platform} on ${arch} yet.`);
   }
-  let plans = planSdReleaseAssets(candidates, await fetchSdReleases());
-  // The API answered but no release matched: the pinned build is still known good.
-  if (plans.length === 0) plans = planSdReleaseAssets(candidates, null);
+  const plans = planSdReleaseAssets(candidates, null);
   if (plans.length === 0) throw new FatalDownloadError("Couldn't find an image engine build for this computer.");
   return plans;
 }
 
-/** Finds the newest official sd.cpp build for this machine. Exported for the live test. */
+/** Finds the pinned sd.cpp build for this machine. Exported for the live test. */
 export async function resolveSdReleaseAsset(
   hardware: Pick<HardwareProfile, "gpuAcceleration"> & { gpuBackend?: GpuBackend },
   platform: NodeJS.Platform = process.platform,
@@ -1337,8 +1321,10 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
           return binary;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          failures.push(message);
           this.writeLog(`[${new Date().toISOString()}] image engine ${plan.name} failed: ${message}\n`);
+          // A download that fails its check ends the install. No other build is tried.
+          if (error instanceof SdVerificationError) throw error;
+          failures.push(message);
           if (index < plans.length - 1) report(0, "Trying another image engine build");
         }
       }
@@ -1347,6 +1333,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       this.sdBinary = null;
       this.sdFeatures = null;
       this.setSdProgress(0);
+      if (error instanceof SdVerificationError) throw error;
       const message = friendlyError(error instanceof Error ? error.message : String(error));
       throw new Error(`Couldn't set up the image engine: ${message}`);
     }
@@ -1364,12 +1351,16 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     const stagingDir = path.join(dir, `.staging-${stamp}`);
     const share = plan.cudart ? 0.7 : 0.85;
     try {
+      const mainDigest = pinnedSdDigest(plan.name);
+      const cudartDigest = plan.cudart ? pinnedSdDigest(plan.cudart.name) : null;
       await this.downloadEngine(plan.url, archivePath, (fraction) =>
         report(fraction * share, "Downloading the image engine"),
+        mainDigest,
       );
       if (plan.cudart && cudartArchive) {
         await this.downloadEngine(plan.cudart.url, cudartArchive, (fraction) =>
           report(share + fraction * (0.85 - share), "Downloading the GPU runtime"),
+          cudartDigest!,
         );
       }
       report(0.88, "Unpacking the image engine");
@@ -1423,7 +1414,13 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     }
   }
 
-  private async downloadEngine(url: string, destination: string, onProgress: (fraction: number) => void): Promise<void> {
+  private async downloadEngine(
+    url: string,
+    destination: string,
+    onProgress: (fraction: number) => void,
+    expectedSha256: string,
+  ): Promise<void> {
+    if (!/^[a-f0-9]{64}$/.test(expectedSha256)) throw new SdVerificationError();
     const response = await fetch(url, {
       headers: { "User-Agent": USER_AGENT },
       redirect: "follow",
@@ -1433,8 +1430,10 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     const total = Number(response.headers.get("content-length") ?? 0);
     let received = 0;
     let lastReport = 0;
+    const hash = createHash("sha256");
     const body = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
     body.on("data", (chunk: Buffer) => {
+      hash.update(chunk);
       received += chunk.length;
       const now = Date.now();
       if (total > 0 && now - lastReport > PROGRESS_THROTTLE_MS) {
@@ -1442,8 +1441,14 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         onProgress(Math.min(received / total, 1));
       }
     });
-    await pipeline(body, createWriteStream(destination));
-    if (total > 0 && received !== total) throw new Error("The image engine download was cut short.");
+    try {
+      await pipeline(body, createWriteStream(destination));
+      if (total > 0 && received !== total) throw new Error("The image engine download was cut short.");
+      if (hash.digest("hex") !== expectedSha256) throw new SdVerificationError();
+    } catch (error) {
+      await rm(destination, { force: true });
+      throw error;
+    }
     onProgress(1);
   }
 
