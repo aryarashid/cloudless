@@ -650,8 +650,13 @@ export class StorageManager extends EventEmitter implements IStorageManager {
           reserveBytes = 0;
           overBy = before.totalUsedBytes - before.budgetBytes;
         }
+        // A download also needs the disk to hold it with the system's free space kept. Meeting the
+        // limit alone is not enough: stopping there would lose a model and still refuse the download.
+        const diskShortBy = (freeBytes: number) =>
+          reserveBytes > 0 && freeBytes > 0 ? reserveBytes + SYSTEM_HEADROOM_BYTES - freeBytes : 0;
+        let diskShort = diskShortBy(before.freeDiskBytes);
         for (const candidate of candidates) {
-          if (overBy <= 0) break;
+          if (overBy <= 0 && diskShort <= 0) break;
           try {
             if (candidate.kind === "chat_model") {
               // Re-check right before deleting: never the active, loading, projector-busy, or last chat model.
@@ -679,6 +684,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
             freedBytes += actualDelta;
             before.totalUsedBytes = afterDelete.totalUsedBytes;
             overBy = afterDelete.totalUsedBytes + reserveBytes - afterDelete.budgetBytes;
+            diskShort = diskShortBy(afterDelete.freeDiskBytes);
           } catch {
             // keep going with the next candidate
           }
