@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { api } from "./api";
+
 // The browser's speech recogniser, described by hand because its types are not in every TypeScript
 // library version and its name still carries a prefix in some browsers.
 interface RecognitionResult {
@@ -28,14 +30,28 @@ interface RecognizerClass {
 }
 
 /**
- * How speech can be turned into text here. "local" stays on this computer. "browser" is the
- * browser's own recogniser, which may send audio to its maker. "none" means there is no recogniser.
+ * How speech can be turned into text here. "local" stays on this computer (either Cloudless's
+ * on-device Whisper engine or on-device browser speech). "browser" is the browser's own
+ * recogniser, which may send audio to its maker. "none" means there is no recogniser.
  */
 export type DictationSupport = "local" | "browser" | "none";
+
+type DictationBackend = "server" | "speech-api-local" | "speech-api-browser" | "none";
+
+const TARGET_SAMPLE_RATE = 16_000;
+/** Cap a single recording at 3 minutes (~5.7 MB as 16 kHz mono 16-bit PCM WAV). */
+const MAX_RECORDING_SECONDS = 180;
 
 function recognizerClass(): RecognizerClass | null {
   const scope = globalThis as { SpeechRecognition?: RecognizerClass; webkitSpeechRecognition?: RecognizerClass };
   return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
+}
+
+function hasMicrophoneCapture(): boolean {
+  return (
+    typeof globalThis.navigator?.mediaDevices?.getUserMedia === "function" &&
+    typeof (globalThis as { AudioContext?: unknown; webkitAudioContext?: unknown }).AudioContext !== "undefined"
+  );
 }
 
 function spokenLanguage(): string {
@@ -43,11 +59,81 @@ function spokenLanguage(): string {
 }
 
 /**
- * Finds out what dictation can be offered. Inside the desktop app the answer is always none: the
- * app keeps the microphone locked, so a recogniser that looks available there would only be refused
- * the moment it was used. No button is better than one that cannot work.
+ * Downsamples Float32 PCM samples to 16 kHz mono and encodes a standard 16-bit PCM RIFF/WAVE file.
+ * Runs 100% locally in memory with zero external dependencies.
  */
-export async function dictationSupport(insideDesktopApp: boolean): Promise<DictationSupport> {
+export function encodeWav16kMono(samples: Float32Array, sourceSampleRate: number): Uint8Array {
+  const rate = Number.isFinite(sourceSampleRate) && sourceSampleRate > 0 ? sourceSampleRate : TARGET_SAMPLE_RATE;
+  let mono: Float32Array;
+  if (Math.abs(rate - TARGET_SAMPLE_RATE) < 1) {
+    mono = samples;
+  } else {
+    const ratio = rate / TARGET_SAMPLE_RATE;
+    const outLength = Math.max(1, Math.floor(samples.length / ratio));
+    mono = new Float32Array(outLength);
+    for (let i = 0; i < outLength; i += 1) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(samples.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+      let sum = 0;
+      for (let j = start; j < end; j += 1) sum += samples[j] ?? 0;
+      mono[i] = sum / (end - start);
+    }
+  }
+
+  const dataBytes = mono.length * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+  };
+
+  writeAscii(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeAscii(8, "WAVE");
+  writeAscii(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, TARGET_SAMPLE_RATE, true);
+  view.setUint32(28, TARGET_SAMPLE_RATE * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeAscii(36, "data");
+  view.setUint32(40, dataBytes, true);
+
+  let offset = 44;
+  for (let i = 0; i < mono.length; i += 1) {
+    const clamped = Math.max(-1, Math.min(1, mono[i] ?? 0));
+    view.setInt16(offset, clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff), true);
+    offset += 2;
+  }
+  return new Uint8Array(buffer);
+}
+
+function mergeFloat32Chunks(chunks: readonly Float32Array[]): Float32Array {
+  let total = 0;
+  for (const chunk of chunks) total += chunk.length;
+  const merged = new Float32Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return merged;
+}
+
+/**
+ * Finds out what dictation can be offered.
+ * When Cloudless's on-device speech engine is ready (or installable) and microphone capture exists,
+ * dictation stays 100% local in both desktop and browser builds. Otherwise, outside the desktop
+ * app, falls back to the browser's speech recogniser.
+ */
+export async function dictationSupport(
+  insideDesktopApp: boolean,
+  options?: { serverSpeechAvailable?: boolean; hasMicrophone?: boolean },
+): Promise<DictationSupport> {
+  const canRecord = options?.hasMicrophone ?? hasMicrophoneCapture();
+  if (options?.serverSpeechAvailable && canRecord) return "local";
   if (insideDesktopApp) return "none";
   const Recognition = recognizerClass();
   if (!Recognition) return "none";
@@ -79,10 +165,10 @@ export function joinDictation(typed: string, spoken: string): string {
 /** What to tell the person when listening ends badly. Null for endings that need no words. */
 export function dictationProblem(code: string): string | null {
   if (code === "aborted" || code === "no-speech") return null;
-  if (code === "not-allowed" || code === "service-not-allowed") {
+  if (code === "not-allowed" || code === "service-not-allowed" || code === "NotAllowedError") {
     return "Cloudless isn't allowed to use the microphone. You can allow it in your system or browser settings.";
   }
-  if (code === "audio-capture") return "No microphone was found.";
+  if (code === "audio-capture" || code === "NotFoundError") return "No microphone was found.";
   if (code === "language-not-supported") return "Dictation isn't available in your language here.";
   if (code === "network") return "Dictation couldn't reach a speech service. Typing still works.";
   return "Dictation stopped unexpectedly. Try again.";
@@ -91,11 +177,23 @@ export function dictationProblem(code: string): string | null {
 export interface Dictation {
   support: DictationSupport;
   listening: boolean;
+  transcribing: boolean;
   start: () => void;
   /** Stops listening and keeps the words still on their way. */
   stop: () => void;
   /** Stops listening and drops anything not yet delivered, for when the person takes over by typing. */
   cancel: () => void;
+}
+
+interface LocalRecorderSession {
+  stream: MediaStream;
+  context: AudioContext;
+  source: MediaStreamAudioSourceNode;
+  processor: ScriptProcessorNode;
+  sink: GainNode;
+  chunks: Float32Array[];
+  sampleRate: number;
+  limitTimer: number;
 }
 
 /**
@@ -113,52 +211,191 @@ export function useDictation({
 }): Dictation {
   const [support, setSupport] = useState<DictationSupport>("none");
   const [listening, setListening] = useState(false);
-  const active = useRef<Recognizer | null>(null);
+  const [transcribing, setTranscribing] = useState(false);
+  const backendRef = useRef<DictationBackend>("none");
+  const activeRecognizer = useRef<Recognizer | null>(null);
+  const activeRecorder = useRef<LocalRecorderSession | null>(null);
+  const transcribeAbort = useRef<AbortController | null>(null);
+  const startRequestId = useRef(0);
   const handlers = useRef({ onText, onProblem });
   handlers.current = { onText, onProblem };
 
   useEffect(() => {
     let current = true;
-    void dictationSupport(insideDesktopApp).then((found) => {
-      if (current) setSupport(found);
-    });
+    const controller = new AbortController();
+    void (async () => {
+      let serverSpeechAvailable = false;
+      if (hasMicrophoneCapture()) {
+        try {
+          const status = await api.getSpeechStatus(controller.signal);
+          serverSpeechAvailable = Boolean(status.available || status.canInstall);
+        } catch {
+          serverSpeechAvailable = false;
+        }
+      }
+      if (!current) return;
+      if (serverSpeechAvailable && hasMicrophoneCapture()) {
+        backendRef.current = "server";
+        setSupport("local");
+        return;
+      }
+      const found = await dictationSupport(insideDesktopApp, { serverSpeechAvailable: false });
+      if (!current) return;
+      backendRef.current =
+        found === "local" ? "speech-api-local" : found === "browser" ? "speech-api-browser" : "none";
+      setSupport(found);
+    })();
     return () => {
       current = false;
+      controller.abort();
     };
   }, [insideDesktopApp]);
 
-  const release = useCallback((recognizer: Recognizer) => {
+  const teardownRecorder = useCallback((recorder: LocalRecorderSession) => {
+    window.clearTimeout(recorder.limitTimer);
+    recorder.processor.onaudioprocess = null;
+    try {
+      recorder.source.disconnect();
+      recorder.processor.disconnect();
+      recorder.sink.disconnect();
+    } catch {
+      // Already disconnected.
+    }
+    for (const track of recorder.stream.getTracks()) track.stop();
+    void recorder.context.close().catch(() => undefined);
+    if (activeRecorder.current === recorder) activeRecorder.current = null;
+  }, []);
+
+  const releaseRecognizer = useCallback((recognizer: Recognizer) => {
     recognizer.onresult = null;
     recognizer.onerror = null;
     recognizer.onend = null;
-    if (active.current === recognizer) {
-      active.current = null;
+    if (activeRecognizer.current === recognizer) {
+      activeRecognizer.current = null;
       setListening(false);
     }
   }, []);
 
   const cancel = useCallback(() => {
-    const recognizer = active.current;
-    if (!recognizer) return;
-    release(recognizer);
-    try {
-      recognizer.abort();
-    } catch {
-      // Already stopped.
+    startRequestId.current += 1;
+    if (transcribeAbort.current) {
+      transcribeAbort.current.abort();
+      transcribeAbort.current = null;
+      setTranscribing(false);
     }
-  }, [release]);
+    if (activeRecorder.current) {
+      teardownRecorder(activeRecorder.current);
+      setListening(false);
+    }
+    const recognizer = activeRecognizer.current;
+    if (recognizer) {
+      releaseRecognizer(recognizer);
+      try {
+        recognizer.abort();
+      } catch {
+        // Already stopped.
+      }
+    }
+  }, [releaseRecognizer, teardownRecorder]);
+
+  const finishLocalRecording = useCallback(
+    (recorder: LocalRecorderSession) => {
+      teardownRecorder(recorder);
+      setListening(false);
+      const merged = mergeFloat32Chunks(recorder.chunks);
+      if (merged.length < Math.floor(recorder.sampleRate * 0.15)) return;
+      const wav = encodeWav16kMono(merged, recorder.sampleRate);
+      const controller = new AbortController();
+      transcribeAbort.current = controller;
+      setTranscribing(true);
+      void api
+        .transcribeAudio(wav, spokenLanguage(), controller.signal)
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          const spoken = result.text.trim();
+          if (spoken) handlers.current.onText(spoken);
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          const msg = error instanceof Error && error.message.trim()
+            ? error.message
+            : "Local voice transcription failed. Try again.";
+          handlers.current.onProblem(msg);
+        })
+        .finally(() => {
+          if (transcribeAbort.current === controller) {
+            transcribeAbort.current = null;
+            setTranscribing(false);
+          }
+        });
+    },
+    [teardownRecorder],
+  );
 
   const stop = useCallback(() => {
+    if (activeRecorder.current) {
+      finishLocalRecording(activeRecorder.current);
+      return;
+    }
     try {
-      active.current?.stop();
+      activeRecognizer.current?.stop();
     } catch {
       cancel();
     }
-  }, [cancel]);
+  }, [cancel, finishLocalRecording]);
 
   const start = useCallback(() => {
+    if (support === "none" || activeRecognizer.current || activeRecorder.current || transcribing) return;
+
+    if (backendRef.current === "server") {
+      const requestId = ++startRequestId.current;
+      void navigator.mediaDevices
+        .getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
+        .then((stream) => {
+          if (startRequestId.current !== requestId) {
+            for (const track of stream.getTracks()) track.stop();
+            return;
+          }
+          const AudioCtx = window.AudioContext;
+          const context = new AudioCtx();
+          const source = context.createMediaStreamSource(stream);
+          const processor = context.createScriptProcessor(4096, 1, 1);
+          const sink = context.createGain();
+          sink.gain.value = 0;
+          const chunks: Float32Array[] = [];
+          processor.onaudioprocess = (event) => {
+            const channel = event.inputBuffer.getChannelData(0);
+            chunks.push(new Float32Array(channel));
+          };
+          source.connect(processor);
+          processor.connect(sink);
+          sink.connect(context.destination);
+          const recorder: LocalRecorderSession = {
+            stream,
+            context,
+            source,
+            processor,
+            sink,
+            chunks,
+            sampleRate: context.sampleRate || 48_000,
+            limitTimer: window.setTimeout(() => {
+              if (activeRecorder.current === recorder) finishLocalRecording(recorder);
+            }, MAX_RECORDING_SECONDS * 1000),
+          };
+          activeRecorder.current = recorder;
+          setListening(true);
+        })
+        .catch((error: unknown) => {
+          if (startRequestId.current !== requestId) return;
+          const name = error instanceof Error ? error.name : "";
+          const problem = dictationProblem(name || "audio-capture");
+          if (problem) handlers.current.onProblem(problem);
+        });
+      return;
+    }
+
     const Recognition = recognizerClass();
-    if (!Recognition || support === "none" || active.current) return;
+    if (!Recognition) return;
     const recognizer = new Recognition();
     recognizer.lang = spokenLanguage();
     recognizer.continuous = true;
@@ -169,19 +406,19 @@ export function useDictation({
       const problem = dictationProblem(event.error);
       if (problem) handlers.current.onProblem(problem);
     };
-    recognizer.onend = () => release(recognizer);
+    recognizer.onend = () => releaseRecognizer(recognizer);
     try {
       recognizer.start();
     } catch {
       handlers.current.onProblem("Dictation couldn't start. Try again.");
       return;
     }
-    active.current = recognizer;
+    activeRecognizer.current = recognizer;
     setListening(true);
-  }, [support, release]);
+  }, [finishLocalRecording, releaseRecognizer, support, transcribing]);
 
   // Leaving the screen ends the session, so the microphone is never left on.
   useEffect(() => cancel, [cancel]);
 
-  return { support, listening, start, stop, cancel };
+  return { support, listening, transcribing, start, stop, cancel };
 }

@@ -9,13 +9,13 @@ import { pathToFileURL } from "node:url";
 import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import type {
-  AppSettings, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, Conversation, GeneratedImage, HardwareProfile,
-  ClarifyOption, ClarifyQuestionRequest, ImageModelState, ModelRole, ModelState, PlanStep, ServerEvent, StorageCleanupResult,
+  AccelerationInfo, AppSettings, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, Conversation, GeneratedImage, HardwareProfile,
+  ClarifyOption, ClarifyQuestionRequest, ImageModelState, ModelRole, ModelState, PlanStep, ServerEvent, SpeechStatus, StorageCleanupResult,
   StorageSummary, ToolApprovalRequest, WorkspaceInfo,
 } from "@cloudless/shared";
 import type {
   ChatCompletionInputMessage, ChatContentPart, CloudlessPaths, IBrowserPreviewController, IDeviceBridgeController, IImageRuntime,
-  ILlamaRuntime, IModelManager, ISetupOrchestrator, IStorageManager, StreamCompletionResult,
+  ILlamaRuntime, IModelManager, ISetupOrchestrator, ISpeechRuntime, IStorageManager, StreamCompletionResult,
 } from "../engineTypes.js";
 import {
   buildLayeredSystemPrompt,
@@ -69,6 +69,7 @@ import {
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
 import { InferenceStallError } from "../runtime/llamaRuntime.js";
 import { routePrompt } from "../runtime/promptRouter.js";
+import { MAX_SPEECH_WAV_BYTES } from "../runtime/speechRuntime.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
 import { StoreValidationError, type CloudlessDatabase } from "../storage/database.js";
 import { applyWorkspaceEdit, detectWorkspaceInstructionFile, getWorkspaceGitStatus, inspectWorkspace, listWorkspaceTree,
@@ -89,6 +90,8 @@ interface ApiDeps {
   browserPreview?: IBrowserPreviewController;
   /** Optional iOS Simulator / Android Emulator bridge. */
   deviceBridge?: IDeviceBridgeController;
+  /** Optional local on-device voice transcription runtime (Whisper). */
+  speechRuntime?: ISpeechRuntime;
   /**
    * One queue for everything that loads or uses a model. Shared with setup warm-up so a
    * background warm load can never unload a model a chat or image generation is using.
@@ -291,10 +294,30 @@ function object(value: unknown): JsonObject {
   return value as JsonObject;
 }
 
+const maxSpeechJsonBytes = Math.ceil((MAX_SPEECH_WAV_BYTES * 4) / 3) + 64 * 1024;
+
 function bodyLimitFor(route: string): number {
   if (route === "/api/attachments/extract") return maxExtractJsonBytes;
+  if (route === "/api/speech/transcribe") return maxSpeechJsonBytes;
   if (/^\/api\/conversations\/[^/]+\/messages$/.test(route)) return maxChatJsonBytes;
   return maxJsonBytes;
+}
+
+async function readBinary(req: IncomingMessage, limit: number): Promise<Buffer> {
+  if (Number(req.headers["content-length"]) > limit) {
+    throw new HttpError(413, "Request body is too large.");
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > limit) {
+      req.resume();
+      throw new HttpError(413, "Request body is too large.");
+    }
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks, size);
 }
 
 async function readJson(req: IncomingMessage, limit = maxJsonBytes): Promise<JsonObject> {
@@ -549,7 +572,7 @@ function errorMessage(error: unknown): string {
 
 export function createApiServer({
   db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, apiToken, browserPreview, deviceBridge,
-  runtimeScheduler,
+  speechRuntime, runtimeScheduler,
 }: ApiDeps): Server & {
   closeAll: () => Promise<void>;
   runStorageHygiene: (aggressive?: boolean) => Promise<StorageCleanupResult>;
@@ -1105,6 +1128,9 @@ export function createApiServer({
     ++storageRevision;
     broadcast({ type: "storage_update", summary });
   };
+  const onAcceleration = (acceleration: AccelerationInfo) => {
+    broadcast({ type: "acceleration_update", acceleration });
+  };
 
   function publishStorageUsage(): void {
     if (storageManager && eventClients.size) {
@@ -1125,6 +1151,7 @@ export function createApiServer({
     modelManager.off("models_update", onModels);
     imageRuntime?.off("image_models_update", onImageModels);
     storageManager?.off("storage_update", onStorage);
+    runtime.off("acceleration_update", onAcceleration);
   }
 
   function eventStream(res: ServerResponse): void {
@@ -1138,6 +1165,7 @@ export function createApiServer({
       modelManager.on("models_update", onModels);
       imageRuntime?.on("image_models_update", onImageModels);
       storageManager?.on("storage_update", onStorage);
+      runtime.on("acceleration_update", onAcceleration);
       heartbeat = setInterval(() => broadcast({ type: "heartbeat", timestamp: Date.now() }), 25_000);
       heartbeat.unref();
     }
@@ -1149,6 +1177,10 @@ export function createApiServer({
     sendSse(res, { type: "setup_update", status } satisfies ServerEvent);
     sendSse(res, { type: "models_update", models: modelManager.getModels() } satisfies ServerEvent);
     if (imageRuntime) sendSse(res, { type: "image_models_update", models: imageRuntime.getModels() } satisfies ServerEvent);
+    const router = runtime as Partial<Pick<AdaptiveInferenceRouter, "getAccelerationInfo">>;
+    if (router.getAccelerationInfo) {
+      sendSse(res, { type: "acceleration_update", acceleration: router.getAccelerationInfo() } satisfies ServerEvent);
+    }
     publishStorageUsage();
   }
 
@@ -1248,8 +1280,10 @@ export function createApiServer({
       );
       const selectedModelId = requestedModel ?? (conversation.modelId || "auto");
       const installedModels = modelManager.getInstalledModels();
+      const promptHasImages = Boolean(promptAttachments?.some((file) => file.kind === "image"));
       const routed = routePrompt({
         content: promptInput, hasAttachments: Boolean(promptAttachments?.length),
+        hasImages: promptHasImages,
         hasWorkspace: Boolean(conversation.workspacePath),
         previousAssistantHadChart, previousAssistantHadCode,
         previousModelId: priorAssistant?.modelId ?? null,
@@ -1267,6 +1301,17 @@ export function createApiServer({
           ? requireInstalled(selectedModel(requestedModel))
           : requireInstalled(routedModel ?? conversationModel ?? selectedModel(undefined))
         : undefined;
+      if (
+        promptHasImages &&
+        model &&
+        !model.definition.mmproj &&
+        installedModels.some((candidate) => Boolean(candidate.definition.mmproj))
+      ) {
+        throw new HttpError(
+          422,
+          `${model.definition.displayName} is text-only. Switch to Auto or a Vision model to attach pictures.`,
+        );
+      }
       const modelId = model?.definition.id ?? null;
       // Image bytes go to disk; SQLite keeps only a local /api/images URL.
       const turnImageData = new Map<string, string>();
@@ -1543,6 +1588,15 @@ export function createApiServer({
       let totalReasoningMs: number | null = null;
       let aborted = false;
 
+      let mmprojPath: string | null = null;
+      if (messagesHaveImages(rawLoopMessages) && model.definition.mmproj) {
+        mmprojPath = modelManager.getMmprojPath?.(modelId) ?? null;
+        if (!mmprojPath && modelManager.ensureMmproj) {
+          send({ type: "model_loading", modelId, modelName: `${model.definition.displayName} (vision)` });
+          mmprojPath = await modelManager.ensureMmproj(modelId, signal);
+        }
+      }
+
       try {
         for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
           if (signal.aborted) {
@@ -1559,6 +1613,7 @@ export function createApiServer({
           let streamedThisRound = false;
           const runRound = (messages: ChatCompletionInputMessage[]) => runtime.streamChatCompletion({
             modelId, modelPath: model.localPath, contextLength,
+            ...(mmprojPath ? { mmprojPath } : {}),
             messages,
             ...(roundTools ? { tools: roundTools } : {}),
             temperature: settings.temperature, enableThinking, signal,
@@ -1603,8 +1658,11 @@ export function createApiServer({
             } catch (error) {
               // A stalled engine was already given its full deadline; retrying would hang again.
               if (error instanceof InferenceStallError) throw error;
-              // Engines without vision support reject image parts. Retry once as text.
-              if (streamedThisRound || signal.aborted || !messagesHaveImages(roundMessages)) throw error;
+              // Engines without vision support reject image parts. Retry once as text only when
+              // no vision projector was requested (e.g. older history or text-only fallback).
+              if (streamedThisRound || signal.aborted || !messagesHaveImages(roundMessages) || Boolean(mmprojPath)) {
+                throw error;
+              }
               rawLoopMessages = flattenImageParts(rawLoopMessages);
               roundMessages = flattenImageParts(roundMessages);
               return runRound(roundMessages);
@@ -2205,7 +2263,7 @@ export function createApiServer({
       });
     }
     if (route === "/api/system/engine" && method === "POST") {
-      const router = runtime as Partial<Pick<AdaptiveInferenceRouter, "setPreference" | "getAccelerationInfo">>;
+      const router = runtime as Partial<Pick<AdaptiveInferenceRouter, "setPreference" | "getAccelerationInfo" | "autoOptimizeMlx">>;
       const preference = optionalString(await readBody(req), "preference");
       if (preference !== "auto" && preference !== "mlx" && preference !== "llama") {
         throw new HttpError(400, "preference must be auto, mlx, or llama.");
@@ -2213,9 +2271,65 @@ export function createApiServer({
       const acceleration = await useRuntime(async () => {
         if (!router.setPreference || !router.getAccelerationInfo) throw new HttpError(503, "Engine selection is unavailable.");
         await router.setPreference(preference);
+        db.updateSettings({ inferenceEngine: preference });
         return router.getAccelerationInfo();
       });
+      if (preference !== "llama" && acceleration.canInstallMlx && db.getSettings().webAccessEnabled !== false) {
+        void router.autoOptimizeMlx?.().catch(() => undefined);
+      }
       return json(res, { ok: true, acceleration });
+    }
+    if (route === "/api/system/engine/mlx/install" && method === "POST") {
+      const router = runtime as Partial<Pick<AdaptiveInferenceRouter, "enableMlx" | "getAccelerationInfo">>;
+      if (!router.enableMlx || !router.getAccelerationInfo) {
+        throw new HttpError(503, "Apple MLX setup is unavailable.");
+      }
+      const acceleration = await router.enableMlx();
+      db.updateSettings({ inferenceEngine: acceleration.preference });
+      return json(res, { ok: true, acceleration });
+    }
+    if (route === "/api/speech/status" && method === "GET") {
+      const status: SpeechStatus = speechRuntime
+        ? await speechRuntime.getStatus()
+        : {
+            available: false,
+            canInstall: false,
+            engine: null,
+            modelReady: false,
+            installing: false,
+            detail: "Local voice dictation is unavailable.",
+          };
+      return json(res, status);
+    }
+    if (route === "/api/speech/transcribe" && method === "POST") {
+      if (!speechRuntime) throw new HttpError(503, "Local voice dictation is unavailable.");
+      const contentType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+      let wavBuffer: Buffer;
+      let language: string | undefined;
+      if (contentType === "audio/wav" || contentType === "audio/wave" || contentType === "audio/x-wav" || contentType === "application/octet-stream") {
+        wavBuffer = await readBinary(req, MAX_SPEECH_WAV_BYTES);
+        language = target.searchParams.get("language") ?? undefined;
+      } else {
+        const body = await readBody(req);
+        const audioBase64 = optionalString(body, "audioBase64");
+        if (!audioBase64) throw new HttpError(400, "audioBase64 is required.");
+        wavBuffer = Buffer.from(audioBase64, "base64");
+        language = optionalString(body, "language");
+      }
+      const controller = trackGeneration(res);
+      try {
+        const result = await speechRuntime.transcribeWav(wavBuffer, { language, signal: controller.signal });
+        return json(res, result);
+      } catch (error) {
+        if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
+          throw new HttpError(499, "Transcription was cancelled.");
+        }
+        const msg = errorMessage(error);
+        const status = /valid WAV|too short|exceeds|10 MB/i.test(msg) ? 400 : 500;
+        throw new HttpError(status, msg);
+      } finally {
+        controllers.delete(controller);
+      }
     }
     if (route === "/api/setup/status" && method === "GET") return json(res, setup.getStatus());
     if (route === "/api/setup/start" && method === "POST") {
@@ -2466,7 +2580,20 @@ export function createApiServer({
         }
         const autoCleanupEnabled = optionalBoolean(body, "autoCleanupEnabled");
         if (autoCleanupEnabled !== undefined) patch.autoCleanupEnabled = autoCleanupEnabled;
+        const inferenceEngine = optionalString(body, "inferenceEngine");
+        if (inferenceEngine !== undefined) {
+          if (inferenceEngine !== "auto" && inferenceEngine !== "mlx" && inferenceEngine !== "llama") {
+            throw new HttpError(400, "inferenceEngine must be auto, mlx, or llama.");
+          }
+          patch.inferenceEngine = inferenceEngine;
+        }
         const updated = db.updateSettings(patch);
+        if (patch.inferenceEngine !== undefined) {
+          const router = runtime as Partial<Pick<AdaptiveInferenceRouter, "setPreference">>;
+          if (router.setPreference) {
+            await useRuntime(() => router.setPreference!(patch.inferenceEngine!));
+          }
+        }
         if (patch.webAccessEnabled !== undefined) webPolicyRevision += 1;
         if (patch.webAccessEnabled === false) {
           // Going offline stops every web read in flight and confirms the preview disconnected.

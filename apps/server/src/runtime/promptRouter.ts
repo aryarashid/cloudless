@@ -16,6 +16,8 @@ import { detectImageIntent } from "./imageRuntime.js";
 export interface RoutePromptInput {
   content: string;
   hasAttachments: boolean;
+  /** True when the turn includes one or more image attachments requiring a vision projector. */
+  hasImages?: boolean;
   hasWorkspace: boolean;
   /** Lightweight previous-turn context so short follow-ups keep chart/code formatting. */
   previousAssistantHadChart?: boolean;
@@ -48,7 +50,7 @@ const CHART_GUIDANCE =
   'You are Cloudless. For this chart request, reply with a concise intro if helpful and a fenced ```cloudless-chart block (use the exact fence tag ```cloudless-chart, not ```json) containing ONLY valid JSON matching: {"type":"line"|"area"|"bar"|"donut"|"comparison","title":"Short title","subtitle":"Optional subtitle","yLabel":"Unit","labels":["2010","2015","2020","2024"],"series":[{"name":"Solar","values":[40,230,760,1800]}],"takeaway":"One-line insight"}. Use the user\'s numbers verbatim. If the user does not provide numbers, label approximate values clearly in the subtitle (for example "Illustrative estimates") and never invent false precision. Ensure every series.values array has the exact same length as labels, with real numbers (no units inside numbers). Do NOT hand-code raw SVG or HTML.';
 
 const CODING_GUIDANCE =
-  "You are Cloudless, a helpful local coding assistant. When writing code files or runnable apps, include a filename on the code fence info line (e.g. ```tsx App.tsx, ```python script.py, or ```html index.html). Keep explanations concise and practical.";
+  "You are Cloudless, a sharp, proactive local coding and creative-engineering assistant. When writing code files or runnable apps, include a filename on the code fence info line (e.g. ```tsx App.tsx, ```python script.py, or ```html index.html). When the user gives an open-ended build request (like 'make something awesome' or 'surprise me'), do NOT stall with a bulleted menu asking what they want—pick a bold, immediately impressive interactive creation and build the complete runnable ```html index.html right away. For standalone HTML previews in chat (without a linked workspace), write 100% self-contained HTML/CSS/JS with zero external CDN script tags (for 3D or Three.js requests, implement a rich self-contained WebGL or Canvas 3D renderer with interactive camera orbit, lighting, and animation). Keep explanations concise and practical.";
 
 const REASONING_GUIDANCE =
   "You are Cloudless, a thoughtful local AI assistant. Think carefully step by step, verify your work, and give a clear, structured answer.";
@@ -87,7 +89,13 @@ const CHART_AS_CODE =
 const CODE_VERB_SRC =
   String.raw`\b(?:write|build|create|make|generate|fix|debug|refactor|implement|code|program|optimi[sz]e|convert|port|rewrite|review|add|update|scaffold|set\s*up|deploy|test|lint|explain)\b`;
 const CODE_OBJECT_SRC =
-  String.raw`\b(?:code|coding|script|scripts|function|functions|method|class|classes|component|components|module|app|apps|application|website|web\s*site|web\s*page|webpage|landing\s+page|frontend|backend|html|css|tailwind|javascript|typescript|js|ts|jsx|tsx|react|next\.?js|vue|svelte|angular|node(?:\.js)?|python|java|kotlin|swift|rust|golang|go\s+program|c\+\+|c#|ruby|php|sql|query|queries|regex|regexp|shell|bash|zsh|powershell|terminal\s+command|command(?:\s+line)?|cli|api|endpoint|program|bug|bugs|unit\s+tests?|tests?\s+suite|dockerfile|docker|kubernetes|yaml|json\s+schema|migration|schema|repo|repository|codebase|compiler|matplotlib|pandas|numpy|algorithm\s+in)\b`;
+  String.raw`\b(?:code|coding|script|scripts|function|functions|method|class|classes|component|components|module|app|apps|application|website|web\s*site|web\s*page|webpage|landing\s+page|frontend|backend|html|css|tailwind|javascript|typescript|js|ts|jsx|tsx|react|next\.?js|vue|svelte|angular|node(?:\.js)?|python|java|kotlin|swift|rust|golang|go\s+program|c\+\+|c#|ruby|php|sql|query|queries|regex|regexp|shell|bash|zsh|powershell|terminal\s+command|command(?:\s+line)?|cli|api|endpoint|program|bug|bugs|unit\s+tests?|tests?\s+suite|dockerfile|docker|kubernetes|yaml|json\s+schema|migration|schema|repo|repository|codebase|compiler|matplotlib|pandas|numpy|algorithm\s+in|3js|three\s*\.?\s*js|threejs|webgl|webgpu|babylon(?:\.?js)?|p5(?:\.?js)?|pixi(?:\.?js)?|phaser|canvas|shader|glsl|wgsl|game|simulation|3d\s+(?:scene|world|city|app|demo|viewer|game|model|environment|canvas)|interactive\s+(?:scene|demo|app|experience|visual|simulation|toy))\b`;
+/** Direct 3D/graphics library or "in 3D" technical mentions even when separated from the verb. */
+const INTERACTIVE_3D_SIGNAL =
+  /\b(?:3js|three\s*\.?\s*js|threejs|webgl|webgpu|babylon(?:\.?js)?|p5(?:\.?js)?|pixi(?:\.?js)?|phaser|glsl|wgsl|r3f|react[-\s]?three)\b|\b3d\s+(?:scene|world|city|app|demo|viewer|game|model|environment|canvas)\b|\b(?:make|build|turn|render|convert|create)\b[^.?!\n]{0,40}\bin\s+3d\b/i;
+/** Open-ended creative showcase prompts that deserve a Smart model building something real, not a 2B menu reply. */
+const OPEN_ENDED_BUILD =
+  /^\s*(?:please\s+)?(?:(?:make|build|create|code|design|do)\s+(?:me\s+)?something\s+(?:awesome|cool|amazing|impressive|fun|creative|interactive|wild|insane|epic|beautiful|neat)|surprise\s+me|impress\s+me|show\s+me\s+what\s+you\s+(?:can\s+do|got))\s*[.!?]*$/i;
 /** Text that already is code or a stack trace. */
 const CODE_TEXT =
   /```|\b(?:Traceback \(most recent call last\)|TypeError|ReferenceError|SyntaxError|NullPointerException|Segmentation fault|undefined is not a function|cannot read propert(?:y|ies) of)\b|^\s*(?:def |class |function |const |let |import |from \S+ import |#include|SELECT .+ FROM|public static void)/im;
@@ -185,11 +193,16 @@ function classify(input: RoutePromptInput): Classification {
   }
 
   const looksLikeCode = CODE_TEXT.test(text);
+  const wantsInteractive3d = INTERACTIVE_3D_SIGNAL.test(lower);
+  const openEndedBuild = OPEN_ENDED_BUILD.test(raw.trim());
   // When both read as asks, the object nearest its verb wins:
   // "write a blog post about React" is writing, "write a Python script that emails" is code.
   const codeAsk = CODE_ASK.exec(lower);
   const writingAsk = WRITING_ASK.exec(lower);
-  const asksForCode = codeAsk !== null && (writingAsk === null || codeAsk[0].length < writingAsk[0].length);
+  const asksForCode =
+    wantsInteractive3d ||
+    openEndedBuild ||
+    (codeAsk !== null && (writingAsk === null || codeAsk[0].length < writingAsk[0].length));
   const isProseWriteAsk = writingAsk !== null && !asksForCode;
 
   const trimmed = raw.trim();
@@ -233,7 +246,8 @@ function classify(input: RoutePromptInput): Classification {
   }
 
   if (input.hasWorkspace || looksLikeCode || asksForCode || (wantsChart && CHART_AS_CODE.test(lower))) {
-    const complex = COMPLEX_CODE.test(lower) || REASONING.test(lower) || raw.length > 1500;
+    const complex =
+      wantsInteractive3d || openEndedBuild || COMPLEX_CODE.test(lower) || REASONING.test(lower) || raw.length > 1500;
     return { intent: "coding", complexity: complex ? "complex" : "simple" };
   }
 
@@ -346,6 +360,10 @@ function pickAutoModel(installed: readonly ModelState[], prefs: readonly ModelRo
 export function routePrompt(input: RoutePromptInput): RoutePromptResult {
   const { intent, complexity, imagePrompt, isFollowUp } = classify(input);
   const installed = input.installedModels.filter((model) => model.status === "installed");
+  const visionInstalled = input.hasImages
+    ? installed.filter((model) => Boolean(model.definition.mmproj))
+    : [];
+  const autoPool = visionInstalled.length > 0 ? visionInstalled : installed;
 
   // Respect an explicit pick. An id that is no longer installed (an old
   // conversation, a deleted model) falls back to Auto rather than failing.
@@ -357,9 +375,10 @@ export function routePrompt(input: RoutePromptInput): RoutePromptResult {
   // installed and does not downgrade a complex coding/reasoning turn.
   const sticky =
     !explicit && isFollowUp && complexity === "simple" && input.previousModelId
-      ? installed.find((model) => model.definition.id === input.previousModelId)
+      ? autoPool.find((model) => model.definition.id === input.previousModelId)
       : undefined;
-  const model = explicit ?? sticky ?? pickAutoModel(installed, rolePreference(intent, complexity), intent);
+  const prefs = input.hasImages ? (["balanced", "smart", "fast"] as const) : rolePreference(intent, complexity);
+  const model = explicit ?? sticky ?? pickAutoModel(autoPool, prefs, intent);
 
   const wantsThinking = intent === "reasoning" || (intent === "coding" && complexity === "complex");
   const enableThinking = wantsThinking && model?.definition.supportsReasoning === true;

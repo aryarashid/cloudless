@@ -57,11 +57,29 @@ export interface HardwareProfile {
   summary: string;
 }
 
+export interface ModelMmprojDefinition {
+  hfFile: string;
+  sizeBytes: number;
+  sha256: string;
+  downloadUrl: string;
+}
+
 export interface ModelDefinition {
   id: string;
   displayName: string;
   shortName: string;
-  family: "Qwen" | "Gemma" | "OpenAI" | "Inkling" | "Mistral" | "DeepSeek" | "Llama";
+  family:
+    | "Qwen"
+    | "Gemma"
+    | "OpenAI"
+    | "Inkling"
+    | "Mistral"
+    | "DeepSeek"
+    | "Llama"
+    | "GLM"
+    | "NVIDIA"
+    | "Phi"
+    | "Hermes";
   role: ModelRole;
   roleLabel: string;
   /** Optional intent specialty: when manually installed, Auto prefers this model for matching turns. */
@@ -80,6 +98,8 @@ export interface ModelDefinition {
   sha256?: string;
   downloadUrl: string;
   quantization: string;
+  /** Optional multimodal vision projector GGUF (`--mmproj`) verified at the same pinned revision. */
+  mmproj?: ModelMmprojDefinition;
 }
 
 export interface ModelState {
@@ -96,7 +116,33 @@ export interface ModelState {
   isActive: boolean;
   isLoading: boolean;
   localPath: string | null;
+  /** True when this model's verified `--mmproj` vision projector is present on disk. */
+  visionReady?: boolean;
   lastUsedAt?: number | null;
+}
+
+export type EnginePreference = "auto" | "mlx" | "llama";
+
+export interface AccelerationInfo {
+  activeEngine: "mlx" | "llama.cpp";
+  backend: "mlx" | "metal" | "cuda" | "vulkan" | "cpu";
+  label: string;
+  detail: string;
+  mlxAvailable: boolean;
+  canInstallMlx: boolean;
+  preference: EnginePreference;
+  mlxInstalling?: boolean;
+  mlxInstallProgress?: number;
+  mlxInstallDetail?: string;
+}
+
+export interface SpeechStatus {
+  available: boolean;
+  canInstall: boolean;
+  engine: "whisper-cli" | "mlx-whisper" | "faster-whisper" | null;
+  modelReady: boolean;
+  installing: boolean;
+  detail: string;
 }
 
 export interface ImageModelDefinition {
@@ -403,6 +449,8 @@ export interface AppSettings {
   temperature: number;
   storageBudgetGB?: number;
   autoCleanupEnabled?: boolean;
+  /** Preferred local inference engine on Apple Silicon ("auto" uses Apple MLX when ready, falling back to llama.cpp). */
+  inferenceEngine?: EnginePreference;
 }
 
 export type ServerEvent =
@@ -411,6 +459,7 @@ export type ServerEvent =
   | { type: "model_update"; model: ModelState }
   | { type: "image_models_update"; models: ImageModelState[] }
   | { type: "storage_update"; summary: StorageSummary }
+  | { type: "acceleration_update"; acceleration: AccelerationInfo }
   | { type: "heartbeat"; timestamp: number };
 
 export type ChatStreamEvent =

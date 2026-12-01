@@ -167,6 +167,7 @@ interface RuntimeFeatures {
   cacheRam: boolean;
   noUiFlag: "--no-ui" | "--no-webui" | null;
   apiKey: boolean;
+  mmproj: boolean;
 }
 
 async function probeRuntimeFeatures(binary: string): Promise<RuntimeFeatures> {
@@ -194,6 +195,7 @@ async function probeRuntimeFeatures(binary: string): Promise<RuntimeFeatures> {
     cacheRam: has("--cache-ram"),
     noUiFlag: has("--no-ui") ? "--no-ui" : has("--no-webui") ? "--no-webui" : null,
     apiKey: has("--api-key"),
+    mmproj: has("--mmproj"),
   };
 }
 
@@ -582,6 +584,7 @@ interface ServerProcess {
   child: ChildProcess;
   port: number;
   modelId: string;
+  mmprojPath: string | null;
   exited: boolean;
   /** Per-launch secret, so other local apps and web pages can't drive the model. */
   apiKey: string | null;
@@ -611,6 +614,8 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   private stderrTail = "";
   private exitHookInstalled = false;
   private readonly features = new Map<string, Promise<RuntimeFeatures>>();
+  /** Probed `--mmproj` support for the active llama-server binary; null until probed. */
+  private mmprojSupported: boolean | null = null;
   /** Bumped by stop(); loads queued before a stop give up instead of spawning. */
   private stopEpoch = 0;
   /** Backend of the managed build that passed the probe, when known. */
@@ -677,9 +682,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   }
 
   private setRuntime(binaryPath: string, source: RuntimeSource) {
+    if (this.binaryPath !== binaryPath) this.mmprojSupported = null;
     this.binaryPath = binaryPath;
     this.source = source;
     this.progress = 1;
+    void this.getFeatures(binaryPath).catch(() => undefined);
     this.emitRuntime();
     return { path: binaryPath, source };
   }
@@ -936,11 +943,16 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     return this.loadingModelId;
   }
 
+  supportsVision(): boolean {
+    return this.mmprojSupported !== false;
+  }
+
   ensureModelLoaded(
     modelId: string,
     modelPath: string,
     contextLength: number,
     signal?: AbortSignal,
+    mmprojPath?: string | null,
   ): Promise<void> {
     if (signal?.aborted) {
       const error = new Error("The request was stopped.");
@@ -951,7 +963,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     let started = false;
     const run = this.switchChain.then(() => {
       started = true;
-      return this.loadModel(modelId, modelPath, contextLength, epoch, signal);
+      return this.loadModel(modelId, modelPath, contextLength, epoch, signal, mmprojPath ?? null);
     });
     // Keep the chain alive after a failure so the next request can try again.
     this.switchChain = run.catch(() => undefined);
@@ -978,10 +990,12 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     });
   }
 
-  private isServing(modelId: string): boolean {
-    return (
-      this.activeModelId === modelId && this.server !== null && !this.server.exited
-    );
+  private isServing(modelId: string, mmprojPath: string | null = null): boolean {
+    if (this.activeModelId !== modelId || this.server === null || this.server.exited) return false;
+    // If a turn needs a vision projector, require that exact projector to be loaded;
+    // text turns reuse an already-loaded vision server without triggering a restart.
+    if (mmprojPath && this.server.mmprojPath !== mmprojPath) return false;
+    return true;
   }
 
   private getFeatures(binary: string): Promise<RuntimeFeatures> {
@@ -989,7 +1003,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     if (!probe) {
       const pending = probeRuntimeFeatures(binary).then((features) => {
         // A failed probe (timeout, crash) must not pin "no optional flags" for the session.
-        if (!features.parallel && this.features.get(binary) === pending) this.features.delete(binary);
+        if (!features.parallel && this.features.get(binary) === pending) {
+          this.features.delete(binary);
+        } else {
+          this.mmprojSupported = features.mmproj;
+        }
         return features;
       });
       probe = pending;
@@ -1004,6 +1022,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     contextLength: number,
     epoch: number,
     signal?: AbortSignal,
+    mmprojPath: string | null = null,
   ): Promise<void> {
     const assertNotStopped = () => {
       if (signal?.aborted) {
@@ -1014,7 +1033,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       if (epoch !== this.stopEpoch) throw new Error("The AI engine was stopped.");
     };
     assertNotStopped();
-    if (this.isServing(modelId)) return;
+    if (this.isServing(modelId, mmprojPath)) return;
     const binary = await this.ensureRuntime();
     const features = await this.getFeatures(binary);
     assertNotStopped();
@@ -1027,6 +1046,23 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     } catch {
       this.setModelState(null, null);
       throw new Error("This model's file is missing. Try downloading it again.");
+    }
+
+    let resolvedMmproj: string | null = null;
+    if (mmprojPath) {
+      if (!features.mmproj) {
+        this.setModelState(null, null);
+        throw new Error(
+          "This llama-server binary does not support local image vision (--mmproj). Update your runtime to send pictures.",
+        );
+      }
+      try {
+        await access(mmprojPath, fsConstants.R_OK);
+        resolvedMmproj = mmprojPath;
+      } catch {
+        this.setModelState(null, null);
+        throw new Error("This model's vision projector file is missing. Try sending the image again.");
+      }
     }
 
     let port: number;
@@ -1050,6 +1086,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       String(ctx),
       "--jinja",
     ];
+    if (resolvedMmproj) args.push("--mmproj", resolvedMmproj);
     if (this.hardware.gpuAcceleration !== "cpu") args.push("-ngl", "99");
     // Flash Attention: faster prefill and a smaller KV cache. Metal and CUDA
     // support it for every catalog model (verified on Qwen3 and Gemma 3 with
@@ -1085,7 +1122,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       this.setModelState(null, null);
       throw error;
     }
-    const server: ServerProcess = { child, port, modelId, exited: false, apiKey };
+    const server: ServerProcess = { child, port, modelId, mmprojPath: resolvedMmproj, exited: false, apiKey };
     this.server = server;
     this.installExitHook();
 
@@ -1231,10 +1268,17 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     }
 
     // Always go through the switch queue so a request never races a model swap.
-    const needsLoad = !this.isServing(options.modelId);
+    const mmprojPath = options.mmprojPath ?? null;
+    const needsLoad = !this.isServing(options.modelId, mmprojPath);
     if (needsLoad) options.onModelLoading?.();
     try {
-      await this.ensureModelLoaded(options.modelId, options.modelPath, options.contextLength, options.signal);
+      await this.ensureModelLoaded(
+        options.modelId,
+        options.modelPath,
+        options.contextLength,
+        options.signal,
+        mmprojPath,
+      );
     } catch (error) {
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
         aborted = true;

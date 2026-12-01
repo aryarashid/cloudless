@@ -527,11 +527,11 @@ export function buildCapabilityGuidance(caps: AgentCapabilities): string {
   const lines: string[] = [
     "Cloudless Runtime Capabilities:",
     "- You are running inside Cloudless, which includes a live Workbench pane that renders fenced ```html index.html files automatically in a sandboxed browser preview.",
-    "- Keep HTML/CSS/JS self-contained (inline styles, inline scripts, system fonts) because the Workbench sandbox blocks external CDN requests.",
+    "- Keep HTML/CSS/JS self-contained (inline styles, inline scripts, system fonts) because the Workbench sandbox blocks external CDN requests. For interactive 3D or Three.js requests in chat, write a self-contained WebGL or Canvas 3D renderer with interactive camera orbit, lighting, and animation instead of loading external CDN scripts.",
   ];
   if (caps.imageAvailable) {
     lines.push(
-      '- Local Image Studio: You CAN generate real images using the `generate_image` tool. When building or improving a website/app that needs custom imagery, call `generate_image` for each image and embed the returned `/api/images/<id>` URL directly in `<img src="/api/images/<id>" alt="...">`. Cloudless automatically embeds those local images inside the Workbench preview and exported HTML.',
+      '- Local Image Studio: You CAN generate real images using the `generate_image` tool. Generated images automatically appear inline in the chat—NEVER print raw `/api/images/<id>` paths in plain prose text. When building or improving a website/app that needs custom imagery, embed the returned `/api/images/<id>` URL directly inside HTML `<img src="/api/images/<id>" alt="...">` tags (Cloudless automatically inlines those local images in Workbench and exported HTML).',
     );
   }
   lines.push(

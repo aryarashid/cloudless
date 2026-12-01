@@ -238,6 +238,14 @@ export class MlxRuntime extends EventEmitter {
     return { ...this.detection };
   }
 
+  getInstallState(): { installing: boolean; progress: number; detail: string } {
+    return {
+      installing: this.installing,
+      progress: this.installProgress,
+      detail: this.installDetail,
+    };
+  }
+
   private get venvDir(): string {
     return path.join(this.paths.runtimeDir, "mlx");
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { dictationProblem, dictationSupport, joinDictation, transcriptOf } from "../dictation";
+import { dictationProblem, dictationSupport, encodeWav16kMono, joinDictation, transcriptOf } from "../dictation";
 import { bundleHtml, hasUnbundledPictures, PICTURES_NOT_BUNDLED, saveHtmlFile, selfContainedHtml } from "../download";
 import { matchScore, rankMatches } from "../paletteSearch";
 
@@ -79,6 +79,24 @@ describe("dictation", () => {
     } finally {
       delete scope.SpeechRecognition;
     }
+  });
+
+  it("enables private on-device dictation inside the desktop app when local Whisper speech is ready", async () => {
+    expect(await dictationSupport(true, { serverSpeechAvailable: true, hasMicrophone: true })).toBe("local");
+    expect(await dictationSupport(true, { serverSpeechAvailable: true, hasMicrophone: false })).toBe("none");
+  });
+
+  it("encodes 48 kHz Float32 audio into a valid 16 kHz mono 16-bit PCM WAV buffer", () => {
+    const samples = new Float32Array(4800); // 100 ms at 48 kHz -> 1600 samples at 16 kHz
+    for (let i = 0; i < samples.length; i += 1) samples[i] = Math.sin((i / 48000) * Math.PI * 2 * 440) * 0.5;
+    const wav = encodeWav16kMono(samples, 48_000);
+    const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+    expect(String.fromCharCode(wav[0]!, wav[1]!, wav[2]!, wav[3]!)).toBe("RIFF");
+    expect(String.fromCharCode(wav[8]!, wav[9]!, wav[10]!, wav[11]!)).toBe("WAVE");
+    expect(view.getUint16(22, true)).toBe(1); // mono
+    expect(view.getUint32(24, true)).toBe(16_000); // 16 kHz
+    expect(view.getUint16(34, true)).toBe(16); // 16-bit PCM
+    expect(wav.byteLength).toBe(44 + 1600 * 2);
   });
 });
 

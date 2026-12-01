@@ -12,7 +12,7 @@ import type {
 import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
-import { getMlxRepoForModel, MODEL_CATALOG } from "../models/catalog.js";
+import { getMlxRepoForModel, getMmprojLocalFileName, MODEL_CATALOG } from "../models/catalog.js";
 
 const GB = 1024 ** 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -32,9 +32,15 @@ const IMAGE_FILE = /^([A-Za-z0-9][A-Za-z0-9_-]{0,127})\.png$/;
 export const LEGACY_MODEL_PREFIX = "legacy:";
 const GGUF_FILE = /\.gguf$/i;
 
-/** GGUF file names the current catalog owns. Anything else in modelsDir is left over. */
+/** GGUF file names the current catalog owns (weights + mmproj vision projectors). Anything else in modelsDir is left over. */
 function catalogFileNames(): Set<string> {
-  return new Set(MODEL_CATALOG.map((model) => model.hfFile));
+  const owned = new Set<string>();
+  for (const model of MODEL_CATALOG) {
+    owned.add(model.hfFile);
+    const mmproj = getMmprojLocalFileName(model);
+    if (mmproj) owned.add(mmproj);
+  }
+  return owned;
 }
 
 /** Legacy display name: "Qwen3-1.7B-Q4_K_M.gguf" becomes "Qwen3 1.7B Q4_K_M (older model)". */
@@ -354,15 +360,20 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         : smartBudgetGB(freeDiskBytes / GB, totalUsedBytes / GB);
     const items: StorageUsageItem[] = [];
     const sizeByPath = new Map(allFiles.map((file) => [path.resolve(file.path), file.bytes]));
+    const busyChatModels = this.modelManager.getBusyModelIds?.() ?? new Set<string>();
     for (const model of this.modelManager.getModels()) {
       if (model.status !== "installed" || !model.localPath) continue;
+      const modelPath = path.resolve(model.localPath);
+      const mmprojFile = getMmprojLocalFileName(model.definition);
+      const mmprojPath = mmprojFile ? path.resolve(this.paths.modelsDir, mmprojFile) : null;
+      const mmprojBytes = mmprojPath ? (sizeByPath.get(mmprojPath) ?? (await sizeOf(mmprojPath))) : 0;
       items.push({
         id: model.definition.id,
         label: model.definition.displayName,
         kind: "chat_model",
-        bytes: sizeByPath.get(path.resolve(model.localPath)) ?? (await sizeOf(model.localPath)),
+        bytes: (sizeByPath.get(modelPath) ?? (await sizeOf(modelPath))) + mmprojBytes,
         lastUsedAt: this.getLastUsedAt(model.definition.id) ?? model.lastUsedAt ?? null,
-        deletable: !model.isActive && !model.isLoading,
+        deletable: !model.isActive && !model.isLoading && !busyChatModels.has(model.definition.id),
       });
     }
     for (const file of this.legacyModelFiles(modelFiles)) {
@@ -470,13 +481,16 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     return true;
   }
 
-  /** `.part` files a download is writing to right now. */
+  /** `.part` files a download is writing to right now (weights and vision projectors). */
   private activePartPaths(): Set<string> {
     const active = new Set<string>();
     for (const model of this.modelManager.getModels()) {
       if (ACTIVE_DOWNLOAD.has(model.status)) {
         active.add(path.resolve(this.paths.modelsDir, `${model.definition.hfFile}.part`));
       }
+    }
+    for (const part of this.modelManager.getActivePartPaths?.() ?? []) {
+      active.add(path.resolve(part));
     }
     for (const model of this.imageRuntime?.getModels() ?? []) {
       if (ACTIVE_DOWNLOAD.has(model.status)) {
@@ -623,15 +637,26 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       const reserveBytes = Math.max(0, (options as { reserveBytes?: number }).reserveBytes ?? 0);
       let overBy = before.totalUsedBytes + reserveBytes - before.budgetBytes;
       if (overBy > 0) {
-        const busy = this.imageRuntime?.getBusyModelIds?.() ?? new Set<string>();
+        const busy = new Set([
+          ...(this.imageRuntime?.getBusyModelIds?.() ?? []),
+          ...(this.modelManager.getBusyModelIds?.() ?? []),
+        ]);
         const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
         for (const candidate of await this.evictionCandidates(protectedIds)) {
           if (overBy <= 0) break;
           try {
             if (candidate.kind === "chat_model") {
-              // Re-check right before deleting: never the active, loading or last chat model.
+              // Re-check right before deleting: never the active, loading, projector-busy, or last chat model.
               const live = this.modelManager.getModel(candidate.id);
-              if (!live || live.isActive || live.isLoading || live.status !== "installed") continue;
+              if (
+                !live ||
+                live.isActive ||
+                live.isLoading ||
+                live.status !== "installed" ||
+                this.modelManager.getBusyModelIds?.().has(candidate.id)
+              ) {
+                continue;
+              }
               if (this.modelManager.getInstalledModels().length <= 1) continue;
               await this.modelManager.deleteModel(candidate.id);
             } else {

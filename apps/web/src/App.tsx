@@ -182,7 +182,15 @@ export function App() {
   /** At least one local image model is already downloaded on disk. */
   const imageReady = imageModels.some((model) => model.status === "installed");
   /** The model in use can look at pictures, so they are offered as attachments. */
-  const visionAvailable = useVisionAvailable(setup?.activeModelId, connection === "online", streamingIds.size);
+  const installedModelsSignature = models
+    .filter(isInstalled)
+    .map((model) => model.definition.id)
+    .join(",");
+  const visionAvailable = useVisionAvailable(
+    setup?.activeModelId,
+    connection === "online",
+    `${streamingIds.size}:${installedModelsSignature}`,
+  );
 
   const activeConversation = data.findConversation(activeId);
   // Auto is the default: the app picks a model for each message, and decides for itself when a
@@ -722,10 +730,12 @@ export function App() {
           activeId={activeId}
           conversations={conversations}
           models={models}
+          acceleration={data.acceleration}
           onDelete={deleteConversation}
           onInstallUpdate={installUpdate}
           onExport={exportChat}
           onNewChat={newChat}
+          onOpenComputer={() => openSettings("computer")}
           onOpenModels={() => openSettings("models")}
           onOpenSettings={() => openSettings()}
           onPauseDownloads={data.pauseDownloads}
@@ -921,6 +931,7 @@ export function App() {
       {settingsOpen && ready && (
         <Suspense fallback={null}>
           <SettingsModal
+            acceleration={data.acceleration}
             imageModels={imageModels}
             models={models}
             onCancelDownload={(modelId) => void data.cancelDownload(modelId)}
@@ -928,12 +939,14 @@ export function App() {
             onDeleteImageModel={data.deleteImageModel}
             onDeleteModel={data.deleteModel}
             onDownloadModel={(modelId) => void data.downloadModel(modelId)}
+            onInstallMlx={data.installMlx}
             onInstallUpdate={installUpdate}
             onOpenChange={setSettingsOpen}
             onPauseDownloads={data.pauseDownloads}
             onRefreshStorage={data.refreshStorage}
             onRerunSetup={() => data.startSetup(true)}
             onResumeDownloads={data.resumeDownloads}
+            onSetInferenceEngine={data.setInferenceEngine}
             onTabChange={setSettingsTab}
             onUpdateSettings={data.updateSettings}
             open={settingsOpen && ready}

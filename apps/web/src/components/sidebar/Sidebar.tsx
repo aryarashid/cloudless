@@ -1,4 +1,4 @@
-import type { Conversation, ModelState, SetupStatus, UpdateState } from "@cloudless/shared";
+import type { AccelerationInfo, Conversation, ModelState, SetupStatus, UpdateState } from "@cloudless/shared";
 import {
   ArrowUpCircleIcon,
   EllipsisIcon,
@@ -372,15 +372,22 @@ function UpdatePill({ update, onInstall }: { update: UpdateState | null; onInsta
 }
 
 function Footer({
+  acceleration,
   update,
   onInstallUpdate,
+  onOpenComputer,
   onOpenSettings,
 }: {
+  acceleration: AccelerationInfo | null;
   update: UpdateState | null;
   onInstallUpdate: () => void;
+  onOpenComputer: () => void;
   onOpenSettings: () => void;
 }) {
   const updating = updatePill(update) !== null;
+  const engineLabel = acceleration?.mlxInstalling
+    ? "Optimizing Apple MLX…"
+    : acceleration?.label?.trim() || "Local inference";
   return (
     <div className="flex items-center gap-1.5 px-2.5 py-2">
       <span
@@ -392,7 +399,23 @@ function Footer({
         {updating ? (
           <UpdatePill onInstall={onInstallUpdate} update={update} />
         ) : (
-          <span className="truncate text-[0.75rem] text-secondary-label">Local inference</span>
+          <button
+            className="flex min-w-0 items-center gap-1.5 rounded-md py-0.5 text-left text-[0.75rem] text-secondary-label outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={onOpenComputer}
+            title={acceleration?.detail || "View local engine and hardware settings"}
+            type="button"
+          >
+            {acceleration && (
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  acceleration.activeEngine === "mlx" ? "bg-primary" : "bg-foreground/30",
+                )}
+              />
+            )}
+            <span className="truncate">{engineLabel}</span>
+          </button>
         )}
       </span>
       <IconButton label="Settings" onClick={onOpenSettings} shortcut={shortcutLabel(",")} tooltipSide="top">
@@ -419,6 +442,7 @@ export interface SidebarProps {
   search: string;
   setup: SetupStatus;
   models: ModelState[];
+  acceleration?: AccelerationInfo | null;
   /** What the desktop app last said about updates. Null in a browser. */
   update?: UpdateState | null;
   onInstallUpdate?: () => void;
@@ -433,6 +457,7 @@ export interface SidebarProps {
   onPauseDownloads: () => Promise<void> | void;
   onResumeDownloads: () => Promise<void> | void;
   onOpenSettings: () => void;
+  onOpenComputer?: () => void;
   onOpenModels: () => void;
 }
 
@@ -446,6 +471,7 @@ export function Sidebar({
   search,
   setup,
   models,
+  acceleration = null,
   update = null,
   onInstallUpdate,
   onSearchChange,
@@ -459,6 +485,7 @@ export function Sidebar({
   onPauseDownloads,
   onResumeDownloads,
   onOpenSettings,
+  onOpenComputer,
   onOpenModels,
 }: SidebarProps) {
   const searchField = useRef<HTMLInputElement>(null);
@@ -626,7 +653,13 @@ export function Sidebar({
             onResume={onResumeDownloads}
             setup={setup}
           />
-          <Footer onInstallUpdate={() => onInstallUpdate?.()} onOpenSettings={onOpenSettings} update={update} />
+          <Footer
+            acceleration={acceleration}
+            onInstallUpdate={() => onInstallUpdate?.()}
+            onOpenComputer={onOpenComputer ?? onOpenSettings}
+            onOpenSettings={onOpenSettings}
+            update={update}
+          />
         </div>
       </div>
 

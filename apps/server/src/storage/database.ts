@@ -24,6 +24,7 @@ const defaultSettings: StoredSettings = {
   temperature: 0.7,
   storageBudgetGB: 0,
   autoCleanupEnabled: true,
+  inferenceEngine: "auto",
 };
 
 /** A rolling summary of older turns, persisted so a restart never re-summarizes. */
@@ -95,7 +96,9 @@ export interface MessageWindow {
 
 function normalizeSettings(settings?: Partial<AppSettings>): StoredSettings {
   const ids = settings?.dismissedModelIds;
-  return { ...defaultSettings, ...settings, dismissedModelIds: Array.isArray(ids) ? [...ids] : [] };
+  const eng = settings?.inferenceEngine;
+  const inferenceEngine = eng === "auto" || eng === "mlx" || eng === "llama" ? eng : "auto";
+  return { ...defaultSettings, ...settings, inferenceEngine, dismissedModelIds: Array.isArray(ids) ? [...ids] : [] };
 }
 type ConversationRow = {
   id: string; title: string; modelId: string; createdAt: number; updatedAt: number; pinned: number;
