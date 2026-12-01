@@ -141,6 +141,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   constructor(
     private readonly paths: CloudlessPaths,
     private readonly hardware: HardwareProfile,
+    /** The storage limit saved in Settings, in GB (0 is Automatic). Read when the recommendation is worked out. */
+    private readonly getStorageBudgetGB: () => number = () => 0,
   ) {
     super();
     for (const definition of MODEL_CATALOG) {
@@ -268,11 +270,27 @@ export class ModelManager extends EventEmitter implements IModelManager {
     // Count bytes we already hold as available, so the recommendation does not
     // shrink once the trio has been downloaded.
     const effectiveFreeBytes = this.hardware.freeDiskBytes + bytesOnDisk;
-    const picks = recommendModelsForHardware({
-      ...this.hardware,
-      freeDiskBytes: effectiveFreeBytes,
-      freeDiskGB: Math.round((effectiveFreeBytes / GB) * 10) / 10,
-    });
+    // Only recommend what the storage limit will let setup download. What is installed already stays recommended.
+    const installedIds = new Set<string>();
+    for (const state of this.states.values()) {
+      if (state.status === "installed") installedIds.add(state.definition.id);
+    }
+    let budgetGB = 0;
+    try {
+      const saved = this.getStorageBudgetGB();
+      if (Number.isFinite(saved) && saved > 0) budgetGB = saved;
+    } catch {
+      // Settings could not be read: use the Automatic limit.
+    }
+    const picks = recommendModelsForHardware(
+      {
+        ...this.hardware,
+        freeDiskBytes: effectiveFreeBytes,
+        freeDiskGB: Math.round((effectiveFreeBytes / GB) * 10) / 10,
+      },
+      installedIds,
+      budgetGB,
+    );
     const roleById = new Map<string, ModelRole>(picks.map((p) => [p.model.id, p.role]));
     for (const state of this.states.values()) {
       const role = roleById.get(state.definition.id) ?? null;

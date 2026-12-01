@@ -29,7 +29,7 @@ async function main(): Promise<void> {
   const hardware = await detectHardware(paths.dataDir);
   const db = new CloudlessDatabase(paths.dbPath);
   const savedEnginePreference = db.getSettings().inferenceEngine ?? "auto";
-  const modelManager = new ModelManager(paths, hardware);
+  const modelManager = new ModelManager(paths, hardware, () => db.getSettings().storageBudgetGB ?? 0);
   const runtime = new AdaptiveInferenceRouter(paths, hardware, {
     preference: savedEnginePreference,
     hasVisionModel: () => modelManager.getInstalledModels().some((model) => Boolean(model.definition.mmproj)),

@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { HardwareProfile } from "@cloudless/shared";
+import { UNLIMITED_STORAGE_BUDGET_GB, type HardwareProfile } from "@cloudless/shared";
 import type { CloudlessPaths, IModelManager } from "../engineTypes.js";
 import { classifyHardwareTier } from "../hardware/profiler.js";
 import {
@@ -142,6 +142,27 @@ describe("hardware recommendations", () => {
     expect(recommendModelsForHardware(profile, new Set(trio)).map(({ model }) => model.id)).toEqual(trio);
     // The same machine with nothing installed gets the trio it can download.
     expect(recommendModelsForHardware(profile, new Set()).map(({ model }) => model.id)).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+  });
+
+  it("counts every installed model against the limit, not only the ones in the pick", () => {
+    const ids = (installed: string[], budgetGB?: number) =>
+      recommendModelsForHardware(machine("Apple M2 Pro", 32, 100), new Set(installed), budgetGB).map(({ model }) => model.id);
+    expect(ids([])).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
+    // 32.7 GB of other models on disk: the limit would refuse the Smart model, so the pick is the trio that still fits.
+    expect(ids(["qwen3.8-27b", "gemma4-31b"])).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+  });
+
+  it("follows a storage limit the user set instead of the Automatic one", () => {
+    const ids = (ram: number, disk: number, budgetGB: number, installed: string[] = []) =>
+      recommendModelsForHardware(machine("Apple M2 Pro", ram, disk), new Set(installed), budgetGB).map(({ model }) => model.id);
+    // A 20 GB limit on a roomy disk lets the standard trio in and refuses the larger Smart model.
+    expect(ids(32, 100, 20)).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+    expect(ids(32, 100, 40)).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
+    // Raised after the Automatic limit refused the Smart model: the larger trio stays the pick.
+    expect(ids(32, 60, 0, ["qwen3.5-2b", "gpt-oss-20b"])).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+    expect(ids(32, 60, 40, ["qwen3.5-2b", "gpt-oss-20b"])).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
+    // Unlimited leaves only the disk rule.
+    expect(ids(32, 40, UNLIMITED_STORAGE_BUDGET_GB)).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
   });
 
   it("leaves the pick alone for a caller that does not say what is installed", () => {
