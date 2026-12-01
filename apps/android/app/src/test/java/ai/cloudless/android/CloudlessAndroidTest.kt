@@ -240,6 +240,26 @@ class CloudlessAndroidTest {
     }
 
     @Test
+    fun promptRouterMatchesHintsWithEndingsNumbersAndOtherScripts() {
+        // The same inputs as the iPhone test, so both phones route them alike.
+        // A hint keeps working with a common ending, a digit after it, or text in another script beside it.
+        for (chart in listOf("Try plotting rainfall by month", "Sales plotted by region", "Graphing my runs this year", "Charting the budget", "把销售额画成chart图")) {
+            assertTrue(chart, PromptRouter.classify(chart).wantsChart)
+        }
+        for (deep in listOf(
+            "Help with debugging this", "Still fixing the login", "Two small fixes needed", "It was fixed, then broke",
+            "Refactoring the cart", "A SwiftUI list question", "MySQL or PostgreSQL?", "Why is SQLite slow?",
+            "Is python3 installed?", "这个bug怎么修", "Two regexes for dates", "We compared both"
+        )) {
+            assertEquals(deep, ModelRole.SMART, PromptRouter.classify(deep).role)
+        }
+        // A hint inside a longer word still does not count.
+        for (quick in listOf("Is it a matplotlib thing?", "What is GraphQL?", "Draw me a flowchart", "A prefix question", "Fear and terror")) {
+            assertEquals(quick, ModelRole.FAST, PromptRouter.classify(quick).role)
+        }
+    }
+
+    @Test
     fun thinkParserExtractsReasoning() {
         val done = ThinkParser.parse("<think>17 * 23 = 391</think>The answer is 391.")
         assertEquals("17 * 23 = 391", done.reasoning)

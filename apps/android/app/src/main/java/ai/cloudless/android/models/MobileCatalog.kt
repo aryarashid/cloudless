@@ -162,7 +162,8 @@ object PromptRouter {
         "prove", "proof", "algorithm", "complexity", "debug", "refactor", "architecture",
         "derive", "calculate", "equation", "integral", "probability", "step by step",
         "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
-        "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix"
+        "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix",
+        "swiftui", "mysql", "postgresql", "sqlite"
     )
     private val chartVerbs = listOf(
         "plot", "chart", "graph", "visualize", "visualise", "bar chart",
@@ -175,11 +176,16 @@ object PromptRouter {
     private val arithmeticRegex = Regex("""\d+\s*[\*\+\-\/\^×÷]\s*\d+""")
 
     /**
-     * Matches a hint only as a whole word or phrase, with an optional plural "s".
+     * Matches a hint only as a whole word or phrase, with a common ending such as "s", "ed" or "ing".
      * A plain substring test read "paragraph" as "graph" and "trust" as "rust".
+     * Only a Latin letter on either side blocks a match, so "python3" and a hint beside Chinese text still count.
+     * The text is lowercased before it is matched.
      */
     private fun wholeWordRegex(hints: List<String>): Regex =
-        Regex("""\b(?:""" + hints.joinToString("|") { Regex.escape(it) } + """)s?\b""")
+        Regex(
+            """(?<![a-z])(?:""" + hints.joinToString("|") { Regex.escape(it) } +
+                """)(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?![a-z])"""
+        )
 
     private val chartRegex = wholeWordRegex(chartVerbs)
     private val reasoningRegex = wholeWordRegex(reasoningHints)
