@@ -40,6 +40,8 @@ class DownloadCancelled extends Error {
 
 class FatalDownloadError extends Error {}
 
+export class ModelBusyError extends Error {}
+
 const GGUF_MAGIC = Buffer.from("GGUF", "ascii"); // 0x47 0x47 0x55 0x46
 
 /**
@@ -77,9 +79,16 @@ function partialProgress(bytes: number, total: number): number {
 }
 
 function parseContentRange(header: string | null): { start: number | null; total: number | null } {
-  const match = header ? /bytes\s+(\d+)-\d+\/(\d+|\*)/i.exec(header) : null;
+  const match = header ? /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(header.trim()) : null;
   if (!match) return { start: null, total: null };
-  return { start: Number(match[1]), total: match[2] === "*" ? null : Number(match[2]) };
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = match[3] === "*" ? null : Number(match[3]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start ||
+    (total !== null && (!Number.isSafeInteger(total) || total <= end))) {
+    return { start: null, total: null };
+  }
+  return { start, total };
 }
 
 function isAbortError(error: unknown): boolean {
@@ -472,7 +481,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         let resumeOffset = offset;
         if (response.status === 206) {
           const range = parseContentRange(response.headers.get("content-range"));
-          if (range.start !== null && range.start !== offset) {
+          if (range.start !== offset) {
             await response.body.cancel().catch(() => undefined);
             await rm(partPath, { force: true });
             throw new Error("Vision projector download range mismatch");
@@ -547,6 +556,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const state = this.states.get(modelId);
     if (!state) throw new Error(`Unknown model: ${modelId}`);
     if (!this.initialized) await this.initialize();
+    if (this.deleting.has(modelId)) throw new ModelBusyError(`${state.definition.displayName} is being removed. Try again when it finishes.`);
     if (state.status === "installed") return { ...state };
     const existing = this.downloads.get(modelId);
     if (existing) {
@@ -845,7 +855,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
       if (response.status === 206) {
         const range = parseContentRange(response.headers.get("content-range"));
-        if (range.start !== null && range.start !== offset) {
+        if (range.start !== offset) {
           await response.body.cancel().catch(() => undefined);
           await rm(partPath, { force: true });
           throw new Error("Download restarted after a range mismatch");

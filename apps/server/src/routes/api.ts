@@ -8,6 +8,7 @@ import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
+import { ModelBusyError } from "../models/manager.js";
 import type {
   AccelerationInfo, AppSettings, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, Conversation, GeneratedImage, HardwareProfile,
   ClarifyOption, ClarifyQuestionRequest, ImageModelState, ModelRole, ModelState, PlanStep, ServerEvent, SpeechStatus, StorageCleanupResult,
@@ -2644,7 +2645,7 @@ export function createApiServer({
     const task = handle(req, res).catch((error) => {
       const status = error instanceof HttpError || error instanceof WorkspaceError ||
           error instanceof MemoryValidationError || error instanceof StoreValidationError ? error.status
-        : error instanceof WorkspaceChangedError ? 409 : 500;
+        : error instanceof WorkspaceChangedError || error instanceof ModelBusyError ? 409 : 500;
       if (status === 500 && !res.destroyed) console.error("Cloudless request failed:", errorMessage(error));
       if (res.destroyed || res.writableEnded) return;
       if (res.headersSent) {

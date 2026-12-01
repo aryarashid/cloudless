@@ -1351,7 +1351,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         }),
       });
       let response = await send(options.messages);
-      if (!response.ok && messagesHaveImages(options.messages)) {
+      if (!response.ok && !mmprojPath && messagesHaveImages(options.messages)) {
         // This model was loaded without a vision projector. Retry once with image placeholders
         // so the turn still works instead of failing.
         await response.text().catch(() => "");
