@@ -3,6 +3,7 @@ package ai.cloudless.android.engine
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import ai.cloudless.android.models.MobileModelDefinition
+import ai.cloudless.android.models.textOr
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +95,16 @@ internal fun inferenceHttpErrorMessage(status: Int, body: String): String {
         return "This message is too long for the model on this phone. Shorten it or start a new chat."
     }
     return message.ifEmpty { "Local inference server returned HTTP $status." }
+}
+
+/**
+ * The answer text and the thinking text in one piece of a streamed reply. The server opens
+ * every reply with "content": null, and that must not be read as text.
+ */
+internal fun streamDeltaText(delta: JSONObject): Pair<String, String> {
+    val content = delta.textOr("content")
+    val reasoning = delta.textOr("reasoning_content").ifEmpty { delta.textOr("reasoning") }
+    return content to reasoning
 }
 
 data class InferenceChunk(
@@ -397,9 +408,7 @@ class LlamaServerEngine(
                             throw IllegalStateException(msg)
                         }
                         val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
-                        val content = delta.optString("content", "")
-                        val reasoning = delta.optString("reasoning_content", "")
-                            .ifEmpty { delta.optString("reasoning", "") }
+                        val (content, reasoning) = streamDeltaText(delta)
                         if (content.isNotEmpty() || reasoning.isNotEmpty()) {
                             tokenCount += 1
                             val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.05)

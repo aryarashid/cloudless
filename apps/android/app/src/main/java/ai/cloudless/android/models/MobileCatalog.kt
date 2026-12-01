@@ -299,6 +299,13 @@ sealed class MessageSegment {
     data object ChartBuilding : MessageSegment()
 }
 
+/**
+ * The text stored under [key], or [fallback] when the key is missing or holds a JSON null.
+ * Android's optString turns a JSON null into the word "null", which would then show on screen.
+ */
+internal fun JSONObject.textOr(key: String, fallback: String = ""): String =
+    if (isNull(key)) fallback else optString(key, fallback)
+
 object CloudlessChartParser {
     private val trailingCommaRegex = Regex(""",\s*([}\]])""")
 

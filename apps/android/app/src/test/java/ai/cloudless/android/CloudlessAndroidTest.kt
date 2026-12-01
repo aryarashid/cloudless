@@ -5,6 +5,7 @@ import ai.cloudless.android.engine.InferenceTurn
 import ai.cloudless.android.engine.clipInferenceTurns
 import ai.cloudless.android.engine.inferenceHttpErrorMessage
 import ai.cloudless.android.engine.readInferenceErrorBody
+import ai.cloudless.android.engine.streamDeltaText
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.CloudlessChartParser
 import ai.cloudless.android.models.CloudlessChartSeries
@@ -37,6 +38,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.io.BufferedReader
@@ -124,6 +126,21 @@ class CloudlessAndroidTest {
         for (unreadable in listOf("", "<html>Bad gateway</html>", """{"error":"boom"}""", """{"error":{"message":""}}""")) {
             assertEquals("Local inference server returned HTTP 502.", inferenceHttpErrorMessage(502, unreadable))
         }
+    }
+
+    @Test
+    fun replyTextSkipsTheNullThatOpensEveryStream() {
+        // The stand-in reads a null the way a phone does.
+        assertEquals("null", AndroidLikeJson("""{"content":null}""").optString("content", ""))
+
+        assertEquals("" to "", streamDeltaText(AndroidLikeJson("""{"role":"assistant","content":null}""")))
+        assertEquals("Tides" to "", streamDeltaText(AndroidLikeJson("""{"content":"Tides"}""")))
+        assertEquals("" to "Thinking", streamDeltaText(AndroidLikeJson("""{"content":null,"reasoning_content":"Thinking"}""")))
+        // Some server builds call the thinking text "reasoning".
+        assertEquals("" to "Thinking", streamDeltaText(AndroidLikeJson("""{"reasoning_content":null,"reasoning":"Thinking"}""")))
+        assertEquals("" to "", streamDeltaText(AndroidLikeJson("{}")))
+        // A reply that really is the word null is kept.
+        assertEquals("null" to "", streamDeltaText(AndroidLikeJson("""{"content":"null"}""")))
     }
 
     @Test
@@ -580,4 +597,12 @@ class CloudlessAndroidTest {
         assertEquals("", bucket.load(null))
         assertEquals("", bucket.load("conv-c"))
     }
+}
+
+/**
+ * Reads a JSON null the way Android's JSONObject does, as the word "null". The JSON library
+ * these tests run on returns the fallback instead, so it cannot show the bug by itself.
+ */
+private class AndroidLikeJson(text: String) : JSONObject(text) {
+    override fun optString(key: String?, defaultValue: String): String = opt(key)?.toString() ?: defaultValue
 }
