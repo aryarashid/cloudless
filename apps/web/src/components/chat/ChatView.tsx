@@ -244,6 +244,19 @@ const JUMP_DISTANCE = 120;
 const FRESH_MS = 1500;
 
 /**
+ * Whether the view still follows the reply after a scroll. `top` is where the view is now,
+ * `lastTop` where it was, and `distance` how far it is from the end.
+ */
+export function followsAfterScroll(following: boolean, top: number, lastTop: number, distance: number): boolean {
+  // Only the person scrolls upward: the view itself only ever moves down. The one exception is
+  // the browser pulling the view up when it gets taller, as when the message box loses a line.
+  // That leaves the view at the very end, where a person who scrolled up never is.
+  if (top < lastTop - 1 && distance > 1) return false;
+  if (distance <= FOLLOW_THRESHOLD) return true;
+  return following;
+}
+
+/**
  * Keeps the newest text in view while a reply is written, and lets go the moment the person
  * scrolls up. Following resumes when they return to the bottom.
  */
@@ -267,9 +280,7 @@ function useStickToBottom(resetKey: string | null, loaded: boolean) {
     const element = scroller.current;
     if (!element) return;
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    // Only the person scrolls upward: the view itself only ever moves down.
-    if (element.scrollTop < lastTop.current - 1) following.current = false;
-    else if (distance <= FOLLOW_THRESHOLD) following.current = true;
+    following.current = followsAfterScroll(following.current, element.scrollTop, lastTop.current, distance);
     lastTop.current = element.scrollTop;
     // Shown only once the person has really gone back up, not while they sit just above the end.
     setShowJump(!following.current && distance > JUMP_DISTANCE);
