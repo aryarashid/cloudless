@@ -640,7 +640,17 @@ thead th {
 }
 
 #zoom-content .artboard {
+  width: fit-content;
+  margin-inline: auto;
   box-shadow: none;
+}
+
+/* The expanded screenshot fits the window in full. 9rem covers the dialog's margin, title bar and padding. */
+#zoom-content .capture {
+  width: auto;
+  max-width: 100%;
+  max-height: calc(100vh - 9rem);
+  max-height: calc(100dvh - 9rem);
 }
 
 @media (max-width: 680px) {
@@ -661,6 +671,11 @@ thead th {
   .tour-tabs button {
     padding: 0 0.45rem;
     font-size: 0.75rem;
+  }
+
+  /* On a phone the expanded screenshot would be smaller than the one on the page. */
+  .expand {
+    display: none;
   }
 
   .download-table th:nth-child(2),
