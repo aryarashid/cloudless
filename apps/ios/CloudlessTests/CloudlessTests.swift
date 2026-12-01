@@ -59,6 +59,17 @@ final class CloudlessTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
     }
 
+    func testDownloadSpeedHoldsItsLastReadingBetweenSamples() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var sampler = DownloadSpeedSampler(start: start)
+        // Nothing has been measured in the first quarter second.
+        XCTAssertEqual(sampler.speed(totalBytesWritten: 100_000, now: start.addingTimeInterval(0.1)), 0)
+        XCTAssertEqual(sampler.speed(totalBytesWritten: 1_000_000, now: start.addingTimeInterval(0.5)), 2_000_000, accuracy: 1)
+        // 50 ms later no new sample is due, so the last reading is reported, not zero.
+        XCTAssertEqual(sampler.speed(totalBytesWritten: 1_100_000, now: start.addingTimeInterval(0.55)), 2_000_000, accuracy: 1)
+        XCTAssertEqual(sampler.speed(totalBytesWritten: 2_500_000, now: start.addingTimeInterval(1.0)), 3_000_000, accuracy: 1)
+    }
+
     func testCatalogSizeUsesBinaryUnits() {
         XCTAssertEqual(MobileCatalog.model(id: "qwen3.5-4b")?.formattedSize, "2.55 GB")
         XCTAssertEqual(formatBytes(0), "0 B")

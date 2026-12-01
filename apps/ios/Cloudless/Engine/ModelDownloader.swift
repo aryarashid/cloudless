@@ -44,6 +44,28 @@ public enum ModelDownloadError: LocalizedError {
     }
 }
 
+/// Measures download speed from the running byte count, about four times a second.
+struct DownloadSpeedSampler {
+    private var time: Date
+    private var bytes: Int64 = 0
+    private var lastSpeed: Double = 0
+
+    init(start: Date = Date()) {
+        time = start
+    }
+
+    /// The speed to report for a progress update at `now`. Between samples this is the last
+    /// reading. Reporting zero there made the speed label blink.
+    mutating func speed(totalBytesWritten: Int64, now: Date = Date()) -> Double {
+        let dt = now.timeIntervalSince(time)
+        guard dt >= 0.25 else { return lastSpeed }
+        lastSpeed = Double(max(0, totalBytesWritten - bytes)) / dt
+        time = now
+        bytes = totalBytesWritten
+        return lastSpeed
+    }
+}
+
 public final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
     private let store: ChatStore
     private var session: URLSession!
@@ -54,7 +76,7 @@ public final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
     private var continuations: [Int: CheckedContinuation<URL, Error>] = [:]
     private var progressHandlers: [Int: @Sendable (ModelDownloadProgress) -> Void] = [:]
     private var attemptByTaskID: [Int: (attemptID: UUID, model: MobileModelDefinition)] = [:]
-    private var lastSample: [Int: (time: Date, bytes: Int64)] = [:]
+    private var lastSample: [Int: DownloadSpeedSampler] = [:]
     private let lock = NSLock()
 
     public init(store: ChatStore) {
@@ -92,7 +114,7 @@ public final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
             continuations[task.taskIdentifier] = continuation
             progressHandlers[task.taskIdentifier] = onProgress
             attemptByTaskID[task.taskIdentifier] = (attemptID, model)
-            lastSample[task.taskIdentifier] = (Date(), 0)
+            lastSample[task.taskIdentifier] = DownloadSpeedSampler()
             lock.unlock()
             task.resume()
         }
@@ -220,16 +242,7 @@ public final class ModelDownloader: NSObject, URLSessionDownloadDelegate {
         lock.lock()
         let handler = progressHandlers[downloadTask.taskIdentifier]
         let info = attemptByTaskID[downloadTask.taskIdentifier]
-        let prev = lastSample[downloadTask.taskIdentifier]
-        let now = Date()
-        var speed: Double = 0
-        if let prev {
-            let dt = now.timeIntervalSince(prev.time)
-            if dt >= 0.25 {
-                speed = Double(max(0, totalBytesWritten - prev.bytes)) / dt
-                lastSample[downloadTask.taskIdentifier] = (now, totalBytesWritten)
-            }
-        }
+        let speed = lastSample[downloadTask.taskIdentifier]?.speed(totalBytesWritten: totalBytesWritten) ?? 0
         let cancelled = info.map { cancelledAttempts.contains($0.attemptID) } ?? true
         lock.unlock()
 
