@@ -208,7 +208,10 @@ public final class CloudlessViewModel {
 
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         drafts.removeValue(forKey: draftKey(for: activeConversationID))
-        composerText = ""
+        // Regenerate and starter prompts send their own text, so what is typed in the composer stays.
+        if overrideText == nil {
+            composerText = ""
+        }
         activeGenerationError = nil
 
         let convID: UUID

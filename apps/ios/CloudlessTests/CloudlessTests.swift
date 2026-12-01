@@ -241,6 +241,40 @@ final class CloudlessTests: XCTestCase {
         XCTAssertEqual(vm.composerText, "Brand new chat")
     }
 
+    @MainActor
+    func testRegenerateAndStarterPromptsKeepTextTypedInTheComposer() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-regenerate-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = ChatStore(baseDirectory: tmp)
+        let conv = Conversation(
+            title: "Trip",
+            messages: [ChatMessage(role: .user, content: "Plan a trip"), ChatMessage(role: .assistant, content: "Start in Lisbon.")]
+        )
+        store.saveConversations([conv])
+
+        let vm = CloudlessViewModel(store: store)
+        vm.installedModelIDs = ["qwen3.5-2b"]
+        vm.composerText = "follow-up"
+        vm.regenerateLastReply()
+        XCTAssertEqual(vm.composerText, "follow-up")
+        vm.stopGeneration()
+
+        // A starter prompt sent from a new chat keeps the typed text too, and sending that
+        // text afterwards leaves nothing behind for the next new chat.
+        vm.newChat()
+        vm.composerText = "typed first"
+        vm.selectConversation(conv.id)
+        vm.newChat()
+        vm.sendPrompt("Summarize meeting notes")
+        XCTAssertEqual(vm.composerText, "typed first")
+        vm.stopGeneration()
+        vm.sendPrompt()
+        XCTAssertEqual(vm.composerText, "")
+        vm.stopGeneration()
+        vm.newChat()
+        XCTAssertEqual(vm.composerText, "")
+    }
+
     func testCorruptConversationsFileIsKeptAsideInsteadOfOverwritten() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-corrupt-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
