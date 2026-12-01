@@ -1,36 +1,53 @@
 "use strict";
 
+// Cloudless site script. It does three things: the theme toggle, the product stills that follow the theme,
+// and the download links filled from the latest GitHub release. The page works without it.
+
+const root = document.documentElement;
+const themeKey = "cloudless-site-theme";
+
+// Each <picture> lists its Twilight files behind a prefers-color-scheme query, so they work with scripts off.
+// The toggle can disagree with the system, so point those sources at the chosen theme instead.
+function syncStills(night) {
+  for (const source of document.querySelectorAll("source[data-dark]")) {
+    source.media = night ? source.dataset.dark : "not all";
+  }
+}
+
 function setupTheme() {
   const button = document.querySelector(".theme");
-  const themeColor = document.querySelector('meta[name="theme-color"]');
-  const key = "cloudless-site-theme";
+  const metas = document.querySelectorAll('meta[name="theme-color"]');
 
   function apply(value) {
     const night = value === "twilight";
-    document.documentElement.dataset.theme = night ? "twilight" : "daylight";
-    if (themeColor) themeColor.content = night ? "#111113" : "#FFFFFF";
-    button.setAttribute("aria-pressed", String(night));
-    button.title = night ? "Switch to light theme" : "Switch to dark theme";
+    root.dataset.theme = night ? "twilight" : "daylight";
+    for (const meta of metas) meta.content = night ? "#111113" : "#FFFFFF";
+    syncStills(night);
+    if (button) {
+      button.setAttribute("aria-pressed", String(night));
+      button.title = night ? "Switch to light theme" : "Switch to dark theme";
+    }
   }
 
   let saved = null;
-  try { saved = localStorage.getItem(key); } catch { /* ignore storage restrictions */ }
+  try { saved = localStorage.getItem(themeKey); } catch { /* ignore storage restrictions */ }
   if (saved === "twilight" || saved === "daylight") {
     apply(saved);
   } else {
     apply(window.matchMedia("(prefers-color-scheme: dark)").matches ? "twilight" : "daylight");
   }
 
-  button.addEventListener("click", () => {
-    const value = document.documentElement.dataset.theme === "daylight" ? "twilight" : "daylight";
-    apply(value);
-    try { localStorage.setItem(key, value); } catch { /* theme still applies for this visit */ }
-  });
-
   window.addEventListener("storage", event => {
-    if (event.key === key && (event.newValue === "twilight" || event.newValue === "daylight")) {
+    if (event.key === themeKey && (event.newValue === "twilight" || event.newValue === "daylight")) {
       apply(event.newValue);
     }
+  });
+
+  if (!button) return;
+  button.addEventListener("click", () => {
+    const value = root.dataset.theme === "daylight" ? "twilight" : "daylight";
+    apply(value);
+    try { localStorage.setItem(themeKey, value); } catch { /* theme still applies for this visit */ }
   });
   button.hidden = false;
 }
@@ -38,13 +55,11 @@ function setupTheme() {
 function formatSize(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
   const mb = bytes / (1024 * 1024);
-  // A non-breaking space keeps the number and its unit on one line when a narrow table wraps the label.
-  return mb >= 1000 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
+  return mb >= 1000 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
 function setupDownload() {
-  const link = document.querySelector("#download");
-  const labelEl = link.querySelector("span");
+  const buttons = Array.from(document.querySelectorAll("[data-download]"));
   const versionEl = document.querySelector("#download-version");
   const platformEl = document.querySelector("#download-platform");
   const releasesPage = "https://github.com/aryarashid/cloudless/releases/latest";
@@ -61,36 +76,53 @@ function setupDownload() {
     android: { pattern: /-android-arm64\.apk$/i, cta: "Download .apk" }
   };
 
+  // The label and the small print are written while hidden, then shown once. After that the small print is
+  // left alone, so a slow answer from GitHub cannot move anything on the page.
+  let noteShown = false;
+  function showLabel() { root.classList.add("target-ready"); }
+  function showNote() {
+    noteShown = true;
+    root.classList.add("release-ready");
+  }
+  function setLabel(text) {
+    for (const button of buttons) {
+      const label = button.querySelector(".label");
+      if (label) label.textContent = text;
+    }
+  }
+  function setHref(href) {
+    for (const button of buttons) button.href = href;
+  }
+
+  async function architecture() {
+    try {
+      const data = await navigator.userAgentData?.getHighEntropyValues?.(["architecture"]);
+      if (data?.architecture === "arm") return "arm64";
+      if (data?.architecture === "x86") return "x64";
+    } catch { /* Safari and Firefox do not report the CPU architecture */ }
+    return "unknown";
+  }
+
   async function detectTarget() {
     if (/Android/i.test(navigator.userAgent)) {
       return { kind: "android", label: "Download for Android", detail: "Android (ARM64)" };
     }
-    // No iOS build ships on GitHub Releases, so send iPhone and iPad visitors to the platform table.
+    // No iOS build ships on GitHub Releases, so send iPhone and iPad visitors to the downloads table.
     if (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1)) {
-      return { kind: "ios", label: "See iPhone & iPad options", detail: "iPhone & iPad (build from source)" };
+      return { kind: "ios", label: "See iPhone & iPad options", detail: "Build from source" };
     }
-    if (mobile) return { kind: "other", label: "Get Cloudless", detail: "Desktop, iOS & Android" };
+    if (mobile) return { kind: "other", label: "Get Cloudless", detail: "Desktop and Android" };
     if (/Mac/i.test(platform)) {
-      let arch = "unknown";
-      try {
-        const data = await navigator.userAgentData?.getHighEntropyValues?.(["architecture"]);
-        if (data?.architecture === "arm") arch = "arm64";
-        else if (data?.architecture === "x86") arch = "x64";
-      } catch { /* Safari and Firefox omit CPU architecture */ }
+      const arch = await architecture();
       if (arch === "x64") return { kind: "mac-x64", label: "Download for Mac (Intel)", detail: "Intel Mac" };
       if (arch === "arm64") return { kind: "mac-arm64", label: "Download for Mac", detail: "Apple Silicon" };
       return { kind: "mac-unknown", label: "Download for Mac", detail: "Apple Silicon or Intel" };
     }
     if (/Win/i.test(platform)) return { kind: "win", label: "Download for Windows", detail: "Windows (64-bit)" };
     if (/Linux/i.test(platform)) {
-      let arch = "unknown";
-      try {
-        const data = await navigator.userAgentData?.getHighEntropyValues?.(["architecture"]);
-        if (data?.architecture === "arm") arch = "arm64";
-        else if (data?.architecture === "x86") arch = "x64";
-      } catch { /* Firefox omits userAgentData */ }
+      const arch = await architecture();
       if (arch === "arm64" || /aarch64|arm64/i.test(navigator.userAgent)) {
-        return { kind: "linux-arm", label: "View Linux releases", detail: "Linux ARM64 (build from source)" };
+        return { kind: "linux-arm", label: "View Linux releases", detail: "Linux ARM64, build from source" };
       }
       return { kind: "linux", label: "Download for Linux", detail: "Linux (x86_64)" };
     }
@@ -110,9 +142,11 @@ function setupDownload() {
 
   detectTarget().then(async target => {
     const jumpToPlatforms = target.kind === "mac-unknown" || target.kind === "linux-arm" || target.kind === "ios";
-    link.href = jumpToPlatforms ? "#releases" : releasesPage;
-    labelEl.textContent = target.label;
-    platformEl.textContent = target.detail;
+    setHref(jumpToPlatforms ? "#releases" : releasesPage);
+    setLabel(target.label);
+    if (platformEl) platformEl.textContent = target.detail;
+    showLabel();
+    const patience = setTimeout(showNote, 1500);
 
     try {
       const response = await fetch(releaseApi, { headers: { Accept: "application/vnd.github+json" } });
@@ -121,102 +155,46 @@ function setupDownload() {
       const assets = Array.isArray(release.assets) ? release.assets : [];
       const tag = typeof release.tag_name === "string" ? release.tag_name : "";
       const releaseUrl = safeReleaseUrl(release.html_url);
-      if (tag) versionEl.textContent = tag;
+      if (tag && versionEl && !noteShown) versionEl.textContent = tag;
 
       if (!jumpToPlatforms) {
         const primary = findAsset(assets, target.kind);
         const primaryUrl = safeDownloadUrl(primary?.browser_download_url);
         if (primaryUrl) {
-          link.href = primaryUrl;
+          setHref(primaryUrl);
           const size = formatSize(primary?.size);
-          if (size) platformEl.textContent = `${target.detail} (${size})`;
+          if (size && platformEl && !noteShown) platformEl.textContent = `${target.detail}, ${size}`;
         } else if (releaseUrl) {
-          link.href = releaseUrl;
-          if (target.kind !== "other") labelEl.textContent = `View ${target.detail} release`;
+          setHref(releaseUrl);
+          if (target.kind !== "other") setLabel(`View ${target.detail} release`);
         }
       }
 
       for (const anchor of document.querySelectorAll(".platform-link[data-platform]")) {
         const kind = anchor.dataset.platform;
+        const label = anchor.querySelector(".dl-label");
         const asset = findAsset(assets, kind);
         const assetUrl = safeDownloadUrl(asset?.browser_download_url);
         if (assetUrl) {
           anchor.href = assetUrl;
           const size = formatSize(asset?.size);
-          anchor.querySelector("span").textContent = size ? `${assetMatchers[kind].cta} (${size})` : assetMatchers[kind].cta;
+          if (label && assetMatchers[kind]) label.textContent = size ? `${assetMatchers[kind].cta} (${size})` : assetMatchers[kind].cta;
         } else if (releaseUrl) {
           anchor.href = releaseUrl;
-          anchor.querySelector("span").textContent = "View release";
+          if (label) label.textContent = "View release";
         }
       }
-    } catch { /* Offline or rate-limited: fallback links remain /releases/latest */ }
-  });
-}
-
-function setupTour() {
-  const tablist = document.querySelector(".tour-tabs");
-  const tabs = Array.from(tablist.querySelectorAll("button"));
-  const slides = tabs.map(tab => document.getElementById(tab.getAttribute("aria-controls")));
-  const dialog = document.querySelector("dialog");
-  const expanded = document.querySelector("#zoom-content");
-  const expand = document.querySelector(".expand");
-  let current = 0;
-
-  function select(index, focus = false) {
-    current = index;
-    tabs.forEach((tab, i) => {
-      tab.setAttribute("aria-selected", String(index === i));
-      tab.tabIndex = index === i ? 0 : -1;
-      slides[i].hidden = index !== i;
-    });
-    if (focus) tabs[index].focus();
-  }
-
-  slides.forEach(slide => {
-    slide.setAttribute("role", "tabpanel");
-    slide.tabIndex = 0;
-  });
-
-  tabs.forEach((tab, i) => tab.addEventListener("click", () => select(i)));
-  tablist.addEventListener("keydown", event => {
-    const next = {
-      ArrowRight: (current + 1) % tabs.length,
-      ArrowLeft: (current + tabs.length - 1) % tabs.length,
-      Home: 0,
-      End: tabs.length - 1
-    };
-    if (Object.hasOwn(next, event.key)) {
-      event.preventDefault();
-      select(next[event.key], true);
+    } catch {
+      /* Offline or rate-limited: every link keeps its fallback, the latest release page. */
+    } finally {
+      clearTimeout(patience);
+      showNote();
     }
-  });
-  select(0);
-  tablist.hidden = false;
-
-  if (typeof dialog.showModal !== "function") return;
-  expand.hidden = false;
-  expand.addEventListener("click", () => {
-    const board = slides[current].querySelector(".artboard").cloneNode(true);
-    const image = board.querySelector(".capture");
-    image.loading = "eager";
-    document.querySelector("#zoom-title").textContent = slides[current].querySelector("strong").textContent;
-    expanded.replaceChildren(board);
-    dialog.showModal();
-    dialog.querySelector("button").focus();
-  });
-  dialog.querySelector(".close").addEventListener("click", () => dialog.close());
-  dialog.addEventListener("click", event => {
-    if (event.target === dialog) {
-      const rect = dialog.getBoundingClientRect();
-      if (event.clientX < rect.left || event.clientX > rect.right ||
-          event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
-    }
-  });
-  dialog.addEventListener("close", () => {
-    if (!dialog.open) expanded.replaceChildren();
+  }).catch(() => {
+    showLabel();
+    showNote();
   });
 }
 
 setupTheme();
 setupDownload();
-setupTour();
