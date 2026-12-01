@@ -361,8 +361,21 @@ object CloudlessChartParser {
         return out.toString()
     }
 
+    /** Straightens every curly quote. This also mends a string that opens straight and closes curly. */
+    private fun straightenAllQuotes(raw: String): String = raw
+        .replace('“', '"')
+        .replace('”', '"')
+        .replace('‘', '\'')
+        .replace('’', '\'')
+
     fun parseSpec(raw: String): CloudlessChartSpec? {
-        val cleaned = straightenQuoteDelimiters(raw)
+        // Keep curly quotes that are text first. Straighten them all only when that does not read.
+        val careful = straightenQuoteDelimiters(raw)
+        return decodeSpec(careful) ?: straightenAllQuotes(raw).takeIf { it != careful }?.let { decodeSpec(it) }
+    }
+
+    private fun decodeSpec(text: String): CloudlessChartSpec? {
+        val cleaned = text
             .replace(trailingCommaRegex, "$1")
             .trim()
         return runCatching {

@@ -291,6 +291,10 @@ class CloudlessAndroidTest {
         val mixed = CloudlessChartParser.parseSpec("""{"type":"bar","title":“Sales”,"labels":[“Q1”,“Q2”],"series":[{"name":"A","values":[1,2]}]}""")
         assertEquals("Sales", mixed?.title)
         assertEquals(listOf("Q1", "Q2"), mixed?.labels)
+        // A string that opens with a straight quote and closes with a curly one is repaired too.
+        val mismatched = CloudlessChartParser.parseSpec("""{"title":"Sales”,"series":[{"name":"A","values":[1]}]}""")
+        assertEquals("Sales", mismatched?.title)
+        assertEquals(listOf(1.0), mismatched?.series?.single()?.values)
 
         // Numbers used as labels or as a KPI value read as text.
         val numeric = CloudlessChartParser.parseSpec("""{"type":"kpi","title":"Q4","labels":[2021,2022],"metrics":[{"label":"Revenue","value":1200,"delta":"+8%"}]}""")
