@@ -377,7 +377,9 @@ describe("R5-S2 wrapped base64 private keys", () => {
       for (const keepLineBreaks of [false, true]) {
         const started = performance.now();
         redactSecrets(input, { keepLineBreaks });
-        expect(performance.now() - started).toBeLessThan(1_000);
+        // Megabytes of input take about a tenth of a second on a laptop, and have taken over a second on a busy build runner.
+        // The bound is here to catch work that no longer finishes, not to time the code.
+        expect(performance.now() - started).toBeLessThan(10_000);
       }
     }
   });
@@ -492,7 +494,9 @@ describe("R5-S2 base64 key blocks end on their own", () => {
       for (const keepLineBreaks of [false, true]) {
         const started = performance.now();
         redactSecrets(input, { keepLineBreaks });
-        expect(performance.now() - started).toBeLessThan(1_000);
+        // Megabytes of input take about a tenth of a second on a laptop, and have taken over a second on a busy build runner.
+        // The bound is here to catch work that no longer finishes, not to time the code.
+        expect(performance.now() - started).toBeLessThan(10_000);
       }
     }
   });
