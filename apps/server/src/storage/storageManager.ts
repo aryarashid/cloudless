@@ -632,13 +632,16 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     if (chatPartsRemoved) await this.modelManager.initialize().catch(() => undefined);
     if (imagePartsRemoved) await this.imageRuntime?.initialize().catch(() => undefined);
 
-    // 6. Over budget: evict the least recently used models.
+    // 6. Over budget, or short on disk for a download: evict the least recently used models.
     const evictedModelIds: string[] = [];
     if (aggressive && options.autoCleanupEnabled && options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB) {
       const before = await this.getSummary(options);
       let reserveBytes = Math.max(0, (options as { reserveBytes?: number }).reserveBytes ?? 0);
       let overBy = before.totalUsedBytes + reserveBytes - before.budgetBytes;
-      if (overBy > 0) {
+      // A download that fits the limit can still be short on disk. Idle models are removed for that too.
+      const diskShortForDownload =
+        reserveBytes > 0 && before.freeDiskBytes > 0 && before.freeDiskBytes < reserveBytes + SYSTEM_HEADROOM_BYTES;
+      if (overBy > 0 || diskShortForDownload) {
         const busy = new Set([
           ...(this.imageRuntime?.getBusyModelIds?.() ?? []),
           ...(this.modelManager.getBusyModelIds?.() ?? []),
