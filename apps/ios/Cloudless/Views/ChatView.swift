@@ -464,6 +464,8 @@ private struct MessageRow: View {
                             Text("Try again")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(CloudlessTheme.inkPrimary)
+                                // At very large text sizes the sentence wraps, so the button keeps its words on one line.
+                                .fixedSize(horizontal: true, vertical: false)
                                 .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                                 .padding(.vertical, -14)
