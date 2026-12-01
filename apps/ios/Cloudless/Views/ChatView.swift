@@ -401,6 +401,20 @@ public struct ChatView: View {
     }
 }
 
+/// The actions under a reply once it has stopped.
+struct ReplyActions: Equatable {
+    let copy: Bool
+    let regenerate: Bool
+
+    var any: Bool { copy || regenerate }
+
+    init(content: String, reasoning: String, isLastAssistant: Bool, isStreaming: Bool) {
+        copy = !isStreaming && !content.isEmpty
+        // A reply stopped while still thinking has no answer to copy but can be asked for again.
+        regenerate = !isStreaming && isLastAssistant && !(content.isEmpty && reasoning.isEmpty)
+    }
+}
+
 private struct MessageRow: View {
     let message: ChatMessage
     let isLastAssistant: Bool
@@ -476,26 +490,34 @@ private struct MessageRow: View {
                     }
                 }
 
-                if !isStreaming && !message.content.isEmpty {
+                let actions = ReplyActions(
+                    content: message.content,
+                    reasoning: message.reasoning,
+                    isLastAssistant: isLastAssistant,
+                    isStreaming: isStreaming
+                )
+                if actions.any {
                     HStack(spacing: 14) {
-                        Button {
-                            UIPasteboard.general.string = message.content
-                            copied = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.5))
-                                copied = false
+                        if actions.copy {
+                            Button {
+                                UIPasteboard.general.string = message.content
+                                copied = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(1.5))
+                                    copied = false
+                                }
+                            } label: {
+                                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                    .font(.caption)
+                                    .foregroundStyle(CloudlessTheme.inkMuted)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                                    .padding(.vertical, -15)
                             }
-                        } label: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.caption)
-                                .foregroundStyle(CloudlessTheme.inkMuted)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                                .padding(.vertical, -15)
+                            .accessibilityLabel("Copy reply")
                         }
-                        .accessibilityLabel("Copy reply")
 
-                        if isLastAssistant {
+                        if actions.regenerate {
                             Button(action: onRegenerate) {
                                 Image(systemName: "arrow.clockwise")
                                     .font(.caption)

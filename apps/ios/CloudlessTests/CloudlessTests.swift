@@ -12,6 +12,39 @@ final class CloudlessTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testReplyLeftEmptyByAnInterruptedRunIsDroppedOnLoad() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-placeholder-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = ChatStore(baseDirectory: tmp)
+        store.saveConversations([
+            Conversation(title: "Trip", messages: [ChatMessage(role: .user, content: "Plan a trip"), ChatMessage(role: .assistant, content: "")]),
+            Conversation(title: "Thinking", messages: [ChatMessage(role: .user, content: "Why?"), ChatMessage(role: .assistant, content: "", reasoning: "Working")]),
+        ])
+        let vm = CloudlessViewModel(store: store)
+        XCTAssertEqual(vm.conversations.first { $0.title == "Trip" }?.messages.map(\.role), [.user])
+        // A reply that only got as far as thinking is kept.
+        XCTAssertEqual(vm.conversations.first { $0.title == "Thinking" }?.messages.map(\.role), [.user, .assistant])
+    }
+
+    func testThinkingOnlyReplyOffersRegenerateButNotCopy() {
+        let thinkingOnly = ReplyActions(content: "", reasoning: "Working", isLastAssistant: true, isStreaming: false)
+        XCTAssertTrue(thinkingOnly.regenerate)
+        XCTAssertFalse(thinkingOnly.copy)
+        XCTAssertTrue(thinkingOnly.any)
+
+        let answered = ReplyActions(content: "Hi", reasoning: "", isLastAssistant: true, isStreaming: false)
+        XCTAssertTrue(answered.copy)
+        XCTAssertTrue(answered.regenerate)
+        let earlier = ReplyActions(content: "Hi", reasoning: "", isLastAssistant: false, isStreaming: false)
+        XCTAssertTrue(earlier.copy)
+        XCTAssertFalse(earlier.regenerate)
+
+        // Nothing is offered while a reply is still arriving, or for a reply with nothing in it.
+        XCTAssertFalse(ReplyActions(content: "Hi", reasoning: "Working", isLastAssistant: true, isStreaming: true).any)
+        XCTAssertFalse(ReplyActions(content: "", reasoning: "", isLastAssistant: true, isStreaming: false).any)
+    }
+
     func testChatStoreRemovesStalePartialDownloadsOnStartup() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-stale-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }

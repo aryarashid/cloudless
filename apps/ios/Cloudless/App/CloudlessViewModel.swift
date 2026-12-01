@@ -54,7 +54,15 @@ public final class CloudlessViewModel {
         self.settings = loadedSettings
         self.hardware = DeviceHardwareInfo.current()
         self.storageUsage = store.storageUsage(limitGB: loadedSettings.storageLimitGB)
-        self.conversations = store.loadConversations().sorted { $0.updatedAt > $1.updatedAt }
+        // A reply the app was closed on before its first word is saved empty. Drop it so it is
+        // not shown, counted or sent back to the model.
+        self.conversations = store.loadConversations()
+            .map { conversation in
+                var cleaned = conversation
+                cleaned.messages.removeAll { $0.role == .assistant && $0.content.isEmpty && $0.reasoning.isEmpty }
+                return cleaned
+            }
+            .sorted { $0.updatedAt > $1.updatedAt }
         self.activeConversationID = conversations.first?.id
         refreshInstalledModels()
     }
