@@ -1,10 +1,11 @@
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HardwareProfile, ImageModelState, ModelState } from "@cloudless/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudlessPaths, IImageRuntime, IModelManager } from "../engineTypes.js";
+import { getMlxRepoForModel, getMmprojLocalFileName, MODEL_CATALOG } from "../models/catalog.js";
 import {
   detectImageIntent,
   IMAGE_MODEL_CATALOG,
@@ -473,6 +474,115 @@ describe("StorageManager", () => {
     const huge = await manager.ensureSpaceForDownload(1024 ** 5 * 50);
     expect(huge.ok).toBe(false);
     expect(huge.message).toMatch(/needs/);
+  });
+
+  it("keeps installed models when removing them would still leave a download over the limit", async () => {
+    const paths = await tempPaths();
+    const active = join(paths.modelsDir, "active.gguf");
+    const idle = join(paths.modelsDir, "idle.gguf");
+    await writeFile(active, Buffer.alloc(1024));
+    await writeFile(idle, Buffer.alloc(1024));
+    const models = new FakeModelManager([chatModel("active", active, { isActive: true }), chatModel("idle", idle)]);
+    const manager = new StorageManager(paths, hardware(16), { modelManager: models as unknown as IModelManager });
+    await manager.initialize();
+    // A 4 KB limit with 2 KB in use. Removing the idle 1 KB model cannot make room for 1 MB.
+    const refused = await manager.ensureSpaceForDownload(1024 ** 2, { budgetGB: 4096 / 1024 ** 3, autoCleanupEnabled: true });
+    expect(refused.ok).toBe(false);
+    expect(refused.message).toMatch(/storage limit/);
+    expect(models.deleted).toEqual([]);
+  });
+
+  it.each([
+    // Removing the idle model lowers the Automatic limit from 30 GB to 24 GB, so 20 GB kept + 5 GB still does not fit.
+    [5, false, []],
+    // 20 GB kept + 3 GB fits under 24 GB, so the idle model goes and the download is let in.
+    [3, true, ["idle"]],
+  ])("under the Automatic limit a %i GB download removes a model only when that makes it fit", async (requestGB, ok, deleted) => {
+    const paths = await tempPaths();
+    const sizes: Record<string, number> = { active: 20 * GB, idle: 8 * GB };
+    const files: Record<string, string> = {};
+    for (const [id, bytes] of Object.entries(sizes)) {
+      files[id] = join(paths.modelsDir, `${id}.gguf`);
+      // Sparse: the file reports its full size without using disk space.
+      const handle = await open(files[id]!, "w");
+      await handle.truncate(bytes);
+      await handle.close();
+    }
+    const models = new FakeModelManager([chatModel("active", files.active!, { isActive: true }), chatModel("idle", files.idle!)]);
+    const manager = new StorageManager(paths, hardware(16), { modelManager: models as unknown as IModelManager });
+    await manager.initialize();
+    const base = await manager.getSummary();
+    // 8 GB free to begin with. A removed model's bytes return to free space, and the Automatic limit follows both.
+    const spy = vi.spyOn(manager, "getSummary").mockImplementation(async () => {
+      const used = models.getInstalledModels().reduce((total, model) => total + sizes[model.definition.id]!, 0);
+      const free = 8 * GB + (28 * GB - used);
+      const budgetGB = smartBudgetGB(free / GB, used / GB);
+      return { ...base, totalUsedBytes: used, freeDiskBytes: free, budgetGB, budgetBytes: budgetGB * GB };
+    });
+    try {
+      const result = await manager.ensureSpaceForDownload(requestGB * GB, { autoCleanupEnabled: true });
+      expect(result.ok).toBe(ok);
+      expect(models.deleted).toEqual(deleted);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps installed models when the disk would still be too full for the download", async () => {
+    const paths = await tempPaths();
+    const active = join(paths.modelsDir, "active.gguf");
+    const idle = join(paths.modelsDir, "idle.gguf");
+    await writeFile(active, Buffer.alloc(1024 ** 2));
+    await writeFile(idle, Buffer.alloc(1024 ** 2));
+    const models = new FakeModelManager([chatModel("active", active, { isActive: true }), chatModel("idle", idle)]);
+    const manager = new StorageManager(paths, hardware(16), { modelManager: models as unknown as IModelManager });
+    await manager.initialize();
+    await manager.runHygiene();
+    const { totalUsedBytes, freeDiskBytes } = await manager.getSummary();
+    expect(freeDiskBytes).toBeGreaterThan(2 * GB);
+    // The download would leave 1 GB free, not the 4 GB kept for the system, whichever models go.
+    const request = freeDiskBytes - GB;
+    // Half a megabyte over the limit, so removing the idle 1 MB model would satisfy the limit alone.
+    const budgetGB = (totalUsedBytes + request - 512 * 1024) / GB;
+    const refused = await manager.ensureSpaceForDownload(request, { budgetGB, autoCleanupEnabled: true });
+    expect(refused.ok).toBe(false);
+    expect(refused.message).toMatch(/kept free for your system/);
+    expect(models.deleted).toEqual([]);
+  });
+
+  it("counts a model's vision projector and MLX copy as space its removal frees", async () => {
+    const paths = await tempPaths();
+    const definition = MODEL_CATALOG.find((model) => model.mmproj && getMlxRepoForModel(model.id))!;
+    const active = join(paths.modelsDir, "active.gguf");
+    const weights = join(paths.modelsDir, definition.hfFile);
+    const projector = join(paths.modelsDir, getMmprojLocalFileName(definition)!);
+    const mlxRepoDir = join(paths.dataDir, "mlx-cache", "hub", `models--${getMlxRepoForModel(definition.id)!.replace(/\//g, "--")}`);
+    await mkdir(join(mlxRepoDir, "blobs"), { recursive: true });
+    await writeFile(active, Buffer.alloc(1024));
+    await writeFile(weights, Buffer.alloc(1024));
+    await writeFile(projector, Buffer.alloc(2 * 1024));
+    await writeFile(join(mlxRepoDir, "blobs", "weights"), Buffer.alloc(3 * 1024));
+    // Like the real model manager, deleting a model also removes its projector and MLX copy.
+    class WholeModelManager extends FakeModelManager {
+      override async deleteModel(id: string) {
+        await super.deleteModel(id);
+        await rm(projector, { force: true });
+        await rm(mlxRepoDir, { recursive: true, force: true });
+      }
+    }
+    const models = new WholeModelManager([
+      chatModel("active", active, { isActive: true }),
+      chatModel(definition.id, weights, { definition }),
+    ]);
+    const manager = new StorageManager(paths, hardware(16), { modelManager: models as unknown as IModelManager });
+    await manager.initialize();
+    await manager.runHygiene();
+    const { totalUsedBytes } = await manager.getSummary();
+    // 5 KB over the limit: more than the 1 KB weights or the 3 KB weights and projector, less than all 6 KB.
+    const budgetGB = (totalUsedBytes + 1024 ** 2 - 5 * 1024) / GB;
+    const approved = await manager.ensureSpaceForDownload(1024 ** 2, { budgetGB, autoCleanupEnabled: true });
+    expect(models.deleted).toEqual([definition.id]);
+    expect(approved.ok).toBe(true);
   });
 
   it("serializes concurrent download admissions so combined reservations cannot exceed the budget", async () => {

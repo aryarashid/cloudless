@@ -637,7 +637,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const evictedModelIds: string[] = [];
     if (aggressive && options.autoCleanupEnabled && options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB) {
       const before = await this.getSummary(options);
-      const reserveBytes = Math.max(0, (options as { reserveBytes?: number }).reserveBytes ?? 0);
+      let reserveBytes = Math.max(0, (options as { reserveBytes?: number }).reserveBytes ?? 0);
       let overBy = before.totalUsedBytes + reserveBytes - before.budgetBytes;
       if (overBy > 0) {
         const busy = new Set([
@@ -645,7 +645,14 @@ export class StorageManager extends EventEmitter implements IStorageManager {
           ...(this.modelManager.getBusyModelIds?.() ?? []),
         ]);
         const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
-        for (const candidate of await this.evictionCandidates(protectedIds)) {
+        const candidates = await this.evictionCandidates(protectedIds);
+        if (reserveBytes > 0 && !(await this.evictionMakesRoom(candidates, before, reserveBytes, options.budgetGB))) {
+          // The download cannot fit even with every candidate gone, so no model is removed for it.
+          // Usage that is over the limit on its own is still brought back under it.
+          reserveBytes = 0;
+          overBy = before.totalUsedBytes - before.budgetBytes;
+        }
+        for (const candidate of candidates) {
           if (overBy <= 0) break;
           try {
             if (candidate.kind === "chat_model") {
@@ -686,6 +693,40 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const summary = await this.getSummary(options);
     this.emit("storage_update", summary);
     return { freedBytes, removedFiles, evictedModelIds, summary };
+  }
+
+  /**
+   * Whether removing every candidate would let a download of `reserveBytes` in:
+   * under the storage limit as it will stand afterwards, with the system's free
+   * space kept. The Automatic limit follows free space and usage, so it drops
+   * when models are removed.
+   */
+  private async evictionMakesRoom(
+    candidates: ReadonlyArray<{ id: string; kind: "chat_model" | "image_model"; bytes: number }>,
+    before: StorageSummary,
+    reserveBytes: number,
+    budgetGB: number | undefined,
+  ): Promise<boolean> {
+    let evictable = 0;
+    for (const candidate of candidates) {
+      evictable += candidate.bytes;
+      if (candidate.kind !== "chat_model") continue;
+      // Deleting a chat model also removes its vision projector and its cached MLX copy.
+      const definition = this.modelManager.getModel(candidate.id)?.definition;
+      const mmprojFile = definition ? getMmprojLocalFileName(definition) : null;
+      if (mmprojFile) evictable += await sizeOf(path.join(this.paths.modelsDir, mmprojFile));
+      const mlxRepo = getMlxRepoForModel(candidate.id);
+      if (mlxRepo) {
+        const mlxRepoDir = path.join(this.paths.dataDir, "mlx-cache", "hub", `models--${mlxRepo.replace(/\//g, "--")}`);
+        evictable += sum(await listFiles(mlxRepoDir, 8));
+      }
+    }
+    const usedAfter = Math.max(0, before.totalUsedBytes - evictable);
+    const freeAfter = before.freeDiskBytes + evictable;
+    const limitAfter =
+      budgetGB && budgetGB > 0 ? before.budgetBytes : Math.round(smartBudgetGB(freeAfter / GB, usedAfter / GB) * GB);
+    const diskFits = before.freeDiskBytes <= 0 || freeAfter >= reserveBytes + SYSTEM_HEADROOM_BYTES;
+    return diskFits && usedAfter + reserveBytes <= limitAfter;
   }
 
   /** Installed models that may be evicted, least recently used first. */
