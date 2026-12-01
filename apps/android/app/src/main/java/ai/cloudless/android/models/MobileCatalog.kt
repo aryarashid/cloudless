@@ -261,7 +261,13 @@ data class Conversation(
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
-data class CloudlessChartSeries(val name: String, val values: List<Double>)
+data class CloudlessChartSeries(val name: String, val values: List<Double>) {
+    fun tableValue(index: Int): String {
+        val value = values.getOrNull(index)?.takeIf { it.isFinite() } ?: return "–"
+        return value.toString().removeSuffix(".0")
+    }
+}
+
 data class CloudlessChartMetric(val label: String, val value: String, val delta: String?)
 
 data class CloudlessChartSpec(
@@ -284,7 +290,7 @@ sealed class MessageSegment {
 object CloudlessChartParser {
     private val trailingCommaRegex = Regex(""",\s*([}\]])""")
 
-    fun splitSegments(text: String): List<MessageSegment> {
+    fun splitSegments(text: String, isStreaming: Boolean = false): List<MessageSegment> {
         val fence = "```cloudless-chart"
         if (!text.contains(fence)) {
             return if (text.isBlank()) emptyList() else listOf(MessageSegment.Markdown(text))
@@ -299,7 +305,7 @@ object CloudlessChartParser {
             val bodyStart = start + fence.length
             val end = text.indexOf("```", bodyStart)
             if (end < 0) {
-                out.add(MessageSegment.ChartBuilding)
+                out.add(if (isStreaming) MessageSegment.ChartBuilding else MessageSegment.Markdown(text.substring(start)))
                 cursor = text.length
                 break
             }
@@ -347,7 +353,11 @@ object CloudlessChartParser {
                     val name = item.optString("name", "Series ${i + 1}")
                     val vals = mutableListOf<Double>()
                     item.optJSONArray("values")?.let { vArr ->
-                        for (j in 0 until vArr.length()) vals.add(vArr.optDouble(j, 0.0))
+                        for (j in 0 until vArr.length()) {
+                            val value = vArr.optDouble(j)
+                            if (!value.isFinite()) return null
+                            vals.add(value)
+                        }
                     }
                     series.add(CloudlessChartSeries(name, vals))
                 }

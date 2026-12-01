@@ -128,6 +128,16 @@ describe("parseChartSpec: well-formed charts", () => {
     ]);
   });
 
+  it("dates comparisons using the observations available for each series", () => {
+    const spec = must(JSON.stringify({
+      type: "comparison", labels: ["Jan", "Feb", "Mar", "Apr"],
+      series: [{ name: "A", values: [null, 2, 3, null] }, { name: "B", values: [null, 4] }],
+    }));
+    expect(spec.metrics.map(metric => [metric.delta, metric.note])).toEqual([
+      ["+50%", "Feb to Mar"], ["", "Feb"],
+    ]);
+  });
+
   it("turns series into comparison cards when no cards were written", () => {
     const spec = must(
       `{"type":"kpi","yLabel":"GW","labels":["2010","2024"],"series":[{"name":"Solar","values":[40,1800]},{"name":"Wind","values":[200,1000]}]}`,
@@ -279,7 +289,9 @@ describe("helpers", () => {
   it("formats figures plainly", () => {
     expect(formatValue(1800)).toBe("1,800");
     expect(formatValue(0.5)).toBe("0.5");
-    expect(formatValue(-1234.567)).toBe("−1,235");
+    expect(formatValue(-1234.567)).toBe("−1,234.567");
+    expect(formatValue(0.0000004)).toBe("4e-7");
+    expect(formatValue(1.23456789e21)).toBe("1.23456789e+21");
     expect(formatValue(null)).toBe("–");
     expect(formatCompact(999)).toBe("999");
     expect(formatCompact(12_000)).toBe("12K");

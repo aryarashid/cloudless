@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -153,6 +154,23 @@ class CloudlessAndroidTest {
         val partial = ThinkParser.parse("<think>Working")
         assertEquals("Working", partial.reasoning)
         assertTrue(partial.isThinking)
+    }
+
+    @Test
+    fun unfinishedChartOnlyShowsProgressWhileStreaming() {
+        val block = "```cloudless-chart\n{"
+        assertEquals(listOf(MessageSegment.ChartBuilding), CloudlessChartParser.splitSegments(block, isStreaming = true))
+        assertEquals(listOf(MessageSegment.Markdown(block)), CloudlessChartParser.splitSegments(block))
+    }
+
+    @Test
+    fun chartTableKeepsPrecisionAndDistinguishesMissingFromZero() {
+        val raw = """{"title":"A","series":[{"name":"A","values":[1234.567,0]}]}"""
+        val series = CloudlessChartParser.parseSpec(raw)!!.series.single()
+        assertEquals("1234.567", series.tableValue(0))
+        assertEquals("0", series.tableValue(1))
+        assertEquals("–", series.tableValue(2))
+        assertNull(CloudlessChartParser.parseSpec(raw.replace("1234.567", "null")))
     }
 
     @Test

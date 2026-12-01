@@ -80,6 +80,19 @@ final class CloudlessTests: XCTestCase {
         XCTAssertTrue(streaming.isThinking)
     }
 
+    func testUnfinishedChartOnlyShowsProgressWhileStreaming() {
+        let block = "```cloudless-chart\n{"
+        XCTAssertEqual(CloudlessChartParser.splitSegments(block, isStreaming: true), [.chartBuilding])
+        XCTAssertEqual(CloudlessChartParser.splitSegments(block), [.markdown(block)])
+    }
+
+    func testChartTableKeepsPrecisionAndDistinguishesMissingFromZero() {
+        let series = CloudlessChartSeries(name: "A", values: [1234.567, 0])
+        XCTAssertEqual(series.tableValue(at: 0), "1234.567")
+        XCTAssertEqual(series.tableValue(at: 1), "0")
+        XCTAssertEqual(series.tableValue(at: 2), "–")
+    }
+
     func testChartParserRepairsTrailingCommasAndSplitsSegments() {
         let reply = """
         Here is the quarterly trend:

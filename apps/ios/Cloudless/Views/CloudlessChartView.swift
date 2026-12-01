@@ -199,8 +199,7 @@ public struct CloudlessChartView: View {
                     Text(label).font(.caption).foregroundStyle(CloudlessTheme.inkPrimary)
                     Spacer()
                     ForEach(allSeries, id: \.name) { s in
-                        let val = idx < s.values.count ? s.values[idx] : 0
-                        Text(formatNumber(val))
+                        Text(s.tableValue(at: idx))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(CloudlessTheme.inkPrimary)
                             .frame(minWidth: 56, alignment: .trailing)
@@ -212,13 +211,5 @@ public struct CloudlessChartView: View {
                 }
             }
         }
-    }
-
-    private func formatNumber(_ value: Double) -> String {
-        guard value.isFinite else { return "n/a" }
-        if value.rounded() == value && abs(value) < 1e15 {
-            return String(format: "%.0f", value)
-        }
-        return String(format: "%.1f", value)
     }
 }
