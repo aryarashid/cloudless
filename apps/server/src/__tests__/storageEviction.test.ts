@@ -8,7 +8,8 @@ import type { CloudlessPaths, IModelManager } from "../engineTypes.js";
 import { smartBudgetGB, StorageManager } from "../storage/storageManager.js";
 
 // The disk is faked, so each case states exactly how much is free and gets it back when a model is removed.
-const disk = vi.hoisted(() => ({ freeBytes: 0 }));
+// With `heldBySnapshot` a removed model gives nothing back, as when a local snapshot still holds its blocks.
+const disk = vi.hoisted(() => ({ freeBytes: 0, heldBySnapshot: false }));
 vi.mock("../hardware/profiler.js", async (original) => ({
   ...(await original<typeof import("../hardware/profiler.js")>()),
   getFreeDiskBytes: async () => disk.freeBytes,
@@ -41,7 +42,7 @@ class FakeModelManager extends EventEmitter {
     model.status = "not_installed";
     model.localPath = null;
     this.deleted.push(id);
-    disk.freeBytes += this.sizes[id]!;
+    if (!disk.heldBySnapshot) disk.freeBytes += this.sizes[id]!;
   }
 }
 
@@ -81,6 +82,7 @@ async function fixture(sizesGB: Record<string, number>, activeId: string, freeGB
     });
   }
   disk.freeBytes = freeGB * GB;
+  disk.heldBySnapshot = false;
   const models = new FakeModelManager(states, sizes);
   const manager = new StorageManager(paths, { totalMemoryGB: 16 } as HardwareProfile, { modelManager: models as unknown as IModelManager });
   await manager.initialize();
@@ -103,6 +105,18 @@ describe("making room for a download", () => {
     expect(result.ok).toBe(false);
     expect(result.message).toMatch(/kept free for your system/);
     expect(models.deleted).toEqual([]);
+  });
+
+  it("removes only the models needed on paper when a delete does not raise the measured free space", async () => {
+    // 10 GB in use under a 12.5 GB limit, 6 GB free, 3 GB download. A local snapshot still holds the deleted blocks.
+    const { manager, models } = await fixture({ idle1: 2, idle2: 2, idle3: 2, active: 4 }, "active", 6);
+    disk.heldBySnapshot = true;
+    const result = await manager.ensureSpaceForDownload(3 * GB, { budgetGB: 12.5, autoCleanupEnabled: true });
+    // Removing idle1 should leave 8 GB free. The disk still reports 6 GB, so the download is refused,
+    // but following that figure would take idle2 and idle3 too and refuse it all the same.
+    expect(result.ok).toBe(false);
+    expect(result.message).toMatch(/only 6\.0 GB is available/);
+    expect(models.deleted).toEqual(["idle1"]);
   });
 
   it("does not remove models for disk room when nothing is being downloaded", async () => {

@@ -656,6 +656,10 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         const diskShortBy = (freeBytes: number) =>
           reserveBytes > 0 && freeBytes > 0 ? reserveBytes + SYSTEM_HEADROOM_BYTES - freeBytes : 0;
         let diskShort = diskShortBy(before.freeDiskBytes);
+        // Free space as it should stand: what was free plus what the removed models held. The measured
+        // figure can stay put after a delete (a local snapshot still holds the blocks). Following it alone
+        // would remove every idle model for a download that is then refused anyway.
+        let freeOnPaper = before.freeDiskBytes;
         for (const candidate of candidates) {
           if (overBy <= 0 && diskShort <= 0) break;
           try {
@@ -683,9 +687,11 @@ export class StorageManager extends EventEmitter implements IStorageManager {
             const afterDelete = await this.getSummary(options);
             const actualDelta = Math.max(candidate.bytes, before.totalUsedBytes - afterDelete.totalUsedBytes);
             freedBytes += actualDelta;
+            // Unknown free space (0) stays unknown, so it never drives a removal.
+            if (freeOnPaper > 0) freeOnPaper += actualDelta;
             before.totalUsedBytes = afterDelete.totalUsedBytes;
             overBy = afterDelete.totalUsedBytes + reserveBytes - afterDelete.budgetBytes;
-            diskShort = diskShortBy(afterDelete.freeDiskBytes);
+            diskShort = Math.min(diskShortBy(afterDelete.freeDiskBytes), diskShortBy(freeOnPaper));
           } catch {
             // keep going with the next candidate
           }
