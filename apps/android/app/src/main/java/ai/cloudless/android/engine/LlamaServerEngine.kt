@@ -29,10 +29,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class InferenceTurn(val role: String, val content: String)
 
-private const val MAX_REPLY_TOKENS = 1024
+/** Room kept free in the context for the reply when older turns are trimmed. */
+private const val REPLY_TOKEN_RESERVE = 1024
 
 internal fun clipInferenceTurns(turns: List<InferenceTurn>, contextTokens: Int): List<InferenceTurn> {
-    val characterBudget = (contextTokens - MAX_REPLY_TOKENS).coerceAtLeast(0).toLong() * 3
+    val characterBudget = (contextTokens - REPLY_TOKEN_RESERVE).coerceAtLeast(0).toLong() * 3
     val lastUserIndex = turns.indexOfLast { it.role == "user" }
     var characterCount = turns.sumOf { it.content.length.toLong() }
     // Preserve instructions and the current question, even if those alone exceed the estimate.
@@ -293,7 +294,6 @@ class LlamaServerEngine(
             .put("model", modelId)
             .put("stream", true)
             .put("temperature", 0.65)
-            .put("max_tokens", MAX_REPLY_TOKENS)
             .put("messages", messages)
             .put("chat_template_kwargs", JSONObject().put("enable_thinking", enableThinking))
         val bodyBytes = payload.toString().toByteArray(Charsets.UTF_8)

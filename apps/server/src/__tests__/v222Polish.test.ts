@@ -71,6 +71,9 @@ describe("secret redaction (v2.2.2)", () => {
       `API_TOKEN=ENV-${token}`,
       `API_TOKEN=process.env-${token}`,
       "PIN_PASSWORD=482913370245",
+      "ADMIN_PASSWORD=482913370245",
+      "ACCOUNT_TOKEN=482913370245",
+      "WINDOWS_PASSWORD=482913370245",
     ]) {
       const out = redactSecrets(text);
       expect(out.redactedCount, text).toBe(1);

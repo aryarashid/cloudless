@@ -40,8 +40,11 @@ const ENV_READ = new RegExp(String.raw`^(?:process\.env|import\.meta\.env|os\.en
 const WHOLE_CALL = new RegExp(`^(${DOTTED})\\(([^()]*)\\)$`);
 /** One whole lookup by a quoted name: `config["API_TOKEN"]`. */
 const WHOLE_LOOKUP = new RegExp(String.raw`^${DOTTED}\[["'][^"'\]]*["']\]$`);
-/** Names whose value is a size, a count or a time, where a long number is not a secret. */
-const NUMERIC_SETTING = /(?:MAX|MIN|LIMIT|COUNT|TTL|TIMEOUT|EXPIR|SIZE|LENGTH|BUDGET|TOKENS|WINDOW|RETRIES)/;
+/**
+ * Names whose value is a size, a count or a time, where a long number is not a secret. Whole
+ * words only, so `ADMIN_PASSWORD` and `ACCOUNT_TOKEN` are not taken for `MIN` and `COUNT`.
+ */
+const NUMERIC_SETTING = /(?:^|_)(?:MAX|MIN|LIMIT|COUNT|TTL|TIMEOUT|EXPIR[A-Z]*|SIZE|LENGTH|BUDGET|TOKENS|WINDOW|RETRIES)(?:_|$)/;
 
 /**
  * True when the unquoted right-hand side of `SECRET_NAME = ...` is plainly not a secret. Redacting
@@ -53,7 +56,7 @@ const NUMERIC_SETTING = /(?:MAX|MIN|LIMIT|COUNT|TTL|TIMEOUT|EXPIR|SIZE|LENGTH|BU
  */
 function looksLikeCodeOrSetting(name: string, value: string): boolean {
   const text = value.trim().replace(/[;,]$/, "");
-  if (/^[\d_.]+$/.test(text)) return NUMERIC_SETTING.test(name);
+  if (/^[\d_.]+$/.test(text)) return NUMERIC_SETTING.test(name.trim());
   if (ENV_READ.test(text)) return true;
   const call = WHOLE_CALL.exec(text);
   // A bare `word(x)` could be a password. A dotted name, or a quoted argument, makes it code.
