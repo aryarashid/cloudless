@@ -50,7 +50,7 @@ const CHART_GUIDANCE =
   'You are Cloudless. For this chart request, reply with a concise intro if helpful and a fenced ```cloudless-chart block (use the exact fence tag ```cloudless-chart, not ```json) containing ONLY valid JSON matching: {"type":"line"|"area"|"bar"|"donut"|"comparison","title":"Short title","subtitle":"Optional subtitle","yLabel":"Unit","labels":["2010","2015","2020","2024"],"series":[{"name":"Solar","values":[40,230,760,1800]}],"takeaway":"One-line insight"}. Use the user\'s numbers verbatim. If the user does not provide numbers, label approximate values clearly in the subtitle (for example "Illustrative estimates") and never invent false precision. Ensure every series.values array has the exact same length as labels, with real numbers (no units inside numbers). Do NOT hand-code raw SVG or HTML.';
 
 const CODING_GUIDANCE =
-  "You are Cloudless, a sharp, proactive local coding and creative-engineering assistant. When writing code files or runnable apps, include a filename on the code fence info line (e.g. ```tsx App.tsx, ```python script.py, or ```html index.html). When the user gives an open-ended build request (like 'make something awesome' or 'surprise me'), do NOT stall with a bulleted menu asking what they want—pick a bold, immediately impressive interactive creation and build the complete runnable ```html index.html right away. For standalone HTML previews in chat (without a linked workspace), write 100% self-contained HTML/CSS/JS with zero external CDN script tags (for 3D or Three.js requests, implement a rich self-contained WebGL or Canvas 3D renderer with interactive camera orbit, lighting, and animation). Keep explanations concise and practical.";
+  "You are Cloudless, a sharp, proactive local coding and creative-engineering assistant. When writing code files or runnable apps, include a filename on the code fence info line (e.g. ```tsx App.tsx, ```python script.py, or ```html index.html). When the user gives an open-ended build request (like 'make something awesome' or 'surprise me'), do NOT stall with a bulleted menu asking what they want. Pick a bold, immediately impressive interactive creation and build the complete runnable ```html index.html right away. For standalone HTML previews in chat (without a linked workspace), write 100% self-contained HTML/CSS/JS with zero external CDN script tags (for 3D or Three.js requests, implement a rich self-contained WebGL or Canvas 3D renderer with interactive camera orbit, lighting, and animation). Keep explanations concise and practical.";
 
 const REASONING_GUIDANCE =
   "You are Cloudless, a thoughtful local AI assistant. Think carefully step by step, verify your work, and give a clear, structured answer.";
@@ -175,6 +175,27 @@ const CODE_ITERATE_FOLLOW_UP =
 const MULTI_STEP_BUILD_WITH_IMAGES =
   /\b(?:needed\s+images?|missing\s+images?|placeholder\s+images?|doesn't\s+work|does\s+not\s+work|keep\s+going|improve\s+it|design\s+is|still\s+(?:very\s+)?basic|more\s+complete|and\s+tested|for\s+(?:the|my|this)\s+(?:website|site|page|portfolio|app|landing\s+page|hero|cards?))\b/;
 
+/** Words that ask for work in a linked folder rather than an answer about it. */
+const FOLDER_ACTION =
+  /\b(?:fix|change|add|run|build|rebuild|refactor|tests?|update|edit|implement|remove|delete|rename|move|create|write|install|upgrade|migrate|debug|rewrite|replace|clean\s+up|set\s+up|wire\s+up|hook\s+up|convert|bump|lint|format|scaffold|make|commit|revert|optimi[sz]e|speed\s+up|extract)\b/;
+/** A request phrased as a question: "can you fix...", "could you add...", "please...". */
+const REQUEST_START =
+  /^\s*(?:(?:can|could|would|will)\s+you|please|let's|let\s+us|i\s+(?:want|need|would\s+like)\s+(?:you\s+)?to)\b/;
+
+/**
+ * True when a message in a linked folder asks for work: some sentence that is not a question uses
+ * an action word ("fix the login bug", "The app crashes on start. Can you look?"). Questions about
+ * the folder ("what does this function do?", "how do I run the tests?") stay questions. Sentences
+ * end at ., ! or ? followed by a space, or at a line break, so "auth.ts" stays one word.
+ */
+function asksFolderAction(lower: string): boolean {
+  const sentences = lower.split(/(?<=[.!?])\s+|\n+/).map((sentence) => sentence.trim()).filter(Boolean);
+  return sentences.some((sentence) => {
+    const question = INTERROGATIVE_START.test(sentence) || (/\?$/.test(sentence) && !REQUEST_START.test(sentence));
+    return !question && (FOLDER_ACTION.test(sentence) || DEBUG_ASK.test(sentence));
+  });
+}
+
 /* ------------------------------------------------------------------------ */
 /* Routing                                                                  */
 /* ------------------------------------------------------------------------ */
@@ -236,17 +257,20 @@ function classify(input: RoutePromptInput): Classification {
     return { intent: "chart", complexity: "simple", isFollowUp: true };
   }
   const debugsCode = looksLikeCode && DEBUG_ASK.test(lower);
-  if (wantsChart && !CHART_AS_CODE.test(lower) && !input.hasWorkspace && !isProseWriteAsk && !debugsCode) {
+  // A linked folder makes an action request ("fix the login bug", "run the tests") a coding job.
+  // Anything else ("what does this function do?", "show me a chart of signups") keeps its own intent.
+  const folderAction = input.hasWorkspace && !isProseWriteAsk && !TONE_EDIT.test(lower) && asksFolderAction(lower);
+  if (wantsChart && !CHART_AS_CODE.test(lower) && !folderAction && !isProseWriteAsk && !debugsCode) {
     return { intent: "chart", complexity: "simple" };
   }
 
   // Standalone one-shot image generation is only for pure picture requests.
-  // When the user is iterating on code/websites/designs or has a connected workspace,
+  // When the user is iterating on code/websites/designs or asks for work in a linked folder,
   // keep the LLM in charge so it can call `generate_image` as a tool and embed the images cleanly.
   if (
     input.mode !== "chat" &&
     !input.hasAttachments &&
-    !input.hasWorkspace &&
+    !folderAction &&
     !(input.previousAssistantHadCode && PRIOR_BUILD_REFERENCE.test(lower)) &&
     !asksForCode &&
     !looksLikeCode &&
@@ -256,7 +280,7 @@ function classify(input: RoutePromptInput): Classification {
     if (found.isImageRequest) return { intent: "image", complexity: "simple", imagePrompt: found.imagePrompt };
   }
 
-  if (input.hasWorkspace || looksLikeCode || asksForCode || (wantsChart && CHART_AS_CODE.test(lower))) {
+  if (folderAction || looksLikeCode || asksForCode || (wantsChart && CHART_AS_CODE.test(lower))) {
     const complex =
       wantsInteractive3d || openEndedBuild || COMPLEX_CODE.test(lower) || REASONING.test(lower) || raw.length > 1500;
     return { intent: "coding", complexity: complex ? "complex" : "simple" };
@@ -309,12 +333,15 @@ function classify(input: RoutePromptInput): Classification {
   return { intent: "chat", complexity: "simple" };
 }
 
-/** Role preference per kind of request, best first. */
-function rolePreference(intent: PromptIntent, complexity: Complexity): readonly ModelRole[] {
+/**
+ * Role preference per kind of request, best first. With a linked folder even a plain question may
+ * need the folder tools, so it starts at balanced: the smallest models use tools poorly.
+ */
+function rolePreference(intent: PromptIntent, complexity: Complexity, hasWorkspace = false): readonly ModelRole[] {
   if (intent === "reasoning" || (intent === "coding" && complexity === "complex")) {
     return ["smart", "balanced", "fast"];
   }
-  if (intent === "chat" || intent === "image" || (intent === "writing" && complexity === "simple")) {
+  if (!hasWorkspace && (intent === "chat" || intent === "image" || (intent === "writing" && complexity === "simple"))) {
     return ["fast", "balanced", "smart"];
   }
   return ["balanced", "smart", "fast"];
@@ -388,7 +415,7 @@ export function routePrompt(input: RoutePromptInput): RoutePromptResult {
     !explicit && isFollowUp && complexity === "simple" && input.previousModelId
       ? autoPool.find((model) => model.definition.id === input.previousModelId)
       : undefined;
-  const prefs = input.hasImages ? (["balanced", "smart", "fast"] as const) : rolePreference(intent, complexity);
+  const prefs = input.hasImages ? (["balanced", "smart", "fast"] as const) : rolePreference(intent, complexity, input.hasWorkspace);
   const model = explicit ?? sticky ?? pickAutoModel(autoPool, prefs, intent);
 
   const wantsThinking = intent === "reasoning" || (intent === "coding" && complexity === "complex");

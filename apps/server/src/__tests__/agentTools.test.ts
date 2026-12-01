@@ -451,7 +451,7 @@ describe("agentTools & promptRouter multi-step awareness", () => {
 
   it("describes tool calls safely when arguments are null, arrays, or scalars", () => {
     for (const raw of ["null", "[]", "5", '"text"', "{bad"]) {
-      expect(describeToolCall({ id: "1", name: "web_fetch", arguments: raw })).toEqual({ label: "Reading webpage" });
+      expect(describeToolCall({ id: "1", name: "web_fetch", arguments: raw })).toEqual({ label: "Reading a web page" });
     }
     expect(describeToolCall({ id: "1", name: "workspace_run_command", arguments: '{"command":"npm test"}' }).detail).toBe("npm test");
   });
