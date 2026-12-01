@@ -223,6 +223,9 @@ async function downscaleOversizedImage(file: Blob): Promise<{ bytes: Uint8Array;
     canvas.height = height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
+    // A JPEG cannot be see-through. Left unpainted, those areas would come out black.
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, width, height);
     ctx.drawImage(bitmap, 0, 0, width, height);
     for (const quality of [0.86, 0.72]) {
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));

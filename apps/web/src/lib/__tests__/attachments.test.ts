@@ -348,17 +348,27 @@ describe("pictures that would be unsafe to open", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   /** Stands in for the browser's decoder and canvas, and counts what is handed to them. */
-  function stubDecoder() {
+  function stubDecoder(painted: string[] = []) {
     const decode = vi.fn(async () => ({ width: 3000, height: 2000, close: () => undefined }));
     const shrunk = new Blob([new Uint8Array(jpeg(1600, 1067))], { type: "image/jpeg" });
     vi.stubGlobal("createImageBitmap", decode);
     vi.stubGlobal("document", {
-      createElement: () => ({
-        width: 0,
-        height: 0,
-        getContext: () => ({ drawImage: () => undefined }),
-        toBlob: (done: (blob: Blob) => void) => done(shrunk),
-      }),
+      createElement: () => {
+        // A new canvas is see-through and fills in black, as in a browser.
+        const context = {
+          fillStyle: "#000000",
+          fillRect(x: number, y: number, width: number, height: number) {
+            painted.push(`fill ${this.fillStyle} ${x},${y} ${width}x${height}`);
+          },
+          drawImage: () => void painted.push("draw"),
+        };
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => context,
+          toBlob: (done: (blob: Blob) => void) => done(shrunk),
+        };
+      },
     });
     return decode;
   }
@@ -435,6 +445,20 @@ describe("pictures that would be unsafe to open", () => {
       ["retina.png", "image/jpeg", jpeg(1600, 1067).length],
       ["panorama.jpg", "image/jpeg", jpeg(1600, 1067).length],
     ]);
+  });
+
+  it("paints white behind a see-through picture before shrinking it to a JPEG", async () => {
+    // A JPEG cannot be see-through, and a canvas left unpainted turns those areas black.
+    const painted: string[] = [];
+    stubDecoder(painted);
+    const { attachments, problems } = await readAttachments(
+      [file("diagram.png", "image/png", png(3000, 2000), MAX_IMAGE_BYTES + 1)],
+      [],
+      { extract: never },
+    );
+    expect(problems).toEqual([]);
+    expect(attachments[0]).toMatchObject({ name: "diagram.png", mimeType: "image/jpeg" });
+    expect(painted).toEqual(["fill #fff 0,0 1600x1067", "draw"]);
   });
 });
 
