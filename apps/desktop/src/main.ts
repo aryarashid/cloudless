@@ -9,6 +9,7 @@ import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless/shared";
+import { externalUrl } from "./externalUrl";
 import { createKeepAwake } from "./keepAwake";
 import { startPreviewBridge } from "./previewBridge";
 
@@ -423,15 +424,6 @@ function authorized(event: IpcMainInvokeEvent): void {
   }
 }
 
-function externalUrl(value: unknown): URL {
-  if (typeof value !== "string") throw new Error("Expected a URL.");
-  const url = new URL(value);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
-    throw new Error("Only HTTP or HTTPS links can be opened.");
-  }
-  return url;
-}
-
 async function fetchLocal(route: string): Promise<Response> {
   if (!serverUrl) throw new Error("The local server is not running.");
   const headers: Record<string, string> = apiToken ? { "X-Cloudless-Token": apiToken } : {};
@@ -635,7 +627,7 @@ async function createWindow(): Promise<BrowserWindow> {
     try {
       void shell.openExternal(externalUrl(url).href).catch(() => {});
     } catch {
-      // Ignore non-web links.
+      // Ignore links that are not web or email links.
     }
   };
   target.webContents.setWindowOpenHandler(({ url }) => {
