@@ -3737,6 +3737,15 @@ function denied(label: string): ToolExecutionOutcome {
   };
 }
 
+/**
+ * A path argument as the workspace routes expect it: no leading `./`, no doubled slash and no
+ * trailing slash. Nothing else changes, so `..`, `.git`, backslashes and absolute paths are still
+ * refused by the routes.
+ */
+function cleanRelPath(value: string): string {
+  return value.trim().replace(/^(?:\.\/+)+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
+}
+
 export async function executeAgentTool(
   call: ToolCallRecord,
   ctx: ToolExecutionContext,
@@ -4134,7 +4143,7 @@ async function executeAgentToolInner(
 
       case "workspace_list_files": {
         const root = workspace();
-        const sub = str("path").trim().replace(/^\.\/+/, "").replace(/\/+$/, "");
+        const sub = cleanRelPath(str("path"));
         const depth = num("depth");
         const listing = await listWorkspaceFiles(root.path, {
           ...(sub && sub !== "." ? { path: sub } : {}),
@@ -4162,7 +4171,7 @@ async function executeAgentToolInner(
       }
 
       case "workspace_read_file": {
-        const rel = str("path").trim();
+        const rel = cleanRelPath(str("path"));
         if (!rel) throw new Error("path is required.");
         const root = workspace();
         const file = await readWorkspaceFile(root.path, rel);
@@ -4206,7 +4215,7 @@ async function executeAgentToolInner(
         if (!query.trim()) throw new Error("query is required.");
         if (query.length > MAX_SEARCH_QUERY_CHARS) throw new Error(`query must be at most ${MAX_SEARCH_QUERY_CHARS} characters.`);
         const maxResults = Math.min(200, Math.max(1, Math.floor(num("maxResults") ?? 40)));
-        const scope = str("path").trim().replace(/^\.\/+/, "").replace(/\/+$/, "");
+        const scope = cleanRelPath(str("path"));
         const root = workspace();
         const deadline = Date.now() + SEARCH_BUDGET_MS;
         const matcher = buildMatcher(query, args.regex === true, deadline);
@@ -4271,7 +4280,7 @@ async function executeAgentToolInner(
       }
 
       case "workspace_edit_file": {
-        const rel = str("path").trim();
+        const rel = cleanRelPath(str("path"));
         const find = typeof args.find === "string" ? args.find.replace(/\r\n/g, "\n") : "";
         const replace = typeof args.replace === "string" ? args.replace.replace(/\r\n/g, "\n") : null;
         if (!rel) throw new Error("path is required.");
@@ -4322,7 +4331,7 @@ async function executeAgentToolInner(
       }
 
       case "workspace_write_file": {
-        const rel = str("path").trim();
+        const rel = cleanRelPath(str("path"));
         const content = typeof args.content === "string" ? args.content : null;
         if (!rel || content === null) throw new Error("path and content are required.");
         const bytes = Buffer.byteLength(content, "utf8");

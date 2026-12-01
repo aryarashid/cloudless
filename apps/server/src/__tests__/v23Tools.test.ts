@@ -611,6 +611,37 @@ describe("workspace reading tools", () => {
     expect(capped.json.endLine).toBe(400);
   });
 
+  it("reads, edits and writes a file named with ./, a doubled slash or a trailing slash", async () => {
+    const dir = makeTmpDir();
+    writeFiles(dir, { "src/a.ts": "one\n", ".git/config": "[core]\n" });
+    const ctx = contextFor(dir);
+    for (const rel of ["./src/a.ts", "src//a.ts", "src/a.ts/", " .//src/a.ts "]) {
+      const read = await runTool(ctx, "workspace_read_file", { path: rel });
+      expect(read.json.ok, rel).toBe(true);
+      expect(read.json.path, rel).toBe("src/a.ts");
+    }
+    const edited = await runTool(ctx, "workspace_edit_file", { path: "./src/a.ts", find: "one", replace: "two" });
+    expect(edited.json.ok).toBe(true);
+    expect(edited.json.path).toBe("src/a.ts");
+    expect(ctx.prompts.at(-1)).toMatchObject({ label: "Edit src/a.ts" });
+    expect(readFileSync(path.join(dir, "src/a.ts"), "utf8")).toBe("two\n");
+    const written = await runTool(ctx, "workspace_write_file", { path: "./src//b.ts", content: "new\n" });
+    expect(written.json).toMatchObject({ ok: true, path: "src/b.ts", created: true });
+    expect(readFileSync(path.join(dir, "src/b.ts"), "utf8")).toBe("new\n");
+    // List and search clean the path the same way.
+    expect((await runTool(ctx, "workspace_list_files", { path: ".//src//" })).json.entries).toEqual(["src/a.ts", "src/b.ts"]);
+    expect((await runTool(ctx, "workspace_search", { query: "two", path: "./src//a.ts" })).json.matches).toEqual(["src/a.ts:1: two"]);
+    // Paths that leave the folder or reach into .git stay refused.
+    for (const rel of ["../x", "./../x", "src/../../x", ".git/config", "./.git/config", "/etc/hosts", "//etc/hosts", "src\\a.ts"]) {
+      const read = await runTool(ctx, "workspace_read_file", { path: rel });
+      expect(read.json.ok, rel).toBe(false);
+      expect(String(read.json.error), rel).toMatch(/relative file path inside the workspace/);
+      const write = await runTool(ctx, "workspace_write_file", { path: rel, content: "x\n" });
+      expect(write.json.ok, rel).toBe(false);
+    }
+    expect(existsSync(path.join(dir, "..", "x"))).toBe(false);
+  });
+
   it("lists files with how many more there are", async () => {
     const dir = makeTmpDir();
     writeFiles(dir, { "a.ts": "a", "src/b.ts": "b", "node_modules/c/index.js": "c" });
