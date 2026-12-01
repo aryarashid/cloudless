@@ -456,4 +456,27 @@ class CloudlessAndroidTest {
         assertEquals("", bucket.load("conv-a"))
         assertEquals("Hello B", bucket.load("conv-b"))
     }
+
+    @Test
+    fun regenerateAndStarterPromptsKeepTheTextTypedInTheComposer() {
+        val bucket = DraftBucket()
+        bucket.save("conv-a", "follow-up")
+        // Regenerate sends the earlier question, so the unsent follow-up stays.
+        assertEquals("follow-up", composerTextAfterSend(bucket, "conv-a", "conv-a", "follow-up", overrideText = "Earlier question"))
+        assertEquals("follow-up", bucket.load("conv-a"))
+
+        // A starter prompt opens a new chat, and the typed text moves with it.
+        bucket.save(null, "half a thought")
+        assertEquals("half a thought", composerTextAfterSend(bucket, null, "conv-b", "half a thought", overrideText = "Starter prompt"))
+        assertEquals("", bucket.load(null))
+        assertEquals("half a thought", bucket.load("conv-b"))
+
+        // Sending the composer's own text clears it, as before.
+        assertEquals("", composerTextAfterSend(bucket, "conv-a", "conv-a", "follow-up", overrideText = null))
+        assertEquals("", bucket.load("conv-a"))
+        bucket.save(null, "First message")
+        assertEquals("", composerTextAfterSend(bucket, null, "conv-c", "First message", overrideText = null))
+        assertEquals("", bucket.load(null))
+        assertEquals("", bucket.load("conv-c"))
+    }
 }
