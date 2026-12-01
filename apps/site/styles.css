@@ -4,7 +4,7 @@
 :root {
   color-scheme: light;
   --bg: #FFFFFF;
-  /* One quiet ground, Recessed Chrome from the brief. The stage, the band, code and the quiet button all use it. */
+  /* Recessed Chrome from the brief. Stages, the closing band, code and the quiet buttons use it. */
   --surface: #F5F5F7;
   --surface-hover: #EBEBEE;
   --ink: #111214;
@@ -15,11 +15,25 @@
   --focus: #184687;
   --select: rgba(24, 70, 135, 0.18);
   --brass: #C6811E;
-  --btn-bg: #111214;
-  --btn-bg-hover: #2C2E34;
+  --sage: #247254;
+  /* Clear Sky Blue, the app's own Allow button. Used for the download action only. */
+  --btn-bg: #184687;
+  --btn-bg-hover: #10356A;
   --btn-ink: #FFFFFF;
+  /* Image outline from the brief, drawn over the edge of every window. */
   --ring: rgba(0, 0, 0, 0.1);
-  --lift: 0 1px 2px rgba(0, 0, 0, 0.04), 0 18px 44px rgba(17, 18, 20, 0.06);
+  --edge: rgba(255, 255, 255, 0);
+  --lift: 0 1px 1px rgba(17, 18, 20, 0.04), 0 8px 20px -6px rgba(17, 18, 20, 0.05), 0 32px 72px -20px rgba(17, 18, 20, 0.06);
+  /* Sky: the morning above the first window and the last band. Text never sits on it. */
+  --sky: linear-gradient(180deg, #DCE5F2 0%, #E8EDF5 46%, #F5F5F7 100%);
+  --glow: radial-gradient(70% 42% at 50% 100%, rgba(198, 129, 30, 0.07), rgba(198, 129, 30, 0) 100%);
+  --band-sky: linear-gradient(180deg, #D3DEEF 0%, #E2E9F4 62%, #ECEFF5 100%);
+  --band-glow: radial-gradient(34% 70% at 50% 100%, rgba(198, 129, 30, 0.12), rgba(198, 129, 30, 0) 100%);
+  /* Feature stages: light from above, so the floor sits a little deeper. */
+  --overhead: linear-gradient(180deg, rgba(17, 18, 20, 0) 45%, rgba(17, 18, 20, 0.025) 100%);
+  --bar-fast: #B9C7DB;
+  --bar-balanced: #7088AB;
+  --bar-smart: #184687;
   --sun: 0;
   --moon: 1;
 
@@ -27,11 +41,20 @@
   --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 
+  /* Type scale. Display sizes step by about 1.5, text sizes by about 1.125. */
+  --t-hero: clamp(2.5rem, 1.45rem + 3.9vw, 4.5rem);
+  --t-h2: clamp(1.875rem, 1.35rem + 1.9vw, 2.75rem);
+  --t-h3: clamp(1.1875rem, 1.12rem + 0.25vw, 1.3125rem);
+  --t-lead: clamp(1.125rem, 1.06rem + 0.25vw, 1.25rem);
+  --t-body: clamp(1rem, 0.96rem + 0.15vw, 1.0625rem);
+  --t-small: 0.9375rem;
+  --t-label: 0.8125rem;
+
   --gutter: clamp(20px, 4.5vw, 64px);
   --stage-pad: clamp(20px, 4.5vw, 64px);
   --col-gap: clamp(24px, 4.5vw, 64px);
-  --sec-top: clamp(64px, 8.9vw, 128px);
-  --sec-bottom: clamp(64px, 6.7vw, 96px);
+  --sec-gap: clamp(64px, 9vw, 128px);
+  --head-gap: clamp(48px, 7.8vw, 112px);
   --measure: 31em;
 
   --r-stage: 28px;
@@ -55,11 +78,21 @@
     --focus: #5E9CF0;
     --select: rgba(94, 156, 240, 0.32);
     --brass: #E0A347;
-    --btn-bg: #F2F2F4;
-    --btn-bg-hover: #FFFFFF;
-    --btn-ink: #141416;
+    --sage: #52A885;
+    --btn-bg: #5E9CF0;
+    --btn-bg-hover: #7DB0F3;
+    --btn-ink: #0E0E10;
     --ring: rgba(255, 255, 255, 0.1);
-    --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 18px 44px rgba(0, 0, 0, 0.06);
+    --edge: rgba(255, 255, 255, 0.07);
+    --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 64px -16px rgba(0, 0, 0, 0.06);
+    --sky: linear-gradient(180deg, #151A25 0%, #181A21 50%, #1B1B1E 100%);
+    --glow: radial-gradient(70% 42% at 50% 100%, rgba(224, 163, 71, 0.09), rgba(224, 163, 71, 0) 100%);
+    --band-sky: linear-gradient(180deg, #131824 0%, #181B23 62%, #1E1F24 100%);
+    --band-glow: radial-gradient(34% 70% at 50% 100%, rgba(224, 163, 71, 0.16), rgba(224, 163, 71, 0) 100%);
+    --overhead: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 55%);
+    --bar-fast: #2F4566;
+    --bar-balanced: #4672AF;
+    --bar-smart: #5E9CF0;
     --sun: 1;
     --moon: 0;
   }
@@ -78,11 +111,21 @@
   --focus: #5E9CF0;
   --select: rgba(94, 156, 240, 0.32);
   --brass: #E0A347;
-  --btn-bg: #F2F2F4;
-  --btn-bg-hover: #FFFFFF;
-  --btn-ink: #141416;
+  --sage: #52A885;
+  --btn-bg: #5E9CF0;
+  --btn-bg-hover: #7DB0F3;
+  --btn-ink: #0E0E10;
   --ring: rgba(255, 255, 255, 0.1);
-  --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 18px 44px rgba(0, 0, 0, 0.06);
+  --edge: rgba(255, 255, 255, 0.07);
+  --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 64px -16px rgba(0, 0, 0, 0.06);
+  --sky: linear-gradient(180deg, #151A25 0%, #181A21 50%, #1B1B1E 100%);
+  --glow: radial-gradient(70% 42% at 50% 100%, rgba(224, 163, 71, 0.09), rgba(224, 163, 71, 0) 100%);
+  --band-sky: linear-gradient(180deg, #131824 0%, #181B23 62%, #1E1F24 100%);
+  --band-glow: radial-gradient(34% 70% at 50% 100%, rgba(224, 163, 71, 0.16), rgba(224, 163, 71, 0) 100%);
+  --overhead: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 55%);
+  --bar-fast: #2F4566;
+  --bar-balanced: #4672AF;
+  --bar-smart: #5E9CF0;
   --sun: 1;
   --moon: 0;
 }
@@ -110,7 +153,7 @@ body {
   background: var(--bg);
   color: var(--ink);
   font-family: var(--sans);
-  font-size: clamp(1rem, 0.95rem + 0.2vw, 1.0625rem);
+  font-size: var(--t-body);
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -135,12 +178,26 @@ ul {
   list-style: none;
 }
 
+/* Display sizes are set at 500, so large type stays calm. Headings at text size go to 600. */
 h1,
 h2,
 h3 {
   font-family: var(--display);
   font-weight: 500;
   text-wrap: balance;
+}
+
+h2 {
+  font-size: var(--t-h2);
+  line-height: 1.08;
+  letter-spacing: -0.024em;
+}
+
+h3 {
+  font-size: var(--t-h3);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.012em;
 }
 
 p,
@@ -179,7 +236,7 @@ pre {
   padding: 16px;
   border-radius: var(--r-control);
   background: var(--surface);
-  font-size: 0.8125rem;
+  font-size: var(--t-label);
   line-height: 1.6;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -260,13 +317,17 @@ pre code {
   top: 12px;
 }
 
-/* Masthead */
+/* Masthead. With scripts on, its rule appears once the page has scrolled under it. */
 .masthead {
   position: sticky;
   top: 0;
   z-index: 10;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
+}
+
+.js .masthead:not(.is-scrolled) {
+  border-bottom-color: transparent;
 }
 
 @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
@@ -313,7 +374,7 @@ pre code {
   padding: 8px 12px;
   border-radius: var(--r-control);
   color: var(--ink-2);
-  font-size: 0.9375rem;
+  font-size: var(--t-small);
   text-decoration: none;
 }
 
@@ -373,7 +434,7 @@ pre code {
   justify-content: center;
   gap: 8px;
   height: 48px;
-  padding: 0 24px 0 16px;
+  padding: 0 24px 0 18px;
   border-radius: var(--r-control);
   background: var(--btn-bg);
   color: var(--btn-ink);
@@ -416,7 +477,7 @@ pre code {
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px 24px;
+  gap: 12px 28px;
 }
 
 /* The label names the visitor's platform. It is set once, before it is shown, so nothing visible changes width. */
@@ -427,8 +488,8 @@ pre code {
 
 /* Hero */
 .hero {
-  padding-top: clamp(40px, 4.45vw, 64px);
-  padding-bottom: var(--sec-bottom);
+  padding-top: clamp(48px, 7.2vw, 104px);
+  padding-bottom: var(--sec-gap);
 }
 
 .hero-copy {
@@ -436,21 +497,21 @@ pre code {
 }
 
 .hero h1 {
-  font-size: clamp(2.5rem, 1.6rem + 3.9vw, 4.5rem);
-  line-height: 1.04;
-  letter-spacing: -0.03em;
+  font-size: var(--t-hero);
+  line-height: 1.02;
+  letter-spacing: -0.028em;
 }
 
 .hero-sub {
-  max-width: 44rem;
-  margin: clamp(16px, 2vw, 24px) auto 0;
+  max-width: 40rem;
+  margin: clamp(18px, 2vw, 28px) auto 0;
   color: var(--ink-2);
-  font-size: clamp(1.125rem, 1.05rem + 0.3vw, 1.25rem);
+  font-size: var(--t-lead);
   line-height: 1.5;
 }
 
 .hero .actions {
-  margin-top: clamp(24px, 2.3vw, 32px);
+  margin-top: clamp(28px, 2.8vw, 40px);
 }
 
 .hero-note {
@@ -473,7 +534,7 @@ pre code {
 
 .stage-note {
   max-width: 44rem;
-  margin: 24px auto 0;
+  margin: 20px auto 0;
   color: var(--ink-2);
   font-size: 0.875rem;
   line-height: 1.5;
@@ -485,18 +546,32 @@ pre code {
   overflow: hidden;
   padding: var(--stage-pad) var(--stage-pad) 0;
   border-radius: var(--r-stage);
-  background: var(--surface);
+  background: var(--overhead), var(--surface);
 }
 
-.hero .stage {
-  margin-top: clamp(40px, 4.45vw, 64px);
+/* The first stage is a clear sky with a little sun low on the horizon. */
+.stage--sky {
+  margin-top: clamp(48px, 5vw, 72px);
+  background: var(--glow), var(--sky);
 }
 
 .window,
 .panel {
+  position: relative;
   overflow: hidden;
   background: var(--bg);
-  box-shadow: 0 0 0 1px var(--ring), var(--lift);
+  box-shadow: var(--lift);
+}
+
+/* The outline sits over the picture's edge, with a lit top edge in Twilight. */
+.window::after,
+.panel:not(.panel--card)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--ring), inset 0 1px 0 var(--edge);
+  pointer-events: none;
 }
 
 /* A window stands on the stage floor and runs off it. */
@@ -517,15 +592,6 @@ pre code {
 .still--memory-chat { aspect-ratio: 780 / 968; }
 .still--memory-dialog { aspect-ratio: 1500 / 1212; }
 
-/* Two panels float on the stage, centred on each other. At 1440 and wider each approval card is 542 px, its real size. */
-.stage--float {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  align-items: center;
-  gap: clamp(24px, 6.94vw, 100px);
-  padding-bottom: var(--stage-pad);
-}
-
 .panel {
   border-radius: var(--r-window);
 }
@@ -534,6 +600,16 @@ pre code {
 .panel--card {
   border-radius: var(--r-control);
   background: none;
+  box-shadow: 0 0 0 1px var(--ring), var(--lift);
+}
+
+/* Two panels float on the stage, centred on each other. */
+.stage--float {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(24px, 6.94vw, 100px);
+  padding-bottom: var(--stage-pad);
 }
 
 /* A chat in a narrow window beside the Memory page, each at its real size: 390 and 750 px wide. */
@@ -542,21 +618,40 @@ pre code {
   gap: clamp(24px, 3.06vw, 44px);
 }
 
-/* Sections */
+/* The two approval cards, one above the other. At 1440 and wider each is 542 px, its real size. */
+.stage--cards {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 24px;
+  padding-bottom: var(--stage-pad);
+}
+
+.stage--cards .panel {
+  width: 100%;
+  max-width: 542px;
+}
+
+/* Sections. A chapter of facts opens with a rule across the page. */
 .section {
-  padding-top: var(--sec-top);
-  padding-bottom: var(--sec-bottom);
+  padding-bottom: var(--sec-gap);
+}
+
+.section > .wrap {
+  padding-top: var(--head-gap);
+  border-top: 1px solid var(--line);
 }
 
 /* A feature opens with its stage, which brings its own space above the picture. */
 .feature {
   padding-top: clamp(24px, 2.3vw, 32px);
-  padding-bottom: var(--sec-bottom);
+  padding-bottom: var(--sec-gap);
 }
 
 /* The page's one axis: the right column starts at the middle of the container. */
 .split,
-.rows > div {
+.side,
+.grid-list {
   display: grid;
   grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
   column-gap: var(--col-gap);
@@ -572,21 +667,12 @@ pre code {
 }
 
 .split-head h2,
-.band h2 {
-  font-size: clamp(1.75rem, 1.3rem + 1.7vw, 2.5rem);
-  line-height: 1.1;
-  letter-spacing: -0.025em;
-}
-
-.split-head h2 {
+.side-copy h2 {
   max-width: 13em;
 }
 
 .split-head h3 {
   max-width: 16em;
-  font-size: clamp(1.25rem, 1.15rem + 0.4vw, 1.5rem);
-  line-height: 1.2;
-  letter-spacing: -0.015em;
 }
 
 .split-body > p {
@@ -594,32 +680,52 @@ pre code {
   color: var(--ink-2);
 }
 
-.split-body > p + p,
-.split-body > pre + p {
+.split-body > p:first-child {
+  color: var(--ink);
+}
+
+.split-body > p + p {
   margin-top: 16px;
 }
 
+.lead,
 .split-body > .lead {
   color: var(--ink);
-  font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.125rem);
+  font-size: var(--t-lead);
   line-height: 1.5;
 }
 
 .aside {
   color: var(--ink-2);
-  font-size: 0.9375rem;
-}
-
-.rows + .aside {
-  margin-top: 16px;
+  font-size: var(--t-small);
 }
 
 .split--sub {
-  margin-top: clamp(64px, 6.7vw, 96px);
+  margin-top: var(--sec-gap);
 }
 
 .split--notes {
-  margin-top: 8px;
+  margin-top: clamp(32px, 3.4vw, 48px);
+}
+
+/* The one sentence a section leaves you with, under a short brass rule. */
+.takeaway {
+  max-width: 19em;
+  color: var(--ink);
+  font-family: var(--display);
+  font-size: var(--t-lead);
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+
+.takeaway::before {
+  content: "";
+  display: block;
+  width: 32px;
+  height: 2px;
+  margin-bottom: 16px;
+  background: var(--brass);
 }
 
 /* Hairline lists. The rules run the width of the column. The text keeps to a reading measure. */
@@ -627,7 +733,7 @@ pre code {
   margin-top: 24px;
   border-bottom: 1px solid var(--line);
   color: var(--ink-2);
-  font-size: 0.9375rem;
+  font-size: var(--t-small);
   line-height: 1.55;
 }
 
@@ -642,41 +748,246 @@ pre code {
 }
 
 .split--notes .facts li:first-child {
+  padding-top: 0;
   border-top: 0;
 }
 
-.rows {
-  margin-top: clamp(32px, 3.4vw, 48px);
+/* One chat, three states: a line the chat climbs along, left to right. */
+.ladder {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  margin-top: clamp(48px, 5vw, 72px);
+  border-top: 1px solid var(--line-strong);
   border-bottom: 1px solid var(--line);
 }
 
-.rows > div {
-  padding: 24px 0;
-  border-top: 1px solid var(--line);
+.rung {
+  position: relative;
+  padding: 40px 0 48px;
 }
 
-.rows dt {
-  font-weight: 500;
-}
-
-.rows dd {
-  max-width: var(--measure);
+.rung-dot {
+  position: absolute;
+  top: -6.5px;
+  left: 0;
   color: var(--ink-2);
 }
 
-.rows--tight {
-  margin-top: 24px;
-  font-size: 0.9375rem;
+.rung--start .rung-dot {
+  color: var(--brass);
+}
+
+.limit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 12px;
+  margin-top: 16px;
+}
+
+.limit-num {
+  font-family: var(--display);
+  font-size: clamp(3rem, 2.3rem + 2.2vw, 4.25rem);
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.limit-unit {
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+.rung-text {
+  max-width: 24em;
+  margin-top: 16px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
   line-height: 1.55;
 }
 
-.rows--tight > div {
-  grid-template-columns: minmax(0, 13rem) minmax(0, 1fr);
-  column-gap: 24px;
-  padding: 12px 0;
+.ladder-note {
+  max-width: 44em;
+  margin-top: 16px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
 }
 
-/* Tables: the first column ends on the page axis, so the second starts where the right column does. */
+/* Approvals: the words on the left, the two cards on the right. */
+.side {
+  align-items: start;
+}
+
+.side-copy {
+  padding-top: var(--stage-pad);
+}
+
+.side-copy .lead {
+  max-width: var(--measure);
+  margin-top: 24px;
+}
+
+.side-copy .facts {
+  margin-top: 32px;
+}
+
+/* Also in the app: two columns of short entries on the page axis. */
+.grid-list {
+  margin-top: clamp(40px, 4.45vw, 64px);
+}
+
+.grid-list > div {
+  padding: 28px 0 40px;
+  border-top: 1px solid var(--line);
+}
+
+.grid-list dt {
+  font-family: var(--display);
+  font-size: var(--t-h3);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.012em;
+}
+
+.grid-list dd {
+  max-width: 30em;
+  margin-top: 8px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.6;
+}
+
+/* Models: one row per amount of memory. */
+.tiers {
+  width: 100%;
+  margin-top: clamp(48px, 5vw, 72px);
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.tiers th,
+.tiers td {
+  padding: 28px 24px 28px 0;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+  font-weight: 400;
+}
+
+.tiers tr > :last-child {
+  padding-right: 0;
+}
+
+.tiers thead th {
+  padding-block: 0 16px;
+  border-top: 0;
+  vertical-align: bottom;
+}
+
+.tiers tbody tr:first-child > * {
+  border-top-color: var(--line-strong);
+}
+
+.tiers tbody tr:last-child > * {
+  border-bottom: 1px solid var(--line);
+}
+
+.tiers-mem {
+  width: 16%;
+}
+
+.tiers-total {
+  width: 24%;
+}
+
+.role {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--t-small);
+  font-weight: 600;
+}
+
+.key {
+  flex: none;
+}
+
+.key--fast { color: var(--bar-fast); }
+.key--balanced { color: var(--bar-balanced); }
+.key--smart { color: var(--bar-smart); }
+
+.role-for,
+.tiers-mem,
+.tiers-total {
+  color: var(--ink-2);
+  font-size: var(--t-label);
+  font-weight: 500;
+}
+
+.role-for {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
+}
+
+.mem {
+  display: block;
+  font-family: var(--display);
+  font-size: clamp(1.625rem, 1.4rem + 0.8vw, 2.125rem);
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+}
+
+.mem-up {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-2);
+  font-size: var(--t-label);
+}
+
+.model {
+  display: block;
+  line-height: 1.4;
+}
+
+.size {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: var(--t-label);
+}
+
+.total-num {
+  display: block;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+/* Each bar is drawn to scale against the largest set, 27.80 GiB, and split by model. */
+.bar {
+  display: flex;
+  gap: 2px;
+  width: var(--share);
+  height: 8px;
+  margin-top: 10px;
+  overflow: hidden;
+  border-radius: var(--r-chip);
+}
+
+.bar i {
+  flex: var(--part) 1 0%;
+  min-width: 2px;
+}
+
+.bar i:nth-child(1) { background: var(--bar-fast); }
+.bar i:nth-child(2) { background: var(--bar-balanced); }
+.bar i:nth-child(3) { background: var(--bar-smart); }
+
+/* Reference tables: the first column ends on the page axis, so the second starts where the right column does. */
 .table {
   width: 100%;
   margin-top: clamp(32px, 3.4vw, 48px);
@@ -702,7 +1013,8 @@ pre code {
   padding-block: 0 12px;
   border-top: 0;
   color: var(--ink-2);
-  font-size: 0.875rem;
+  font-size: var(--t-label);
+  font-weight: 500;
 }
 
 .table tbody th {
@@ -731,51 +1043,20 @@ pre code {
   white-space: nowrap;
 }
 
-.table--models td {
+.host {
   color: var(--ink);
-}
-
-.table--models th:first-child,
-.table--models th:nth-child(2) {
-  width: 25%;
-}
-
-.table--models th:nth-child(3) {
-  width: 22%;
-}
-
-.table--models th:nth-child(4) {
-  width: 18%;
-}
-
-.table--models .num {
-  color: var(--ink-2);
-}
-
-.table--downloads th:nth-child(2) {
-  width: 28%;
-}
-
-/* The 44 px link sits in the middle of a one-line row, so its label is on the same line as the row's text. */
-.table--downloads td:last-child {
-  padding-block: 8px;
-}
-
-.dl {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  color: var(--link);
-  font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 0.875em;
 }
 
 /* All 21 models */
 .more {
   margin-top: 8px;
   border-bottom: 1px solid var(--line);
+}
+
+.split--notes .more {
+  margin-top: 16px;
 }
 
 .more summary {
@@ -828,7 +1109,6 @@ pre code {
 
 .table--catalog thead th {
   padding-block: 8px;
-  font-size: 0.8125rem;
 }
 
 .table--catalog th:first-child {
@@ -851,65 +1131,255 @@ pre code {
   font-size: 0.875rem;
 }
 
-.verify {
-  padding: 8px 0 24px;
+/* Downloads: what each file needs, how it is signed, and the file itself. */
+.downloads {
+  width: 100%;
+  margin-top: clamp(40px, 4.45vw, 64px);
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: left;
 }
 
-.verify p {
-  max-width: 36em;
+.downloads th,
+.downloads td {
+  padding: 14px 24px 14px 0;
+  border-top: 1px solid var(--line);
+  vertical-align: middle;
+  font-weight: 400;
+}
+
+.downloads tr > :last-child {
+  padding-right: 0;
+}
+
+.downloads thead th {
+  padding-block: 0 12px;
+  border-top: 0;
   color: var(--ink-2);
-  font-size: 0.9375rem;
+  font-size: var(--t-label);
+  font-weight: 500;
+}
+
+.downloads thead th:nth-child(1) { width: 20%; }
+.downloads thead th:nth-child(3) { width: 15rem; }
+.downloads thead th:nth-child(4) { width: 17.5rem; }
+
+.downloads tbody tr:first-child > * {
+  border-top-color: var(--line-strong);
+}
+
+.downloads tbody tr:last-child > * {
+  border-bottom: 1px solid var(--line);
+}
+
+.downloads tbody th {
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.arch {
+  display: block;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  font-weight: 400;
+}
+
+.req {
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.5;
+}
+
+.sign {
+  font-size: var(--t-small);
+  line-height: 1.5;
+}
+
+.sign-dot {
+  display: inline-block;
+  margin-right: 10px;
+  color: var(--ink-2);
+  vertical-align: 0;
+}
+
+.sign-dot--yes {
+  color: var(--sage);
+}
+
+.downloads .file {
+  text-align: right;
+}
+
+/* In the full table every button is the width of its column, so the icons line up. */
+.downloads .dl {
+  width: 100%;
+}
+
+.dl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px 0 14px;
+  border-radius: var(--r-control);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--t-small);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.dl .icon {
+  color: var(--ink-2);
+}
+
+/* Verification, in a disclosure as before, laid out as three steps once open. */
+.verify {
+  margin-top: 0;
+  border-top: 0;
+}
+
+.verify summary {
+  border-top: 0;
+}
+
+.verify-body {
+  padding: 8px 0 40px;
+}
+
+.verify-intro p {
+  max-width: 40em;
+  color: var(--ink-2);
+}
+
+.verify-intro p + p {
+  margin-top: 12px;
+}
+
+.verify-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  margin-top: 32px;
+}
+
+.step {
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.step p {
+  color: var(--ink-2);
+  font-size: var(--t-small);
   line-height: 1.55;
 }
 
-.verify p + p {
-  margin-top: 12px;
+/* The command and its Copy button, which appears once app.js knows the clipboard is there. */
+.cmd {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding-right: 6px;
+  border-radius: var(--r-control);
+  background: var(--surface);
 }
 
-.verify pre {
-  max-width: 33.75rem;
-  margin-top: 12px;
+.cmd pre {
+  flex: 1;
+  min-width: 0;
+  padding: 16px;
+  background: none;
 }
 
-.verify pre + p {
-  margin-top: 24px;
+.copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--bg);
+  color: var(--ink-2);
+  font: 500 0.875rem / 1 var(--sans);
+  cursor: pointer;
 }
 
-/* Closing band: the download action once more, on the same ground as the stages. */
-.band {
-  padding-top: clamp(24px, 2.3vw, 32px);
+.copy .icon {
+  stroke-width: 1.6;
 }
 
+.copy .icon-done,
+.copy.is-done .icon-copy {
+  display: none;
+}
+
+.copy.is-done .icon-done {
+  display: block;
+  color: var(--sage);
+}
+
+/* Closing band: the mark at the size of a landscape. A brass sun over one horizon, then the action. */
 .band-inner {
-  padding: clamp(64px, 6.7vw, 96px) var(--stage-pad);
+  overflow: hidden;
   border-radius: var(--r-stage);
   background: var(--surface);
   text-align: center;
 }
 
+.band-sky {
+  position: relative;
+  height: clamp(120px, 15vw, 216px);
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--band-glow), var(--band-sky);
+}
+
+.band-sun {
+  position: absolute;
+  left: 50%;
+  bottom: clamp(24px, 2.8vw, 40px);
+  width: clamp(36px, 3.4vw, 48px);
+  height: auto;
+  fill: var(--brass);
+  transform: translateX(-50%);
+}
+
+.band-ground {
+  padding: clamp(40px, 4.45vw, 64px) var(--stage-pad) clamp(56px, 6.1vw, 88px);
+}
+
+.band h2 {
+  font-size: clamp(2rem, 1.4rem + 2.3vw, 3.25rem);
+  line-height: 1.05;
+  letter-spacing: -0.032em;
+}
+
 .band p {
-  margin-top: 24px;
+  margin-top: 16px;
   color: var(--ink-2);
-  font-size: clamp(1.0625rem, 1rem + 0.3vw, 1.1875rem);
+  font-size: var(--t-lead);
   line-height: 1.5;
 }
 
 .band .actions {
-  margin-top: clamp(24px, 2.3vw, 32px);
+  margin-top: clamp(28px, 2.8vw, 40px);
 }
 
 /* Footer */
 .footer {
-  padding: clamp(64px, 6.7vw, 96px) 0 64px;
+  padding: var(--sec-gap) 0 64px;
   color: var(--ink-2);
-  font-size: 0.9375rem;
+  font-size: var(--t-small);
 }
 
 .footer-inner {
   display: grid;
   grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
   column-gap: var(--col-gap);
-  row-gap: 48px;
+  row-gap: 40px;
 }
 
 .footer-brand p {
@@ -925,9 +1395,14 @@ pre code {
 
 .footer-nav a {
   display: inline-block;
-  padding: 8px 0;
+  padding: 6px 0;
   color: var(--ink-2);
   text-decoration: none;
+}
+
+/* Product stills that load late fade in once, when app.js has seen them arrive. */
+.fade .still[loading="lazy"]:not(.is-in) {
+  opacity: 0;
 }
 
 /* Hover, only where a pointer can hover */
@@ -950,12 +1425,21 @@ pre code {
     background: var(--btn-bg-hover);
   }
 
-  .btn--quiet:hover {
+  .btn--quiet:hover,
+  .dl:hover {
     background: var(--surface-hover);
   }
 
+  .dl:hover .icon,
+  .copy:hover {
+    color: var(--ink);
+  }
+
+  .copy:hover {
+    border-color: var(--line-strong);
+  }
+
   .quiet:hover,
-  .dl:hover,
   .more summary:hover {
     text-decoration: underline;
     text-decoration-thickness: 1px;
@@ -969,18 +1453,33 @@ pre code {
     scroll-behavior: smooth;
   }
 
-  .btn {
+  .btn,
+  .dl {
     transition: background-color 150ms ease-out, transform 150ms ease-out;
   }
 
-  .btn:active {
-    transform: scale(0.96);
+  .btn:active,
+  .dl:active,
+  .copy:active {
+    transform: scale(0.97);
+  }
+
+  .masthead {
+    transition: border-color 200ms ease-out;
   }
 
   .nav a,
   .theme,
   .footer-nav a {
     transition: background-color 150ms ease-out, color 150ms ease-out;
+  }
+
+  .copy {
+    transition: color 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
+  }
+
+  .dl .icon {
+    transition: color 150ms ease-out;
   }
 
   .theme .icon {
@@ -991,6 +1490,10 @@ pre code {
   .more summary::after {
     transition: transform 150ms ease-out;
   }
+
+  .fade .still[loading="lazy"] {
+    transition: opacity 600ms cubic-bezier(0.2, 0, 0, 1);
+  }
 }
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
@@ -999,28 +1502,79 @@ pre code {
   }
 }
 
-/* Medium widths: the table columns stop following the axis so every cell keeps room. */
+/* Medium widths: table columns stop following the axis so every cell keeps room, and downloads become rows. */
 @media (max-width: 1150px) {
   .table th:first-child {
     width: 34%;
   }
 
-  .table--models th:first-child {
-    width: 22%;
+  .tiers-mem {
+    width: 14%;
   }
 
-  .table--models th:nth-child(2),
-  .table--models th:nth-child(3),
-  .table--models th:nth-child(4) {
-    width: 22%;
+  .tiers-total {
+    width: 20%;
   }
 
-  .table--downloads th:first-child {
-    width: 28%;
+  .downloads,
+  .downloads tbody,
+  .downloads tr,
+  .downloads th,
+  .downloads td {
+    display: block;
   }
 
-  .table--downloads th:nth-child(2) {
-    width: 40%;
+  .downloads thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .downloads tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 24px;
+    row-gap: 4px;
+    align-items: center;
+    padding: 18px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .downloads tbody tr:first-child {
+    border-top-color: var(--line-strong);
+  }
+
+  .downloads tbody tr:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .downloads tbody tr > *,
+  .downloads tbody tr:first-child > *,
+  .downloads tbody tr:last-child > * {
+    padding: 0;
+    border: 0;
+  }
+
+  .downloads tbody th,
+  .downloads .req,
+  .downloads .sign {
+    grid-column: 1;
+  }
+
+  .downloads .arch {
+    display: inline;
+    margin-left: 4px;
+  }
+
+  .downloads .file {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+  }
+
+  .downloads .dl {
+    width: 17.5rem;
   }
 }
 
@@ -1031,30 +1585,63 @@ pre code {
   }
 
   .split,
-  .rows > div,
+  .side,
+  .grid-list,
   .footer-inner {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .rows > div {
-    row-gap: 4px;
-  }
-
-  .rows--tight > div {
-    grid-template-columns: minmax(0, 13rem) minmax(0, 1fr);
-  }
-
-  .split-head[aria-hidden="true"] {
-    display: none;
-  }
-
   .split-head h2,
-  .split-head h3 {
+  .split-head h3,
+  .side-copy h2 {
     max-width: 18em;
   }
 
   .facts li {
     padding-right: 0;
+  }
+
+  .ladder {
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 0;
+  }
+
+  .rung:last-child {
+    padding-bottom: 24px;
+  }
+
+  .rung {
+    padding: 28px 0 32px 28px;
+    border-top: 1px solid var(--line-strong);
+  }
+
+  .rung-dot {
+    top: 32px;
+  }
+
+  .rung h3 {
+    line-height: 1.1;
+  }
+
+  .ladder-note {
+    margin-top: 0;
+  }
+
+  /* The cards come first, as every other stage does on a narrow page. */
+  .side {
+    row-gap: 32px;
+  }
+
+  .side .stage {
+    order: -1;
+  }
+
+  .side-copy {
+    padding-top: 0;
+  }
+
+  .grid-list > div:last-child {
+    padding-bottom: 8px;
   }
 
   /* The two panels stack, each at its own size. */
@@ -1075,20 +1662,115 @@ pre code {
     justify-self: center;
   }
 
-  .table--stack,
-  .table--stack tbody,
-  .table--stack tr,
-  .table--stack th,
-  .table--stack td {
+  .verify-steps {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 24px;
+    margin-top: 8px;
+  }
+
+  /* Models: one block per amount of memory, each model on its own line. */
+  .tiers,
+  .tiers tbody,
+  .tiers tr,
+  .tiers th,
+  .tiers td {
     display: block;
   }
 
+  .tiers thead,
   .table--stack thead {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+
+  .tiers tbody tr {
+    padding: 24px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .tiers tbody tr:first-child {
+    border-top-color: var(--line-strong);
+  }
+
+  .tiers tbody tr:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .tiers tbody tr > * {
+    padding: 0;
+    border: 0;
+  }
+
+  .tiers tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+
+  .tiers tbody th {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+
+  .tiers .mem-up {
+    margin-top: 0;
+  }
+
+  .tiers td[data-label] {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 10px;
+    padding: 5px 0 5px 6.5rem;
+  }
+
+  .tiers td[data-label]::before {
+    content: attr(data-label);
+    position: absolute;
+    left: 0;
+    color: var(--ink-2);
+    font-size: var(--t-small);
+  }
+
+  .tiers .model {
+    display: inline;
+  }
+
+  .tiers .size {
+    display: inline;
+    margin-top: 0;
+  }
+
+  .tiers .total {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-top: 12px;
+    padding-left: 6.5rem;
+  }
+
+  .tiers .bar {
+    flex: none;
+    width: calc(var(--share) * 0.6);
+    margin-top: 0;
+  }
+
+  .tiers .total-num {
+    flex: none;
+    color: var(--ink-2);
+    font-size: var(--t-small);
+  }
+
+  .table--stack,
+  .table--stack tbody,
+  .table--stack tr,
+  .table--stack th,
+  .table--stack td {
+    display: block;
   }
 
   .table--stack th:first-child,
@@ -1136,21 +1818,6 @@ pre code {
     left: 0;
     color: var(--ink-2);
   }
-
-  .table--downloads tbody td {
-    display: block;
-    padding: 0;
-    color: var(--ink-2);
-  }
-
-  .table--downloads tbody td::before {
-    content: none;
-  }
-
-  .table--downloads tbody td:last-child {
-    margin-top: 4px;
-    padding-block: 0;
-  }
 }
 
 /* Small screens: a narrow-window still, edge to edge */
@@ -1187,17 +1854,34 @@ pre code {
   }
 
   .stage,
-  .stage--float {
+  .stage--float,
+  .stage--cards {
     display: block;
     margin-inline: calc(var(--gutter) * -1);
     padding: 24px var(--gutter) 0;
     border-radius: 0;
   }
 
-  .stage--float .panel {
+  .stage--sky {
+    padding-top: 32px;
+  }
+
+  .stage--float .panel,
+  .stage--cards .panel {
+    max-width: none;
     margin-bottom: -1px;
     border-radius: var(--r-window) var(--r-window) 0 0;
     background: var(--bg);
+    box-shadow: var(--lift);
+  }
+
+  .stage--cards .panel::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--ring), inset 0 1px 0 var(--edge);
+    pointer-events: none;
   }
 
   .stage--memory .panel:first-child {
@@ -1214,10 +1898,16 @@ pre code {
     text-align: left;
   }
 
-  .band-inner {
+  .band .wrap {
     width: 100%;
-    padding-inline: var(--gutter);
+  }
+
+  .band-inner {
     border-radius: 0;
+  }
+
+  .band-ground {
+    padding-inline: var(--gutter);
   }
 
   .footer-nav {
@@ -1251,6 +1941,27 @@ pre code {
     padding-left: 8px;
     padding-right: 0;
   }
+
+  /* Each download button moves under its platform, so every one stays in view. */
+  .downloads tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .downloads .file {
+    grid-column: 1;
+    grid-row: auto;
+    margin-top: 10px;
+    text-align: left;
+  }
+
+  .downloads .dl {
+    width: auto;
+  }
+
+  .tiers td[data-label],
+  .tiers .total {
+    padding-left: 5.75rem;
+  }
 }
 
 @media (max-width: 480px) {
@@ -1273,10 +1984,5 @@ pre code {
 
   .hero-note .sep--tail {
     display: none;
-  }
-
-  .rows--tight > div {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 2px;
   }
 }

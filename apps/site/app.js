@@ -1,7 +1,8 @@
 "use strict";
 
-// Cloudless site script. It does three things: the theme toggle, the product stills that follow the theme,
-// and the download links filled from the latest GitHub release. The page works without it.
+// Cloudless site script. It runs the theme toggle and the product stills that follow it, fills the download
+// links from the latest GitHub release, and adds small touches: the top bar's rule on scroll, stills that fade
+// in as they arrive, and Copy buttons on the commands. The page works without it.
 
 const root = document.documentElement;
 const themeKey = "cloudless-site-theme";
@@ -196,5 +197,75 @@ function setupDownload() {
   });
 }
 
+// The top bar gains its rule once the page scrolls under it.
+function setupMasthead() {
+  const masthead = document.querySelector(".masthead");
+  if (!masthead) return;
+  let queued = false;
+  function update() {
+    queued = false;
+    masthead.classList.toggle("is-scrolled", window.scrollY > 4);
+  }
+  window.addEventListener("scroll", () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(update);
+  }, { passive: true });
+  update();
+}
+
+// Stills further down the page fade in once they have loaded. Any still that is already there stays as it is.
+function setupStills() {
+  for (const img of document.querySelectorAll('img.still[loading="lazy"]')) {
+    const show = () => img.classList.add("is-in");
+    if (img.complete && (img.naturalWidth > 0 || img.currentSrc)) {
+      show();
+      continue;
+    }
+    img.addEventListener("load", show, { once: true });
+    img.addEventListener("error", show, { once: true });
+  }
+  root.classList.add("fade");
+}
+
+// A Copy button on each command. It shows only where the browser lets the page write to the clipboard.
+function setupCopy() {
+  if (!navigator.clipboard?.writeText) return;
+  const status = document.querySelector("#copy-status");
+  for (const button of document.querySelectorAll(".cmd .copy")) {
+    const code = button.closest(".cmd")?.querySelector("code");
+    const label = button.querySelector(".copy-label");
+    if (!code || !label) continue;
+    const text = code.textContent.trim();
+    let timer = 0;
+    button.setAttribute("aria-label", `Copy ${text}`);
+    button.addEventListener("click", async () => {
+      clearTimeout(timer);
+      try {
+        await navigator.clipboard.writeText(text);
+        button.classList.add("is-done");
+        label.textContent = "Copied";
+        if (status) status.textContent = "Copied the command.";
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        if (status) status.textContent = "Could not copy. The command is selected, so copy it with the keyboard.";
+      }
+      timer = setTimeout(() => {
+        button.classList.remove("is-done");
+        label.textContent = "Copy";
+        if (status) status.textContent = "";
+      }, 2000);
+    });
+    button.hidden = false;
+  }
+}
+
 setupTheme();
 setupDownload();
+setupMasthead();
+setupStills();
+setupCopy();

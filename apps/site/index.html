@@ -51,6 +51,11 @@
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5.5-5.5L19 12l-5.5 5.5"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2m0 15v2M2.5 12h2m15 0h2M5.3 5.3l1.4 1.4m10.6 10.6 1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.6 8.6 0 0 1 9.8 3.5a8.6 8.6 0 1 0 10.7 10.7Z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-signed" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-unsigned" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
+    <symbol id="i-step" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" style="fill: var(--bg)" stroke="currentColor" stroke-width="1.5"/></symbol>
   </svg>
 
   <header class="masthead">
@@ -94,7 +99,7 @@
       </div>
 
       <div class="wrap">
-        <figure class="stage" id="interface">
+        <figure class="stage stage--sky" id="interface">
           <div class="window">
             <picture>
               <source data-dark="(max-width: 720px)" media="(max-width: 720px) and (prefers-color-scheme: dark)" srcset="./screenshots/narrow-hero-dark-780.webp" width="780" height="1150">
@@ -117,28 +122,37 @@
     </section>
 
     <section class="section states" aria-labelledby="states-title">
-      <div class="wrap split">
-        <div class="split-head">
-          <h2 id="states-title">One chat, three states</h2>
+      <div class="wrap">
+        <div class="split">
+          <div class="split-head">
+            <h2 id="states-title">One chat, three states</h2>
+          </div>
+          <div class="split-body">
+            <p class="lead">Cloudless starts as a plain chat. Ask for a page and it gains a live preview. Link a folder and it can read your code, change it, and run commands.</p>
+          </div>
         </div>
-        <div class="split-body">
-          <p class="lead">Cloudless starts as a plain chat. Ask for a page and it gains a live preview. Link a folder and it can read your code, change it, and run commands.</p>
-          <dl class="rows rows--tight">
-            <div>
-              <dt>Plain chat</dt>
-              <dd>Six tools, and up to 10 steps in a turn.</dd>
-            </div>
-            <div>
-              <dt>Making a page or app</dt>
-              <dd>Adds a live preview, a page checker, and a plan. Up to 16 steps.</dd>
-            </div>
-            <div>
-              <dt>Project</dt>
-              <dd>A linked folder adds seven folder tools. Up to 30 steps.</dd>
-            </div>
-          </dl>
-          <p class="aside">A turn that uses up its steps pauses, and Keep going carries on.</p>
-        </div>
+
+        <ul class="ladder">
+          <li class="rung rung--start">
+            <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-signed"/></svg>
+            <h3>Plain chat</h3>
+            <p class="limit"><span class="limit-num">10</span><span class="limit-unit">steps per turn, at most</span></p>
+            <p class="rung-text">Up to six tools: make an image, search the web, read a web page, remember, search past chats, and ask you a question.</p>
+          </li>
+          <li class="rung">
+            <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
+            <h3>Making a page or app</h3>
+            <p class="limit"><span class="limit-num">16</span><span class="limit-unit">steps per turn, at most</span></p>
+            <p class="rung-text">Adds a live preview, a page checker, and a plan. The chat moves here when you ask for code, or once it holds code.</p>
+          </li>
+          <li class="rung">
+            <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
+            <h3>Project</h3>
+            <p class="limit"><span class="limit-num">30</span><span class="limit-unit">steps per turn, at most</span></p>
+            <p class="rung-text">A linked folder adds seven folder tools: list files, read part of a file, search the folder, change exact lines, write a file, run a command, and read long output in pages.</p>
+          </li>
+        </ul>
+        <p class="ladder-note">A chat moves up when the task needs it and does not move back. A turn that uses up its steps pauses, and Keep going carries on.</p>
       </div>
     </section>
 
@@ -197,37 +211,33 @@
       </div>
     </section>
 
-    <section class="feature" id="approvals" aria-labelledby="approvals-title">
-      <div class="wrap">
-        <figure class="stage stage--float">
+    <section class="feature feature--side" id="approvals" aria-labelledby="approvals-title">
+      <div class="wrap side">
+        <div class="side-copy">
+          <h2 id="approvals-title">See the change before it happens</h2>
+          <p class="lead">Before Cloudless changes a file, a card shows the exact lines and waits for you. Before it runs a command, the card shows the whole command. Cards do not time out.</p>
+          <ul class="facts">
+            <li>On macOS and Linux a plain <code>ls</code>, <code>cat</code>, <code>head</code>, <code>tail</code>, <code>wc</code>, <code>grep</code>, or <code>pwd</code> inside the folder runs without asking. On Windows every command asks.</li>
+            <li>Always allow in this folder remembers one exact command for one folder.</li>
+            <li>Some commands never run, even with approval: <code>sudo</code>, <code>rm -rf /</code>, <code>mkfs</code>, <code>dd if=</code>, <code>shutdown</code>, <code>reboot</code>, <code>halt</code>, and <code>diskutil erase</code>.</li>
+          </ul>
+        </div>
+        <figure class="stage stage--cards">
           <div class="panel panel--card">
             <picture>
               <source data-dark="(max-width: 720px)" media="(max-width: 720px) and (prefers-color-scheme: dark)" srcset="./screenshots/narrow-approve-dark-780.webp" width="780" height="1180">
               <source media="(max-width: 720px)" srcset="./screenshots/narrow-approve-light-780.webp" width="780" height="1180">
-              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/approve-edit-dark-542.webp 542w, ./screenshots/approve-edit-dark-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 38vw, 542px" width="1084" height="830">
-              <img class="still still--approve-edit" src="./screenshots/approve-edit-light-1084.webp" srcset="./screenshots/approve-edit-light-542.webp 542w, ./screenshots/approve-edit-light-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 38vw, 542px" width="1084" height="830" loading="lazy" decoding="async" alt="An approval card that asks: Change 1 line in src/hours.js? It shows the line removed and the line added, above the buttons Allow, Allow for this chat, and Don't allow.">
+              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/approve-edit-dark-542.webp 542w, ./screenshots/approve-edit-dark-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 37vw, 542px" width="1084" height="830">
+              <img class="still still--approve-edit" src="./screenshots/approve-edit-light-1084.webp" srcset="./screenshots/approve-edit-light-542.webp 542w, ./screenshots/approve-edit-light-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 37vw, 542px" width="1084" height="830" loading="lazy" decoding="async" alt="An approval card that asks: Change 1 line in src/hours.js? It shows the line removed and the line added, above the buttons Allow, Allow for this chat, and Don't allow.">
             </picture>
           </div>
           <div class="panel panel--card wide-only">
             <picture>
-              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/approve-command-dark-542.webp 542w, ./screenshots/approve-command-dark-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 38vw, 542px" width="1084" height="372">
-              <img class="still still--approve-command" src="./screenshots/approve-command-light-1084.webp" srcset="./screenshots/approve-command-light-542.webp 542w, ./screenshots/approve-command-light-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 38vw, 542px" width="1084" height="372" loading="lazy" decoding="async" alt="An approval card that asks: Run a command? It shows the command npm test and the folder it runs in, above the buttons Allow, Always allow in this folder, and Don't allow.">
+              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/approve-command-dark-542.webp 542w, ./screenshots/approve-command-dark-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 37vw, 542px" width="1084" height="372">
+              <img class="still still--approve-command" src="./screenshots/approve-command-light-1084.webp" srcset="./screenshots/approve-command-light-542.webp 542w, ./screenshots/approve-command-light-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 37vw, 542px" width="1084" height="372" loading="lazy" decoding="async" alt="An approval card that asks: Run a command? It shows the command npm test and the folder it runs in, above the buttons Allow, Always allow in this folder, and Don't allow.">
             </picture>
           </div>
         </figure>
-        <div class="split caption">
-          <div class="split-head">
-            <h2 id="approvals-title">See the change before it happens</h2>
-          </div>
-          <div class="split-body">
-            <p class="lead">Before Cloudless changes a file, a card shows the exact lines and waits for you. Before it runs a command, the card shows the whole command. Cards do not time out.</p>
-            <ul class="facts">
-              <li>On macOS and Linux a plain <code>ls</code>, <code>cat</code>, <code>head</code>, <code>tail</code>, <code>wc</code>, <code>grep</code>, or <code>pwd</code> inside the folder runs without asking. On Windows every command asks.</li>
-              <li>Always allow in this folder remembers one exact command for one folder.</li>
-              <li>Some commands never run, even with approval: <code>sudo</code>, <code>rm -rf /</code>, <code>mkfs</code>, <code>dd if=</code>, <code>shutdown</code>, <code>reboot</code>, <code>halt</code>, and <code>diskutil erase</code>.</li>
-            </ul>
-          </div>
-        </div>
       </div>
     </section>
 
@@ -269,11 +279,10 @@
             <h2 id="more-title">Also in the app</h2>
           </div>
           <div class="split-body">
-            <p class="lead">Attach a photo or screenshot and <span class="nowrap">vision-capable</span> models read it on your machine. With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone button appears in the composer and a local Whisper model transcribes your voice. Link a folder and Cloudless can read files, run commands, and browse the web for you, asking before it changes a file or runs anything beyond a simple <span class="nowrap">read-only</span> command.</p>
-            <p class="aside">On Windows every command asks first, <span class="nowrap">read-only</span> ones included.</p>
+            <p>Attach a photo or screenshot and <span class="nowrap">vision-capable</span> models read it on your machine. With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone button appears in the composer and a local Whisper model transcribes your voice. Link a folder and Cloudless can read files, run commands, and browse the web for you, asking before it changes a file or runs anything beyond a simple <span class="nowrap">read-only</span> command.</p>
           </div>
         </div>
-        <dl class="rows">
+        <dl class="grid-list">
           <div>
             <dt>Charts</dt>
             <dd>Ask for a chart and Cloudless draws it in the chat: line, area, bar, donut, or comparison. Switch between the Chart, Table, and Data views, or use Download SVG.</dd>
@@ -310,58 +319,59 @@
           </div>
           <div class="split-body">
             <p class="lead">The first launch reads your memory, graphics hardware, and free disk space. It then downloads up to three of the 21 models in the catalog: Fast, Balanced, and Smart. Chat opens when the first one is ready.</p>
-            <p>With the picker on Auto, plain pattern rules route each message, with no extra model call: quick chat to Fast, writing and charts to Balanced, hard reasoning and complex code to Smart.</p>
+            <p>With the picker on Auto, plain pattern rules send each message to one of the three, with no extra model call. A model you pick by hand is always used.</p>
           </div>
         </div>
 
-        <table class="table table--stack table--models">
-          <caption class="sr-only">The three models set up for each amount of memory</caption>
+        <table class="tiers">
+          <caption class="sr-only">The three models set up for each amount of memory, with each download size</caption>
           <thead>
             <tr>
-              <th scope="col">Memory</th>
-              <th scope="col">Fast</th>
-              <th scope="col">Balanced</th>
-              <th scope="col">Smart</th>
-              <th scope="col" class="num">Download</th>
+              <th scope="col" class="tiers-mem">Memory</th>
+              <th scope="col"><span class="role"><svg class="key key--fast" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Fast</span><span class="role-for">Quick chat</span></th>
+              <th scope="col"><span class="role"><svg class="key key--balanced" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Balanced</span><span class="role-for">Writing and charts</span></th>
+              <th scope="col"><span class="role"><svg class="key key--smart" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Smart</span><span class="role-for">Hard reasoning and complex code</span></th>
+              <th scope="col" class="tiers-total">Download</th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <th scope="row">8 GB and up</th>
-              <td data-label="Fast">Qwen 3.5 Mini</td>
-              <td data-label="Balanced">Qwen 3.5 Swift</td>
-              <td data-label="Smart">Qwen 3.5 Everyday</td>
-              <td data-label="Download" class="num">4.24 GiB</td>
+              <th scope="row"><span class="mem">8 GB</span> <span class="mem-up">and up</span></th>
+              <td data-label="Fast"><span class="model">Qwen 3.5 Mini</span> <span class="size">0.50 GiB</span></td>
+              <td data-label="Balanced"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
+              <td data-label="Smart"><span class="model">Qwen 3.5 Everyday</span> <span class="size">2.55 GiB</span></td>
+              <td class="total"><span class="total-num">4.24 GiB</span><span class="bar" style="--share: 15.25%" aria-hidden="true"><i style="--part: 0.50"></i><i style="--part: 1.19"></i><i style="--part: 2.55"></i></span></td>
             </tr>
             <tr>
-              <th scope="row">14 GB and up</th>
-              <td data-label="Fast">Qwen 3.5 Swift</td>
-              <td data-label="Balanced">Gemma 4 Everyday</td>
-              <td data-label="Smart">Qwen 3.5 Plus</td>
-              <td data-label="Download" class="num">11.12 GiB</td>
+              <th scope="row"><span class="mem">14 GB</span> <span class="mem-up">and up</span></th>
+              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
+              <td data-label="Balanced"><span class="model">Gemma 4 Everyday</span> <span class="size">4.64 GiB</span></td>
+              <td data-label="Smart"><span class="model">Qwen 3.5 Plus</span> <span class="size">5.29 GiB</span></td>
+              <td class="total"><span class="total-num">11.12 GiB</span><span class="bar" style="--share: 40%" aria-hidden="true"><i style="--part: 1.19"></i><i style="--part: 4.64"></i><i style="--part: 5.29"></i></span></td>
             </tr>
             <tr>
-              <th scope="row">24 GB and up</th>
-              <td data-label="Fast">Qwen 3.5 Swift</td>
-              <td data-label="Balanced">OpenAI <span class="nowrap">gpt-oss</span> 20B</td>
-              <td data-label="Smart">Gemma 4 Fast Pro</td>
-              <td data-label="Download" class="num">27.80 GiB</td>
+              <th scope="row"><span class="mem">24 GB</span> <span class="mem-up">and up</span></th>
+              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
+              <td data-label="Balanced"><span class="model">OpenAI <span class="nowrap">gpt-oss</span> 20B</span> <span class="size">10.83 GiB</span></td>
+              <td data-label="Smart"><span class="model">Gemma 4 Fast Pro</span> <span class="size">15.78 GiB</span></td>
+              <td class="total"><span class="total-num">27.80 GiB</span><span class="bar" style="--share: 100%" aria-hidden="true"><i style="--part: 1.19"></i><i style="--part: 10.83"></i><i style="--part: 15.78"></i></span></td>
             </tr>
             <tr>
-              <th scope="row">45 GB and up</th>
-              <td data-label="Fast">Qwen 3.5 Swift</td>
-              <td data-label="Balanced">OpenAI <span class="nowrap">gpt-oss</span> 20B</td>
-              <td data-label="Smart">Inkling 2 Mini</td>
-              <td data-label="Download" class="num">27.49 GiB</td>
+              <th scope="row"><span class="mem">45 GB</span> <span class="mem-up">and up</span></th>
+              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
+              <td data-label="Balanced"><span class="model">OpenAI <span class="nowrap">gpt-oss</span> 20B</span> <span class="size">10.83 GiB</span></td>
+              <td data-label="Smart"><span class="model">Inkling 2 Mini</span> <span class="size">15.47 GiB</span></td>
+              <td class="total"><span class="total-num">27.49 GiB</span><span class="bar" style="--share: 98.88%" aria-hidden="true"><i style="--part: 1.19"></i><i style="--part: 10.83"></i><i style="--part: 15.47"></i></span></td>
             </tr>
           </tbody>
         </table>
 
         <div class="split split--notes">
-          <div class="split-head" aria-hidden="true"></div>
+          <div class="split-head">
+            <p class="takeaway">Cloudless picks the largest set that fits your memory, your free disk space and your storage limit.</p>
+          </div>
           <div class="split-body">
             <ul class="facts">
-              <li>Cloudless picks the largest set that fits your memory, your free disk space and your storage limit.</li>
               <li>A 4 GB machine gets one model, Qwen 3.5 Mini, a 0.50 GiB download. A 6 GB machine gets two.</li>
               <li>Download totals leave out vision files and optional MLX copies.</li>
               <li>From 45 GB of memory, the Balanced and Smart models in the set do not read photos. Add one that does in <span class="nowrap">Settings &gt; Models</span>.</li>
@@ -416,7 +426,7 @@
             <h3 id="engines-title">What runs where</h3>
           </div>
           <div class="split-body">
-            <p>Models run through llama.cpp. Only the Apple Silicon installer carries the engine. Elsewhere Cloudless downloads it from GitHub on first run.</p>
+            <p>Models run through llama.cpp on every platform.</p>
           </div>
         </div>
         <table class="table table--stack table--engines" aria-labelledby="engines-title">
@@ -465,7 +475,7 @@
             <h2 id="privacy-title">What leaves this computer, and when</h2>
           </div>
           <div class="split-body">
-            <p class="lead">Cloudless uses a local inference runtime and downloads <span class="nowrap">open-weight</span> models directly from pinned Hugging Face commits, verifying every newly downloaded GGUF and image weight against its <span class="nowrap">SHA-256</span> digest before it loads. Conversations live in a local SQLite database inside your user folder. There is no account and no telemetry, and every model runs on your machine.</p>
+            <p>Cloudless uses a local inference runtime and downloads <span class="nowrap">open-weight</span> models directly from pinned Hugging Face commits, verifying every newly downloaded GGUF and image weight against its <span class="nowrap">SHA-256</span> digest before it loads. Conversations live in a local SQLite database inside your user folder. There is no account and no telemetry, and every model runs on your machine.</p>
             <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, an attachment, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in <span class="nowrap">Settings &gt; This computer</span> for strict offline use.</p>
           </div>
         </div>
@@ -482,22 +492,22 @@
           <tbody>
             <tr>
               <th scope="row">Requests for model files</th>
-              <td data-label="Goes to">huggingface.co</td>
+              <td data-label="Goes to"><span class="host">huggingface.co</span></td>
               <td data-label="When">During setup, and when you add a model</td>
             </tr>
             <tr>
               <th scope="row">Engine downloads</th>
-              <td data-label="Goes to">github.com</td>
+              <td data-label="Goes to"><span class="host">github.com</span></td>
               <td data-label="When">First run on Intel Macs, Windows, and Linux. First picture on any platform.</td>
             </tr>
             <tr>
               <th scope="row">Update check</th>
-              <td data-label="Goes to">api.github.com or GitHub release files, with the app version</td>
+              <td data-label="Goes to"><span class="host">api.github.com</span> or GitHub release files, with the app version</td>
               <td data-label="When">15 seconds after the app starts, and when you choose Check for Updates</td>
             </tr>
             <tr>
               <th scope="row">Search queries</th>
-              <td data-label="Goes to">html.duckduckgo.com</td>
+              <td data-label="Goes to"><span class="host">html.duckduckgo.com</span></td>
               <td data-label="When">When the model searches and web search is on</td>
             </tr>
             <tr>
@@ -507,24 +517,25 @@
             </tr>
             <tr>
               <th scope="row">Speech model or package</th>
-              <td data-label="Goes to">huggingface.co, or PyPI through uv</td>
+              <td data-label="Goes to"><span class="host">huggingface.co</span>, or PyPI through uv</td>
               <td data-label="When">First use of dictation</td>
             </tr>
             <tr>
               <th scope="row">MLX package and model copies</th>
-              <td data-label="Goes to">PyPI through uv, and huggingface.co</td>
+              <td data-label="Goes to">PyPI through uv, and <span class="host">huggingface.co</span></td>
               <td data-label="When">On Apple Silicon with uv installed</td>
             </tr>
           </tbody>
         </table>
 
         <div class="split split--notes">
-          <div class="split-head" aria-hidden="true"></div>
+          <div class="split-head">
+            <p class="takeaway">With Web search &amp; page reader off and your models downloaded, the only request left is the update check.</p>
+          </div>
           <div class="split-body">
             <ul class="facts">
               <li>Prompts, chats, files, and pictures are processed on your machine. The exception is text the model itself puts into a search query or a page address.</li>
               <li>DuckDuckGo and the sites Cloudless reads see your IP address, as with any browser.</li>
-              <li>With Web search &amp; page reader off and your models downloaded, the only request left is the update check.</li>
             </ul>
           </div>
         </div>
@@ -539,87 +550,104 @@
           </div>
           <div class="split-body">
             <p class="lead">Installers are built from source by GitHub Actions on every release tag.</p>
-            <p>macOS releases are signed and notarized by Apple. Windows installers are not <span class="nowrap">code-signed</span> yet. Every release includes a SHA256SUMS.txt manifest.</p>
+            <p>The phone apps are separate and do less: chat and charts, with four models. They have no web search, pictures, folders, photo reading, or dictation.</p>
           </div>
         </div>
 
-        <table class="table table--stack table--downloads">
-          <caption class="sr-only">Downloads by platform</caption>
+        <table class="downloads">
+          <caption class="sr-only">Downloads by platform, with what each one needs and how it is signed</caption>
           <thead>
             <tr>
               <th scope="col">Platform</th>
               <th scope="col">Requirements</th>
-              <th scope="col">File</th>
+              <th scope="col">Signing</th>
+              <th scope="col"><span class="sr-only">File</span></th>
             </tr>
           </thead>
           <tbody>
             <tr>
-              <th scope="row">macOS (Apple Silicon)</th>
-              <td data-label="Requirements">macOS 13.3 or later, Apple Silicon</td>
-              <td data-label="File"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
+              <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
+              <td class="req">macOS 13.3 or later, Apple Silicon</td>
+              <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
+              <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
             </tr>
             <tr>
-              <th scope="row">macOS (Intel)</th>
-              <td data-label="Requirements">macOS 13.3 or later, x86_64 (no image generation)</td>
-              <td data-label="File"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg</span><span class="sr-only"> for macOS on Intel</span></a></td>
+              <th scope="row">macOS <span class="arch">Intel</span></th>
+              <td class="req">macOS 13.3 or later, x86_64 (no image generation)</td>
+              <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
+              <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg</span><span class="sr-only"> for macOS on Intel</span></a></td>
             </tr>
             <tr>
               <th scope="row">Windows</th>
-              <td data-label="Requirements">Windows 10 or 11 (<span class="nowrap">64-bit</span>)</td>
-              <td data-label="File"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe</span><span class="sr-only"> for Windows</span></a></td>
+              <td class="req">Windows 10 or 11 (<span class="nowrap">64-bit</span>)</td>
+              <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not <span class="nowrap">code-signed</span> yet</td>
+              <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe</span><span class="sr-only"> for Windows</span></a></td>
             </tr>
             <tr>
-              <th scope="row">Linux (x86_64)</th>
-              <td data-label="Requirements">x86_64 AppImage (ARM64: build from source)</td>
-              <td data-label="File"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage</span><span class="sr-only"> for Linux</span></a></td>
+              <th scope="row">Linux <span class="arch">x86_64</span></th>
+              <td class="req">x86_64 AppImage (ARM64: build from source)</td>
+              <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed, checksum only</td>
+              <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage</span><span class="sr-only"> for Linux</span></a></td>
             </tr>
             <tr>
-              <th scope="row">Android (ARM64)</th>
-              <td data-label="Requirements">Android 10 or later, 4 GB+ RAM, <span class="nowrap">signed .apk.</span> You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
-              <td data-label="File"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk</span><span class="sr-only"> for Android</span></a></td>
+              <th scope="row">Android <span class="arch">ARM64</span></th>
+              <td class="req">Android 10 or later, 4 GB+ RAM, <span class="nowrap">signed .apk.</span> You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
+              <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg><span class="nowrap">Release-signed</span></td>
+              <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk</span><span class="sr-only"> for Android</span></a></td>
             </tr>
             <tr>
               <th scope="row">iPhone &amp; iPad</th>
-              <td data-label="Requirements">iOS 17 or later, native SwiftUI + Metal (build from source in Xcode)</td>
-              <td data-label="File"><a class="dl" href="https://github.com/aryarashid/cloudless/tree/main/apps/ios"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">View the source</span><span class="sr-only"> for iPhone and iPad</span></a></td>
+              <td class="req">iOS 17 or later, native SwiftUI + Metal (build from source in Xcode)</td>
+              <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>No build published</td>
+              <td class="file"><a class="dl" href="https://github.com/aryarashid/cloudless/tree/main/apps/ios"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">View the source</span><span class="sr-only"> for iPhone and iPad</span></a></td>
             </tr>
           </tbody>
         </table>
 
-        <div class="split split--notes">
-          <div class="split-head" aria-hidden="true"></div>
-          <div class="split-body">
-            <ul class="facts">
-              <li>The phone apps are separate and do less: chat and charts, with four models. They have no web search, pictures, folders, photo reading, or dictation.</li>
-            </ul>
-
-            <details class="more">
-              <summary><span>Signing, notarization, first launch, and <span class="nowrap">SHA-256</span> verification</span></summary>
-              <div class="verify">
-                <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled so Gatekeeper opens Cloudless.app directly and enables automatic updates. Android APKs are release-signed with Cloudless's upload key, and every GitHub Release includes a SHA256SUMS.txt manifest covering macOS, Windows, Linux, and Android downloads.</p>
-                <p>Cloudless checks for updates by itself. It never downloads or installs one without a click. To check a download on macOS or Linux, run this in the folder that holds it and SHA256SUMS.txt:</p>
-                <pre><code>shasum -a 256 --ignore-missing -c SHA256SUMS.txt</code></pre>
-                <p>Windows installers are not <span class="nowrap">code-signed</span> yet. If SmartScreen says "Windows protected your PC", choose More info, then Run anyway. To check the file first, run this in PowerShell in your downloads folder and compare the result with the .exe line in SHA256SUMS.txt. Letter case does not matter.</p>
-                <pre><code>Get-FileHash .\Cloudless-*-win-x64.exe -Algorithm SHA256</code></pre>
-                <p>Linux: make the AppImage executable, then open it.</p>
-                <pre><code>chmod +x Cloudless-*.AppImage</code></pre>
+        <details class="more verify">
+          <summary><span>Signing, notarization, first launch, and <span class="nowrap">SHA-256</span> verification</span></summary>
+          <div class="verify-body">
+            <div class="verify-intro">
+              <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled so Gatekeeper opens Cloudless.app directly and enables automatic updates. Android APKs are release-signed with Cloudless's upload key, and every GitHub Release includes a SHA256SUMS.txt manifest covering macOS, Windows, Linux, and Android downloads.</p>
+              <p>Cloudless checks for updates by itself. It never downloads or installs one without a click.</p>
+            </div>
+            <div class="verify-steps">
+              <div class="step">
+                <p>To check a download on macOS or Linux, run this in the folder that holds it and SHA256SUMS.txt:</p>
+                <div class="cmd"><pre><code>shasum -a 256 --ignore-missing -c SHA256SUMS.txt</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
               </div>
-            </details>
+              <div class="step">
+                <p>Windows installers are not <span class="nowrap">code-signed</span> yet. If SmartScreen says "Windows protected your PC", choose More info, then Run anyway. To check the file first, run this in PowerShell in your downloads folder and compare the result with the .exe line in SHA256SUMS.txt. Letter case does not matter.</p>
+                <div class="cmd"><pre><code>Get-FileHash .\Cloudless-*-win-x64.exe -Algorithm SHA256</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
+              </div>
+              <div class="step">
+                <p>Linux: make the AppImage executable, then open it.</p>
+                <div class="cmd"><pre><code>chmod +x Cloudless-*.AppImage</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
+              </div>
+            </div>
           </div>
-        </div>
+        </details>
+        <p class="sr-only" id="copy-status" aria-live="polite"></p>
       </div>
     </section>
 
     <section class="band" aria-labelledby="band-title">
-      <div class="wrap band-inner">
-        <h2 id="band-title">Download Cloudless</h2>
-        <p>Free and open source under the MIT licence. No account.</p>
-        <div class="actions">
-          <a class="btn btn--primary" data-download href="https://github.com/aryarashid/cloudless/releases/latest">
-            <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-download"/></svg>
-            <span class="label">Download Cloudless</span>
-          </a>
-          <a class="quiet" href="https://github.com/aryarashid/cloudless">Source on GitHub <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      <div class="wrap">
+        <div class="band-inner">
+          <div class="band-sky" aria-hidden="true">
+            <svg class="band-sun" width="56" height="56" viewBox="0 0 56 56"><circle cx="28" cy="28" r="28"/></svg>
+          </div>
+          <div class="band-ground">
+            <h2 id="band-title">Download Cloudless</h2>
+            <p>Free and open source under the MIT licence. No account.</p>
+            <div class="actions">
+              <a class="btn btn--primary" data-download href="https://github.com/aryarashid/cloudless/releases/latest">
+                <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-download"/></svg>
+                <span class="label">Download Cloudless</span>
+              </a>
+              <a class="quiet" href="https://github.com/aryarashid/cloudless">Source on GitHub <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+            </div>
+          </div>
         </div>
       </div>
     </section>
