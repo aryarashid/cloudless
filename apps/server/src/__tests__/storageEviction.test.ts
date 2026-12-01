@@ -119,34 +119,18 @@ describe("making room for a download", () => {
     expect(models.deleted).toEqual(["idle1"]);
   });
 
-  it("removes only the models needed on paper under the Automatic limit when a delete does not raise the measured free space", async () => {
-    // 30 GB in use and 30 GB free: the Automatic limit is 37 GB, and a 7.75 GB download is 0.75 GB over it.
+  it("lets a download in when the oldest idle model's space does not show up but the next one's does", async () => {
+    // idle1's 5 GB stays held, as when a snapshot older than idle2 still holds it. idle2 gives its space back.
     const { manager, models } = await fixture({ idle1: 5, idle2: 5, idle3: 5, active: 15 }, "active", 30);
-    disk.heldBySnapshot = true;
-    // The limit follows the measured free space, so it falls as fast as usage and no removal brings the download under it.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const result = await manager.ensureSpaceForDownload(7.75 * GB, { autoCleanupEnabled: true });
-      expect(result.ok).toBe(false);
-    }
-    expect(models.deleted).toEqual(["idle1"]);
-  });
-
-  it("counts freed space for a download again once a removed model's space shows up on the disk", async () => {
-    // As above: idle1 goes, its 5 GB does not show up, and downloads stop counting freed space.
-    const { manager, models } = await fixture({ idle1: 5, idle2: 5, idle3: 5, active: 15 }, "active", 30);
-    disk.heldBySnapshot = true;
-    const refused = await manager.ensureSpaceForDownload(7.75 * GB, { autoCleanupEnabled: true });
-    expect(refused.ok).toBe(false);
-    expect(models.deleted).toEqual(["idle1"]);
-    // The disk gives space back again. A deep clean under a 22 GB limit removes idle2, and its 5 GB shows up.
-    disk.heldBySnapshot = false;
-    const cleaned = await manager.runHygiene({ aggressive: true, budgetGB: 22, autoCleanupEnabled: true });
-    expect(cleaned.evictedModelIds).toEqual(["idle2"]);
-    // 20 GB in use and 35 GB free: the Automatic limit is 28 GB, 1 GB short for a 9 GB download.
-    // Without idle3 the limit is 25 GB with its 5 GB counted as free and 23 GB without, and 24 GB is needed.
-    const result = await manager.ensureSpaceForDownload(9 * GB, { autoCleanupEnabled: true });
+    const remove = models.deleteModel.bind(models);
+    models.deleteModel = async (id: string) => {
+      disk.heldBySnapshot = id === "idle1";
+      await remove(id);
+    };
+    // 30 GB in use and 30 GB free: the limit is 37 GB. Without idle1 and idle2 it is 28 GB, and 27.75 GB is needed.
+    const result = await manager.ensureSpaceForDownload(7.75 * GB, { autoCleanupEnabled: true });
     expect(result.ok).toBe(true);
-    expect(models.deleted).toEqual(["idle1", "idle2", "idle3"]);
+    expect(models.deleted).toEqual(["idle1", "idle2"]);
   });
 
   it("removes nothing under the limit when no removal can make disk room", async () => {
