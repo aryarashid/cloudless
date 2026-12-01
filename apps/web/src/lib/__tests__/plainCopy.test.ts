@@ -14,6 +14,7 @@ import {
 } from "../../components/settings/SettingsModal";
 import { footerLine } from "../../components/sidebar/Sidebar";
 import { workflowSavedToast } from "../../components/workflows/SaveWorkflowModal";
+import { parseUnifiedDiff } from "../diff";
 
 const JARGON = /workbench|cloudless-chart|subagent|swarm|tool call|inference|llama\.cpp|gguf|\bmlx\b/i;
 
@@ -37,6 +38,8 @@ it("starts from prompts a person would type themselves", () => {
 
 it("labels a block of changes in words", () => {
   expect(languageName("diff")).toBe("Changes");
+  const cut = parseUnifiedDiff("--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-a\n+b\n\n[Diff truncated at 200 KB]\n");
+  expect(cut[0]?.note).toBe("The remaining changes were too long to show.");
 });
 
 it("keeps custom instructions with memory, not with the theme", () => {

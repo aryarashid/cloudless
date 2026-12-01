@@ -112,10 +112,10 @@ export function ApprovalCard({
     [approval.contentKind, hidden],
   );
   const hasHidden = hidden.trim().length > 0;
-  // Without a plain title the command is its own explanation, so it stays on show. The purpose is
-  // the assistant's own words, so it alone never hides what would run.
-  const explained = Boolean(approval.title?.trim());
-  const [open, setOpen] = useState(() => Boolean(warning) || (layout === "command" && !explained));
+  // A command always starts on show. Its title and purpose are written from the assistant's own
+  // words, so they can't stand in for what would run, and "Always allow in this folder" keeps
+  // this exact text. The person can still fold it away.
+  const [open, setOpen] = useState(() => Boolean(warning) || layout === "command");
   // The short look above the disclosure: a memory or search, or a file write's summary line.
   const summary = layout === "command" ? "" : detail && !(layout === "detail" && open && hasHidden) ? approval.detail : "";
 

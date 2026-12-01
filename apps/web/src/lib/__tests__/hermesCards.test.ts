@@ -93,17 +93,20 @@ const command = (patch: Partial<ToolApprovalRequest> = {}) =>
     title: "Run the tests?", purpose: "Check the fix works", canAlwaysAllow: true, ...patch,
   });
 
-it("asks in plain words, with the command one click away", () => {
+it("asks in plain words, and shows the exact command before anyone allows it", () => {
   const html = card(command());
   expect(html).toContain("Run the tests?");
   expect(html).toContain("Check the fix works");
-  expect(html).toContain("Show command");
-  expect(html).toContain('aria-expanded="false"');
-  // The command itself waits behind the disclosure.
-  expect(html).not.toContain("pnpm test --run");
+  // The title is written from the assistant's own words, so it can't stand in for the command.
+  // "Always allow in this folder" keeps this exact text, so the text is on show from the start.
+  expect(html).toContain("pnpm test --run");
+  expect(html).toContain('aria-expanded="true"');
+  expect(html).toContain("Hide command");
   // Allow first, then keep it for this folder, then say no.
-  const order = buttons(html).filter((label) => label && label !== "Show command");
+  const order = buttons(html).filter((label) => label && label !== "Hide command");
   expect(order).toEqual(["Allow", "Always allow in this folder", "Don't allow"]);
+  // A one-time command with a title shows its text too.
+  expect(card(command({ canAlwaysAllow: false }))).toContain("pnpm test --run");
   // Without its own title the request keeps its label.
   expect(card(command({ title: undefined }))).toContain("Run a command");
 });

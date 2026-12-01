@@ -218,7 +218,7 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
     if (line.startsWith("new file mode")) file.status = "added";
     else if (line.startsWith("deleted file mode")) file.status = "deleted";
     else if (line.startsWith("Binary files ")) file.note = "Binary file";
-    else if (line.startsWith("[Diff truncated")) file.note = "The rest of this diff was too long to show.";
+    else if (line.startsWith("[Diff truncated")) file.note = "The remaining changes were too long to show.";
 
     const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
     if (header) {
