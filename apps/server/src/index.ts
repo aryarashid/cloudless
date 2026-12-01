@@ -33,6 +33,7 @@ async function main(): Promise<void> {
   const runtime = new AdaptiveInferenceRouter(paths, hardware, {
     preference: savedEnginePreference,
     hasVisionModel: () => modelManager.getInstalledModels().some((model) => Boolean(model.definition.mmproj)),
+    isNetworkAllowed: () => db.getSettings().webAccessEnabled !== false,
   });
   const imageRuntime = new ImageRuntime(paths, hardware, { llamaRuntime: runtime });
   const speechRuntime = new SpeechRuntime(paths, hardware);

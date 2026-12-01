@@ -20,6 +20,7 @@ import { planSdReleaseAssets, sdReleaseAssetCandidates } from "../runtime/imageR
 import { judgeDeviceListing, planReleaseAssets, releaseAssetCandidates } from "../runtime/llamaRuntime.js";
 import {
   cachedMlxRevisionBytes,
+  MlxOfflineError,
   MlxRuntime,
   PINNED_SNAPSHOT_BOOTSTRAP,
   resolvePythonForExecutable,
@@ -545,6 +546,81 @@ describe("AdaptiveInferenceRouter", () => {
     await expect(router.generateQuickTitle("qwen3.5-9b", "/m", 4096, "q", "a")).resolves.toBe("Llama title");
   });
 
+  it("keeps a llama.cpp choice made while Enable Apple MLX is still installing", async () => {
+    const { mlx, router } = setup(hardware(), "llama");
+    mlx.available = false;
+    mlx.installable = true;
+    let finishInstall!: () => void;
+    mlx.installMlx = vi.fn(async () => {
+      await new Promise<void>((resolve) => {
+        finishInstall = resolve;
+      });
+      mlx.available = true;
+      return mlx.detectMlx();
+    });
+    const enabling = router.enableMlx();
+    await router.setPreference("llama");
+    finishInstall();
+    const info = await enabling;
+    expect(info.preference).toBe("llama");
+    expect(router.getPreference()).toBe("llama");
+
+    // Without a newer choice, asking for MLX still lifts the llama.cpp lock.
+    const fresh = setup(hardware(), "llama");
+    fresh.mlx.available = false;
+    fresh.mlx.installable = true;
+    expect((await fresh.router.enableMlx()).preference).toBe("auto");
+  });
+
+  it("reports llama.cpp while an image turn runs, not only after the reply ends", async () => {
+    const { llama, router } = setup();
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(router.getAccelerationInfo().activeEngine).toBe("mlx");
+
+    const seen: string[] = [];
+    router.on("acceleration_update", (info: { activeEngine: string }) => seen.push(info.activeEngine));
+    let engineShownWhileLoading: string | undefined;
+    llama.streamImpl = async (options, onChunk) => {
+      llama.loading = options.modelId;
+      llama.emit("active_model_changed", { activeModelId: null, loadingModelId: options.modelId });
+      engineShownWhileLoading = seen.at(-1);
+      llama.loading = null;
+      llama.active = options.modelId;
+      onChunk({ type: "content", delta: "a cat" });
+      return okResult("a cat");
+    };
+    await router.streamChatCompletion(chatOptions({ mmprojPath: "/models/mmproj.gguf" }), () => undefined);
+    expect(engineShownWhileLoading).toBe("llama.cpp");
+  });
+
+  it("answers offline with the installed GGUF when MLX weights aren't cached, and retries MLX once back online", async () => {
+    let online = false;
+    const llama = new FakeLlama();
+    const mlx = new FakeMlx();
+    const router = new AdaptiveInferenceRouter(paths, hardware(), { llama, mlx, isNetworkAllowed: () => online });
+    const normalMlx = mlx.streamImpl;
+    mlx.streamImpl = async () => {
+      throw new MlxOfflineError();
+    };
+
+    const first = await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(first.content).toBe("hi");
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    expect(router.getAccelerationInfo().detail).not.toMatch(/couldn't load/);
+
+    // Still offline: no second slow cache check, straight to llama.cpp.
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(mlx.stream).toHaveBeenCalledTimes(1);
+    expect(llama.stream).toHaveBeenCalledTimes(2);
+
+    // Back online, MLX is not considered broken.
+    online = true;
+    mlx.streamImpl = normalMlx;
+    await router.streamChatCompletion(chatOptions(), () => undefined);
+    expect(mlx.stream).toHaveBeenCalledTimes(2);
+    expect(router.getAccelerationInfo().activeEngine).toBe("mlx");
+  });
+
   it("re-emits llama runtime events and a combined model state", () => {
     const { llama, mlx, router } = setup();
     const runtimeUpdates: unknown[] = [];
@@ -733,6 +809,54 @@ describe("MLX pinned snapshot helpers", () => {
       const { stdout } = await runBootstrap(completeDir, completeDir, markerComplete, JSON.stringify(requiredFiles));
       expect(stdout.trim()).toBe(completeDir);
       await expect(realpath(markerComplete)).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never downloads MLX weights in strict offline mode and reports the cache miss as MlxOfflineError", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "cloudless-mlx-offline-"));
+    try {
+      const stubPkg = path.join(dir, "stub");
+      const incomplete = path.join(dir, "incomplete");
+      const complete = path.join(dir, "complete");
+      await mkdir(stubPkg, { recursive: true });
+      await mkdir(incomplete, { recursive: true });
+      await mkdir(complete, { recursive: true });
+      const required = ["config.json", "tokenizer.json", "model.safetensors"];
+      for (const rel of required) await writeFile(path.join(complete, rel), "{}");
+      await writeFile(path.join(incomplete, "config.json"), "{}");
+      await writeFile(
+        path.join(stubPkg, "huggingface_hub.py"),
+        [
+          "import os",
+          "def snapshot_download(repo_id, revision=None, local_files_only=False):",
+          "    if local_files_only:",
+          "        return os.environ['TEST_LOCAL_DIR']",
+          "    open(os.environ['TEST_ONLINE_MARKER'], 'w').write('online')",
+          "    return os.environ['TEST_LOCAL_DIR']",
+        ].join("\n"),
+      );
+      const marker = path.join(dir, "went-online");
+      const env = (localDir: string) => ({ ...process.env, PYTHONPATH: stubPkg, TEST_LOCAL_DIR: localDir, TEST_ONLINE_MARKER: marker });
+      const runtime = new MlxRuntime(paths, hardware(), { isNetworkAllowed: () => false });
+      const resolve = (localDir: string) =>
+        (runtime as unknown as {
+          resolvePinnedSnapshot(
+            python: { cmd: string; args: string[] },
+            repo: string,
+            revision: string,
+            requiredFiles: readonly string[],
+            env: NodeJS.ProcessEnv,
+            signal: AbortSignal | undefined,
+            offline: boolean,
+          ): Promise<string>;
+        }).resolvePinnedSnapshot({ cmd: "python3", args: [] }, "mlx-community/test", "a".repeat(40), required, env(localDir), undefined, true);
+
+      await expect(resolve(incomplete)).rejects.toBeInstanceOf(MlxOfflineError);
+      await expect(realpath(marker)).rejects.toThrow();
+      await expect(resolve(complete)).resolves.toBe(complete);
+      await expect(realpath(marker)).rejects.toThrow();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

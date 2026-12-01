@@ -111,6 +111,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private readonly states = new Map<string, ModelState>();
   private readonly downloads = new Map<string, ActiveDownload>();
   private readonly mmprojDownloads = new Map<string, { controller: AbortController; promise: Promise<string | null> }>();
+  /** Models being deleted right now; nothing may start a projector download for them. */
+  private readonly deleting = new Set<string>();
   private readonly lastEmit = new Map<string, number>();
   private initialized = false;
   private initPromise: Promise<void> | null = null;
@@ -200,7 +202,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
       let visionReady = false;
       if (definition.mmproj && mmprojName && mmprojPath && !this.mmprojDownloads.has(definition.id)) {
         const mmprojBytes = present.has(mmprojName) ? await fileSize(mmprojPath) : 0;
-        if (mmprojBytes >= definition.mmproj.sizeBytes * INSTALLED_MIN_RATIO && (await verifyGgufHeader(mmprojPath))) {
+        // Projector sizes are pinned exactly, so anything else is a truncated or foreign file.
+        if (mmprojBytes === definition.mmproj.sizeBytes && (await verifyGgufHeader(mmprojPath))) {
           bytesOnDisk += mmprojBytes;
           visionReady = true;
         } else if (mmprojBytes > 0) {
@@ -349,9 +352,21 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const partPath = this.mmprojPartPath(state.definition)!;
 
     const existingBytes = await fileSize(finalPath);
-    if (existingBytes >= mmproj.sizeBytes * INSTALLED_MIN_RATIO && (await verifyGgufHeader(finalPath))) {
+    const existingValid = existingBytes === mmproj.sizeBytes && (await verifyGgufHeader(finalPath));
+    // Stop may have arrived while the file checks ran.
+    if (signal?.aborted) throw new DownloadCancelled();
+    if (this.deleting.has(modelId) || state.status !== "installed") {
+      throw new Error(`${state.definition.displayName} was removed, so its vision support can't be set up.`);
+    }
+    if (existingValid) {
       if (!state.visionReady) this.update(state, { visionReady: true });
       return finalPath;
+    }
+    if (existingBytes > 0 && !this.mmprojDownloads.has(modelId)) {
+      // A truncated or corrupt projector would fail the same way on every retry. Fetch it again.
+      await rm(finalPath, { force: true });
+      if (state.visionReady) this.update(state, { visionReady: false });
+      if (signal?.aborted) throw new DownloadCancelled();
     }
 
     let inFlight = this.mmprojDownloads.get(modelId);
@@ -367,6 +382,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     }
 
     if (!signal) return inFlight.promise;
+    if (signal.aborted) throw new DownloadCancelled();
     return new Promise<string | null>((resolve, reject) => {
       const onAbort = () => reject(new DownloadCancelled());
       signal.addEventListener("abort", onAbort, { once: true });
@@ -611,6 +627,16 @@ export class ModelManager extends EventEmitter implements IModelManager {
   async deleteModel(modelId: string): Promise<void> {
     const state = this.states.get(modelId);
     if (!state) throw new Error(`Unknown model: ${modelId}`);
+    this.deleting.add(modelId);
+    try {
+      await this.deleteModelFiles(state);
+    } finally {
+      this.deleting.delete(modelId);
+    }
+  }
+
+  private async deleteModelFiles(state: ModelState): Promise<void> {
+    const modelId = state.definition.id;
     // Loop: a Download click during the cancel can start a fresh download,
     // which must not keep writing into files we are about to remove.
     for (let download = this.downloads.get(modelId); download; download = this.downloads.get(modelId)) {

@@ -255,3 +255,27 @@ describe("routePrompt Auto model", () => {
     expect(result.enableThinking).toBe(false);
   });
 });
+
+describe("routing fixes from the v2.2 review", () => {
+  it("treats a debug ask with a pasted error as code even when it mentions a chart", () => {
+    const res = route("Debug this error from my chart: TypeError: cannot read properties of undefined");
+    expect(res.intent).toBe("coding");
+    expect(res.enableThinking).toBe(true);
+    // Data pasted in a fenced block and asked to be charted is still a chart.
+    expect(route("Chart this data:\n```\n2020,4\n2021,7\n```").intent).toBe("chart");
+  });
+
+  it("sends 'debug this stack trace' to the Smart model with thinking on", () => {
+    const res = route("Debug this stack trace");
+    expect(res.intent).toBe("coding");
+    expect(res.resolvedModelId).toBe("qwen3.5-9b");
+    expect(res.enableThinking).toBe(true);
+  });
+
+  it("lets a fresh picture request make an image after an unrelated code reply", () => {
+    expect(route("Draw a cat", { previousAssistantHadCode: true }).intent).toBe("image");
+    // Picture asks that point at the build stay with the model so it can place the image.
+    expect(route("Add a hero image of a cat", { previousAssistantHadCode: true }).intent).not.toBe("image");
+    expect(route("Generate a logo for the site", { previousAssistantHadCode: true }).intent).not.toBe("image");
+  });
+});

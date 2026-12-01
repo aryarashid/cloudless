@@ -96,6 +96,35 @@ export function cleanTranscript(raw: string): string {
     .trim();
 }
 
+function speechAbortError(message: string): Error {
+  const err = new Error(message);
+  err.name = "AbortError";
+  return err;
+}
+
+/**
+ * Waits for shared setup work, but lets one caller leave as soon as its own request is cancelled.
+ * The shared work itself keeps running for whoever needs it next.
+ */
+export function waitUnlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined, message: string): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) return Promise.reject(speechAbortError(message));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(speechAbortError(message));
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (result) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(result);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export class SpeechRuntime implements ISpeechRuntime {
   private installing = false;
   private modelDownloadPromise: Promise<string> | null = null;
@@ -235,34 +264,17 @@ export class SpeechRuntime implements ISpeechRuntime {
     if (this.options.allowAutoDownload === false) {
       throw new Error("Local speech model is not installed.");
     }
-    this.modelDownloadPromise ??= this.downloadWhisperModel().finally(() => {
-      this.modelDownloadPromise = null;
-    });
-    if (!signal) return this.modelDownloadPromise;
-    return new Promise<string>((resolve, reject) => {
-      if (signal.aborted) {
-        const err = new Error("Voice setup was cancelled.");
-        err.name = "AbortError";
-        reject(err);
-        return;
-      }
-      const onAbort = () => {
-        const err = new Error("Voice setup was cancelled.");
-        err.name = "AbortError";
-        reject(err);
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      this.modelDownloadPromise!.then(
-        (result) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(result);
-        },
-        (error) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(error);
-        },
-      );
-    });
+    // A request cancelled while the file check ran must not start a download nobody waits for.
+    if (signal?.aborted) throw speechAbortError("Voice setup was cancelled.");
+    if (!this.modelDownloadPromise) {
+      const download = this.downloadWhisperModel().finally(() => {
+        if (this.modelDownloadPromise === download) this.modelDownloadPromise = null;
+      });
+      // Every waiter may leave early, so the shared download must never reject unobserved.
+      download.catch(() => undefined);
+      this.modelDownloadPromise = download;
+    }
+    return waitUnlessAborted(this.modelDownloadPromise, signal, "Voice setup was cancelled.");
   }
 
   private async downloadWhisperModel(): Promise<string> {
@@ -295,29 +307,35 @@ export class SpeechRuntime implements ISpeechRuntime {
     }
   }
 
-  private async ensureFasterWhisper(uvPath: string): Promise<string> {
+  private async ensureFasterWhisper(uvPath: string, signal?: AbortSignal): Promise<string> {
     if (await this.hasFasterWhisper()) return this.speechVenvPython;
-    this.venvInstallPromise ??= (async () => {
-      this.installing = true;
-      try {
-        await mkdir(this.paths.runtimeDir, { recursive: true });
-        await execFileAsync(uvPath, ["venv", "--clear", this.speechVenvDir], {
-          timeout: 120_000,
-          windowsHide: true,
-        });
-        await execFileAsync(
-          uvPath,
-          ["pip", "install", "--python", this.speechVenvPython, PINNED_FASTER_WHISPER_SPEC],
-          { timeout: 5 * 60 * 1000, windowsHide: true },
-        );
-        return this.speechVenvPython;
-      } finally {
-        this.installing = false;
-      }
-    })().finally(() => {
-      this.venvInstallPromise = null;
-    });
-    return this.venvInstallPromise;
+    if (signal?.aborted) throw speechAbortError("Voice setup was cancelled.");
+    if (!this.venvInstallPromise) {
+      const install = (async () => {
+        this.installing = true;
+        try {
+          await mkdir(this.paths.runtimeDir, { recursive: true });
+          await execFileAsync(uvPath, ["venv", "--clear", this.speechVenvDir], {
+            timeout: 120_000,
+            windowsHide: true,
+          });
+          await execFileAsync(
+            uvPath,
+            ["pip", "install", "--python", this.speechVenvPython, PINNED_FASTER_WHISPER_SPEC],
+            { timeout: 5 * 60 * 1000, windowsHide: true },
+          );
+          return this.speechVenvPython;
+        } finally {
+          this.installing = false;
+        }
+      })().finally(() => {
+        if (this.venvInstallPromise === install) this.venvInstallPromise = null;
+      });
+      // The install keeps going for the next request even when this one is cancelled.
+      install.catch(() => undefined);
+      this.venvInstallPromise = install;
+    }
+    return waitUnlessAborted(this.venvInstallPromise, signal, "Voice setup was cancelled.");
   }
 
   transcribeWav(
@@ -374,9 +392,9 @@ export class SpeechRuntime implements ISpeechRuntime {
     const started = Date.now();
     const language = normalizeSpeechLanguage(options.language);
     const tempWav = path.join(os.tmpdir(), `cloudless-speech-${process.pid}-${randomBytes(8).toString("hex")}.wav`);
-    await writeFile(tempWav, wavBuffer, { mode: 0o600 });
-
     try {
+      // Inside the try, so a write that fails partway (a full disk) still removes the recording.
+      await writeFile(tempWav, wavBuffer, { mode: 0o600 });
       const whisperCli = await this.findWhisperCli();
       if (whisperCli) {
         const modelPath = await this.ensureWhisperModel(options.signal);
@@ -402,7 +420,7 @@ export class SpeechRuntime implements ISpeechRuntime {
       if ((await this.hasFasterWhisper()) || uvPath) {
         const pythonBin = (await this.hasFasterWhisper())
           ? this.speechVenvPython
-          : await this.ensureFasterWhisper(uvPath!);
+          : await this.ensureFasterWhisper(uvPath!, options.signal);
         const { stdout } = await execFileAsync(
           pythonBin,
           ["-c", FASTER_WHISPER_SCRIPT, tempWav, language],

@@ -353,7 +353,7 @@ describe("v2.2 local speech utilities and HTTP routes", () => {
     expect(cleanTranscript("  [BLANK_AUDIO] Hello   world (music)  ")).toBe("Hello world");
   });
 
-  it("exposes /api/speech/status, /api/speech/transcribe, and persists /api/system/engine", async () => {
+  async function startV22Api(prepareRuntime?: (runtime: AdaptiveInferenceRouter) => void) {
     tmpDir = await mkdtemp(path.join(os.tmpdir(), "cloudless-v22-api-"));
     vi.stubEnv("CLOUDLESS_DATA_DIR", tmpDir);
     const paths = resolveCloudlessPaths();
@@ -377,6 +377,7 @@ describe("v2.2 local speech utilities and HTTP routes", () => {
     const runtime = new AdaptiveInferenceRouter(paths, APPLE_SILICON, {
       hasVisionModel: () => true,
     });
+    prepareRuntime?.(runtime);
     const status: SetupStatus = {
       phase: "ready",
       runtimeReady: true,
@@ -420,6 +421,11 @@ describe("v2.2 local speech utilities and HTTP routes", () => {
     const addr = server.address();
     if (!addr || typeof addr === "string") throw new Error("No server address");
     const base = `http://127.0.0.1:${addr.port}`;
+    return { base, db, runtime };
+  }
+
+  it("exposes /api/speech/status, /api/speech/transcribe, and persists /api/system/engine", async () => {
+    const { base, db } = await startV22Api();
 
     // Vision available & engine persisted via /api/system/engine
     const sysRes = await fetch(`${base}/api/system`);
@@ -453,5 +459,33 @@ describe("v2.2 local speech utilities and HTTP routes", () => {
     });
     expect(okRes.status).toBe(200);
     expect(await okRes.json()).toEqual({ text: "Heard (en)", engine: "whisper-cli", durationMs: 12 });
+  });
+
+  it("keeps the saved engine equal to the live engine when engine requests overlap", async () => {
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { base, db, runtime } = await startV22Api((router) => {
+      const realSetPreference = router.setPreference.bind(router);
+      vi.spyOn(router, "setPreference").mockImplementation(async (preference) => {
+        // The first switch waits, as if a reply were still holding the runtime.
+        if (calls++ === 0) await gate;
+        return realSetPreference(preference);
+      });
+    });
+    const send = (route: string, method: string, body: unknown) =>
+      fetch(`${base}${route}`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+    const first = send("/api/system/engine", "POST", { preference: "llama" });
+    await vi.waitFor(() => expect(calls).toBe(1));
+    const second = send("/api/settings", "PATCH", { inferenceEngine: "mlx" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    expect((await first).status).toBe(200);
+    expect((await second).status).toBe(200);
+    expect(runtime.getPreference()).toBe("mlx");
+    expect(db.getSettings().inferenceEngine).toBe("mlx");
   });
 });

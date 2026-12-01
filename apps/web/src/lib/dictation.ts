@@ -176,6 +176,8 @@ export function dictationProblem(code: string): string | null {
 
 export interface Dictation {
   support: DictationSupport;
+  /** Waiting for the microphone (a permission prompt, say). Typing or a second click cancels it. */
+  starting: boolean;
   listening: boolean;
   transcribing: boolean;
   start: () => void;
@@ -183,6 +185,43 @@ export interface Dictation {
   stop: () => void;
   /** Stops listening and drops anything not yet delivered, for when the person takes over by typing. */
   cancel: () => void;
+}
+
+/** The audio graph that captures microphone samples for local transcription. */
+export interface RecorderGraph {
+  context: AudioContext;
+  source: MediaStreamAudioSourceNode;
+  processor: ScriptProcessorNode;
+  sink: GainNode;
+}
+
+/**
+ * Wires the microphone into a silent capture graph. If any step fails, the microphone and the
+ * partly built audio context are released before the error reaches the caller, so a failed start
+ * never leaves the mic light on.
+ */
+export function openRecorderGraph(
+  stream: MediaStream,
+  createContext: () => AudioContext,
+  onSamples: (samples: Float32Array) => void,
+): RecorderGraph {
+  let context: AudioContext | null = null;
+  try {
+    context = createContext();
+    const source = context.createMediaStreamSource(stream);
+    const processor = context.createScriptProcessor(4096, 1, 1);
+    const sink = context.createGain();
+    sink.gain.value = 0;
+    processor.onaudioprocess = (event) => onSamples(new Float32Array(event.inputBuffer.getChannelData(0)));
+    source.connect(processor);
+    processor.connect(sink);
+    sink.connect(context.destination);
+    return { context, source, processor, sink };
+  } catch (error) {
+    for (const track of stream.getTracks()) track.stop();
+    if (context) void context.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 interface LocalRecorderSession {
@@ -210,8 +249,10 @@ export function useDictation({
   onProblem: (message: string) => void;
 }): Dictation {
   const [support, setSupport] = useState<DictationSupport>("none");
+  const [starting, setStarting] = useState(false);
   const [listening, setListening] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  const startingRef = useRef(false);
   const backendRef = useRef<DictationBackend>("none");
   const activeRecognizer = useRef<Recognizer | null>(null);
   const activeRecorder = useRef<LocalRecorderSession | null>(null);
@@ -276,8 +317,14 @@ export function useDictation({
     }
   }, []);
 
+  const markStarting = useCallback((value: boolean) => {
+    startingRef.current = value;
+    setStarting(value);
+  }, []);
+
   const cancel = useCallback(() => {
     startRequestId.current += 1;
+    if (startingRef.current) markStarting(false);
     if (transcribeAbort.current) {
       transcribeAbort.current.abort();
       transcribeAbort.current = null;
@@ -296,7 +343,7 @@ export function useDictation({
         // Already stopped.
       }
     }
-  }, [releaseRecognizer, teardownRecorder]);
+  }, [markStarting, releaseRecognizer, teardownRecorder]);
 
   const finishLocalRecording = useCallback(
     (recorder: LocalRecorderSession) => {
@@ -346,38 +393,37 @@ export function useDictation({
 
   const start = useCallback(() => {
     if (support === "none" || activeRecognizer.current || activeRecorder.current || transcribing) return;
+    // A second click while the microphone prompt is still open cancels the pending start.
+    if (startingRef.current) {
+      cancel();
+      return;
+    }
 
     if (backendRef.current === "server") {
       const requestId = ++startRequestId.current;
+      markStarting(true);
       void navigator.mediaDevices
         .getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
         .then((stream) => {
           if (startRequestId.current !== requestId) {
+            // Cancelled (typing, a second click, leaving the screen) while the prompt was open.
             for (const track of stream.getTracks()) track.stop();
             return;
           }
-          const AudioCtx = window.AudioContext;
-          const context = new AudioCtx();
-          const source = context.createMediaStreamSource(stream);
-          const processor = context.createScriptProcessor(4096, 1, 1);
-          const sink = context.createGain();
-          sink.gain.value = 0;
+          markStarting(false);
           const chunks: Float32Array[] = [];
-          processor.onaudioprocess = (event) => {
-            const channel = event.inputBuffer.getChannelData(0);
-            chunks.push(new Float32Array(channel));
-          };
-          source.connect(processor);
-          processor.connect(sink);
-          sink.connect(context.destination);
+          let graph: RecorderGraph;
+          try {
+            graph = openRecorderGraph(stream, () => new window.AudioContext(), (samples) => chunks.push(samples));
+          } catch {
+            handlers.current.onProblem("Dictation couldn't start. Try again.");
+            return;
+          }
           const recorder: LocalRecorderSession = {
             stream,
-            context,
-            source,
-            processor,
-            sink,
+            ...graph,
             chunks,
-            sampleRate: context.sampleRate || 48_000,
+            sampleRate: graph.context.sampleRate || 48_000,
             limitTimer: window.setTimeout(() => {
               if (activeRecorder.current === recorder) finishLocalRecording(recorder);
             }, MAX_RECORDING_SECONDS * 1000),
@@ -387,6 +433,7 @@ export function useDictation({
         })
         .catch((error: unknown) => {
           if (startRequestId.current !== requestId) return;
+          markStarting(false);
           const name = error instanceof Error ? error.name : "";
           const problem = dictationProblem(name || "audio-capture");
           if (problem) handlers.current.onProblem(problem);
@@ -415,10 +462,10 @@ export function useDictation({
     }
     activeRecognizer.current = recognizer;
     setListening(true);
-  }, [finishLocalRecording, releaseRecognizer, support, transcribing]);
+  }, [cancel, finishLocalRecording, markStarting, releaseRecognizer, support, transcribing]);
 
   // Leaving the screen ends the session, so the microphone is never left on.
   useEffect(() => cancel, [cancel]);
 
-  return { support, listening, transcribing, start, stop, cancel };
+  return { support, starting, listening, transcribing, start, stop, cancel };
 }
