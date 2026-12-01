@@ -4232,6 +4232,10 @@ async function executeAgentToolInner(
         const matches: string[] = [];
         let total = 0;
         let searched = 0;
+        // Files in scope that could not be searched. The ones that are too large are named (up to three).
+        let skipped = 0;
+        let tooLarge = 0;
+        const tooLargeNames: string[] = [];
         try {
           for (const [index, file] of files.entries()) {
             if (Date.now() > deadline) { partial = true; break; }
@@ -4241,8 +4245,14 @@ async function executeAgentToolInner(
             let content: string;
             try {
               content = (await readWorkspaceFile(root.path, file)).content;
-            } catch {
-              continue; // Binary, too large, a link, or gone.
+            } catch (error) {
+              // Binary, too large, a link, or gone.
+              skipped++;
+              if (error instanceof WorkspaceError && error.status === 413) {
+                tooLarge++;
+                if (tooLargeNames.length < 3) tooLargeNames.push(file);
+              }
+              continue;
             }
             searched++;
             if (!matcher.test(content)) continue;
@@ -4260,10 +4270,18 @@ async function executeAgentToolInner(
           partial = true;
         }
         const more = total - matches.length;
+        const unreadable = skipped - tooLarge;
+        const notSearched = (count: number) => `${count} file${count === 1 ? " was" : "s were"} not searched because ${count === 1 ? "it is" : "they are"}`;
         const notes = [
           ...(more > 0 ? [`${more} more matches are not shown. Narrow the query or the path.`] : []),
           ...(partial ? ["The search stopped early, so there may be more matches."] : []),
-          ...(!total && !partial ? ["No matches."] : []),
+          // "No matches." is only said when every file in scope was searched.
+          ...(!total && !partial && !skipped ? ["No matches."] : []),
+          ...(!total && !partial && skipped && searched ? [`No matches in the ${searched} file${searched === 1 ? "" : "s"} searched.`] : []),
+          ...(tooLarge
+            ? [`${notSearched(tooLarge)} over 512 KB: ${tooLargeNames.join(", ")}${tooLarge > tooLargeNames.length ? ` and ${tooLarge - tooLargeNames.length} more` : ""}.`]
+            : []),
+          ...(unreadable > 0 ? [`${notSearched(unreadable)} not plain text or could not be read.`] : []),
         ];
         return {
           ok: true,
@@ -4274,6 +4292,7 @@ async function executeAgentToolInner(
             total,
             ...(more > 0 ? { more } : {}),
             filesSearched: searched,
+            ...(skipped ? { skipped } : {}),
             ...(notes.length ? { note: notes.join(" ") } : {}),
           }),
         };

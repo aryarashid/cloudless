@@ -692,6 +692,37 @@ describe("workspace reading tools", () => {
     expect(bad.ok).toBe(false);
   });
 
+  it("says which files a search skipped instead of claiming there are no matches", async () => {
+    const dir = makeTmpDir();
+    const big = `needle\n${"x\n".repeat(300 * 1024)}`;
+    writeFiles(dir, { "big.json": big, "src/small.ts": "nothing here\n" });
+    writeFileSync(path.join(dir, "img.bin"), Buffer.from([0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65, 0x00, 0x01]));
+    const ctx = contextFor(dir);
+    // The only file in scope is too large to search.
+    const scoped = await runTool(ctx, "workspace_search", { query: "needle", path: "big.json" });
+    expect(scoped.json).toMatchObject({ ok: true, matches: [], total: 0, filesSearched: 0, skipped: 1 });
+    expect(scoped.json.note).toBe("1 file was not searched because it is over 512 KB: big.json.");
+    // Over the whole folder the files that were searched are counted, and both kinds of skip are named.
+    const all = await runTool(ctx, "workspace_search", { query: "needle" });
+    expect(all.json).toMatchObject({ ok: true, matches: [], total: 0, filesSearched: 1, skipped: 2 });
+    expect(all.json.note).toBe(
+      "No matches in the 1 file searched. 1 file was not searched because it is over 512 KB: big.json. "
+      + "1 file was not searched because it is not plain text or could not be read.",
+    );
+    // A search with matches still says what it left out, and names at most three large files.
+    writeFiles(dir, { "b2.json": big, "b3.json": big, "b4.json": big, "src/hit.ts": "a needle\n" });
+    const mixed = await runTool(ctx, "workspace_search", { query: "needle" });
+    expect(mixed.json).toMatchObject({ matches: ["src/hit.ts:1: a needle"], total: 1, filesSearched: 2, skipped: 5 });
+    expect(mixed.json.note).toBe(
+      "4 files were not searched because they are over 512 KB: b2.json, b3.json, b4.json and 1 more. "
+      + "1 file was not searched because it is not plain text or could not be read.",
+    );
+    // Nothing skipped: the plain answer stays.
+    const clean = await runTool(ctx, "workspace_search", { query: "needle", path: "src/small.ts" });
+    expect(clean.json.note).toBe("No matches.");
+    expect(clean.json.skipped).toBeUndefined();
+  });
+
   it("stops a runaway regex instead of hanging", async () => {
     const dir = makeTmpDir();
     writeFileSync(path.join(dir, "a.txt"), `${"a".repeat(40)}!\n`);
