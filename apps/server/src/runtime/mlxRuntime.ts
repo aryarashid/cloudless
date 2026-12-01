@@ -515,6 +515,8 @@ export class MlxRuntime extends EventEmitter {
         const space = await this.storageManager.ensureSpaceForDownload(remainingMlx, {
           protectedModelIds: new Set([modelId]),
           reservationId,
+          // The MLX copy is optional: the GGUF already runs, so never remove installed models for it.
+          autoCleanupEnabled: false,
         });
         if (!space.ok) {
           throw new Error(space.message ?? "Not enough storage budget to cache Apple MLX weights.");

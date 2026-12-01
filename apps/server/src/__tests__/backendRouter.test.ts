@@ -717,6 +717,11 @@ describe("MLX pinned snapshot helpers", () => {
 
       await expect(runtime.ensureModelLoaded("qwen3.5-0.8b", 4096)).rejects.toThrow(/Exceeds storage limit/);
       expect(requestedBytes).toBe(mlxSize);
+      // An optional MLX copy must never evict installed models to make room for itself.
+      expect(storage.ensureSpaceForDownload).toHaveBeenCalledWith(
+        mlxSize,
+        expect.objectContaining({ autoCleanupEnabled: false }),
+      );
     } finally {
       await rm(dataDir, { recursive: true, force: true });
     }
