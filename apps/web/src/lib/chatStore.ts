@@ -1144,8 +1144,8 @@ export type ApprovalDecision = ToolApprovalDecision;
  * on the server, so allowing either for the chat covers both. Everything else is asked each time.
  */
 const SESSION_GRANT_TOOLS: ReadonlySet<string> = new Set(["workspace_write_file", "workspace_edit_file"]);
-/** The server's name for that shared grant, when it says so itself. */
-const SESSION_GRANT_KEYS: ReadonlySet<string> = new Set(["workspace_files"]);
+/** Grant names the server sends when "for this chat" is allowed: file changes, and local pages online. */
+const SESSION_GRANT_KEYS: ReadonlySet<string> = new Set(["workspace_files", "local_preview_online"]);
 
 /** What deciding which answers to offer needs to know about a request. */
 export type ApprovalPolicyInput = Pick<ToolApprovalRequest, "toolName"> &

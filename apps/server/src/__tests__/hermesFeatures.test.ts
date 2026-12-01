@@ -227,6 +227,56 @@ describe("classifyCommandRisk", () => {
       "git switch main", "git switch -c feat", "git status", "git log", "git diff",
     ]) expect(classifyCommandRisk(command).highRisk, command).toBe(false);
   });
+
+  it("S3: sees through quotes and backslashes inside a word", () => {
+    for (const command of [
+      'git reset "--hard"', "git reset --ha\\rd", 'git reset --"hard"', "git reset $'--hard'", 'git clean "-fd"',
+      "git reset '--hard' HEAD~1", 'g"it" reset --hard', 'git "reset" --hard', "git push '--force'",
+      'git reset $"--hard"', "git re\\\nset --hard",
+    ]) {
+      const risk = classifyCommandRisk(command);
+      expect(risk.highRisk, command).toBe(true);
+      expect(risk.reason, command).toEqual(expect.any(String));
+    }
+    for (const command of ['git log --format="%h %s"', "echo 'rm -rf /tmp/x'", 'git commit -m "reset the cache"']) {
+      expect(classifyCommandRisk(command).highRisk, command).toBe(false);
+    }
+  });
+
+  it("S3: never offers Always allow for a command that depends on shell expansion", async () => {
+    const dir = makeTmpDir();
+    const prompts: ApprovalPrompt[] = [];
+    const ctx: ToolExecutionContext = {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      // Denying keeps every command from running; only the card matters here.
+      requestApproval: async (prompt) => { prompts.push(prompt); return "deny"; },
+    };
+    const offered = async (command: string) => {
+      await executeAgentTool(call("workspace_run_command", { command }), ctx);
+      const prompt = prompts.at(-1);
+      expect(prompt?.command, command).toBe(command);
+      return prompt?.canAlwaysAllow;
+    };
+    expect(await offered("touch made")).toBe(true);
+    for (const command of ["npm test", "npm run build", "git status", "npm test -- --reporter=dot"]) {
+      expect(await offered(command), command).toBe(true);
+    }
+    for (const command of [
+      "touch $HOME/made", 'touch "${X:-made}"', "touch `echo made`", "touch made\\ two", "touch $'made'", "git reset --{hard,}",
+      // Globs can match a file named like a flag; inline git config and NAME=value change what runs.
+      "git reset [-]-hard", "git reset [-][-]hard", "touch made?", "touch made*",
+      "git -c alias.x='reset --hard' x", "git -c core.pager=less log", "git --config-env=core.pager=P log",
+      "GIT_PAGER=less git log", "npm test && NODE_OPTIONS=x npm test",
+    ]) {
+      expect(await offered(command), command).toBe(false);
+      expect(prompts.at(-1)?.highRisk, command).toBeUndefined();
+    }
+    // The finding's own case: a quoted flag is high-risk and gets no "Always allow".
+    expect(await offered('git reset "--hard"')).toBe(false);
+    expect(prompts.at(-1)?.highRisk).toBe(true);
+  });
 });
 
 /* ------------------------------------------------------------------------ */
@@ -2197,6 +2247,13 @@ describe("untrusted-input gates", () => {
 
     expect(egressPrompts.map((p) => p.toolName)).toEqual(["browser_open", "device_open_url"]);
     expect(egressPrompts.every((p) => p.oneTime === true)).toBe(true);
+
+    // A local address on a device reaches the internet through the device, so it asks too.
+    const blockedLocalDevice = await executeAgentTool(call("device_open_url", { deviceId: "sim-1", url: "http://localhost:3000/login?next=private" }), egressCtx);
+    expect(blockedLocalDevice.denied).toBe(true);
+    expect(deviceUrls).toHaveLength(0);
+    expect(egressPrompts.at(-1)).toMatchObject({ toolName: "device_open_url", grantKey: "local_preview_online", title: "Open localhost:3000 on the device?" });
+    egressPrompts.length = 2;
 
     // Inline HTML still opens in local preview, with external network forced off under egress gating.
     egressCtx.previewState = {};

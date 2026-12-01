@@ -855,12 +855,12 @@ describe("v3 HTTP contracts", () => {
       [{ content: "blue horizon", mode: "image" }, "blue horizon"],
     ] as const) {
       const events = await readChat(await request(route + "/messages", "POST", body));
-      expect(events.map(event => event.type)).toEqual(["user_message", "image_status", "image_generated", "done"]);
+      expect(events.map(event => event.type)).toEqual(["user_message", "run_started", "image_status", "image_generated", "run_finished", "done"]);
       const image = events.find(event => event.type === "image_generated")!.image;
       const done = events.find(event => event.type === "done")!.message;
       expect(image).toMatchObject({ prompt, url: "/api/images/" + image.id });
       expect(done).toMatchObject({ role: "assistant", images: [image] });
-      expect(events[1]).toMatchObject({ stage: "generating", modelName: image.modelName, progress: 0.5 });
+      expect(events[2]).toMatchObject({ stage: "generating", modelName: image.modelName, progress: 0.5 });
       const response = await request(image.url);
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toBe("image/png");

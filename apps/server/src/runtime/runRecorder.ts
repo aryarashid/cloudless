@@ -263,12 +263,21 @@ export class RunRecorder {
     }
   }
 
-  /** Notes a file the turn created or edited. One entry per change, so every undo handle is kept. */
+  /**
+   * Notes a file the turn created or edited. One entry per change, so every undo handle is kept
+   * until the list is full. Then only a file already in the list is noted, in place of its oldest entry.
+   */
   recordFile(change: RunFileChange): void {
     if (this.final) return;
     try {
       if (!change || typeof change.path !== "string" || !change.path) return;
-      if (this.record.files.length >= RUN_LIMITS.files) return;
+      if (this.record.files.length >= RUN_LIMITS.files) {
+        // When full, a file already in the list drops its oldest entry, so its newest undo handle is
+        // always kept. Undo runs newest first, so that is the one that must still match the file.
+        const oldest = this.record.files.findIndex((file) => file.path === change.path);
+        if (oldest === -1) return;
+        this.record.files.splice(oldest, 1);
+      }
       const action = change.action === "created" ? "created" : "edited";
       this.record.files.push(change.undoToken ? { path: change.path, action, undoToken: change.undoToken } : { path: change.path, action });
       this.changed();

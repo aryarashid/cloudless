@@ -4,6 +4,7 @@ import {
   ChevronDownIcon,
   FilePenLineIcon,
   FolderIcon,
+  GlobeIcon,
   SearchIcon,
   TerminalIcon,
   TriangleAlertIcon,
@@ -46,6 +47,8 @@ const KIND_BY_TOOL: Record<string, ApprovalKind> = {
   search_past_chats: { Icon: SearchIcon, whole: "full details", note: "This reads your earlier chats.", layout: "detail" },
   web_search: { Icon: SearchIcon, whole: "full query", note: "This sends a search query to the web.", layout: "detail" },
   web_fetch: { Icon: SearchIcon, whole: "full address", note: "This fetches a page from the web.", layout: "detail" },
+  browser_open: { Icon: GlobeIcon, whole: "full address", note: "This opens a page that can reach the internet.", layout: "detail" },
+  device_open_url: { Icon: GlobeIcon, whole: "full address", note: "This opens a link on the device.", layout: "detail" },
 };
 
 function approvalKind(approval: ToolApprovalRequest): ApprovalKind {

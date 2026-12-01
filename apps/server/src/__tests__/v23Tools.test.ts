@@ -1190,3 +1190,72 @@ describe("tool call labels", () => {
     expect(label("workspace_search").label).toBe("Searching the folder");
   });
 });
+
+/* ------------------------------------------------------------------------ */
+/* Browser preview: local pages with internet access                        */
+/* ------------------------------------------------------------------------ */
+
+describe("browser preview: local pages online", () => {
+  type Snapshot = NonNullable<NonNullable<ToolExecutionContext["previewState"]>["last"]>;
+  function previewContext(options: { online: boolean; egressNeedsApproval: boolean; decision?: ApprovalDecision }) {
+    const opened: Array<Record<string, unknown>> = [];
+    const snapshot = (url: string): Snapshot => ({
+      sessionId: "s1", url, title: "Local", width: 800, height: 600, mode: "chromium",
+      consoleErrors: [], pageErrors: [], failedRequests: [], brokenImages: 0, overflowX: false, interactiveElements: [], textPreview: "",
+    });
+    const browserPreview = {
+      open: async (request: Record<string, unknown>) => { opened.push(request); return snapshot(String(request.url)); },
+      closeIfExternal: async () => {},
+    };
+    const ctx = contextFor(null, {
+      caps: { imageAvailable: false, webAccessEnabled: options.online, workspacePath: null, browserPreviewAvailable: true },
+      browserPreview: browserPreview as never,
+      previewState: {},
+      isWebAccessEnabled: () => options.online,
+      webEgressRequiresApproval: () => options.egressNeedsApproval,
+    }, options.decision ?? "allow");
+    return { ctx, opened, prompts: ctx.prompts };
+  }
+
+  it("S5: asks before the agent opens a local page with internet access when egress needs approval", async () => {
+    // A local login route could forward this return URL to another site in a redirect.
+    const url = "http://localhost:3000/login?returnTo=project-brief";
+    const denied = previewContext({ online: true, egressNeedsApproval: true, decision: "deny" });
+    const refused = await runTool(denied.ctx, "browser_open", { url });
+    expect(refused.ok).toBe(false);
+    expect(refused.denied).toBe(true);
+    expect(denied.opened).toEqual([]);
+    expect(denied.prompts).toHaveLength(1);
+    expect(denied.prompts[0]).toMatchObject({
+      toolName: "browser_open", grantKey: "local_preview_online", title: "Open localhost:3000 with internet access?", risk: "write",
+    });
+    expect(denied.prompts[0]!.detail).toContain(url);
+    expect(denied.prompts[0]!.oneTime).toBeUndefined();
+    expect(denied.prompts[0]!.workspace).toBeUndefined();
+    expect(approvalGrantKey(denied.prompts[0]!)).toBe("local_preview_online");
+
+    const allowed = previewContext({ online: true, egressNeedsApproval: true });
+    expect((await runTool(allowed.ctx, "browser_open", { url })).ok).toBe(true);
+    expect(allowed.prompts).toHaveLength(1);
+    expect(allowed.opened).toHaveLength(1);
+    expect(allowed.opened[0]).toMatchObject({ url, userInitiated: false, allowExternalNetwork: true });
+
+    // A detected credential in the URL is refused before any card or request, even split by a tab
+    // that the browser drops when it reads the address.
+    for (const key of [FAKE_KEY, `${FAKE_KEY.slice(0, 12)}\t${FAKE_KEY.slice(12)}`]) {
+      const secret = previewContext({ online: true, egressNeedsApproval: true });
+      const leaked = await runTool(secret.ctx, "browser_open", { url: `http://localhost:3000/login?returnTo=${key}` });
+      expect(leaked.ok).toBe(false);
+      expect(secret.prompts).toEqual([]);
+      expect(secret.opened).toEqual([]);
+    }
+
+    // Nothing changes when egress needs no approval, or when the page runs offline.
+    for (const options of [{ online: true, egressNeedsApproval: false }, { online: false, egressNeedsApproval: true }]) {
+      const quiet = previewContext(options);
+      expect((await runTool(quiet.ctx, "browser_open", { url })).ok, JSON.stringify(options)).toBe(true);
+      expect(quiet.prompts).toEqual([]);
+      expect(quiet.opened[0]).toMatchObject({ url, allowExternalNetwork: options.online });
+    }
+  });
+});

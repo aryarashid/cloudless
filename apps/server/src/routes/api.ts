@@ -694,6 +694,8 @@ export function createApiServer({
       ...(prompt.fullContent === undefined ? {} : { fullContent: prompt.fullContent }),
       ...(prompt.contentKind ? { contentKind: prompt.contentKind } : {}),
       ...(canAlwaysAllow ? { canAlwaysAllow: true } : {}),
+      // The web offers "Allow for this chat" by grant key, so only send one the server will accept.
+      ...(!oneTime && prompt.grantKey ? { grantKey: prompt.grantKey } : {}),
       ...(highRisk ? { highRisk: true, ...(prompt.highRiskReason ? { highRiskReason: prompt.highRiskReason } : {}) } : {}),
     };
     return new Promise<ApprovalDecision>((resolve) => {
@@ -1426,6 +1428,15 @@ export function createApiServer({
       keepAlive.unref();
       send({ type: "user_message", message: withoutImageData(userMessage) });
       if (imagePrompt !== undefined && imageRuntime) {
+        // An image turn gets a run record too, so a closed window leaves an interrupted run behind.
+        // It is made here, not before the branch, so a chat turn's work so far still reads the previous run.
+        const imageRun = db.createRun({
+          conversationId: id, userMessageId: userMessage.id, surface: db.getPromptState(id)?.surfaceState?.surface ?? "chat",
+        });
+        const imageRecorder = new RunRecorder(db, imageRun);
+        recorder = imageRecorder;
+        observeEvent = (event) => imageRecorder.onEvent(event);
+        send({ type: "run_started", runId: imageRun.id, surface: imageRun.surface });
         const result = await useRuntime(async () => {
           const image = await imageRuntime.generateImage({
             prompt: imagePrompt, signal, onStatus: (status) => send({ type: "image_status", ...status }),
@@ -1443,7 +1454,11 @@ export function createApiServer({
             throw error;
           }
         }, signal);
-        if (!result || signal.aborted || !db.hasMessage(id, result.message.id)) return;
+        if (!result || signal.aborted || !db.hasMessage(id, result.message.id)) {
+          const finished = finishRun(signal.aborted ? abortStatus() : "stopped", { messageId: null });
+          if (finished) send({ type: "run_finished", run: finished });
+          return;
+        }
         send({ type: "image_generated", image: result.image });
         if (firstExchange && db.getConversation(id)?.title === "New chat") {
           const title = imagePrompt.replace(/\s+/g, " ").split(" ").slice(0, 8).join(" ").slice(0, 80).trim();
@@ -1452,6 +1467,8 @@ export function createApiServer({
             send({ type: "title_updated", conversationId: id, title });
           }
         }
+        const finished = finishRun("done", { messageId: result.message.id });
+        if (finished) send({ type: "run_finished", run: finished });
         send({ type: "done", message: result.message });
         publishStorageUsage();
         return;
@@ -1462,6 +1479,9 @@ export function createApiServer({
       const settings = db.getSettings();
       // Host tools (workspace, preview, devices) need an authenticated desktop session.
       const linkedWorkspace = privileged ? db.getConversation(id)?.workspacePath ?? null : null;
+      // Folder content can stay in this chat after an unlink, so a linked folder marks the chat for good.
+      // This runs before the prompt reads the folder or awaits anything, so a later unlink cannot skip it.
+      if (db.getConversation(id)?.workspacePath) db.markConversationTaint(id, { untrustedContext: true });
       let workspaceContext = "";
       /** True when this turn's prompt carries an untrusted project instruction file. */
       let projectInstructionsLoaded = false;
@@ -1543,7 +1563,9 @@ export function createApiServer({
         }
       }
       // What the previous turn did (plan, files, last command), built by the harness at no model cost.
-      const workSoFar = renderWorkSoFar(db.latestRun(id) ?? null);
+      // The latest run that reached the model. An image turn or one stopped before its first step
+      // holds no work, so it must not hide the work before it.
+      const workSoFar = renderWorkSoFar(db.listRuns(id, 20).reverse().find((run) => run.rounds > 0) ?? null);
       const historyMessages = savedMessages
         .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length) || Boolean(message.clarifications?.length));
       const latestUserIndex = historyMessages.findLastIndex((message) => message.role === "user");
@@ -1575,8 +1597,6 @@ export function createApiServer({
       // Tool schemas are sent beside the messages, so leave room for them when tools are included.
       // Compaction, cache reuse and trimming all use this same reserve.
       const toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
-      // Folder content can stay in this chat after an unlink, so a linked folder marks the chat for good.
-      if (db.getConversation(id)?.workspacePath) db.markConversationTaint(id, { untrustedContext: true });
       // The durable record of this turn. Every streamed event also goes to it from here on.
       // It comes after workSoFar, which reads the previous run, and before compaction, so the run records it.
       const run = db.createRun({ conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface });

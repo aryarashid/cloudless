@@ -1550,15 +1550,23 @@ const HIGH_RISK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
  */
 export function classifyCommandRisk(command: string): { highRisk: boolean; reason?: string } {
   const text = command.slice(0, MAX_COMMAND_CHARS);
-  const direct = classifyCommandText(text);
-  if (direct.highRisk) return direct;
-  // `sh -c '...'`, `bash -lc "..."` and `eval "..."` run quoted text as a command, so check that
-  // text too. Quoted text elsewhere (`echo 'rm -rf x'`) stays inert.
-  if (SHELL_EVAL.test(text)) {
-    // The wrapper becomes a segment break so the quoted command is checked at command position.
-    return classifyCommandText(text.replace(new RegExp(SHELL_EVAL.source, "g"), "$1;").replace(/["'\\]/g, " "));
-  }
-  return direct;
+  const classify = (candidate: string): { highRisk: boolean; reason?: string } => {
+    const direct = classifyCommandText(candidate);
+    if (direct.highRisk) return direct;
+    // `sh -c '...'`, `bash -lc "..."` and `eval "..."` run quoted text as a command, so check that
+    // text too. Quoted text elsewhere (`echo 'rm -rf x'`) stays inert.
+    if (SHELL_EVAL.test(candidate)) {
+      // The wrapper becomes a segment break so the quoted command is checked at command position.
+      return classifyCommandText(candidate.replace(new RegExp(SHELL_EVAL.source, "g"), "$1;").replace(/["'\\]/g, " "));
+    }
+    return direct;
+  };
+  const risk = classify(text);
+  if (risk.highRisk) return risk;
+  // The shell drops quotes, backslashes and line continuations inside a word, so
+  // `git reset "--hard"`, `--ha\rd` and `$'--hard'` all run `git reset --hard`. Check a copy
+  // without them too. This can flag a harmless command, which only means it is approved with a warning.
+  return classify(text.replace(/\\\n/g, "").replace(/\$(?=['"])/g, "").replace(/["'\\]/g, ""));
 }
 
 // Other options may come before `-c`: `bash -l -c '...'`, `bash --login -c '...'`.
@@ -1867,16 +1875,19 @@ export function runWorkspaceCommand(
       const note = reason === "timeout"
         ? `\n[Stopped after ${Math.round(timeoutMs / 1000)}s timeout]`
         : reason === "stopped" ? "\n[Stopped]" : reason === "output" ? "\n[Output limit reached; command stopped]" : "";
-      // Drop any trailing token split at the 256 KiB capture cap before redacting, so a truncated
-      // credential (e.g. `postgres://user:pass` cut before `@`) can never pass through unredacted.
+      // Drop any trailing token split at the 256 KiB capture cap, or by stopping the command, before
+      // redacting, so a truncated credential (e.g. `postgres://user:pass` cut before `@`) can never
+      // pass through unredacted.
       const rawOut = Buffer.concat(stdout).toString("utf8");
       const rawErr = Buffer.concat(stderr).toString("utf8");
-      const safeOut = stdoutCut || reason === "output" ? dropTrailingPartialToken(rawOut) : rawOut;
-      const safeErr = stderrCut || reason === "output" ? dropTrailingPartialToken(rawErr) : rawErr;
+      // A command stopped for any reason, or whose held pipes were closed, may end mid-word.
+      const cutShort = pipesHeld || reason !== null;
+      const safeOut = stdoutCut || cutShort ? dropTrailingPartialToken(rawOut) : rawOut;
+      const safeErr = stderrCut || cutShort ? dropTrailingPartialToken(rawErr) : rawErr;
       const out = redactSecrets(safeOut);
       const err = redactSecrets(`${safeErr}${extraError}`);
       const rawCombined = Buffer.concat(combined).toString("utf8");
-      const safeCombined = stdoutCut || stderrCut || reason === "output" ? dropTrailingPartialToken(rawCombined) : rawCombined;
+      const safeCombined = stdoutCut || stderrCut || cutShort ? dropTrailingPartialToken(rawCombined) : rawCombined;
       const output = redactSecrets(`${safeCombined}${extraError}`).text;
       const secretsRedacted = out.redactedCount + err.redactedCount;
       const outcome: CommandOutcome = spawnFailed
@@ -1904,6 +1915,9 @@ export function runWorkspaceCommand(
       void (async () => {
         if (!windows) await reap();
         if (settled) return;
+        // The shell ended by itself, so its exit code is the result. The deadline no longer applies;
+        // the drain below still bounds the wait.
+        if (!reason) clearTimeout(timer);
         // Whatever still holds the pipes left the group (setsid, a daemon) and cannot be stopped
         // from here. Keep what arrived, then stop waiting so the run can end.
         drain = setTimeout(() => {
@@ -2146,9 +2160,28 @@ export const ONE_TIME_APPROVAL_TOOL_NAMES: ReadonlySet<string> = new Set(["works
  */
 export const SESSION_GRANTABLE_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_write_file", "workspace_edit_file"]);
 
+/**
+ * Grant keys a user may allow for the rest of a chat, for tools that are otherwise asked each time.
+ * Opening local pages with internet access is one card per chat; other browser cards stay one-time.
+ */
+export const SESSION_GRANTABLE_GRANT_KEYS: ReadonlySet<string> = new Set(["local_preview_online"]);
+
 /** True when an approval may only be allowed once (high-risk, flagged one-time, or not session-grantable). */
-export function isOneTimeApproval(prompt: Pick<ApprovalPrompt, "toolName" | "highRisk" | "oneTime">): boolean {
-  return prompt.highRisk === true || prompt.oneTime === true || !SESSION_GRANTABLE_TOOL_NAMES.has(prompt.toolName);
+export function isOneTimeApproval(prompt: Pick<ApprovalPrompt, "toolName" | "highRisk" | "oneTime" | "grantKey">): boolean {
+  if (prompt.highRisk === true || prompt.oneTime === true) return true;
+  if (SESSION_GRANTABLE_TOOL_NAMES.has(prompt.toolName)) return false;
+  return !(typeof prompt.grantKey === "string" && SESSION_GRANTABLE_GRANT_KEYS.has(prompt.grantKey));
+}
+
+/**
+ * Whether a command may be offered "Always allow in this folder". The grant is for exact text, so
+ * text whose meaning depends on the shell (variables, substitution, escapes, braces, globs), inline
+ * git config (an alias or pager can run anything) or a leading NAME=value never qualifies.
+ */
+export function mayAlwaysAllow(command: string): boolean {
+  if (/[$`\\{*?[]/.test(command)) return false;
+  if (/\bgit\b[^\n;&|]*\s(?:-c|--config-env)(?:\s|=)/.test(command)) return false;
+  return !/(?:^|[;&|(]\s*)[A-Za-z_][A-Za-z0-9_]*=/.test(command.trimStart());
 }
 
 /**
@@ -3071,10 +3104,18 @@ async function executeAgentToolInner(
       return true;
     }
   };
+  // The address as the browser will load it: parsing drops tabs and line breaks inside it.
+  const parsedHref = (raw: string): string => {
+    try {
+      return new URL(raw).href;
+    } catch {
+      return raw;
+    }
+  };
   const needsWebEgressApproval = () => Boolean((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.());
   const requireExternalUrlApproval = async (url: string, label: string): Promise<ToolExecutionOutcome | null> => {
     if (!isExternalUrl(url)) return null;
-    if (redactSecrets(url).redactedCount > 0) {
+    if (redactSecrets(url).redactedCount > 0 || redactSecrets(parsedHref(url)).redactedCount > 0) {
       throw new Error("Refused to open a URL that contains a secret or credential.");
     }
     if (!needsWebEgressApproval()) return null;
@@ -3084,6 +3125,33 @@ async function executeAgentToolInner(
       detail: url,
       risk: "write",
       oneTime: true,
+    });
+    if (!allowed) return denied(label);
+    if (ctx.signal.aborted) throw new Error("Stopped.");
+    return null;
+  };
+  /**
+   * A local page opened with internet access can send data to another site, for example when its
+   * login route redirects with a return address. When web requests need approval, ask first. The
+   * user can allow it for the rest of the chat.
+   */
+  const requireLocalOnlineApproval = async (url: string, onDevice = false): Promise<ToolExecutionOutcome | null> => {
+    // A device or simulator has its own internet access, whatever Cloudless allows.
+    if (isExternalUrl(url) || (!onDevice && !webAccessEnabled()) || !needsWebEgressApproval()) return null;
+    // Check and show the address as the browser will load it: parsing drops tabs and line breaks.
+    const parsed = new URL(url);
+    if (redactSecrets(parsed.href).redactedCount > 0) {
+      throw new Error("Refused to open a URL that contains a secret or credential.");
+    }
+    const label = onDevice ? "Open local page on the device" : "Open local page with internet access";
+    const allowed = await approve({
+      toolName: call.name,
+      label,
+      title: onDevice ? `Open ${parsed.host} on the device?` : `Open ${parsed.host} with internet access?`,
+      detail: `${parsed.href}\nThe page can reach the internet, so it could send data to other sites.`,
+      risk: "write",
+      // One session grant for local pages online, separate from any other browser card.
+      grantKey: "local_preview_online",
     });
     if (!allowed) return denied(label);
     if (ctx.signal.aborted) throw new Error("Stopped.");
@@ -3531,9 +3599,11 @@ async function executeAgentToolInner(
         if (!runsUnasked) {
           // The user sees and approves the complete command, never a shortened label. Commands are
           // always approved one at a time: a session grant could let any later command run unseen.
+          // A command with `$`, a backtick, a backslash or a brace runs something that depends on
+          // expansion (`--{hard,}` becomes `--hard`), so it is never offered "Always allow".
           const allowed = await approve({
             toolName: call.name, label: "Run command", detail: command, risk: "command", workspace: root, oneTime: true,
-            command, title: commandTitle(purpose), canAlwaysAllow: !risk.highRisk,
+            command, title: commandTitle(purpose), canAlwaysAllow: !risk.highRisk && mayAlwaysAllow(command),
             ...(purpose ? { purpose } : {}),
             ...(risk.highRisk ? { highRisk: true, highRiskReason: risk.reason } : {}),
           });
@@ -3602,7 +3672,7 @@ async function executeAgentToolInner(
         if (!url && !html.trim()) throw new Error("url or html is required.");
         if (html.trim() && isPlaceholderHtml(html)) throw new Error(PLACEHOLDER_HTML_ERROR);
         if (!html.trim() && url) {
-          const blocked = await requireExternalUrlApproval(url, "Open web page in preview");
+          const blocked = (await requireExternalUrlApproval(url, "Open web page in preview")) ?? (await requireLocalOnlineApproval(url));
           if (blocked) return blocked;
         }
         const { controller, options } = await browser();
@@ -3751,7 +3821,7 @@ async function executeAgentToolInner(
         const id = deviceId();
         const url = str("url").trim();
         if (!url) throw new Error("url is required.");
-        const blocked = await requireExternalUrlApproval(url, "Open URL on device");
+        const blocked = (await requireExternalUrlApproval(url, "Open URL on device")) ?? (await requireLocalOnlineApproval(url, true));
         if (blocked) return blocked;
         await devices().openUrl(id, url, deviceOptions());
         return { ok: true, summary: "Opened URL", content: JSON.stringify({ ok: true, deviceId: id, url }) };

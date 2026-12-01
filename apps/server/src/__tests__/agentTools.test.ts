@@ -970,6 +970,58 @@ describe("Round 1 hardening", () => {
       await pending.catch(() => undefined);
     }
   }, 15_000);
+
+  // Starts a sleep that leaves the command's group but keeps its stdout and stderr, and writes its pid.
+  const holdOutputCommand = (pidFile: string) =>
+    `"${process.execPath}" -e "const c=require('child_process').spawn('sleep',['30'],{detached:true,stdio:['ignore','inherit','inherit']});require('fs').writeFileSync('${pidFile}',String(c.pid));c.unref()"`;
+  const killHolder = async (pidFile: string) => {
+    let pid = 0;
+    try { pid = Number(readFileSync(pidFile, "utf8").trim()) || 0; } catch { /* never started */ }
+    if (!pid) return;
+    try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+    let alive = true;
+    for (let i = 0; i < 100 && alive; i++) {
+      try { process.kill(pid, 0); await new Promise((resolve) => setTimeout(resolve, 20)); }
+      catch (error) { alive = (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+    }
+    expect(alive).toBe(false);
+  };
+
+  it.skipIf(process.platform === "win32")("R2-S7: a shell that exits 7 while a process it started holds the output reports exit 7, not a timeout", async () => {
+    const dir = makeTmpDir("cloudless-exit-held-");
+    const pidFile = path.join(dir, "pid");
+    // The deadline lands after the shell exits but before the 2 s drain ends.
+    const pending = runWorkspaceCommand(dir, `${holdOutputCommand(pidFile)}; exit 7`, undefined, 1_200);
+    try {
+      const result = await pending;
+      expect(result.stderr).toMatch(/left its group/);
+      expect(result.stderr).not.toMatch(/timeout/i);
+      expect(result.outcome).toBe("exit_error");
+      expect(result.processExitCode).toBe(7);
+    } finally {
+      await killHolder(pidFile);
+      await pending.catch(() => undefined);
+    }
+  }, 15_000);
+
+  it.skipIf(process.platform === "win32")("R2-S18: a credential cut off when held output is drained never shows", async () => {
+    const dir = makeTmpDir("cloudless-drain-secret-");
+    const pidFile = path.join(dir, "pid");
+    // The URL ends before its @, so the redactor cannot recognize it.
+    const pending = runWorkspaceCommand(dir, `printf 'ready\\npostgres://user:hunter2secret'; ${holdOutputCommand(pidFile)}`, undefined, 20_000);
+    try {
+      const result = await pending;
+      expect(result.stderr).toMatch(/left its group/);
+      expect(result.stdout).toContain("ready");
+      expect(result.output).toContain("ready");
+      expect(result.stdout).not.toContain("hunter2secret");
+      expect(result.stderr).not.toContain("hunter2secret");
+      expect(result.output).not.toContain("hunter2secret");
+    } finally {
+      await killHolder(pidFile);
+      await pending.catch(() => undefined);
+    }
+  }, 15_000);
 });
 
 describe("workspace_edit_file find text", () => {

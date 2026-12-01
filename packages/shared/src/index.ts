@@ -238,6 +238,8 @@ export interface ToolApprovalRequest {
   purpose?: string;
   /** Offer "Always allow in this folder": this exact command is then allowed without asking in this folder. */
   canAlwaysAllow?: boolean;
+  /** The session grant "Allow for this chat" would store. Sent only when the server accepts that answer. */
+  grantKey?: string;
   /** True for destructive shell patterns (e.g. rm -rf, git reset --hard, curl | sh); never inherits session grants. */
   highRisk?: boolean;
   /** Plain-language explanation of why this action is high risk. */

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatStreamEvent, HardwareProfile, ModelState, RunRecord, SetupStatus } from "@cloudless/shared";
-import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engineTypes.js";
+import type { IImageRuntime, ILlamaRuntime, IModelManager, ImageGenerationOptions, ISetupOrchestrator } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer } from "../routes/api.js";
 import { CloudlessDatabase } from "../storage/database.js";
@@ -114,10 +114,37 @@ async function stopApi() {
   server = undefined;
 }
 
-async function startApi(round: Round, apiToken?: string) {
+/** An image engine that paints at once, or, while `hold` says so, waits until its turn is cut off. */
+function fakeImageRuntime(hold: () => boolean = () => false): IImageRuntime {
+  let count = 0;
+  return Object.assign(new EventEmitter(), {
+    initialize: async () => {}, getModels: () => [], getRecommendedModel: () => ({}) as never, deleteModel: async () => {},
+    getImagePath: () => null, deleteImageFile: async () => {}, stop: async () => {},
+    generateImage: async ({ prompt, signal, onStatus }: ImageGenerationOptions) => {
+      onStatus?.({ stage: "generating", modelName: "Fixture Image", progress: 0.5, detail: "Painting" });
+      if (hold()) {
+        // Like the real engine, a cut-off caller gets an abort error.
+        await new Promise<never>((_resolve, reject) => {
+          const fail = () => reject(new DOMException("Image generation stopped", "AbortError"));
+          if (signal?.aborted) fail();
+          else signal?.addEventListener("abort", fail, { once: true });
+        });
+      }
+      const id = `img_${++count}`;
+      return { id, prompt, modelId: "fixture-image", modelName: "Fixture Image", width: 1, height: 1, url: `/api/images/${id}`, createdAt: Date.now(), durationMs: 1 };
+    },
+  }) as unknown as IImageRuntime;
+}
+
+async function startApi(
+  round: Round, apiToken?: string, imageRuntime?: IImageRuntime,
+  deps: Partial<Parameters<typeof createApiServer>[0]> = {},
+) {
   const engine = fakeEngine(dataDir, round);
   token = apiToken;
-  const api = createApiServer({ db, paths, hardware, ...engine, ...(apiToken ? { apiToken } : {}) });
+  const api = createApiServer({
+    db, paths, hardware, ...engine, ...(apiToken ? { apiToken } : {}), ...(imageRuntime ? { imageRuntime } : {}), ...deps,
+  });
   server = api;
   await new Promise<void>((resolve, reject) => {
     api.once("error", reject);
@@ -318,6 +345,55 @@ describe("v2.3 run budget and endings", () => {
     release?.();
   });
 
+  it("records standalone image turns: done with the message, stopped, or interrupted", async () => {
+    let hold = false;
+    const engine = await startApi(() => answer("unused"), undefined, fakeImageRuntime(() => hold));
+
+    const painted = db.createConversation(modelId);
+    const events = await streamChat(await send(painted.id, "a red fox in snow", { mode: "image" }));
+    const started = events.find((event) => event.type === "run_started");
+    const finished = events.find((event) => event.type === "run_finished");
+    const done = events.find((event) => event.type === "done");
+    const messageId = done && "message" in done ? done.message.id : "missing";
+    expect(started).toMatchObject({ surface: "chat" });
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "done", surface: "chat", messageId });
+    expect(events.indexOf(started!)).toBeGreaterThan(events.findIndex((event) => event.type === "user_message"));
+    expect(events.indexOf(finished!)).toBeLessThan(events.indexOf(done!));
+    expect(await activity(painted.id)).toEqual([expect.objectContaining({ status: "done", surface: "chat", messageId, toolCount: 0 })]);
+    expect(engine.stream).not.toHaveBeenCalled();
+
+    hold = true;
+    const stopped = db.createConversation(modelId);
+    await streamChat(await send(stopped.id, "a blue whale", { mode: "image" }), async (event) => {
+      if (event.type === "image_status") await json(`/api/conversations/${stopped.id}/stop`, "POST");
+    });
+    expect(await activity(stopped.id)).toEqual([expect.objectContaining({ status: "stopped", messageId: null })]);
+
+    const dropped = db.createConversation(modelId);
+    const controller = new AbortController();
+    const response = await send(dropped.id, "a green hill", { mode: "image" }, controller.signal);
+    await streamChat(response, (event) => { if (event.type === "image_status") controller.abort(); }).catch(() => {});
+    await vi.waitFor(async () => {
+      expect(await activity(dropped.id)).toEqual([expect.objectContaining({ status: "interrupted", messageId: null })]);
+    }, { timeout: 4000 });
+  });
+
+  it("keeps the work so far when an image turn comes between a paused turn and Keep going", async () => {
+    const engine = await startApi((options, _emit, index) => options.tools
+      ? callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`)
+      : answer("Searched nine topics. Next: the last one."), undefined, fakeImageRuntime(() => false));
+    const chat = db.createConversation(modelId);
+    await streamChat(await send(chat.id, "Look through my old chats for anything about gardening"));
+    expect((await activity(chat.id)).at(-1)).toMatchObject({ status: "paused" });
+    await streamChat(await send(chat.id, "a red fox in snow", { mode: "image" }));
+    expect((await activity(chat.id)).at(-1)).toMatchObject({ status: "done", rounds: 0 });
+
+    engine.stream.mockClear();
+    await streamChat(await send(chat.id, "Keep going"));
+    const next = engine.stream.mock.calls[0]![0].messages[0];
+    expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\]/);
+  });
+
   it("marks runs left running by a previous launch as interrupted", async () => {
     const chat = db.createConversation(modelId);
     const user = db.addMessage({ conversationId: chat.id, role: "user", content: "Fix the build" });
@@ -415,6 +491,78 @@ describe("v2.3 approvals", () => {
     });
     expect(asked).toEqual(["remember"]);
     expect(db.listMemories()).toHaveLength(0);
+  });
+
+  it("marks the chat untrusted when the folder is unlinked after the prompt captured it", async () => {
+    let chatId = "";
+    let systemText = "";
+    await startApi((options) => {
+      if (options.messages.at(-1)?.role === "tool") return answer("Done.");
+      const system = options.messages[0];
+      systemText = typeof system?.content === "string" ? system.content : "";
+      return callTool("remember", { action: "add", content: "The user prefers tea", category: "preferences" }, "call_mem");
+    }, "s4-late-unlink");
+    const chat = db.createConversation(modelId);
+    chatId = chat.id;
+    await linkedProject(chat.id);
+    // Stands in for the image read: the folder is unlinked after the turn read it but before the
+    // turn's later checks. Reading the previous run is the last step before that await.
+    const listRuns = db.listRuns.bind(db);
+    vi.spyOn(db, "listRuns").mockImplementationOnce((conversationId, limit) => {
+      db.updateConversation(chatId, { workspacePath: null, workspaceIdentity: null });
+      return listRuns(conversationId, limit);
+    });
+    const asked: string[] = [];
+    await streamChat(await send(chat.id, "Remember that I prefer tea"), async (event) => {
+      if (event.type !== "approval_required") return;
+      asked.push(event.approval.toolName);
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "deny" });
+    });
+    expect(systemText).toMatch(/<project_brief untrusted="true">/);
+    expect(db.getConversation(chat.id)?.workspacePath ?? null).toBeNull();
+    expect(db.getConversationTaint(chat.id).untrustedContext).toBe(true);
+    expect(asked).toEqual(["remember"]);
+    expect(db.listMemories()).toHaveLength(0);
+  });
+
+  it("S5: a local page online can be allowed for the chat; external pages stay one at a time", async () => {
+    const secret = `sk-ant-${"a1".repeat(16)}`;
+    const urls = [
+      "http://localhost:3000/a", "http://localhost:3000/b", "https://example.com/", `http://localhost:3000/c?k=${secret}`,
+    ];
+    const opened: string[] = [];
+    const browserPreview = {
+      open: async (request: { url?: string }) => {
+        opened.push(String(request.url));
+        return {
+          sessionId: "s1", url: String(request.url), title: "Local", width: 800, height: 600, mode: "chromium",
+          consoleErrors: [], pageErrors: [], failedRequests: [], brokenImages: 0, overflowX: false, interactiveElements: [], textPreview: "",
+        };
+      },
+      closeIfExternal: async () => {},
+    };
+    await startApi((_options, _emit, index) => index < urls.length
+      ? callTool("browser_open", { url: urls[index] }, `call_open_${index}`)
+      : answer("Done."), "s5-local-online", undefined, { browserPreview: browserPreview as never });
+    const chat = db.createConversation(modelId);
+    // Something untrusted is already in this chat, so web requests need approval.
+    db.markConversationTaint(chat.id, { untrustedContext: true });
+    const cards: Array<{ url: string; grantKey?: string; sessionStatus: number }> = [];
+    const events = await streamChat(await send(chat.id, "Check the login page", { surfaceHints: ["browser"] }), async (event) => {
+      if (event.type !== "approval_required") return;
+      const path = `/api/conversations/${chat.id}/approvals/${event.approval.id}`;
+      const session = await request(path, "POST", { decision: "allow_session" });
+      cards.push({ url: event.approval.detail.split("\n")[0]!, grantKey: event.approval.grantKey, sessionStatus: session.status });
+      if (session.status !== 200) await json(path, "POST", { decision: "deny" });
+    });
+    // One card for local pages, then none; the external page still asks and refuses "for this chat".
+    expect(cards).toEqual([
+      { url: urls[0], grantKey: "local_preview_online", sessionStatus: 200 },
+      { url: urls[2], grantKey: undefined, sessionStatus: 400 },
+    ]);
+    // A detected key in a local URL is refused even after the grant.
+    expect(opened).toEqual([urls[0], urls[1]]);
+    expect(events.some((event) => event.type === "done")).toBe(true);
   });
 
   it("runs simple read-only commands without asking and remembers 'always allow' per exact command", async () => {

@@ -24,7 +24,7 @@ import {
 } from "../runtime/agentOrchestrator.js";
 import { applyWorkspaceEdit, undoWorkspaceEdit } from "../routes/workspace.js";
 import { buildProjectBrief } from "../runtime/projectBrief.js";
-import { RunRecorder, sanitizeRunRecord, type RunStore } from "../runtime/runRecorder.js";
+import { RUN_LIMITS, RunRecorder, sanitizeRunRecord, type RunStore } from "../runtime/runRecorder.js";
 import { CloudlessDatabase } from "../storage/database.js";
 
 const tmpDirs: string[] = [];
@@ -971,6 +971,29 @@ describe("run recorder", () => {
       expect(await undoWorkspaceEdit(dir, token)).toEqual({ path: "app.ts", restored: true });
     }
     expect(readFileSync(file, "utf8")).toBe("A\n");
+  });
+
+  it("keeps the newest undo handle when one file is edited more times than the list holds", async () => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "app.ts");
+    writeFileSync(file, "0\n");
+    const run = baseRun({ status: "running" });
+    const { store } = fakeStore(run);
+    const recorder = new RunRecorder(store, run);
+    const tokens: string[] = [];
+    for (let i = 1; i <= RUN_LIMITS.files + 1; i++) {
+      const edit = await applyWorkspaceEdit(dir, "app.ts", `${i}\n`);
+      tokens.push(edit.undoToken);
+      recorder.recordFile({ path: edit.path, action: "edited", undoToken: edit.undoToken });
+    }
+    // A file not yet in the full list is still left out.
+    recorder.recordFile({ path: "other.ts", action: "created", undoToken: "late" });
+    const final = recorder.finish("done", { messageId: "a1" });
+    expect(final.files).toHaveLength(RUN_LIMITS.files);
+    expect(final.files.map((change) => change.undoToken)).toEqual(tokens.slice(1));
+    // The web undoes newest first, so the first undo must meet the file as the last edit left it.
+    expect(await undoWorkspaceEdit(dir, final.files.at(-1)!.undoToken!)).toEqual({ path: "app.ts", restored: true });
+    expect(readFileSync(file, "utf8")).toBe(`${RUN_LIMITS.files}\n`);
   });
 
   it("finishes at once, then ignores everything after", () => {
