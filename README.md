@@ -43,12 +43,12 @@ A notebook never asked for your email address. Your AI should feel just as perso
 Download the latest installers from [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest):
 
 - **macOS (Apple Silicon & Intel):** `.dmg` and `.zip`, Developer ID signed, Apple notarized, and stapled (enables native automatic updates with zero Gatekeeper prompts).
-- **Windows (64-bit):** `.exe` installer.
-- **Linux (x86_64):** `.AppImage`.
+- **Windows (64-bit):** `.exe` installer. It is not code-signed yet. If SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**.
+- **Linux (x86_64):** `.AppImage`. Run `chmod +x Cloudless-*.AppImage`, then open it.
 - **Android (ARM64):** Release-signed `.apk` and `.aab` with bundled `llama.cpp` runtime (`apps/android`).
 - **iPhone & iPad:** Native SwiftUI + Apple Metal app (`apps/ios`, bundle ID `ai.cloudless.ios`, build from Xcode or via Xcode Cloud).
 
-Every release publishes a `SHA256SUMS.txt` manifest covering all desktop and mobile packages (`shasum -a 256 --ignore-missing -c SHA256SUMS.txt`).
+Every release publishes a `SHA256SUMS.txt` manifest covering all desktop and mobile packages (`shasum -a 256 --ignore-missing -c SHA256SUMS.txt`). On Windows, run `Get-FileHash .\Cloudless-*-win-x64.exe -Algorithm SHA256` in PowerShell and compare the result with the `.exe` line in `SHA256SUMS.txt`. Letter case does not matter.
 
 When online, Cloudless checks GitHub Releases for new versions when you choose **Cloudless -> Check for Updates...** or from **Settings -> This Computer**.
 

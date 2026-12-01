@@ -295,9 +295,13 @@
       </div>
 
       <details class="first-launch">
-        <summary>Signing, notarization, and SHA-256 verification</summary>
+        <summary>Signing, notarization, first launch, and SHA-256 verification</summary>
         <p><strong>macOS</strong> releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled so Gatekeeper opens <code>Cloudless.app</code> directly and enables automatic updates. <strong>Android</strong> APKs are release-signed with Cloudless's upload key, and every GitHub Release includes a <code>SHA256SUMS.txt</code> manifest covering macOS, Windows, Linux, and Android downloads.</p>
         <pre><code>shasum -a 256 --ignore-missing -c SHA256SUMS.txt</code></pre>
+        <p><strong>Windows</strong> installers are not code-signed yet. If SmartScreen says "Windows protected your PC", choose More info, then Run anyway. To check the file first, run this in PowerShell in your downloads folder and compare the result with the <code>.exe</code> line in <code>SHA256SUMS.txt</code>. Letter case does not matter.</p>
+        <pre><code>Get-FileHash .\Cloudless-*-win-x64.exe -Algorithm SHA256</code></pre>
+        <p><strong>Linux</strong>: make the AppImage executable, then open it.</p>
+        <pre><code>chmod +x Cloudless-*.AppImage</code></pre>
       </details>
     </section>
   </main>
