@@ -6,6 +6,7 @@ import {
   ChevronRightIcon,
   CodeXmlIcon,
   DownloadIcon,
+  EllipsisIcon,
   EyeIcon,
   FileIcon,
   FileTextIcon,
@@ -32,6 +33,7 @@ import { VisualFrame } from "~/components/chat/VisualFrame";
 import { Button } from "~/components/ui/button";
 import { DialogBackdrop } from "~/components/ui/dialog";
 import { IconButton } from "~/components/ui/icon-button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { Segmented, type SegmentedOption } from "~/components/ui/segmented";
 import { Spinner } from "~/components/ui/spinner";
 import { api, isAbortError, type WorkspaceFile } from "~/lib/api";
@@ -49,6 +51,15 @@ import { changeSummary, diffVersions, parseUnifiedDiff } from "~/lib/diff";
 import { saveFile, saveHtmlFile } from "~/lib/download";
 import { showError, showToast } from "~/lib/toast";
 import { cn, desktopBridge, errorMessage, isMac } from "~/lib/utils";
+import {
+  benchTabs,
+  gitStatusWord,
+  QUIET_TABS,
+  type ChangeTone,
+  type ChangesSource,
+  type QuietTab,
+  type WorkbenchTab,
+} from "~/lib/workbench";
 
 import { BrowserTab } from "./BrowserTab";
 import { DeviceTab } from "./DeviceTab";
@@ -56,7 +67,7 @@ import { ChangeCount, DiffView } from "./DiffView";
 import { EmptyPane } from "./EmptyPane";
 import { buildTree, folderName, useWorkspace, type TreeNode, type WorkspaceData } from "./useWorkspace";
 
-export type WorkbenchTab = "code" | "preview" | "diff" | "folder" | "browser" | "device";
+export type { WorkbenchTab } from "~/lib/workbench";
 
 export interface WorkbenchProps {
   open: boolean;
@@ -66,6 +77,14 @@ export interface WorkbenchProps {
   conversationId: string | null;
   artifacts: readonly Artifact[];
   tab: WorkbenchTab;
+  /**
+   * The quiet tabs (Browser, Device) that have something to show or were used in this chat. They
+   * join the row; the rest wait in a small menu. Left out, every tab is in the row.
+   */
+  quietTabs?: readonly QuietTab[];
+  /** Which changes the Changes tab shows. Left out, the tab keeps its own choice. */
+  changesSource?: ChangesSource;
+  onChangesSourceChange?: (source: ChangesSource) => void;
   /** A reply opened a page that has not been looked at yet. Shown as a dot on the Browser tab. */
   browserFresh?: boolean;
   artifactId: string | null;
@@ -385,20 +404,28 @@ function PreviewTab({ target, artifacts }: { target: Artifact; artifacts: readon
 
 // ─────────────────────────────────── Diff ───────────────────────────────────
 
-type DiffSource = "revisions" | "folder";
-
 function DiffTab({
   artifact,
   workspace,
   hasFolder,
+  chosen,
+  onChoose,
 }: {
   /** The file whose last two versions are compared. Undefined when nothing has been rewritten. */
   artifact: Artifact | undefined;
   workspace: WorkspaceData;
   hasFolder: boolean;
+  /** Set by the owner, for example to show the folder's changes from a reply's receipt. */
+  chosen?: ChangesSource;
+  onChoose?: (source: ChangesSource) => void;
 }) {
-  const [choice, setChoice] = useState<DiffSource | null>(null);
-  const source: DiffSource = !artifact ? "folder" : !hasFolder ? "revisions" : (choice ?? "revisions");
+  const [ownChoice, setOwnChoice] = useState<ChangesSource | null>(null);
+  const choice = chosen ?? ownChoice;
+  const setChoice = (next: ChangesSource) => {
+    setOwnChoice(next);
+    onChoose?.(next);
+  };
+  const source: ChangesSource = !artifact ? "folder" : !hasFolder ? "reply" : (choice ?? "reply");
 
   const revision = useMemo(() => {
     if (!artifact || artifact.versions.length < 2) return null;
@@ -410,15 +437,15 @@ function DiffTab({
     (file) => !folderChanges.some((change) => change.path === file.path),
   );
 
-  const options: SegmentedOption<DiffSource>[] = [
-    { value: "revisions", label: "Revisions", icon: <GitCompareArrowsIcon aria-hidden="true" /> },
-    { value: "folder", label: "Folder changes", icon: <GitBranchIcon aria-hidden="true" /> },
+  const options: SegmentedOption<ChangesSource>[] = [
+    { value: "reply", label: "In this reply", icon: <GitCompareArrowsIcon aria-hidden="true" /> },
+    { value: "folder", label: "In the folder", icon: <FolderIcon aria-hidden="true" /> },
   ];
 
   return (
     <>
       <div className="flex h-8 shrink-0 items-center gap-2 ps-4 pe-2.5 pb-1.5">
-        {source === "revisions" && artifact && revision ? (
+        {source === "reply" && artifact && revision ? (
           <p className="flex min-w-0 flex-1 items-center gap-2 text-muted-foreground text-xs">
             <span className="min-w-0 truncate font-mono text-foreground">{artifact.filename}</span>
             <span className="shrink-0 tabular-nums">
@@ -440,7 +467,7 @@ function DiffTab({
           </p>
         )}
         {artifact && hasFolder && (
-          <Segmented label="Compare" onChange={setChoice} options={options} size="xs" value={source} />
+          <Segmented label="Which changes" onChange={setChoice} options={options} size="xs" value={source} />
         )}
         {source === "folder" && (
           <HeaderAction iconOnly label="Refresh" onClick={workspace.refresh}>
@@ -450,7 +477,7 @@ function DiffTab({
       </div>
 
       <div className="scroll-quiet min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-        {source === "revisions" ? (
+        {source === "reply" ? (
           revision && revision.hunks.length > 0 ? (
             <DiffView files={[revision]} showFileHeaders={false} />
           ) : (
@@ -490,28 +517,20 @@ function DiffTab({
 
 // ─────────────────────────────────── Folder ───────────────────────────────────
 
-function gitTone(status: string): { letter: string; label: string; className: string } {
-  const code = status.trim().toUpperCase();
-  if (code.includes("?") || code.includes("A")) {
-    return { letter: code.includes("?") ? "U" : "A", label: code.includes("?") ? "New, untracked" : "Added", className: "bg-diff-add-surface text-diff-add" };
-  }
-  if (code.includes("D")) return { letter: "D", label: "Deleted", className: "bg-diff-del-surface text-diff-del" };
-  if (code.includes("R")) return { letter: "R", label: "Renamed", className: "bg-primary-soft text-primary" };
-  return { letter: "M", label: "Modified", className: "bg-highlight-soft text-highlight-foreground" };
-}
+const TONE_DOT: Record<ChangeTone, string> = {
+  add: "bg-diff-add",
+  del: "bg-diff-del",
+  rename: "bg-primary",
+  edit: "bg-highlight",
+};
 
-function GitBadge({ status }: { status: string }) {
-  const tone = gitTone(status);
+/** A coloured dot for how a file changed, with the word on hover and for screen readers. */
+export function GitBadge({ status }: { status: string }) {
+  const { word, tone } = gitStatusWord(status);
   return (
-    <span
-      aria-label={tone.label}
-      className={cn(
-        "flex size-4 shrink-0 items-center justify-center rounded-[5px] font-mono font-semibold text-[10px]",
-        tone.className,
-      )}
-      title={tone.label}
-    >
-      {tone.letter}
+    <span className="flex size-4 shrink-0 items-center justify-center" title={word}>
+      <span aria-hidden="true" className={cn("size-2 rounded-full", TONE_DOT[tone])} />
+      <span className="sr-only">{word}</span>
     </span>
   );
 }
@@ -895,13 +914,14 @@ function FolderTab({
   );
 }
 
-function BranchBadge({ git }: { git: WorkspaceGitStatus | null }) {
-  if (!git?.isGitRepo) return null;
+/** The folder's branch and how many files changed. Hidden when no branch is checked out. */
+export function BranchBadge({ git }: { git: WorkspaceGitStatus | null }) {
+  if (!git?.isGitRepo || !git.branch) return null;
   const count = git.changedFiles.length;
   return (
     <span className="flex shrink-0 items-center gap-1 rounded-full border bg-background/70 py-px ps-1.5 pe-2 text-[11px] text-muted-foreground">
       <GitBranchIcon aria-hidden="true" className="size-3" />
-      <span className="max-w-28 truncate font-mono">{git.branch ?? "detached"}</span>
+      <span className="max-w-28 truncate font-mono">{git.branch}</span>
       {count > 0 && (
         <span className="rounded-full bg-highlight-soft px-1.5 font-medium text-highlight-foreground tabular-nums">
           {count}
@@ -918,6 +938,9 @@ function WorkbenchPanel({
   conversationId,
   artifacts,
   tab,
+  quietTabs = QUIET_TABS,
+  changesSource,
+  onChangesSourceChange,
   browserFresh = false,
   artifactId,
   workspacePath,
@@ -935,20 +958,22 @@ function WorkbenchPanel({
   const preview = previewTarget(selected, artifacts);
   const revised = selected && isRevised(selected) ? selected : artifacts.findLast(isRevised);
 
-  // Only the tabs that have something to show are offered. Folder is always there to connect one,
-  // and the browser and devices wait quietly at the end.
-  const available: WorkbenchTab[] = [];
-  if (artifacts.length > 0) available.push("code");
-  if (preview) available.push("preview");
-  if (revised || workspacePath) available.push("diff");
-  available.push("folder", "browser", "device");
+  // Only the tabs that have something to show are offered. Folder is always there to connect one.
+  // The browser and devices join the row once they are in use, and wait in a small menu until then.
+  const { tabs: available, more } = benchTabs({
+    hasCode: artifacts.length > 0,
+    hasPreview: Boolean(preview),
+    hasChanges: Boolean(revised || workspacePath),
+    tab,
+    shown: quietTabs,
+  });
   const active = available.includes(tab) ? tab : (available[0] ?? "folder");
 
   const changedCount = workspace.git?.changedFiles.length ?? 0;
   const tabs: SegmentedOption<WorkbenchTab>[] = available.map((value) => {
     if (value === "code") return { value, label: "Code", icon: <CodeXmlIcon aria-hidden="true" /> };
     if (value === "preview") return { value, label: "Preview", icon: <EyeIcon aria-hidden="true" /> };
-    if (value === "diff") return { value, label: "Diff", icon: <GitCompareArrowsIcon aria-hidden="true" /> };
+    if (value === "diff") return { value, label: "Changes", icon: <GitCompareArrowsIcon aria-hidden="true" /> };
     if (value === "device") return { value, label: "Device", icon: <TabletSmartphoneIcon aria-hidden="true" /> };
     if (value === "browser") {
       return {
@@ -986,14 +1011,29 @@ function WorkbenchPanel({
           <Segmented
             className="app-no-drag"
             collapse={tabs.length > 5 ? "30rem" : tabs.length > 4 ? "25rem" : false}
-            label="Workbench view"
+            label="What the panel shows"
             onChange={onTabChange}
             options={tabs}
             value={active}
           />
         </div>
-        <div className="app-no-drag flex shrink-0 items-center">
-          <IconButton label="Close Workbench" onClick={onClose} variant="ghost-muted">
+        <div className="app-no-drag flex shrink-0 items-center gap-0.5">
+          {more.length > 0 && (
+            <Menu>
+              <MenuTrigger render={<Button aria-label="More views" size="icon-sm" variant="ghost-muted" />}>
+                <EllipsisIcon />
+              </MenuTrigger>
+              <MenuPopup align="end" className="min-w-40" side="bottom">
+                {more.map((value) => (
+                  <MenuItem key={value} onClick={() => onTabChange(value)}>
+                    {value === "browser" ? <GlobeIcon /> : <TabletSmartphoneIcon />}
+                    {value === "browser" ? "Browser" : "Device"}
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+          )}
+          <IconButton label="Close panel" onClick={onClose} variant="ghost-muted">
             <PanelRightCloseIcon />
           </IconButton>
         </div>
@@ -1015,7 +1055,15 @@ function WorkbenchPanel({
         />
       )}
       {active === "preview" && preview && <PreviewTab artifacts={artifacts} target={preview} />}
-      {active === "diff" && <DiffTab artifact={revised} hasFolder={Boolean(workspacePath)} workspace={workspace} />}
+      {active === "diff" && (
+        <DiffTab
+          artifact={revised}
+          chosen={changesSource}
+          hasFolder={Boolean(workspacePath)}
+          onChoose={onChangesSourceChange}
+          workspace={workspace}
+        />
+      )}
       {active === "folder" && (
         <FolderTab
           conversationId={conversationId}
@@ -1065,7 +1113,7 @@ export function WorkbenchDrawer({ open, docked, onClose, ...panel }: WorkbenchPr
     return (
       <aside
         aria-hidden={open ? undefined : true}
-        aria-label="Workbench"
+        aria-label="Side panel"
         className={cn(
           "flex w-[45%] min-w-[24rem] max-w-[48%] shrink-0 flex-col border-s bg-sidebar",
           open ? "animate-drawer" : "pointer-events-none animate-drawer-out",
@@ -1086,7 +1134,7 @@ export function WorkbenchDrawer({ open, docked, onClose, ...panel }: WorkbenchPr
       <DialogPrimitive.Portal>
         <DialogBackdrop />
         <DialogPrimitive.Popup className="fixed inset-y-0 right-0 z-50 flex w-[min(100vw,36rem)] flex-col border-s bg-sidebar shadow-2xl outline-none transition-[translate,opacity] duration-300 ease-organic data-ending-style:translate-x-8 data-ending-style:duration-200 data-starting-style:translate-x-8 data-ending-style:opacity-0 data-starting-style:opacity-0 [-webkit-app-region:no-drag]">
-          <DialogPrimitive.Title className="sr-only">Workbench</DialogPrimitive.Title>
+          <DialogPrimitive.Title className="sr-only">Side panel</DialogPrimitive.Title>
           <WorkbenchPanel docked={false} onClose={onClose} {...panel} />
         </DialogPrimitive.Popup>
       </DialogPrimitive.Portal>

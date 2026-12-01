@@ -1,5 +1,5 @@
 import type { ChatMessage, ChatStreamEvent } from "@cloudless/shared";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { forgetConversation, loadConversation, sendMessage, useChatSession } from "../chatStore";
 import { api } from "../api";
 
@@ -16,6 +16,12 @@ const question: ChatMessage = {
 };
 const answer: ChatMessage = { ...question, id: "answer", role: "assistant", content: "old reply", attachments: null };
 const original = [question, answer, { ...question, id: "later" }, { ...answer, id: "last" }];
+
+// These tests queue their fetch answers in order. The activity read has its own stub so it never
+// takes an answer meant for the history or the reply.
+beforeEach(() => {
+  vi.spyOn(api, "getActivity").mockResolvedValue({ runs: [] });
+});
 
 afterEach(() => {
   forgetConversation(id);

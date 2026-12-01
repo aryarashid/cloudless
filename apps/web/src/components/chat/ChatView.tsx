@@ -18,7 +18,7 @@ import {
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
-import type { ApprovalDecision, ChatSession, MemoryEvent } from "~/lib/chatStore";
+import type { ApprovalDecision, ChatSession, MemoryEvent, RunUndoResult } from "~/lib/chatStore";
 import {
   answerClarification,
   isLocalMessage,
@@ -26,6 +26,7 @@ import {
   sendQueued,
   takeQueued,
   undoMemoryUpdate,
+  undoRunChanges,
 } from "~/lib/chatStore";
 import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { findModel, isAutoModel, modelLabel } from "~/lib/models";
@@ -35,7 +36,7 @@ import { cn } from "~/lib/utils";
 import { ClarifyCard } from "./ClarifyCard";
 import { Composer, type ComposerHandle, type SendOptions } from "./Composer";
 import { MessageBubble, StreamingBubble } from "./MessageBubble";
-import { MemoryChips } from "./TurnActivity";
+import { MemoryChips, RunStatusLine } from "./TurnActivity";
 
 // ───────────────────────────────── Empty state ─────────────────────────────────
 
@@ -47,16 +48,16 @@ interface Starter {
   image?: { prompt: string };
 }
 
-const STARTERS: readonly Starter[] = [
+export const STARTERS: readonly Starter[] = [
   {
     label: "Chart quarterly output",
     detail: "Line chart with supplied Q1–Q4 figures",
     prompt:
-      "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW added): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW added): Q1 24, Q2 29, Q3 31, Q4 38.",
+      "Plot these quarterly figures as a line chart with a short title and a one-line takeaway: Solar (GW added): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW added): Q1 24, Q2 29, Q3 31, Q4 38.",
   },
   {
     label: "Build a focus timer",
-    detail: "Single-file HTML with live Workbench preview",
+    detail: "One HTML file you can try right here",
     prompt:
       "Build a focus timer app in a single HTML file: a 25 minute countdown with start, pause and reset, a progress ring, and a short break mode. Keep it clean and keyboard friendly.",
   },
@@ -79,7 +80,7 @@ const STARTERS: readonly Starter[] = [
   },
 ];
 
-function EmptyState({
+export function EmptyState({
   onPick,
   disabled,
   imageAvailable,
@@ -93,16 +94,15 @@ function EmptyState({
   installedCount: number;
 }) {
   void imageAvailable;
-  const readiness = installedCount === 1 ? "1 local model ready." : `${installedCount} local models ready.`;
+  // Kept for callers; the greeting no longer counts models.
+  void installedCount;
   return (
     <div className="relative mx-auto flex w-full max-w-[38rem] flex-1 flex-col justify-center px-6 py-10 narrow:px-4">
       <div className="flex w-full flex-col">
         <h1 className="text-display text-[1.375rem] text-foreground leading-[1.2]">
           New conversation
         </h1>
-        <p className="mt-1.5 text-[0.8125rem] text-muted-foreground leading-5 tabular-nums">
-          {readiness} {imageReady ? "Image studio available." : "Everything stays on this computer."}
-        </p>
+        <p className="mt-1.5 text-[0.8125rem] text-muted-foreground leading-5">Everything stays on this computer.</p>
 
         <ul
           aria-label="Example prompts"
@@ -328,6 +328,8 @@ export interface ChatViewProps {
   onRetryFailed: () => void;
   onStop: () => void;
   onRetryLoad: () => void;
+  /** Shows the folder's changes in the side panel, from the receipt under a reply. */
+  onOpenChanges?: () => void;
 }
 
 export function ChatView({
@@ -347,6 +349,7 @@ export function ChatView({
   onRetryFailed,
   onStop,
   onRetryLoad,
+  onOpenChanges,
 }: ChatViewProps) {
   const { messages, stream } = session;
   const composer = useRef<ComposerHandle>(null);
@@ -408,6 +411,23 @@ export function ChatView({
             if (result === "conflict") showToast("That memory has changed since, so it was left as it is.");
           })
         : Promise.resolve(),
+    [conversationId],
+  );
+
+  // Stable, so the finished replies stay memoised. Reads the newest `onSend` through a ref.
+  const sendRef = useRef(onSend);
+  useLayoutEffect(() => {
+    sendRef.current = onSend;
+  });
+  const carryOn = useCallback((prompt: string) => {
+    void sendRef.current(prompt, []);
+  }, []);
+
+  const undoChanges = useCallback(
+    (messageId: string): Promise<RunUndoResult> =>
+      conversationId
+        ? undoRunChanges(conversationId, messageId)
+        : Promise.resolve({ restored: 0, unavailable: 0, failed: 0 }),
     [conversationId],
   );
 
@@ -511,9 +531,26 @@ export function ChatView({
                           : undefined
                       }
                       onUndoMemory={message.role === "assistant" ? undoMemory : undefined}
+                      onContinue={
+                        message === lastMessage && message.role === "assistant" && !streaming && historyReady
+                          ? carryOn
+                          : undefined
+                      }
+                      onOpenChanges={message.role === "assistant" ? onOpenChanges : undefined}
+                      onUndoChanges={message.role === "assistant" ? undoChanges : undefined}
                     />
                   </li>
                 ))}
+                {/* The latest turn ended with nothing saved, so it is told under the last question. */}
+                {session.orphanRun && !stream && (
+                  <li className="animate-fade">
+                    <RunStatusLine
+                      onAction={historyReady && selectedModel ? carryOn : undefined}
+                      status={session.orphanRun.status === "paused" ? "paused" : "interrupted"}
+                      steps={session.orphanRun.toolCount}
+                    />
+                  </li>
+                )}
                 {stream && (
                   <li className="animate-message [animation-delay:70ms]">
                     <StreamingBubble

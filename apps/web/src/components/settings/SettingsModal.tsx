@@ -296,7 +296,18 @@ function BackgroundDownloads({
   );
 }
 
-function ModelsTab({
+/**
+ * How replies run here, in words a person can use. The engine names and the server's own wording
+ * stay under Advanced on the Computer tab.
+ */
+export function speedSummary(acceleration: AccelerationInfo | null | undefined): string | null {
+  if (!acceleration) return null;
+  if (acceleration.mlxInstalling) return "Getting faster in the background…";
+  if (acceleration.canInstallMlx) return "Replies can get faster on this Mac";
+  return acceleration.backend === "cpu" ? "Uses the processor only" : "Uses this computer's graphics to reply faster";
+}
+
+export function ModelsTab({
   setup,
   models,
   acceleration,
@@ -393,20 +404,11 @@ function ModelsTab({
             <div className="flex items-center gap-3 px-3.5 py-3">
               <ZapIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
               <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-2 text-foreground text-sm">
-                  <span>{acceleration.label}</span>
-                  <span className="rounded-full bg-primary-soft px-1.5 font-medium text-[11px] text-primary leading-4">
-                    {acceleration.activeEngine === "mlx" ? "MLX" : "llama.cpp"}
-                  </span>
-                </p>
-                <p className="truncate text-muted-foreground text-xs">
-                  {acceleration.mlxInstalling
-                    ? acceleration.mlxInstallDetail || "Optimizing Apple MLX in the background…"
-                    : acceleration.detail}
-                </p>
+                <p className="text-foreground text-sm">Speed</p>
+                <p className="truncate text-muted-foreground text-xs">{speedSummary(acceleration)}</p>
               </div>
               <Button onClick={onOpenComputer} size="sm" variant="ghost">
-                Engine
+                Details
                 <ChevronRightIcon />
               </Button>
             </div>
@@ -911,7 +913,54 @@ function ThemePreview({ theme }: { theme: ThemePreference }) {
   );
 }
 
-function AppearanceTab({
+export function AppearanceTab({
+  settings,
+  onUpdate,
+}: {
+  settings: AppSettings;
+  onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
+}) {
+  return (
+    <div className="space-y-7">
+      <section>
+        <SectionHeading title="Theme" />
+        <div aria-label="Theme" className="grid grid-cols-3 gap-2.5" role="radiogroup">
+          {THEMES.map((theme) => {
+            const active = settings.theme === theme.id;
+            return (
+              <button
+                aria-checked={active}
+                className={cn(
+                  "rounded-xl border bg-card p-2 text-left outline-none transition-[border-color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+                  active ? "border-primary ring-1 ring-primary" : "hover:border-input",
+                )}
+                key={theme.id}
+                onClick={() => void onUpdate({ theme: theme.id })}
+                role="radio"
+                type="button"
+              >
+                <ThemePreview theme={theme.id} />
+                <span className="mt-2 flex items-center gap-1.5 px-0.5 text-foreground text-sm">
+                  <theme.icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                  <span className="flex-1 font-medium">{theme.label}</span>
+                  {active && <CheckIcon aria-hidden="true" className="size-3.5 text-primary" strokeWidth={2.5} />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// ───────────────────────────────── Memory tab ─────────────────────────────────
+
+/**
+ * What Cloudless should always know about the person, in their own words. It sits with memory:
+ * both are things every new reply is told.
+ */
+function CustomInstructions({
   settings,
   onUpdate,
 }: {
@@ -969,73 +1018,58 @@ function AppearanceTab({
   }, [draft]);
 
   return (
-    <div className="space-y-7">
-      <section>
-        <SectionHeading title="Theme" />
-        <div aria-label="Theme" className="grid grid-cols-3 gap-2.5" role="radiogroup">
-          {THEMES.map((theme) => {
-            const active = settings.theme === theme.id;
-            return (
-              <button
-                aria-checked={active}
-                className={cn(
-                  "rounded-xl border bg-card p-2 text-left outline-none transition-[border-color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-                  active ? "border-primary ring-1 ring-primary" : "hover:border-input",
-                )}
-                key={theme.id}
-                onClick={() => void onUpdate({ theme: theme.id })}
-                role="radio"
-                type="button"
-              >
-                <ThemePreview theme={theme.id} />
-                <span className="mt-2 flex items-center gap-1.5 px-0.5 text-foreground text-sm">
-                  <theme.icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-                  <span className="flex-1 font-medium">{theme.label}</span>
-                  {active && <CheckIcon aria-hidden="true" className="size-3.5 text-primary" strokeWidth={2.5} />}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      <section>
-        <div className="flex items-start justify-between gap-3">
-          <SectionHeading
-            description="Optional. Tell Cloudless about yourself or how you'd like it to answer. It applies to every new reply."
-            title="Custom instructions"
-          />
-          {/* Always laid out, so the heading never shifts. The line after it is what is read aloud. */}
-          <span
-            aria-hidden="true"
-            className={cn(
-              "mt-0.5 flex shrink-0 items-center gap-1 text-success-foreground text-xs transition-opacity duration-200",
-              saved ? "opacity-100" : "opacity-0",
-            )}
-          >
-            <CheckIcon aria-hidden="true" className="size-3" strokeWidth={2.5} />
-            Saved
-          </span>
-          <span aria-live="polite" className="sr-only">
-            {saved ? "Custom instructions saved" : ""}
-          </span>
-        </div>
-        <textarea
-          aria-label="Custom instructions"
-          className="scroll-quiet block min-h-32 w-full resize-y rounded-xl border bg-card px-3.5 py-3 text-foreground text-sm leading-relaxed outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-placeholder focus:border-ring focus:ring-[3px] focus:ring-ring/20"
-          maxLength={4000}
-          onBlur={() => {
-            focused.current = false;
-            void save(draft);
-          }}
-          onChange={(event) => setDraft(event.target.value)}
-          onFocus={() => {
-            focused.current = true;
-          }}
-          placeholder="For example: I'm a nurse studying for a pharmacology exam. Keep answers short and use everyday words."
-          value={draft}
+    <section>
+      <div className="flex items-start justify-between gap-3">
+        <SectionHeading
+          description="Optional. Tell Cloudless about yourself or how you'd like it to answer. It applies to every new reply."
+          title="Custom instructions"
         />
-      </section>
+        {/* Always laid out, so the heading never shifts. The line after it is what is read aloud. */}
+        <span
+          aria-hidden="true"
+          className={cn(
+            "mt-0.5 flex shrink-0 items-center gap-1 text-success-foreground text-xs transition-opacity duration-200",
+            saved ? "opacity-100" : "opacity-0",
+          )}
+        >
+          <CheckIcon aria-hidden="true" className="size-3" strokeWidth={2.5} />
+          Saved
+        </span>
+        <span aria-live="polite" className="sr-only">
+          {saved ? "Custom instructions saved" : ""}
+        </span>
+      </div>
+      <textarea
+        aria-label="Custom instructions"
+        className="scroll-quiet block min-h-32 w-full resize-y rounded-xl border bg-card px-3.5 py-3 text-foreground text-sm leading-relaxed outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-placeholder focus:border-ring focus:ring-[3px] focus:ring-ring/20"
+        maxLength={4000}
+        onBlur={() => {
+          focused.current = false;
+          void save(draft);
+        }}
+        onChange={(event) => setDraft(event.target.value)}
+        onFocus={() => {
+          focused.current = true;
+        }}
+        placeholder="For example: I'm a nurse studying for a pharmacology exam. Keep answers short and use everyday words."
+        value={draft}
+      />
+    </section>
+  );
+}
+
+/** Custom instructions first, then what Cloudless has remembered from chats. */
+export function MemoryTab({
+  settings,
+  onUpdate,
+}: {
+  settings: AppSettings;
+  onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
+}) {
+  return (
+    <div className="space-y-7">
+      <CustomInstructions onUpdate={onUpdate} settings={settings} />
+      <MemorySection onUpdate={onUpdate} settings={settings} />
     </div>
   );
 }
@@ -1094,7 +1128,7 @@ function UpdatesRow({ update, onInstall }: { update: UpdateState | null; onInsta
   );
 }
 
-function ComputerTab({
+export function ComputerTab({
   setup,
   settings,
   acceleration: liveAcceleration,
@@ -1133,7 +1167,6 @@ function ComputerTab({
   }, [activeModelId]);
 
   const acceleration = liveAcceleration ?? fetchedAcceleration;
-  const engine = acceleration?.label?.trim();
   const canCheckUpdates = Boolean(desktopBridge()?.checkForUpdates);
   const [copied, setCopied] = useState(false);
   const copiedTimer = useRef<number | undefined>(undefined);
@@ -1188,6 +1221,7 @@ function ComputerTab({
     hardware?.isAppleSilicon && (acceleration?.mlxAvailable || acceleration?.canInstallMlx || acceleration?.mlxInstalling),
   );
   const mlxBusy = Boolean(acceleration?.mlxInstalling || installingMlx);
+  const offerFaster = Boolean(acceleration?.canInstallMlx && onInstallMlx);
 
   return (
     <div className="space-y-7">
@@ -1222,12 +1256,6 @@ function ComputerTab({
                   : "Processor only"
               }
             />
-            {engine && (
-              <Fact
-                label="Acceleration"
-                value={<span title={acceleration?.detail?.trim() || undefined}>{engine}</span>}
-              />
-            )}
             {hardware && hardware.freeDiskBytes > 0 && (
               <Fact label="Free space" value={formatBytes(hardware.freeDiskBytes)} />
             )}
@@ -1239,66 +1267,35 @@ function ComputerTab({
         </p>
       </section>
 
-      {acceleration && (
+      {acceleration && (offerFaster || mlxBusy) && (
         <section>
-          <SectionHeading
-            description="Cloudless automatically picks the fastest local engine for your hardware. Vision turns always use llama.cpp with a local projector."
-            title="Inference engine"
-          />
           <Card className="divide-y">
-            <div className="flex items-start gap-3 px-3.5 py-3">
-              <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary">
-                <ZapIcon aria-hidden="true" className="size-4" />
-              </span>
+            <div className="flex items-center gap-3 px-3.5 py-3">
+              <ZapIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
               <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-medium text-foreground text-sm">{acceleration.label}</p>
-                  <span className="rounded-full bg-primary-soft px-2 py-0.5 font-medium text-[11px] text-primary leading-none">
-                    {acceleration.activeEngine === "mlx" ? "Apple MLX active" : "llama.cpp active"}
-                  </span>
-                </div>
-                <p className="mt-1 text-pretty text-muted-foreground text-xs leading-relaxed">
-                  {acceleration.detail}
+                <p className="text-foreground text-sm">Make replies faster</p>
+                <p className="text-pretty text-muted-foreground text-xs leading-relaxed">
+                  {mlxBusy
+                    ? "This can take a few minutes."
+                    : "Cloudless can set up a faster way to write replies on this Mac. It downloads in the background."}
                 </p>
               </div>
-              {acceleration.canInstallMlx && !mlxBusy && onInstallMlx && (
+              {offerFaster && !mlxBusy && (
                 <Button onClick={() => void handleInstallMlx()} size="sm" variant="outline">
-                  Enable Apple MLX
+                  Set up
                 </Button>
               )}
             </div>
-
             {mlxBusy && (
               <div className="px-3.5 py-3">
                 <ProgressBar
-                  label="Setting up Apple MLX"
+                  label="Getting faster"
                   value={Math.max(0.05, Math.min(1, acceleration.mlxInstallProgress ?? 0.15))}
                 />
                 <p className="mt-1.5 flex items-center gap-1.5 text-muted-foreground text-xs">
                   <Spinner size="xs" />
-                  <span>{acceleration.mlxInstallDetail || "Setting up Apple MLX in the background…"}</span>
+                  <span>Getting faster in the background…</span>
                 </p>
-              </div>
-            )}
-
-            {showMlxControls && onSetInferenceEngine && (
-              <div className="flex items-center justify-between gap-3 px-3.5 py-3 narrow:flex-wrap">
-                <div className="min-w-0 flex-1 narrow:basis-full">
-                  <p className="text-foreground text-sm">Engine preference</p>
-                  <p className="text-muted-foreground text-xs leading-relaxed">
-                    Automatic uses Apple MLX for text on Apple Silicon and falls back to llama.cpp Metal.
-                  </p>
-                </div>
-                <Segmented<EnginePreference>
-                  label="Inference engine preference"
-                  onChange={(value) => void handleEnginePreference(value)}
-                  options={[
-                    { value: "auto", label: "Automatic" },
-                    { value: "mlx", label: "Apple MLX" },
-                    { value: "llama", label: "llama.cpp" },
-                  ]}
-                  value={enginePreference}
-                />
               </div>
             )}
           </Card>
@@ -1332,6 +1329,44 @@ function ComputerTab({
           Advanced
         </CollapsibleTrigger>
         <CollapsiblePanel>
+          {acceleration && (
+            <Card className="mt-2 divide-y">
+              <div className="px-3.5 py-3">
+                <p className="flex flex-wrap items-baseline gap-x-2 text-foreground text-sm">
+                  <span>Engine</span>
+                  <span className="select-text text-muted-foreground">{acceleration.label}</span>
+                </p>
+                {acceleration.detail?.trim() && (
+                  <p className="mt-0.5 text-pretty text-muted-foreground text-xs leading-relaxed">
+                    {acceleration.detail.trim()}
+                  </p>
+                )}
+                <p className="mt-0.5 text-pretty text-muted-foreground text-xs leading-relaxed">
+                  Cloudless picks the fastest engine for this computer. Chats with pictures always use llama.cpp.
+                </p>
+              </div>
+              {showMlxControls && onSetInferenceEngine && (
+                <div className="flex items-center justify-between gap-3 px-3.5 py-3 narrow:flex-wrap">
+                  <div className="min-w-0 flex-1 narrow:basis-full">
+                    <p className="text-foreground text-sm">Engine preference</p>
+                    <p className="text-muted-foreground text-xs leading-relaxed">
+                      Automatic uses Apple MLX for text when it can, and llama.cpp otherwise.
+                    </p>
+                  </div>
+                  <Segmented<EnginePreference>
+                    label="Engine preference"
+                    onChange={(value) => void handleEnginePreference(value)}
+                    options={[
+                      { value: "auto", label: "Automatic" },
+                      { value: "mlx", label: "Apple MLX" },
+                      { value: "llama", label: "llama.cpp" },
+                    ]}
+                    value={enginePreference}
+                  />
+                </div>
+              )}
+            </Card>
+          )}
           <Card className="mt-2 divide-y">
             <label className="flex cursor-pointer items-center gap-3 px-3.5 py-3">
               <span className="min-w-0 flex-1">
@@ -1564,7 +1599,7 @@ export function SettingsModal({
                   </Tabs.Panel>
                   {/* Read from the server each time they are opened, so they show what a chat just changed. */}
                   <Tabs.Panel className="outline-none" value="memory">
-                    <MemorySection onUpdate={onUpdateSettings} settings={settings} />
+                    <MemoryTab onUpdate={onUpdateSettings} settings={settings} />
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="workflows">
                     <WorkflowsSection />

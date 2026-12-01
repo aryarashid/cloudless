@@ -9,11 +9,13 @@ import {
   TriangleAlertIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
+import { DiffView } from "~/components/workbench/DiffView";
 import { approvalDecisions, highRiskNote, type ApprovalDecision } from "~/lib/chatStore";
+import { parseUnifiedDiff } from "~/lib/diff";
 import { cn, errorMessage } from "~/lib/utils";
 
 const RISK_NOTE: Record<ToolApprovalRequest["risk"], string> = {
@@ -21,42 +23,58 @@ const RISK_NOTE: Record<ToolApprovalRequest["risk"], string> = {
   write: "This changes a file in your folder.",
 };
 
-/** How a request is shown: its mark, what the whole of it is called, and one plain line about it. */
+/**
+ * How a request is shown: its mark, what the hidden part is called, one plain line about it, and
+ * whether its short look stays on show (memory and search) or waits behind the disclosure (a command).
+ */
 interface ApprovalKind {
   Icon: LucideIcon;
+  /** Fills "Show ..." and "Hide ...". */
   whole: string;
   note: string;
+  /**
+   * "detail": the short look is always shown and the disclosure opens the whole of it.
+   * "command": the command itself is what the disclosure opens.
+   * "change": the short summary stays, the disclosure opens the change.
+   */
+  layout: "detail" | "command" | "change";
 }
 
 /** Requests that touch neither a file nor a command line, so they are described in their own words. */
 const KIND_BY_TOOL: Record<string, ApprovalKind> = {
-  remember: { Icon: BookmarkIcon, whole: "full note", note: "This changes what Cloudless remembers." },
-  search_past_chats: { Icon: SearchIcon, whole: "full details", note: "This reads your earlier chats." },
-  web_search: { Icon: SearchIcon, whole: "full query", note: "This sends a search query to the web." },
-  web_fetch: { Icon: SearchIcon, whole: "full address", note: "This fetches a page from the web." },
+  remember: { Icon: BookmarkIcon, whole: "full note", note: "This changes what Cloudless remembers.", layout: "detail" },
+  search_past_chats: { Icon: SearchIcon, whole: "full details", note: "This reads your earlier chats.", layout: "detail" },
+  web_search: { Icon: SearchIcon, whole: "full query", note: "This sends a search query to the web.", layout: "detail" },
+  web_fetch: { Icon: SearchIcon, whole: "full address", note: "This fetches a page from the web.", layout: "detail" },
 };
 
 function approvalKind(approval: ToolApprovalRequest): ApprovalKind {
   const known = Object.hasOwn(KIND_BY_TOOL, approval.toolName) ? KIND_BY_TOOL[approval.toolName] : undefined;
   if (known) return known;
   return approval.risk === "command"
-    ? { Icon: TerminalIcon, whole: "full details", note: RISK_NOTE.command }
-    : { Icon: FilePenLineIcon, whole: "full file", note: RISK_NOTE.write };
+    ? { Icon: TerminalIcon, whole: "command", note: RISK_NOTE.command, layout: "command" }
+    : { Icon: FilePenLineIcon, whole: "changes", note: RISK_NOTE.write, layout: "change" };
 }
 
 const CODE_VIEW =
   "scroll-quiet mx-3.5 select-text overflow-auto rounded-lg border bg-inset px-3 py-2 font-mono text-[0.75rem] text-foreground leading-[1.55] outline-none [overflow-wrap:anywhere] [cursor:auto] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset";
 
+/** Lines in a piece of text, ignoring one trailing newline. */
+function countLines(text: string): number {
+  return text.replace(/\n$/, "").split("\n").length;
+}
+
 /** "1 line" or "240 lines", for the button that opens the whole change. */
 function lineCount(text: string): string {
-  const lines = text.replace(/\n$/, "").split("\n").length;
+  const lines = countLines(text);
   return `${lines.toLocaleString("en-US")} ${lines === 1 ? "line" : "lines"}`;
 }
 
 /**
  * A tool is waiting for the person's say-so. The reply is paused until they answer, so the card
- * shows exactly what would run and where: the folder it would touch, a short look at the change,
- * and the whole of it one click away.
+ * asks in plain words ("Run the tests?"), says why in one quiet line, and keeps the exact command
+ * or change one click away. A risky request, or a command that comes with no plain title, shows
+ * the command or change straight away: then it is the only explanation there is.
  */
 export function ApprovalCard({
   approval,
@@ -68,17 +86,38 @@ export function ApprovalCard({
 }) {
   const [sending, setSending] = useState<ApprovalDecision | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const { Icon, whole, note } = approvalKind(approval);
-  const [showFull, setShowFull] = useState(false);
+  const { Icon, whole, note, layout } = approvalKind(approval);
   const fullId = useId();
+  const title = approval.title?.trim() || approval.label;
+  const purpose = approval.purpose?.trim();
   const folder = approval.workspacePath?.trim();
-  const full = approval.fullContent ?? "";
-  // Nothing more to open when the short look already is the whole change.
-  const hasFull = full.trim().length > 0 && full.trim() !== approval.detail.trim();
-  // Something that could do lasting damage says so, and can only be allowed this one time.
+  const detail = approval.detail.trim();
+  const fullText = approval.fullContent ?? "";
+  // Something that could do lasting damage says so, and is never offered for keeps.
   const warning = highRiskNote(approval);
-  // Only writing a file can be allowed for the whole chat. Everything else is asked each time.
+  // Allowing for the chat or for the folder is offered only where it is safe; the rest is asked each time.
   const offered = approvalDecisions(approval);
+
+  // What the disclosure opens. For a command it is the command, or its fuller form when there is one.
+  const hidden =
+    layout === "command"
+      ? fullText.trim() && fullText.trim() !== detail
+        ? fullText
+        : approval.detail
+      : fullText.trim() && fullText.trim() !== detail
+        ? fullText
+        : "";
+  const files = useMemo(
+    () => (approval.contentKind === "diff" && hidden ? parseUnifiedDiff(hidden).filter((file) => file.hunks.length > 0 || file.note) : []),
+    [approval.contentKind, hidden],
+  );
+  const hasHidden = hidden.trim().length > 0;
+  // A command always starts on show. Its title and purpose are written from the assistant's own
+  // words, so they can't stand in for what would run, and "Always allow in this folder" keeps
+  // this exact text. The person can still fold it away.
+  const [open, setOpen] = useState(() => Boolean(warning) || layout === "command");
+  // The short look above the disclosure: a memory or search, or a file write's summary line.
+  const summary = layout === "command" ? "" : detail && !(layout === "detail" && open && hasHidden) ? approval.detail : "";
 
   const decide = (decision: ApprovalDecision) => {
     if (sending) return;
@@ -90,8 +129,13 @@ export function ApprovalCard({
     });
   };
 
-  const choice = (decision: ApprovalDecision, label: string, variant: "default" | "outline" | "ghost") => (
-    <Button disabled={sending !== null} onClick={() => decide(decision)} size="sm" variant={variant}>
+  const choice = (
+    decision: ApprovalDecision,
+    label: string,
+    variant: "default" | "outline" | "ghost",
+    hint?: string,
+  ) => (
+    <Button disabled={sending !== null} onClick={() => decide(decision)} size="sm" title={hint} variant={variant}>
       {sending === decision && <Spinner size="xs" />}
       {label}
     </Button>
@@ -99,7 +143,7 @@ export function ApprovalCard({
 
   return (
     <section
-      aria-label={`Permission needed: ${approval.label}`}
+      aria-label={`Permission needed: ${title}`}
       className={cn("w-full max-w-[34rem] animate-rise rounded-xl border bg-card", warning && "border-warning/40")}
     >
       <header className="flex items-center gap-2 px-3.5 pt-3">
@@ -107,9 +151,17 @@ export function ApprovalCard({
           aria-hidden="true"
           className={cn("size-3.5 shrink-0", warning ? "text-warning-foreground" : "text-primary")}
         />
-        <h3 className="min-w-0 truncate font-medium text-[0.8125rem] text-foreground">{approval.label}</h3>
+        <h3 className="min-w-0 truncate font-medium text-[0.8125rem] text-foreground" title={title}>
+          {title}
+        </h3>
         <span className="ms-auto shrink-0 text-secondary-label text-xs">Needs your OK</span>
       </header>
+
+      {purpose && (
+        <p className="mx-3.5 mt-1 select-text text-pretty text-secondary-label text-xs leading-[1.125rem] [overflow-wrap:anywhere]">
+          {purpose}
+        </p>
+      )}
 
       {warning && (
         <p
@@ -135,48 +187,67 @@ export function ApprovalCard({
         </p>
       )}
 
-      {approval.detail.trim() && !(showFull && hasFull) && (
+      {summary && (
         <pre
           className={cn(CODE_VIEW, "mt-2.5 max-h-40 whitespace-pre-wrap")}
-          // Reachable by keyboard so a long command can be read to its end.
+          // Reachable by keyboard so a long line can be read to its end.
           tabIndex={0}
         >
-          {approval.detail}
+          {summary}
         </pre>
       )}
 
-      {hasFull && showFull && (
-        <pre
-          aria-label={`The ${whole}`}
-          className={cn(CODE_VIEW, "mt-2.5 max-h-[min(60vh,28rem)] animate-fade whitespace-pre")}
-          id={fullId}
-          tabIndex={0}
-        >
-          {full}
-        </pre>
+      {hasHidden && open && (
+        <div className="mt-2.5 animate-fade" id={fullId}>
+          {files.length > 0 ? (
+            <div aria-label={`The ${whole}`} className="scroll-quiet mx-3.5 max-h-[min(60vh,28rem)] overflow-auto" role="group">
+              <DiffView files={files} />
+            </div>
+          ) : (
+            <pre
+              aria-label={`The ${whole}`}
+              className={cn(
+                CODE_VIEW,
+                layout === "command" ? "max-h-40 whitespace-pre-wrap" : "max-h-[min(60vh,28rem)] whitespace-pre",
+              )}
+              tabIndex={0}
+            >
+              {hidden}
+            </pre>
+          )}
+        </div>
       )}
 
-      {hasFull && (
+      {hasHidden && (
         <button
-          aria-controls={showFull ? fullId : undefined}
-          aria-expanded={showFull}
+          aria-controls={open ? fullId : undefined}
+          aria-expanded={open}
           className="mx-3.5 mt-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 font-medium text-muted-foreground text-xs outline-none transition-colors duration-150 hover:bg-foreground/7 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => setShowFull((open) => !open)}
+          onClick={() => setOpen((value) => !value)}
           type="button"
         >
           <ChevronDownIcon
             aria-hidden="true"
-            className={cn("size-3.5 transition-transform duration-150", showFull && "rotate-180")}
+            className={cn("size-3.5 transition-transform duration-150", open && "rotate-180")}
           />
-          {showFull ? `Hide ${whole}` : `Show ${whole}`}
-          {!showFull && <span className="font-normal text-secondary-label tabular-nums">({lineCount(full)})</span>}
+          {open ? `Hide ${whole}` : `Show ${whole}`}
+          {!open && (layout !== "command" || countLines(hidden) > 1) && (
+            <span className="font-normal text-secondary-label tabular-nums">({lineCount(hidden)})</span>
+          )}
         </button>
       )}
 
       <div className="flex flex-wrap items-center gap-1.5 px-3.5 pt-3 pb-3">
-        {choice("allow", "Allow once", warning ? "outline" : "default")}
-        {offered.includes("allow_session") && choice("allow_session", "Allow for this chat", "outline")}
-        {choice("deny", "Deny", "ghost")}
+        {choice("allow", "Allow", warning ? "outline" : "default")}
+        {offered.includes("allow_always")
+          ? choice(
+              "allow_always",
+              "Always allow in this folder",
+              "outline",
+              "Cloudless won't ask again before running this exact command in this folder.",
+            )
+          : offered.includes("allow_session") && choice("allow_session", "Allow for this chat", "outline")}
+        {choice("deny", "Don't allow", "ghost")}
         <p
           aria-live="polite"
           className={problem ? "ms-auto text-destructive-foreground text-xs" : "ms-auto text-secondary-label text-xs"}

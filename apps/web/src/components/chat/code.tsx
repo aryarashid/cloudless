@@ -77,7 +77,7 @@ const LANGUAGE_NAMES: Record<string, string> = {
   java: "Java",
   php: "PHP",
   c: "C",
-  diff: "Diff",
+  diff: "Changes",
   "cloudless-viz": "Visual",
 };
 

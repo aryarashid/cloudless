@@ -1,0 +1,200 @@
+import type { RunCheck, RunFileChange } from "@cloudless/shared";
+
+/**
+ * Plain words for what a reply did: the one line that updates while it works, the summary left
+ * behind once it is done, and the receipt for files and checks. No tool names reach the screen.
+ */
+
+/** One step as the summary needs it. Fits a live step and a saved one alike. */
+export interface ActivityStep {
+  name: string;
+  label?: string;
+  detail?: string;
+  /** Saved steps: false when the step failed. Unset while it runs. */
+  ok?: boolean;
+  /** Live steps: how the step is going. */
+  status?: "running" | "done" | "error";
+}
+
+export const KEEP_GOING_PROMPT = "Keep going.";
+export const CONTINUE_PROMPT = "Continue where you left off.";
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/** Steps that already have their own place under a reply (memory chips, plan, helpers, questions). */
+const SHOWN_ELSEWHERE: ReadonlySet<string> = new Set([
+  "remember",
+  "update_plan",
+  "delegate_subagent",
+  "run_agent_swarm",
+  "ask_user",
+  "read_output",
+]);
+
+interface Group {
+  matches: (name: string) => boolean;
+  /** Count distinct targets (such as files) rather than every call. */
+  distinct?: boolean;
+  say: (count: number) => string;
+}
+
+const GROUPS: readonly Group[] = [
+  { matches: (name) => name === "workspace_read_file", distinct: true, say: (n) => `read ${plural(n, "file")}` },
+  {
+    matches: (name) => name === "workspace_write_file" || name === "workspace_edit_file",
+    distinct: true,
+    say: (n) => `changed ${plural(n, "file")}`,
+  },
+  { matches: (name) => name === "workspace_run_command", say: (n) => `ran ${plural(n, "command")}` },
+  {
+    matches: (name) => name === "workspace_list_files" || name === "workspace_search",
+    say: () => "looked through the folder",
+  },
+  { matches: (name) => name === "web_search", say: (n) => (n === 1 ? "searched the web" : `searched the web ${n} times`) },
+  { matches: (name) => name === "web_fetch", say: (n) => `read ${plural(n, "webpage")}` },
+  { matches: (name) => name.startsWith("browser_"), say: () => "used the preview" },
+  { matches: (name) => name.startsWith("device_"), say: () => "used the device" },
+  { matches: (name) => name === "generate_image", say: (n) => `made ${plural(n, "picture")}` },
+  { matches: (name) => name === "verify_html", say: () => "checked the page" },
+  { matches: (name) => name === "search_past_chats", say: () => "looked through past chats" },
+  { matches: (name) => name === "load_workflow", say: () => "used a workflow" },
+];
+
+const failed = (step: ActivityStep) => step.ok === false || step.status === "error";
+
+/**
+ * "Read 6 files, ran 2 commands" for a reply's steps, in the order they first came up. `total` is
+ * every step the reply took, which can be more than the record still lists. Empty when there is
+ * nothing worth a line.
+ */
+export function toolSummary(steps: readonly ActivityStep[], total: number = steps.length): string {
+  const counts = new Map<Group, Set<string> | number>();
+  let others = 0;
+  let failures = 0;
+  for (const [index, step] of steps.entries()) {
+    if (SHOWN_ELSEWHERE.has(step.name)) continue;
+    if (failed(step)) failures += 1;
+    const group = GROUPS.find((entry) => entry.matches(step.name));
+    if (!group) {
+      others += 1;
+      continue;
+    }
+    if (group.distinct) {
+      const seen = (counts.get(group) as Set<string> | undefined) ?? new Set<string>();
+      seen.add(step.detail?.trim() || `#${index}`);
+      counts.set(group, seen);
+    } else {
+      counts.set(group, ((counts.get(group) as number | undefined) ?? 0) + 1);
+    }
+  }
+  const parts = [...counts].map(([group, value]) => group.say(typeof value === "number" ? value : value.size));
+  if (others > 0) parts.push(plural(others, "other step"));
+  const dropped = Math.max(0, total - steps.length);
+  if (dropped > 0) parts.push(plural(dropped, "more step"));
+  if (failures > 0 && parts.length > 0) parts.push(`${plural(failures, "step")} didn't work`);
+  const text = parts.join(", ");
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+}
+
+const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
+/** The step under way, the way a person would say it: "Reading app.ts", "Running pnpm test". */
+export function liveToolText(step: Pick<ActivityStep, "name" | "label" | "detail">): string {
+  const detail = step.detail?.trim() ?? "";
+  switch (step.name) {
+    case "workspace_read_file":
+      return detail ? `Reading ${baseName(detail)}` : "Reading a file";
+    case "workspace_write_file":
+      return detail ? `Writing ${baseName(detail)}` : "Writing a file";
+    case "workspace_edit_file":
+      return detail ? `Editing ${baseName(detail)}` : "Editing a file";
+    case "workspace_run_command":
+      return detail ? `Running ${detail}` : "Running a command";
+    case "workspace_list_files":
+      return "Looking through the folder";
+    case "workspace_search":
+      return detail ? `Searching the folder for ${detail}` : "Searching the folder";
+    case "web_search":
+      return detail ? `Searching the web for ${detail}` : "Searching the web";
+    default:
+      return step.label?.trim() || "Working";
+  }
+}
+
+/** How the last check went, from its real outcome and kind only. */
+export function checkLine(check: Pick<RunCheck, "kind" | "outcome">): string {
+  switch (check.outcome) {
+    case "timed_out":
+      return "Timed out";
+    case "stopped":
+      return "Command stopped";
+    case "output_limit":
+      return "Stopped, too much output";
+    case "spawn_error":
+      return "Command couldn't start";
+    default:
+      break;
+  }
+  const ok = check.outcome === "exit_ok";
+  switch (check.kind) {
+    case "test":
+      return ok ? "Tests pass" : "Tests failed";
+    case "build":
+      return ok ? "Build works" : "Build failed";
+    case "typecheck":
+      return ok ? "Type check passes" : "Type check failed";
+    case "lint":
+      return ok ? "Lint passes" : "Lint failed";
+    default:
+      return ok ? "Command finished" : "Command failed";
+  }
+}
+
+/** Only a command that reported success counts as passed. */
+export const checkPassed = (check: Pick<RunCheck, "outcome">) => check.outcome === "exit_ok";
+
+/** How many different files a reply changed. */
+export function changedFileCount(files: readonly RunFileChange[]): number {
+  return new Set(files.map((file) => file.path)).size;
+}
+
+/** The undo handles a reply left, newest change first, so each undo meets the file as it left it. */
+export function undoTokensNewestFirst(files: readonly RunFileChange[]): string[] {
+  return files.flatMap((file) => (file.undoToken ? [file.undoToken] : [])).reverse();
+}
+
+/** What to say after undoing a reply's changes. Counts are per change, as `undoRunChanges` gives them. */
+export function undoReport(result: { restored: number; unavailable: number; failed: number }): {
+  tone: "success" | "info" | "error";
+  text: string;
+} {
+  const { restored, unavailable, failed } = result;
+  if (failed > 0) {
+    return { tone: "error", text: "Some changes couldn't be undone. Check the folder and try again." };
+  }
+  if (restored === 0 && unavailable === 0) return { tone: "info", text: "There's nothing to undo." };
+  if (unavailable === 0) return { tone: "success", text: "Changes undone." };
+  if (restored === 0) {
+    return { tone: "info", text: "Undo is no longer available. The files changed since, or Cloudless restarted." };
+  }
+  return {
+    tone: "info",
+    text: `Undid ${plural(restored, "change")}. ${plural(unavailable, "file")} changed since, so ${
+      unavailable === 1 ? "it was" : "they were"
+    } left as ${unavailable === 1 ? "it is" : "they are"}.`,
+  };
+}
+
+export const pausedLine = (steps: number) =>
+  `Paused to check in. ${plural(Math.max(0, Math.round(steps)), "step")} so far.`;
+
+/** The desktop app closing and a browser window closing look the same in the record. */
+export const interruptedLine = (desktop: boolean) =>
+  desktop ? "Stopped when the app closed." : "Stopped when the window closed.";
+
+/** "12s", "1m 05s": short, and steady in width as it counts. */
+export function formatElapsed(milliseconds: number): string {
+  const total = Math.max(0, Math.floor(milliseconds / 1000));
+  if (total < 60) return `${total}s`;
+  return `${Math.floor(total / 60)}m ${String(total % 60).padStart(2, "0")}s`;
+}

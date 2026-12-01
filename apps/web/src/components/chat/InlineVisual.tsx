@@ -91,7 +91,7 @@ export const InlineVisual = memo(function InlineVisual({
         <Segmented label="Show" onChange={setMode} options={MODES} value={mode} />
         <div className="flex shrink-0 items-center">
           {openInWorkbench && (
-            <HeaderAction iconOnly label="Open in Workbench" onClick={() => openInWorkbench(code)}>
+            <HeaderAction iconOnly label="Open in side panel" onClick={() => openInWorkbench(code)}>
               <PanelRightOpenIcon aria-hidden="true" />
             </HeaderAction>
           )}

@@ -1,0 +1,161 @@
+import type { AccelerationInfo, AppSettings, SetupStatus } from "@cloudless/shared";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it } from "vitest";
+
+import { EmptyState, STARTERS } from "../../components/chat/ChatView";
+import { languageName } from "../../components/chat/code";
+import {
+  AppearanceTab,
+  ComputerTab,
+  MemoryTab,
+  ModelsTab,
+  speedSummary,
+} from "../../components/settings/SettingsModal";
+import { footerLine } from "../../components/sidebar/Sidebar";
+import { workflowSavedToast } from "../../components/workflows/SaveWorkflowModal";
+import { parseUnifiedDiff } from "../diff";
+
+const JARGON = /workbench|cloudless-chart|subagent|swarm|tool call|inference|llama\.cpp|gguf|\bmlx\b/i;
+
+it("greets a new chat with what matters, not a model count", () => {
+  const html = renderToStaticMarkup(
+    createElement(EmptyState, { onPick: () => undefined, disabled: false, imageAvailable: false, imageReady: false, installedCount: 3 }),
+  );
+  expect(html).toContain("Everything stays on this computer.");
+  expect(html).not.toMatch(/local models? ready/);
+});
+
+it("starts from prompts a person would type themselves", () => {
+  for (const starter of STARTERS) {
+    expect(starter.prompt).not.toMatch(JARGON);
+    expect(starter.detail).not.toMatch(JARGON);
+    expect(starter.label).not.toMatch(JARGON);
+  }
+  // The chart still reads as a chart request.
+  expect(STARTERS[0]?.prompt).toMatch(/line chart/);
+});
+
+it("labels a block of changes in words", () => {
+  expect(languageName("diff")).toBe("Changes");
+  const cut = parseUnifiedDiff("--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-a\n+b\n\n[Diff truncated at 200 KB]\n");
+  expect(cut[0]?.note).toBe("The remaining changes were too long to show.");
+});
+
+it("keeps custom instructions with memory, not with the theme", () => {
+  const settings = { theme: "system", systemPrompt: "Keep it short." } as unknown as AppSettings;
+  const onUpdate = () => undefined;
+  const look = renderToStaticMarkup(createElement(AppearanceTab, { settings, onUpdate }));
+  expect(look).toContain("Theme");
+  expect(look).not.toContain("Custom instructions");
+  const memory = renderToStaticMarkup(createElement(MemoryTab, { settings, onUpdate }));
+  expect(memory).toContain("Custom instructions");
+  expect(memory).toContain("Keep it short.");
+});
+
+it("says how to use a saved workflow rather than where it is filed", () => {
+  expect(workflowSavedToast("Weekly report")).toEqual({
+    title: "Saved “Weekly report”",
+    detail: "Say “Weekly report” in any chat to use it.",
+  });
+});
+
+const MAC = {
+  phase: "ready",
+  activeModelId: null,
+  recommendedModelIds: [],
+  hardware: {
+    platform: "darwin",
+    arch: "arm64",
+    cpuModel: "Apple M2",
+    cpuCores: 8,
+    totalMemoryGB: 16,
+    freeDiskBytes: 100e9,
+    gpuAcceleration: "metal",
+    gpuName: "Apple M2",
+    isAppleSilicon: true,
+    tierLabel: "Good for everyday chats",
+    summary: "MacBook Air",
+  },
+} as unknown as SetupStatus;
+
+const ENGINE: AccelerationInfo = {
+  activeEngine: "mlx",
+  backend: "mlx",
+  label: "Apple MLX",
+  detail: "Native Apple silicon inference with MLX, 4-bit weights.",
+  mlxAvailable: true,
+  canInstallMlx: false,
+  preference: "auto",
+};
+const CAN_INSTALL: AccelerationInfo = {
+  ...ENGINE,
+  activeEngine: "llama.cpp",
+  backend: "metal",
+  label: "llama.cpp (Metal)",
+  detail: "llama.cpp on the Apple GPU with Metal.",
+  mlxAvailable: false,
+  canInstallMlx: true,
+};
+const INSTALLING: AccelerationInfo = { ...CAN_INSTALL, mlxInstalling: true, mlxInstallProgress: 0.4, mlxInstallDetail: "Installing Apple MLX" };
+
+const noop = () => undefined;
+const computer = (acceleration: AccelerationInfo, settings: Partial<AppSettings> = {}) =>
+  renderToStaticMarkup(
+    createElement(ComputerTab, {
+      setup: MAC,
+      settings: { localApiEnabled: false, ...settings } as AppSettings,
+      acceleration,
+      update: null,
+      onInstallUpdate: noop,
+      onSetInferenceEngine: noop,
+      onInstallMlx: noop,
+      onUpdate: noop,
+    }),
+  );
+const models = (acceleration: AccelerationInfo) =>
+  renderToStaticMarkup(
+    createElement(ModelsTab, {
+      setup: MAC,
+      models: [],
+      acceleration,
+      onDownload: noop,
+      onCancel: noop,
+      onDelete: noop,
+      onRerunSetup: noop,
+      onPauseDownloads: noop,
+      onResumeDownloads: noop,
+      onOpenStorage: noop,
+      onOpenComputer: noop,
+    }),
+  );
+
+it("keeps engine names out of the default settings views", () => {
+  for (const acceleration of [ENGINE, CAN_INSTALL, INSTALLING]) {
+    expect(models(acceleration)).not.toMatch(JARGON);
+    expect(computer(acceleration)).not.toMatch(JARGON);
+  }
+  expect(speedSummary(ENGINE)).toBe("Uses this computer's graphics to reply faster");
+  expect(speedSummary({ ...CAN_INSTALL, canInstallMlx: false, backend: "cpu" })).toBe("Uses the processor only");
+  expect(speedSummary(null)).toBeNull();
+});
+
+it("still offers the faster setup in plain words, and keeps the engine choice under Advanced", () => {
+  expect(speedSummary(CAN_INSTALL)).toBe("Replies can get faster on this Mac");
+  expect(computer(CAN_INSTALL)).toContain("Make replies faster");
+  expect(speedSummary(INSTALLING)).toBe("Getting faster in the background…");
+  expect(computer(INSTALLING)).toContain("Getting faster in the background…");
+  expect(models(INSTALLING)).toContain("Getting faster in the background…");
+  // Advanced opens by itself when the local API is on, and the engine names live there.
+  const advanced = computer(ENGINE, { localApiEnabled: true });
+  expect(advanced).toContain("Apple MLX");
+  expect(advanced).toContain("Engine preference");
+});
+
+it("says where the work runs in the sidebar, without naming engines", () => {
+  const info = (patch: Partial<AccelerationInfo>) => ({ ...patch }) as AccelerationInfo;
+  expect(footerLine(null)).toBe("Running on this computer");
+  expect(footerLine(info({ activeEngine: "mlx", label: "Apple MLX" }))).toBe("Running on this computer");
+  expect(footerLine(info({ activeEngine: "llama.cpp", label: "llama.cpp (Metal)" }))).toBe("Running on this computer");
+  expect(footerLine(info({ mlxInstalling: true }))).toBe("Getting faster in the background…");
+});
