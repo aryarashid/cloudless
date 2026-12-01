@@ -165,11 +165,14 @@ object PromptRouter {
         "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
         "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix",
         "swiftui", "mysql", "postgresql", "sqlite",
-        "nosql", "regexp", "debugger", "buggy", "bugfix"
+        "nosql", "regexp", "debugger", "buggy", "bugfix",
+        "hotfix", "fixme", "fixup", "sqlalchemy", "psql", "swiftdata", "rustc", "pythonic",
+        "proven", "disprove", "analyzer", "analyser", "algorithmic", "recalculate"
     )
     private val chartVerbs = listOf(
         "plot", "chart", "graph", "visualize", "visualise", "bar chart",
-        "line chart", "donut chart", "area chart", "kpi", "scatterplot", "boxplot"
+        "line chart", "donut chart", "area chart", "kpi", "scatterplot", "boxplot",
+        "barchart", "linechart", "piechart", "subplot", "ggplot"
     )
     private val proseOverrides = listOf(
         "thank-you note", "thank you note", "email", "letter", "poem",
@@ -185,21 +188,31 @@ object PromptRouter {
      * A digit or text in another script does not block one, so "python3" and a hint beside Chinese text still count.
      * The text is lowercased and put in NFC form before it is matched, so an accent typed as its own
      * mark is read as part of its letter.
+     * A hint that ends in "e" drops it before "ing", so "prove" also matches as "proving".
      */
-    private fun wholeWordRegex(hints: List<String>): Regex =
-        Regex(
-            """(?<!\p{script=Latin})(?:""" + hints.joinToString("|") { Regex.escape(it) } +
+    private fun wholeWordRegex(hints: List<String>): Regex {
+        val withoutE = hints.filter { it.endsWith("e") }.map { it.dropLast(1) + "ing" }
+        return Regex(
+            """(?<!\p{script=Latin})(?:""" + (hints + withoutE).joinToString("|") { Regex.escape(it) } +
                 """)(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?!\p{script=Latin})"""
         )
+    }
 
     private val chartRegex = wholeWordRegex(chartVerbs)
     private val reasoningRegex = wholeWordRegex(reasoningHints)
 
     /**
-     * An error name such as "TypeError" holds "error" inside a longer word, so it is read from the
-     * text as typed. The capital E keeps "terror" out.
+     * An error name such as "TypeError", "OSError" or "errorMessage" holds "error" inside a longer
+     * word, so it is read from the text as typed. The capital letter inside the name keeps "terror" out.
      */
-    private val errorNameRegex = Regex("""[a-z]Errors?(?![a-z])""")
+    private val errorNameRegex = Regex("""[A-Za-z]Errors?(?![a-z])|(?<![A-Za-z])[Ee]rror(?=[A-Z])""")
+
+    /**
+     * The same names typed all in one case, such as "keyerror" or "TYPEERROR", read from the lowered
+     * text: a whole Latin word that ends in "error" or "errors" and is not "terror" or "terrors".
+     */
+    private val oneCaseErrorNameRegex =
+        Regex("""(?<!\p{script=Latin})(?!terrors?(?!\p{script=Latin}))[a-z]+errors?(?!\p{script=Latin})""")
 
     fun classify(prompt: String): PromptRouteDecision {
         val trimmed = prompt.trim()
@@ -215,7 +228,7 @@ object PromptRouter {
         val hasCodeFence = trimmed.contains("```")
         // "c++" ends in punctuation, so a word boundary cannot follow it.
         val hasReasoningCue = reasoningRegex.containsMatchIn(lower) || lower.contains("c++") ||
-            errorNameRegex.containsMatchIn(trimmed)
+            errorNameRegex.containsMatchIn(trimmed) || oneCaseErrorNameRegex.containsMatchIn(lower)
         val hasArithmetic = arithmeticRegex.containsMatchIn(lower)
         if (hasCodeFence || hasReasoningCue || hasArithmetic || trimmed.length > 420) {
             return PromptRouteDecision(ModelRole.SMART, true, false, "Deep reasoning")

@@ -314,14 +314,16 @@ class CloudlessAndroidTest {
         for (deep in listOf(
             "Why do I get a TypeError here?", "What does SyntaxError: invalid syntax mean?", "Two KeyErrors in a row",
             "Why does the debugger skip my breakpoint?", "How do I test a RegExp in JavaScript?",
-            "Is NoSQL faster for this?", "Review my bugfix"
+            "Is NoSQL faster for this?", "Review my bugfix", "My code is buggy", "Two KeyErrors in the log",
+            // An error name typed without its capitals is still an error name.
+            "why do i get a typeerror here?"
         )) {
             val decision = PromptRouter.classify(deep)
             assertEquals(deep, ModelRole.SMART, decision.role)
             assertTrue(deep, decision.enableThinking)
         }
-        // An error name needs its capital E, so "terror" never counts.
-        for (quick in listOf("why do i get a typeerror here?", "The terror of the seas")) {
+        // "terror" is a word of its own, in any case.
+        for (quick in listOf("The terror of the seas", "Fear and Terror", "TERROR ALERT")) {
             val decision = PromptRouter.classify(quick)
             assertEquals(quick, ModelRole.FAST, decision.role)
             assertFalse(quick, decision.enableThinking)
@@ -330,6 +332,85 @@ class CloudlessAndroidTest {
         for (chart in listOf("Make a scatterplot of height vs weight", "Draw a boxplot of these scores")) {
             assertTrue(chart, PromptRouter.classify(chart).wantsChart)
         }
+    }
+
+    /** The four routes by the names the rule shared with iPhone uses. */
+    private fun routeOf(prompt: String): String {
+        val decision = PromptRouter.classify(prompt)
+        return when {
+            decision.role == ModelRole.SMART && decision.enableThinking && !decision.wantsChart -> "deep"
+            decision.role == ModelRole.FAST && !decision.enableThinking && !decision.wantsChart -> "fast"
+            decision.role == ModelRole.BALANCED && !decision.enableThinking && decision.wantsChart -> "chart"
+            decision.role == ModelRole.BALANCED && !decision.enableThinking && !decision.wantsChart -> "balanced"
+            else -> "${decision.role} thinking=${decision.enableThinking} chart=${decision.wantsChart}"
+        }
+    }
+
+    /** Checks every prompt and names all the wrong ones, with characters outside ASCII spelled as escapes. */
+    private fun assertRoute(expected: String, vararg prompts: String) {
+        val wrong = prompts.filter { routeOf(it) != expected }.map { prompt ->
+            val shown = prompt.map { if (it in ' '..'~') it.toString() else "\\u%04X".format(it.code) }.joinToString("")
+            "$shown is ${routeOf(prompt)}"
+        }
+        assertEquals("prompts that should be $expected", emptyList<String>(), wrong)
+    }
+
+    @Test
+    fun promptRouterCountsErrorNamesInAnyCase() {
+        // The same inputs as the iPhone test.
+        // A capital letter before "Error", or "error" at the start of a longer name.
+        assertRoute(
+            "deep",
+            "Why do I get an OSError here?", "What causes IOError: [Errno 2] No such file?",
+            "How do I read an NSError's userInfo?", "requests raises HTTPError on a 404", "urllib gives URLError, why?",
+            "OpenAI APIError 500, what now?", "SSLError: certificate verify failed", "Why is my errorMessage undefined?",
+            "React ErrorBoundary not catching", "Why do I get an ImportError?", "TimeoutError after 30 seconds"
+        )
+        // The same names typed all in one case.
+        assertRoute(
+            "deep",
+            "why am i getting a keyerror", "why do i get a typeerror here?", "syntaxerror: unexpected token",
+            "Why is my TYPEERROR in caps?", "What does perror print?", "img onerror is not firing"
+        )
+        // A joiner or an emoji mark after the name does not hide where it ends.
+        assertRoute("deep", "TypeError‌ها", "KeyError️")
+        // "terror" and words that only look like it are not error names.
+        assertRoute(
+            "fast",
+            "TERROR ALERT", "Fear and Terror", "The terror of the seas", "Terrors of the deep",
+            "Il terrore della notte", "Mirror, mirror on the wall"
+        )
+    }
+
+    @Test
+    fun promptRouterCountsMoreCodeAndChartWords() {
+        // The same inputs as the iPhone test. These words hold a hint inside a longer word.
+        assertRoute(
+            "deep",
+            "Ship a hotfix today?", "What does this FIXME mean?", "git commit --fixup, what does it do?",
+            "How do I join two tables in SQLAlchemy?", "psql says role does not exist",
+            "Is SwiftData ready for production?", "How do I install rustc on a Mac?", "Is this pythonic?",
+            "Is it proven that P is not NP?", "Disprove this claim", "Run the static analyzer on this",
+            "Is this algorithmic trading idea sound?", "Recalculate my mortgage payment"
+        )
+        assertRoute(
+            "chart",
+            "Make a barchart of my spending", "Add a subplot for each month", "Use ggplot to show the trend",
+            "Draw a piechart of the budget", "Show a linechart of sales"
+        )
+    }
+
+    @Test
+    fun promptRouterMatchesAHintThatDropsItsLastLetterBeforeIng() {
+        // The same inputs as the iPhone test. "prove" becomes "proving", not "proveing".
+        assertRoute(
+            "deep",
+            "I am proving a lemma", "Help me with calculating my taxes", "Comparing two phone plans",
+            "Analyzing my sleep data", "Deriving the formula by hand"
+        )
+        assertRoute("chart", "Visualizing my spending by month")
+        // Still a whole word: "improving" holds "proving", and "thriving" is not a hint.
+        assertRoute("fast", "Improving my sleep", "A thriving garden")
     }
 
     @Test
