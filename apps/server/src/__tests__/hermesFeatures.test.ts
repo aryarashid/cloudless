@@ -985,7 +985,9 @@ describe("chat turn integration", () => {
       await h.post("/api/workflows", { name: "Bug triage", description: "Sort new bugs by severity", instructions: "Step one" });
       const id = await h.conversation();
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hello there" }));
-      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Write a python script that prints hi" }));
+      // A writing ask changes the intent but not the surface, so only the tail may differ.
+      // (A coding ask would move the chat up to the "make" surface, which changes the tools once.)
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Write a short poem about the sea" }));
       const first = systemOf(h.calls[0]);
       const second = systemOf(h.calls[1]);
       expect(first.startsWith(CLOUDLESS_IDENTITY)).toBe(true);
@@ -994,7 +996,9 @@ describe("chat turn integration", () => {
       // Different intents change only the tail.
       const stableEnd = first.indexOf("- Bug triage: Sort new bugs by severity") + "- Bug triage: Sort new bugs by severity".length;
       expect(second.slice(0, stableEnd)).toBe(first.slice(0, stableEnd));
-      expect(toolNames(h.calls[0])).toEqual(expect.arrayContaining(["remember", "search_past_chats", "load_workflow", "update_plan", "ask_user"]));
+      expect(toolNames(h.calls[0])).toEqual(expect.arrayContaining(["remember", "search_past_chats", "load_workflow", "ask_user"]));
+      // A plain chat keeps the checklist and helpers for research work only.
+      expect(toolNames(h.calls[0])).not.toContain("update_plan");
 
       // A memory change reaches existing chats on their next turn, not only new ones.
       await h.post("/api/memory", { category: "notes", content: "Works at a bakery" });
@@ -2094,7 +2098,7 @@ describe("untrusted-input gates", () => {
     });
     try {
       const id = await h.conversation();
-      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Build and check repeatedly" }));
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Build an HTML landing page and check it repeatedly" }));
       // All 6 tool rounds ran with tools still enabled on step 6, followed by step 7 final answer.
       expect(h.calls).toHaveLength(7);
       expect(h.calls[5]?.tools?.length).toBeGreaterThan(0);

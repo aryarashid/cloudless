@@ -1,0 +1,407 @@
+import { EventEmitter } from "node:events";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ChatStreamEvent, HardwareProfile, ModelState, RunRecord, SetupStatus } from "@cloudless/shared";
+import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engineTypes.js";
+import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
+import { createApiServer } from "../routes/api.js";
+import { CloudlessDatabase } from "../storage/database.js";
+
+const hardware: HardwareProfile = {
+  platform: "darwin", arch: "arm64", cpuModel: "Apple M1", cpuCores: 8,
+  totalMemoryBytes: 16 * 1024 ** 3, totalMemoryGB: 16, availableMemoryGB: 12,
+  freeDiskBytes: 100 * 1024 ** 3, freeDiskGB: 100, gpuAcceleration: "metal",
+  gpuName: "Apple M1", isAppleSilicon: true, tier: "standard", tierLabel: "Standard",
+  summary: "Apple M1 with 16 GB",
+};
+const modelId = "fixture-fast";
+const definition = {
+  id: modelId, displayName: "Fixture Fast", shortName: "Fast", family: "Qwen", role: "fast",
+  roleLabel: "Fast", tagline: "Quick replies", description: "A test model",
+  supportsReasoning: false, contextLength: 16384, parameterLabel: "4B", minRamGB: 4,
+  recommendedRamGB: 8, sizeBytes: 1000, hfRepo: "fixture/model", hfFile: "fast.gguf",
+  downloadUrl: "https://huggingface.co/fixture/model/resolve/main/fast.gguf", quantization: "Q4_K_M",
+} satisfies ModelState["definition"];
+
+type StreamOptions = Parameters<ILlamaRuntime["streamChatCompletion"]>[0];
+type Emit = Parameters<ILlamaRuntime["streamChatCompletion"]>[1];
+type Completion = Awaited<ReturnType<ILlamaRuntime["streamChatCompletion"]>>;
+/** One model round. Return tool calls to keep the turn going, or text to end it. */
+type Round = (options: StreamOptions, emit: Emit, index: number) => Promise<Completion> | Completion;
+
+function answer(text: string): Completion {
+  return { content: text, reasoning: null, reasoningDurationMs: null, tokensPerSecond: 20, aborted: false };
+}
+
+function callTool(name: string, args: Record<string, unknown>, id = `call_${name}_${Math.abs(JSON.stringify(args).length)}`): Completion {
+  return { ...answer(""), toolCalls: [{ id, name, arguments: JSON.stringify(args) }] } as Completion;
+}
+
+function fakeEngine(dataDir: string, round: Round) {
+  const model: ModelState = {
+    definition, recommended: true, recommendedRole: "fast", status: "installed",
+    downloadedBytes: definition.sizeBytes, totalBytes: definition.sizeBytes, progress: 1,
+    speedBytesPerSec: 0, etaSeconds: null, error: null, isActive: true, isLoading: false,
+    localPath: join(dataDir, "models", definition.hfFile),
+  };
+  const manager: IModelManager = Object.assign(new EventEmitter(), {
+    initialize: async () => {}, getHardware: () => hardware, getModels: () => [model],
+    getModel: (id: string) => id === modelId ? model : undefined,
+    getRecommendedModels: () => [model], getInstalledModels: () => [model],
+    startDownload: async () => model, cancelDownload: async () => {}, deleteModel: async () => {},
+    markActive: () => {}, getCatalog: () => [definition],
+  });
+  const runtimePath = join(dataDir, "runtime", "llama-server");
+  const runtimeInfo = { ready: true, source: "bundled" as const, path: runtimePath, progress: 1 };
+  let calls = 0;
+  const stream = vi.fn<ILlamaRuntime["streamChatCompletion"]>(async (options, emit) => {
+    options.onModelReady?.();
+    return round(options, emit, calls++);
+  });
+  const runtime: ILlamaRuntime = Object.assign(new EventEmitter(), {
+    detectRuntime: async () => runtimeInfo, ensureRuntime: async () => runtimePath,
+    getRuntimeInfo: () => runtimeInfo, getActiveModelId: () => modelId, getLoadingModelId: () => null,
+    ensureModelLoaded: async () => {}, streamChatCompletion: stream,
+    generateQuickTitle: async () => null, stop: async () => {},
+  });
+  const status: SetupStatus = {
+    phase: "ready", runtimeReady: true, runtimeSource: "bundled", runtimePath, runtimeProgress: 1,
+    hardware, recommendedModelIds: [modelId], readyForChat: true, backgroundDownloadsActive: false,
+    activeModelId: modelId, loadingModelId: null, headline: "Ready", detail: "", error: null,
+  };
+  const setup: ISetupOrchestrator = Object.assign(new EventEmitter(), {
+    getStatus: () => status, startAutoSetup: async () => {}, refresh: async () => status,
+  });
+  return { modelManager: manager, runtime, setup, stream };
+}
+
+let dataDir: string;
+let db: CloudlessDatabase;
+let paths: ReturnType<typeof resolveCloudlessPaths>;
+let server: ReturnType<typeof createApiServer> | undefined;
+let base: string;
+let token: string | undefined;
+
+beforeEach(async () => {
+  token = undefined;
+  dataDir = await mkdtemp(join(tmpdir(), "cloudless-v23-"));
+  vi.stubEnv("CLOUDLESS_DATA_DIR", dataDir);
+  paths = resolveCloudlessPaths();
+  await ensureCloudlessDirs(paths);
+  db = new CloudlessDatabase(paths.dbPath);
+});
+
+afterEach(async () => {
+  try {
+    await stopApi();
+    db?.close();
+  } finally {
+    vi.unstubAllEnvs();
+    if (dataDir) await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+async function stopApi() {
+  if (!server) return;
+  await server.closeAll();
+  const api = server;
+  await new Promise<void>((resolve, reject) => {
+    api.close((error) => error ? reject(error) : resolve());
+    api.closeAllConnections();
+  });
+  server = undefined;
+}
+
+async function startApi(round: Round, apiToken?: string) {
+  const engine = fakeEngine(dataDir, round);
+  token = apiToken;
+  const api = createApiServer({ db, paths, hardware, ...engine, ...(apiToken ? { apiToken } : {}) });
+  server = api;
+  await new Promise<void>((resolve, reject) => {
+    api.once("error", reject);
+    api.listen(0, "127.0.0.1", resolve);
+  });
+  const address = api.address();
+  if (!address || typeof address === "string") throw new Error("Expected a loopback port");
+  base = `http://127.0.0.1:${address.port}`;
+  return engine;
+}
+
+function request(path: string, method = "GET", body?: unknown, signal?: AbortSignal) {
+  return fetch(base + path, {
+    method,
+    headers: {
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...(token ? { "X-Cloudless-Token": token } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: signal ?? AbortSignal.timeout(8000),
+  });
+}
+
+async function json<T = any>(path: string, method = "GET", body?: unknown): Promise<T> {
+  const response = await request(path, method, body);
+  expect(response.ok, `${method} ${path}: HTTP ${response.status}`).toBe(true);
+  return response.json() as Promise<T>;
+}
+
+/** Reads a chat stream, calling `onEvent` as each event arrives (comments are skipped, as browsers do). */
+async function streamChat(response: Response, onEvent?: (event: ChatStreamEvent) => void | Promise<void>) {
+  expect(response.status).toBe(200);
+  const events: ChatStreamEvent[] = [];
+  let buffer = "";
+  for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
+    buffer += chunk;
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop()!;
+    for (const frame of frames) {
+      const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5)).join("\n");
+      if (!data.trim()) continue;
+      const event = JSON.parse(data) as ChatStreamEvent;
+      events.push(event);
+      await onEvent?.(event);
+    }
+  }
+  return events;
+}
+
+function send(conversationId: string, content: string, extra: Record<string, unknown> = {}, signal?: AbortSignal) {
+  return request(`/api/conversations/${conversationId}/messages`, "POST", { content, ...extra }, signal);
+}
+
+async function activity(conversationId: string): Promise<RunRecord[]> {
+  return (await json<{ runs: RunRecord[] }>(`/api/conversations/${conversationId}/activity`)).runs;
+}
+
+const toolNames = (options: StreamOptions | undefined) => (options?.tools ?? []).map((tool) => tool.function.name).sort();
+
+async function linkedProject(conversationId: string) {
+  const repo = join(dataDir, "project");
+  await mkdir(join(repo, "src"), { recursive: true });
+  await writeFile(join(repo, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" } }));
+  await writeFile(join(repo, "src", "app.ts"), "export const answer = 41;\n");
+  await json(`/api/conversations/${conversationId}/workspace`, "POST", { path: repo });
+  return realpath(repo);
+}
+
+describe("v2.3 surfaces", () => {
+  it("gives a plain chat a small tool set and records the turn", async () => {
+    const engine = await startApi(() => answer("Hello there."));
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Hi, how are you?"));
+
+    const tools = toolNames(engine.stream.mock.calls[0]?.[0]);
+    expect(tools.some((name) => /^(workspace_|browser_|device_|read_output)/.test(name))).toBe(false);
+    expect(tools.length).toBeLessThanOrEqual(8);
+
+    const started = events.find((event) => event.type === "run_started");
+    const finished = events.find((event) => event.type === "run_finished");
+    const done = events.find((event) => event.type === "done");
+    expect(started).toMatchObject({ surface: "chat" });
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "done", surface: "chat" });
+    // run_finished comes before done, so the client has the record when the reply settles.
+    expect(events.indexOf(finished!)).toBeLessThan(events.indexOf(done!));
+
+    const runs = await activity(chat.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      status: "done", surface: "chat", rounds: 1,
+      messageId: done && "message" in done ? done.message.id : "missing",
+    });
+    expect((await request(`/api/conversations/not-a-chat/activity`)).status).toBe(404);
+  });
+
+  it("turns a chat with a linked folder into a project with coding tools, and keeps it there", async () => {
+    const engine = await startApi(() => answer("Done."), "v23-token");
+    const chat = db.createConversation(modelId);
+    await linkedProject(chat.id);
+    await streamChat(await send(chat.id, "What does this project do?"));
+
+    const tools = toolNames(engine.stream.mock.calls[0]?.[0]);
+    for (const name of ["workspace_read_file", "workspace_search", "workspace_edit_file", "workspace_run_command", "read_output"]) {
+      expect(tools, name).toContain(name);
+    }
+    expect(tools).not.toContain("generate_image");
+    expect(db.getPromptState(chat.id)?.surfaceState).toMatchObject({ surface: "project" });
+    // The frozen project brief went into the system prompt and was stored.
+    const system = engine.stream.mock.calls[0]?.[0].messages[0];
+    const systemText = typeof system?.content === "string" ? system.content : "";
+    expect(systemText).toMatch(/<project_brief untrusted="true">[\s\S]*Check: npm test/);
+    expect(systemText).toMatch(/With no query it lists recent chats in this folder/);
+    expect(db.getPromptState(chat.id)?.projectBrief).toBeTruthy();
+
+    // Unlinking does not drop the thread back to a plain chat.
+    await json(`/api/conversations/${chat.id}/workspace`, "POST", { path: null });
+    await streamChat(await send(chat.id, "Thanks"));
+    expect(db.getPromptState(chat.id)?.surfaceState?.surface).toBe("make");
+    expect((await activity(chat.id)).map((run) => run.surface)).toEqual(["project", "make"]);
+  });
+});
+
+describe("v2.3 run budget and endings", () => {
+  it("pauses with Keep going when a turn uses all its steps", async () => {
+    const engine = await startApi((options, _emit, index) => options.tools
+      ? callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`)
+      : answer("Searched nine topics. Next: the last one."));
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Look through my old chats for anything about gardening"));
+
+    // chat surface: 10 steps, the last one without tools.
+    expect(engine.stream).toHaveBeenCalledTimes(10);
+    const last = engine.stream.mock.calls[9]![0];
+    expect(last.tools).toBeUndefined();
+    const lastSystem = last.messages[0];
+    expect(typeof lastSystem?.content === "string" ? lastSystem.content : "").toMatch(/used its steps/);
+
+    const finished = events.find((event) => event.type === "run_finished");
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "paused", budgetReached: true, rounds: 10 });
+    const [run] = await activity(chat.id);
+    expect(run).toMatchObject({ status: "paused", budgetReached: true });
+    expect(run!.toolCount).toBe(9);
+    expect(events.at(-1)?.type).toBe("done");
+
+    // "Keep going" starts the next turn with the harness's own record of the paused one.
+    engine.stream.mockClear();
+    await streamChat(await send(chat.id, "Keep going"));
+    const next = engine.stream.mock.calls[0]![0].messages[0];
+    expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\][\s\S]*paused|\[Work so far\][\s\S]*steps/i);
+  });
+
+  it("ends the run as failed when the engine errors, and says so before the error", async () => {
+    await startApi(() => { throw new Error("The engine fell over."); });
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Hello"));
+    const finished = events.findIndex((event) => event.type === "run_finished");
+    const error = events.findIndex((event) => event.type === "error");
+    expect(finished).toBeGreaterThan(-1);
+    expect(finished).toBeLessThan(error);
+    expect((await activity(chat.id))[0]).toMatchObject({ status: "failed", error: expect.stringContaining("fell over") });
+  });
+
+  it("refuses an orchestrator tool the surface does not offer", async () => {
+    const engine = await startApi((options, _emit, index) => index === 0
+      ? callTool("run_agent_swarm", { tasks: [{ task: "a" }, { task: "b" }] }, "call_swarm")
+      : answer("OK."));
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Hello"));
+    expect(toolNames(engine.stream.mock.calls[0]?.[0])).not.toContain("run_agent_swarm");
+    const result = events.find((event) => event.type === "tool_result");
+    expect(result).toMatchObject({ name: "run_agent_swarm", ok: false });
+  });
+
+  it("marks a stopped turn stopped and a dropped connection interrupted", async () => {
+    let release!: () => void;
+    await startApi(async (options, emit) => {
+      emit({ type: "content", delta: "Working on it" });
+      await new Promise<void>((resolve) => {
+        release = resolve;
+        options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { ...answer("Working on it"), aborted: true };
+    });
+    const stopped = db.createConversation(modelId);
+    const stream = streamChat(await send(stopped.id, "Write a long story"), async (event) => {
+      if (event.type === "content_delta") await json(`/api/conversations/${stopped.id}/stop`, "POST");
+    });
+    await stream;
+    expect((await activity(stopped.id))[0]).toMatchObject({ status: "stopped" });
+
+    const dropped = db.createConversation(modelId);
+    const controller = new AbortController();
+    const response = await send(dropped.id, "Write another long story", {}, controller.signal);
+    await streamChat(response, (event) => { if (event.type === "content_delta") controller.abort(); }).catch(() => {});
+    await vi.waitFor(async () => {
+      expect((await activity(dropped.id))[0]?.status).toBe("interrupted");
+    }, { timeout: 4000 });
+    release?.();
+  });
+
+  it("marks runs left running by a previous launch as interrupted", async () => {
+    const chat = db.createConversation(modelId);
+    const user = db.addMessage({ conversationId: chat.id, role: "user", content: "Fix the build" });
+    const run = db.createRun({ conversationId: chat.id, userMessageId: user.id, surface: "project" });
+    expect(db.getRun(run.id)?.status).toBe("running");
+    await startApi(() => answer("unused"));
+    expect(db.getRun(run.id)?.status).toBe("interrupted");
+    expect((await activity(chat.id))[0]).toMatchObject({ id: run.id, status: "interrupted" });
+  });
+});
+
+describe("v2.3 approvals", () => {
+  it("saves memory at once in a plain chat, but asks in a chat with a linked folder", async () => {
+    await startApi((options, _emit, index) => options.messages.at(-1)?.role === "tool"
+      ? answer("Noted.")
+      : callTool("remember", { action: "add", content: `The user prefers tea ${index}`, category: "preferences" }, `call_${index}`), "v23-memory");
+    const plain = db.createConversation(modelId);
+    let events = await streamChat(await send(plain.id, "Remember that I prefer tea"));
+    expect(events.some((event) => event.type === "approval_required")).toBe(false);
+    expect(events.find((event) => event.type === "tool_result")).toMatchObject({ name: "remember", ok: true });
+    expect(db.listMemories().map((memory) => memory.content)).toEqual([expect.stringContaining("prefers tea")]);
+
+    const project = db.createConversation(modelId);
+    await linkedProject(project.id);
+    let asked = false;
+    events = await streamChat(await send(project.id, "Remember that I prefer tea"), async (event) => {
+      if (event.type !== "approval_required") return;
+      asked = true;
+      await json(`/api/conversations/${project.id}/approvals/${event.approval.id}`, "POST", { decision: "deny" });
+    });
+    expect(asked).toBe(true);
+    expect(db.listMemories()).toHaveLength(1);
+  });
+
+  it("runs simple read-only commands without asking and remembers 'always allow' per exact command", async () => {
+    const commands = ["ls src", "touch made.txt", "touch made.txt"];
+    let turn = 0;
+    const engine = await startApi((options, _emit, index) => {
+      const lastMessage = options.messages.at(-1);
+      if (lastMessage?.role === "tool") return answer("Done.");
+      return callTool("workspace_run_command", { command: commands[turn++]!, purpose: "Check the folder" }, `call_${index}`);
+    }, "v23-approvals");
+    const chat = db.createConversation(modelId);
+    const root = await linkedProject(chat.id);
+
+    // 1. A read-only command runs without a card.
+    let events = await streamChat(await send(chat.id, "List the source folder"));
+    expect(events.some((event) => event.type === "approval_required")).toBe(false);
+    expect(events.find((event) => event.type === "tool_result")).toMatchObject({ ok: true });
+
+    // 2. A command that changes files asks. "Always allow" is offered and accepted.
+    events = await streamChat(await send(chat.id, "Create made.txt"), async (event) => {
+      if (event.type !== "approval_required") return;
+      expect(event.approval).toMatchObject({ canAlwaysAllow: true });
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "allow_always" });
+    });
+    expect(events.find((event) => event.type === "approval_resolved")).toMatchObject({ decision: "allow_always" });
+    await expect(readFile(join(root, "made.txt"), "utf8")).resolves.toBe("");
+
+    // 3. The same command in the same folder runs without asking.
+    events = await streamChat(await send(chat.id, "Create made.txt again"));
+    expect(events.some((event) => event.type === "approval_required")).toBe(false);
+    expect(events.find((event) => event.type === "tool_result")).toMatchObject({ ok: true });
+    expect(engine.stream).toHaveBeenCalled();
+    expect((await activity(chat.id)).at(-1)?.lastCheck).toMatchObject({ command: "touch made.txt", outcome: "exit_ok" });
+  });
+
+  it("refuses 'always allow' for a card that did not offer it", async () => {
+    const engine = await startApi((options, _emit, index) => options.messages.at(-1)?.role === "tool"
+      ? answer("Done.")
+      : callTool("workspace_write_file", { path: "notes.txt", content: "hello\n" }, `call_${index}`), "v23-write");
+    const chat = db.createConversation(modelId);
+    const root = await linkedProject(chat.id);
+    let refused = 0;
+    await streamChat(await send(chat.id, "Write notes"), async (event) => {
+      if (event.type !== "approval_required") return;
+      expect(event.approval.canAlwaysAllow).toBeFalsy();
+      const route = `/api/conversations/${chat.id}/approvals/${event.approval.id}`;
+      refused = (await request(route, "POST", { decision: "allow_always" })).status;
+      await json(route, "POST", { decision: "allow" });
+    });
+    expect(refused).toBe(400);
+    expect(engine.stream).toHaveBeenCalledTimes(2);
+    await expect(readFile(join(root, "notes.txt"), "utf8")).resolves.toBe("hello\n");
+    expect((await activity(chat.id))[0]?.files).toEqual([expect.objectContaining({ path: "notes.txt" })]);
+  });
+});

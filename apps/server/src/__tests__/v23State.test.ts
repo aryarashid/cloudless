@@ -683,8 +683,9 @@ describe("layered prompt with brief and work so far", () => {
       .toContain("Last command: pnpm test (succeeded)");
     expect(renderWorkSoFar({ ...run, lastCheck: { ...run.lastCheck!, outcome: "timed_out", exitCode: null } }))
       .toContain("Last command: pnpm test (timed out)");
-    // A turn that only used tools still counts.
-    expect(renderWorkSoFar(baseRun({ toolCount: 2 }))).toContain("Tool calls: 2");
+    // A finished turn that only looked things up is told by its reply; an unfinished one still counts.
+    expect(renderWorkSoFar(baseRun({ toolCount: 2 }))).toBe("");
+    expect(renderWorkSoFar(baseRun({ toolCount: 2, status: "paused" }))).toContain("Tool calls: 2");
   });
 
   it("keeps the work-so-far block within its cap", () => {

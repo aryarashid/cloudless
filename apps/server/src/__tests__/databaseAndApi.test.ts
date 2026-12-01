@@ -352,15 +352,18 @@ async function useJsonFallback() {
 }
 
 // General chat and attachment turns receive only clean prose guidance (never chart/code/CSS prompts).
-const defaultCapabilities = buildCapabilityGuidance({
+const defaultCaps = {
   imageAvailable: false, webAccessEnabled: true, workspacePath: null, subagentsAvailable: true,
   memoryAvailable: true, pastChatsAvailable: true, workflowsAvailable: false, planAvailable: true, clarifyAvailable: true,
-});
+};
+/** Guidance for the surface a turn gets: a coding ask makes the chat a "make" surface, anything else stays "chat". */
+const guidanceFor = (surface: "chat" | "make") => buildCapabilityGuidance(defaultCaps, { surface, groups: [] });
 // Stable layer (identity, tools, custom instructions) first, the per-turn routing hint last.
 const systemPromptFor = (intent: keyof typeof SYSTEM_GUIDANCE, customInstructions = "") => ({
   role: "system",
   content: buildLayeredSystemPrompt({
-    capabilityGuidance: defaultCapabilities, customInstructions, routingHint: routingHintFrom(SYSTEM_GUIDANCE[intent]),
+    capabilityGuidance: guidanceFor(intent === "coding" ? "make" : "chat"), customInstructions,
+    routingHint: routingHintFrom(SYSTEM_GUIDANCE[intent]),
   }),
 });
 const guidance = systemPromptFor("chat");

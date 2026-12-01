@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type {
   ChatStreamEvent, CommandOutcome, MemoryEntry, ModelRole, PlanStep, RunRecord, RunStatus, SavedWorkflow, SubagentUpdate,
+  SurfaceState,
 } from "@cloudless/shared";
 import type {
   ChatCompletionInputMessage,
@@ -509,7 +510,9 @@ export function renderWorkSoFar(run: RunRecord | null | undefined, options: { ma
   const files = Array.isArray(run.files) ? run.files : [];
   const plan = Array.isArray(run.plan) ? run.plan : [];
   const toolCount = Number.isFinite(run.toolCount) ? Math.max(0, run.toolCount) : 0;
-  if (!toolCount && !plan.length && !files.length && !run.lastCheck) return "";
+  // A finished turn whose only work was lookups is already told by its reply. Plans, changed files
+  // and commands are worth carrying; so is any turn that did not finish.
+  if (!plan.length && !files.length && !run.lastCheck && (!toolCount || run.status === "done")) return "";
   const max = typeof options.maxChars === "number" && Number.isFinite(options.maxChars)
     ? Math.max(1, Math.floor(options.maxChars)) : WORK_SO_FAR_MAX_CHARS;
 
@@ -883,6 +886,8 @@ export interface OrchestratorDeps {
   activeModelId: () => string | null;
   parentModelId: string;
   caps: AgentCapabilities;
+  /** The parent turn's surface. Helpers get only tools that surface offers (never more than the parent). */
+  surface?: SurfaceState;
   /** Shared tool context (signal, approvals, image queue, preview). Caps and allowlist are set per subagent. */
   toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools">;
   emit: (event: ChatStreamEvent) => void;
@@ -968,13 +973,13 @@ function capBytes(text: string, maxBytes: number): string {
   return `${text.slice(0, end).trimEnd()} …`;
 }
 
-function subagentSystemPrompt(task: SubagentTask, caps: AgentCapabilities, toolNames: readonly string[]): string {
+function subagentSystemPrompt(task: SubagentTask, caps: AgentCapabilities, toolNames: readonly string[], surface?: SurfaceState): string {
   return [
     `You are a focused ${task.role} subagent working for the main Cloudless assistant on this computer.`,
     "Complete only the task you are given. You cannot talk to the user, and you cannot start other subagents.",
     toolNames.length ? `Tools available to you: ${toolNames.join(", ")}.` : "You have no tools; answer from your own knowledge.",
     task.readOnly ? "You are read-only: inspect and report, do not change anything." : "",
-    toolNames.length ? buildCapabilityGuidance(caps) : "",
+    toolNames.length ? buildCapabilityGuidance(caps, surface) : "",
     "Finish with a compact report for the main assistant: key findings, concrete facts (paths, URLs, numbers), and anything left unresolved. Use short bullet points. No preamble.",
   ].filter(Boolean).join("\n\n");
 }
@@ -1006,11 +1011,11 @@ export async function runSubagent(
   const caps: AgentCapabilities = {
     ...deps.caps, subagentsAvailable: false, clarifyAvailable: false, memoryAvailable: false, planAvailable: false,
   };
-  const available = buildToolDefinitions(caps).filter((tool) => !ORCHESTRATOR_TOOL_NAMES.has(tool.function.name));
+  const available = buildToolDefinitions(caps, deps.surface).filter((tool) => !ORCHESTRATOR_TOOL_NAMES.has(tool.function.name));
   const tools = task.readOnly ? available.filter((tool) => READ_ONLY_TOOL_NAMES.has(tool.function.name)) : available;
   const allowedTools = new Set(tools.map((tool) => tool.function.name));
   const messages: ChatCompletionInputMessage[] = [
-    { role: "system", content: subagentSystemPrompt(task, caps, [...allowedTools]) },
+    { role: "system", content: subagentSystemPrompt(task, caps, [...allowedTools], deps.surface) },
     { role: "user", content: task.task },
   ];
 
