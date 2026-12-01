@@ -280,8 +280,8 @@ final class CloudlessTests: XCTestCase {
             XCTAssertEqual(decision.role, .smart, deep)
             XCTAssertTrue(decision.enableThinking, deep)
         }
-        // An error name needs its capital E, so "terror" never counts.
-        for quick in ["why do i get a typeerror here?", "The terror of the seas", "Fear and Terror", "TERROR ALERT"] {
+        // "terror" is a word of its own, never an error name.
+        for quick in ["The terror of the seas", "Fear and Terror", "TERROR ALERT"] {
             let decision = PromptRouter.classify(quick)
             XCTAssertEqual(decision.role, .fast, quick)
             XCTAssertFalse(decision.enableThinking, quick)
@@ -290,6 +290,80 @@ final class CloudlessTests: XCTestCase {
         for chart in ["Make a scatterplot of height vs weight", "Draw a boxplot of these scores"] {
             XCTAssertTrue(PromptRouter.classify(chart).wantsChart, chart)
         }
+    }
+
+    /// Routes each prompt three ways and expects one answer: as typed here, as read back from the saved
+    /// chats (what Try again sends) and as an NSString. A failure prints marks and joiners as U+XXXX.
+    private func assertRoutes(_ expected: PromptRoute, _ prompts: [String], file: StaticString = #filePath, line: UInt = #line) {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-router-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = ChatStore(baseDirectory: tmp)
+        store.saveConversations([Conversation(messages: prompts.map { ChatMessage(role: .user, content: $0) })])
+        let saved = store.loadConversations().first?.messages.map(\.content) ?? []
+        XCTAssertEqual(saved.map { Array($0.utf16) }, prompts.map { Array($0.utf16) }, "The saved chat holds other text", file: file, line: line)
+        for (index, prompt) in prompts.enumerated() {
+            let units = Array(prompt.utf16)
+            var forms = [("typed", prompt), ("an NSString", NSString(characters: units, length: units.count) as String)]
+            if saved.indices.contains(index) {
+                forms.append(("a saved chat", saved[index]))
+            }
+            let shown = prompt.unicodeScalars
+                .map { (0x20...0x7E).contains($0.value) ? String($0) : String(format: "<U+%04X>", $0.value) }
+                .joined()
+            for (storage, text) in forms {
+                XCTAssertEqual(PromptRoute(PromptRouter.classify(text)), expected, "\(shown) as \(storage)", file: file, line: line)
+            }
+        }
+    }
+
+    func testPromptRouterReadsErrorNamesInAnyCase() {
+        // A capital letter before "Error", and "error" at the start of a longer name.
+        assertRoutes(.deep, [
+            "Why do I get an OSError here?", "What causes IOError: [Errno 2] No such file?",
+            "How do I read an NSError's userInfo?", "requests raises HTTPError on a 404", "urllib gives URLError, why?",
+            "OpenAI APIError 500, what now?", "SSLError: certificate verify failed", "Why is my errorMessage undefined?",
+            "React ErrorBoundary not catching", "Why do I get an ImportError?", "TimeoutError after 30 seconds"
+        ])
+        // The same kind of name typed in one case, as people type on a phone.
+        assertRoutes(.deep, [
+            "why am i getting a keyerror", "why do i get a typeerror here?", "syntaxerror: unexpected token",
+            "Why is my TYPEERROR in caps?", "What does perror print?", "img onerror is not firing"
+        ])
+        // "terror" ends in "error" and is not an error name. "mirror" and the Italian "terrore" do not end in it.
+        assertRoutes(.fast, [
+            "TERROR ALERT", "Fear and Terror", "The terror of the seas", "Terrors of the deep",
+            "Il terrore della notte", "Mirror, mirror on the wall"
+        ])
+    }
+
+    func testPromptRouterCountsMoreCodeWordsAndOneWordChartNames() {
+        assertRoutes(.deep, [
+            "Ship a hotfix today?", "What does this FIXME mean?", "git commit --fixup, what does it do?",
+            "How do I join two tables in SQLAlchemy?", "psql says role does not exist", "Is SwiftData ready for production?",
+            "How do I install rustc on a Mac?", "Is this pythonic?", "Is it proven that P is not NP?", "Disprove this claim",
+            "Run the static analyzer on this", "Is this algorithmic trading idea sound?", "Recalculate my mortgage payment"
+        ])
+        assertRoutes(.chart, [
+            "Make a barchart of my spending", "Add a subplot for each month", "Use ggplot to show the trend",
+            "Draw a piechart of the budget", "Show a linechart of sales"
+        ])
+    }
+
+    func testPromptRouterMatchesAHintThatDropsItsEBeforeIng() {
+        // "prove" becomes "proving" and "calculate" becomes "calculating".
+        assertRoutes(.deep, [
+            "I am proving a lemma", "Help me with calculating my taxes", "Comparing two phone plans",
+            "Analyzing my sleep data", "Deriving the formula by hand"
+        ])
+        assertRoutes(.chart, ["Visualizing my spending by month"])
+        // "proving" inside "Improving" is still not a hint, and "thriving" never was one.
+        assertRoutes(.fast, ["Improving my sleep", "A thriving garden"])
+    }
+
+    func testPromptRouterKeepsTheRoundOneInputsOfTheAndroidTests() {
+        // "Les prefixes en francais" with each accent typed as its own mark.
+        assertRoutes(.fast, ["Les pre\u{301}fixes en franc\u{327}ais"])
+        assertRoutes(.deep, ["Two KeyErrors in a row"])
     }
 
     func testPromptRouterMeasuresLengthInUTF16UnitsAsAndroidDoes() {
@@ -575,5 +649,20 @@ final class CloudlessTests: XCTestCase {
         let fixed = alternateInferenceTurns(turns)
         XCTAssertEqual(fixed.map(\.role), ["system", "user"])
         XCTAssertEqual(fixed.last?.content, "First\n\nSecond")
+    }
+}
+
+/// The four routes of the router rule both phones share. Any other mix of role, thinking and chart is "other".
+private enum PromptRoute: String {
+    case deep, fast, chart, balanced, other
+
+    init(_ decision: PromptRouteDecision) {
+        switch (decision.role, decision.enableThinking, decision.wantsChart) {
+        case (.smart, true, false): self = .deep
+        case (.fast, false, false): self = .fast
+        case (.balanced, false, true): self = .chart
+        case (.balanced, false, false): self = .balanced
+        default: self = .other
+        }
     }
 }

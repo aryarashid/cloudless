@@ -210,12 +210,15 @@ public enum PromptRouter {
         "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
         "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix",
         "swiftui", "mysql", "postgresql", "sqlite",
-        "nosql", "regexp", "debugger", "buggy", "bugfix"
+        "nosql", "regexp", "debugger", "buggy", "bugfix",
+        "hotfix", "fixme", "fixup", "sqlalchemy", "psql", "swiftdata", "rustc", "pythonic",
+        "proven", "disprove", "analyzer", "analyser", "algorithmic", "recalculate"
     ]
 
     private static let chartVerbs = [
         "plot", "chart", "graph", "visualize", "visualise", "bar chart",
-        "line chart", "donut chart", "area chart", "kpi", "scatterplot", "boxplot"
+        "line chart", "donut chart", "area chart", "kpi", "scatterplot", "boxplot",
+        "barchart", "linechart", "piechart", "subplot", "ggplot"
     ]
 
     private static let proseOverrideHints = [
@@ -227,13 +230,24 @@ public enum PromptRouter {
     /// A plain substring test read "paragraph" as "graph" and "trust" as "rust".
     /// Only a Latin letter on either side blocks a match, so "python3" and a hint beside Chinese text still count.
     /// Accented letters block too: "Bugün" is Turkish for "today", not a bug.
+    /// A hint that ends in "e" drops it before "ing", so "prove" is also matched as "proving".
     private static func wholeWordPattern(_ hints: [String]) -> String {
-        #"(?<![\p{Latin}])(?:"# + hints.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+        let withoutE = hints.filter { $0.hasSuffix("e") }.map { String($0.dropLast()) + "ing" }
+        return #"(?<![\p{Latin}])(?:"# + (hints + withoutE).map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
             + #")(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?![\p{Latin}])"#
     }
 
     private static let chartPattern = wholeWordPattern(chartVerbs)
     private static let reasoningPattern = wholeWordPattern(reasoningHints)
+
+    /// An error name as typed: a letter before "Error", as in "TypeError" and "OSError", or "error" at the
+    /// start of a longer name, as in "errorMessage" and "ErrorBoundary". The e in "Terror" is lower case.
+    private static let errorNamePattern = #"[A-Za-z]Errors?(?![a-z])|(?<![A-Za-z])[Ee]rror(?=[A-Z])"#
+
+    /// An error name typed in one case, such as "keyerror" or "onerror": a whole word that ends in "error".
+    /// "terror" ends in it too and is an everyday word, so it is left out. Matched on the lower-cased text.
+    private static let oneCaseErrorNamePattern =
+        #"(?<!\p{script=Latin})(?!terrors?(?!\p{script=Latin}))[a-z]+errors?(?!\p{script=Latin})"#
 
     public static func classify(_ prompt: String) -> PromptRouteDecision {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -250,9 +264,9 @@ public enum PromptRouter {
         }
 
         let hasCodeFence = trimmed.contains("```")
-        // "TypeError" holds "error" inside a longer word, so error names are read in their original case.
-        // The capital E keeps "terror" out.
-        let hasErrorName = trimmed.range(of: #"[a-z]Errors?(?![a-z])"#, options: .regularExpression) != nil
+        // "TypeError" holds "error" inside a longer word, so error names have their own two patterns.
+        let hasErrorName = trimmed.range(of: errorNamePattern, options: .regularExpression) != nil
+            || lower.range(of: oneCaseErrorNamePattern, options: .regularExpression) != nil
         // "c++" ends in punctuation, so a word boundary cannot follow it.
         let hasReasoningCue = lower.range(of: reasoningPattern, options: .regularExpression) != nil
             || lower.contains("c++") || hasErrorName
