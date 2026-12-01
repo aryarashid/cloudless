@@ -80,7 +80,11 @@ public struct CloudlessChartSeries: Codable, Equatable, Sendable {
 
     func tableValue(at index: Int) -> String {
         guard values.indices.contains(index), values[index].isFinite else { return "–" }
-        let text = String(values[index])
+        var text = String(values[index])
+        // Swift prints exponent form from 1e16 up and below 1e-4. Show a plain decimal instead.
+        if text.contains("e"), let plain = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")), !plain.isNaN {
+            text = plain.description
+        }
         return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
     }
 }

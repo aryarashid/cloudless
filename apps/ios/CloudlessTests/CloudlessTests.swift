@@ -121,6 +121,10 @@ final class CloudlessTests: XCTestCase {
         XCTAssertEqual(series.tableValue(at: 0), "1234.567")
         XCTAssertEqual(series.tableValue(at: 1), "0")
         XCTAssertEqual(series.tableValue(at: 2), "–")
+
+        // Very large and very small values stay plain decimals, never exponent notation.
+        let wide = CloudlessChartSeries(name: "A", values: [12_500_000, 0.0005, 0.00005, 1e16, -0.00005])
+        XCTAssertEqual((0..<5).map { wide.tableValue(at: $0) }, ["12500000", "0.0005", "0.00005", "10000000000000000", "-0.00005"])
     }
 
     func testChartParserRepairsTrailingCommasAndSplitsSegments() {
