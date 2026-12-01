@@ -243,16 +243,29 @@ const JUMP_DISTANCE = 120;
 /** A message this new is one the person has just sent, so it rises into place. */
 const FRESH_MS = 1500;
 
+/** What the view measures at one moment: where it is, how tall it is, and how tall its content is. */
+export interface ScrollState {
+  top: number;
+  height: number;
+  contentHeight: number;
+}
+
+function measureScroll(element: HTMLElement): ScrollState {
+  return { top: element.scrollTop, height: element.clientHeight, contentHeight: element.scrollHeight };
+}
+
 /**
- * Whether the view still follows the reply after a scroll. `top` is where the view is now,
- * `lastTop` where it was, and `distance` how far it is from the end.
+ * Whether the view still follows the reply after a scroll. `now` is what the view measures now
+ * and `last` what it measured the time before.
  */
-export function followsAfterScroll(following: boolean, top: number, lastTop: number, distance: number): boolean {
+export function followsAfterScroll(following: boolean, now: ScrollState, last: ScrollState): boolean {
   // Only the person scrolls upward: the view itself only ever moves down. The one exception is
-  // the browser pulling the view up when it gets taller, as when the message box loses a line.
-  // That leaves the view at the very end, where a person who scrolled up never is.
-  if (top < lastTop - 1 && distance > 1) return false;
-  if (distance <= FOLLOW_THRESHOLD) return true;
+  // the browser pulling the view up when the view gets taller or its content shorter, as when
+  // the message box loses a line. The browser never pulls further than that change. The reply
+  // can grow before this runs, so the distance from the end says nothing about who moved it.
+  const pulled = Math.max(0, now.height - last.height) + Math.max(0, last.contentHeight - now.contentHeight);
+  if (last.top - now.top > pulled + 1) return false;
+  if (now.contentHeight - now.top - now.height <= FOLLOW_THRESHOLD) return true;
   return following;
 }
 
@@ -264,7 +277,7 @@ function useStickToBottom(resetKey: string | null, loaded: boolean) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const lastTop = useRef(0);
+  const last = useRef<ScrollState>({ top: 0, height: 0, contentHeight: 0 });
   const [showJump, setShowJump] = useState(false);
 
   const toBottom = useCallback(() => {
@@ -272,18 +285,18 @@ function useStickToBottom(resetKey: string | null, loaded: boolean) {
     if (!element) return;
     following.current = true;
     element.scrollTop = element.scrollHeight;
-    lastTop.current = element.scrollTop;
+    last.current = measureScroll(element);
     setShowJump(false);
   }, []);
 
   const onScroll = useCallback(() => {
     const element = scroller.current;
     if (!element) return;
-    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    following.current = followsAfterScroll(following.current, element.scrollTop, lastTop.current, distance);
-    lastTop.current = element.scrollTop;
+    const now = measureScroll(element);
+    following.current = followsAfterScroll(following.current, now, last.current);
+    last.current = now;
     // Shown only once the person has really gone back up, not while they sit just above the end.
-    setShowJump(!following.current && distance > JUMP_DISTANCE);
+    setShowJump(!following.current && now.contentHeight - now.top - now.height > JUMP_DISTANCE);
   }, []);
 
   // Opening a conversation starts at its latest message, including once async history arrives.
@@ -298,9 +311,9 @@ function useStickToBottom(resetKey: string | null, loaded: boolean) {
     const inner = content.current;
     if (!view || !inner) return;
     const observer = new ResizeObserver(() => {
-      if (!following.current) return;
-      view.scrollTop = view.scrollHeight;
-      lastTop.current = view.scrollTop;
+      if (following.current) view.scrollTop = view.scrollHeight;
+      // Kept up to date even when not following, so the next scroll is compared with this size.
+      last.current = measureScroll(view);
     });
     observer.observe(inner);
     observer.observe(view);
