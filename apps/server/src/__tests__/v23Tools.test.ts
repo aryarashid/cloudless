@@ -1336,6 +1336,66 @@ describe("lenient tool arguments", () => {
     expect(String((await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "", replace: "x" })).json.error)).toMatch(/find is required/);
   });
 
+  it("accepts true, false and numbers sent as text where the tool expects a boolean or a number", async () => {
+    const dir = makeTmpDir();
+    writeFiles(dir, {
+      "a.txt": "x\nx\n",
+      "long.txt": Array.from({ length: 300 }, (_, i) => `line ${i + 1}\n`).join(""),
+      "n.ts": "// TODO: fix\n// todo: later\n",
+    });
+    const ctx = contextFor(dir);
+    const edited = await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "x", replace: "y", replaceAll: "true" });
+    expect(edited.json.error).toBeUndefined();
+    expect(edited.json.ok).toBe(true);
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("y\ny\n");
+    const ranged = await runTool(ctx, "workspace_read_file", { path: "long.txt", startLine: "120", maxLines: " 5 " });
+    expect(ranged.json).toMatchObject({ startLine: 120, endLine: 124 });
+    const pattern = await runTool(ctx, "workspace_search", { query: "todo\\S", regex: "TRUE", maxResults: "1" });
+    expect(pattern.json).toMatchObject({ matches: ["n.ts:1: // TODO: fix"], total: 2, more: 1 });
+    // "false" is false, not a truthy string.
+    const single = await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "y", replace: "z", replaceAll: "false" });
+    expect(String(single.json.error)).toMatch(/matches 2 places/);
+  });
+
+  it.skipIf(process.platform === "win32")("uses a timeout sent as text", async () => {
+    const result = await runTool(contextFor(makeTmpDir()), "workspace_run_command", { command: "sleep 5", timeoutSeconds: "1" });
+    expect(result.json).toMatchObject({ ok: false, outcome: "timed_out" });
+    expect(result.summary).toBe("Timed out after 1s");
+  }, 15_000);
+
+  it("never changes a text argument that happens to read as a number or a boolean", async () => {
+    const dir = makeTmpDir();
+    writeFiles(dir, { "a.txt": "120\ntrue\n" });
+    const ctx = contextFor(dir);
+    expect((await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "120", replace: "121" })).json.ok).toBe(true);
+    expect((await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "true", replace: "false" })).json.ok).toBe(true);
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("121\nfalse\n");
+    expect((await runTool(ctx, "workspace_write_file", { path: "b.txt", content: "true" })).json.ok).toBe(true);
+    expect(readFileSync(path.join(dir, "b.txt"), "utf8")).toBe("true");
+    expect((await runTool(ctx, "workspace_search", { query: "121" })).json.matches).toEqual(["a.txt:1: 121"]);
+  });
+
+  it("names the field and its type when text cannot be read as a number or a boolean", async () => {
+    const dir = makeTmpDir();
+    writeFiles(dir, { "a.txt": "x\nx\n" });
+    const ctx = contextFor(dir);
+    const lines = await runTool(ctx, "workspace_read_file", { path: "a.txt", maxLines: "lots" });
+    expect(lines.ok).toBe(false);
+    expect(String(lines.json.error)).toMatch(/^maxLines must be a whole number, such as 5\. workspace_read_file takes: /);
+    const all = await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "x", replace: "y", replaceAll: "yes" });
+    expect(all.ok).toBe(false);
+    expect(String(all.json.error)).toMatch(/^replaceAll must be true or false\. workspace_edit_file takes: /);
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("x\nx\n");
+    expect(ctx.prompts).toHaveLength(0);
+    // The value is not repeated back, so a secret pasted into the wrong field is never echoed.
+    const secret = await runTool(ctx, "workspace_read_file", { path: "a.txt", startLine: FAKE_KEY });
+    expect(secret.ok).toBe(false);
+    expect(secret.content).not.toContain(FAKE_KEY);
+    // An empty value means the field was left out, as before.
+    const blank = await runTool(ctx, "workspace_read_file", { path: "a.txt", startLine: "", maxLines: " " });
+    expect(blank.json).toMatchObject({ ok: true, startLine: 1, endLine: 2 });
+  });
+
   it("does not describe a tool that is not available here", async () => {
     const ctx = contextFor(makeTmpDir(), { allowedTools: new Set(["web_search"]) });
     const result = await runTool(ctx, "workspace_read_file", "{bad");

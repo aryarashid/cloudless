@@ -2142,6 +2142,34 @@ function toolSchema(name: string): ToolSchemaSummary | null {
   return toolSchemas.get(name) ?? null;
 }
 
+/**
+ * Local models often send a number or a boolean as text ("120", "true"). Where the tool's own
+ * schema types a property as integer, number or boolean, such text becomes the value it spells,
+ * and blank text counts as left out. A property typed string is never touched. Returns an error
+ * naming the first field whose text cannot be read that way (never the text itself), or null.
+ */
+function coerceTypedArguments(args: Record<string, unknown>, schema: ToolSchemaSummary | null): string | null {
+  for (const [key, property] of Object.entries(schema?.properties ?? {})) {
+    const value = args[key];
+    const type = property.type;
+    if (typeof value !== "string" || (type !== "integer" && type !== "number" && type !== "boolean")) continue;
+    const text = value.trim();
+    if (!text) {
+      delete args[key];
+    } else if (type === "boolean") {
+      const lower = text.toLowerCase();
+      if (lower !== "true" && lower !== "false") return `${key} must be true or false.`;
+      args[key] = lower === "true";
+    } else {
+      if (!/^-?\d+(\.\d+)?$/.test(text) || !Number.isFinite(Number(text))) {
+        return `${key} must be a ${type === "integer" ? "whole number" : "number"}, such as 5.`;
+      }
+      args[key] = Number(text);
+    }
+  }
+  return null;
+}
+
 /** "edit_file takes: path (string, required), replaceAll (boolean)." so the model can call again. */
 function describeParameters(name: string): string {
   const schema = toolSchema(name);
@@ -3858,6 +3886,8 @@ async function executeAgentToolInner(
     return failed("Invalid arguments", params ? `${parsedArgs.error} ${params}` : parsedArgs.error);
   }
   const args = parsedArgs.args;
+  const mistyped = coerceTypedArguments(args, toolSchema(call.name));
+  if (mistyped) return failed("Invalid arguments", `${mistyped} ${describeParameters(call.name)}`);
   const missing = (toolSchema(call.name)?.required ?? []).filter((key) => args[key] === undefined || args[key] === null);
   if (missing.length) {
     return failed("Missing arguments", `Missing: ${missing.join(", ")}. ${describeParameters(call.name)}`);
