@@ -58,8 +58,7 @@ export function askShell(
   return new Promise((resolve) => {
     let child: ChildProcess;
     try {
-      // Its own session: it cannot take over the terminal the app was started from, and the
-      // whole group can be stopped if a startup file hangs.
+      // Its own session, so an interactive shell cannot take over the terminal the app was started from.
       child = spawn(shell, ["-ilc", script], { env, stdio: ["ignore", "pipe", "ignore"], detached: true });
     } catch {
       resolve(undefined);
@@ -93,6 +92,8 @@ export function askShell(
     setTimeout(() => {
       finish(undefined);
       if (exited) return;
+      // Stops the shell and whatever shares its group. An interactive shell gives each command
+      // it starts a group of its own, so a command that hangs is left to end by itself.
       try {
         if (child.pid) process.kill(-child.pid, "SIGKILL");
       } catch {

@@ -91,7 +91,7 @@ const shellEnv = { PATH: process.env.PATH, HOME: home };
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
 it.skipIf(!hasRealShell)("returns as soon as the closing marker arrives, without waiting for the shell to finish", async () => {
-  const output = await askShell(realShell, `printf '%s' 'noise ${between("/one:/two")}'; sleep 5`, marker, shellEnv, 4_000);
+  const output = await askShell(realShell, `printf '%s' 'noise ${between("/one:/two")}'; exec sleep 3`, marker, shellEnv, 2_500);
   expect(output).toBeDefined();
   expect(shellPathEntries(output!, marker)).toEqual(["/one", "/two"]);
 });
@@ -102,7 +102,8 @@ it.skipIf(!hasRealShell)("returns what the shell printed when it ends without th
 
 it.skipIf(!hasRealShell)("gives up on a shell that hangs and stops it", async () => {
   const pidFile = path.join(home, "pid");
-  expect(await askShell(realShell, `printf '%s' "$$" > '${pidFile}'; sleep 30; true`, marker, shellEnv, 400)).toBeUndefined();
+  // Long enough for a slow machine to start the shell and write the file before it is stopped.
+  expect(await askShell(realShell, `printf '%s' "$$" > '${pidFile}'; exec sleep 30`, marker, shellEnv, 1_500)).toBeUndefined();
   const pid = Number(readFileSync(pidFile, "utf8"));
   expect(Number.isInteger(pid) && pid > 1).toBe(true);
   await vi.waitFor(() => {
