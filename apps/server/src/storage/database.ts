@@ -1231,8 +1231,26 @@ export class CloudlessDatabase {
     ));
   }
 
+  /**
+   * Records the model a question is asked again on, so "Continue" after a cut-off retry stays on
+   * it. Returns the saved question, or nothing when it is gone.
+   */
+  setMessageModel(conversationId: string, messageId: string, modelId: string): ChatMessage | undefined {
+    if (this.sqlite) {
+      const row = this.sqlite.prepare("UPDATE messages SET modelId = ? WHERE conversationId = ? AND id = ? RETURNING *")
+        .get(modelId, conversationId, messageId) as unknown as MessageRow | undefined;
+      return row ? fromMessageRow(row) : undefined;
+    }
+    const index = this.jsonPosition(conversationId, messageId);
+    if (index < 0) return;
+    const message = { ...this.state.messages[index]!, modelId };
+    this.writeJson({ ...this.state, messages: this.state.messages.map((item, i) => i === index ? message : item) });
+    return cloneMessage(message);
+  }
+
+  /** Replaces a question's text and files. `modelId` is the model the edit runs on; without one the old id stays. */
   replaceMessageAndTruncateAfter(
-    conversationId: string, messageId: string, content: string, attachments?: ChatAttachment[] | null,
+    conversationId: string, messageId: string, content: string, attachments?: ChatAttachment[] | null, modelId?: string | null,
   ): ChatMessage | undefined {
     const now = Date.now();
     if (this.sqlite) {
@@ -1240,8 +1258,9 @@ export class CloudlessDatabase {
         const anchor = this.sqlite!.prepare(`SELECT rowid, createdAt FROM messages
           WHERE conversationId = ? AND id = ? AND role = 'user'`).get(conversationId, messageId) as MessagePosition | undefined;
         if (!anchor) return;
-        const row = this.sqlite!.prepare("UPDATE messages SET content = ?, attachments = ?, client_message_id = NULL WHERE rowid = ? RETURNING *")
-          .get(content, attachments ? JSON.stringify(attachments) : null, anchor.rowid) as unknown as MessageRow;
+        const row = this.sqlite!.prepare(`UPDATE messages SET content = ?, attachments = ?, modelId = coalesce(?, modelId),
+          client_message_id = NULL WHERE rowid = ? RETURNING *`)
+          .get(content, attachments ? JSON.stringify(attachments) : null, modelId ?? null, anchor.rowid) as unknown as MessageRow;
         this.deleteSqliteMessagesAfter(conversationId, anchor);
         // An edited turn invalidates any summary of it, atomically with the edit.
         this.sqlite!.prepare(`UPDATE conversations SET updatedAt = ?, ${clearCompactionSql} WHERE id = ?`).run(now, conversationId);
@@ -1254,7 +1273,7 @@ export class CloudlessDatabase {
     const index = this.jsonPosition(conversationId, messageId);
     const anchor = this.state.messages[index];
     if (anchor?.role !== "user") return;
-    const message = cloneMessage({ ...anchor, content, attachments: attachments ?? null });
+    const message = cloneMessage({ ...anchor, content, attachments: attachments ?? null, modelId: modelId ?? anchor.modelId });
     const messages = this.jsonMessagesThrough(conversationId, index).map((item) => item === anchor ? message : item);
     this.writeJson({
       ...this.state,

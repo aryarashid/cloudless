@@ -174,6 +174,8 @@ const CODE_ITERATE_FOLLOW_UP =
 /** A whole message that only says carry on ("Keep going.", "Continue where you left off."), with nothing new to route. */
 const BARE_CONTINUATION =
   /^\s*(?:please\s+)?(?:keep\s+going|continue(?:\s+where\s+you\s+left\s+off)?|go\s+on)(?:\s+please)?\s*[.!]*\s*$/;
+/** Whether a message only says carry on. Such a turn belongs to the model that was working. */
+export const isBareContinuation = (text: string): boolean => BARE_CONTINUATION.test(text.slice(0, SCAN_CHARS).toLowerCase());
 /** Signals that an ask mentioning images is actually a broader build/design/iteration task for the LLM + generate_image tool. */
 const MULTI_STEP_BUILD_WITH_IMAGES =
   /\b(?:needed\s+images?|missing\s+images?|placeholder\s+images?|doesn't\s+work|does\s+not\s+work|keep\s+going|improve\s+it|design\s+is|still\s+(?:very\s+)?basic|more\s+complete|and\s+tested|for\s+(?:the|my|this)\s+(?:website|site|page|portfolio|app|landing\s+page|hero|cards?))\b/;
@@ -334,7 +336,7 @@ function classify(input: RoutePromptInput): Classification {
   }
 
   // Carrying on is a follow-up, so Auto stays on the model that was doing the work.
-  if (BARE_CONTINUATION.test(lower)) return { intent: "chat", complexity: "simple", isFollowUp: true };
+  if (isBareContinuation(text)) return { intent: "chat", complexity: "simple", isFollowUp: true };
 
   return { intent: "chat", complexity: "simple" };
 }

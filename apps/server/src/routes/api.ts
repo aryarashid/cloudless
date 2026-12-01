@@ -73,7 +73,7 @@ import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
 import { InferenceStallError } from "../runtime/llamaRuntime.js";
 import { OutputStore } from "../runtime/outputStore.js";
 import { buildProjectBrief } from "../runtime/projectBrief.js";
-import { routePrompt } from "../runtime/promptRouter.js";
+import { isBareContinuation, routePrompt } from "../runtime/promptRouter.js";
 import { RunRecorder, runHoldsWork } from "../runtime/runRecorder.js";
 import { decideSurfaceState, toolNamesForSurface } from "../runtime/surfaces.js";
 import { MAX_SPEECH_WAV_BYTES } from "../runtime/speechRuntime.js";
@@ -1383,8 +1383,9 @@ export function createApiServer({
         hasImages: promptHasImages,
         hasWorkspace: Boolean(conversation.workspacePath),
         previousAssistantHadChart, previousAssistantHadCode,
-        // A turn cut off before its reply was saved still left its model on the question.
-        previousModelId: priorHistory.at(-1)?.modelId ?? priorAssistant?.modelId ?? null,
+        // A turn cut off before its reply was saved still left its model on the question. Only
+        // "Continue" follows it there: any other follow-up belongs with the last reply.
+        previousModelId: (isBareContinuation(promptInput) ? priorHistory.at(-1)?.modelId : null) ?? priorAssistant?.modelId ?? null,
         mode, installedModels, selectedModelId,
       });
       const imagePrompt = imageRuntime && mode !== "chat" && (routed.intent === "image" || retryImage)
@@ -1424,9 +1425,14 @@ export function createApiServer({
       let userMessage;
       if (anchor) {
         userMessage = anchor;
-        if (regenerate) db.deleteMessagesAfter(id, userMessage.id);
+        if (regenerate) {
+          db.deleteMessagesAfter(id, userMessage.id);
+          // The retry may run on another model than the first try did.
+          if (modelId && modelId !== anchor.modelId) userMessage = db.setMessageModel(id, anchor.id, modelId) ?? anchor;
+        }
       } else if (editMessageId !== undefined) {
-        userMessage = db.replaceMessageAndTruncateAfter(id, editMessageId, input, attachments);
+        // The edit is a new question, so it also takes the model it runs on.
+        userMessage = db.replaceMessageAndTruncateAfter(id, editMessageId, input, attachments, modelId);
         if (!userMessage) throw new HttpError(404, "User message not found in this conversation.");
         uncommittedFiles = [];
         // Remove stored images the edit dropped, along with those of the truncated turns. Files

@@ -725,6 +725,67 @@ describe("v2.3 run budget and endings", () => {
     expect(engine.stream.mock.calls.at(-1)![0].modelId).toBe("fixture-smart");
   });
 
+  /** A model that answers at once, except a question starting with one of `held`, which waits to be stopped. */
+  const holdOn = (...held: string[]): Round => async (options, emit) => {
+    const asked = options.messages.findLast((message) => message.role === "user")?.content;
+    const text = typeof asked === "string" ? asked : "";
+    if (held.some((start) => text.startsWith(start))) {
+      await new Promise<void>((resolve) => {
+        if (options.signal?.aborted) resolve();
+        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { ...answer(""), aborted: true };
+    }
+    const reply = text.startsWith("Refactor") ? "Done.\n\n```ts\nexport const login = () => true;\n```" : "Sure.";
+    emit({ type: "content", delta: reply });
+    return answer(reply);
+  };
+  /** Sends a message and stops it as soon as its model is ready, before any reply is written. */
+  const sendAndStop = (conversationId: string, content: string, extra: Record<string, unknown> = {}) =>
+    send(conversationId, content, extra).then((response) => streamChat(response, async (event) => {
+      if (event.type === "model_ready") await json(`/api/conversations/${conversationId}/stop`, "POST");
+    }));
+
+  it("a code follow-up stays on the coding model after an unanswered question that went to another model", async () => {
+    const engine = await startTwoModelApi(holdOn("Hello"));
+    const chat = db.createConversation("auto");
+    await streamChat(await send(chat.id, "Refactor the auth module across the whole codebase and add tests"));
+    await sendAndStop(chat.id, "Hello there, how are you today?");
+    // Only the small-talk question was saved, with the fast model it was routed to.
+    expect(db.listMessages(chat.id).at(-1)).toMatchObject({ role: "user", modelId: "fixture-fast" });
+
+    await streamChat(await send(chat.id, "add a pause button"));
+    expect(engine.stream.mock.calls.map(([options]) => options.modelId)).toEqual(["fixture-smart", "fixture-fast", "fixture-smart"]);
+  });
+
+  it.each(["sqlite", "json"])("Continue after an edited question was cut off stays on the model the edit ran on (%s)", async (backend) => {
+    if (backend === "json") await useJsonStore();
+    const engine = await startTwoModelApi(holdOn("Refactor"));
+    const chat = db.createConversation("auto");
+    await streamChat(await send(chat.id, "Hi there"));
+    const question = db.listMessages(chat.id)[0]!;
+    expect(question).toMatchObject({ role: "user", modelId: "fixture-fast" });
+
+    await sendAndStop(chat.id, "Refactor the auth module across the whole codebase and add tests", { editMessageId: question.id });
+    expect(db.listMessages(chat.id)).toEqual([expect.objectContaining({ id: question.id, role: "user", modelId: "fixture-smart" })]);
+
+    await streamChat(await send(chat.id, "Continue where you left off."));
+    expect(engine.stream.mock.calls.map(([options]) => options.modelId)).toEqual(["fixture-fast", "fixture-smart", "fixture-smart"]);
+  });
+
+  it.each(["sqlite", "json"])("Continue after a question asked again on Auto was cut off stays on the model that retry ran on (%s)", async (backend) => {
+    if (backend === "json") await useJsonStore();
+    const engine = await startTwoModelApi(holdOn("Refactor"));
+    const chat = db.createConversation("auto");
+    // Asked on the fast model by name and cut off, then asked again on Auto, which picks the smart one.
+    await sendAndStop(chat.id, "Refactor the auth module across the whole codebase and add tests", { modelId: "fixture-fast" });
+    expect(db.listMessages(chat.id)).toEqual([expect.objectContaining({ role: "user", modelId: "fixture-fast" })]);
+    await sendAndStop(chat.id, "", { regenerate: true, modelId: "auto" });
+
+    await streamChat(await send(chat.id, "Continue where you left off."));
+    expect(engine.stream.mock.calls.map(([options]) => options.modelId)).toEqual(["fixture-fast", "fixture-smart", "fixture-smart"]);
+  });
+
   it("routes a code follow-up by the last code reply when a failed turn in between saved an empty reply", async () => {
     const game = "Here it is.\n\n```python\nimport pygame\n\ndef main():\n    pass\n```";
     let failing = false;
