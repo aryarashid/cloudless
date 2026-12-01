@@ -140,8 +140,8 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   /**
    * Set when a model removed for a download did not raise the measured free space, as when a local
    * snapshot still holds its blocks. Later downloads then count no disk space from removals, so a
-   * retry cannot cost one more model each time. A later removal made for a download clears it when
-   * its space does show up. So does a restart.
+   * retry cannot cost one more model each time. Any later removal clears it when its space does
+   * show up. So does a restart.
    */
   private diskKeepsFreedSpace = false;
   private readonly modelManager: IModelManager;
@@ -709,13 +709,16 @@ export class StorageManager extends EventEmitter implements IStorageManager {
             // Unknown free space (0) stays unknown, so it never drives a removal.
             if (freeOnPaper > 0) freeOnPaper += actualDelta;
             before.totalUsedBytes = afterDelete.totalUsedBytes;
-            if (reserveBytes > 0 && freeBeforeDelete > 0 && afterDelete.freeDiskBytes > 0) {
+            if (freeBeforeDelete > 0 && afterDelete.freeDiskBytes > 0) {
+              // Every removal is checked, also one made to get back under the limit with no download
+              // waiting. Otherwise the flag could never clear: while it is set no model goes for a download.
+              this.diskKeepsFreedSpace = afterDelete.freeDiskBytes - freeBeforeDelete < actualDelta / 2;
               // The disk gave back under half of what this removal held. The Automatic limit follows the
               // measured free space, so it falls as fast as usage and the download never gets under it.
               // More models go only if the download fits with no freed space counted.
-              this.diskKeepsFreedSpace = afterDelete.freeDiskBytes - freeBeforeDelete < actualDelta / 2;
               const rest = candidates.slice(index + 1);
               if (
+                reserveBytes > 0 &&
                 this.diskKeepsFreedSpace &&
                 !(await this.evictionMakesRoom(rest, afterDelete, reserveBytes, options.budgetGB, false))
               ) {
