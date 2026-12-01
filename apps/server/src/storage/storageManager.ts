@@ -137,6 +137,13 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   private initialized = false;
   private readonly reservedDownloads = new Map<string, number>();
   private readonly reservationReconcilers = new Map<string, () => Promise<number> | number>();
+  /**
+   * Set when a model removed for a download did not raise the measured free space, as when a local
+   * snapshot still holds its blocks. Later downloads then count no disk space from removals, so a
+   * retry cannot cost one more model each time. A later removal made for a download clears it when
+   * its space does show up. So does a restart.
+   */
+  private diskKeepsFreedSpace = false;
   private readonly modelManager: IModelManager;
   private imageRuntime: (IImageRuntime & ImageRuntimeExtras) | null;
   private readonly checkpointWal: (() => void) | null;
@@ -652,7 +659,11 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         ]);
         const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
         const candidates = await this.evictionCandidates(protectedIds);
-        if (reserveBytes > 0 && !(await this.evictionMakesRoom(candidates, before, reserveBytes, options.budgetGB))) {
+        const creditFreedSpace = !this.diskKeepsFreedSpace;
+        if (
+          reserveBytes > 0 &&
+          !(await this.evictionMakesRoom(candidates, before, reserveBytes, options.budgetGB, creditFreedSpace))
+        ) {
           // The download cannot fit even with every candidate gone, so no model is removed for it.
           // Usage that is over the limit on its own is still brought back under it.
           reserveBytes = 0;
@@ -667,7 +678,8 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         // figure can stay put after a delete (a local snapshot still holds the blocks). Following it alone
         // would remove every idle model for a download that is then refused anyway.
         let freeOnPaper = before.freeDiskBytes;
-        for (const candidate of candidates) {
+        let freeBeforeDelete = before.freeDiskBytes;
+        for (const [index, candidate] of candidates.entries()) {
           if (overBy <= 0 && diskShort <= 0) break;
           try {
             if (candidate.kind === "chat_model") {
@@ -697,6 +709,20 @@ export class StorageManager extends EventEmitter implements IStorageManager {
             // Unknown free space (0) stays unknown, so it never drives a removal.
             if (freeOnPaper > 0) freeOnPaper += actualDelta;
             before.totalUsedBytes = afterDelete.totalUsedBytes;
+            if (reserveBytes > 0 && freeBeforeDelete > 0 && afterDelete.freeDiskBytes > 0) {
+              // The disk gave back under half of what this removal held. The Automatic limit follows the
+              // measured free space, so it falls as fast as usage and the download never gets under it.
+              // More models go only if the download fits with no freed space counted.
+              this.diskKeepsFreedSpace = afterDelete.freeDiskBytes - freeBeforeDelete < actualDelta / 2;
+              const rest = candidates.slice(index + 1);
+              if (
+                this.diskKeepsFreedSpace &&
+                !(await this.evictionMakesRoom(rest, afterDelete, reserveBytes, options.budgetGB, false))
+              ) {
+                reserveBytes = 0;
+              }
+            }
+            freeBeforeDelete = afterDelete.freeDiskBytes;
             overBy = afterDelete.totalUsedBytes + reserveBytes - afterDelete.budgetBytes;
             diskShort = Math.min(diskShortBy(afterDelete.freeDiskBytes), diskShortBy(freeOnPaper));
           } catch {
@@ -717,13 +743,15 @@ export class StorageManager extends EventEmitter implements IStorageManager {
    * Whether removing every candidate would let a download of `reserveBytes` in:
    * under the storage limit as it will stand afterwards, with the system's free
    * space kept. The Automatic limit follows free space and usage, so it drops
-   * when models are removed.
+   * when models are removed. With `freedSpaceShowsUp` false the removed bytes
+   * are not counted as free disk space, for a disk that does not give them back.
    */
   private async evictionMakesRoom(
     candidates: ReadonlyArray<{ id: string; kind: "chat_model" | "image_model"; bytes: number }>,
     before: StorageSummary,
     reserveBytes: number,
     budgetGB: number | undefined,
+    freedSpaceShowsUp = true,
   ): Promise<boolean> {
     let evictable = 0;
     for (const candidate of candidates) {
@@ -740,7 +768,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       }
     }
     const usedAfter = Math.max(0, before.totalUsedBytes - evictable);
-    const freeAfter = before.freeDiskBytes + evictable;
+    const freeAfter = before.freeDiskBytes + (freedSpaceShowsUp ? evictable : 0);
     const limitAfter =
       budgetGB && budgetGB > 0 ? before.budgetBytes : Math.round(smartBudgetGB(freeAfter / GB, usedAfter / GB) * GB);
     const diskFits = before.freeDiskBytes <= 0 || freeAfter >= reserveBytes + SYSTEM_HEADROOM_BYTES;

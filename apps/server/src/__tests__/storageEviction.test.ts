@@ -119,6 +119,18 @@ describe("making room for a download", () => {
     expect(models.deleted).toEqual(["idle1"]);
   });
 
+  it("removes only the models needed on paper under the Automatic limit when a delete does not raise the measured free space", async () => {
+    // 30 GB in use and 30 GB free: the Automatic limit is 37 GB, and a 7.75 GB download is 0.75 GB over it.
+    const { manager, models } = await fixture({ idle1: 5, idle2: 5, idle3: 5, active: 15 }, "active", 30);
+    disk.heldBySnapshot = true;
+    // The limit follows the measured free space, so it falls as fast as usage and no removal brings the download under it.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const result = await manager.ensureSpaceForDownload(7.75 * GB, { autoCleanupEnabled: true });
+      expect(result.ok).toBe(false);
+    }
+    expect(models.deleted).toEqual(["idle1"]);
+  });
+
   it("removes nothing under the limit when no removal can make disk room", async () => {
     const { manager, models } = await fixture({ older: 0.75, newer: 1.25, active: 8 }, "active", 4.5);
     const result = await manager.ensureSpaceForDownload(3 * GB, { budgetGB: 14, autoCleanupEnabled: true });
