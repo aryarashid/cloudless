@@ -3658,13 +3658,16 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
       if (!wanted.every((line, j) => view[i + j]!.trim() === line)) continue;
       const last = i + wanted.length - 1;
       // Indent the replacement like the file when the copied text was indented differently.
-      const fileIndent = leadingSpace(view[i]!);
-      const findIndent = leadingSpace(findLines[0]!);
+      // A blank first line has no indentation of its own, so read it from the first line with text.
+      const lead = findLines.findIndex((line) => line.trim());
+      const fileIndent = leadingSpace(view[i + lead]!);
+      const findIndent = leadingSpace(findLines[lead]!);
       const replacement = fileIndent === findIndent
         ? replaceText
         : replaceText.split("\n").map((line) => (line.trim() && line.startsWith(findIndent) ? fileIndent + line.slice(findIndent.length) : line)).join("\n");
       found.push({ start: viewStart[i]!, end: viewStart[last]! + view[last]!.length, firstLine: i, lastLine: last, replacement });
-      i = last;
+      // A match that ends on a numbered blank line can share that line with the next place, so look again from it.
+      i = blankTail && !replaceAll ? last - 1 : last;
     }
     return found;
   };
@@ -3687,7 +3690,8 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
     if (findInput.endsWith("\n") && replaceInput && !replaceInput.endsWith("\n")) strippedReplace += "\n";
     // A find that ends on a numbered blank line names that line too: it must be blank in the file, and it goes with the match.
     const blankTail = strippedFind.endsWith("\n") && !findInput.endsWith("\n");
-    matches = exactMatches(strippedFind, strippedReplace);
+    const exact = exactMatches(strippedFind, strippedReplace);
+    matches = exact;
     if (blankTail) {
       matches = matches.flatMap((match) => {
         const tail = lineOf(match.end);
@@ -3698,7 +3702,17 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
     if (strippedFind.startsWith("\n")) {
       matches = matches.flatMap((match) => (view[match.firstLine]!.trim() ? [] : [{ ...match, start: viewStart[match.firstLine]! }]));
     }
+    // The line the find numbers, for telling the place it means from another place that holds the same text.
+    const numbered = Number(/\d+/.exec(findInput)?.[0]);
+    // A final newline on the find cannot match a last line that has none, or a line whose trailing spaces the copy lost.
+    // So when the one exact place is not the line the find numbers, count the places that match line by line as well.
+    if (matches.length === 1 && !replaceAll && findInput.endsWith("\n") && matches[0]!.firstLine + 1 !== numbered) {
+      const only = matches[0]!.firstLine;
+      matches = [...matches, ...looseMatches(strippedFind, strippedReplace).filter((match) => match.firstLine !== only)].sort((a, b) => a.start - b.start);
+    }
     if (!matches.length) matches = looseMatches(strippedFind, strippedReplace, blankTail);
+    // Several places hold the text and the blank line left one that is not the line the find numbers: report them all, as before.
+    if (exact.length > 1 && matches.length === 1 && !replaceAll && matches[0]!.firstLine + 1 !== numbered) matches = exact;
   }
   if (!matches.length) matches = looseMatches(findInput, replaceInput);
   if (!matches.length) {

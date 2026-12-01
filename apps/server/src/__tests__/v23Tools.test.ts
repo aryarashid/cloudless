@@ -1088,6 +1088,81 @@ describe("workspace editing tools", () => {
     expect(readFileSync(file, "utf8")).toBe(expected);
   });
 
+  const CSS = "a {\n  color: red;\n}\n\nb {\n  color: blue;\n}";
+  const TWO_FUNCTIONS = "function a() {\n  if (x) {\n    y();\n  }\n}  \n\nfunction b() {\n  z();\n}\n\nmodule.exports = { a, b };\n";
+  const NOTES = "# Notes\n\n- one\n- two  \n\nSee also:\n\n- three\n- two\n\nEnd\n- two\n";
+
+  it.each([
+    // The find numbers the file's last line, which has no final newline, so only an earlier line holds the text exactly.
+    ["a closing brace on the last line of a file with no final newline", CSS, "7| }\n", "7| }\n8| \n9| c {\n10|   color: green;\n11| }\n", "3, 7"],
+    ["a call on the last line of a file with no final newline", 'def main():\n    run()\n\nif __name__ == "__main__":\n    run()', "5|     run()\n", "5|     main()\n", "2, 5"],
+    ["a line whose trailing spaces the copy lost", "x\nb  \ny\nb\n", "2| b\n", "2| B\n", "2, 4"],
+    ["the last line after a blank line, with no final newline", "b\n\nb", "3| b\n", "3| B\n", "1, 3"],
+    // The numbered line has trailing spaces the copy lost, so the blank line after it would pick another place.
+    ["a closing brace before a blank line, twice", TWO_FUNCTIONS, "5| }\n6| ", "5| }\n6| \n7| function c() {}\n8| ", "4, 9"],
+    ["a list item before a blank line and again at the end", NOTES, "4| - two\n5| ", "4| - TWO\n5| ", "9, 12"],
+    ["a blank line the file does not have", "b  \n\nab\nb\n", "4| b\n5|", "", "3, 4"],
+    ["a blank first line", "x\n\nbc\ny\nbd\n\n\tb\n", "6| \n7| b", "7| B", null],
+    ["the text ends an earlier line and follows a later blank line", "ab\n\nb  \n\nb\n", "3| b\n4| ", "3| B", "1, 5"],
+    // Two blocks alike, one blank line apart, and the find numbers a blank line at both ends.
+    ["two rules that share a blank line", "intro  \n\n---  \n\n---  \n\nend\n", "4| \n5| ---\n6| ", "4| \n5| ***\n6| ", "2, 4"],
+    ["two indented lines that share a blank line", "x\n\n\tend\n\n\tend\n\ny\n", "4| \n5|     end\n6| ", "4| \n5|     END\n6| ", "2, 4"],
+  ])("refuses a numbered find that could only change a line it does not number: %s", async (_name, before, find, replace, lines) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(String(result.json.error)).toContain(lines ? `matches 2 places (lines ${lines})` : "matches 2 places");
+    expect(ctx.prompts).toHaveLength(0);
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  it.each([
+    ["two lines that end a file with no final newline", CSS, "6|   color: blue;\n7| }\n", "6|   color: navy;\n7| }\n", "a {\n  color: red;\n}\n\nb {\n  color: navy;\n}"],
+    ["the last line of a file with no final newline", "a\nb\nc", "3| c\n", "3| C\n", "a\nb\nC"],
+    ["an old line number on the only line with the text", "x\nq\nb\ny\n", "2| b\n", "2| B\n", "x\nq\nB\ny\n"],
+    ["an old line number before a blank line", "q\na\nb\n\nc\n", "2| b\n3| ", "2| B", "q\na\nB\nc\n"],
+    ["one rule between two blank lines", "x\n\n---  \n\ny\n", "2| \n3| ---\n4| ", "2| \n3| ***\n4| ", "x\n\n***\n\ny\n"],
+  ])("still changes the one place a numbered find can mean: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
+  it("changes both of two rules that share a blank line when every place is asked for", async () => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, "intro  \n\n---  \n\n---  \n\nend\n");
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find: "4| \n5| ---\n6| ", replace: "4| \n5| ***\n6| ", replaceAll: true });
+    expect(result.json.error).toBeUndefined();
+  });
+
+  it.each([
+    ["three lines alike after a blank line that holds spaces", "b\n  \nb  \nb\nb\n", "2| \n3| b\n4| b", "2| \n4| b", "b\n\nb\nb\n"],
+    [
+      "a function after a blank line that holds spaces",
+      "function a() {\n  x();\n}\n    \nfunction b() {  \n  y();\n}\n",
+      "4| \n5| function b() {\n6|   y();",
+      "4| \n5| function c() {\n6|   y();",
+      "function a() {\n  x();\n}\n\nfunction c() {\n  y();\n}\n",
+    ],
+    ["an indented line after a blank line that holds a tab", "a\n\t\n  b\nc\n", "2|\n3| b", "3| B", "a\n  B\nc\n"],
+  ])("indents the replacement like the first line with text, not like a blank first line: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
   it("refuses to write a file where the path names a folder", async () => {
     const dir = makeTmpDir();
     const ctx = contextFor(dir);
