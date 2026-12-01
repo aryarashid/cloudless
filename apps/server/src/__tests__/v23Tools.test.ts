@@ -916,6 +916,62 @@ describe("workspace editing tools", () => {
     expect(String(ctx.prompts[0]!.fullContent)).not.toMatch(/^\+\s*\d+\| /m);
   });
 
+  it("keeps a typed line that starts with digits and a pipe when the find was copied from a read", async () => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "run.sh");
+    writeFileSync(file, 'case "$1" in\n  1|2) echo low ;;\n  *) echo other ;;\nesac\n');
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", {
+      path: "run.sh",
+      find: "2|   1|2) echo low ;;\n3|   *) echo other ;;",
+      replace: "  1|2) echo low ;;\n  3|4) echo mid ;;\n  *) echo other ;;",
+    });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe('case "$1" in\n  1|2) echo low ;;\n  3|4) echo mid ;;\n  *) echo other ;;\nesac\n');
+    // A replacement copied from the read loses its number once, and the data after it stays.
+    const data = path.join(dir, "people.txt");
+    writeFileSync(data, "1|Alice|31\n2|Bob|40\n");
+    const copied = await runTool(ctx, "workspace_edit_file", { path: "people.txt", find: "1| 1|Alice|31", replace: "1| 1|Alice|32" });
+    expect(copied.json.error).toBeUndefined();
+    expect(readFileSync(data, "utf8")).toBe("1|Alice|32\n2|Bob|40\n");
+    // A find typed as "2|b" has no read shape, so its replacement still loses the number.
+    const tight = path.join(dir, "t.txt");
+    writeFileSync(tight, "a\nb\nc\n");
+    const typed = await runTool(ctx, "workspace_edit_file", { path: "t.txt", find: "2|b", replace: "2|B" });
+    expect(typed.json.error).toBeUndefined();
+    expect(readFileSync(tight, "utf8")).toBe("a\nB\nc\n");
+  });
+
+  it.each([
+    ["one line", "foo\nnext\nlast\n", "1| foo\n", "1| bar", "bar\nnext\nlast\n"],
+    ["two lines", "a\nb\nc\nd\n", "2| b\n3| c\n", "2| B\n3| C", "a\nB\nC\nd\n"],
+    ["a replacement typed without a number", "foo\nnext\n", "1| foo\n", "bar", "bar\nnext\n"],
+    ["CRLF endings", "one\r\ntwo\r\nthree\r\n", "2| two\n", "2| TWO", "one\r\nTWO\r\nthree\r\n"],
+    ["an empty replacement deletes the line", "foo\nnext\nlast\n", "1| foo\n", "", "next\nlast\n"],
+  ])("keeps the next line apart when a numbered find ends in a newline: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
+  it("refuses to write a file where the path names a folder", async () => {
+    const dir = makeTmpDir();
+    const ctx = contextFor(dir);
+    for (const rel of ["assets/", "src/components/ ", "assets//"]) {
+      const refused = await runTool(ctx, "workspace_write_file", { path: rel, content: "" });
+      expect(refused.json.ok, rel).toBe(false);
+      expect(String(refused.json.error), rel).toMatch(/names a folder/);
+    }
+    expect(ctx.prompts).toHaveLength(0);
+    expect(existsSync(path.join(dir, "assets"))).toBe(false);
+    const written = await runTool(ctx, "workspace_write_file", { path: "assets/logo.svg", content: "<svg/>\n" });
+    expect(written.json).toMatchObject({ ok: true, path: "assets/logo.svg", created: true });
+  });
+
   it("keeps CRLF endings and a missing final newline", async () => {
     const dir = makeTmpDir();
     writeFileSync(path.join(dir, "w.txt"), "one\r\ntwo\r\nthree");

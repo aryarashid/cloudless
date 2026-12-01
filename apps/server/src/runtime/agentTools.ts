@@ -3530,6 +3530,8 @@ function linesWord(count: number): string {
 
 /** Matches `  12| ` style prefixes copied from a ranged read. */
 const LINE_NUMBER_PREFIX = /^\s*\d+\| ?/;
+/** The exact prefix a read writes: the number, a pipe, then a space (or nothing on a blank line). */
+const READ_LINE_PREFIX = /^\s*\d+\|(?: |$)/;
 
 /** Removes line-number prefixes, only when every line carries one. A final newline may follow the last line. */
 function stripLineNumbers(text: string): string | null {
@@ -3652,7 +3654,11 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
   if (!matches.length && strippedFind !== null) {
     // The find only matches without its line numbers, so a number on any replacement line was
     // copied from a read too. Each line loses its own; a line without one is kept as it is.
-    const strippedReplace = replaceInput.split("\n").map((line) => line.replace(LINE_NUMBER_PREFIX, "")).join("\n");
+    // A read writes "N| text", so when the find has that shape a typed line such as "1|2) echo" is not a number.
+    const prefix = findInput.split("\n").every((line) => !line || READ_LINE_PREFIX.test(line)) ? READ_LINE_PREFIX : LINE_NUMBER_PREFIX;
+    let strippedReplace = replaceInput.split("\n").map((line) => line.replace(prefix, "")).join("\n");
+    // A numbered find is whole lines. One that ends in a newline takes the line break with it, so put it back.
+    if (strippedFind.endsWith("\n") && replaceInput && !strippedReplace.endsWith("\n")) strippedReplace += "\n";
     matches = exactMatches(strippedFind, strippedReplace);
     if (!matches.length) matches = looseMatches(strippedFind, strippedReplace);
   }
@@ -4450,6 +4456,10 @@ async function executeAgentToolInner(
         const rel = cleanRelPath(str("path"));
         const content = typeof args.content === "string" ? args.content : null;
         if (!rel || content === null) throw new Error("path and content are required.");
+        // "assets/" means a folder. Writing it would leave a file named assets, and nothing could go inside it.
+        if (/\/\s*$/.test(str("path"))) {
+          throw new Error("path names a folder. Give a file path, such as assets/logo.svg. A folder is made when a file is written in it.");
+        }
         const bytes = Buffer.byteLength(content, "utf8");
         // Refuse before asking: the user is never shown a change that could not be written.
         if (bytes > MAX_WORKSPACE_WRITE_BYTES) throw new Error("Workspace files must be at most 512 KB.");
