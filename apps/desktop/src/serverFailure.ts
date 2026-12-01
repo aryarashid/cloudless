@@ -46,6 +46,16 @@ export interface ServerFailure {
 const shownLines = 2;
 const shownLineLength = 300;
 
+/** Lines that never say why the server stopped. */
+const noise = [
+  /^\s/, // a stack trace, or the fields Node prints under an error
+  /^[\])}]+[,;]?$/, // the bracket that closes those fields
+  /^\S+:\d+$/, // the file and line Node prints above an uncaught error
+  /^Node\.js v\d/, // Node's version, printed after an uncaught error
+  /^\([\w .-]+:\d+\) /, // a warning from Node itself, such as "(node:123) ExperimentalWarning: ..."
+  /^\(Use `.+ --trace-/, // the hint Node prints under such a warning
+];
+
 /**
  * The last lines of the server's error output that say something on their own. Stack traces, the
  * details Node prints under an error, colour codes and the tokens are left out.
@@ -57,8 +67,7 @@ function lastMessageLines(output: string, secrets: readonly (string | undefined)
   }
   return text.split("\n")
     .map((line) => line.trimEnd())
-    .filter((line) => line && !/^\s/.test(line) && !/^[\])}]+[,;]?$/.test(line) &&
-      !/^Node\.js v\d/.test(line) && !/^\S+:\d+$/.test(line))
+    .filter((line) => line && !noise.some((pattern) => pattern.test(line)))
     .slice(-shownLines)
     .map((line) => line.length > shownLineLength ? `${line.slice(0, shownLineLength)}…` : line);
 }

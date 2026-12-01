@@ -74,6 +74,33 @@ it("shows the last two lines, without stack traces, colour codes or Node's own f
   ].join("\n"));
 });
 
+it("leaves out the warnings Node prints about itself", () => {
+  // What the server really prints when its port is taken and it cannot use another.
+  const output = [
+    "(node:50418) ExperimentalWarning: SQLite is an experimental feature and might change at any time",
+    "(Use `node --trace-warnings ...` to show where the warning was created)",
+    "Cloudless could not start: Error: listen EADDRINUSE: address already in use 127.0.0.1:24317",
+    "    at Server.setupListenHandle [as _listen2] (node:net:1941:16)",
+    "    at process.processTicksAndRejections (node:internal/process/task_queues:89:21) {",
+    "  code: 'EADDRINUSE',",
+    "  port: 24317",
+    "}",
+    "",
+  ].join("\n");
+  expect(exit({ output }).message).toBe([
+    "The local server exited (1).",
+    "",
+    "Last message from the server:",
+    "Cloudless could not start: Error: listen EADDRINUSE: address already in use 127.0.0.1:24317",
+  ].join("\n"));
+  const onlyWarnings = [
+    "(electron:612) [DEP0040] DeprecationWarning: The `punycode` module is deprecated.",
+    "(Use `Cloudless --trace-deprecation ...` to show where the warning was created)",
+    "",
+  ].join("\n");
+  expect(exit({ wasReady: true, code: null, signal: "SIGKILL", output: onlyWarnings }).message).toBe("The local server exited (SIGKILL).");
+});
+
 it("never shows the tokens the server was started with", () => {
   const output = `Request failed: X-Cloudless-Token ${apiToken} was refused\nBridge ${bridgeToken}${bridgeToken} is gone\n`;
   const { message } = exit({ output });
