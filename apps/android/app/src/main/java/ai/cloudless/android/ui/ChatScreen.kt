@@ -463,7 +463,14 @@ private fun MessageRow(
 
             if (showsTryAgain) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("No reply was saved.", fontSize = 12.sp, lineHeight = 16.sp, color = palette.inkMuted)
+                    // At very large text sizes the sentence wraps, so the button keeps its words on one line.
+                    Text(
+                        "No reply was saved.",
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = palette.inkMuted,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
                     Text(
                         "Try again",
                         fontSize = 12.sp,
