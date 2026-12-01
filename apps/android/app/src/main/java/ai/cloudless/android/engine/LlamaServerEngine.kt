@@ -68,6 +68,34 @@ internal fun alternateInferenceTurns(turns: List<InferenceTurn>): List<Inference
     return result
 }
 
+/** The most of an error reply that is read. The reason sits in the first few hundred bytes. */
+private const val ERROR_BODY_LIMIT = 8 * 1024
+
+/** Reads the body of a failed reply, stopping at its stated length, its last chunk or the cap. */
+internal fun readInferenceErrorBody(input: InputStream, chunked: Boolean, contentLength: Int?): String {
+    val source = if (chunked) LlamaServerEngine.ChunkedInputStream(input) else input
+    val limit = (contentLength ?: ERROR_BODY_LIMIT).coerceIn(0, ERROR_BODY_LIMIT)
+    val buffer = ByteArray(limit)
+    var total = 0
+    while (total < limit) {
+        val n = source.read(buffer, total, limit - total)
+        if (n <= 0) break
+        total += n
+    }
+    return String(buffer, 0, total, Charsets.UTF_8)
+}
+
+/** Turns a failed reply from llama-server into the sentence shown in the chat. */
+internal fun inferenceHttpErrorMessage(status: Int, body: String): String {
+    val error = runCatching { JSONObject(body).optJSONObject("error") }.getOrNull()
+    val type = error?.optString("type", "").orEmpty()
+    val message = error?.optString("message", "").orEmpty().trim()
+    if (type == "exceed_context_size_error" || message.contains("exceeds the available context size")) {
+        return "This message is too long for the model on this phone. Shorten it or start a new chat."
+    }
+    return message.ifEmpty { "Local inference server returned HTTP $status." }
+}
+
 data class InferenceChunk(
     val textDelta: String,
     val reasoningDelta: String,
@@ -330,15 +358,22 @@ class LlamaServerEngine(
                     ?: throw IllegalStateException("Local inference server closed connection without a response.")
                 val statusCode = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 500
                 var chunked = false
+                var contentLength: Int? = null
                 while (true) {
                     val h = readAsciiLine(input) ?: break
                     if (h.isEmpty()) break
                     if (h.startsWith("Transfer-Encoding:", ignoreCase = true) && h.contains("chunked", ignoreCase = true)) {
                         chunked = true
                     }
+                    if (h.startsWith("Content-Length:", ignoreCase = true)) {
+                        contentLength = h.substringAfter(':').trim().toIntOrNull()
+                    }
                 }
                 if (statusCode !in 200..299) {
-                    throw IllegalStateException("Local inference server returned HTTP $statusCode.")
+                    // The body says why. Never wait long for it: the status alone still makes a message.
+                    sock.soTimeout = 2_000
+                    val errorBody = runCatching { readInferenceErrorBody(input, chunked, contentLength) }.getOrDefault("")
+                    throw IllegalStateException(inferenceHttpErrorMessage(statusCode, errorBody))
                 }
 
                 val bodyStream: InputStream = if (chunked) ChunkedInputStream(input) else input
@@ -393,7 +428,7 @@ class LlamaServerEngine(
         return buf.toString("ISO-8859-1")
     }
 
-    private class ChunkedInputStream(private val source: InputStream) : InputStream() {
+    internal class ChunkedInputStream(private val source: InputStream) : InputStream() {
         private var remaining = 0
         private var eof = false
 

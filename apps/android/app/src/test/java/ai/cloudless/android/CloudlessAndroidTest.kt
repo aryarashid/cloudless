@@ -3,6 +3,8 @@ package ai.cloudless.android
 import ai.cloudless.android.engine.withCancellableClose
 import ai.cloudless.android.engine.InferenceTurn
 import ai.cloudless.android.engine.clipInferenceTurns
+import ai.cloudless.android.engine.inferenceHttpErrorMessage
+import ai.cloudless.android.engine.readInferenceErrorBody
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.CloudlessChartParser
 import ai.cloudless.android.models.Conversation
@@ -98,6 +100,37 @@ class CloudlessAndroidTest {
             listOf(InferenceTurn("user", "First\n\nSecond"), InferenceTurn("assistant", "Answer"), InferenceTurn("user", "Third")),
             clipInferenceTurns(turns, 4096),
         )
+    }
+
+    @Test
+    fun inferenceHttpErrorsSayWhatWentWrong() {
+        val tooLong = """{"error":{"code":400,"type":"exceed_context_size_error","message":"request (5210 tokens) exceeds the available context size (4096 tokens), try increasing it"}}"""
+        val tooLongCopy = "This message is too long for the model on this phone. Shorten it or start a new chat."
+        assertEquals(tooLongCopy, inferenceHttpErrorMessage(400, tooLong))
+        // Older server builds send the same sentence without the type.
+        assertEquals(tooLongCopy, inferenceHttpErrorMessage(400, """{"error":{"code":400,"message":"the request exceeds the available context size, try increasing it"}}"""))
+        assertEquals("Invalid grammar.", inferenceHttpErrorMessage(400, """{"error":{"code":400,"type":"invalid_request_error","message":" Invalid grammar. "}}"""))
+        for (unreadable in listOf("", "<html>Bad gateway</html>", """{"error":"boom"}""", """{"error":{"message":""}}""")) {
+            assertEquals("Local inference server returned HTTP 502.", inferenceHttpErrorMessage(502, unreadable))
+        }
+    }
+
+    @Test
+    fun inferenceErrorBodyIsReadWithinItsLengthAndACap() {
+        val json = """{"error":{"message":"日本"}}"""
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        // A stated length is honoured, so a connection that stays open cannot stall the read.
+        assertEquals(json, readInferenceErrorBody((bytes + "next response".toByteArray()).inputStream(), chunked = false, contentLength = bytes.size))
+        assertEquals(json, readInferenceErrorBody(bytes.inputStream(), chunked = false, contentLength = null))
+        assertEquals("", readInferenceErrorBody(bytes.inputStream(), chunked = false, contentLength = 0))
+        val first = bytes.copyOfRange(0, 10)
+        val rest = bytes.copyOfRange(10, bytes.size)
+        val chunkedBody = "${first.size.toString(16)}\r\n".toByteArray() + first + "\r\n".toByteArray() +
+            "${rest.size.toString(16)}\r\n".toByteArray() + rest + "\r\n0\r\n\r\n".toByteArray()
+        assertEquals(json, readInferenceErrorBody(chunkedBody.inputStream(), chunked = true, contentLength = null))
+        val huge = ByteArray(100_000) { 'x'.code.toByte() }
+        assertEquals(8 * 1024, readInferenceErrorBody(huge.inputStream(), chunked = false, contentLength = huge.size).length)
+        assertEquals(8 * 1024, readInferenceErrorBody(huge.inputStream(), chunked = false, contentLength = null).length)
     }
 
     @Test
