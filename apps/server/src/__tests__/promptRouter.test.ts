@@ -387,6 +387,14 @@ describe("questions and writing asks that mention a picture", () => {
     "do portraits of my three cats",
     "Would love a picture of a fox",
     "Why not a picture of a fox?",
+    "Wouldn't mind a picture of a fox",
+    "Wouldn't hate a logo of a fox",
+    // A question word inside a hyphenated word describes the picture.
+    "a how-to poster showing knots",
+    "the what-if comic of Spiderman",
+    "a tell-tale heart illustration of Poe",
+    "has-been rockstar portrait of Elvis",
+    "a had-to-be-there photo of a party",
   ])("paints the request %j", (text) => {
     expect(detectImageIntent(text).isImageRequest).toBe(true);
     expect(route(text).intent).toBe("image");
@@ -400,9 +408,38 @@ describe("questions and writing asks that mention a picture", () => {
     "Don't photos of receipts count as proof?",
     "Can't a photo of the receipt count as proof?",
     "Won't a picture of the damage be enough for the claim?",
+    // Typed without the apostrophe.
+    "isnt a photo of my passport enough?",
+    "doesnt a picture of an ID count?",
+    "dont photos of receipts count as proof?",
+    "cant a photo of the receipt work?",
+    "wont a picture of the form do?",
+    "wouldnt a photo of the receipt be enough?",
+    "arent photos of documents accepted?",
   ])("answers the negated question %j in words", (text) => {
     expect(detectImageIntent(text)).toEqual({ isImageRequest: false, imagePrompt: "" });
     expect(route(text).intent).not.toBe("image");
+  });
+
+  // "do I", "do you", "do we" and "do they" open a question whether or not a question mark follows.
+  it.each([
+    "do I need photos of my receipts",
+    "Do you like paintings of the sea",
+    "do they accept photos of documents",
+    "do people buy paintings of dogs",
+    "Do we need pictures of the damage",
+  ])("answers the question %j in words", (text) => {
+    expect(detectImageIntent(text)).toEqual({ isImageRequest: false, imagePrompt: "" });
+    expect(route(text).intent).not.toBe("image");
+  });
+
+  it.each([
+    "Do photos of receipts count?)",
+    "Do photos of receipts count as proof of purchase?\"",
+    "Do photos of receipts count as proof of purchase? \u{1F914}",
+    "Do photos of receipts count as proof of purchase?!",
+  ])("sees the question mark in %j though something follows it", (text) => {
+    expect(detectImageIntent(text).isImageRequest).toBe(false);
   });
 
   // What the question mark decides for "do", for better and for worse.
