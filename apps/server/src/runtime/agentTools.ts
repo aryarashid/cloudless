@@ -3637,10 +3637,10 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
     }
     return found;
   };
-  const looseMatches = (find: string, replace: string): Match[] => {
+  const looseMatches = (find: string, replace: string, blankTail = false): Match[] => {
     const findLines = find.split("\n");
     let replaceText = replace;
-    if (findLines.length > 1 && findLines.at(-1) === "") {
+    if (!blankTail && findLines.length > 1 && findLines.at(-1) === "") {
       findLines.pop();
       if (replaceText.endsWith("\n")) replaceText = replaceText.slice(0, -1);
     }
@@ -3678,8 +3678,20 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
     // A numbered find is whole lines. One that ends in a newline takes the line break with it, so put it back.
     // Test the text as sent: a numbered blank last line strips to nothing and leaves a newline that only looks final.
     if (findInput.endsWith("\n") && replaceInput && !replaceInput.endsWith("\n")) strippedReplace += "\n";
+    // A find that ends on a numbered blank line names that line too: it must be blank in the file, and it goes with the match.
+    const blankTail = strippedFind.endsWith("\n") && !findInput.endsWith("\n");
     matches = exactMatches(strippedFind, strippedReplace);
-    if (!matches.length) matches = looseMatches(strippedFind, strippedReplace);
+    if (blankTail) {
+      matches = matches.flatMap((match) => {
+        const tail = lineOf(match.end);
+        return tail < n && !view[tail]!.trim() ? [{ ...match, end: viewStart[tail]! + view[tail]!.length, lastLine: tail }] : [];
+      });
+    }
+    // The same for a numbered blank first line: the match starts on a blank line, not at the end of a line with text.
+    if (strippedFind.startsWith("\n")) {
+      matches = matches.flatMap((match) => (view[match.firstLine]!.trim() ? [] : [{ ...match, start: viewStart[match.firstLine]! }]));
+    }
+    if (!matches.length) matches = looseMatches(strippedFind, strippedReplace, blankTail);
   }
   if (!matches.length) matches = looseMatches(findInput, replaceInput);
   if (!matches.length) {

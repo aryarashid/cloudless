@@ -1006,6 +1006,56 @@ describe("workspace editing tools", () => {
     expect(readFileSync(file, "utf8")).toBe(expected);
   });
 
+  it("joins no lines when the same blank-line edit is sent twice", async () => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, "a\nb\n\nc\n");
+    const ctx = contextFor(dir);
+    const edit = { path: "n.txt", find: "2| b\n3| ", replace: "2| b" };
+    const first = await runTool(ctx, "workspace_edit_file", edit);
+    expect(first.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe("a\nb\nc\n");
+    // Line 3 is no longer blank, so the find no longer names lines of this file.
+    const second = await runTool(ctx, "workspace_edit_file", edit);
+    expect(String(second.json.error)).toMatch(/not found/i);
+    expect(readFileSync(file, "utf8")).toBe("a\nb\nc\n");
+    expect(ctx.prompts).toHaveLength(1);
+  });
+
+  it.each([
+    ["a blank last line the file does not have", "a\nb\nc\n", "2| b\n3| ", "2| B"],
+    ["the same with a trimmed number", "a\nb\nc\n", "2| b\n3|", "2| B"],
+    ["a blank line after the file's last line", "a\nb\n", "2| b\n3| ", "2| B"],
+    ["CRLF endings", "a\r\nb\r\nc\r\n", "2| b\n3| ", "2| B"],
+    ["a blank first line the file does not have", "a\nb\nc\n", "2| \n3| b", "3| B"],
+  ])("refuses a numbered find whose blank line is not blank in the file: %s", async (_name, before, find, replace) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(String(result.json.error)).toMatch(/not found/i);
+    expect(ctx.prompts).toHaveLength(0);
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  it.each([
+    ["the same text ends an earlier line", "b\nx\nb\n\nc\n", "3| b\n4| ", "3| B", "b\nx\nB\nc\n"],
+    ["the same line three times", "b\nb\nb\n\nc\n", "2| b\n3| b\n4| ", "2| X", "b\nX\nc\n"],
+    ["a blank line that holds spaces", "a\nb\n   \nc\n", "2| b\n3|", "2| B", "a\nB\nc\n"],
+    ["trailing spaces the copy lost", "a\nb  \n\nc\n", "2| b\n3| ", "2| B", "a\nB\nc\n"],
+    ["a tab the copy wrote as spaces", "a\n\tb\n\nc\n", "2|     b\n3| ", "2|     B", "a\n\tB\nc\n"],
+    ["a blank first line that holds spaces", "a\n  \nb\nc\n", "2|\n3| b", "3| B", "a\nB\nc\n"],
+  ])("takes the blank line a numbered find starts or ends on: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
   it("refuses to write a file where the path names a folder", async () => {
     const dir = makeTmpDir();
     const ctx = contextFor(dir);
