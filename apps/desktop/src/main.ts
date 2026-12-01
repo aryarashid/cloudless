@@ -14,6 +14,7 @@ import { createKeepAwake } from "./keepAwake";
 import { startPreviewBridge } from "./previewBridge";
 import { createOutputTail, describeServerExit } from "./serverFailure";
 import { serverPortEnv } from "./serverPort";
+import { resolveShellPath } from "./shellPath";
 
 // Keeps the computer from sleeping while a reply works. The screen may still turn off.
 const keepAwake = createKeepAwake({
@@ -314,8 +315,16 @@ function saveBounds(target: BrowserWindow): void {
   }
 }
 
+let commandPath: Promise<string | undefined> | undefined;
+
+// An app opened from Finder or the Dock gets a bare PATH, so commands run in a project could not
+// find node, npm, cargo and the like. This asks the person's shell for their terminal PATH, once.
+function shellPath(): Promise<string | undefined> {
+  return commandPath ??= resolveShellPath({ platform: process.platform, env: process.env });
+}
+
 async function loadBundledServer(): Promise<string> {
-  const preview = await (previewBridge ??= startPreviewBridge());
+  const [preview, terminalPath] = await Promise.all([previewBridge ??= startPreviewBridge(), shellPath()]);
   if (shutdown || mayQuit) throw new Error("Cloudless is shutting down.");
   closePreviewWindow = preview.closeWindow;
   const serverModule = app.isPackaged
@@ -331,6 +340,8 @@ async function loadBundledServer(): Promise<string> {
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    // Set on the server itself, not on each command: it also checks this PATH before running a command unasked.
+    ...(terminalPath ? { PATH: terminalPath } : {}),
     ELECTRON_RUN_AS_NODE: "1",
     ...serverPortEnv(),
     CLOUDLESS_PARENT_PIPE: "1",
@@ -733,5 +744,7 @@ if (!app.requestSingleInstanceLock()) {
     keepAwake.release();
     serverChild?.kill("SIGTERM");
   });
+  // Started before the app is ready, so the lookup rarely holds up the window.
+  if (!devUrl) void shellPath();
   void app.whenReady().then(launch).catch(fatal);
 }
