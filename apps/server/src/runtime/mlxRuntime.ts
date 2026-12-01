@@ -773,6 +773,7 @@ export class MlxRuntime extends EventEmitter {
     let firstTokenAt: number | null = null;
     let tokenCount = 0;
     let completionTokens: number | null = null;
+    let loadMs: number | null = null;
     let aborted = false;
     let finishReason: string | null = null;
     const toolAcc = new ToolCallAccumulator();
@@ -799,6 +800,9 @@ export class MlxRuntime extends EventEmitter {
         }
       }
       return {
+        engine: "mlx",
+        loadMs,
+        promptTokensPerSecond: null,
         content: finalContent,
         reasoning: reasoning.trim() ? reasoning.trim() : null,
         reasoningDurationMs:
@@ -816,8 +820,10 @@ export class MlxRuntime extends EventEmitter {
     }
     const needsLoad = !this.isServing(options.modelId);
     if (needsLoad) options.onModelLoading?.();
+    const loadStartedAt = performance.now();
     try {
       await this.ensureModelLoaded(options.modelId, options.contextLength, options.signal);
+      if (needsLoad) loadMs = performance.now() - loadStartedAt;
     } catch (error) {
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
         aborted = true;
@@ -877,7 +883,7 @@ export class MlxRuntime extends EventEmitter {
           stream: true,
           stream_options: { include_usage: true },
           temperature: options.temperature ?? 0.7,
-          max_tokens: effectiveContextLength(options.contextLength, this.hardware.tier),
+          max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
           ...(typeof options.enableThinking === "boolean"
             ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }

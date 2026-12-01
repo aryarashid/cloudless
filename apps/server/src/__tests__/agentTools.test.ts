@@ -294,6 +294,7 @@ describe("agentTools & promptRouter multi-step awareness", () => {
           expect(opts.tools?.some((t) => t.function.name === "generate_image")).toBe(true);
           expect(opts.tools?.some((t) => t.function.name === "verify_html")).toBe(true);
           return {
+            engine: "llama", loadMs: null, promptTokensPerSecond: null,
             content: "",
             reasoning: null,
             reasoningDurationMs: null,
@@ -308,6 +309,7 @@ describe("agentTools & promptRouter multi-step awareness", () => {
         const reply = '```html index.html\n<!doctype html><title>Site</title><img src="/api/images/hero_1234">\n```';
         onChunk({ type: "content", delta: reply });
         return {
+          engine: "llama", loadMs: null, promptTokensPerSecond: null,
           content: reply,
           reasoning: null,
           reasoningDurationMs: null,

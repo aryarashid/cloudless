@@ -1284,6 +1284,8 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     let firstTokenAt: number | null = null;
     let tokenCount = 0;
     let serverTps: number | null = null;
+    let promptTokensPerSecond: number | null = null;
+    let loadMs: number | null = null;
     let aborted = false;
     let finishReason: string | null = null;
     const toolAcc = new ToolCallAccumulator();
@@ -1309,6 +1311,9 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         }
       }
       return {
+        engine: "llama",
+        loadMs,
+        promptTokensPerSecond,
         content: finalContent,
         reasoning: reasoning.trim() ? reasoning.trim() : null,
         reasoningDurationMs:
@@ -1329,6 +1334,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     const mmprojPath = options.mmprojPath ?? null;
     const needsLoad = !this.isServing(options.modelId, mmprojPath);
     if (needsLoad) options.onModelLoading?.();
+    const loadStartedAt = performance.now();
     try {
       await this.ensureModelLoaded(
         options.modelId,
@@ -1337,6 +1343,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         options.signal,
         mmprojPath,
       );
+      if (needsLoad) loadMs = performance.now() - loadStartedAt;
     } catch (error) {
       if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
         aborted = true;
@@ -1400,6 +1407,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           stream: true,
           temperature: options.temperature ?? 0.7,
           cache_prompt: true,
+          ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
           // Qwen3 reads this to skip (or force) its thinking block; templates
           // without the variable ignore it (verified with Gemma 3 on b12847).
@@ -1450,6 +1458,10 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           if (parsed.error) throw new Error(errorMessageFrom(JSON.stringify(parsed)));
           const tps = parsed.timings?.predicted_per_second;
           if (typeof tps === "number" && Number.isFinite(tps) && tps > 0) serverTps = tps;
+          const promptTps = parsed.timings?.prompt_per_second;
+          if (typeof promptTps === "number" && Number.isFinite(promptTps) && promptTps > 0) {
+            promptTokensPerSecond = promptTps;
+          }
           const choice = Array.isArray(parsed.choices) ? parsed.choices[0] : undefined;
           if (isTextDelta(choice?.finish_reason) && choice.finish_reason.trim()) {
             watchdog.receivedTerminal();
@@ -1642,7 +1654,7 @@ interface SseChunk {
     };
     finish_reason?: string | null;
   }>;
-  timings?: { predicted_per_second?: number };
+  timings?: { predicted_per_second?: number; prompt_per_second?: number };
   error?: unknown;
 }
 

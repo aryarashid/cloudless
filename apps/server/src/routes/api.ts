@@ -1971,7 +1971,7 @@ export function createApiServer({
         aborted = true;
       }
 
-      const result: StreamCompletionResult = {
+      const result: Pick<StreamCompletionResult, "content" | "reasoning" | "reasoningDurationMs" | "tokensPerSecond" | "aborted"> = {
         content: partialContent.trim(),
         reasoning: partialReasoning.trim() ? partialReasoning.trim() : null,
         reasoningDurationMs: totalReasoningMs ?? (reasoningStart === undefined ? null : (reasoningEnd ?? Date.now()) - reasoningStart),

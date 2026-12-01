@@ -279,7 +279,8 @@ function hardware(overrides: Partial<HardwareProfile> = {}): HardwareProfile {
   };
 }
 
-const okResult = (content: string): StreamCompletionResult => ({
+const okResult = (content: string, engine: "llama" | "mlx" = "llama"): StreamCompletionResult => ({
+  engine, loadMs: null, promptTokensPerSecond: null,
   content,
   reasoning: null,
   reasoningDurationMs: null,
@@ -290,6 +291,7 @@ const okResult = (content: string): StreamCompletionResult => ({
 type StreamImpl = (options: StreamCompletionOptions, onChunk: (chunk: StreamChunk) => void) => Promise<StreamCompletionResult>;
 
 class FakeEngine extends EventEmitter {
+  engine: "llama" | "mlx" = "llama";
   active: string | null = null;
   loading: string | null = null;
   streamImpl: StreamImpl = async (options, onChunk) => {
@@ -299,7 +301,7 @@ class FakeEngine extends EventEmitter {
       options.onModelReady?.();
     }
     onChunk({ type: "content", delta: "hi" });
-    return okResult("hi");
+    return okResult("hi", this.engine);
   };
   readonly stream = vi.fn((options: StreamCompletionOptions, onChunk: (chunk: StreamChunk) => void) =>
     this.streamImpl(options, onChunk),
@@ -331,6 +333,7 @@ class FakeLlama extends FakeEngine {
 }
 
 class FakeMlx extends FakeEngine implements MlxEngine {
+  override engine = "mlx" as const;
   available = true;
   installable = false;
   detectMlx = vi.fn(async (): Promise<MlxDetection> => ({

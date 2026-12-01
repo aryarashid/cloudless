@@ -737,7 +737,7 @@ describe("orchestrator tools and helpers", () => {
       runtime: {
         streamChatCompletion: async (opts: StreamCompletionOptions): Promise<StreamCompletionResult> => {
           calls.push(opts);
-          const base = { reasoning: null, reasoningDurationMs: null, tokensPerSecond: 1, aborted: false, finishReason: "stop" as const };
+          const base = { engine: "llama" as const, loadMs: null, promptTokensPerSecond: null, reasoning: null, reasoningDurationMs: null, tokensPerSecond: 1, aborted: false, finishReason: "stop" as const };
           if (!opts.tools?.length) return { ...base, content: "Report." };
           return { ...base, content: "", toolCalls: [{ id: `c${calls.length}`, name: "delegate_subagent", arguments: "{}" }] };
         },

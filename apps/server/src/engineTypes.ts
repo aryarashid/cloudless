@@ -72,6 +72,7 @@ export interface StreamCompletionOptions {
   messages: ChatCompletionInputMessage[];
   tools?: ToolDefinition[];
   temperature?: number;
+  maxTokens?: number;
   enableThinking?: boolean;
   signal?: AbortSignal;
   onModelLoading?: () => void;
@@ -79,6 +80,11 @@ export interface StreamCompletionOptions {
 }
 
 export interface StreamCompletionResult {
+  /** The selected backend, even when the call stops before generating. */
+  engine: "llama" | "mlx";
+  /** Time waiting for a cold model to become ready, or null when already loaded. */
+  loadMs: number | null;
+  promptTokensPerSecond: number | null;
   content: string;
   reasoning: string | null;
   reasoningDurationMs: number | null;
