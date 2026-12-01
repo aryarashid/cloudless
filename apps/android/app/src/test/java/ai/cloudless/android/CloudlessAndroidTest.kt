@@ -15,8 +15,11 @@ import ai.cloudless.android.models.ModelRole
 import ai.cloudless.android.models.PromptRouter
 import ai.cloudless.android.models.ThinkParser
 import ai.cloudless.android.storage.ChatStore
+import ai.cloudless.android.ui.DaylightPalette
+import ai.cloudless.android.ui.TwilightPalette
 import ai.cloudless.android.ui.ReplyActions
 import ai.cloudless.android.ui.replyActions
+import androidx.compose.ui.graphics.Color
 import ai.cloudless.android.ui.computeDonutSlices
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +43,7 @@ import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.pow
 
 class CloudlessAndroidTest {
     @Test
@@ -475,6 +479,26 @@ class CloudlessAndroidTest {
         assertTrue(computeDonutSlices(emptyList()).isEmpty())
         assertTrue(computeDonutSlices(listOf(0.0, 0.0)).isEmpty())
         assertTrue(computeDonutSlices(listOf(-1.0, Double.NaN, Double.POSITIVE_INFINITY)).isEmpty())
+    }
+
+    /** WCAG 2 contrast ratio between two opaque colours. */
+    private fun contrastRatio(a: Color, b: Color): Double {
+        fun channel(v: Float): Double = if (v <= 0.04045f) v / 12.92 else ((v + 0.055) / 1.055).pow(2.4)
+        fun luminance(c: Color): Double = 0.2126 * channel(c.red) + 0.7152 * channel(c.green) + 0.0722 * channel(c.blue)
+        val (light, dark) = listOf(luminance(a), luminance(b)).sortedDescending()
+        return (light + 0.05) / (dark + 0.05)
+    }
+
+    @Test
+    fun mutedTextMeetsContrastOnEveryBackgroundInBothAppearances() {
+        assertEquals(21.0, contrastRatio(Color.White, Color.Black), 0.001)
+        for ((name, palette) in listOf("Daylight" to DaylightPalette, "Twilight" to TwilightPalette)) {
+            val backgrounds = listOf("canvas" to palette.canvas, "surface" to palette.surface, "elevated surface" to palette.surfaceElevated)
+            for ((where, background) in backgrounds) {
+                val ratio = contrastRatio(palette.inkMuted, background)
+                assertTrue("$name muted text on $where is %.2f:1, below 4.5:1".format(Locale.US, ratio), ratio >= 4.5)
+            }
+        }
     }
 
     @Test

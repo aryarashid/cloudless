@@ -38,14 +38,14 @@ data class CloudlessPalette(
     val chartSlate: Color
 )
 
-private val DaylightPalette = CloudlessPalette(
+internal val DaylightPalette = CloudlessPalette(
     canvas = Color(0xFFFFFFFF),
     surface = Color(0xFFF7F7F8),
     surfaceElevated = Color(0xFFF1F2F4),
     hairline = Color(0xFFE6E7EB),
     inkPrimary = Color(0xFF141518),
     inkSecondary = Color(0xFF5B5F6B),
-    inkMuted = Color(0xFF8A8F9E),
+    inkMuted = Color(0xFF696E7C),
     accent = Color(0xFF1D4ED8),
     sunGold = Color(0xFFD48B22),
     userBubble = Color(0xFFEFF1F5),
@@ -55,14 +55,14 @@ private val DaylightPalette = CloudlessPalette(
     chartSlate = Color(0xFF475569)
 )
 
-private val TwilightPalette = CloudlessPalette(
+internal val TwilightPalette = CloudlessPalette(
     canvas = Color(0xFF0B0B0D),
     surface = Color(0xFF131316),
     surfaceElevated = Color(0xFF1B1B20),
     hairline = Color(0xFF26272E),
     inkPrimary = Color(0xFFF3F4F6),
     inkSecondary = Color(0xFF9CA0AE),
-    inkMuted = Color(0xFF6E7382),
+    inkMuted = Color(0xFF7F8493),
     accent = Color(0xFF60A5FA),
     sunGold = Color(0xFFE5AA47),
     userBubble = Color(0xFF1E2028),
