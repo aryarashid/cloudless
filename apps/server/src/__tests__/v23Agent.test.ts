@@ -410,6 +410,43 @@ describe("v2.3 run budget and endings", () => {
       .toMatch(/\[Work so far\][\s\S]*ended with an error[\s\S]*fell over[\s\S]*notes\.txt/);
   });
 
+  it.each(["failed", "stopped"])("Try again after a %s turn that only made a tool picture answers the question, and paints nothing", async (ending) => {
+    let retrying = false;
+    const engine = await startApi(async (options, emit, index) => {
+      if (retrying) {
+        emit({ type: "content", delta: "Here is the page." });
+        return answer("Here is the page.");
+      }
+      if (index === 0) return callTool("generate_image", { prompt: "a warm bakery storefront at dawn" }, "call_image");
+      if (ending === "failed") throw new Error("The engine fell over.");
+      // Stopped before the model writes anything about the picture.
+      await new Promise<void>((resolve) => {
+        if (options.signal?.aborted) resolve();
+        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { ...answer(""), aborted: true };
+    }, undefined, fakeImageRuntime());
+    const chat = db.createConversation(modelId);
+    let rounds = 0;
+    await streamChat(await send(chat.id, "Build a landing page for my bakery with a hero image"), async (event) => {
+      if (ending === "stopped" && event.type === "model_ready" && ++rounds === 2) await json(`/api/conversations/${chat.id}/stop`, "POST");
+    });
+    // The cut-off turn left a reply with the tool's picture and no text.
+    expect(db.listMessages(chat.id).filter((message) => message.role === "assistant")).toEqual([expect.objectContaining({
+      content: "", aborted: true, images: [expect.objectContaining({ prompt: "a warm bakery storefront at dawn" })],
+    })]);
+
+    retrying = true;
+    engine.stream.mockClear();
+    const events = await streamChat(await send(chat.id, "", { regenerate: true }));
+    expect(engine.stream).toHaveBeenCalledOnce();
+    expect(events.some((event) => event.type === "image_generated")).toBe(false);
+    expect(events.find((event) => event.type === "done")).toMatchObject({
+      message: expect.objectContaining({ content: "Here is the page.", images: null }),
+    });
+    expect(db.getConversation(chat.id)?.title).not.toBe("a warm bakery storefront at dawn");
+  });
+
   it("keeps the text of a plain reply that failed part way", async () => {
     await startApi((_options, emit) => {
       emit({ type: "content", delta: "Half done" });

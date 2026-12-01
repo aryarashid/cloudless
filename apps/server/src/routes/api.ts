@@ -1351,10 +1351,12 @@ export function createApiServer({
       const promptInput = anchor?.content ?? input;
       const promptAttachments = anchor ? anchor.attachments : attachments;
       // Regenerate as a standalone image only when the previous reply was just an image. A chat or
-      // HTML reply that also called generate_image must regenerate as a chat turn.
+      // HTML reply that also called generate_image must regenerate as a chat turn. So must a chat
+      // turn cut off after its tool picture and before any text: only such a turn saves an aborted
+      // reply with a picture.
       const previousReply = anchor && regenerate
         ? history.slice(anchorIndex + 1).findLast((message) => message.role === "assistant") : undefined;
-      const retryImage = mode === "auto" && previousReply && !previousReply.content.trim() && (previousReply.images?.length ?? 0) > 0
+      const retryImage = mode === "auto" && previousReply && !previousReply.aborted && !previousReply.content.trim() && (previousReply.images?.length ?? 0) > 0
         ? previousReply.images![0] : undefined;
       const priorHistory = anchor
         ? history.slice(0, anchorIndex)
