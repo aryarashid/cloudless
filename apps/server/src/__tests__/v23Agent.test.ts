@@ -833,7 +833,8 @@ describe("v2.3 approvals", () => {
   });
 
   it("runs simple read-only commands without asking and remembers 'always allow' per exact command", async () => {
-    const commands = ["ls src", "touch made.txt", "touch made.txt"];
+    // R4c-Q7: Always allow is only for a project's checks, so the remembered command is a folder script.
+    const commands = ["ls src", "bin/make-marker", "bin/make-marker"];
     let turn = 0;
     const engine = await startApi((options, _emit, index) => {
       const lastMessage = options.messages.at(-1);
@@ -842,6 +843,8 @@ describe("v2.3 approvals", () => {
     }, "v23-approvals");
     const chat = db.createConversation(modelId);
     const root = await linkedProject(chat.id);
+    await mkdir(join(root, "bin"));
+    await writeFile(join(root, "bin", "make-marker"), "#!/bin/sh\ntouch made.txt\n", { mode: 0o755 });
 
     // 1. A read-only command runs without a card.
     let events = await streamChat(await send(chat.id, "List the source folder"));
@@ -862,7 +865,7 @@ describe("v2.3 approvals", () => {
     expect(events.some((event) => event.type === "approval_required")).toBe(false);
     expect(events.find((event) => event.type === "tool_result")).toMatchObject({ ok: true });
     expect(engine.stream).toHaveBeenCalled();
-    expect((await activity(chat.id)).at(-1)?.lastCheck).toMatchObject({ command: "touch made.txt", outcome: "exit_ok" });
+    expect((await activity(chat.id)).at(-1)?.lastCheck).toMatchObject({ command: "bin/make-marker", outcome: "exit_ok" });
   });
 
   it("refuses 'always allow' for a card that did not offer it", async () => {
@@ -883,5 +886,47 @@ describe("v2.3 approvals", () => {
     expect(engine.stream).toHaveBeenCalledTimes(2);
     await expect(readFile(join(root, "notes.txt"), "utf8")).resolves.toBe("hello\n");
     expect((await activity(chat.id))[0]?.files).toEqual([expect.objectContaining({ path: "notes.txt" })]);
+  });
+});
+
+describe("R4c-Q7 stored grants", () => {
+  it("asks again for a command granted under the old rules, while a granted check still runs without a card", async () => {
+    const { classifyCommandRisk, pinWorkspaceRoot } = await import("../runtime/agentTools.js");
+    const oldGrant = "caffeinate rm -rf src";
+    // Not high-risk, so only the new Always allow check can make it ask.
+    expect(classifyCommandRisk(oldGrant).highRisk).toBe(false);
+    const commands = [oldGrant, "bin/check"];
+    let turn = 0;
+    await startApi((options, _emit, index) => options.messages.at(-1)?.role === "tool"
+      ? answer("Done.")
+      : callTool("workspace_run_command", { command: commands[turn++]!, purpose: "Run it" }, `call_${index}`), "v23-old-grant");
+    const chat = db.createConversation(modelId);
+    const root = await linkedProject(chat.id);
+    await mkdir(join(root, "bin"));
+    await writeFile(join(root, "bin", "check"), "#!/bin/sh\necho checked\n", { mode: 0o755 });
+    // Written straight into storage, the way the old code stored a grant.
+    const key = pinWorkspaceRoot(root).key;
+    db.addCommandGrant(key, oldGrant);
+    db.addCommandGrant(key, "bin/check");
+    expect(db.hasCommandGrant(key, oldGrant)).toBe(true);
+
+    // The old grant is not honoured: a card is shown, without Always allow. Denying it runs nothing.
+    const cards: Array<{ canAlwaysAllow?: boolean; detail: string }> = [];
+    let events = await streamChat(await send(chat.id, "Clean up"), async (event) => {
+      if (event.type !== "approval_required") return;
+      cards.push(event.approval);
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "deny" });
+    });
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.detail).toContain(oldGrant);
+    expect(cards[0]!.canAlwaysAllow).toBeFalsy();
+    expect(events.find((event) => event.type === "approval_resolved")).toMatchObject({ decision: "deny" });
+    await expect(readFile(join(root, "src", "app.ts"), "utf8")).resolves.toBe("export const answer = 41;\n");
+
+    // The same folder key still honours a grant for a check.
+    events = await streamChat(await send(chat.id, "Run the check"));
+    expect(events.some((event) => event.type === "approval_required")).toBe(false);
+    expect(events.find((event) => event.type === "tool_result")).toMatchObject({ ok: true });
+    expect((await activity(chat.id)).at(-1)?.lastCheck).toMatchObject({ command: "bin/check", outcome: "exit_ok" });
   });
 });

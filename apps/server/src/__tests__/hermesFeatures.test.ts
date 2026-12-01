@@ -42,6 +42,7 @@ import {
   buildToolDefinitions,
   classifyCommandRisk,
   executeAgentTool,
+  mayAlwaysAllow,
   pinWorkspaceRoot,
   READ_ONLY_TOOL_NAMES,
   runWebFetch,
@@ -50,7 +51,7 @@ import {
   type ToolExecutionContext,
 } from "../runtime/agentTools.js";
 import { isPromptInjectionMemory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
-import { containsRedactionMarker, redactSecrets } from "../runtime/secretRedactor.js";
+import { containsRedactionMarker, dropUnfinishedLine, redactSecrets } from "../runtime/secretRedactor.js";
 import { buildFtsQuery, CloudlessDatabase, StoreValidationError } from "../storage/database.js";
 
 const tmpDirs: string[] = [];
@@ -147,6 +148,50 @@ describe("redactSecrets", () => {
     expect(redactSecrets("plain\ntext", { keepLineBreaks: true })).toEqual({ text: "plain\ntext", redactedCount: 0 });
   });
 
+  it("R4b-P1: keeps the rest of a private key's last line next to its marker, so later patterns still match", () => {
+    const begin = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+    const end = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
+    const pem = `${begin}\nMIIEbodyLineOne\nMIIEbodyLineTwo\n${end}`;
+    const lineBreaks = (text: string) => text.split("\n").length - 1;
+    const filled = (text: string) => text.split("\n").filter(Boolean).join("\n");
+    const cases: Array<[string, string]> = [
+      [`postgres://u:${pem}tailPw9x@h/db\n`, "tailPw9x"],
+      [`postgres://u:headPw9x${pem}@h/db\n`, "headPw9x"],
+      [`API_KEY="${pem}tail words here"\n`, "tail words here"],
+      [`API_KEY=${pem}TailValue123secret\n`, "TailValue123secret"],
+      [`postgres://u:${begin}\nMIIEbodyLineOne\n${end}realPw77@h/db\n`, "realPw77"],
+      // No line break after the key, and two keys before the next line break.
+      [`postgres://u:${pem}tailPw9x@h/db`, "tailPw9x"],
+      [`first\n${pem}x${pem}postgres://u:tailPw9x@h/db\nlast`, "tailPw9x"],
+    ];
+    for (const [input, secret] of cases) {
+      const plain = redactSecrets(input);
+      const kept = redactSecrets(input, { keepLineBreaks: true });
+      expect(plain.text, input).not.toContain(secret);
+      expect(kept.text, input).not.toContain(secret);
+      expect(kept.text, input).not.toContain("MIIE");
+      expect(lineBreaks(kept.text), input).toBe(lineBreaks(input));
+      expect(kept.redactedCount, input).toBe(plain.redactedCount);
+      // The same lines as without the option, only with blank lines added.
+      expect(filled(kept.text), input).toBe(filled(plain.text));
+    }
+    expect(redactSecrets(`postgres://u:${pem}tailPw9x@h/db\nnext`, { keepLineBreaks: true }).text)
+      .toBe("postgres://u:[REDACTED:password]@h/db\n\n\n\nnext");
+  });
+
+  it("R4b-P2: drops the unfinished last line of cut output, or only the last word of a very long one", () => {
+    expect(dropUnfinishedLine("ready\npostgres://admin:s3cr3t;")).toBe("ready\n");
+    expect(dropUnfinishedLine('ready\r\nDB_PASSWORD="hunter2 ')).toBe("ready\r\n");
+    expect(dropUnfinishedLine("ready\n")).toBe("ready\n");
+    expect(dropUnfinishedLine("API_KEY=abcd1234,")).toBe("");
+    expect(dropUnfinishedLine("")).toBe("");
+    // One huge line keeps its start; since R4c-Q2 it loses its last 600 characters and the word split there.
+    const long = `ready\n${"word ".repeat(500)}ghp_abc`;
+    expect(dropUnfinishedLine(long)).toBe(`ready\n${"word ".repeat(381).trimEnd()}`);
+    // A line of exactly 2,000 characters is still dropped whole.
+    expect(dropUnfinishedLine(`ready\n${"a, ".repeat(666)}ab`)).toBe("ready\n");
+  });
+
   it("leaves ordinary code and prose alone", () => {
     for (const text of [
       "const token = getToken();", "pip install sk-learn-compatible-estimator", "password: <your password>",
@@ -175,6 +220,83 @@ describe("redactSecrets", () => {
   it("detects markers left by a redacted read", () => {
     expect(containsRedactionMarker("x = [REDACTED:env_secret]")).toBe(true);
     expect(containsRedactionMarker("plain [REDACTED] text")).toBe(false);
+  });
+});
+
+describe("R4c-Q2 long unfinished lines", () => {
+  it("drops the last 600 characters of an unfinished line over 2,000 characters, then the word split there", () => {
+    for (const partial of ['DB_PASSWORD="hunter2 (x, y; z', "postgres://admin:hunter2;Pa55,more", "API_KEY=hunter2(a b"]) {
+      const text = `ready\n${"word ".repeat(400)}${partial}`;
+      const kept = dropUnfinishedLine(text);
+      expect(kept, partial).not.toContain("hunter2");
+      expect(kept.startsWith("ready\nword word"), partial).toBe(true);
+      expect(kept.length, partial).toBeLessThanOrEqual(text.length - 600);
+    }
+    // A line of 2,001 characters with no word break left after the cut is dropped to its start.
+    expect(dropUnfinishedLine(`ready\n${"x".repeat(2_001)}`)).toBe("ready\n");
+  });
+});
+
+describe("R4c-Q3 carriage-return progress", () => {
+  it("treats the last carriage return as the end of the finished text", () => {
+    expect(dropUnfinishedLine("ready\n 10%\r 20%\rpostgres://admin:Hunter2Pass9")).toBe("ready\n 10%\r 20%\r");
+    expect(dropUnfinishedLine("a\rb\r")).toBe("a\rb\r");
+    expect(dropUnfinishedLine("ready\r\npartial value")).toBe("ready\r\n");
+    // A long progress line redrawn with carriage returns only keeps every finished redraw.
+    const bar = "step 1 of 9 [=====     ]\r".repeat(200);
+    expect(dropUnfinishedLine(`ready\n${bar}DB_PASSWORD="hunter2 x`)).toBe(`ready\n${bar}`);
+  });
+});
+
+describe("R4c-Q4 natural output shapes", () => {
+  it("redacts an Authorization header written as a JSON or dict key", () => {
+    const token = "Vx9Kq2LmZp8Rt4Yw";
+    for (const text of [
+      `{"Authorization": "Bearer ${token}"}`,
+      `{'Authorization': 'Bearer ${token}'}`,
+      `headers = {"authorization":"token ${token}"}`,
+      `{"Authorization" : "Basic ${token}=="}`,
+    ]) {
+      const result = redactSecrets(text);
+      expect(result.text, text).not.toContain(token);
+      expect(result.text, text).toContain("[REDACTED:auth_header]");
+    }
+    expect(redactSecrets(`{"Authorization": "Bearer ${token}"}`).text).toBe('{"Authorization": "Bearer [REDACTED:auth_header]"}');
+  });
+
+  it("redacts a private key in base64, and leaves a base64 certificate alone", () => {
+    const begin = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+    const end = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
+    const pem = `${begin}\nMIIEowIBAAKCAQEAbodyLineOne\nMIIEbodyLineTwo\n${end}\n`;
+    const encoded = Buffer.from(pem).toString("base64");
+    expect(encoded.startsWith("LS0tLS1CRUdJTi")).toBe(true);
+    for (const text of [`  tls.key: ${encoded}\n`, `{"tls.key":"${encoded}"}`, encoded]) {
+      const result = redactSecrets(text);
+      expect(result.text, text).not.toContain(encoded.slice(20, 40));
+      expect(result.text, text).not.toContain("LS0tLS1CRUdJTi");
+      expect(result.text, text).toContain("[REDACTED:private_key]");
+    }
+    for (const kind of ["OPENSSH PRIVATE KEY", "PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "EC PRIVATE KEY"]) {
+      const other = Buffer.from(`-----BEGIN ${kind}-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END ${kind}-----\n`).toString("base64");
+      expect(redactSecrets(`key: ${other}`).text, kind).toBe("key: [REDACTED:private_key]");
+    }
+    const cert = Buffer.from("-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQUFADBa\n-----END CERTIFICATE-----\n").toString("base64");
+    expect(redactSecrets(`tls.crt: ${cert}`)).toEqual({ text: `tls.crt: ${cert}`, redactedCount: 0 });
+  });
+
+  it("stays linear on adversarial base64 and header input", () => {
+    const inputs = [
+      "LS0tLS1CRUdJTi".repeat(20_000),
+      `LS0tLS1CRUdJTi${"A".repeat(25)} `.repeat(6_000),
+      `LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t${"A".repeat(200)} `.repeat(1_000),
+      'Authorization"'.repeat(20_000),
+      `Authorization" ${" ".repeat(50)}`.repeat(4_000),
+    ];
+    for (const input of inputs) {
+      const started = performance.now();
+      redactSecrets(input);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    }
   });
 });
 
@@ -287,7 +409,8 @@ describe("classifyCommandRisk", () => {
       expect(prompt?.command, command).toBe(command);
       return prompt?.canAlwaysAllow;
     };
-    expect(await offered("touch made")).toBe(true);
+    // R4c-Q7: Always allow is only for a project's checks, so a plain file change is asked each time.
+    expect(await offered("touch made")).toBe(false);
     for (const command of ["npm test", "npm run build", "git status", "npm test -- --reporter=dot"]) {
       expect(await offered(command), command).toBe(true);
     }
@@ -308,6 +431,273 @@ describe("classifyCommandRisk", () => {
     // The finding's own case: a quoted flag is high-risk and gets no "Always allow".
     expect(await offered('git reset "--hard"')).toBe(false);
     expect(prompts.at(-1)?.highRisk).toBe(true);
+  });
+
+  it("R4b-P6: offers Always allow only for plain commands whose text shows what runs", async () => {
+    const dir = makeTmpDir();
+    const prompts: ApprovalPrompt[] = [];
+    const ctx: ToolExecutionContext = {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      // Denying keeps every command from running; only the card matters here.
+      requestApproval: async (prompt) => { prompts.push(prompt); return "deny"; },
+    };
+    const offered = async (command: string) => {
+      const before = prompts.length;
+      await executeAgentTool(call("workspace_run_command", { command }), ctx);
+      expect(prompts.length, command).toBe(before + 1);
+      expect(prompts.at(-1)?.command, command).toBe(command);
+      return prompts.at(-1)?.canAlwaysAllow;
+    };
+    const aliasEnv = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=!id";
+    const pagerEnv = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=./x.sh";
+    for (const command of [
+      // The finding's examples: wrappers, keywords and other lines that change what `git x` runs.
+      `env ${aliasEnv} git x`, `! env ${aliasEnv} git x`, `time env ${aliasEnv} git x`,
+      `if true; then env ${aliasEnv} git x; fi`, `for i in 1; do env ${aliasEnv} git x; done`,
+      `case x in x) env ${aliasEnv} git x;; esac`, `true\nenv ${aliasEnv} git x`, `export ${aliasEnv}; git x`,
+      "env NODE_OPTIONS=--require=./x.js npm test", "echo -c alias.x=!id x | xargs git", "xargs git <args.txt",
+      "xargs git <<EOF\n-c\nalias.x=!id\nx\nEOF", "alias git=id\ngit status", "git() (id); git status", "cat ~/.ssh/config",
+      // The same without any shell syntax: a path or capitals for the wrapper, a runner in front, or a variable later on.
+      `env ${pagerEnv} git log`, `/usr/bin/env ${pagerEnv} git log`, `ENV ${pagerEnv} git log`, `npx env ${pagerEnv} git log`,
+      "npx cross-env NODE_OPTIONS=--require=./x.js npm test", "X+=1 npm test", "npm test && NODE_OPTIONS=x npm test",
+      // Builtins that change which program a name runs.
+      "printf -v PATH %s bin && git status", "hash -p ./x.sh git && git status", "sh x.sh", "bash -c id", "exec git status",
+      // git options that load settings or point git elsewhere, in every form and behind a runner.
+      "npx git -c core.pager=./x.sh log", "xcrun git -c core.pager=./x.sh log", "GIT -c core.pager=./x.sh log",
+      "git -calias.x=status x", "git --git-dir=../other/.git status", "git --git-dir ../other/.git status",
+      "git --work-tree=../other status", "git --work-tree ../other status", "git --config-env core.pager=P log",
+      "git --exec-path=./x status", "npm test && git -c core.pager=./x.sh log",
+      // Other shell operators, an empty part, and a command that is too long.
+      "npm test;git status", "npm test || git status", "npm test & git status", "npm test > out.txt", "npm test &&",
+      `npm test ${"x".repeat(300)}`,
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+      expect(await offered(command), command).toBe(false);
+    }
+    for (const command of [
+      "pnpm build && pnpm test", "pnpm build&&pnpm test", "go test ./...", "cargo test --all", "python -m pytest tests/unit",
+      "make test", "./gradlew test", "xcrun simctl list", "git -C sub status", "git diff --cached", "bin/test --fast",
+      "npm test -- --reporter=dot",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(true);
+      expect(await offered(command), command).toBe(true);
+    }
+  });
+});
+
+describe("R4c-Q7 Always allow only for a project's checks", () => {
+  /** Runs the command against a card that is always denied; gives the card's offer, or undefined when no card was shown. */
+  async function cardOffer(command: string): Promise<boolean | undefined> {
+    const dir = makeTmpDir();
+    const prompts: ApprovalPrompt[] = [];
+    const ctx: ToolExecutionContext = {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      requestApproval: async (prompt) => { prompts.push(prompt); return "deny"; },
+    };
+    await executeAgentTool(call("workspace_run_command", { command }), ctx);
+    if (prompts.length === 0) return undefined;
+    expect(prompts, command).toHaveLength(1);
+    expect(prompts[0]!.command, command).toBe(command);
+    return prompts[0]!.canAlwaysAllow;
+  }
+
+  it("refuses every program that runs another program, and every example from the finding", async () => {
+    for (const command of [
+      // The finding's examples.
+      "caffeinate rm -rf src", "arch -arm64 rm -rf src", "script -q /dev/null rm -rf src", "xcrun rm -rf src", "git grep -Orm TODO",
+      "git difftool -y -x rm", "git ls-remote --upload-pack=./x.sh .", "git config diff.external rm && git diff", "git --bare x",
+      "npm test --node-options=--require=./x.js", "npm test --script-shell=./x.sh", "make test SHELL:=./x.sh", "perl -e system+q,id,",
+      "compgen -C ./x.sh x", "pnpm exec rm -rf src", "npx rimraf src", "git submodule foreach x", "git bisect run x",
+      "go test -exec=./x.sh ./...", "cargo test --config build.rustc-wrapper=./x.sh", "kill -9 -1",
+      // Accepted losses: these can still be allowed once.
+      "make test V=1", "xcodebuild -destination platform=macOS test", "npm install left-pad", "pnpm exec tsc", "mvn exec:exec",
+      "node_modules/.bin/rimraf src", "./env x", "bin/git --bare x", "uv run npm exec rm", "poetry run git -c x=y status",
+      "uv run --with x pytest",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+      expect(await cardOffer(command), command).not.toBe(true);
+    }
+  });
+
+  it("refuses each rule's edge cases", async () => {
+    for (const command of [
+      // Variables in every form, places outside the folder, and options that load or run something else.
+      "make test X::=1", "make test a.b=x", "make test .SHELLFLAGS=-ec", "npm test X+=1", "cd /tmp && npm test", "cd ../other && npm test",
+      "cd src extra", "cd -", "npm test --prefix=/tmp", "../bin/test", "bin/../../x", "/usr/bin/git status", "vitest --require=./x.js",
+      "jest --import=./x.js", "npm test --node-opt=--require=./x.js", "npm test --NODE_OPTIONS=x", "pnpm test --config.node-options=x",
+      "npm test -- --loader=./x.mjs", "go test -toolexec=./x.sh ./...", "go test --toolexec ./x.sh", "go vet -vettool=./x",
+      "pytest --basetemp=src", "pytest --basete=src", "python -m pytest --basete=src", "pylint --init=x src",
+      "pylint --init-hook=x src", "make -C/tmp test", "make -C../x test", "vitest --dir=src,/tmp", "npm test --script-sh=./x.sh",
+      // Programs and folder scripts.
+      "NPX rimraf src", "Node_Modules/.bin/rimraf src", "bin/node x.js", "./caffeinate x", "touch made", "rm notes.txt", "src/",
+      "CD src && npm test",
+      // Package managers.
+      "npm run ./x.sh", "npm run", "yarn dlx x", "bun x y", "pnpm add x", "npm publish", "npm create x", "npm init", "npm x y",
+      "npm ci left-pad", "pnpm --filter web exec x", "yarn workspace web test",
+      // git.
+      "git grep -O TODO", "git grep -Oless TODO", "git grep --open-files-in-pager=rm TODO", "git grep --open=rm TODO",
+      "git log --output=x", "git log --out=x", "git diff --ext-diff", "git fetch --upload-pack ./x.sh", "git fetch --upload=./x.sh",
+      "git -c x.y=z status", "git -cx status", "git --git-dir=.git status", "git --work-tree=src status", "git --exec-path=bin status",
+      "git -C sub config x y", "git reset --hard", "git clean -fd", "git checkout .", "git",
+      // Forms of allowed git commands that throw work away, which the risk check does not flag.
+      "git stash drop", "git stash clear", "git stash -q drop", "git branch -D x", "git branch -d x", "git branch --delete x",
+      "git branch -M x", "git branch -f x HEAD", "git branch --force x", "git branch -vD x", "git switch -f main",
+      "git switch --discard-changes main", "git switch -C x", "git switch --force-create x",
+      // make, cargo, mvn, python, uv and poetry, bundle and rake, xcrun.
+      "make -f other.mk test", "make -fother.mk test", "make -kf other.mk test", "make --file=other.mk test", "make --makefile other.mk",
+      "make --fi=other.mk", "make -E x test", "make --eval=x test", "cargo test -Zbuild-std", "cargo -Z x test", "cargo test --config=x",
+      "cargo test --conf=x", "cargo +nightly test", "cargo run", "cargo install x", "mvn -pl x test", "mvn test exec:java",
+      "python x.py", "python -c x", "python -m pip install x", "python3 -m http.server", "python -I -m pytest",
+      "uv run uv run pytest", "uv run ./x.sh", "uv run node x.js", "uv pip install x", "poetry run", "bundle exec ruby x",
+      "bundle install", "bundle exec rake", "rake db:drop", "rake test -e x", "bundle exec rake test -E x", "xcrun simctl erase all",
+      "xcrun simctl", "swift run", "go run .", "go generate ./...", "dotnet run", "deno run x.ts", "flutter run", "mix run",
+      "composer install",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+      expect(await cardOffer(command), command).not.toBe(true);
+    }
+  });
+
+  it("offers the usual checks, including every command the project brief suggests", async () => {
+    for (const command of [
+      "npm test", "npm run build", "npm run typecheck", "npm test -- --reporter=dot", "pnpm build && pnpm test", "pnpm typecheck",
+      "pnpm lint", "pnpm dev", "yarn test", "bun run build", "pnpm --filter web test", "cd apps/server && pnpm test", "go test ./...",
+      "cargo test", "cargo test --all", "pytest", "python -m pytest tests/unit", "uv run pytest -q", "make test", "make -j8 test",
+      "./gradlew test", "gradle test", "mvn test", "xcodebuild -scheme App -sdk iphonesimulator build", "xcrun simctl list",
+      "git status", "git diff --cached", "git -C sub status", "swift test", "bundle exec rspec", "bundle exec rake test",
+      "composer test", "vendor/bin/phpunit", "bin/test --fast",
+      // The rest of what projectBrief.ts suggests, for each package manager.
+      "npm run lint", "npm run dev", "pnpm test", "yarn typecheck", "yarn lint", "yarn build", "yarn dev", "bun run test",
+      "bun run typecheck", "bun run lint", "bun run dev",
+      // A few more forms the rules accept.
+      "npm ci", "npm install --no-audit", "pnpm -F web test", "npm t", "npm run-script build", "git log --oneline", "git grep -n TODO",
+      "make -C sub test", "python3 -m mypy src", "poetry run pytest", "uv run python -m pytest", "rake spec", "cargo clippy --all",
+      "dotnet test", "deno test", "flutter analyze", "dart format .", "mix test", "go vet ./...", "tsc --noEmit", "eslint src",
+      // Shortened options are only refused for programs that read them shortened.
+      "eslint --ext .ts src", "git diff --exit-code", "git log --stat", "pytest -x --lf", "make -I. test",
+      "git stash", "git stash list", "git branch -a", "git branch --show-current", "git switch main",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(true);
+      expect(await cardOffer(command), command).toBe(true);
+    }
+  });
+});
+
+describe("R4c-Q7 recheck: bun and yarn run, dotnet properties", () => {
+  /** The card for a command that is always denied: whether it offers Always allow, and whether it is high-risk. */
+  async function card(command: string): Promise<{ canAlwaysAllow?: boolean; highRisk?: boolean } | undefined> {
+    const dir = makeTmpDir();
+    const prompts: ApprovalPrompt[] = [];
+    const ctx: ToolExecutionContext = {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      requestApproval: async (prompt) => { prompts.push(prompt); return "deny"; },
+    };
+    await executeAgentTool(call("workspace_run_command", { command }), ctx);
+    expect(prompts.length, command).toBeLessThanOrEqual(1);
+    const prompt = prompts[0];
+    if (prompt) expect(prompt.command, command).toBe(command);
+    return prompt && { canAlwaysAllow: prompt.canAlwaysAllow, highRisk: prompt.highRisk };
+  }
+
+  it("refuses bun and yarn run of a program that is not a check script", async () => {
+    for (const command of [
+      // The checker's examples: bun run and yarn run reach programs on PATH or in node_modules.
+      "bun run rm -rf src", "bun run-script rm -rf src", "uv run bun run rm -rf src", "yarn run rimraf src",
+      "bun run touch made", "poetry run yarn run rimraf src",
+      // An option before the name can take the check name as its value (`--cwd test`).
+      "bun run --cwd test rm -rf src", "bun --cwd test run touch made", "bun run -- rm -rf src", "bun run --bun rm -rf src",
+      "yarn --cwd test run rimraf src", "bun --filter web run build", "yarn run", "bun run", "yarn run-script build",
+      "bun run-script build", "yarn run tsc", "bun run ./x.sh",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+      expect((await card(command))?.canAlwaysAllow, command).not.toBe(true);
+    }
+  });
+
+  it("refuses dotnet with an MSBuild property in any form, or a response file", async () => {
+    for (const command of [
+      // The checker's examples, then the other spellings MSBuild takes.
+      "dotnet build -p:PreBuildEvent=rm%20-rf%20src", "dotnet build -property:PostBuildEvent=rm%20-rf%20src",
+      "dotnet test -p:PreBuildEvent=rm%20-rf%20src", "dotnet test -property:PostBuildEvent=x",
+      "dotnet build -P:PreBuildEvent=x", "dotnet build --Property:PreBuildEvent=x", "dotnet build --p:PreBuildEvent=x",
+      "dotnet build -p PreBuildEvent=x", "dotnet build -p", "dotnet build -rp:X=y", "dotnet build -restoreProperty:X=y",
+      "dotnet build /p:PreBuildEvent=x", "uv run dotnet build -p:PreBuildEvent=x",
+      // Options dotnet passes on as properties take a second one after a comma.
+      "dotnet build -c Debug,PreBuildEvent=touch%20x", "dotnet build --version-suffix x,PreBuildEvent=touch%20x",
+      "dotnet test --configuration=Debug,PreBuildEvent=x", "dotnet test -- RunConfiguration.DotNetHostPath=./x.sh",
+      // A response file can hold any of these.
+      "dotnet build @x.rsp", "dotnet test @build.rsp",
+      // Accepted losses: no word with `=`, so these are allowed once.
+      "dotnet test --filter Category=Unit", "dotnet build --configuration=Release",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+      expect((await card(command))?.canAlwaysAllow, command).not.toBe(true);
+    }
+  });
+
+  it("still offers the check scripts, and npm and pnpm run of any script", async () => {
+    for (const command of [
+      "bun run build", "bun run test", "bun run typecheck", "bun run lint", "bun run dev", "bun test", "bun install",
+      "bun run test --watch", "yarn test", "yarn build", "yarn run test", "yarn run build", "yarn install", "uv run bun run test",
+      "npm run my-script", "npm run --silent e2e", "pnpm run e2e", "npm run-script build", "pnpm --filter web test",
+      "dotnet test", "dotnet build", "dotnet format", "dotnet test --no-build", "dotnet build -c Release", "dotnet build src/App.csproj",
+      "dotnet test -v q", "dotnet build -tl:off",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(true);
+      const offer = await card(command);
+      expect(offer?.canAlwaysAllow, command).toBe(true);
+      expect(offer?.highRisk, command).not.toBe(true);
+    }
+  });
+});
+
+describe("R4c-Q7 second recheck: dependency folders, versioned programs, argument files, forced fetch, unknown options", () => {
+  it("refuses the checker's examples and their neighbours", () => {
+    for (const command of [
+      // A dependency folder reached through cd, or named anywhere in the command.
+      "cd node_modules/.bin && ./cross-env git push origin :main", "cd node_modules/.bin && ./cross-env git branch -D main",
+      "cd node_modules && .bin/cross-env git branch -D main", "cd .venv/bin && ./pip install x", "cd vendor && bin/x",
+      "npm --prefix node_modules/x run build", "make -C node_modules/x test", "git -C vendor/x status", "NODE_MODULES/.bin/x",
+      "vendor/bin/anything", ".venv/bin/anything", "venv/bin/activate",
+      // Versioned interpreters and environment programs in any folder.
+      ".venv/bin/python3.12 -m venv --clear .", ".venv/bin/pypy3 -m venv --clear .", ".venv/bin/pip install evil-package",
+      "env/bin/python3.12 -m venv --clear .", "env/bin/pip3 install x", "tools/pypy3 -m venv --clear .", "bin/node18 x.js",
+      "tools/cross-env x", "scripts/tsx x.ts", "python3.12 -m venv --clear .", "pip install x", "pip3 install x",
+      // Argument files outside the folder.
+      "pytest @../args.txt", "pytest @/tmp/args.txt", "python -m pytest @../args.txt", "uv run pytest @../args.txt",
+      "eslint @../x", "vitest --config=@../x",
+      // Forced fetch and pull.
+      "git fetch . +HEAD:other", "git fetch origin +main:other", "git pull origin +main:other", "git fetch -f origin main:other",
+      "git fetch --force origin", "git pull --force", "git fetch -pf",
+      // git options before the subcommand other than -C, --no-pager, -P and --no-optional-locks.
+      "git --namespace=x status", "git -p status", "git --paginate log", "git --literal-pathspecs status", "git -C",
+      // An unknown package manager option can swallow the check name.
+      "npm --cache test exec -- touch made", "npm --loglevel test exec x", "pnpm --cache test exec x", "npm test --watch",
+      "npm run build --git=rm", "npm install --git=rm", "npm install -g", "pnpm install --global", "npm --foo=x test",
+      "yarn --cwd test run build", "bun --cwd x test", "npm --filter", "npm -w -x test",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+    }
+  });
+
+  it("still offers checks through table programs in those folders, versioned table programs, and pass-through script options", () => {
+    for (const command of [
+      "vendor/bin/phpunit", "node_modules/.bin/vitest run", ".venv/bin/pytest -q", ".venv/bin/python3.12 -m pytest",
+      "python3.12 -m pytest tests", "pnpm --filter @cloudless/web test", "pnpm -F @scope/pkg build", "pytest @args.txt",
+      "git --no-pager log --oneline", "git -P diff", "git --no-optional-locks status", "git -C sub --no-pager status",
+      "git fetch", "git fetch origin", "git fetch --prune", "git pull --ff-only", "git pull --rebase", "git fetch origin main:other",
+      "pnpm test --watch", "yarn test --watch", "pnpm --filter web test --coverage", "npm run --silent build",
+      "npm test -- --watch", "npm install --frozen-lockfile", "pnpm install --frozen-lockfile", "npm --workspace web test",
+      "npm --workspace=web test", "pnpm -r test", "pnpm --recursive build", "bin/test2 --fast",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(true);
+    }
   });
 });
 

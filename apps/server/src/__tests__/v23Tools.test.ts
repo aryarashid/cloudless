@@ -332,6 +332,35 @@ describe.skipIf(process.platform === "win32")("command runner outcomes", () => {
     expect(seen.some((progress) => progress.tail?.includes("[REDACTED:auth_header]"))).toBe(true);
     expect(JSON.stringify(seen)).not.toContain("abcdefghijklmnop12345");
   });
+
+  it("R4b-P2: progress leaves out a whole unfinished line, so a value with a ';', ',' or space in it never shows", async () => {
+    const dir = makeTmpDir();
+    const cases: Array<[string, string, string, string]> = [
+      ["postgres://admin:s3cr3t;", "Pa55@db/prod", "s3cr3t", "[REDACTED:password]"],
+      ["API_KEY=abcd1234,", "efgh5678ijkl", "abcd1234", "[REDACTED:env_secret]"],
+      ['DB_PASSWORD="hunter2 ', 'correct horse"', "hunter2", "[REDACTED:env_secret]"],
+    ];
+    await Promise.all(cases.map(async ([start, rest, secret, marker]) => {
+      const seen: Array<{ elapsedMs: number; tail?: string }> = [];
+      // The value stops part way for half a second, then the line ends.
+      const result = await runWorkspaceCommand(
+        dir,
+        `printf '%s\\n%s' ready '${start}'; sleep 0.5; printf '%s\\n' '${rest}'; sleep 0.3`,
+        undefined,
+        10_000,
+        { onProgress: (progress) => seen.push(progress), progressIntervalMs: 20 },
+      );
+      expect(result.outcome).toBe("exit_ok");
+      // Progress ran while the value was cut part way, and again once its line was whole.
+      expect(seen.filter((progress) => progress.tail === "ready\n").length, start).toBeGreaterThan(3);
+      expect(seen.some((progress) => progress.tail?.includes(marker)), start).toBe(true);
+      expect(JSON.stringify(seen), start).not.toContain(secret);
+      for (const field of [result.output, result.stdout]) {
+        expect(field, start).toContain(marker);
+        expect(field, start).not.toContain(secret);
+      }
+    }));
+  });
 });
 
 describe.skipIf(process.platform === "win32")("workspace_run_command", () => {
@@ -394,13 +423,14 @@ describe.skipIf(process.platform === "win32")("workspace_run_command", () => {
   it("asks with the command, its purpose, a title and the always-allow offer", async () => {
     const dir = makeTmpDir();
     const ctx = contextFor(dir, {}, "deny");
-    await runTool(ctx, "workspace_run_command", { command: "touch made", purpose: "Create a marker file" });
+    // R4c-Q7: Always allow is offered for a project's checks only, so the card uses `make test`.
+    await runTool(ctx, "workspace_run_command", { command: "make test", purpose: "Run the tests" });
     expect(ctx.prompts[0]).toMatchObject({
-      toolName: "workspace_run_command", detail: "touch made", command: "touch made", purpose: "Create a marker file",
-      title: "Create a marker file?", canAlwaysAllow: true, oneTime: true, risk: "command",
+      toolName: "workspace_run_command", detail: "make test", command: "make test", purpose: "Run the tests",
+      title: "Run the tests?", canAlwaysAllow: true, oneTime: true, risk: "command",
     });
     await runTool(ctx, "workspace_run_command", { command: "touch other" });
-    expect(ctx.prompts[1]).toMatchObject({ title: "Run a command?", canAlwaysAllow: true });
+    expect(ctx.prompts[1]).toMatchObject({ title: "Run a command?", canAlwaysAllow: false });
     expect(ctx.prompts[1]!.purpose).toBeUndefined();
     mkdirSync(path.join(dir, "build"));
     await runTool(ctx, "workspace_run_command", { command: "rm -rf build" });
@@ -1446,5 +1476,202 @@ describe("browser preview: local pages online", () => {
     expect(percentDecodeTolerant("%ED%A0%80x%C3")).toBe("%ED%A0%80x%C3");
     expect(percentDecodeTolerant("%%41")).toBe("%A");
     expect(percentDecodeTolerant("%EF%BB%BFx")).toBe("﻿x");
+  });
+
+  it("R4b-P4: refuses a key glued to other letters, in a host in any case, encoded many times or in a URL that does not parse", async () => {
+    const { urlCarriesSecret } = await import("../runtime/agentTools.js");
+    const ghKey = `ghp_${"aB3dE5gH7j".repeat(3)}K9mN1p`;
+    const ghTail = ghKey.slice(4);
+    const awsKey = "AKIAIOSFODNN7EXAMPLE";
+    const openAiKey = `sk-proj-${"Hq3Rw8Ty1U".repeat(3)}`;
+    // Each round encodes the `%` of the round before: %5F, %255F, %25255F...
+    const encodeUnderscore = (times: number) => `%${"25".repeat(times - 1)}5F`;
+    const fullWidth = (text: string) => text.replace(/[!-~]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 0xfee0));
+    const refusedTargets = [
+      `http://localhost:3000/key_${ghKey}`,
+      `http://localhost:3000/?k=%5Fghp%5F${ghTail}`,
+      `http://localhost:3000/?k=x${ghKey}`,
+      `http://localhost:3000/?k=${awsKey}_x`,
+      `http://localhost:3000/?k=_${openAiKey}`,
+      // The parser lowercases the host on the way to the server.
+      `https://${awsKey}.evil.example/`,
+      `https://${fullWidth(awsKey)}.evil.example/`,
+      `https://AKIA­IOSFODNN7EXAMPLE.evil.example/`,
+      `https://${awsKey.toLowerCase()}.evil.example/`,
+      // Encoded four, six and ten times.
+      `http://localhost:3000/?k=ghp${encodeUnderscore(4)}${ghTail}`,
+      `http://localhost:3000/?k=ghp${encodeUnderscore(6)}${ghTail}`,
+      `http://localhost:3000/?k=ghp${encodeUnderscore(10)}${ghTail}`,
+      // A port out of range: the URL does not parse, and the tab still splits the key.
+      `http://localhost:99999/?k=${ghKey.slice(0, 10)}\t${ghKey.slice(10)}`,
+      `http://localhost:99999/?k=${ghKey.slice(0, 10)}\r\n${ghKey.slice(10)}`,
+      `http://localhost:99999/?k=ghp%5\tF${ghTail}`,
+    ];
+    const message = "Refused to open a URL that contains a secret or credential.";
+    for (const target of refusedTargets) {
+      expect(urlCarriesSecret(target), target).toBe(true);
+      const preview = previewContext({ online: true, egressNeedsApproval: false });
+      const opened = await runTool(preview.ctx, "browser_open", { url: target });
+      expect(opened.ok, target).toBe(false);
+      expect(String(opened.json.error), target).toBe(message);
+      expect(preview.prompts, target).toEqual([]);
+      expect(preview.opened, target).toEqual([]);
+
+      const device = deviceContext({ egressNeedsApproval: false });
+      const onDevice = await runTool(device.ctx, "device_open_url", { deviceId: "sim-1", url: target });
+      expect(onDevice.ok, target).toBe(false);
+      expect(String(onDevice.json.error), target).toBe(message);
+      expect(device.prompts, target).toEqual([]);
+      expect(device.openedUrls, target).toEqual([]);
+
+      // web_fetch uses the same check. The card it would ask for is denied, so nothing is fetched either way.
+      const fetchCtx = contextFor(null, {
+        caps: { imageAvailable: false, webAccessEnabled: true, workspacePath: null },
+        webEgressRequiresApproval: () => true,
+      }, "deny");
+      const fetched = await runTool(fetchCtx, "web_fetch", { url: target });
+      expect(fetched.ok, target).toBe(false);
+      expect(String(fetched.json.error), target).toBe("Refused to fetch a URL that contains a secret or credential.");
+      expect(fetchCtx.prompts, target).toEqual([]);
+    }
+
+    // Words that only look like a key prefix inside them, and ordinary encoding, still open without a card.
+    for (const target of [
+      "http://localhost:3000/tasks/task-20231201-improve-retry-logic",
+      "http://localhost:3000/search?q=hello%20world",
+      `http://localhost:3000/?p=${"%25".repeat(12)}41`,
+    ]) {
+      expect(urlCarriesSecret(target), target).toBe(false);
+      const preview = previewContext({ online: true, egressNeedsApproval: false });
+      expect((await runTool(preview.ctx, "browser_open", { url: target })).ok, target).toBe(true);
+      expect(preview.prompts, target).toEqual([]);
+      const device = deviceContext({ egressNeedsApproval: false });
+      expect((await runTool(device.ctx, "device_open_url", { deviceId: "sim-1", url: target })).ok, target).toBe(true);
+      expect(device.openedUrls, target).toEqual([target]);
+    }
+  });
+
+  describe("R4c-Q5 and R4c-Q6: key checks in addresses and activity details", () => {
+    const tail = `${"aB3dE5gH7j".repeat(3)}K9mN1p`;
+    const describeCall = (name: string, args: Record<string, unknown>) =>
+      describeToolCall({ id: "1", name, arguments: JSON.stringify(args) });
+    const message = "Refused to open a URL that contains a secret or credential.";
+    /** Refused by browser_open, device_open_url and web_fetch before any card, and shown only as scheme and host. */
+    async function expectRefused(target: string, origin: string | undefined) {
+      const { urlCarriesSecret } = await import("../runtime/agentTools.js");
+      expect(urlCarriesSecret(target), target).toBe(true);
+      const preview = previewContext({ online: true, egressNeedsApproval: false });
+      const opened = await runTool(preview.ctx, "browser_open", { url: target });
+      expect(opened.ok, target).toBe(false);
+      expect(String(opened.json.error), target).toBe(message);
+      expect(preview.prompts, target).toEqual([]);
+      expect(preview.opened, target).toEqual([]);
+      const device = deviceContext({ egressNeedsApproval: false });
+      const onDevice = await runTool(device.ctx, "device_open_url", { deviceId: "sim-1", url: target });
+      expect(String(onDevice.json.error), target).toBe(message);
+      expect(device.prompts, target).toEqual([]);
+      expect(device.openedUrls, target).toEqual([]);
+      const fetchCtx = contextFor(null, {
+        caps: { imageAvailable: false, webAccessEnabled: true, workspacePath: null },
+        webEgressRequiresApproval: () => true,
+      }, "deny");
+      const fetched = await runTool(fetchCtx, "web_fetch", { url: target });
+      expect(String(fetched.json.error), target).toBe("Refused to fetch a URL that contains a secret or credential.");
+      expect(fetchCtx.prompts, target).toEqual([]);
+      for (const name of ["browser_open", "device_open_url", "web_fetch"]) {
+        expect(describeCall(name, { url: target }).detail, `${name} ${target}`).toBe(origin);
+      }
+    }
+
+    it("R4c-Q5: ordinary addresses with words that only contain a key prefix open without a card", async () => {
+      const { urlCarriesSecret } = await import("../runtime/agentTools.js");
+      for (const target of [
+        "http://localhost:3000/runs/task_test_1700000000000000",
+        "http://localhost:3000/reports/benchmark_test_20240115resultsSummary",
+        "http://localhost:3000/ci/fork_test_pullRequest12345678",
+        "http://localhost:3000/monitor/disk_live_usageStatsDashboard",
+        "http://localhost:3000/help/kiosk-admin-control-panel-settings",
+        "http://localhost:3000/boards/task-proj-management-overview-2024",
+        "https://www.asiapacificfoundation2024.org/",
+        "https://asiabusinessreview2024.com/news",
+      ]) {
+        expect(urlCarriesSecret(target), target).toBe(false);
+        const preview = previewContext({ online: true, egressNeedsApproval: false });
+        const opened = await runTool(preview.ctx, "browser_open", { url: target });
+        expect(opened.ok, `${target} ${String(opened.json.error)}`).toBe(true);
+        expect(preview.prompts, target).toEqual([]);
+        expect(preview.opened, target).toHaveLength(1);
+        const device = deviceContext({ egressNeedsApproval: false });
+        const onDevice = await runTool(device.ctx, "device_open_url", { deviceId: "sim-1", url: target });
+        expect(onDevice.ok, `${target} ${String(onDevice.json.error)}`).toBe(true);
+        expect(device.openedUrls, target).toEqual([target]);
+        expect(describeCall("browser_open", { url: target }).detail, target).toBe(target);
+      }
+    });
+
+    it("R4c-Q5: file paths with such words keep their activity label", async () => {
+      const { textCarriesSecret } = await import("../runtime/agentTools.js");
+      for (const file of [
+        "src/network_test_connectivityCheck.ts",
+        "runs/task_test_1700000000000000.json",
+        "reports/benchmark_test_20240115resultsSummary.md",
+        "ci/fork_test_pullRequest12345678.yml",
+        "monitor/disk_live_usageStatsDashboard.ts",
+        "help/kiosk-admin-control-panel-settings.md",
+        "boards/task-proj-management-overview-2024.md",
+      ]) {
+        const name = file.split("/").at(-1)!;
+        expect(textCarriesSecret(file), file).toBe(false);
+        expect(describeCall("workspace_read_file", { path: file }), file).toEqual({ label: `Reading ${name}`, detail: file });
+        expect(describeCall("workspace_edit_file", { path: file }), file).toEqual({ label: `Editing ${name}`, detail: file });
+      }
+    });
+
+    it("R4c-Q5: a key after a non-letter, or glued for the distinctive prefixes, is still refused", async () => {
+      const live = `sk_live_${"a1B2c3D4e5".repeat(2)}`;
+      const anthropic = `sk-ant-api03-${"Zx9Yw8Vu7Ts6Rq5Po4Nm3Lk2"}`;
+      for (const target of [
+        `http://localhost:3000/files/${live}`,
+        `http://localhost:3000/?k=${anthropic}`,
+        `http://localhost:3000/?k=_rk_test_${"a1B2c3D4e5".repeat(2)}`,
+        `http://localhost:3000/?k=%5F${live}`,
+        `http://localhost:3000/?k=xghp_${tail}`,
+        `http://localhost:3000/?k=AKIAIOSFODNN7EXAMPLE_x`,
+        "https://x-akiaiosfodnn7example.evil.example/",
+      ]) {
+        await expectRefused(target, target.startsWith("https://x-") ? "https:" : "http://localhost:3000");
+      }
+    });
+
+    it("R4c-Q6: an encoded tab inside an escape is dropped and the escape decoded again", async () => {
+      const { textCarriesSecret } = await import("../runtime/agentTools.js");
+      for (const hidden of [`ghp%5%09F${tail}`, `ghp%5%0AF${tail}`, `ghp%5%0D%0AF${tail}`, `ghp%5%2509F${tail}`]) {
+        expect(textCarriesSecret(hidden), hidden).toBe(true);
+        for (const target of [
+          `http://localhost:3000/files/${hidden}`,
+          `http://localhost:3000/#t=${hidden}`,
+          `http://localhost:3000/?k=${hidden}`,
+        ]) {
+          await expectRefused(target, "http://localhost:3000");
+        }
+        expect(describeCall("workspace_read_file", { path: `notes/${hidden}.txt` }), hidden).toEqual({ label: "Reading a file" });
+      }
+      // Broken escapes and long inputs never throw.
+      for (const text of ["%5%09", "%%09%", "%E0%09%A4", "%5%09F".repeat(20_000), `${"%25".repeat(5_000)}%09`]) {
+        expect(() => textCarriesSecret(text)).not.toThrow();
+      }
+    });
+
+    it("R4c-Q6: an AWS key id that is a whole app link scheme is never shown", () => {
+      for (const url of ["AKIAIOSFODNN7EXAMPLE://open", "AKIAIOSFODNN7EXAMPLE://open/path?x=1", "x-AKIAIOSFODNN7EXAMPLE://open"]) {
+        for (const name of ["device_open_url", "browser_open", "web_fetch"]) {
+          expect(describeCall(name, { url }).detail, `${name} ${url}`).toBeUndefined();
+        }
+      }
+      // A clean scheme, and one where the letters are only part of a longer word, still show.
+      expect(describeCall("device_open_url", { url: "myapp://open" }).detail).toBe("myapp://open");
+      expect(describeCall("device_open_url", { url: "asiapacificfoundation2024app://open" }).detail)
+        .toBe("asiapacificfoundation2024app://open");
+    });
   });
 });

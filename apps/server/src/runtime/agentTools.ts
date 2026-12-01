@@ -36,7 +36,7 @@ import type { MessageSearchHit, MessageWindow } from "../storage/database.js";
 import {
   isMemoryCategory, MEMORY_LIMITS, MemoryValidationError, normalizeMemoryContent, validateMemoryContent,
 } from "./memoryGuard.js";
-import { containsRedactionMarker, dropTrailingPartialToken, redactSecrets, truncateRedacted } from "./secretRedactor.js";
+import { containsRedactionMarker, dropTrailingPartialToken, dropUnfinishedLine, redactSecrets, truncateRedacted } from "./secretRedactor.js";
 import { publicAddress } from "./browserPreview.js";
 import {
   autoAllowedPathArguments, BLOCKED_WORDS, classifyCheckKind, isAutoAllowedReadOnlyCommand,
@@ -1767,19 +1767,51 @@ function commandStreamText(pieces: readonly CommandOutputPiece[], stream: Comman
 }
 
 /**
+ * Colour and terminal codes: CSI (`ESC [ ... final byte`) and OSC (`ESC ] ...` ended by BEL or
+ * `ESC \`). An OSC never spans a line break here, so removing codes keeps every "\n".
+ */
+const ANSI_ESCAPE = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)/g;
+
+/** Removes colour and terminal codes, so a key with colour codes inside it still matches its pattern. */
+function stripAnsi(text: string): string {
+  return text.includes("\x1b") ? text.replace(ANSI_ESCAPE, "") : text;
+}
+
+/**
+ * The pieces each stream wrote before its cut point (its length in characters when the run decided
+ * to cut). A piece that crosses the cut point is cut there. Without a cut point, all of them.
+ */
+function piecesBeforeCut(
+  pieces: readonly CommandOutputPiece[],
+  cutAt: Record<CommandStream, number> | null,
+): readonly CommandOutputPiece[] {
+  if (!cutAt) return pieces;
+  const seen: Record<CommandStream, number> = { stdout: 0, stderr: 0 };
+  const kept: CommandOutputPiece[] = [];
+  for (const piece of pieces) {
+    const room = cutAt[piece.stream] - seen[piece.stream];
+    seen[piece.stream] += piece.text.length;
+    if (room <= 0) continue;
+    kept.push(room >= piece.text.length ? piece : { stream: piece.stream, text: piece.text.slice(0, room) });
+  }
+  return kept;
+}
+
+/**
  * Both streams in arrival order, built only from each stream's own redacted text, so the combined
  * output never holds anything that redacting one stream removed. A key or header split by the other
  * stream's output is redacted within its own stream first. When `trim` says a stream may have been
- * cut off, its last word is dropped before redacting. Each line break a piece wrote brings in that
- * stream's next redacted line, up to the line breaks its kept text has. Each stream's unfinished last
- * line comes at the end, in the order the streams last wrote, on a line of its own, so words from the
- * two streams never run together.
+ * cut off, its unfinished last line is dropped before redacting (see dropUnfinishedLine). Each line
+ * break a piece wrote brings in that stream's next redacted line, up to the line breaks its kept text
+ * has. Each stream's unfinished last line that is kept comes at the end, in the order the streams
+ * last wrote, on a line of its own, so words from the two streams never run together.
  */
 function combinedCommandOutput(pieces: readonly CommandOutputPiece[], trim: Record<CommandStream, boolean>): string {
   const streams = {} as Record<CommandStream, { lines: string[]; breaks: number; used: number; lastAt: number }>;
   for (const stream of ["stdout", "stderr"] as const) {
-    const text = commandStreamText(pieces, stream);
-    const safe = trim[stream] ? dropTrailingPartialToken(text) : text;
+    // Colour codes are removed first; they never hold a line break, so the lines still line up.
+    const text = stripAnsi(commandStreamText(pieces, stream));
+    const safe = trim[stream] ? dropUnfinishedLine(text) : text;
     // Line breaks are kept, so the redacted lines line up with the line breaks the stream wrote.
     const lines = redactSecrets(safe, { keepLineBreaks: true }).text.split("\n");
     streams[stream] = { lines, breaks: safe.split("\n").length - 1, used: 0, lastAt: -1 };
@@ -1837,7 +1869,18 @@ export function runWorkspaceCommand(
     let settled = false;
     let reaping: Promise<void> | undefined;
     let pipesHeld = false;
+    // Something the shell started was still in its group when the shell exited, so the cleanup
+    // stopped it and it may have been mid-write.
+    let leftInGroup = false;
     let drain: NodeJS.Timeout | undefined;
+    // Characters each stream has written so far, and those counts at the moment the run decided to
+    // cut the output (stop, timeout, output limit, cleanup after the shell exited, a signal, the
+    // drain). Text written after that point, such as a TERM trap that ends the cut line, is not shown.
+    const written: Record<CommandStream, number> = { stdout: 0, stderr: 0 };
+    let cutAt: Record<CommandStream, number> | null = null;
+    const markCut = () => {
+      cutAt ??= { ...written };
+    };
 
     /**
      * Stops the whole group and resolves only when it is confirmed gone (kill(-pid, 0) reports
@@ -1870,6 +1913,8 @@ export function runWorkspaceCommand(
       return reaping;
     };
     const terminate = (why: "timeout" | "stopped" | "output") => {
+      // Marked before the group is signalled, so nothing it writes in reply counts.
+      markCut();
       reason ??= why;
       void reap();
     };
@@ -1886,7 +1931,10 @@ export function runWorkspaceCommand(
       const kept = chunk.byteLength > room ? chunk.subarray(0, room) : chunk;
       outputBytes += kept.byteLength;
       const text = decoders[stream].decode(kept, { stream: true });
-      if (text) pieces.push({ stream, text });
+      if (text) {
+        pieces.push({ stream, text });
+        written[stream] += text.length;
+      }
       if (kept !== chunk) onCut();
       if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) terminate("output");
     };
@@ -1898,12 +1946,13 @@ export function runWorkspaceCommand(
     const onAbort = () => terminate("stopped");
     signal?.addEventListener("abort", onAbort, { once: true });
 
-    // Progress carries only redacted text. The last word of each stream may still be arriving, even
-    // when the other stream wrote after it, so both streams are treated as cut off: half a key would
-    // not match its pattern.
+    // Progress carries only redacted text. The last line of each stream may still be arriving, even
+    // when the other stream wrote after it, so both streams are treated as cut off and their
+    // unfinished lines are left out: half a key would not match its pattern. After a cut, text
+    // written past the cut point is left out too.
     const progressTimer = options.onProgress
       ? setInterval(() => {
-        const sofar = combinedCommandOutput(pieces, { stdout: true, stderr: true });
+        const sofar = combinedCommandOutput(piecesBeforeCut(pieces, cutAt), { stdout: true, stderr: true });
         const tail = tailChars(redactSecrets(sofar).text, COMMAND_PROGRESS_TAIL_CHARS);
         safeNotify(options.onProgress, { elapsedMs: Date.now() - startedAt, ...(tail ? { tail } : {}) });
       }, Math.max(10, options.progressIntervalMs ?? COMMAND_PROGRESS_INTERVAL_MS))
@@ -1919,31 +1968,38 @@ export function runWorkspaceCommand(
       if (progressTimer) clearInterval(progressTimer);
       signal?.removeEventListener("abort", onAbort);
       runningCommands.delete(stopForShutdown);
+      // A shell killed by a signal may have ended mid-write (also marked on exit, but close can come first).
+      if (child.signalCode !== null) markCut();
       await reap();
       const note = reason === "timeout"
         ? `\n[Stopped after ${Math.round(timeoutMs / 1000)}s timeout]`
         : reason === "stopped" ? "\n[Stopped]" : reason === "output" ? "\n[Output limit reached; command stopped]" : "";
-      // Drop any trailing token split at the 256 KiB capture cap, or by stopping the command, before
-      // redacting, so a truncated credential (e.g. `postgres://user:pass` cut before `@`) can never
-      // pass through unredacted.
+      // Drop the unfinished last line of a stream split at the 256 KiB capture cap, or by stopping
+      // the command, before redacting, so a truncated credential (e.g. `postgres://user:pass` cut
+      // before `@`, or a password with a `;` in it) can never pass through unredacted.
       for (const stream of ["stdout", "stderr"] as const) {
         const rest = decoders[stream].decode();
         if (rest) pieces.push({ stream, text: rest });
       }
-      const rawOut = commandStreamText(pieces, "stdout");
-      const rawErr = commandStreamText(pieces, "stderr");
-      // A command stopped for any reason, or whose held pipes were closed, may end mid-word.
-      const cutShort = pipesHeld || reason !== null;
+      // A command stopped for any reason, killed by a signal, whose held pipes were closed, or that
+      // left something running in its group when the shell exited, may end mid-word. Each stream is
+      // first cut back to where it was when the cut was decided.
+      const cutShort = cutAt !== null;
+      const kept = piecesBeforeCut(pieces, cutAt);
+      const rawOut = stripAnsi(commandStreamText(kept, "stdout"));
+      const rawErr = stripAnsi(commandStreamText(kept, "stderr"));
       const trim: Record<CommandStream, boolean> = { stdout: stdoutCut || cutShort, stderr: stderrCut || cutShort };
-      const safeOut = trim.stdout ? dropTrailingPartialToken(rawOut) : rawOut;
-      const safeErr = trim.stderr ? dropTrailingPartialToken(rawErr) : rawErr;
+      const safeOut = trim.stdout ? dropUnfinishedLine(rawOut) : rawOut;
+      const safeErr = trim.stderr ? dropUnfinishedLine(rawErr) : rawErr;
+      // A note starts on a new line; text that already ends with a line break does not get a blank one.
+      const append = (text: string, more: string) => (text.endsWith("\n") && more.startsWith("\n") ? text + more.slice(1) : text + more);
       const out = redactSecrets(safeOut);
-      const err = redactSecrets(`${safeErr}${extraError}`);
-      // The combined text is built from each stream's redacted text, with each cut-off word already
+      const err = redactSecrets(append(safeErr, extraError));
+      // The combined text is built from each stream's redacted text, with each cut-off line already
       // removed, so a fragment or a key split by the other stream's output never shows. The second
       // pass below also covers the error text added after it.
-      const safeCombined = combinedCommandOutput(pieces, trim);
-      const output = redactSecrets(`${safeCombined}${extraError}`).text;
+      const safeCombined = combinedCommandOutput(kept, trim);
+      const output = redactSecrets(append(safeCombined, extraError)).text;
       const secretsRedacted = out.redactedCount + err.redactedCount;
       const outcome: CommandOutcome = spawnFailed
         ? "spawn_error"
@@ -1955,7 +2011,7 @@ export function runWorkspaceCommand(
         // A command that did not finish by itself never reports 0, even if the shell exited cleanly.
         exitCode: outcome === "exit_ok" ? 0 : spawnFailed ? 127 : exitCode || 1,
         stdout: out.text.slice(0, 8_000),
-        stderr: `${err.text}${note}`.slice(-4_000),
+        stderr: append(err.text, note).slice(-4_000),
         ...(secretsRedacted ? { secretsRedacted } : {}),
         outcome,
         processExitCode: spawnFailed || reason ? null : exitCode,
@@ -1966,18 +2022,27 @@ export function runWorkspaceCommand(
     child.once("error", (error) => void finish(null, error.message, true));
     // When the shell exits, anything it left running in its group is stopped too, so nothing it
     // started outlives the tool call and the pipes close.
-    child.once("exit", () => {
+    child.once("exit", (_code, exitSignal) => {
       // The shell ended by itself, so its exit code is the result and the deadline no longer
       // applies. It is cleared before the cleanup below, which can run past the deadline when
       // something left in the group ignores SIGTERM. The grace period and the drain bound the wait.
       if (!reason) clearTimeout(timer);
       void (async () => {
+        // One turn of the event loop first, so what the shell wrote just before it exited is read.
+        await new Promise((resolve) => setImmediate(resolve));
+        // Checked before the cleanup stops it: something still in the group may have been mid-write
+        // (a background job half way through a key), and so may a shell killed by a signal. The
+        // output is cut here, so a TERM trap that prints in reply never finishes the cut line. This
+        // does not change the outcome or the exit code.
+        if (!windows && child.pid !== undefined && processGroupAlive(child.pid)) leftInGroup = true;
+        if (leftInGroup || exitSignal !== null) markCut();
         if (!windows) await reap();
         if (settled) return;
         // Whatever still holds the pipes left the group (setsid, a daemon) and cannot be stopped
         // from here. Keep what arrived, then stop waiting so the run can end.
         drain = setTimeout(() => {
           if (settled) return;
+          markCut();
           pipesHeld = true;
           child.stdout?.destroy();
           child.stderr?.destroy();
@@ -2144,27 +2209,86 @@ export function percentDecodeTolerant(text: string): string {
   return text.includes("%") ? text.replace(/(?:%[0-9A-Fa-f]{2})+/g, decodePercentRun) : text;
 }
 
-/** The text as written plus up to three rounds of percent-decoding, stopping when nothing changes. */
-function percentDecodedForms(text: string): string[] {
-  const forms = [text];
-  for (let round = 0; round < 3; round++) {
-    const next = percentDecodeTolerant(forms[forms.length - 1]!);
-    if (next === forms[forms.length - 1]) break;
-    forms.push(next);
-  }
-  return forms;
-}
+/** Most rounds of percent-decoding the secret checks try. Text encoded more often than this is left as it is. */
+const MAX_PERCENT_DECODE_ROUNDS = 10;
 
-const carriesSecret = (text: string): boolean => percentDecodedForms(text).some((form) => redactSecrets(form).redactedCount > 0);
+/** The text without ASCII tabs, carriage returns and line feeds, which a browser drops from an address. */
+const withoutTabsAndBreaks = (text: string): string => text.replace(/[\t\r\n]/g, "");
 
 /**
- * True when an address carries a detected secret or a credential: as written, as the browser will
- * load it (parsing drops tabs and line breaks), percent-decoded up to three times, in any search
- * param name or value (where `+` reads as a space), in the decoded path, hash or user name, or as
- * any password at all (`http://user:pass@host`).
+ * Every form the secret checks look at: the text as written and without tabs and line breaks,
+ * each percent-decoded again and again until it stops changing (at most 10 rounds), and every
+ * decoded form without tabs and line breaks too. A third chain drops tabs and line breaks before
+ * every round, so an encoded tab inside an escape (`%5%09F`) is dropped and the escape decoded
+ * on the next round. Each chain does at most 10 rounds.
+ */
+function percentDecodedForms(text: string): string[] {
+  const forms = new Set<string>();
+  const decodeChain = (start: string, step: (form: string) => string) => {
+    let current = start;
+    for (let round = 0; ; round++) {
+      forms.add(current);
+      forms.add(withoutTabsAndBreaks(current));
+      if (round === MAX_PERCENT_DECODE_ROUNDS) break;
+      const next = step(current);
+      if (next === current) break;
+      current = next;
+    }
+  };
+  const stripped = withoutTabsAndBreaks(text);
+  decodeChain(text, percentDecodeTolerant);
+  decodeChain(stripped, percentDecodeTolerant);
+  decodeChain(stripped, (form) => withoutTabsAndBreaks(percentDecodeTolerant(form)));
+  return [...forms];
+}
+
+/**
+ * Key prefixes distinctive enough to look for anywhere in a URL or a tool activity text, not only
+ * at a word boundary, so a key glued to other letters (`key_ghp_...`, `xghp_...`) is still found.
+ * Plain `sk-` stays with the word-boundary pattern: found anywhere it matches words such as
+ * `task-20231201-...`. The `sk-ant-`, `sk-proj-` style and `sk_live_` style prefixes also end
+ * ordinary words (`kiosk-admin-...`, `task_test_...`, `network_test_...`), so they count only
+ * after a character that is not a letter or digit. Tool output redaction does not use these.
+ */
+const GLUED_KEY_PATTERNS: readonly RegExp[] = [
+  /gh[pousr]_[A-Za-z0-9]{20,}/,
+  /github_pat_[A-Za-z0-9_]{20,}/,
+  /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,}/,
+  /(?<![A-Za-z0-9])sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
+  /xox[baprs]-[A-Za-z0-9-]{10,}/,
+  /AIza[0-9A-Za-z_-]{35}/,
+  /npm_[A-Za-z0-9]{36}/,
+  /(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/,
+  /(?:AKIA|ASIA)[0-9A-Z]{16}/,
+];
+
+/**
+ * An AWS key id in any case that is a whole DNS label (or a whole part of a scheme), bounded by
+ * the start, the end, `.` or `-`. The URL parser lowercases hosts and schemes on the way out.
+ * Longer words such as `asiapacificfoundation2024` do not count.
+ */
+const AWS_KEY_ID_LABEL = /(?:^|[.-])(?:akia|asia)[0-9a-z]{16}(?:$|[.-])/i;
+
+const formCarriesSecret = (form: string): boolean =>
+  GLUED_KEY_PATTERNS.some((pattern) => pattern.test(form)) || redactSecrets(form).redactedCount > 0;
+
+/**
+ * True when any text carries a detected secret: as written, without tabs and line breaks, or
+ * percent-decoded up to 10 times, found by the redactor or by a key prefix glued to other letters.
+ */
+export function textCarriesSecret(text: string): boolean {
+  return percentDecodedForms(text).some(formCarriesSecret);
+}
+
+/**
+ * True when an address carries a detected secret or a credential: anywhere textCarriesSecret finds
+ * one, as the browser will load it (parsing drops tabs and line breaks and lowercases the host), in
+ * any search param name or value (where `+` reads as a space), in the decoded path, hash or user
+ * name, as an AWS key id in any case that is a whole label of the host, or as any password at all
+ * (`http://user:pass@host`).
  */
 export function urlCarriesSecret(raw: string): boolean {
-  if (carriesSecret(raw)) return true;
+  if (textCarriesSecret(raw)) return true;
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -2172,11 +2296,12 @@ export function urlCarriesSecret(raw: string): boolean {
     return false;
   }
   if (parsed.password) return true;
-  if (carriesSecret(parsed.href)) return true;
+  if (AWS_KEY_ID_LABEL.test(parsed.hostname)) return true;
+  if (textCarriesSecret(parsed.href)) return true;
   for (const [name, value] of parsed.searchParams) {
-    if (carriesSecret(name) || carriesSecret(value)) return true;
+    if (textCarriesSecret(name) || textCarriesSecret(value)) return true;
   }
-  return [parsed.pathname, parsed.hash, parsed.username].some(carriesSecret);
+  return [parsed.pathname, parsed.hash, parsed.username].some(textCarriesSecret);
 }
 
 /** How long a tool activity detail may be. Short ones (commands, queries, links) stop at 80. */
@@ -2188,10 +2313,14 @@ function clipToolDetail(value: string, maxChars: number): string | undefined {
   return truncateRedacted(redactSecrets(value).text, maxChars).text || undefined;
 }
 
-/** The scheme and host of an address, or only the scheme when the host carries a secret too. */
+/**
+ * The scheme and host of an address, or only the scheme when the host carries a secret too.
+ * Nothing when the scheme is an AWS key id, which the parser has lowercased.
+ */
 function secretFreeOrigin(raw: string): string | undefined {
   try {
     const parsed = new URL(raw);
+    if (AWS_KEY_ID_LABEL.test(parsed.protocol.slice(0, -1))) return undefined;
     const candidates = parsed.host ? [`${parsed.protocol}//${parsed.host}`, parsed.protocol] : [parsed.protocol];
     return candidates.find((candidate) => candidate.length <= TOOL_DETAIL_SHORT_CHARS && !urlCarriesSecret(candidate));
   } catch {
@@ -2213,16 +2342,28 @@ function urlToolDetail(url: string): string | undefined {
  * A plain label for a tool call, such as "Reading app.ts" or "Running the tests". With the linked
  * folder's path, a write says "Creating" for a new file and "Editing" for an existing one.
  *
- * It is sent as tool activity before the tool runs and kept in the run record, so every detail is
- * redacted and then cut, and an address with a secret shows only its scheme and host.
+ * It is sent as tool activity before the tool runs and kept in the run record, so nothing shown
+ * may carry a secret in any form textCarriesSecret checks (encoded or glued to other letters too).
+ * An argument that carries one is left out: the label falls back to the tool's plain label, and
+ * the detail is dropped. An address with a secret shows only its scheme and host, or only its
+ * scheme, or nothing. Every other detail is redacted and then cut.
  */
 export function describeToolCall(
   call: ToolCallRecord,
   options: { workspacePath?: string | null } = {},
 ): { label: string; detail?: string } {
   const described = describeToolCallUnredacted(call, options);
-  const detail = described.detail === undefined ? undefined : clipToolDetail(described.detail, TOOL_DETAIL_MAX_CHARS);
-  return detail ? { label: described.label, detail } : { label: described.label };
+  // The arguments were checked one by one above. This checks the finished text again, which also
+  // covers details built from other values (device_tap, browser_resize).
+  let label = described.label;
+  if (textCarriesSecret(label)) {
+    const plain = describeToolCallUnredacted({ ...call, arguments: "{}" }, {}).label;
+    label = textCarriesSecret(plain) ? "Using a tool" : plain;
+  }
+  const raw = described.detail;
+  const clipped = raw === undefined || textCarriesSecret(raw) ? undefined : clipToolDetail(raw, TOOL_DETAIL_MAX_CHARS);
+  const detail = clipped && !textCarriesSecret(clipped) ? clipped : undefined;
+  return detail ? { label, detail } : { label };
 }
 
 function describeToolCallUnredacted(
@@ -2236,9 +2377,14 @@ function describeToolCallUnredacted(
     const value = args[key];
     return typeof value === "string" ? value.trim() : "";
   };
-  const short = (value: string) => clipToolDetail(value, TOOL_DETAIL_SHORT_CHARS);
+  // What a label or detail shows. An argument that carries a secret in any form is left out.
+  const shown = (key: string) => {
+    const value = str(key);
+    return value && !textCarriesSecret(value) ? value : "";
+  };
+  const short = (value: string) => (value && !textCarriesSecret(value) ? clipToolDetail(value, TOOL_DETAIL_SHORT_CHARS) : undefined);
   const fileName = (rel: string) => cleanPurpose(rel.split(/[\\/]/).filter(Boolean).at(-1) ?? "", 60);
-  const path = str("path");
+  const path = shown("path");
   switch (call.name) {
     case "generate_image":
       return { label: "Making an image", detail: short(str("prompt")) };
@@ -2253,7 +2399,7 @@ function describeToolCallUnredacted(
     case "workspace_read_file":
       return { label: path ? `Reading ${fileName(path)}` : "Reading a file", detail: path || undefined };
     case "workspace_search": {
-      const query = cleanPurpose(str("query"), 60);
+      const query = cleanPurpose(shown("query"), 60);
       return { label: query ? `Searching for "${query}"` : "Searching the folder", detail: short(path) };
     }
     case "workspace_edit_file":
@@ -2264,7 +2410,7 @@ function describeToolCallUnredacted(
       return { label: `${exists === null ? "Writing" : exists ? "Editing" : "Creating"} ${fileName(path)}`, detail: path };
     }
     case "workspace_run_command":
-      return { label: cleanPurpose(str("purpose"), 80) || "Running a command", detail: short(str("command")) };
+      return { label: cleanPurpose(shown("purpose"), 80) || "Running a command", detail: short(str("command")) };
     case "read_output":
       return { label: "Reading more output" };
     case "browser_open":
@@ -2313,7 +2459,7 @@ function describeToolCallUnredacted(
     case "ask_user":
       return { label: "Asking you", detail: short(str("question")) };
     default:
-      return { label: cleanPurpose(call.name, 80) || "Using a tool" };
+      return { label: (!textCarriesSecret(call.name) && cleanPurpose(call.name, 80)) || "Using a tool" };
   }
 }
 
@@ -2349,17 +2495,351 @@ export function isOneTimeApproval(prompt: Pick<ApprovalPrompt, "toolName" | "hig
   return !(typeof prompt.grantKey === "string" && SESSION_GRANTABLE_GRANT_KEYS.has(prompt.grantKey));
 }
 
+/** Longest command that may be offered "Always allow in this folder". */
+const ALWAYS_ALLOW_MAX_CHARS = 300;
+
+/** A word "Always allow" accepts: letters, digits and `_ . / : @ % + = , -`, nothing the shell reads. */
+const ALWAYS_ALLOW_WORD = /^[A-Za-z0-9_./:@%+=,-]+$/;
+
+/** A word that sets a variable in any form: `NODE_OPTIONS=x`, `X+=1`, `SHELL:=x`, `X::=x`, `X?=x`, `X!=x`. */
+const VARIABLE_ASSIGNMENT_WORD = /^[A-Za-z_][A-Za-z0-9_]*(?:\+|::?|\?|!)?=/;
+
 /**
- * Whether a command may be offered "Always allow in this folder". The grant is for exact text, so
- * text whose meaning depends on the shell (variables, substitution, escapes, quotes, braces, globs),
- * inline git config (an alias or pager can run anything), git --exec-path (runs git's programs from
- * another folder) or a leading NAME=value never qualifies. Refusing quotes means the checks below
- * always see the words the shell will run.
+ * Whether a word names a place outside this folder: an absolute path or a `..` path part, as the
+ * whole word, after `=`, `,` or `:`, or attached to a short option (`-C/tmp`, `-C../x`).
+ */
+function namesOutsideFolder(word: string): boolean {
+  const value = word.replace(/^-[A-Za-z]+(?=[/.@+])/, "");
+  // A leading `@` reads arguments from a file (`pytest @../args.txt`); a leading `+` is a git refspec.
+  return value.split(/[=,:]/).map((part) => part.replace(/^[@+]+/, ""))
+    .some((part) => part.startsWith("/") || part.split("/").includes(".."));
+}
+
+/**
+ * Folders that hold other people's code: installed packages and Python environments. Their
+ * programs include runners such as cross-env, pip and versioned interpreters, so a script there
+ * is not a project check.
+ */
+const DEPENDENCY_FOLDERS: ReadonlySet<string> = new Set([
+  "node_modules", ".venv", "venv", ".tox", ".nox", "site-packages", "vendor", ".bundle", "bower_components",
+  "jspm_packages", "pods", "carthage", ".pnpm-store", ".yarn",
+]);
+
+/** Whether a word names a path through one of the dependency folders, in any case. */
+const namesDependencyFolder = (word: string): boolean =>
+  word.split(/[=,:]/).some((part) => part.split("/").some((piece) => DEPENDENCY_FOLDERS.has(piece.replace(/^[@+]+/, "").toLowerCase())));
+
+/**
+ * Command words that are never offered "Always allow": shell keywords, programs that run another
+ * command, and shell builtins that set variables, aliases or functions or change which program a
+ * name runs (`printf -v PATH`, `hash -p`). Compared in lower case, because the Mac file system
+ * finds `ENV` as `env`. A folder script with one of these names is refused too.
+ */
+const ALWAYS_ALLOW_REFUSED_COMMANDS: ReadonlySet<string> = new Set([
+  "env", "export", "alias", "unalias", "time", "xargs", "exec", "eval", "command", "builtin", "nohup", "sudo", "doas", "su",
+  "sh", "bash", "zsh", "fish", "dash", "ksh", "source", ".", "function", "if", "then", "else", "elif", "fi", "for", "while",
+  "until", "do", "done", "case", "esac", "select", "in", "coproc", "set", "unset", "declare", "typeset", "local", "readonly",
+  "trap", "nice", "ionice", "timeout", "watch", "strace", "chroot", "printf", "read", "getopts", "mapfile", "readarray",
+  "hash", "enable", "fc", "let", "shopt",
+  "caffeinate", "arch", "script", "perl", "ruby", "node", "php", "compgen", "man", "kill", "npx", "bunx", "pnpx", "open",
+  "osascript",
+  // Installers and runners that also turn up as scripts in a folder.
+  "pip", "pipx", "pypy", "uvx", "conda", "mamba", "virtualenv", "tsx", "ts-node", "cross-env", "dotenv", "env-cmd", "nodemon",
+  "concurrently", "npm-run-all", "run-s", "run-p", "zx", "corepack", "mise", "asdf", "direnv",
+]);
+
+/**
+ * Options that load code or settings from elsewhere or run another program, named without their
+ * dashes, so `-exec` and `--exec` match alike. Refused for every program, with or without a
+ * value. The last three are extra: go vet runs `-vettool`, pytest deletes the `--basetemp`
+ * folder, pylint runs `--init-hook` code.
+ */
+const REFUSED_OPTION_NAMES: readonly string[] = [
+  "node-options", "script-shell", "userconfig", "globalconfig", "require", "import", "loader", "experimental-loader",
+  "upload-pack", "receive-pack", "exec", "toolexec", "extcmd", "eval", "vettool", "basetemp", "init-hook",
+];
+
+/** The name of an option word without its dashes or value, in lower case with `_` read as `-`. */
+const optionName = (word: string): string => word.replace(/^-+/, "").split("=")[0]!.toLowerCase().replace(/_/g, "-");
+
+/** Whether an option word's name, or a part of it after a `.` (`--config.node-options`), starts with one of `names`. */
+function optionStartsWith(word: string, names: readonly string[]): boolean {
+  if (!word.startsWith("-")) return false;
+  const name = optionName(word);
+  const parts = [name, ...name.split(".").slice(1)];
+  return parts.some((part) => names.some((option) => part.startsWith(option)));
+}
+
+/**
+ * Whether a long option word shortens one of `names` (`--upload` for `--upload-pack`). git, npm,
+ * make and Python's argparse accept a shortened long option, so their rules check this too.
+ */
+function optionShortens(word: string, names: readonly string[]): boolean {
+  if (!word.startsWith("--")) return false;
+  const name = optionName(word);
+  return name.length > 0 && names.some((option) => option.startsWith(name));
+}
+
+/** An option word that names one of `names` in full, with a value, or shortened. */
+const optionIn = (word: string, names: readonly string[]): boolean => optionStartsWith(word, names) || optionShortens(word, names);
+
+/** A word any part of an "Always allow" command may hold: plain, sets no variable, stays in this folder, loads nothing else. */
+const isAlwaysAllowWord = (word: string): boolean =>
+  ALWAYS_ALLOW_WORD.test(word) && !VARIABLE_ASSIGNMENT_WORD.test(word) && !namesOutsideFolder(word) &&
+  !optionStartsWith(word, REFUSED_OPTION_NAMES);
+
+/** The last part of a path, in lower case: `/usr/bin/env` and `ENV` both give `env`. */
+const commandName = (word: string): string => word.slice(word.lastIndexOf("/") + 1).toLowerCase();
+
+/** A program name without a version at its end: `python3.12` gives `python`, `pip3` gives `pip`. */
+const unversioned = (name: string): string => name.replace(/(?<=[a-z])[0-9][0-9.]*$/, "");
+
+/** A script in this folder: a relative path, with no `..` part and not in a dependency folder. */
+function isFolderScript(word: string): boolean {
+  if (!word.includes("/") || word.startsWith("/") || word.startsWith("~")) return false;
+  return !word.split("/").includes("..") && !namesDependencyFolder(word);
+}
+
+/** The rule for one program's arguments. `nested` is true inside `uv run` or `poetry run`. */
+type CheckRule = (args: readonly string[], nested: boolean) => boolean;
+
+const NO_VALUE_OPTIONS: ReadonlySet<string> = new Set();
+
+/** Index of the first word that does not start with `-`, skipping the value word of `valueOptions`; -1 if none. */
+function operandIndex(args: readonly string[], valueOptions: ReadonlySet<string> = NO_VALUE_OPTIONS): number {
+  for (let i = 0; i < args.length; i++) {
+    if (!args[i]!.startsWith("-")) return i;
+    if (valueOptions.has(args[i]!)) i++;
+  }
+  return -1;
+}
+
+/** The subcommand (first word that is not an option) is one of `names`. */
+function subcommandIn(names: readonly string[], valueOptions?: ReadonlySet<string>): CheckRule {
+  const allowed = new Set(names);
+  return (args) => allowed.has(args[operandIndex(args, valueOptions)] ?? "");
+}
+
+const anyArguments: CheckRule = () => true;
+
+const PACKAGE_MANAGER_VALUE_OPTIONS: ReadonlySet<string> = new Set(["--filter", "-F", "--workspace", "-w", "--prefix", "--dir", "-C"]);
+const PACKAGE_MANAGER_CHECKS = ["test", "t", "build", "lint", "typecheck", "check", "format", "fmt", "dev", "start"];
+
+/** npm settings that load code or run a program, which npm also takes shortened (`--node-opt`). */
+const PACKAGE_MANAGER_REFUSED_SETTINGS = ["node-options", "script-shell", "userconfig", "globalconfig"];
+
+/** Flags a package manager may take in an "Always allow" command. Any other option is refused before `--`. */
+const PACKAGE_MANAGER_FLAGS: ReadonlySet<string> = new Set([
+  "-r", "--recursive", "-s", "--silent", "--if-present", "--parallel", "--stream", "--workspaces", "--include-workspace-root",
+  "--frozen-lockfile", "--immutable", "--prefer-offline", "--offline", "--no-audit", "--no-fund", "--ignore-scripts", "--bail",
+  "--no-bail",
+]);
+
+/**
+ * Whether every option before `--` is a known flag, or a known option with its value (`--filter web`,
+ * `--filter=web`). npm reads most settings as an option that takes the next word, so an unknown
+ * option could swallow the check name and leave another subcommand in its place
+ * (`npm --cache test exec ...`). Words after `--` go to the project's script.
+ */
+function packageManagerOptionsKnown(args: readonly string[]): boolean {
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!;
+    if (word === "--") return true;
+    if (!word.startsWith("-") || PACKAGE_MANAGER_FLAGS.has(word)) continue;
+    if (!PACKAGE_MANAGER_VALUE_OPTIONS.has(word.split("=")[0]!)) return false;
+    if (word.includes("=")) continue;
+    const value = args[i + 1];
+    if (value === undefined || value.startsWith("-")) return false;
+    i++;
+  }
+  return true;
+}
+
+/**
+ * npm, pnpm, yarn, bun: a check script, `run <script>`, or a plain install. Never exec, dlx, add
+ * or publish, and never a shortened setting that loads code. npm and pnpm `run` only runs scripts.
+ * yarn and bun `run` also runs a program from node_modules or PATH (`bun run rm -rf src`), and an
+ * option can take the next word as its value (`bun run --cwd test rm`), so for them (`scriptsOnly`
+ * false) the subcommand must be the first word and `run` must be followed at once by a check name.
+ * The options the package manager reads itself must be known ones: npm reads every option before
+ * `--`; pnpm, yarn and bun pass options after the script name on to the script.
+ */
+const packageManagerRule = (manager: "npm" | "pnpm" | "yarn" | "bun"): CheckRule => (args) => {
+  const scriptsOnly = manager === "npm" || manager === "pnpm";
+  if (args.some((word) => optionShortens(word, PACKAGE_MANAGER_REFUSED_SETTINGS))) return false;
+  const at = scriptsOnly ? operandIndex(args, PACKAGE_MANAGER_VALUE_OPTIONS) : 0;
+  const subcommand = args[at] ?? "";
+  const rest = args.slice(at + 1);
+  /** The options before the script at `scriptAt` (every option for npm) are known ones. */
+  const ownOptionsKnown = (scriptAt: number) => packageManagerOptionsKnown(manager === "npm" ? args : args.slice(0, scriptAt));
+  if (PACKAGE_MANAGER_CHECKS.includes(subcommand)) return ownOptionsKnown(at);
+  if (!scriptsOnly && subcommand === "run") return PACKAGE_MANAGER_CHECKS.includes(rest[0] ?? "") && ownOptionsKnown(at + 1);
+  if (scriptsOnly && (subcommand === "run" || subcommand === "run-script")) {
+    const scriptAt = operandIndex(rest, PACKAGE_MANAGER_VALUE_OPTIONS);
+    const script = rest[scriptAt];
+    return script !== undefined && !script.includes("/") && ownOptionsKnown(at + 1 + scriptAt);
+  }
+  if (["install", "i", "ci"].includes(subcommand)) return rest.every((word) => word.startsWith("-")) && packageManagerOptionsKnown(args);
+  return false;
+};
+
+/** git: everyday read and commit commands, without options that load settings, run programs or write elsewhere. */
+const GIT_REFUSED_LONG_OPTIONS = [
+  "bare", "git-dir", "work-tree", "config-env", "exec-path", "ext-diff", "output", "open-files-in-pager", "upload-pack",
+  "receive-pack", "exec",
+];
+const GIT_SUBCOMMANDS = [
+  "status", "diff", "log", "show", "add", "commit", "stash", "fetch", "pull", "branch", "switch", "rev-parse", "ls-files", "blame", "grep",
+];
+
+/**
+ * Forms of those git commands that throw work away, which the risk check does not flag: dropping
+ * stashes, deleting, moving or forcing a branch, and a switch that discards changes or resets a branch.
+ */
+function isDestructiveGitForm(subcommand: string, rest: readonly string[]): boolean {
+  if (subcommand === "stash") return ["drop", "clear"].includes(rest[operandIndex(rest)] ?? "");
+  if (subcommand === "branch") {
+    return rest.some((word) => /^-[^-]*[dDmMfC]/.test(word) || optionIn(word, ["delete", "move", "force", "copy"]));
+  }
+  if (subcommand === "switch") {
+    return rest.some((word) => /^-[^-]*[fC]/.test(word) || optionIn(word, ["force", "discard-changes"]));
+  }
+  // A forced fetch or pull (`-f`, `--force`, or a `+src:dst` refspec) can move a branch off its commits.
+  if (subcommand === "fetch" || subcommand === "pull") {
+    return rest.some((word) => word.startsWith("+") || /^-[^-]*f/.test(word) || optionIn(word, ["force"]));
+  }
+  return false;
+}
+
+/** The only options git may take before its subcommand: the folder to run in, and pager or lock settings. */
+const GIT_LEADING_FLAGS: ReadonlySet<string> = new Set(["--no-pager", "-P", "--no-optional-locks"]);
+
+const gitRule: CheckRule = (args) => {
+  // -c sets config, -O (also in a group such as -rO) opens a pager program. Both are case-sensitive.
+  if (args.some((word) => /^-c/.test(word) || /^-[^-]*O/.test(word) || optionIn(word, GIT_REFUSED_LONG_OPTIONS))) return false;
+  const at = operandIndex(args, new Set(["-C"]));
+  for (let i = 0; i < at; i++) {
+    if (args[i] === "-C") i++;
+    else if (!GIT_LEADING_FLAGS.has(args[i]!)) return false;
+  }
+  const subcommand = args[at] ?? "";
+  return GIT_SUBCOMMANDS.includes(subcommand) && !isDestructiveGitForm(subcommand, args.slice(at + 1));
+};
+
+/** make, without another makefile (`-f`), `--eval` (`-E`) or a variable set on the command line (`V=1`, `a.b=x`). */
+const makeRule: CheckRule = (args) => args.every((word) => word.startsWith("-")
+  ? !/^-[^-]*[fE]/.test(word) && !optionIn(word, ["file", "makefile", "eval"])
+  : !word.includes("="));
+
+/** cargo: a check subcommand, never `--config` or `-Z`. */
+const cargoSubcommand = subcommandIn(["test", "build", "check", "clippy", "fmt"]);
+const cargoRule: CheckRule = (args, nested) =>
+  cargoSubcommand(args, nested) && !args.some((word) => /^-[^-]*Z/.test(word) || optionIn(word, ["config"]));
+
+/** MSBuild switches that set properties, by name without dashes or value, in lower case. */
+const DOTNET_PROPERTY_SWITCHES = ["p", "property", "rp", "restoreproperty"];
+const dotnetSubcommand = subcommandIn(["test", "build", "format"]);
+
+/**
+ * dotnet: test, build or format, without an MSBuild property. A property can make a build run any
+ * command (`-p:PreBuildEvent=...`, also `-P:`, `--property:`, `-rp:`), and options that dotnet
+ * passes on as properties take a second one after a comma (`-c Debug,PreBuildEvent=...`), so no
+ * word may hold `=`. A response file (`@x.rsp`) can hold a property too.
+ */
+const dotnetRule: CheckRule = (args, nested) => dotnetSubcommand(args, nested) && !args.some((word) =>
+  word.includes("=") || word.startsWith("@") ||
+  (word.startsWith("-") && DOTNET_PROPERTY_SWITCHES.includes(word.replace(/^-+/, "").split(":")[0]!.toLowerCase())));
+
+/** A Python tool that reads options with argparse, which also takes them shortened (`--basete` for `--basetemp`). */
+const argparseRule = (refused: readonly string[]): CheckRule => (args) => !args.some((word) => optionShortens(word, refused));
+
+/** mvn: only lifecycle phases, so no plugin goal such as `exec:exec`. */
+const MAVEN_PHASES = ["validate", "compile", "test", "package", "verify", "install", "clean"];
+const mavenRule: CheckRule = (args) => args.every((word) => word.startsWith("-") || MAVEN_PHASES.includes(word));
+
+/** python, python3: only `-m` with a test, lint or format module, whose own rule then applies. */
+const PYTHON_CHECK_MODULES = ["pytest", "unittest", "mypy", "ruff", "black", "flake8", "pylint", "isort", "compileall"];
+const pythonRule: CheckRule = (args, nested) => args[0] === "-m" && PYTHON_CHECK_MODULES.includes(args[1] ?? "") &&
+  (CHECK_PROGRAM_RULES.get(args[1]!) ?? anyArguments)(args.slice(2), nested);
+
+/** uv run, poetry run: a program from the table, one level deep. */
+const runnerRule: CheckRule = (args, nested) =>
+  !nested && args[0] === "run" && args.length > 1 && !args[1]!.startsWith("-") && isCheckSegment(args.slice(1), true);
+
+/** rake: the test or spec task, with no options (rake runs Ruby code given with -e, -E or -p). */
+const rakeRule: CheckRule = (args) => (args[0] === "test" || args[0] === "spec") && !args.some((word) => word.startsWith("-"));
+
+/** bundle exec rspec, or bundle exec rake with the rake rule. */
+const bundleRule: CheckRule = (args, nested) =>
+  args[0] === "exec" && (args[1] === "rspec" || (args[1] === "rake" && rakeRule(args.slice(2), nested)));
+
+/** Programs that may be offered "Always allow" and the rule for their arguments, by lower-case name. */
+const CHECK_PROGRAM_RULES: ReadonlyMap<string, CheckRule> = new Map<string, CheckRule>([
+  ["npm", packageManagerRule("npm")], ["pnpm", packageManagerRule("pnpm")],
+  ["yarn", packageManagerRule("yarn")], ["bun", packageManagerRule("bun")],
+  ["go", subcommandIn(["test", "build", "vet", "fmt"])],
+  ["cargo", cargoRule],
+  ["swift", subcommandIn(["test", "build"])],
+  ["dotnet", dotnetRule],
+  ["deno", subcommandIn(["test", "lint", "fmt", "check"])],
+  ["flutter", subcommandIn(["test", "analyze"])],
+  ["dart", subcommandIn(["test", "analyze", "format"])],
+  ["mix", subcommandIn(["test", "format", "compile"])],
+  ["python", pythonRule], ["python3", pythonRule],
+  ["uv", runnerRule], ["poetry", runnerRule],
+  ["bundle", bundleRule], ["rake", rakeRule],
+  ["composer", subcommandIn(["test"])],
+  ["xcrun", (args) => args[0] === "simctl" && args[1] === "list"],
+  ["make", makeRule], ["mvn", mavenRule], ["git", gitRule],
+  ["pytest", argparseRule(["basetemp"])], ["pylint", argparseRule(["init-hook"])],
+  ...[
+    "tox", "ruff", "black", "mypy", "flake8", "isort", "tsc", "eslint", "prettier", "vitest", "jest", "biome",
+    "oxlint", "stylelint", "swiftlint", "swift-format", "gofmt", "golangci-lint", "rustfmt", "ktlint", "rspec", "phpunit",
+    "gradle", "xcodebuild",
+  ].map((name): [string, CheckRule] => [name, anyArguments]),
+]);
+
+/**
+ * Whether one `&&` part of a command is a check: `cd <folder>`, a program from the table with
+ * arguments its rule accepts (`bin/git` is judged as git), or a script in this folder with any
+ * plain arguments. Inside `uv run` or `poetry run` (`nested`) only a program from the table counts.
+ */
+function isCheckSegment(words: readonly string[], nested = false): boolean {
+  const [first, ...args] = words;
+  if (!first || first.includes("=")) return false;
+  // Nothing may reach into a dependency folder: `cd node_modules/.bin`, `npm --prefix vendor/x run y`.
+  if (args.some(namesDependencyFolder)) return false;
+  if (!nested && first === "cd") return args.length === 1 && !args[0]!.startsWith("-");
+  const exact = commandName(first);
+  const name = CHECK_PROGRAM_RULES.has(exact) ? exact : unversioned(exact);
+  if (!name || ALWAYS_ALLOW_REFUSED_COMMANDS.has(exact) || ALWAYS_ALLOW_REFUSED_COMMANDS.has(name)) return false;
+  // A program from the table is judged by its rule wherever it lives (`vendor/bin/phpunit`, `.venv/bin/python3.12`).
+  const rule = CHECK_PROGRAM_RULES.get(name);
+  if (rule) return rule(args, nested);
+  return !nested && isFolderScript(first);
+}
+
+/**
+ * Whether a command may be offered "Always allow in this folder". The grant is for a project's
+ * checks, as exact text, so a command qualifies only when every part of it plainly is one:
+ * - one line of at most 300 characters, made of parts joined by `&&`, each a list of plain words
+ *   (no quotes, variables, globs, redirects, pipes, `;`, brackets or other shell syntax);
+ * - no word sets a variable (`NAME=x`, `NAME:=x` and the like), names a place outside this
+ *   folder (`/x`, `..`), or passes an option that loads code or runs another program (`--exec`,
+ *   `--node-options`, `--upload-pack`);
+ * - each part is `cd <folder>`, a program from the check table with arguments its rule accepts
+ *   (`npm test`, `go test ./...`, `git status`, `make test`), or a script in this folder
+ *   (`./gradlew test`, `bin/test`).
+ * Programs that run other programs by design (`env`, `npx`, `node`, `caffeinate`, `pnpm exec`,
+ * `bun run <any program>`, a dotnet build with `-p:PreBuildEvent=...`) are never offered. They
+ * can still be allowed once.
  */
 export function mayAlwaysAllow(command: string): boolean {
-  if (/[$`\\{*?['"]/.test(command)) return false;
-  if (/\bgit\b[^\n;&|]*\s(?:-c|--config-env|--exec-path)(?:\s|=)/.test(command)) return false;
-  return !/(?:^|[;&|(]\s*)[A-Za-z_][A-Za-z0-9_]*=/.test(command.trimStart());
+  if (command.length > ALWAYS_ALLOW_MAX_CHARS || /[\r\n]/.test(command)) return false;
+  return command.split(/[ \t]*&&[ \t]*/).every((segment) => {
+    const words = segment.split(/[ \t]+/).filter(Boolean);
+    return words.length > 0 && words.every(isAlwaysAllowWord) && isCheckSegment(words);
+  });
 }
 
 /**
@@ -3500,7 +3980,8 @@ async function executeAgentToolInner(
         if (!url) throw new Error("url is required.");
         // Refuse URLs carrying detected credentials before approval or any network call, so a
         // secret is never hidden as [REDACTED] in the prompt and still transmitted in the request.
-        if (redactSecrets(url).redactedCount > 0) {
+        // Same check as browser_open and device_open_url (encoded, glued and password forms too).
+        if (urlCarriesSecret(url)) {
           throw new Error("Refused to fetch a URL that contains a secret or credential.");
         }
         if ((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.()) {
@@ -3790,8 +4271,8 @@ async function executeAgentToolInner(
         if (!runsUnasked) {
           // The user sees and approves the complete command, never a shortened label. Commands are
           // always approved one at a time: a session grant could let any later command run unseen.
-          // A command with `$`, a backtick, a backslash or a brace runs something that depends on
-          // expansion (`--{hard,}` becomes `--hard`), so it is never offered "Always allow".
+          // "Always allow" is offered only for plain commands whose text shows what runs (see
+          // mayAlwaysAllow), never for a high-risk one.
           const allowed = await approve({
             toolName: call.name, label: "Run command", detail: command, risk: "command", workspace: root, oneTime: true,
             command, title: commandTitle(purpose), canAlwaysAllow: !risk.highRisk && mayAlwaysAllow(command),

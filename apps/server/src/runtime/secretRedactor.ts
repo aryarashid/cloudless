@@ -69,6 +69,21 @@ function looksLikeCodeOrSetting(name: string, value: string): boolean {
   return false;
 }
 
+/** Base64 characters decoded to check a `-----BEGIN` header: 120 is 90 bytes, past any PEM header line. */
+const BASE64_PEM_HEAD_CHARS = 120;
+
+/** True when the first line of a base64 run, decoded, is a private key header. */
+function decodedStartNamesPrivateKey(base64: string): boolean {
+  try {
+    const size = Math.min(base64.length, BASE64_PEM_HEAD_CHARS);
+    const head = base64.slice(0, size - (size % 4));
+    const decoded = Buffer.from(head, "base64").toString("latin1");
+    return decoded.split("\n", 1)[0]!.includes("PRIVATE KEY");
+  } catch {
+    return false;
+  }
+}
+
 const PATTERNS: readonly SecretPattern[] = [
   // Connection strings with an embedded password: keep scheme, user and host, drop the password.
   {
@@ -79,11 +94,12 @@ const PATTERNS: readonly SecretPattern[] = [
     replace: (_match, prefix) => `${prefix}${marker("password")}@`,
   },
   // Authorization headers: keep the header name and scheme so the output still reads correctly.
+  // The name may end with a quote, as in JSON or a dict (`"Authorization": "Bearer ..."`).
   // No two adjacent quantifiers can match the same characters: the optional quote group must
   // start with a quote, so a long run of spaces is scanned once instead of once per split point.
   {
     kind: "auth_header",
-    pattern: /\b(authorization[\s\u00a0]*[:=][\s\u00a0]*(?:["'][\s\u00a0]*)?(?:bearer|basic|token)[\s\u00a0]+)[A-Za-z0-9._~+/-]{8,}=*/gi,
+    pattern: /\b(authorization["']?[\s\u00a0]*[:=][\s\u00a0]*(?:["'][\s\u00a0]*)?(?:bearer|basic|token)[\s\u00a0]+)[A-Za-z0-9._~+/-]{8,}=*/gi,
     replace: (_match, prefix) => `${prefix}${marker("auth_header")}`,
   },
   // .env style assignments of secret-looking variables. Uppercase names only, so ordinary code
@@ -119,6 +135,13 @@ const PATTERNS: readonly SecretPattern[] = [
   { kind: "slack_token", pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}/g },
   { kind: "google_api_key", pattern: /\bAIza[0-9A-Za-z_-]{35}/g },
   { kind: "npm_token", pattern: /\bnpm_[A-Za-z0-9]{36}/g },
+  // A private key in base64, as in Kubernetes secrets: `LS0tLS1CRUdJTi` is base64 for `-----BEGIN`.
+  // Redacted only when the decoded start names a private key, so a certificate stays.
+  {
+    kind: "private_key",
+    pattern: /LS0tLS1CRUdJTi[A-Za-z0-9+/]{26,}={0,2}/g,
+    accept: (match) => decodedStartNamesPrivateKey(match),
+  },
   // JWTs are found by redactJwts: a regex restarts at every `-eyJ` and rescans the segment each time.
 ];
 
@@ -134,20 +157,46 @@ function countLineBreaks(text: string): number {
   return count;
 }
 
+/** How many line breaks a replacement lost compared with the text it replaced. */
+function lostLineBreaks(match: string, replacement: string): number {
+  return Math.max(0, countLineBreaks(match) - countLineBreaks(replacement));
+}
+
+/** Line breaks one replacement owes: `count` of them, from position `at` of the redacted text. */
+interface OwedLineBreaks {
+  at: number;
+  count: number;
+}
+
 /**
- * The replacement for `match`, followed by the line breaks it removed when `keepLineBreaks` is set,
- * so the redacted text has as many lines as the original.
+ * Puts the line breaks each replacement lost just before the next line break after it, or at the
+ * end of the text when none follows. The rest of the replaced text's last line stays next to its
+ * marker, so later patterns see the same line they see without `keepLineBreaks`. `owed` must be in
+ * ascending order. Each line break is searched for once, so this stays linear.
  */
-function withLineBreaks(match: string, replacement: string, keepLineBreaks: boolean): string {
-  if (!keepLineBreaks) return replacement;
-  const missing = countLineBreaks(match) - countLineBreaks(replacement);
-  return missing > 0 ? replacement + "\n".repeat(missing) : replacement;
+function insertOwedLineBreaks(text: string, owed: readonly OwedLineBreaks[]): string {
+  if (!owed.length) return text;
+  const parts: string[] = [];
+  let last = 0;
+  let index = 0;
+  while (index < owed.length) {
+    let at = text.indexOf("\n", owed[index]!.at);
+    if (at === -1) at = text.length;
+    let count = 0;
+    while (index < owed.length && owed[index]!.at <= at) count += owed[index++]!.count;
+    parts.push(text.slice(last, at), "\n".repeat(count));
+    last = at;
+  }
+  parts.push(text.slice(last));
+  return parts.join("");
 }
 
 /** Replaces every PEM private key block. An unterminated block is redacted to the end of the text. */
 function redactPem(text: string, keepLineBreaks: boolean): RedactionResult {
   if (!text.includes("PRIVATE KEY-----")) return { text, redactedCount: 0 };
   const parts: string[] = [];
+  const owed: OwedLineBreaks[] = [];
+  let length = 0;
   let count = 0;
   let last = 0;
   PEM_BEGIN.lastIndex = 0;
@@ -170,7 +219,11 @@ function redactPem(text: string, keepLineBreaks: boolean): RedactionResult {
       }
       search = at + PEM_END_PREFIX.length;
     }
-    parts.push(text.slice(last, start), withLineBreaks(text.slice(start, end), marker("private_key"), keepLineBreaks));
+    const replacement = marker("private_key");
+    parts.push(text.slice(last, start), replacement);
+    length += start - last + replacement.length;
+    const lost = keepLineBreaks ? lostLineBreaks(text.slice(start, end), replacement) : 0;
+    if (lost) owed.push({ at: length, count: lost });
     count++;
     last = end;
     if (end >= text.length) break;
@@ -178,7 +231,7 @@ function redactPem(text: string, keepLineBreaks: boolean): RedactionResult {
   }
   if (!count) return { text, redactedCount: 0 };
   parts.push(text.slice(last));
-  return { text: parts.join(""), redactedCount: count };
+  return { text: insertOwedLineBreaks(parts.join(""), owed), redactedCount: count };
 }
 
 /** [A-Za-z0-9_-]: the base64url alphabet of a JWT segment. */
@@ -205,6 +258,8 @@ function base64UrlRunEnd(text: string, from: number): number {
 function redactJwts(text: string, keepLineBreaks: boolean): RedactionResult {
   if (!text.includes("eyJ")) return { text, redactedCount: 0 };
   const parts: string[] = [];
+  const owed: OwedLineBreaks[] = [];
+  let length = 0;
   let count = 0;
   let last = 0;
   let from = 0;
@@ -228,14 +283,18 @@ function redactJwts(text: string, keepLineBreaks: boolean): RedactionResult {
       from = Math.max(at + 1, firstEnd);
       continue;
     }
-    parts.push(text.slice(last, at), withLineBreaks(text.slice(at, end), marker("jwt"), keepLineBreaks));
+    const replacement = marker("jwt");
+    parts.push(text.slice(last, at), replacement);
+    length += at - last + replacement.length;
+    const lost = keepLineBreaks ? lostLineBreaks(text.slice(at, end), replacement) : 0;
+    if (lost) owed.push({ at: length, count: lost });
     count++;
     last = end;
     from = end;
   }
   if (!count) return { text, redactedCount: 0 };
   parts.push(text.slice(last));
-  return { text: parts.join(""), redactedCount: count };
+  return { text: insertOwedLineBreaks(parts.join(""), owed), redactedCount: count };
 }
 
 /**
@@ -245,8 +304,9 @@ function redactJwts(text: string, keepLineBreaks: boolean): RedactionResult {
  * Always redact the complete text first and shorten it afterwards: a secret cut in half no longer
  * matches its pattern. Use `truncateRedacted` for the shortening.
  *
- * With `keepLineBreaks`, each replacement is followed by the line breaks the secret it replaced had,
- * so the result has exactly as many "\n" as the input and its lines line up with the input's.
+ * With `keepLineBreaks`, the line breaks a replaced secret had are put back just before the next line
+ * break after it (or at the end of the text), so the result has exactly as many "\n" as the input,
+ * its lines line up with the input's, and every pattern matches what it matches without the option.
  */
 export function redactSecrets(text: string, options: { keepLineBreaks?: boolean } = {}): RedactionResult {
   if (!text) return { text, redactedCount: 0 };
@@ -254,17 +314,25 @@ export function redactSecrets(text: string, options: { keepLineBreaks?: boolean 
   let { text: out, redactedCount } = redactPem(text, keepLineBreaks);
   for (const { kind, pattern, replace, accept } of PATTERNS) {
     pattern.lastIndex = 0;
+    const owed: OwedLineBreaks[] = [];
+    // How much longer the redacted text is than this pass's input so far, to place owed line breaks.
+    let shift = 0;
     out = out.replace(pattern, (match: string, ...rest: unknown[]) => {
+      const offset = rest[rest.length - 2] as number;
       if (accept) {
-        const offset = rest[rest.length - 2] as number;
         const end = offset + match.length;
         const line = (rest[rest.length - 1] as string).slice(end, end + MAX_LINE_LOOKAHEAD);
         if (!accept(match, /^[^\r\n]*/.exec(line)![0])) return match;
       }
       redactedCount++;
       const groups = rest.slice(0, -2).map((group) => (typeof group === "string" ? group : ""));
-      return withLineBreaks(match, replace ? replace(match, ...groups) : marker(kind), keepLineBreaks);
+      const replacement = replace ? replace(match, ...groups) : marker(kind);
+      const lost = keepLineBreaks ? lostLineBreaks(match, replacement) : 0;
+      if (lost) owed.push({ at: offset + shift + replacement.length, count: lost });
+      shift += replacement.length - match.length;
+      return replacement;
     });
+    out = insertOwedLineBreaks(out, owed);
   }
   const jwts = redactJwts(out, keepLineBreaks);
   return { text: jwts.text, redactedCount: redactedCount + jwts.redactedCount };
@@ -283,6 +351,25 @@ function isTokenBoundary(code: number): boolean {
  */
 export function dropTrailingPartialToken(text: string): string {
   return text.slice(0, trailingTokenStart(text)).trimEnd();
+}
+
+/** An unfinished last line longer than this keeps its start instead of being dropped whole. */
+const MAX_DROPPED_LINE_CHARS = 2_000;
+/** Characters cut from the end of such a long unfinished line, before its last partial word. */
+const LONG_LINE_DROPPED_CHARS = 600;
+
+/**
+ * Drops the unfinished last line of output that may have been cut off or is still arriving: all
+ * after the last "\n" or "\r" (progress bars redraw a line with "\r" only). A secret can hold
+ * characters that end a word (`;` `,` a space inside quotes), so dropping only the last word could
+ * still show the start of one. Every "\n" and "\r" is kept. When the unfinished line is longer than
+ * 2,000 characters (one huge line, such as minified output cut at the output limit), its last 600
+ * characters and then its last partial word are dropped. That leaves a very long value partly shown.
+ */
+export function dropUnfinishedLine(text: string): string {
+  const start = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
+  if (text.length - start <= MAX_DROPPED_LINE_CHARS) return text.slice(0, start);
+  return text.slice(0, start) + dropTrailingPartialToken(text.slice(start, text.length - LONG_LINE_DROPPED_CHARS));
 }
 
 /** Where the trailing token of `text` starts: just after its last boundary, or 0 if it has none. */

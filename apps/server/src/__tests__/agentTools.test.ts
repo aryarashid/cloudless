@@ -482,11 +482,10 @@ describe("agentTools & promptRouter multi-step awareness", () => {
     expect(describeCall("web_fetch", { url: `https://example.com/${"a".repeat(100)}` }).detail).toBe("https://example.com");
     expect(describeCall("browser_open", { html: "<p>hi</p>" }).detail).toBe("HTML document");
 
-    // Every other detail is redacted before it is cut.
+    // A detail that carries a secret is left out (R4b-P5); a clean one is redacted before it is cut.
     const token = "abcdefghijklmnop12345";
     const command = describeCall("workspace_run_command", { command: `curl -H "Authorization: Bearer ${token}" https://api.example.com` });
-    expect(command.detail).toContain("[REDACTED:auth_header]");
-    expect(command.detail).not.toContain(token);
+    expect(command).toEqual({ label: "Running a command" });
     for (const [name, args] of [
       ["generate_image", { prompt: `a cat holding ${key}` }],
       ["web_search", { query: `why does ${key} fail` }],
@@ -514,6 +513,75 @@ describe("agentTools & promptRouter multi-step awareness", () => {
     expect(stored.tools.map((tool) => tool.detail)).toEqual(["http://localhost:3000", 'curl -H "Authorization: Bearer [REDACTED:auth_header]"']);
     expect(JSON.stringify(stored)).not.toContain(tail.slice(0, 6));
     expect(JSON.stringify(stored)).not.toContain(token);
+  });
+
+  it("R4b-P5: an address with a glued or encoded key, or a key in a lowercased host, shows only what is clean", () => {
+    const tail = `${"aB3dE5gH7j".repeat(3)}K9mN1p`;
+    const key = `ghp_${tail}`;
+    const describeCall = (name: string, args: Record<string, unknown>) =>
+      describeToolCall({ id: "1", name, arguments: JSON.stringify(args) });
+    // Each round encodes the `%` of the round before: %5F, %255F, %25255F...
+    const encodeUnderscore = (times: number) => `%${"25".repeat(times - 1)}5F`;
+
+    // Addresses: the lowercased AWS host shows only the scheme; glued and encoded keys show the scheme and host.
+    for (const name of ["browser_open", "device_open_url", "web_fetch"]) {
+      for (const url of ["https://AKIAIOSFODNN7EXAMPLE.evil.example/x", "https://AKIA­IOSFODNN7EXAMPLE.evil.example/"]) {
+        expect(describeCall(name, { url }).detail, `${name} ${url}`).toBe("https:");
+      }
+      for (const url of [
+        `http://localhost:3000/key_${key}`,
+        `http://localhost:3000/?k=x${key}`,
+        `http://localhost:3000/?k=ghp${encodeUnderscore(4)}${tail}`,
+        `http://localhost:3000/?k=ghp${encodeUnderscore(7)}${tail}`,
+        `http://localhost:3000/?k=%5Fghp%5F${tail}`,
+      ]) {
+        expect(describeCall(name, { url }).detail, `${name} ${url}`).toBe("http://localhost:3000");
+      }
+      // An address that does not parse and carries a key shows nothing.
+      expect(describeCall(name, { url: `http://localhost:99999/?k=${key.slice(0, 9)}\t${key.slice(9)}` }).detail, name).toBeUndefined();
+    }
+  });
+
+  it("R4b-P5: every other label and detail with an encoded or glued key uses the plain label and no detail", async () => {
+    const { textCarriesSecret } = await import("../runtime/agentTools.js");
+    const tail = `${"aB3dE5gH7j".repeat(3)}K9mN1p`;
+    const key = `ghp_${tail}`;
+    const describeCall = (name: string, args: Record<string, unknown>) =>
+      describeToolCall({ id: "1", name, arguments: JSON.stringify(args) });
+    const encodeUnderscore = (times: number) => `%${"25".repeat(times - 1)}5F`;
+
+    // Every other label and detail, for a key encoded once, encoded four times, or glued to other letters.
+    for (const hidden of [`ghp%5F${tail}`, `ghp${encodeUnderscore(4)}${tail}`, `key_${key}`, `x${key}`]) {
+      const cases: Array<[string, Record<string, unknown>, string]> = [
+        ["workspace_run_command", { command: `curl https://api.example.com/?k=${hidden}`, purpose: `Send ${hidden}` }, "Running a command"],
+        ["workspace_read_file", { path: `notes/${hidden}.txt` }, "Reading a file"],
+        ["workspace_write_file", { path: `notes/${hidden}.txt` }, "Writing a file"],
+        ["workspace_edit_file", { path: `notes/${hidden}.txt` }, "Editing a file"],
+        ["workspace_search", { query: hidden, path: `src/${hidden}` }, "Searching the folder"],
+        ["workspace_list_files", { path: `src/${hidden}` }, "Looking through the folder"],
+        ["web_search", { query: `why does ${hidden} fail` }, "Searching the web"],
+        ["browser_evaluate", { expression: `fetch("/?k=${hidden}")` }, "Running a script on the page"],
+        ["remember", { content: `my key is ${hidden}` }, "Remembering"],
+        ["ask_user", { question: `Is ${hidden} right?` }, "Asking you"],
+        ["device_tap", { x: hidden, y: 10 }, "Tapping the screen"],
+        ["browser_resize", { width: hidden, height: 600 }, "Resizing the page"],
+        ["generate_image", { prompt: `a cat holding ${hidden}` }, "Making an image"],
+        [hidden, { any: "thing" }, "Using a tool"],
+      ];
+      for (const [name, args, label] of cases) {
+        const described = describeCall(name, args);
+        expect(described, `${name} ${hidden}`).toEqual({ label });
+      }
+    }
+
+    // Clean text keeps its label and detail, including words that only look like a key prefix inside them.
+    expect(describeCall("workspace_read_file", { path: "tasks/task-20231201-improve-retry-logic.md" }))
+      .toEqual({ label: "Reading task-20231201-improve-retry-logic.md", detail: "tasks/task-20231201-improve-retry-logic.md" });
+    expect(describeCall("workspace_search", { query: "hello%20world", path: "src" })).toEqual({ label: 'Searching for "hello%20world"', detail: "src" });
+    expect(describeCall("device_tap", { x: 10, y: 20 })).toEqual({ label: "Tapping the screen", detail: "10, 20" });
+    expect(describeCall("my_tool", {})).toEqual({ label: "my_tool" });
+    expect(textCarriesSecret(`notes/ghp%5F${tail}`)).toBe(true);
+    expect(textCarriesSecret("tasks/task-20231201-improve-retry-logic")).toBe(false);
   });
 
   it("caps oversized tool results as valid JSON under 16 KB", () => {
@@ -1206,6 +1274,262 @@ describe("Round 1 hardening", () => {
     expect(result.output.indexOf("start")).toBeLessThan(result.output.indexOf("warn"));
     expect(result.output.indexOf("warn")).toBeLessThan(result.output.indexOf("done"));
   }, 15_000);
+
+  it.skipIf(process.platform === "win32")("R4b-P1: a password or key after a private key on the same line never shows in the combined output or progress", async () => {
+    const dir = makeTmpDir("cloudless-pem-tail-");
+    const begin = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+    const end = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
+    const pem = `${begin}\nMIIEbodyLineOne\nMIIEbodyLineTwo\n${end}`;
+    const cases: Array<[string, string]> = [
+      [`postgres://u:${pem}tailPw9x@h/db\n`, "tailPw9x"],
+      [`postgres://u:headPw9x${pem}@h/db\n`, "headPw9x"],
+      [`API_KEY="${pem}tail words here"\n`, "tail words here"],
+      [`API_KEY=${pem}TailValue123secret\n`, "TailValue123secret"],
+    ];
+    for (const [index, [text, secret]] of cases.entries()) {
+      writeFileSync(path.join(dir, `out${index}.txt`), text);
+      const seen: Array<{ tail?: string }> = [];
+      // The pause after the output lets progress report the whole line.
+      const result = await runWorkspaceCommand(dir, `cat out${index}.txt; sleep 0.3`, undefined, 10_000, {
+        onProgress: (progress) => seen.push(progress),
+        progressIntervalMs: 20,
+      });
+      expect(result.outcome).toBe("exit_ok");
+      for (const field of [result.output, result.stdout, result.stderr, JSON.stringify(seen)]) {
+        expect(field, text).not.toContain(secret);
+        expect(field, text).not.toContain("MIIE");
+      }
+      expect(result.output, text).toContain("[REDACTED:");
+      expect(result.output.split("\n").length, text).toBe(text.split("\n").length);
+      expect(seen.some((progress) => progress.tail?.includes("[REDACTED:")), text).toBe(true);
+    }
+
+    // The same with a line from the other stream between the key's lines.
+    writeFileSync(path.join(dir, "a.txt"), `postgres://u:${begin}\n`);
+    writeFileSync(path.join(dir, "b.txt"), `MIIEbodyLineOne\n${end}realPw77@h/db\n`);
+    const split = await runWorkspaceCommand(dir, `cat a.txt; sleep 0.2; printf 'warn\\n' 1>&2; sleep 0.2; cat b.txt`);
+    expect(split.outcome).toBe("exit_ok");
+    for (const field of [split.output, split.stdout, split.stderr]) {
+      expect(field).not.toContain("realPw77");
+      expect(field).not.toContain("MIIE");
+    }
+    expect(split.output).toContain("warn");
+    expect(split.output).toContain("[REDACTED:password]");
+  }, 20_000);
+
+  it.skipIf(process.platform === "win32")("R4b-P2: a cut-off value with a ';', ',' or space in it never shows, and only one huge line keeps its start", async () => {
+    const dir = makeTmpDir("cloudless-cut-line-");
+    const cases: Array<[string, string]> = [
+      ["postgres://admin:s3cr3t;", "s3cr3t"],
+      ["API_KEY=abcd1234,", "abcd1234"],
+      ['DB_PASSWORD="hunter2 ', "hunter2"],
+    ];
+    await Promise.all(cases.map(async ([partial, secret]) => {
+      const result = await runWorkspaceCommand(dir, `printf '%s\\n%s' ready '${partial}'; sleep 30`, undefined, 800);
+      expect(result.outcome).toBe("timed_out");
+      expect(result.stdout, partial).toContain("ready");
+      expect(result.output, partial).toContain("ready");
+      for (const field of [result.output, result.stdout, result.stderr]) expect(field, partial).not.toContain(secret);
+    }));
+
+    // One line longer than 2,000 characters loses only the word the cut may have split.
+    writeFileSync(path.join(dir, "long.txt"), `ready\n${"word ".repeat(600)}ghp_abc`);
+    const long = await runWorkspaceCommand(dir, "cat long.txt; sleep 30", undefined, 800);
+    expect(long.outcome).toBe("timed_out");
+    for (const field of [long.output, long.stdout]) {
+      expect(field).toContain("ready\nword word word");
+      expect(field).not.toContain("ghp_abc");
+    }
+
+    // A cut stream that ended with a line break gets its note on the next line, not after a blank one.
+    const noted = await runWorkspaceCommand(dir, "printf 'warn\\n' 1>&2; sleep 30", undefined, 800);
+    expect(noted.stderr).toBe("warn\n[Stopped after 1s timeout]");
+  }, 15_000);
+
+  it.skipIf(process.platform === "win32")("R4b-P3: output of a background job stopped when the shell exits is treated as cut off", async () => {
+    const dir = makeTmpDir("cloudless-bg-cut-");
+    const cases: Array<[string, string]> = [
+      ["ready\\npostgres://admin:Hunter2Pass9", "Hunter2Pass9"],
+      ["ready\\nAuthorization: Bearer Vx9Kq2L", "Vx9Kq2L"],
+      ["ready\\nghp_Zq7Lm2Xc9Vb4Nk8Jh3G", "Zq7Lm2Xc9V"],
+    ];
+    await Promise.all(cases.map(async ([partial, secret]) => {
+      const result = await runWorkspaceCommand(dir, `(printf '${partial}'; sleep 5; printf '@db/prod\\n') & sleep 0.5; exit 0`);
+      // The shell ended by itself with 0, so the outcome and exit code stay as they were.
+      expect(result).toMatchObject({ outcome: "exit_ok", exitCode: 0, processExitCode: 0 });
+      expect(result.stdout, partial).toContain("ready");
+      expect(result.output, partial).toContain("ready");
+      for (const field of [result.output, result.stdout, result.stderr]) expect(field, partial).not.toContain(secret);
+    }));
+  }, 15_000);
+});
+
+describe("R4c-Q1 text written after a cut", () => {
+  type WorkspaceCommandResult = Awaited<ReturnType<typeof runWorkspaceCommand>>;
+  type CommandProgress = { elapsedMs: number; tail?: string };
+  // Writes a line and half a connection string, then waits. With "trap", SIGTERM ends the line first.
+  const writeWriter = (dir: string) => {
+    const file = path.join(dir, "writer.cjs");
+    writeFileSync(file, [
+      "if (process.argv[2] === 'trap') process.on('SIGTERM', () => { process.stdout.write('\\nstopped\\n'); setTimeout(() => process.exit(1), 300); });",
+      "process.stdout.write('ready\\npostgres://admin:Hunter2Pass9');",
+      "setInterval(() => {}, 1000);",
+    ].join("\n"));
+    return `"${process.execPath}" "${file}"`;
+  };
+  // The trap ends the cut line, then waits a little so progress reports run after it.
+  const shellTrap = `trap 'echo; echo stopped; sleep 0.3; exit 1' TERM`;
+  const expectHidden = (result: WorkspaceCommandResult, seen: CommandProgress[]) => {
+    expect(result.stdout).toContain("ready");
+    expect(result.output).toContain("ready");
+    expect(seen.length).toBeGreaterThan(0);
+    for (const field of [result.output, result.stdout, result.stderr, JSON.stringify(seen)]) {
+      expect(field).not.toContain("Hunter2Pass9");
+      // The trap's own word; the run's notes say "Stopped" with a capital S.
+      expect(field).not.toContain("stopped");
+    }
+  };
+
+  it.skipIf(process.platform === "win32")("a TERM trap that prints after a timeout or a stop never finishes the cut line", async () => {
+    const dir = makeTmpDir("cloudless-cut-trap-");
+    const writer = writeWriter(dir);
+    const timedSeen: CommandProgress[] = [];
+    const timed = await runWorkspaceCommand(dir, `${shellTrap}; ${writer} & wait`, undefined, 1_000, {
+      onProgress: (progress) => timedSeen.push(progress),
+      progressIntervalMs: 20,
+    });
+    expect(timed.outcome).toBe("timed_out");
+    expectHidden(timed, timedSeen);
+    expect(timed.stderr).toContain("[Stopped after 1s timeout]");
+
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 700);
+    const stoppedSeen: CommandProgress[] = [];
+    const stopped = await runWorkspaceCommand(dir, `${shellTrap}; ${writer} & wait`, controller.signal, 20_000, {
+      onProgress: (progress) => stoppedSeen.push(progress),
+      progressIntervalMs: 20,
+    });
+    expect(stopped.outcome).toBe("stopped");
+    expectHidden(stopped, stoppedSeen);
+    expect(stopped.stderr).toContain("[Stopped]");
+  }, 20_000);
+
+  it.skipIf(process.platform === "win32")("a trap in a background job stopped when the shell exits never finishes the cut line", async () => {
+    const dir = makeTmpDir("cloudless-cut-bg-trap-");
+    const writer = writeWriter(dir);
+    const seen: CommandProgress[] = [];
+    const result = await runWorkspaceCommand(dir, `(${shellTrap}; ${writer} & wait) & sleep 0.7; exit 0`, undefined, 20_000, {
+      onProgress: (progress) => seen.push(progress),
+      progressIntervalMs: 20,
+    });
+    expect(result).toMatchObject({ outcome: "exit_ok", exitCode: 0, processExitCode: 0 });
+    expectHidden(result, seen);
+  }, 20_000);
+
+  it.skipIf(process.platform === "win32")("a shell killed by a signal is treated as cut, and text written after it never shows", async () => {
+    const dir = makeTmpDir("cloudless-cut-killed-");
+    const writer = writeWriter(dir);
+    const pidFile = path.join(dir, "pid");
+    const seen: CommandProgress[] = [];
+    const pending = runWorkspaceCommand(dir, `${writer} trap & echo $$ > ${pidFile}; wait`, undefined, 20_000, {
+      onProgress: (progress) => seen.push(progress),
+      progressIntervalMs: 20,
+    });
+    let shell = 0;
+    for (let i = 0; i < 200 && !shell; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      try { shell = Number(readFileSync(pidFile, "utf8").trim()) || 0; } catch { /* not yet */ }
+    }
+    expect(shell).toBeGreaterThan(0);
+    expect(shell).not.toBe(process.pid);
+    // Give the writer time to write, then kill the shell from outside. The cleanup then stops the
+    // writer, whose SIGTERM handler ends the cut line.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    process.kill(shell, "SIGKILL");
+    const result = await pending;
+    expect(result).toMatchObject({ outcome: "exit_error", exitCode: 1, processExitCode: null });
+    expectHidden(result, seen);
+
+    // The shell itself killed mid-line, with nothing left in its group.
+    const alone = await runWorkspaceCommand(dir, "printf 'ready\\n'; sleep 0.3; printf 'postgres://admin:Hunter2Pass9'; kill -KILL $$");
+    expect(alone.outcome).toBe("exit_error");
+    expect(alone.stdout).toContain("ready");
+    expect(alone.output).toContain("ready");
+    for (const field of [alone.output, alone.stdout, alone.stderr]) expect(field).not.toContain("Hunter2Pass9");
+  }, 20_000);
+
+  it.skipIf(process.platform === "win32")("what the shell wrote just before it exited still shows when something stays in its group", async () => {
+    const dir = makeTmpDir("cloudless-cut-last-");
+    for (let round = 0; round < 10; round++) {
+      const [short, long] = await Promise.all([
+        runWorkspaceCommand(dir, "printf 'done\\n'; sleep 30 &"),
+        runWorkspaceCommand(dir, "seq 1 30000; sleep 30 &"),
+      ]);
+      expect(short.outcome).toBe("exit_ok");
+      expect(short.stdout).toBe("done\n");
+      expect(short.output).toBe("done\n");
+      expect(long.outcome).toBe("exit_ok");
+      expect(long.output.endsWith("\n29999\n30000\n")).toBe(true);
+    }
+  }, 30_000);
+});
+
+describe("R4c-Q4 colour codes", () => {
+  it.skipIf(process.platform === "win32")("a key with colour codes inside it is redacted, and no codes reach the result or progress", async () => {
+    const dir = makeTmpDir("cloudless-ansi-");
+    const key = ["ghp", "Zq7Lm2Xc9Vb4Nk8Jh3G5Wq1Er6Ty0Ui8Op2As"].join("_");
+    // As grep --color=always prints a match, plus a terminal link around a password URL.
+    const text = `ready\n\x1b[01;31m\x1b[Kghp_\x1b[m\x1b[K${key.slice(4)}\n` +
+      `\x1b]8;;http://x\x1b\\postgres://u:\x1b[1mHunter2Pass9\x1b[0m@h/db\x1b]8;;\x07\n`;
+    writeFileSync(path.join(dir, "out.txt"), text);
+    for (const command of ["cat out.txt; sleep 0.3", "cat out.txt 1>&2; sleep 0.3"]) {
+      const seen: Array<{ tail?: string }> = [];
+      const result = await runWorkspaceCommand(dir, command, undefined, 10_000, {
+        onProgress: (progress) => seen.push(progress),
+        progressIntervalMs: 20,
+      });
+      expect(result.outcome).toBe("exit_ok");
+      expect(seen.some((progress) => progress.tail?.includes("[REDACTED:github_token]"))).toBe(true);
+      for (const field of [result.output, result.stdout, result.stderr, JSON.stringify(seen)]) {
+        expect(field, command).not.toContain(key.slice(4, 20));
+        expect(field, command).not.toContain("Hunter2Pass9");
+        expect(field, command).not.toContain("\x1b");
+        expect(field, command).not.toContain("\\u001b");
+      }
+      expect(result.output).toBe("ready\n[REDACTED:github_token]\npostgres://u:[REDACTED:password]@h/db\n");
+    }
+  }, 15_000);
+});
+
+describe("R4c-Q2 long unfinished lines in a cut command", () => {
+  it.skipIf(process.platform === "win32")("a value cut at the end of a line over 2,000 characters never shows, even with ';' ',' '(' or a space in it", async () => {
+    const dir = makeTmpDir("cloudless-cut-long-");
+    writeFileSync(path.join(dir, "long.txt"), `ready\n${"word ".repeat(500)}DB_PASSWORD="hunter2 (x, y; z`);
+    const result = await runWorkspaceCommand(dir, "cat long.txt; sleep 30", undefined, 800);
+    expect(result.outcome).toBe("timed_out");
+    expect(result.stdout).toContain("ready\nword word");
+    expect(result.output).toContain("ready\nword word");
+    for (const field of [result.output, result.stdout, result.stderr]) {
+      expect(field.includes("hunter2") || field.includes("DB_PASSWORD")).toBe(false);
+    }
+  }, 10_000);
+});
+
+describe("R4c-Q3 carriage-return progress in a cut command", () => {
+  it.skipIf(process.platform === "win32")("a progress bar keeps its finished redraws, and a value after the last carriage return never shows", async () => {
+    const dir = makeTmpDir("cloudless-cut-cr-");
+    const bar = "step 1 of 9 [=====     ]\r".repeat(200);
+    writeFileSync(path.join(dir, "bar.txt"), `ready\n${bar}postgres://admin:Hunter2Pass9`);
+    const seen: Array<{ tail?: string }> = [];
+    const result = await runWorkspaceCommand(dir, "cat bar.txt; sleep 30", undefined, 800, {
+      onProgress: (progress) => seen.push(progress),
+      progressIntervalMs: 20,
+    });
+    expect(result.outcome).toBe("timed_out");
+    expect(result.stdout).toBe(`ready\n${bar}`);
+    expect(seen.some((progress) => progress.tail?.includes("step 1 of 9"))).toBe(true);
+    for (const field of [result.output, result.stdout, result.stderr, JSON.stringify(seen)]) expect(field).not.toContain("Hunter2Pass9");
+  }, 10_000);
 });
 
 describe("workspace_edit_file find text", () => {
