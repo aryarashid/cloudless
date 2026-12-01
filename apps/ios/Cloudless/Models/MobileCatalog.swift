@@ -208,7 +208,7 @@ public enum PromptRouter {
         "prove", "proof", "algorithm", "complexity", "debug", "refactor", "architecture",
         "derive", "calculate", "equation", "integral", "probability", "step by step",
         "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
-        "typescript", "swift", "kotlin", "python", "rust", "c++", "bug", "error", "fix"
+        "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix"
     ]
 
     private static let chartVerbs = [
@@ -221,19 +221,29 @@ public enum PromptRouter {
         "explain what a ", "define "
     ]
 
+    /// Matches a hint only as a whole word or phrase, with an optional plural "s".
+    /// A plain substring test read "paragraph" as "graph" and "trust" as "rust".
+    private static func wholeWordPattern(_ hints: [String]) -> String {
+        #"\b(?:"# + hints.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|") + #")s?\b"#
+    }
+
+    private static let chartPattern = wholeWordPattern(chartVerbs)
+    private static let reasoningPattern = wholeWordPattern(reasoningHints)
+
     public static func classify(_ prompt: String) -> PromptRouteDecision {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
 
         let hasProseOverride = proseOverrideHints.contains { lower.contains($0) }
-        let wantsChart = !hasProseOverride && chartVerbs.contains { lower.contains($0) }
+        let wantsChart = !hasProseOverride && lower.range(of: chartPattern, options: .regularExpression) != nil
 
         if wantsChart {
             return PromptRouteDecision(role: .balanced, enableThinking: false, wantsChart: true, reason: "Structured chart")
         }
 
         let hasCodeFence = trimmed.contains("```")
-        let hasReasoningCue = reasoningHints.contains { lower.contains($0) }
+        // "c++" ends in punctuation, so a word boundary cannot follow it.
+        let hasReasoningCue = lower.range(of: reasoningPattern, options: .regularExpression) != nil || lower.contains("c++")
         let hasArithmetic = lower.range(of: #"\d+\s*[\*\+\-\/\^×÷]\s*\d+"#, options: .regularExpression) != nil
 
         if hasCodeFence || hasReasoningCue || hasArithmetic || trimmed.count > 420 {
