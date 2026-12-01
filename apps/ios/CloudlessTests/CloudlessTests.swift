@@ -150,6 +150,32 @@ final class CloudlessTests: XCTestCase {
         }
     }
 
+    func testChartParserReadsNumbersAsTextAndKeepsCurlyQuotesInsideStrings() {
+        let numericLabels = CloudlessChartParser.parseSpec(#"{"type":"line","title":"Growth","labels":[2021,2022],"series":[{"name":"Users","values":[1,2]}]}"#)
+        XCTAssertEqual(numericLabels?.labels, ["2021", "2022"])
+
+        let kpi = CloudlessChartParser.parseSpec(#"{"type":"kpi","title":"Q4","metrics":[{"label":"Revenue","value":1200,"delta":"+8%"},{"label":"Margin","value":12.5,"delta":3}]}"#)
+        XCTAssertEqual(kpi?.metrics?.map(\.value), ["1200", "12.5"])
+        XCTAssertEqual(kpi?.metrics?.map(\.delta), ["+8%", "3"])
+
+        // No "type" draws a line chart, and an unnamed series gets a numbered name, as on Android.
+        let untyped = CloudlessChartParser.parseSpec(#"{"title":"Growth","labels":["A","B"],"series":[{"values":[1,2]},{"name":"Named","values":[3,4]}]}"#)
+        XCTAssertEqual(untyped?.type, "line")
+        XCTAssertEqual(untyped?.series?.map(\.name), ["Series 1", "Named"])
+
+        // Valid JSON is read as written, so curly quotes inside a title survive.
+        let title = "The \u{201C}big three\u{201D} vendors"
+        let quoted = "{\"type\":\"bar\",\"title\":\"\(title)\",\"labels\":[\"A\"],\"series\":[{\"name\":\"Share\",\"values\":[40]}]}"
+        XCTAssertEqual(CloudlessChartParser.parseSpec(quoted)?.title, title)
+        if case .chart? = CloudlessChartParser.splitSegments("```cloudless-chart\n\(quoted)\n```").first {} else {
+            XCTFail("Expected a chart, not a JSON code block")
+        }
+
+        // Curly quotes written in place of straight ones are still repaired.
+        let curly = "{\u{201C}type\u{201D}:\u{201C}bar\u{201D},\u{201C}title\u{201D}:\u{201C}Share\u{201D},\u{201C}labels\u{201D}:[\u{201C}A\u{201D}],\u{201C}series\u{201D}:[{\u{201C}name\u{201D}:\u{201C}S\u{201D},\u{201C}values\u{201D}:[40]}]}"
+        XCTAssertEqual(CloudlessChartParser.parseSpec(curly)?.title, "Share")
+    }
+
     func testChatStorePersistsAndSearchesConversations() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-ios-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }

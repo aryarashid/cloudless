@@ -102,6 +102,60 @@ public struct CloudlessChartSpec: Codable, Equatable, Sendable {
     public let takeaway: String?
 }
 
+/// Text that a model may write as a JSON string or as a bare number, such as a year label.
+private struct LenientText: Decodable {
+    let value: String
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let text = try? container.decode(String.self) {
+            value = text
+        } else if let whole = try? container.decode(Int.self) {
+            value = String(whole)
+        } else {
+            let text = String(try container.decode(Double.self))
+            value = text.hasSuffix(".0") ? String(text.dropLast(2)) : text
+        }
+    }
+}
+
+// Decoding lives in extensions so the memberwise initializers stay. It is lenient where
+// Android and desktop are: numbers are read as text, and a missing type or series name gets a default.
+extension CloudlessChartSeries {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(LenientText.self, forKey: .name)?.value ?? ""
+        values = try container.decode([Double].self, forKey: .values)
+    }
+}
+
+extension CloudlessChartMetric {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        label = try container.decode(String.self, forKey: .label)
+        value = try container.decode(LenientText.self, forKey: .value).value
+        delta = try container.decodeIfPresent(LenientText.self, forKey: .delta)?.value
+    }
+}
+
+extension CloudlessChartSpec {
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "line"
+        title = try container.decode(String.self, forKey: .title)
+        subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle)
+        unit = try container.decodeIfPresent(String.self, forKey: .unit)
+        labels = try container.decodeIfPresent([LenientText].self, forKey: .labels)?.map(\.value)
+        series = try container.decodeIfPresent([CloudlessChartSeries].self, forKey: .series)?
+            .enumerated()
+            .map { index, item in
+                item.name.isEmpty ? CloudlessChartSeries(name: "Series \(index + 1)", values: item.values) : item
+            }
+        metrics = try container.decodeIfPresent([CloudlessChartMetric].self, forKey: .metrics)
+        takeaway = try container.decodeIfPresent(String.self, forKey: .takeaway)
+    }
+}
+
 public enum MessageSegment: Equatable, Sendable {
     case markdown(String)
     case chart(CloudlessChartSpec)
@@ -151,8 +205,13 @@ public enum CloudlessChartParser {
     }
 
     public static func parseSpec(_ raw: String) -> CloudlessChartSpec? {
-        let cleaned = repairJSON(raw)
-        guard let data = cleaned.data(using: .utf8) else { return nil }
+        // Read valid JSON as written. The repair turns curly quotes inside a title into
+        // bare quotes, so it runs only when the text does not decode as it is.
+        decodeSpec(raw) ?? decodeSpec(repairJSON(raw))
+    }
+
+    private static func decodeSpec(_ text: String) -> CloudlessChartSpec? {
+        guard let data = text.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(CloudlessChartSpec.self, from: data)
     }
 
