@@ -3545,6 +3545,22 @@ function leadingSpace(line: string): string {
   return /^[ \t]*/.exec(line)![0];
 }
 
+/**
+ * True when a replacement repeats the find's read numbers, with or without the space after the pipe:
+ * every line with text has a number, no further in than the find's, counting up from the find's first.
+ * False when a line the find names starts with digits and a pipe in the file: there "1|Alice" is the text.
+ */
+function repeatsReadNumbers(findInput: string, strippedFind: string, replaceInput: string): boolean {
+  if (strippedFind.split("\n").some((line) => LINE_NUMBER_PREFIX.test(line))) return false;
+  const first = Number(/\d+/.exec(findInput)?.[0]);
+  const pad = Math.max(...findInput.split("\n").map((line) => leadingSpace(line).length));
+  const lines = replaceInput.split("\n").filter((line) => line.trim());
+  return lines.length > 0 && lines.every((line, i) => {
+    const m = /^(\s*)(\d+)\|/.exec(line);
+    return m !== null && m[1]!.length <= pad && Number(m[2]) === first + i;
+  });
+}
+
 interface EditPlan {
   content: string;
   /** 1-based line of each match in the original file. */
@@ -3655,7 +3671,9 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
     // The find only matches without its line numbers, so a number on any replacement line was
     // copied from a read too. Each line loses its own; a line without one is kept as it is.
     // A read writes "N| text", so when the find has that shape a typed line such as "1|2) echo" is not a number.
-    const prefix = findInput.split("\n").every((line) => !line || READ_LINE_PREFIX.test(line)) ? READ_LINE_PREFIX : LINE_NUMBER_PREFIX;
+    // Unless the replacement repeats the find's own numbers without the space: then "2|B" is line 2 again.
+    const readShaped = findInput.split("\n").every((line) => !line || READ_LINE_PREFIX.test(line));
+    const prefix = readShaped && !repeatsReadNumbers(findInput, strippedFind, replaceInput) ? READ_LINE_PREFIX : LINE_NUMBER_PREFIX;
     let strippedReplace = replaceInput.split("\n").map((line) => line.replace(prefix, "")).join("\n");
     // A numbered find is whole lines. One that ends in a newline takes the line break with it, so put it back.
     // Test the text as sent: a numbered blank last line strips to nothing and leaves a newline that only looks final.

@@ -943,6 +943,39 @@ describe("workspace editing tools", () => {
   });
 
   it.each([
+    ["one line", "a\nb\nc\n", "2| b", "2|B", "a\nB\nc\n"],
+    ["two lines", "a\nb\nc\nd\n", "2| b\n3| c", "2|B\n3|C", "a\nB\nC\nd\n"],
+    ["a tab right after the pipe", "a\n\tb\nc\n", "2| \tb", "2|\tB", "a\n\tB\nc\n"],
+    ["one line with the space and one without", "a\nb\nc\nd\n", "2| b\n3| c", "2| B\n3|C", "a\nB\nC\nd\n"],
+    ["a find that ends in a newline", "a\nb\nc\n", "2| b\n", "2|B", "a\nB\nc\n"],
+    ["padded numbers", "1\n2\n3\n4\n5\n6\n7\n8\nv9\nv10\n", " 9| v9\n10| v10", " 9|V9\n10|V10", "1\n2\n3\n4\n5\n6\n7\n8\nV9\nV10\n"],
+  ])("drops a read number typed without its space when the find was copied from a read: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "t.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "t.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+    // The diff the user approves shows the same clean lines.
+    expect(String(ctx.prompts[0]!.fullContent)).not.toMatch(/^\+\s*\d+\|/m);
+  });
+
+  it.each([
+    ["a row whose id is its line number", "1|Alice|31\n2|Bob|40\n", "2| 2|Bob|40", "2|Bob|41", "1|Alice|31\n2|Bob|41\n"],
+    ["a case arm on its own line number", "1|2) echo low ;;\n*) echo other ;;\n", "1| 1|2) echo low ;;", "1|2) echo LOW ;;", "1|2) echo LOW ;;\n*) echo other ;;\n"],
+    ["an indented arm that starts with its line's number", 'case "$1" in\n  1|2) echo low ;;\n  *) echo other ;;\nesac\n', "3|   *) echo other ;;", "  3|4) echo mid ;;", 'case "$1" in\n  1|2) echo low ;;\n  3|4) echo mid ;;\nesac\n'],
+  ])("keeps typed digits and a pipe when the find was copied from a read: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "t.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "t.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
+  it.each([
     ["one line", "foo\nnext\nlast\n", "1| foo\n", "1| bar", "bar\nnext\nlast\n"],
     ["two lines", "a\nb\nc\nd\n", "2| b\n3| c\n", "2| B\n3| C", "a\nB\nC\nd\n"],
     ["a replacement typed without a number", "foo\nnext\n", "1| foo\n", "bar", "bar\nnext\n"],
