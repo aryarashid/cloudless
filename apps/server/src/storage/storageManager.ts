@@ -13,6 +13,9 @@ import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
 import { getMlxRepoForModel, getMmprojLocalFileName, MODEL_CATALOG } from "../models/catalog.js";
+import { smartBudgetGB } from "./storageBudget.js";
+
+export { smartBudgetGB };
 
 const GB = 1024 ** 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -116,11 +119,6 @@ const sum = (files: readonly FileEntry[]) => files.reduce((total, file) => total
 function isInside(dir: string, target: string): boolean {
   const root = path.resolve(dir) + path.sep;
   return path.resolve(target).startsWith(root);
-}
-
-/** The automatic budget when the user hasn't set one: roomy on big drives, gentle on tight ones. */
-export function smartBudgetGB(freeDiskGB: number, totalUsedGB: number): number {
-  return Math.max(12, Math.min(80, Math.floor(freeDiskGB * 0.25 + totalUsedGB)));
 }
 
 /**

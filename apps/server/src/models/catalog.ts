@@ -1,4 +1,5 @@
 import type { HardwareProfile, HardwareTier, ModelDefinition, ModelMmprojDefinition, ModelRole } from "@cloudless/shared";
+import { smartBudgetGB } from "../storage/storageBudget.js";
 
 const ROLE_LABELS: Record<ModelRole, string> = {
   fast: "Fast",
@@ -566,15 +567,29 @@ const TIER_ORDER: readonly HardwareTier[] = ["compact", "standard", "performance
 export const DISK_HEADROOM_BYTES = 4 * 1024 ** 3;
 
 /**
+ * Room for what sits beside the models and counts towards the storage limit
+ * too: the engines, chat history and logs. About 0.55 GiB on an Apple silicon
+ * Mac. Kept under 0.88 GiB so the standard trio (11.12 GiB) still fits the
+ * 12 GB minimum limit.
+ */
+export const ENGINE_MARGIN_BYTES = 0.75 * 1024 ** 3;
+
+/**
  * Picks a [fast, balanced, smart] trio for this machine. If the disk is too
  * tight, it falls back to smaller tiers, then to two models, then to one, so
  * setup always has something it can download.
  *
  * Callers that already have models on disk should add those bytes back into
  * `freeDiskGB`, otherwise the pick would shrink after the first downloads.
+ *
+ * With `installedIds`, the pick must also pass the Automatic storage limit as
+ * its models download one after another. A model that is already installed
+ * counts as downloaded, so an installed pick stays the pick. Without it, only
+ * the disk is checked.
  */
 export function recommendModelsForHardware(
   profile: HardwareProfile,
+  installedIds?: ReadonlySet<string>,
 ): Array<{ model: ModelDefinition; role: ModelRole }> {
   // Prefer exact bytes; the rounded GB figure can be off by up to 50 MB.
   const freeBytes =
@@ -595,8 +610,24 @@ export function recommendModelsForHardware(
       .filter(({ id }) => CATALOG_BY_ID.get(id)!.minRamGB <= ramGB);
   const toPicks = (slots: readonly Slot[]) =>
     slots.map(({ id, role }) => ({ model: CATALOG_BY_ID.get(id)!, role }));
+  const sizeOf = (id: string) => CATALOG_BY_ID.get(id)!.sizeBytes;
+  // The Automatic limit lets a download in while usage plus the download stays under it, and it moves
+  // with free space and usage. This follows the same sums through the slots in download order.
+  const admitted = (slots: readonly Slot[]) => {
+    let used = slots.reduce((sum, { id }) => sum + (installedIds!.has(id) ? sizeOf(id) : 0), 0);
+    let free = freeBytes - used;
+    for (const { id } of slots) {
+      if (installedIds!.has(id)) continue;
+      // Engine files add to usage in full but raise the limit by less, and the limit is rounded down.
+      // Counting the margin as usage only keeps the pick inside the limit for any engine size up to it.
+      if (used + ENGINE_MARGIN_BYTES + sizeOf(id) > smartBudgetGB(free / 1024 ** 3, used / 1024 ** 3) * 1024 ** 3) return false;
+      used += sizeOf(id);
+      free -= sizeOf(id);
+    }
+    return true;
+  };
   const fits = (slots: readonly Slot[]) =>
-    slots.reduce((sum, { id }) => sum + CATALOG_BY_ID.get(id)!.sizeBytes, 0) <= budgetBytes;
+    slots.reduce((sum, { id }) => sum + sizeOf(id), 0) <= budgetBytes && (!installedIds || admitted(slots));
 
   for (const count of [3, 2, 1]) {
     for (const tier of tiersDown) {
