@@ -355,7 +355,7 @@ export function useCloudless() {
         setSettings((current) => (current ? { ...current, inferenceEngine: preference } : current));
       }
     } catch (error) {
-      showError(errorMessage(error, "Apple MLX couldn't be installed right now."));
+      showError(errorMessage(error, "Faster replies couldn't be set up right now. Try again later."));
     }
   }, []);
 

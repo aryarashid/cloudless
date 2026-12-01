@@ -1,11 +1,17 @@
-import type { AccelerationInfo, AppSettings } from "@cloudless/shared";
+import type { AccelerationInfo, AppSettings, SetupStatus } from "@cloudless/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 
 import { EmptyState, STARTERS } from "../../components/chat/ChatView";
 import { languageName } from "../../components/chat/code";
-import { AppearanceTab, MemoryTab } from "../../components/settings/SettingsModal";
+import {
+  AppearanceTab,
+  ComputerTab,
+  MemoryTab,
+  ModelsTab,
+  speedSummary,
+} from "../../components/settings/SettingsModal";
 import { footerLine } from "../../components/sidebar/Sidebar";
 import { workflowSavedToast } from "../../components/workflows/SaveWorkflowModal";
 
@@ -49,6 +55,98 @@ it("says how to use a saved workflow rather than where it is filed", () => {
     title: "Saved “Weekly report”",
     detail: "Say “Weekly report” in any chat to use it.",
   });
+});
+
+const MAC = {
+  phase: "ready",
+  activeModelId: null,
+  recommendedModelIds: [],
+  hardware: {
+    platform: "darwin",
+    arch: "arm64",
+    cpuModel: "Apple M2",
+    cpuCores: 8,
+    totalMemoryGB: 16,
+    freeDiskBytes: 100e9,
+    gpuAcceleration: "metal",
+    gpuName: "Apple M2",
+    isAppleSilicon: true,
+    tierLabel: "Good for everyday chats",
+    summary: "MacBook Air",
+  },
+} as unknown as SetupStatus;
+
+const ENGINE: AccelerationInfo = {
+  activeEngine: "mlx",
+  backend: "mlx",
+  label: "Apple MLX",
+  detail: "Native Apple silicon inference with MLX, 4-bit weights.",
+  mlxAvailable: true,
+  canInstallMlx: false,
+  preference: "auto",
+};
+const CAN_INSTALL: AccelerationInfo = {
+  ...ENGINE,
+  activeEngine: "llama.cpp",
+  backend: "metal",
+  label: "llama.cpp (Metal)",
+  detail: "llama.cpp on the Apple GPU with Metal.",
+  mlxAvailable: false,
+  canInstallMlx: true,
+};
+const INSTALLING: AccelerationInfo = { ...CAN_INSTALL, mlxInstalling: true, mlxInstallProgress: 0.4, mlxInstallDetail: "Installing Apple MLX" };
+
+const noop = () => undefined;
+const computer = (acceleration: AccelerationInfo, settings: Partial<AppSettings> = {}) =>
+  renderToStaticMarkup(
+    createElement(ComputerTab, {
+      setup: MAC,
+      settings: { localApiEnabled: false, ...settings } as AppSettings,
+      acceleration,
+      update: null,
+      onInstallUpdate: noop,
+      onSetInferenceEngine: noop,
+      onInstallMlx: noop,
+      onUpdate: noop,
+    }),
+  );
+const models = (acceleration: AccelerationInfo) =>
+  renderToStaticMarkup(
+    createElement(ModelsTab, {
+      setup: MAC,
+      models: [],
+      acceleration,
+      onDownload: noop,
+      onCancel: noop,
+      onDelete: noop,
+      onRerunSetup: noop,
+      onPauseDownloads: noop,
+      onResumeDownloads: noop,
+      onOpenStorage: noop,
+      onOpenComputer: noop,
+    }),
+  );
+
+it("keeps engine names out of the default settings views", () => {
+  for (const acceleration of [ENGINE, CAN_INSTALL, INSTALLING]) {
+    expect(models(acceleration)).not.toMatch(JARGON);
+    expect(computer(acceleration)).not.toMatch(JARGON);
+  }
+  expect(speedSummary(ENGINE)).toBe("Uses this computer's graphics to reply faster");
+  expect(speedSummary({ ...CAN_INSTALL, canInstallMlx: false, backend: "cpu" })).toBe("Uses the processor only");
+  expect(speedSummary(null)).toBeNull();
+});
+
+it("still offers the faster setup in plain words, and keeps the engine choice under Advanced", () => {
+  expect(speedSummary(CAN_INSTALL)).toBe("Replies can get faster on this Mac");
+  expect(computer(CAN_INSTALL)).toContain("Make replies faster");
+  expect(speedSummary(INSTALLING)).toBe("Getting faster in the background…");
+  expect(computer(INSTALLING)).toContain("Getting faster in the background…");
+  expect(models(INSTALLING)).toContain("Getting faster in the background…");
+  // Advanced opens by itself when the local API is on, and the engine names live there.
+  const advanced = computer(ENGINE, { localApiEnabled: true });
+  expect(advanced).toContain("Apple MLX");
+  expect(advanced).toContain("Engine preference");
 });
 
 it("says where the work runs in the sidebar, without naming engines", () => {
