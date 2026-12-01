@@ -274,7 +274,11 @@ export function toNumber(value: unknown): number | null {
   if (!Number.isFinite(number)) return null;
   const scale = match[2] ? MAGNITUDE[match[2].toLowerCase()] : undefined;
   // "5 months" is five, not five million: a magnitude letter only counts when it ends the word.
-  const scaled = scale && new RegExp(`${match[2]}(?![a-z])`, "i").test(text.slice(match.index)) ? number * scale : number;
+  // The product is worked out here, so its float noise is rounded away: "8.2M" is 8,200,000.
+  const scaled =
+    scale && new RegExp(`${match[2]}(?![a-z])`, "i").test(text.slice(match.index))
+      ? Number((number * scale).toPrecision(15))
+      : number;
   return Number.isFinite(scaled) ? scaled : null;
 }
 
@@ -690,7 +694,8 @@ export function normalizeChartSpec(input: unknown): ChartSpec | null {
       .sort((a, b) => b.value - a.value);
     if (slices.length === 0) return null;
     const kept = slices.slice(0, slices.length > MAX_SLICES ? MAX_SLICES - 1 : MAX_SLICES);
-    const rest = slices.slice(kept.length).reduce((sum, slice) => sum + slice.value, 0);
+    // A sum worked out here, so its float noise is rounded away: 2.4 + 1.2 + 1.1 + 0.7 is 5.4.
+    const rest = Number(slices.slice(kept.length).reduce((sum, slice) => sum + slice.value, 0).toPrecision(15));
     if (rest > 0) kept.push({ label: "Other", value: rest });
     return {
       ...base,

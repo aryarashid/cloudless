@@ -69,6 +69,18 @@ describe("fractional chart values", () => {
     expect(spec.series[0]?.values).toEqual([expected]);
   });
 
+  it("works out a magnitude suffix without leaving rounding noise in the figure", () => {
+    expect(toNumber("$8.2M")).toBe(8_200_000);
+    expect(toNumber("16.1k")).toBe(16_100);
+    expect(toNumber("−4.35bn")).toBe(-4_350_000_000);
+    const spec = must('{"type":"bar","labels":["A","B","C","D"],"values":["$1.1M","$2.3M","$4.35M","$8.2M"]}');
+    expect(spec.series[0]?.values.map(formatValue)).toEqual(["1,100,000", "2,300,000", "4,350,000", "8,200,000"]);
+    // A number written out in full is still kept digit for digit.
+    expect(toNumber("1.2345678901234567")).toBe(1.2345678901234567);
+    expect(toNumber(0.1 + 0.2)).toBe(0.30000000000000004);
+    expect(formatValue(toNumber("0.30000000000000004"))).toBe("0.30000000000000004");
+  });
+
   it("treats overflowing magnitudes as missing values", () => {
     expect(toNumber("1e308M")).toBeNull();
     const spec = must('{"type":"bar","labels":["A","B"],"values":["1e308M",2]}');
@@ -245,6 +257,14 @@ describe("parseChartSpec: what local models actually write", () => {
     expect(many.labels).toHaveLength(8);
     expect(many.labels.at(-1)).toBe("Other");
     expect(many.series[0]?.values.at(-1)).toBe(6);
+
+    // The folded slice is a sum this app works out, so it must not show rounding noise.
+    const decimals = must(
+      `{"type":"donut","labels":["a","b","c","d","e","f","g","h","i","j","k"],"series":[{"name":"S","values":[30.5,20.1,15,10,8,6,5,2.4,1.1,1.2,0.7]}]}`,
+    );
+    expect(decimals.labels.at(-1)).toBe("Other");
+    expect(formatValue(decimals.series[0]?.values.at(-1) ?? null)).toBe("5.4");
+    expect(decimals.series[0]?.values.slice(0, 7)).toEqual([30.5, 20.1, 15, 10, 8, 6, 5]);
   });
 });
 
