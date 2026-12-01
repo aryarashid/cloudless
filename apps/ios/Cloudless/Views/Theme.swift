@@ -18,9 +18,13 @@ public enum CloudlessTheme {
     public static let hairline = dynamic(light: 0xE6E7EB, dark: 0x26272E)
     public static let inkPrimary = dynamic(light: 0x141518, dark: 0xF3F4F6)
     public static let inkSecondary = dynamic(light: 0x5B5F6B, dark: 0x9CA0AE)
-    public static let inkMuted = dynamic(light: 0x8A8F9E, dark: 0x6E7382)
+    /// Small captions. At least 4.5:1 on canvas, surface and list rows, including the lighter
+    /// rows of a sheet in dark mode.
+    public static let inkMuted = dynamic(light: 0x696E7C, dark: 0x9095A4)
     public static let accent = dynamic(light: 0x1D4ED8, dark: 0x60A5FA)
+    /// Brand mark, bars and icons. Too pale for text in light mode; use `warningText` for that.
     public static let sunGold = dynamic(light: 0xD48B22, dark: 0xE5AA47)
+    public static let warningText = dynamic(light: 0x8F5A0A, dark: 0xE5AA47)
     public static let userBubble = dynamic(light: 0xEFF1F5, dark: 0x1E2028)
     public static let chartCobalt = dynamic(light: 0x1E3A8A, dark: 0x60A5FA)
     public static let chartAmber = dynamic(light: 0xB45309, dark: 0xF59E0B)

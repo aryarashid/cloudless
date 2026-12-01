@@ -137,6 +137,8 @@ export interface TurnNotes {
   lastCheck?: RunCheck | null;
   /** How the turn ended, when the server recorded it. */
   status?: RunStatus;
+  /** Why the turn failed, in the server's words. Null when it did not fail or no reason was saved. */
+  error?: string | null;
   /** The turn stopped at its step budget with work left. */
   budgetReached?: boolean;
   runId?: string;
@@ -208,7 +210,9 @@ export interface ChatSession {
   strandedMemory: readonly MemoryEvent[];
   /**
    * The latest turn, when it ended without a saved reply because the app or window closed (or it
-   * paused before writing anything). Shown under the last question with a way to carry on.
+   * paused before writing anything), shown under the last question with a way to carry on. Also a
+   * turn that failed before anything was saved, found when the chat opens: it is shown under its
+   * question with a way to ask again.
    */
   orphanRun: RunRecord | null;
 }
@@ -424,24 +428,50 @@ function latestRun(runs: readonly RunRecord[]): RunRecord | null {
   return latest;
 }
 
-/** A turn that ended with nothing saved, but with a way to carry on. */
-const isOrphan = (run: RunRecord | null): run is RunRecord =>
-  Boolean(run && run.messageId === null && (run.status === "interrupted" || run.status === "paused"));
+/**
+ * The latest turn, when it ended with nothing saved. A cut-off or paused one can be carried on. A
+ * failed one can only be asked again, so it counts only while its question is still the last message.
+ */
+function orphanOf(latest: RunRecord | null, messages: readonly ChatMessage[]): RunRecord | null {
+  if (!latest || latest.messageId !== null) return null;
+  if (latest.status === "interrupted" || latest.status === "paused") return latest;
+  const last = messages.at(-1);
+  return latest.status === "failed" && last?.role === "user" && last.id === latest.userMessageId ? latest : null;
+}
 
 /**
- * The latest turn was a picture that was cut off before it was saved, and its question is still the
- * last message, so asking again paints again. Carrying on in words would answer a picture request with text.
+ * The latest turn was a picture that was cut off or failed before it was saved, and its question is
+ * still the last message, so asking again paints again. Carrying on in words would answer a picture
+ * request with text.
  */
 export function canRetryImageRun(session: Pick<ChatSession, "orphanRun" | "messages">): boolean {
   const run = session.orphanRun;
-  if (!run || run.kind !== "image" || run.messageId !== null || run.status !== "interrupted") return false;
+  if (!run || run.kind !== "image" || run.messageId !== null) return false;
+  if (run.status !== "interrupted" && run.status !== "failed") return false;
   const last = session.messages.at(-1);
   return last?.role === "user" && last.id === run.userMessageId;
 }
 
-/** A reply that is a picture and nothing else, so asking again means painting again. */
+/**
+ * A reply that is a picture and nothing else, so asking again means painting again. A cut-off one is
+ * a chat turn that stopped after its tool picture and before any text, so it is asked again in words.
+ */
 export const isImageReply = (message: ChatMessage | undefined): boolean =>
-  message?.role === "assistant" && (message.images?.length ?? 0) > 0 && !message.content.trim();
+  message?.role === "assistant" && (message.images?.length ?? 0) > 0 && !message.content.trim() && !message.aborted;
+
+/**
+ * Whether an edited question is painted again. The reply under it says so when there is one. A picture
+ * that failed or was cut off before it was saved leaves no reply, so the latest turn says what it was.
+ */
+export function editedQuestionWasImage(
+  session: Pick<ChatSession, "messages" | "orphanRun" | "failedImage">,
+  question: ChatMessage,
+): boolean {
+  const index = session.messages.findIndex((message) => message.id === question.id);
+  if (index === -1) return false;
+  if (isImageReply(session.messages[index + 1])) return true;
+  return index === session.messages.length - 1 && (canRetryImageRun(session) || session.failedImage === question.id);
+}
 
 /** What asking the last question again sends: its text, and how to send it. */
 export interface AskAgainRequest {
@@ -455,8 +485,8 @@ export interface AskAgainRequest {
  * run), so a window that fell behind another cannot replace a newer turn. A question that never
  * reached the server is simply sent again, files and all. A picture is painted again, not answered
  * in words: after a picture reply, after a picture cut off before it was saved, and after a picture
- * request that failed. A retry of a cut-off picture that failed before the server took it names the
- * same run again, so the guard it failed with still holds.
+ * request that failed, in this window or before the chat was opened. A retry of a cut-off picture
+ * that failed before the server took it names the same run again, so the guard it failed with still holds.
  */
 export function askAgainRequest(
   session: Pick<ChatSession, "messages" | "orphanRun" | "failedImage" | "failedRunGuard">,
@@ -497,7 +527,7 @@ function applyRuns(conversationId: string, runs: readonly RunRecord[], findOrpha
   const patch: Partial<ChatSession> = {};
   if (turnNotes !== session.turnNotes) patch.turnNotes = turnNotes;
   if (findOrphan && !session.stream) {
-    const orphan = isOrphan(latest) ? latest : null;
+    const orphan = orphanOf(latest, session.messages);
     if (orphan?.id !== session.orphanRun?.id) patch.orphanRun = orphan;
   }
   if (Object.keys(patch).length > 0) setSession(conversationId, patch);
@@ -529,9 +559,15 @@ function withRun(notes: TurnNotes, run: RunRecord): TurnNotes {
     files: run.files,
     lastCheck: run.lastCheck,
     status: run.status,
+    error: failureReason(run),
     budgetReached: run.budgetReached === true,
     runId: run.id,
   };
+}
+
+/** Why a run failed, when it did and the server saved a reason that can be shown. */
+export function failureReason(run: RunRecord): string | null {
+  return run.status === "failed" && typeof run.error === "string" && run.error.trim() ? run.error.trim() : null;
 }
 
 /** Notes for a reply, rebuilt from its saved run. Null when the run did nothing worth showing. */
@@ -566,7 +602,9 @@ function worthNoting(notes: TurnNotes): boolean {
     Boolean(notes.lastCheck) ||
     notes.budgetReached === true ||
     notes.status === "paused" ||
-    notes.status === "interrupted"
+    notes.status === "interrupted" ||
+    // Without its note, the saved part of a failed reply would read as one the person stopped.
+    notes.status === "failed"
   );
 }
 
@@ -637,8 +675,9 @@ function partialReply(conversationId: string, stream: StreamState): ChatMessage 
     modelId: stream.modelId,
     createdAt: Date.now(),
     tokensPerSecond: null,
-    // A finished picture is a whole reply, even if the stream closed before saying so.
-    aborted: stream.images.length === 0 || Boolean(stream.content.trim()),
+    // A finished picture is a whole reply, even if the stream closed before saying so. Only a
+    // chat turn reports steps, so a picture that came with one is a chat turn cut off before its text.
+    aborted: stream.images.length === 0 || Boolean(stream.content.trim()) || stream.toolEvents.length > 0,
   };
 }
 
@@ -1051,7 +1090,8 @@ async function deliver(
     );
   } catch (error) {
     if (!isAbortError(error) && !controller.signal.aborted) {
-      outcome.failure = errorMessage(error, REPLY_FAILED);
+      // Only the server's own reason is shown. A link that drops mid-reply has no words worth showing.
+      outcome.failure = error instanceof ApiError ? error.message : REPLY_FAILED;
     }
   }
 
@@ -1074,6 +1114,16 @@ async function deliver(
       const remembered = current.stream.memoryEvents;
       const messages = unsent || (!acknowledged && (options.regenerate || editMessageId)) ? session.messages :
         partial ? [...current.messages, partial] : current.messages;
+      // The server said the turn failed. The part shown here says so at once, and still does if the
+      // saved copy cannot be read back. That copy brings the rest of the run's record with it.
+      const failedRun = current.stream.run?.status === "failed" ? current.stream.run : null;
+      const failedNote: TurnNotes | null =
+        failedRun && partial && messages.at(-1) === partial
+          ? {
+              subagents: [], compaction: null, planSteps: [], memoryEvents: [],
+              status: "failed", error: failureReason(failedRun), runId: failedRun.id,
+            }
+          : null;
       const error = unsent ? null : (outcome.failure ?? (stopped || partial ? null : REPLY_FAILED));
       // A picture request that failed before a picture was saved is painted again by Try again, for
       // as long as its question is the last message. A stop is a choice, so it is not kept.
@@ -1097,6 +1147,7 @@ async function deliver(
           ? { queued: { ...unsent, sending: false, error: stopped ? null : (outcome.failure ?? REPLY_FAILED) } }
           : {}),
         ...(remembered.length > 0 ? { strandedMemory: [...current.strandedMemory, ...remembered] } : {}),
+        ...(failedNote && partial ? { turnNotes: { ...current.turnNotes, [partial.id]: failedNote } } : {}),
       });
       void reconcile(conversationId);
     }

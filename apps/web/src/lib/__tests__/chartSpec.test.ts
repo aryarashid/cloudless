@@ -69,6 +69,18 @@ describe("fractional chart values", () => {
     expect(spec.series[0]?.values).toEqual([expected]);
   });
 
+  it("works out a magnitude suffix without leaving rounding noise in the figure", () => {
+    expect(toNumber("$8.2M")).toBe(8_200_000);
+    expect(toNumber("16.1k")).toBe(16_100);
+    expect(toNumber("−4.35bn")).toBe(-4_350_000_000);
+    const spec = must('{"type":"bar","labels":["A","B","C","D"],"values":["$1.1M","$2.3M","$4.35M","$8.2M"]}');
+    expect(spec.series[0]?.values.map(formatValue)).toEqual(["1,100,000", "2,300,000", "4,350,000", "8,200,000"]);
+    // A number written out in full is still kept digit for digit.
+    expect(toNumber("1.2345678901234567")).toBe(1.2345678901234567);
+    expect(toNumber(0.1 + 0.2)).toBe(0.30000000000000004);
+    expect(formatValue(toNumber("0.30000000000000004"))).toBe("0.30000000000000004");
+  });
+
   it("treats overflowing magnitudes as missing values", () => {
     expect(toNumber("1e308M")).toBeNull();
     const spec = must('{"type":"bar","labels":["A","B"],"values":["1e308M",2]}');
@@ -221,6 +233,20 @@ describe("parseChartSpec: what local models actually write", () => {
 
     const datasets = must(`{"type":"area","categories":["a","b"],"datasets":[{"label":"S","data":[1,2]}]}`);
     expect(datasets.series).toEqual([{ name: "S", values: [1, 2] }]);
+
+    // The Chart.js layout keeps the labels beside the datasets, one level down.
+    const chartJs = must(`{"type":"bar","data":{"labels":["Jan","Feb","Mar"],"datasets":[{"label":"Sales","data":[10,20,30]}]}}`);
+    expect(chartJs.labels).toEqual(["Jan", "Feb", "Mar"]);
+    expect(chartJs.series).toEqual([{ name: "Sales", values: [10, 20, 30] }]);
+    const chartJsPie = must(
+      `{"type":"pie","data":{"labels":["Chrome","Safari","Firefox"],"datasets":[{"label":"Browser share","data":[65,19,4]}]}}`,
+    );
+    expect(chartJsPie.labels).toEqual(["Chrome", "Safari", "Firefox"]);
+    const nested = must(`{"type":"line","data":{"categories":["a","b"],"series":[{"name":"S","values":[1,2]}]}}`);
+    expect(nested.labels).toEqual(["a", "b"]);
+    // Labels written at the top level still come first.
+    const both = must(`{"type":"bar","labels":["X","Y"],"data":{"labels":["a","b"],"datasets":[{"label":"S","data":[1,2]}]}}`);
+    expect(both.labels).toEqual(["X", "Y"]);
   });
 
   it("picks a sensible type when none or an unknown one is given", () => {
@@ -245,6 +271,14 @@ describe("parseChartSpec: what local models actually write", () => {
     expect(many.labels).toHaveLength(8);
     expect(many.labels.at(-1)).toBe("Other");
     expect(many.series[0]?.values.at(-1)).toBe(6);
+
+    // The folded slice is a sum this app works out, so it must not show rounding noise.
+    const decimals = must(
+      `{"type":"donut","labels":["a","b","c","d","e","f","g","h","i","j","k"],"series":[{"name":"S","values":[30.5,20.1,15,10,8,6,5,2.4,1.1,1.2,0.7]}]}`,
+    );
+    expect(decimals.labels.at(-1)).toBe("Other");
+    expect(formatValue(decimals.series[0]?.values.at(-1) ?? null)).toBe("5.4");
+    expect(decimals.series[0]?.values.slice(0, 7)).toEqual([30.5, 20.1, 15, 10, 8, 6, 5]);
   });
 });
 
@@ -297,6 +331,22 @@ describe("helpers", () => {
     expect(formatCompact(12_000)).toBe("12K");
     expect(formatCompact(1_500_000)).toBe("1.5M");
   });
+
+  it("moves up a unit when rounding would reach a thousand of the smaller one", () => {
+    expect(formatCompact(999_800)).toBe("1M");
+    expect(formatCompact(999_950_000)).toBe("1B");
+    expect(formatCompact(999_999_999_999)).toBe("1T");
+    expect(formatCompact(-999_800)).toBe("−1M");
+    // Just below the point where it rounds up, the smaller unit stays.
+    expect(formatCompact(999_499)).toBe("999K");
+    expect(formatCompact(999_499_999)).toBe("999M");
+    expect(formatCompact(999_499_999_999)).toBe("999B");
+    expect(formatCompact(1_000_000)).toBe("1M");
+    const cards = must(
+      `{"type":"comparison","metrics":[{"label":"Revenue","value":999800},{"label":"Users","value":999950000}]}`,
+    );
+    expect(cards.metrics.map((metric) => metric.display)).toEqual(["1M", "1B"]);
+  });
 });
 
 describe("niceScale", () => {
@@ -320,6 +370,31 @@ describe("niceScale", () => {
 
   it("zooms in when asked not to start from zero", () => {
     expect(niceScale(98, 102, 5, false).ticks).toEqual([98, 99, 100, 101, 102]);
+  });
+
+  it("gives every tick its own label when the values sit in a narrow band", () => {
+    expect(formatTicks(niceScale(1.0812, 1.0871, 5, false))).toEqual(["1.08", "1.082", "1.084", "1.086", "1.088"]);
+    expect(formatTicks(niceScale(12310, 12360, 5, false))).toEqual([
+      "12,310", "12,320", "12,330", "12,340", "12,350", "12,360",
+    ]);
+    // Short labels stay short where they already differ.
+    expect(formatTicks(niceScale(12_000, 48_000))).toEqual(["0", "10K", "20K", "30K", "40K", "50K"]);
+
+    for (const values of [
+      [1.0812, 1.0835, 1.0841, 1.0859, 1.0871],
+      [12310, 12322, 12341, 12338, 12360],
+      [97250, 97310, 97400, 97380, 97480],
+      [151.23, 151.31, 151.4, 151.36, 151.48],
+    ]) {
+      const spec = must(JSON.stringify({ type: "line", labels: ["Mon", "Tue", "Wed", "Thu", "Fri"], series: [{ name: "S", values }] }));
+      const layout = layoutCartesian(spec, 640, 300);
+      const labels = layout.ticks.map((tick) => tick.label);
+      expect(new Set(labels).size).toBe(labels.length);
+      // The wider labels still fit beside the plot.
+      const widest = Math.max(...labels.map((label) => textWidth(label, 11, true)));
+      expect(layout.plot.left).toBeGreaterThanOrEqual(widest);
+      expect(renderStandaloneChart(spec, PALETTE)).not.toMatch(/NaN|Infinity|undefined/);
+    }
   });
 });
 

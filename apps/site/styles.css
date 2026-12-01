@@ -47,6 +47,11 @@
   box-sizing: border-box;
 }
 
+/* The hidden attribute beats every display rule, so controls that need app.js stay out of sight until it runs. */
+[hidden] {
+  display: none !important;
+}
+
 html {
   background: var(--bg);
   color: var(--ink);
@@ -54,6 +59,8 @@ html {
   font-size: 16px;
   line-height: 1.55;
   scroll-behavior: smooth;
+  /* In-page links land below the sticky masthead (3.5rem tall) with a little air. */
+  scroll-padding-top: 4.5rem;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
@@ -510,6 +517,12 @@ thead th {
   text-underline-offset: 3px;
 }
 
+/* The Requirements text wraps so the download links never slide out of view. */
+.download-table td:nth-child(2) {
+  min-width: 13rem;
+  white-space: normal;
+}
+
 /* ── First-launch disclosure ── */
 
 .first-launch {
@@ -635,6 +648,30 @@ thead th {
   box-shadow: none;
 }
 
+/* On a tall window the expanded screenshot fits in full: 9rem covers the dialog's margin, title bar and padding.
+   Below 912px that would make it smaller than the one on the page, so the dialog scrolls instead. */
+@media (min-height: 912px) {
+  #zoom-content .artboard {
+    width: fit-content;
+    margin-inline: auto;
+  }
+
+  #zoom-content .capture {
+    width: auto;
+    max-width: 100%;
+    max-height: calc(100vh - 9rem);
+    max-height: calc(100dvh - 9rem);
+  }
+}
+
+/* Up to 1150px wide the dialog (94vw less its border, padding and a scrollbar) is narrower than the
+   screenshot on the page, so the expanded one would be smaller. */
+@media (max-width: 1150px) {
+  .expand {
+    display: none;
+  }
+}
+
 @media (max-width: 680px) {
   .wrap {
     width: calc(100% - 1.5rem);
@@ -658,6 +695,10 @@ thead th {
   .download-table th:nth-child(2),
   .download-table td:nth-child(2) {
     display: none;
+  }
+
+  .download-table td.num {
+    white-space: normal;
   }
 }
 

@@ -367,6 +367,10 @@ function MemoryList({
   );
 }
 
+/** The line under the two lists: who adds to them, and when a change is felt. */
+export const MEMORY_NOTE =
+  "Cloudless adds to these as you chat and tells you each time, with a way to undo it. A change takes effect from your next message, in any chat.";
+
 /**
  * What Cloudless remembers between chats, laid out to read and change in plain words: a switch for
  * the whole thing, then two short lists with a count of how full each one is.
@@ -431,10 +435,7 @@ export function MemorySection({
           {MEMORY_SECTIONS.map((section) => (
             <MemoryList key={section.category} onChanged={load} snapshot={snapshot} {...section} />
           ))}
-          <p className="px-0.5 text-muted-foreground text-xs leading-relaxed">
-            Cloudless adds to these as you chat and tells you each time, with a way to undo it. A change takes
-            effect in your next new chat.
-          </p>
+          <p className="px-0.5 text-muted-foreground text-xs leading-relaxed">{MEMORY_NOTE}</p>
         </>
       ) : problem ? (
         <div className="flex flex-col items-center gap-3 pt-6 text-center">

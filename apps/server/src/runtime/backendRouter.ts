@@ -9,7 +9,7 @@ import type {
   StreamCompletionResult,
 } from "../engineTypes.js";
 import { gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
-import { getMlxRepoForModel } from "../models/catalog.js";
+import { getMlxRepoForModel, MLX_UNLOADABLE_MODEL_IDS } from "../models/catalog.js";
 import { messagesHaveImages } from "./agentTools.js";
 import { InferenceStallError, LlamaRuntime } from "./llamaRuntime.js";
 import { MlxOfflineError, MlxRuntime, type MlxDetection } from "./mlxRuntime.js";
@@ -34,9 +34,10 @@ export interface MlxEngine extends EventEmitter {
   ): Promise<StreamCompletionResult>;
   generateQuickTitle(modelId: string, userMessage: string, assistantMessage: string): Promise<string | null>;
   stop(): Promise<void>;
+  stopProbes?(): Promise<void>;
 }
 
-type LlamaEngine = ILlamaRuntime & { getInstalledBackend?(): GpuBackend };
+type LlamaEngine = ILlamaRuntime & { getInstalledBackend?(): GpuBackend; stopProbes?(): Promise<void> };
 
 export interface AdaptiveInferenceRouterDeps {
   llama?: LlamaEngine;
@@ -149,6 +150,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
       this.preference !== "llama" &&
       this.mlx.isAvailable() &&
       getMlxRepoForModel(modelId) !== null &&
+      !MLX_UNLOADABLE_MODEL_IDS.has(modelId) &&
       !this.mlxFailed.has(modelId)
     );
   }
@@ -312,6 +314,15 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
   async stop(): Promise<void> {
     this.stopEpoch += 1;
     await Promise.all([this.llama.stop(), this.mlx.stop()]);
+  }
+
+  /**
+   * Final shutdown only: stops engine probes that are still running and waits
+   * until they are gone. stop() leaves them alone because it also runs on model
+   * switches, and the detection result is kept for the session.
+   */
+  async stopProbes(): Promise<void> {
+    await Promise.all([this.llama.stopProbes?.(), this.mlx.stopProbes?.()]);
   }
 
   /* ---------------------------- acceleration API --------------------------- */

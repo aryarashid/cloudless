@@ -29,6 +29,8 @@ interface ActiveDownload {
   stopMode: StopMode | null;
   /** Set when Download/Resume is pressed while a pause is still winding down. */
   restartAfter: boolean;
+  /** False for setup's background downloads: they never remove a model to fit. */
+  makeRoom: boolean;
   promise: Promise<void>;
 }
 
@@ -125,6 +127,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private readonly lastEmit = new Map<string, number>();
   private initialized = false;
   private initPromise: Promise<void> | null = null;
+  /** Free space plus our own model files, measured at the first scan. */
+  private roomForModelsBytes: number | null = null;
   /** Where `lastUsedAt` comes from (the StorageManager), wired after construction. */
   private usageSource: { getLastUsedAt(modelId: string): number | null } | null = null;
   private storageManager: Pick<
@@ -141,6 +145,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   constructor(
     private readonly paths: CloudlessPaths,
     private readonly hardware: HardwareProfile,
+    /** The storage limit saved in Settings, in GB (0 is Automatic). Read when the recommendation is worked out. */
+    private readonly getStorageBudgetGB: () => number = () => 0,
   ) {
     super();
     for (const definition of MODEL_CATALOG) {
@@ -266,22 +272,70 @@ export class ModelManager extends EventEmitter implements IModelManager {
     }
 
     // Count bytes we already hold as available, so the recommendation does not
-    // shrink once the trio has been downloaded.
-    const effectiveFreeBytes = this.hardware.freeDiskBytes + bytesOnDisk;
-    const picks = recommendModelsForHardware({
-      ...this.hardware,
-      freeDiskBytes: effectiveFreeBytes,
-      freeDiskGB: Math.round((effectiveFreeBytes / GB) * 10) / 10,
-    });
-    const roleById = new Map<string, ModelRole>(picks.map((p) => [p.model.id, p.role]));
-    for (const state of this.states.values()) {
-      const role = roleById.get(state.definition.id) ?? null;
-      state.recommended = role !== null;
-      state.recommendedRole = role;
-    }
+    // shrink once the trio has been downloaded. Measured once: our own downloads move
+    // bytes from free space to ours, so the sum holds for the session. Adding today's
+    // bytes to the free space read at start would count this session's downloads twice.
+    this.roomForModelsBytes ??= this.hardware.freeDiskBytes + bytesOnDisk;
+    this.applyRecommendation();
 
     this.initialized = true;
     this.emitAll();
+  }
+
+  /** Marks the recommended models. Returns whether any mark changed. */
+  private applyRecommendation(): boolean {
+    const roomBytes = this.roomForModelsBytes ?? this.hardware.freeDiskBytes;
+    // Only recommend what the storage limit will let setup download. What is installed already stays recommended.
+    const installedIds = new Set<string>();
+    for (const state of this.states.values()) {
+      if (state.status === "installed") installedIds.add(state.definition.id);
+    }
+    let budgetGB = 0;
+    try {
+      const saved = this.getStorageBudgetGB();
+      if (Number.isFinite(saved) && saved > 0) budgetGB = saved;
+    } catch {
+      // Settings could not be read: use the Automatic limit.
+    }
+    const picks = recommendModelsForHardware(
+      {
+        ...this.hardware,
+        freeDiskBytes: roomBytes,
+        freeDiskGB: Math.round((roomBytes / GB) * 10) / 10,
+      },
+      installedIds,
+      budgetGB,
+    );
+    const roleById = new Map<string, ModelRole>(picks.map((p) => [p.model.id, p.role]));
+    let changed = false;
+    for (const state of this.states.values()) {
+      const role = roleById.get(state.definition.id) ?? null;
+      if (state.recommendedRole !== role) changed = true;
+      state.recommended = role !== null;
+      state.recommendedRole = role;
+    }
+    return changed;
+  }
+
+  /**
+   * Picks the recommended models again, for when the storage limit changes in Settings.
+   * Setup reads the pick before each download, so it stops heading for models the new limit refuses.
+   */
+  refreshRecommendation(): void {
+    if (!this.initialized) return;
+    if (this.applyRecommendation()) this.emitAll();
+  }
+
+  /**
+   * Models auto-clean must keep while `state` downloads: the model itself and whatever is in use.
+   * Every other model can go, longest unused first, recommended or not.
+   */
+  private modelsKeptFor(state: ModelState): Set<string> {
+    const kept = new Set<string>([state.definition.id]);
+    for (const m of this.states.values()) {
+      if (m.isActive || m.isLoading) kept.add(m.definition.id);
+    }
+    return kept;
   }
 
   getHardware(): HardwareProfile {
@@ -428,12 +482,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const needed = Math.max(0, mmproj.sizeBytes - offset);
 
     if (this.storageManager) {
-      const protectedModelIds = new Set<string>([definition.id]);
-      for (const m of this.states.values()) {
-        if (m.isActive || m.isLoading) protectedModelIds.add(m.definition.id);
-      }
       const space = await this.storageManager.ensureSpaceForDownload(needed, {
-        protectedModelIds,
+        protectedModelIds: this.modelsKeptFor(state),
         reservationId,
       });
       if (!space.ok) {
@@ -551,8 +601,11 @@ export class ModelManager extends EventEmitter implements IModelManager {
    * Starts (or resumes from the `.part` file) a download and resolves as soon
    * as it is under way. Listen for `model_update` to follow it to `installed`
    * or `error`. Calling it again while a download runs is a no-op.
+   *
+   * `makeRoom: false` is for setup's background downloads. They never remove a model to fit,
+   * or setup would delete one recommended model for the next and fetch it again without end.
    */
-  async startDownload(modelId: string): Promise<ModelState> {
+  async startDownload(modelId: string, options: { makeRoom?: boolean } = {}): Promise<ModelState> {
     const state = this.states.get(modelId);
     if (!state) throw new Error(`Unknown model: ${modelId}`);
     if (!this.initialized) await this.initialize();
@@ -570,6 +623,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
       controller: new AbortController(),
       stopMode: null,
       restartAfter: false,
+      makeRoom: options.makeRoom !== false,
       promise: Promise.resolve(),
     };
     this.downloads.set(modelId, download);
@@ -594,7 +648,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         if (this.downloads.get(modelId) === download) this.downloads.delete(modelId);
         this.update(state, terminal);
         if (download.restartAfter && state.status !== "installed") {
-          void this.startDownload(modelId).catch(() => undefined);
+          void this.startDownload(modelId, { makeRoom: download.makeRoom }).catch(() => undefined);
         }
       });
     return { ...state };
@@ -702,7 +756,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     for (;;) {
       if (signal.aborted) return this.stoppedPatch(state, download);
       try {
-        const finalPath = await this.downloadOnce(state, signal);
+        const finalPath = await this.downloadOnce(state, signal, download.makeRoom);
         return {
           status: "installed",
           localPath: finalPath,
@@ -765,7 +819,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
   }
 
   /** One HTTP attempt. Resolves with the installed file path. */
-  private async downloadOnce(state: ModelState, signal: AbortSignal): Promise<string> {
+  private async downloadOnce(state: ModelState, signal: AbortSignal, makeRoom = true): Promise<string> {
     const { definition } = state;
     const partPath = this.partPath(definition);
     const finalPath = this.finalPath(definition);
@@ -787,13 +841,11 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const checkSpace = async (neededBytes: number): Promise<void> => {
       const needed = Math.max(0, neededBytes);
       if (this.storageManager) {
-        const protectedModelIds = new Set<string>([definition.id]);
-        for (const m of this.states.values()) {
-          if (m.isActive || m.isLoading) protectedModelIds.add(m.definition.id);
-        }
         const space = await this.storageManager.ensureSpaceForDownload(needed, {
-          protectedModelIds,
+          protectedModelIds: this.modelsKeptFor(state),
           reservationId,
+          // Left unset, the person's auto-clean setting decides.
+          ...(makeRoom ? {} : { autoCleanupEnabled: false }),
         });
         if (!space.ok) {
           throw new FatalDownloadError(

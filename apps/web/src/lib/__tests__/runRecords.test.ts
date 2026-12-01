@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatStreamEvent, ConversationActivity, RunRecord } from "@cloudless/shared";
+import type { ChatMessage, ChatStreamEvent, ConversationActivity, GeneratedImage, RunRecord } from "@cloudless/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, readActivity } from "../api";
@@ -7,10 +7,14 @@ import {
   askAgainRequest,
   canRetryImageRun,
   dismissError,
+  editedQuestionWasImage,
+  failureReason,
   forgetConversation,
+  isImageReply,
   loadConversation,
   primeConversation,
   resolveApproval,
+  type SendOptions,
   sendMessage,
   stopGeneration,
   undoRunChanges,
@@ -296,6 +300,110 @@ it("R4-S21: a stopped picture request is not kept for painting again", async () 
   expect(session().failedImage).toBeNull();
 });
 
+// ───────────────────── A chat turn cut off right after its tool picture ─────────────────────
+
+const fox: GeneratedImage = {
+  id: "i1", prompt: "a red fox in snow", modelId: "image", modelName: "Image", width: 512, height: 512,
+  url: "/api/images/i1", createdAt: 1, durationMs: 900,
+};
+const pictureOnly = (messageId: string, aborted: boolean): ChatMessage => ({
+  ...msg(messageId, "assistant", ""), images: [fox], aborted,
+});
+
+it("asks again in words after a saved reply that was cut off right after its tool picture", async () => {
+  // Only a chat turn cut off after its tool picture saves an aborted reply with a picture and no text.
+  serveHistory([msg("u1", "user", "Explain foxes, with a picture"), pictureOnly("a1", true)], { runs: [] });
+  await loadConversation(id);
+  await settle();
+  expect(isImageReply(session().messages.at(-1))).toBe(false);
+  expect(askAgainRequest(session(), true)).toEqual({
+    content: "Explain foxes, with a picture",
+    options: { regenerate: true, attachments: undefined, mode: undefined, expectedUserMessageId: "u1" },
+  });
+});
+
+it("still paints again after a picture reply that finished", async () => {
+  serveHistory([msg("u1", "user", "a red fox in snow"), pictureOnly("a1", false)], { runs: [] });
+  await loadConversation(id);
+  await settle();
+  expect(isImageReply(session().messages.at(-1))).toBe(true);
+  expect(askAgainRequest(session(), true)?.options.mode).toBe("image");
+  // A reply with words beside its picture was never a picture reply.
+  expect(isImageReply({ ...pictureOnly("a1", false), content: "Here is a fox." })).toBe(false);
+});
+
+/** Sends a turn, plays the server's events, then drops the link before any final message. */
+async function cutOff(content: string, options: SendOptions, events: ChatStreamEvent[]) {
+  primeConversation(id);
+  // The saved copy cannot be read back, so the part shown on this side is what Try again sees.
+  vi.spyOn(api, "getConversation").mockRejectedValue(new ApiError("Cloudless isn't responding right now.", 0));
+  const reply = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply.response));
+  const sent = sendMessage(id, content, { modelId: "fast", ...options });
+  await settle();
+  reply.emit({ type: "user_message", message: msg("u1", "user", content) });
+  for (const event of events) reply.emit(event);
+  reply.close();
+  await sent;
+  await settle();
+}
+
+const painting: ChatStreamEvent = { type: "image_status", stage: "generating", modelName: "Image", progress: 0.5, detail: "" };
+const toolPicture: ChatStreamEvent[] = [
+  { type: "tool_call", id: "t1", name: "generate_image", label: "Making a picture" },
+  painting,
+  { type: "image_generated", image: fox },
+  { type: "tool_result", id: "t1", name: "generate_image", label: "Making a picture", ok: true },
+];
+
+it("asks again in words right after a chat turn is cut off after its tool picture", async () => {
+  await cutOff("Explain foxes, with a picture", {}, toolPicture);
+  expect(session().messages.at(-1)).toMatchObject({ role: "assistant", content: "", images: [fox], aborted: true });
+  expect(askAgainRequest(session(), true)?.options).toEqual({
+    regenerate: true, attachments: undefined, mode: undefined, expectedUserMessageId: "u1",
+  });
+});
+
+it("asks again in words when a helper's step made the picture before the cut-off", async () => {
+  await cutOff("Explain foxes, with a picture", {}, [
+    { type: "tool_call", id: "t1", name: "delegate_subagent", label: "Handing off" },
+    painting,
+    { type: "image_generated", image: fox },
+  ]);
+  expect(session().messages.at(-1)).toMatchObject({ images: [fox], aborted: true });
+  expect(askAgainRequest(session(), true)?.options.mode).toBeUndefined();
+});
+
+it("asks again in words after a chat turn fails right after its tool picture", async () => {
+  const failed = run({ id: "r9", userMessageId: "u1", messageId: "a9", status: "failed", error: STALLED, surface: "chat" });
+  await cutOff("Explain foxes, with a picture", {}, [
+    ...toolPicture,
+    { type: "run_finished", run: failed },
+    { type: "error", error: STALLED },
+  ]);
+  expect(session()).toMatchObject({ error: STALLED, failedImage: null });
+  expect(session().messages.at(-1)).toMatchObject({ images: [fox], aborted: true });
+  // The banner's Try again answers the question. It does not paint the question's words.
+  expect(askAgainRequest(session(), true)?.options.mode).toBeUndefined();
+});
+
+it("still paints again when a picture turn's stream closes after the picture and before its final message", async () => {
+  // Asked for with the Image toggle.
+  await cutOff("a red fox in snow", { mode: "image" }, [painting, { type: "image_generated", image: fox }]);
+  expect(session().messages.at(-1)).toMatchObject({ role: "assistant", images: [fox], aborted: false });
+  expect(askAgainRequest(session(), true)?.options.mode).toBe("image");
+
+  // Sent to the picture engine by Auto, with no toggle: no step is reported, so it is still a whole reply.
+  forgetConversation(id);
+  await cutOff("Paint a red fox in snow", {}, [
+    { type: "run_started", runId: "r1", surface: "chat" },
+    painting,
+    { type: "image_generated", image: fox },
+  ]);
+  expect(session().messages.at(-1)).toMatchObject({ role: "assistant", images: [fox], aborted: false });
+  expect(askAgainRequest(session(), true)?.options.mode).toBe("image");
+});
+
 it("R4-S22: Regenerate names the question it replaces, and only a regenerate sends expected ids", async () => {
   serveHistory([msg("u1", "user", "What is two plus two?"), msg("a1", "assistant", "Four.")], { runs: [worked] });
   await loadConversation(id);
@@ -573,6 +681,255 @@ it("keeps a summary of the steps even when the server sends no run record", asyn
   await turn;
   expect(session().turnNotes.a1?.tools).toMatchObject([{ id: "t1", name: "workspace_read_file", ok: false, summary: "Not found" }]);
   expect(session().turnNotes.a1?.toolCount).toBe(1);
+});
+
+// ─────────────────────────────────── A failed turn ───────────────────────────────────
+
+const STALLED = "The local model stopped responding. Try sending your message again.";
+const half = (messageId: string): ChatMessage => ({ ...msg(messageId, "assistant", "Half an"), aborted: true });
+
+it("keeps why a turn failed on its saved reply after a reload", async () => {
+  serveHistory([msg("u1", "user"), half("a1")], { runs: [run({ status: "failed", error: STALLED })] });
+  await loadConversation(id);
+  await settle();
+  // A failed run with no steps is still worth showing: without it the reply would read "Stopped".
+  expect(session().turnNotes.a1).toMatchObject({ runId: "r1", status: "failed", error: STALLED });
+  expect(session().orphanRun).toBeNull();
+});
+
+it("says a turn failed right after it fails, on the saved copy of its partial reply", async () => {
+  primeConversation(id);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const failed = run({ id: "r9", userMessageId: "u9", messageId: "a9", status: "failed", error: STALLED });
+  serveHistory([msg("u9", "user"), half("a9")], { runs: [failed] });
+  const turn = sendMessage(id, "write a lot");
+  await settle();
+  stream.emit({ type: "run_started", runId: "r9", surface: "chat" });
+  stream.emit({ type: "user_message", message: msg("u9", "user") });
+  stream.emit({ type: "content_delta", delta: "Half an" });
+  // The order the server uses: the failed run, then the error, and no final message.
+  stream.emit({ type: "run_finished", run: failed });
+  stream.emit({ type: "error", error: STALLED });
+  stream.close();
+  await turn;
+  await settle();
+  expect(session()).toMatchObject({ stream: null, error: STALLED });
+  expect(session().messages.map((message) => message.id)).toEqual(["u9", "a9"]);
+  expect(session().turnNotes.a9).toMatchObject({ runId: "r9", status: "failed", error: STALLED });
+});
+
+it("says a turn failed on the part still on screen when the saved copy cannot be read back", async () => {
+  primeConversation(id);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  vi.spyOn(api, "getConversation").mockRejectedValue(new ApiError("Cloudless isn't responding right now.", 0));
+  const entry = { id: "m1", category: "notes" as const, content: "Uses pnpm", createdAt: 1, updatedAt: 1 };
+  const turn = sendMessage(id, "write a lot");
+  await settle();
+  stream.emit({ type: "user_message", message: msg("u9", "user") });
+  stream.emit({ type: "memory_updated", action: "add", entry });
+  stream.emit({ type: "content_delta", delta: "Half an" });
+  stream.emit({
+    type: "run_finished",
+    run: run({ id: "r9", userMessageId: "u9", messageId: "a9", status: "failed", error: STALLED, files: worked.files }),
+  });
+  stream.emit({ type: "error", error: STALLED });
+  stream.close();
+  await turn;
+  await settle();
+  const part = session().messages.at(-1);
+  expect(part).toMatchObject({ role: "assistant", content: "Half an", aborted: true });
+  expect(session().turnNotes[part!.id]).toMatchObject({ runId: "r9", status: "failed", error: STALLED });
+  // What it remembered is kept once, under the conversation, as for any reply that did not finish.
+  expect(session().turnNotes[part!.id]?.memoryEvents).toEqual([]);
+  expect(session().strandedMemory).toHaveLength(1);
+});
+
+it("does not call a stopped turn failed when its stream closes without a final message", async () => {
+  primeConversation(id);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  vi.spyOn(api, "getConversation").mockRejectedValue(new ApiError("Cloudless isn't responding right now.", 0));
+  vi.spyOn(api, "stopConversation").mockResolvedValue(undefined as never);
+  const turn = sendMessage(id, "write a lot");
+  await settle();
+  stream.emit({ type: "user_message", message: msg("u9", "user") });
+  stream.emit({ type: "content_delta", delta: "Half an" });
+  await settle();
+  stopGeneration(id);
+  stream.emit({ type: "run_finished", run: run({ id: "r9", userMessageId: "u9", messageId: null, status: "stopped" }) });
+  stream.close();
+  await turn;
+  await settle();
+  expect(session()).toMatchObject({ stream: null, error: null, turnNotes: {} });
+  expect(session().messages.at(-1)).toMatchObject({ content: "Half an", aborted: true });
+});
+
+it("keeps a reason only for a failed run, and only one it can show", async () => {
+  serveHistory([msg("u1", "user"), half("a1"), msg("u2", "user"), msg("a2", "assistant")], {
+    runs: [
+      // Nothing readable was saved as the reason. The reply still says it failed.
+      run({ status: "failed", error: 42 as never }),
+      run({ id: "r2", userMessageId: "u2", messageId: "a2", status: "done", toolCount: 1, error: "left over" }),
+    ],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(session().turnNotes.a1).toMatchObject({ status: "failed", error: null });
+  expect(session().turnNotes.a2).toMatchObject({ status: "done", error: null });
+});
+
+it("leaves a stopped turn without a note, so it reads as it always has", async () => {
+  serveHistory([msg("u1", "user"), half("a1")], { runs: [run({ status: "stopped" })] });
+  await loadConversation(id);
+  await settle();
+  expect(session().turnNotes).toEqual({});
+});
+
+// ───────────────────── A turn that failed before anything was saved ─────────────────────
+
+const failedEarly = (patch: Partial<RunRecord> = {}) =>
+  run({ id: "r1", messageId: null, status: "failed", error: STALLED, surface: "chat", rounds: 0, ...patch });
+
+it("shows a reply that failed before any text under its question after a reload, with the saved reason", async () => {
+  serveHistory([msg("u1", "user", "What is two plus two?")], { runs: [failedEarly()] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toMatchObject({ id: "r1", status: "failed" });
+  expect(failureReason(session().orphanRun!)).toBe(STALLED);
+  // Try again asks the same way the banner's Try again did before the reload.
+  expect(askAgainRequest(session(), true)).toEqual({
+    content: "What is two plus two?",
+    options: { regenerate: true, attachments: undefined, mode: undefined, expectedUserMessageId: "u1" },
+  });
+
+  // With no reason saved the turn is still told as failed.
+  forgetConversation(id);
+  serveHistory([msg("u1", "user")], { runs: [failedEarly({ error: null })] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toMatchObject({ id: "r1", status: "failed" });
+  expect(failureReason(session().orphanRun!)).toBeNull();
+});
+
+it("shows nothing for a failed turn once its question is no longer the last thing in the chat", async () => {
+  // A newer question was sent after the one that failed.
+  serveHistory([msg("u1", "user"), msg("u2", "user")], { runs: [failedEarly()] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toBeNull();
+
+  // The question has a reply under it after all.
+  forgetConversation(id);
+  serveHistory([msg("u1", "user"), msg("a1", "assistant")], { runs: [failedEarly()] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toBeNull();
+
+  // The failed turn was not the latest one for this chat.
+  forgetConversation(id);
+  serveHistory([msg("u1", "user"), msg("a1", "assistant"), msg("u2", "user")], {
+    runs: [failedEarly({ startedAt: 0 }), worked],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toBeNull();
+});
+
+it("shows nothing for a failed turn while another window is answering the same question", async () => {
+  serveHistory([msg("u1", "user")], {
+    runs: [failedEarly(), run({ id: "r2", messageId: null, status: "running", surface: "chat", startedAt: 5 })],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toBeNull();
+});
+
+it("paints again after a reload when the turn that failed was a picture request", async () => {
+  serveHistory([msg("u1", "user", "a red fox in snow")], { runs: [failedEarly({ kind: "image" })] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toMatchObject({ id: "r1", status: "failed", kind: "image" });
+  expect(canRetryImageRun(session())).toBe(true);
+  // It names the failed run, as a cut-off picture does, so a window that fell behind cannot replace a newer turn.
+  expect(askAgainRequest(session(), true)?.options).toEqual({
+    regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1",
+  });
+  // Without a picture engine it cannot paint, so it asks in words.
+  expect(askAgainRequest(session(), false)?.options.mode).toBeUndefined();
+});
+
+it("paints an edited question again when its picture failed or was cut off before it was saved", async () => {
+  // Failed before the chat was opened: no reply sits under the question, so the run says what it was.
+  serveHistory([msg("u1", "user", "a red fox in snow")], { runs: [failedEarly({ kind: "image" })] });
+  await loadConversation(id);
+  await settle();
+  const question = session().messages.at(-1)!;
+  expect(editedQuestionWasImage(session(), question)).toBe(true);
+
+  // Cut off when the window closed.
+  const cutOffPicture = run({ id: "r1", messageId: null, status: "interrupted", surface: "chat", rounds: 0, kind: "image" });
+  expect(editedQuestionWasImage({ ...session(), orphanRun: cutOffPicture }, question)).toBe(true);
+  // Failed in this window, where the banner holds the failure and no run is kept.
+  expect(editedQuestionWasImage({ ...session(), orphanRun: null, failedImage: "u1" }, question)).toBe(true);
+
+  // A text turn that failed or was cut off is still asked in words.
+  expect(editedQuestionWasImage({ ...session(), orphanRun: { ...cutOffPicture, kind: undefined } }, question)).toBe(false);
+  expect(editedQuestionWasImage({ ...session(), orphanRun: null }, question)).toBe(false);
+  // An earlier question is told by the reply under it, not by the latest run.
+  const earlier = msg("u0", "user", "What is a fox?");
+  const withEarlier = { ...session(), messages: [earlier, msg("a0", "assistant", "A small wild dog."), question] };
+  expect(editedQuestionWasImage(withEarlier, earlier)).toBe(false);
+  expect(editedQuestionWasImage({ ...withEarlier, orphanRun: null, failedImage: "u1" }, earlier)).toBe(false);
+  // A picture reply under the question still means paint again, and a cut-off one still means words.
+  const painted = { ...session(), orphanRun: null, messages: [question, pictureOnly("a1", false)] };
+  expect(editedQuestionWasImage(painted, question)).toBe(true);
+  expect(editedQuestionWasImage({ ...painted, messages: [question, pictureOnly("a1", true)] }, question)).toBe(false);
+  // A question that is not in the chat is never a picture.
+  expect(editedQuestionWasImage(session(), msg("gone", "user"))).toBe(false);
+});
+
+it("takes the failed note away once Try again starts a new turn", async () => {
+  serveHistory([msg("u1", "user", "What is two plus two?")], { runs: [failedEarly()] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun?.id).toBe("r1");
+  const reply = openReply();
+  const fetch = vi.fn().mockResolvedValue(reply.response);
+  vi.stubGlobal("fetch", fetch);
+  const sent = askAgain();
+  await settle();
+  expect(sentBody(fetch)).toMatchObject({ content: "What is two plus two?", regenerate: true, expectedUserMessageId: "u1" });
+  expect(sentBody(fetch).mode).toBeUndefined();
+  expect(sentBody(fetch).expectedRunId).toBeUndefined();
+  expect(session().orphanRun).toBeNull();
+  // The question is asked again, not added a second time.
+  expect(session().messages.map((message) => message.id)).toEqual(["u1"]);
+  reply.emit({ type: "user_message", message: msg("u1", "user", "What is two plus two?") });
+  reply.emit({ type: "done", message: msg("a1", "assistant", "Four.") });
+  reply.close();
+  await sent;
+  expect(session()).toMatchObject({ orphanRun: null, error: null });
+});
+
+it("leaves a failure seen in this window to its banner, without a second note under the question", async () => {
+  primeConversation(id);
+  const failed = failedEarly({ id: "r9", userMessageId: "u9" });
+  serveHistory([msg("u9", "user", "What is two plus two?")], { runs: [failed] });
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const turn = sendMessage(id, "What is two plus two?");
+  await settle();
+  stream.emit({ type: "run_started", runId: "r9", surface: "chat" });
+  stream.emit({ type: "user_message", message: msg("u9", "user", "What is two plus two?") });
+  stream.emit({ type: "run_finished", run: failed });
+  stream.emit({ type: "error", error: STALLED });
+  stream.close();
+  await turn;
+  await settle();
+  expect(session()).toMatchObject({ stream: null, error: STALLED, orphanRun: null });
+  expect(session().messages.map((message) => message.id)).toEqual(["u9"]);
 });
 
 it("sends which Workbench tabs were used, and nothing when there are none", async () => {

@@ -55,8 +55,8 @@ import {
 } from "~/lib/artifacts";
 import {
   askAgainRequest,
+  editedQuestionWasImage,
   forgetConversation,
-  isImageReply,
   isStreaming,
   loadConversation,
   primeConversation,
@@ -367,10 +367,8 @@ export function App() {
       editMessageId: message.id,
       // The server replaces the message whole, so its files go along again.
       attachments: message.attachments ?? undefined,
-      mode:
-        imageAvailable && isImageReply(session.messages[session.messages.indexOf(message) + 1])
-          ? "image"
-          : undefined,
+      // No expected run id goes with an edit: the server takes one only with a regenerate.
+      mode: imageAvailable && editedQuestionWasImage(session, message) ? "image" : undefined,
       surfaceHints: surfaceHints(bench),
       hooks: sendHooks(),
     });
@@ -656,9 +654,12 @@ export function App() {
   });
 
   // Native menu items (Settings…, New Chat, Toggle Sidebar, Export Chat…) arrive from the desktop app.
+  // It holds them until someone listens, so listening starts as soon as the setup status is known.
+  // A press during setup is then dropped by runAction, not kept to fire by itself when setup ends.
+  const setupKnown = Boolean(setup);
   useEffect(() => {
-    if (ready) return desktopBridge()?.onMenuAction?.((action) => runAction(action, "menu"));
-  }, [ready, runAction]);
+    if (setupKnown) return desktopBridge()?.onMenuAction?.((action) => runAction(action, "menu"));
+  }, [setupKnown, runAction]);
 
   /** ⌘K opens the palette and closes it again. It stays out of the way of any other open dialog. */
   const togglePalette = useStableCallback(() => {
@@ -983,7 +984,11 @@ export function App() {
               docked={wide}
               ignoreInstructionFile={activeConversation?.ignoreInstructionFile}
               onAttach={attachFromFolder}
-              onClose={() => patchBench(benchKey, { open: false, dismissed: true })}
+              onClose={() => {
+                patchBench(benchKey, { open: false, dismissed: true });
+                // Beside the chat the panel is not a dialog, so nothing hands focus back when it goes.
+                if (wide) focusComposer();
+              }}
               onConnectFolder={connectFolder}
               onDisconnectFolder={disconnectFolder}
               onIgnoreInstructionFile={(ignore) => {

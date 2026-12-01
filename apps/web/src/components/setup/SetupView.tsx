@@ -261,8 +261,9 @@ export function SetupView({
                 </Button>
               </div>
             ) : (
-              <div aria-live="polite">
-                <p className="text-pretty font-medium text-foreground text-sm leading-snug">
+              <div>
+                {/* Only the stage is read aloud. The numbers under it change many times a second. */}
+                <p aria-live="polite" className="text-pretty font-medium text-foreground text-sm leading-snug">
                   {stage.headline}
                 </p>
                 <div className="mt-3 flex items-center gap-2.5">

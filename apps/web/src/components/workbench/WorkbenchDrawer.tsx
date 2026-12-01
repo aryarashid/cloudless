@@ -406,12 +406,13 @@ function PreviewTab({ target, artifacts }: { target: Artifact; artifacts: readon
 
 // ─────────────────────────────────── Diff ───────────────────────────────────
 
-function DiffTab({
+export function DiffTab({
   artifact,
   workspace,
   hasFolder,
   chosen,
   onChoose,
+  onShowFolder,
 }: {
   /** The file whose last two versions are compared. Undefined when nothing has been rewritten. */
   artifact: Artifact | undefined;
@@ -420,6 +421,8 @@ function DiffTab({
   /** Set by the owner, for example to show the folder's changes from a reply's receipt. */
   chosen?: ChangesSource;
   onChoose?: (source: ChangesSource) => void;
+  /** Opens the folder's files, the way on from a folder whose changes cannot be listed. */
+  onShowFolder?: () => void;
 }) {
   const [ownChoice, setOwnChoice] = useState<ChangesSource | null>(null);
   const choice = chosen ?? ownChoice;
@@ -439,6 +442,11 @@ function DiffTab({
     (file) => !folderChanges.some((change) => change.path === file.path),
   );
 
+  // What the header names. After a failed read, the branch and count from before are not current.
+  const current = workspace.error ? null : workspace.git;
+  // Nothing to show yet: the first read, or another try after one that failed.
+  const waiting = !workspace.git && (workspace.loading || !(workspace.error || workspace.gitFailed));
+
   const options: SegmentedOption<ChangesSource>[] = [
     { value: "reply", label: "In this reply", icon: <GitCompareArrowsIcon aria-hidden="true" /> },
     { value: "folder", label: "In the folder", icon: <FolderIcon aria-hidden="true" /> },
@@ -457,15 +465,13 @@ function DiffTab({
           </p>
         ) : (
           <p className="flex min-w-0 flex-1 items-center gap-1.5 text-muted-foreground text-xs">
-            {workspace.git?.branch && (
+            {current?.branch && (
               <>
                 <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="min-w-0 truncate font-mono text-foreground">{workspace.git.branch}</span>
+                <span className="min-w-0 truncate font-mono text-foreground">{current.branch}</span>
               </>
             )}
-            <span className="shrink-0">
-              {workspace.git?.isGitRepo ? `${workspace.git.changedFiles.length} changed` : "Uncommitted changes"}
-            </span>
+            {current?.isGitRepo && <span className="shrink-0">{current.changedFiles.length} changed</span>}
           </p>
         )}
         {artifact && hasFolder && (
@@ -485,13 +491,37 @@ function DiffTab({
           ) : (
             <EmptyPane icon={<GitCompareArrowsIcon aria-hidden="true" />} title="No changes between versions" />
           )
-        ) : workspace.loading && !workspace.git ? (
+        ) : waiting ? (
           <div className="flex justify-center py-16">
             <Spinner size="lg" tone="muted" />
           </div>
+        ) : workspace.error ? (
+          <EmptyPane icon={<FolderIcon aria-hidden="true" />} title="This folder couldn't be read">
+            <p>{workspace.error}</p>
+            <Button className="mt-3" onClick={workspace.refresh} size="sm" variant="outline">
+              <RotateCwIcon />
+              Try again
+            </Button>
+          </EmptyPane>
+        ) : workspace.gitFailed ? (
+          <EmptyPane icon={<GitCompareArrowsIcon aria-hidden="true" />} title="These changes couldn't be read">
+            <Button className="mt-2" onClick={workspace.refresh} size="sm" variant="outline">
+              <RotateCwIcon />
+              Try again
+            </Button>
+          </EmptyPane>
         ) : !workspace.git?.isGitRepo ? (
-          <EmptyPane icon={<GitBranchIcon aria-hidden="true" />} title="This folder isn't a Git repository">
-            Changes are tracked for folders that use Git. Files you apply can still be undone from their toast.
+          <EmptyPane icon={<GitCompareArrowsIcon aria-hidden="true" />} title="Changes can't be listed for this folder">
+            <p>
+              Cloudless lists changes only for folders that use Git. You can still open the files to read them. If
+              a reply's changes can still be undone, “Undo these changes” is under that reply.
+            </p>
+            {onShowFolder && (
+              <Button className="mt-3" onClick={onShowFolder} size="sm" variant="outline">
+                <FolderIcon />
+                Show the files
+              </Button>
+            )}
           </EmptyPane>
         ) : folderChanges.length === 0 && untracked.length === 0 ? (
           <EmptyPane icon={<GitBranchIcon aria-hidden="true" />} title="Nothing has changed">
@@ -638,7 +668,7 @@ function ConnectFolder({ onConnect }: { onConnect: (path: string) => Promise<boo
         <p className="font-semibold text-[1.0625rem] text-foreground leading-tight tracking-[-0.02em]">Work in a folder</p>
         <p className="mt-2 text-pretty text-muted-foreground text-[0.8125rem] leading-relaxed">
           Connect a project and Cloudless can read its files, attach them to your message, and apply code you
-          approve. Every change shows a diff and can be undone. Nothing leaves this computer.
+          approve. You can see every change and undo it. Nothing leaves this computer.
         </p>
       </div>
       {pickFolder && (
@@ -865,7 +895,7 @@ function FolderTab({
               />
             )}
           </p>
-          <p className="truncate text-[11px] text-secondary-label" dir="rtl" title={workspacePath}>
+          <p className="truncate text-left text-[11px] text-secondary-label" dir="rtl" title={workspacePath}>
             {/* Right-to-left clipping keeps the end of a long path, which is the part that tells folders apart. */}
             <bdi>{workspacePath}</bdi>
           </p>
@@ -1006,10 +1036,17 @@ function WorkbenchPanel({
 
   const showPills = (active === "code" || active === "preview" || (active === "diff" && revised)) && artifacts.length > 1;
 
+  const tabsRow = useRef<HTMLDivElement>(null);
+  /** Opens the folder's files from Changes. The button pressed goes away with its pane, so focus moves to the Folder tab. */
+  const showFolder = () => {
+    onTabChange("folder");
+    requestAnimationFrame(() => tabsRow.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
+  };
+
   return (
     <>
       <header className={cn("flex h-12 shrink-0 items-center gap-2 ps-3 pe-2", docked && "app-drag")}>
-        <div className="@container flex min-w-0 flex-1 items-center">
+        <div className="@container flex min-w-0 flex-1 items-center" ref={tabsRow}>
           {/* There is not always room for every name, so in a narrow panel the quiet tabs show icons. */}
           <Segmented
             className="app-no-drag"
@@ -1064,6 +1101,7 @@ function WorkbenchPanel({
           chosen={changesSource}
           hasFolder={Boolean(workspacePath)}
           onChoose={onChangesSourceChange}
+          onShowFolder={showFolder}
           workspace={workspace}
         />
       )}

@@ -274,7 +274,11 @@ export function toNumber(value: unknown): number | null {
   if (!Number.isFinite(number)) return null;
   const scale = match[2] ? MAGNITUDE[match[2].toLowerCase()] : undefined;
   // "5 months" is five, not five million: a magnitude letter only counts when it ends the word.
-  const scaled = scale && new RegExp(`${match[2]}(?![a-z])`, "i").test(text.slice(match.index)) ? number * scale : number;
+  // The product is worked out here, so its float noise is rounded away: "8.2M" is 8,200,000.
+  const scaled =
+    scale && new RegExp(`${match[2]}(?![a-z])`, "i").test(text.slice(match.index))
+      ? Number((number * scale).toPrecision(15))
+      : number;
   return Number.isFinite(scaled) ? scaled : null;
 }
 
@@ -369,7 +373,11 @@ function readSeries(raw: Dict): { series: RawSeries[]; labels: string[] } {
   if (isDict(source)) {
     // A map of name to values: { "Solar": [40, 230], "Wind": [180, 430] }.
     const nested = pick(source, "series", "datasets");
-    if (Array.isArray(nested)) return readSeries({ ...source, series: nested });
+    if (Array.isArray(nested)) {
+      // Their labels often sit beside them: { data: { labels: […], datasets: […] } }.
+      const inner = readSeries({ ...source, series: nested });
+      return inner.labels.length > 0 ? inner : { ...inner, labels: readLabels(source) };
+    }
     const series: RawSeries[] = [];
     const flat: Point[] = [];
     for (const [name, value] of Object.entries(source)) {
@@ -469,9 +477,10 @@ export function formatCompact(value: number): string {
     const amount = abs / divisor;
     return `${sign}${trimZeros(amount.toFixed(amount >= 100 ? 0 : amount >= 10 ? 1 : 2))}${suffix}`;
   };
-  if (abs >= 1e12) return scaled(1e12, "T");
-  if (abs >= 1e9) return scaled(1e9, "B");
-  if (abs >= 1e6) return scaled(1e6, "M");
+  // Each unit starts where the one below would round up to 1,000, so 999,800 is 1M and not 1000K.
+  if (abs >= 999.5e9) return scaled(1e12, "T");
+  if (abs >= 999.5e6) return scaled(1e9, "B");
+  if (abs >= 999.5e3) return scaled(1e6, "M");
   if (abs >= 1e4) return scaled(1e3, "K");
   const decimals = abs >= 1000 ? 0 : abs >= 100 ? 1 : abs >= 1 ? 2 : abs >= 0.001 ? 3 : 6;
   return formatValue(Number(value.toFixed(decimals)));
@@ -535,7 +544,9 @@ export function niceScale(dataMin: number, dataMax: number, target = 5, includeZ
 
 /** Axis labels at one precision, so 0, 0.5, 1 does not turn into 0, 0.5, 1.0. */
 export function formatTicks(scale: AxisScale): string[] {
-  return scale.ticks.map((tick) => formatCompact(tick));
+  const compact = scale.ticks.map((tick) => formatCompact(tick));
+  // A close-up axis can round two ticks to the same short label. Then each is written out in full.
+  return new Set(compact).size === compact.length ? compact : scale.ticks.map((tick) => formatValue(tick));
 }
 
 // ─────────────────────────────────── Normalising ───────────────────────────────────
@@ -690,7 +701,8 @@ export function normalizeChartSpec(input: unknown): ChartSpec | null {
       .sort((a, b) => b.value - a.value);
     if (slices.length === 0) return null;
     const kept = slices.slice(0, slices.length > MAX_SLICES ? MAX_SLICES - 1 : MAX_SLICES);
-    const rest = slices.slice(kept.length).reduce((sum, slice) => sum + slice.value, 0);
+    // A sum worked out here, so its float noise is rounded away: 2.4 + 1.2 + 1.1 + 0.7 is 5.4.
+    const rest = Number(slices.slice(kept.length).reduce((sum, slice) => sum + slice.value, 0).toPrecision(15));
     if (rest > 0) kept.push({ label: "Other", value: rest });
     return {
       ...base,

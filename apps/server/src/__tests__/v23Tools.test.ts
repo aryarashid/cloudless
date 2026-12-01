@@ -282,6 +282,40 @@ describe.skipIf(process.platform === "win32")("command runner outcomes", () => {
     expect((await pending).outcome).toBe("stopped");
   }, 20_000);
 
+  it("runs commands without Cloudless's own launch settings and tokens, and keeps the rest of the environment", async () => {
+    const dir = makeTmpDir();
+    const hidden = [
+      "ELECTRON_RUN_AS_NODE", "CLOUDLESS_API_TOKEN", "CLOUDLESS_PREVIEW_BRIDGE_TOKEN", "CLOUDLESS_PREVIEW_BRIDGE_URL", "CLOUDLESS_PARENT_PIPE",
+    ];
+    const names = [...hidden, "CLOUDLESS_TEST_KEPT"];
+    const saved = names.map((name) => [name, process.env[name]] as const);
+    try {
+      process.env.ELECTRON_RUN_AS_NODE = "1";
+      for (const name of hidden.slice(1)) process.env[name] = "t";
+      process.env.CLOUDLESS_TEST_KEPT = "kept";
+      const shown = hidden.map((name) => `[$${name}]`).join("");
+      const result = await runWorkspaceCommand(dir, `echo "${shown}"; echo "kept=$CLOUDLESS_TEST_KEPT"; echo "path=$PATH"; echo "home=$HOME"`);
+      expect(result.outcome).toBe("exit_ok");
+      const lines = result.stdout.split("\n");
+      expect(lines[0]).toBe("[][][][][]");
+      // Everything else, the PATH included, reaches the command unchanged.
+      expect(lines[1]).toBe("kept=kept");
+      expect(lines[2]).toBe(`path=${process.env.PATH ?? ""}`);
+      expect(lines[3]).toBe(`home=${process.env.HOME ?? ""}`);
+      // The same holds for a command the model runs through the tool.
+      const viaTool = await runTool(contextFor(dir), "workspace_run_command", { command: `env | grep -c -E "^(${hidden.join("|")})=" || true` });
+      expect(viaTool.json.outputHead).toBe("0\n");
+      // The server's own environment is left as it was.
+      expect(process.env.CLOUDLESS_API_TOKEN).toBe("t");
+    } finally {
+      // Deleted, not assigned: assigning undefined would store the text "undefined".
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   it("sends redacted progress while a command runs", async () => {
     const dir = makeTmpDir();
     const seen: Array<{ elapsedMs: number; tail?: string }> = [];
@@ -444,6 +478,53 @@ describe.skipIf(process.platform === "win32")("workspace_run_command", () => {
     const result = await runTool(contextFor(dir, {}, "allow_always"), "workspace_run_command", { command: "touch made" });
     expect(result.ok).toBe(true);
     expect(existsSync(path.join(dir, "made"))).toBe(true);
+  });
+
+  it("says which word blocked a command, and never repeats the command's own text", async () => {
+    const ctx = contextFor(makeTmpDir());
+    const refusal = async (command: string): Promise<string> => {
+      const result = await runTool(ctx, "workspace_run_command", { command });
+      expect(result.ok, command).toBe(false);
+      const error = String(result.json.error);
+      expect(error, command).toMatch(/^That command is blocked for safety because it (?:contains|runs) "[a-z=/ -]+"\. /);
+      expect(error, command).toMatch(/in their own terminal\.$/);
+      expect(result.content, command).not.toContain(FAKE_KEY);
+      // The activity row shows the first sentence whole, never a sentence cut in the middle.
+      expect(result.summary, command).toBe(error.slice(0, error.indexOf(". ") + 1));
+      expect(result.summary.length, command).toBeLessThanOrEqual(80);
+      return error;
+    };
+    // The word is only mentioned, in a file name or a message: the refusal names it and the way out.
+    for (const [command, word] of [
+      ["true run src/shutdown.test.ts", "shutdown"],
+      ['true commit -m "Fix shutdown hang"', "shutdown"],
+      ["true add src/halt.ts", "halt"],
+      ["npx vitest run src/Reboot.test.ts", "reboot"],
+      ['true note "use SUDO here"', "sudo"],
+      ['true note "mkfs is next"', "mkfs"],
+      ['true note "then dd   if=x"', "dd if="],
+      ['true note "diskutil  erase later"', "diskutil erase"],
+      ['true note "never rm -rf / again"', "rm -rf /"],
+      [`true ${FAKE_KEY} shutdown`, "shutdown"],
+      ['echo "$(echo ok; sudo ls)"', "sudo"],
+    ] as const) {
+      const error = await refusal(command);
+      expect(error, command).toContain(`because it contains "${word}". `);
+      expect(error, command).toContain("only runs when every part is a plain reader such as grep or cat");
+    }
+    // The command itself is one Cloudless never runs: the refusal names the program.
+    for (const [command, word] of [
+      ["sudo ls", "sudo"], [`env sudo echo ${FAKE_KEY}`, "sudo"], ["sh -c 'sudo ls'", "sudo"], ["echo $(sudo ls)", "sudo"],
+      ["shutdown -h now", "shutdown"], ["/sbin/reboot", "reboot"], ["ls && halt", "halt"],
+      ["mkfs.ext4 /dev/sdb", "mkfs"], [`mkfs${FAKE_KEY} /dev/sdb`, "mkfs"],
+      ["dd if=/dev/zero of=/dev/disk2", "dd if="], ["diskutil eraseDisk JHFS+ X disk2", "diskutil erase"],
+      ["rm -fr /", "rm -rf /"], ["rm -rf /*", "rm -rf /"], ['bash -lc "rm -r -f /"', "rm -rf /"],
+    ] as const) {
+      const error = await refusal(command);
+      expect(error, command).toContain(`because it runs "${word}". `);
+      expect(error, command).toContain("even with approval");
+    }
+    expect(ctx.prompts).toHaveLength(0);
   });
 
   it("runs plain reads without asking, and asks when a path is a link or the PATH is unsafe", async () => {
@@ -611,6 +692,37 @@ describe("workspace reading tools", () => {
     expect(capped.json.endLine).toBe(400);
   });
 
+  it("reads, edits and writes a file named with ./, a doubled slash or a trailing slash", async () => {
+    const dir = makeTmpDir();
+    writeFiles(dir, { "src/a.ts": "one\n", ".git/config": "[core]\n" });
+    const ctx = contextFor(dir);
+    for (const rel of ["./src/a.ts", "src//a.ts", "src/a.ts/", " .//src/a.ts "]) {
+      const read = await runTool(ctx, "workspace_read_file", { path: rel });
+      expect(read.json.ok, rel).toBe(true);
+      expect(read.json.path, rel).toBe("src/a.ts");
+    }
+    const edited = await runTool(ctx, "workspace_edit_file", { path: "./src/a.ts", find: "one", replace: "two" });
+    expect(edited.json.ok).toBe(true);
+    expect(edited.json.path).toBe("src/a.ts");
+    expect(ctx.prompts.at(-1)).toMatchObject({ label: "Edit src/a.ts" });
+    expect(readFileSync(path.join(dir, "src/a.ts"), "utf8")).toBe("two\n");
+    const written = await runTool(ctx, "workspace_write_file", { path: "./src//b.ts", content: "new\n" });
+    expect(written.json).toMatchObject({ ok: true, path: "src/b.ts", created: true });
+    expect(readFileSync(path.join(dir, "src/b.ts"), "utf8")).toBe("new\n");
+    // List and search clean the path the same way.
+    expect((await runTool(ctx, "workspace_list_files", { path: ".//src//" })).json.entries).toEqual(["src/a.ts", "src/b.ts"]);
+    expect((await runTool(ctx, "workspace_search", { query: "two", path: "./src//a.ts" })).json.matches).toEqual(["src/a.ts:1: two"]);
+    // Paths that leave the folder or reach into .git stay refused.
+    for (const rel of ["../x", "./../x", "src/../../x", ".git/config", "./.git/config", "/etc/hosts", "//etc/hosts", "src\\a.ts"]) {
+      const read = await runTool(ctx, "workspace_read_file", { path: rel });
+      expect(read.json.ok, rel).toBe(false);
+      expect(String(read.json.error), rel).toMatch(/relative file path inside the workspace/);
+      const write = await runTool(ctx, "workspace_write_file", { path: rel, content: "x\n" });
+      expect(write.json.ok, rel).toBe(false);
+    }
+    expect(existsSync(path.join(dir, "..", "x"))).toBe(false);
+  });
+
   it("lists files with how many more there are", async () => {
     const dir = makeTmpDir();
     writeFiles(dir, { "a.ts": "a", "src/b.ts": "b", "node_modules/c/index.js": "c" });
@@ -659,6 +771,56 @@ describe("workspace reading tools", () => {
     expect(ctx.prompts).toHaveLength(0);
     const bad = await runTool(ctx, "workspace_search", { query: "(", regex: true });
     expect(bad.ok).toBe(false);
+  });
+
+  it("says which files a search skipped instead of claiming there are no matches", async () => {
+    const dir = makeTmpDir();
+    const big = `needle\n${"x\n".repeat(300 * 1024)}`;
+    writeFiles(dir, { "big.json": big, "src/small.ts": "nothing here\n" });
+    writeFileSync(path.join(dir, "img.bin"), Buffer.from([0x6e, 0x65, 0x65, 0x64, 0x6c, 0x65, 0x00, 0x01]));
+    const ctx = contextFor(dir);
+    // The only file in scope is too large to search.
+    const scoped = await runTool(ctx, "workspace_search", { query: "needle", path: "big.json" });
+    expect(scoped.json).toMatchObject({ ok: true, matches: [], total: 0, filesSearched: 0, skipped: 1 });
+    expect(scoped.json.note).toBe("1 file was not searched because it is over 512 KB: big.json.");
+    // Over the whole folder the files that were searched are counted, and both kinds of skip are named.
+    const all = await runTool(ctx, "workspace_search", { query: "needle" });
+    expect(all.json).toMatchObject({ ok: true, matches: [], total: 0, filesSearched: 1, skipped: 2 });
+    expect(all.json.note).toBe(
+      "No matches in the 1 file searched. 1 file was not searched because it is over 512 KB: big.json. "
+      + "1 file was not searched because it is not plain text or could not be read.",
+    );
+    // A search with matches still names the large files it left out, at most three. Files that are
+    // not text (images, fonts) are only counted then, so an ordinary search stays short.
+    writeFiles(dir, { "b2.json": big, "b3.json": big, "b4.json": big, "src/hit.ts": "a needle\n" });
+    const mixed = await runTool(ctx, "workspace_search", { query: "needle" });
+    expect(mixed.json).toMatchObject({ matches: ["src/hit.ts:1: a needle"], total: 1, filesSearched: 2, skipped: 5 });
+    expect(mixed.json.note).toBe("4 files were not searched because they are over 512 KB: b2.json, b3.json, b4.json and 1 more.");
+    const onlyBinary = await runTool(ctx, "workspace_search", { query: "needle", path: "src" });
+    expect(onlyBinary.json.note).toBeUndefined();
+    writeFileSync(path.join(dir, "src/font.bin"), Buffer.from([0x00, 0x01]));
+    const withBinary = await runTool(ctx, "workspace_search", { query: "needle", path: "src" });
+    expect(withBinary.json).toMatchObject({ total: 1, skipped: 1 });
+    expect(withBinary.json.note).toBeUndefined();
+    // Nothing skipped: the plain answer stays.
+    const clean = await runTool(ctx, "workspace_search", { query: "needle", path: "src/small.ts" });
+    expect(clean.json.note).toBe("No matches.");
+    expect(clean.json.skipped).toBeUndefined();
+  });
+
+  it("keeps a regex search case-insensitive when its only capitals are in escapes such as \\S", async () => {
+    const dir = makeTmpDir();
+    writeFiles(dir, { "n.ts": "// TODO: fix\n// todo: later\nFunction x\nfunction y\n" });
+    const ctx = contextFor(dir);
+    for (const query of ["todo\\S", "todo\\W", "todo\\D", "to\\Bdo", "\\x2F\\x2F todo"]) {
+      const result = await runTool(ctx, "workspace_search", { query, regex: true });
+      expect(result.json.matches, query).toEqual(["n.ts:1: // TODO: fix", "n.ts:2: // todo: later"]);
+    }
+    expect((await runTool(ctx, "workspace_search", { query: "function\\s+\\S+", regex: true })).json.total).toBe(2);
+    // A capital the person typed still makes the search exact.
+    expect((await runTool(ctx, "workspace_search", { query: "TODO\\S", regex: true })).json.matches).toEqual(["n.ts:1: // TODO: fix"]);
+    expect((await runTool(ctx, "workspace_search", { query: "[A-Z]unction", regex: true })).json.matches).toEqual(["n.ts:3: Function x"]);
+    expect((await runTool(ctx, "workspace_search", { query: "\\/\\/ TODO", regex: true })).json.matches).toEqual(["n.ts:1: // TODO: fix"]);
   });
 
   it("stops a runaway regex instead of hanging", async () => {
@@ -716,6 +878,312 @@ describe("workspace editing tools", () => {
     const loose = await runTool(ctx, "workspace_edit_file", { path: "a.py", find: "if y:\n    return 1", replace: "if z:\n    return 9" });
     expect(loose.ok).toBe(true);
     expect(readFileSync(path.join(dir, "a.py"), "utf8")).toBe("def f():\n    if z:\n        return 9\n    return 2\n");
+  });
+
+  it.each([
+    [
+      "a new line typed without a number",
+      "11| const v11 = 11;", "11| const v11 = 111;\nconst extra = 1;",
+      "const v10 = 10;\nconst v11 = 111;\nconst extra = 1;\nconst v12 = 12;\n",
+    ],
+    [
+      "an empty line between numbered lines",
+      "14| const v14 = 14;\n15| const v15 = 15;", "14| const v14 = 140;\n\n15| const v15 = 150;",
+      "const v13 = 13;\nconst v14 = 140;\n\nconst v15 = 150;\nconst v16 = 16;\n",
+    ],
+    [
+      "padded numbers around a new line",
+      " 9| const v9 = 9;\n10| const v10 = 10;", " 9| const v9 = 90;\n  const between = 1;\n10| const v10 = 100;",
+      "const v8 = 8;\nconst v9 = 90;\n  const between = 1;\nconst v10 = 100;\nconst v11 = 11;\n",
+    ],
+    [
+      "a numbered find that ends in a newline",
+      "12| const v12 = 12;\n", "12| const v12 = 120;\n",
+      "const v11 = 11;\nconst v12 = 120;\nconst v13 = 13;\n",
+    ],
+  ])("never writes read line numbers into the file: %s", async (_name, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "v.ts");
+    writeFileSync(file, Array.from({ length: 20 }, (_, i) => `const v${i + 1} = ${i + 1};\n`).join(""));
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "v.ts", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(result.json.ok).toBe(true);
+    const after = readFileSync(file, "utf8");
+    expect(after).not.toMatch(/^\s*\d+\| /m);
+    expect(after).toContain(expected);
+    // The diff the user approves shows the same clean lines.
+    expect(String(ctx.prompts[0]!.fullContent)).not.toMatch(/^\+\s*\d+\| /m);
+  });
+
+  it("keeps a typed line that starts with digits and a pipe when the find was copied from a read", async () => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "run.sh");
+    writeFileSync(file, 'case "$1" in\n  1|2) echo low ;;\n  *) echo other ;;\nesac\n');
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", {
+      path: "run.sh",
+      find: "2|   1|2) echo low ;;\n3|   *) echo other ;;",
+      replace: "  1|2) echo low ;;\n  3|4) echo mid ;;\n  *) echo other ;;",
+    });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe('case "$1" in\n  1|2) echo low ;;\n  3|4) echo mid ;;\n  *) echo other ;;\nesac\n');
+    // A replacement copied from the read loses its number once, and the data after it stays.
+    const data = path.join(dir, "people.txt");
+    writeFileSync(data, "1|Alice|31\n2|Bob|40\n");
+    const copied = await runTool(ctx, "workspace_edit_file", { path: "people.txt", find: "1| 1|Alice|31", replace: "1| 1|Alice|32" });
+    expect(copied.json.error).toBeUndefined();
+    expect(readFileSync(data, "utf8")).toBe("1|Alice|32\n2|Bob|40\n");
+    // A find typed as "2|b" has no read shape, so its replacement still loses the number.
+    const tight = path.join(dir, "t.txt");
+    writeFileSync(tight, "a\nb\nc\n");
+    const typed = await runTool(ctx, "workspace_edit_file", { path: "t.txt", find: "2|b", replace: "2|B" });
+    expect(typed.json.error).toBeUndefined();
+    expect(readFileSync(tight, "utf8")).toBe("a\nB\nc\n");
+  });
+
+  it.each([
+    ["one line", "a\nb\nc\n", "2| b", "2|B", "a\nB\nc\n"],
+    ["two lines", "a\nb\nc\nd\n", "2| b\n3| c", "2|B\n3|C", "a\nB\nC\nd\n"],
+    ["a tab right after the pipe", "a\n\tb\nc\n", "2| \tb", "2|\tB", "a\n\tB\nc\n"],
+    ["one line with the space and one without", "a\nb\nc\nd\n", "2| b\n3| c", "2| B\n3|C", "a\nB\nC\nd\n"],
+    ["a find that ends in a newline", "a\nb\nc\n", "2| b\n", "2|B", "a\nB\nc\n"],
+    ["padded numbers", "1\n2\n3\n4\n5\n6\n7\n8\nv9\nv10\n", " 9| v9\n10| v10", " 9|V9\n10|V10", "1\n2\n3\n4\n5\n6\n7\n8\nV9\nV10\n"],
+  ])("drops a read number typed without its space when the find was copied from a read: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "t.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "t.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+    // The diff the user approves shows the same clean lines.
+    expect(String(ctx.prompts[0]!.fullContent)).not.toMatch(/^\+\s*\d+\|/m);
+  });
+
+  it.each([
+    ["the first find line is deleted", "a\n// old\nfoo()\nz\n", "2| // old\n3| foo()", "3|foo()", "a\nfoo()\nz\n"],
+    ["a middle find line is deleted", "a\nb\n// old\nd\nz\n", "2| b\n3| // old\n4| d", "2|b\n4|d", "a\nb\nd\nz\n"],
+    ["a blank first find line is deleted", "a\n\nb\nc\n", "2| \n3| b", "3|B", "a\nB\nc\n"],
+    ["the numbers skip one", "a\nb\nc\nd\n", "2| b\n3| c", "2|B\n4|C", "a\nB\nC\nd\n"],
+    // origin/main wrote the numbers in this one too.
+    ["an empty line stands in for a numbered blank one", "a\nb\n\nd\ne\n", "2| b\n3| \n4| d", "2|B\n\n4|D", "a\nB\n\nD\ne\n"],
+  ])("drops read numbers typed without their space when the replacement leaves out a find line: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "t.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "t.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+    expect(String(ctx.prompts[0]!.fullContent)).not.toMatch(/^\+\s*\d+\|/m);
+  });
+
+  it.each([
+    ["a row whose id is its line number", "1|Alice|31\n2|Bob|40\n", "2| 2|Bob|40", "2|Bob|41", "1|Alice|31\n2|Bob|41\n"],
+    ["a case arm on its own line number", "1|2) echo low ;;\n*) echo other ;;\n", "1| 1|2) echo low ;;", "1|2) echo LOW ;;", "1|2) echo LOW ;;\n*) echo other ;;\n"],
+    ["an indented arm that starts with its line's number", 'case "$1" in\n  1|2) echo low ;;\n  *) echo other ;;\nesac\n', "3|   *) echo other ;;", "  3|4) echo mid ;;", 'case "$1" in\n  1|2) echo low ;;\n  3|4) echo mid ;;\nesac\n'],
+  ])("keeps typed digits and a pipe when the find was copied from a read: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "t.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "t.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
+  it("keeps a typed line that starts with a tab and its own line number when the read padded its numbers", async () => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "run.sh");
+    // 12 lines, so a read prints line 3 as " 3| " with one space of padding.
+    const rest = Array.from({ length: 8 }, (_, i) => `echo ${i}\n`).join("");
+    writeFileSync(file, `case "$1" in\n\t1|2) echo low ;;\n\t*) echo other ;;\nesac\n${rest}`);
+    const ctx = contextFor(dir);
+    const read = await runTool(ctx, "workspace_read_file", { path: "run.sh" });
+    expect(String(read.json.content)).toContain(" 3| \t*) echo other ;;");
+    const result = await runTool(ctx, "workspace_edit_file", { path: "run.sh", find: " 3| \t*) echo other ;;", replace: "\t3|4) echo mid ;;" });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(`case "$1" in\n\t1|2) echo low ;;\n\t3|4) echo mid ;;\nesac\n${rest}`);
+  });
+
+  it.each([
+    ["one line", "foo\nnext\nlast\n", "1| foo\n", "1| bar", "bar\nnext\nlast\n"],
+    ["two lines", "a\nb\nc\nd\n", "2| b\n3| c\n", "2| B\n3| C", "a\nB\nC\nd\n"],
+    ["a replacement typed without a number", "foo\nnext\n", "1| foo\n", "bar", "bar\nnext\n"],
+    ["CRLF endings", "one\r\ntwo\r\nthree\r\n", "2| two\n", "2| TWO", "one\r\nTWO\r\nthree\r\n"],
+    ["an empty replacement deletes the line", "foo\nnext\nlast\n", "1| foo\n", "", "next\nlast\n"],
+  ])("keeps the next line apart when a numbered find ends in a newline: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
+  it.each([
+    ["the find ends on a blank line as a read prints it", "a\nb\n\nc\n", "2| b\n3| ", "2| b2", "a\nb2\nc\n"],
+    ["the find ends on a trimmed blank line", "foo\n\nnext\n", "1| foo\n2|", "1| bar", "bar\nnext\n"],
+    ["two new lines for a find that ends on a blank line", "foo\n\nnext\n", "1| foo\n2| ", "1| bar\n2| baz", "bar\nbaz\nnext\n"],
+    ["the replacement ends on a numbered blank line", "foo\nnext\n", "1| foo\n", "1| bar\n2| ", "bar\n\nnext\n"],
+  ])("adds or drops no blank line when a numbered find or replacement ends on one: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
+  it("joins no lines when the same blank-line edit is sent twice", async () => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, "a\nb\n\nc\n");
+    const ctx = contextFor(dir);
+    const edit = { path: "n.txt", find: "2| b\n3| ", replace: "2| b" };
+    const first = await runTool(ctx, "workspace_edit_file", edit);
+    expect(first.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe("a\nb\nc\n");
+    // Line 3 is no longer blank, so the find no longer names lines of this file.
+    const second = await runTool(ctx, "workspace_edit_file", edit);
+    expect(String(second.json.error)).toMatch(/not found/i);
+    expect(readFileSync(file, "utf8")).toBe("a\nb\nc\n");
+    expect(ctx.prompts).toHaveLength(1);
+  });
+
+  it.each([
+    ["a blank last line the file does not have", "a\nb\nc\n", "2| b\n3| ", "2| B"],
+    ["the same with a trimmed number", "a\nb\nc\n", "2| b\n3|", "2| B"],
+    ["a blank line after the file's last line", "a\nb\n", "2| b\n3| ", "2| B"],
+    ["CRLF endings", "a\r\nb\r\nc\r\n", "2| b\n3| ", "2| B"],
+    ["a blank first line the file does not have", "a\nb\nc\n", "2| \n3| b", "3| B"],
+  ])("refuses a numbered find whose blank line is not blank in the file: %s", async (_name, before, find, replace) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(String(result.json.error)).toMatch(/not found/i);
+    expect(ctx.prompts).toHaveLength(0);
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  it.each([
+    ["the same text ends an earlier line", "b\nx\nb\n\nc\n", "3| b\n4| ", "3| B", "b\nx\nB\nc\n"],
+    ["the same line three times", "b\nb\nb\n\nc\n", "2| b\n3| b\n4| ", "2| X", "b\nX\nc\n"],
+    ["a blank line that holds spaces", "a\nb\n   \nc\n", "2| b\n3|", "2| B", "a\nB\nc\n"],
+    ["trailing spaces the copy lost", "a\nb  \n\nc\n", "2| b\n3| ", "2| B", "a\nB\nc\n"],
+    ["a tab the copy wrote as spaces", "a\n\tb\n\nc\n", "2|     b\n3| ", "2|     B", "a\n\tB\nc\n"],
+    ["a blank first line that holds spaces", "a\n  \nb\nc\n", "2|\n3| b", "3| B", "a\nB\nc\n"],
+  ])("takes the blank line a numbered find starts or ends on: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
+  const CSS = "a {\n  color: red;\n}\n\nb {\n  color: blue;\n}";
+  const TWO_FUNCTIONS = "function a() {\n  if (x) {\n    y();\n  }\n}  \n\nfunction b() {\n  z();\n}\n\nmodule.exports = { a, b };\n";
+  const NOTES = "# Notes\n\n- one\n- two  \n\nSee also:\n\n- three\n- two\n\nEnd\n- two\n";
+
+  it.each([
+    // The find numbers the file's last line, which has no final newline, so only an earlier line holds the text exactly.
+    ["a closing brace on the last line of a file with no final newline", CSS, "7| }\n", "7| }\n8| \n9| c {\n10|   color: green;\n11| }\n", "3, 7"],
+    ["a call on the last line of a file with no final newline", 'def main():\n    run()\n\nif __name__ == "__main__":\n    run()', "5|     run()\n", "5|     main()\n", "2, 5"],
+    ["a line whose trailing spaces the copy lost", "x\nb  \ny\nb\n", "2| b\n", "2| B\n", "2, 4"],
+    ["the last line after a blank line, with no final newline", "b\n\nb", "3| b\n", "3| B\n", "1, 3"],
+    // The numbered line has trailing spaces the copy lost, so the blank line after it would pick another place.
+    ["a closing brace before a blank line, twice", TWO_FUNCTIONS, "5| }\n6| ", "5| }\n6| \n7| function c() {}\n8| ", "4, 9"],
+    ["a list item before a blank line and again at the end", NOTES, "4| - two\n5| ", "4| - TWO\n5| ", "9, 12"],
+    ["a blank line the file does not have", "b  \n\nab\nb\n", "4| b\n5|", "", "3, 4"],
+    ["a blank first line", "x\n\nbc\ny\nbd\n\n\tb\n", "6| \n7| b", "7| B", null],
+    ["the text ends an earlier line and follows a later blank line", "ab\n\nb  \n\nb\n", "3| b\n4| ", "3| B", "1, 5"],
+    // Two blocks alike, one blank line apart, and the find numbers a blank line at both ends.
+    ["two rules that share a blank line", "intro  \n\n---  \n\n---  \n\nend\n", "4| \n5| ---\n6| ", "4| \n5| ***\n6| ", "2, 4"],
+    ["two indented lines that share a blank line", "x\n\n\tend\n\n\tend\n\ny\n", "4| \n5|     end\n6| ", "4| \n5|     END\n6| ", "2, 4"],
+  ])("refuses a numbered find that could only change a line it does not number: %s", async (_name, before, find, replace, lines) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(String(result.json.error)).toContain(lines ? `matches 2 places (lines ${lines})` : "matches 2 places");
+    expect(ctx.prompts).toHaveLength(0);
+    expect(readFileSync(file, "utf8")).toBe(before);
+  });
+
+  it.each([
+    ["two lines that end a file with no final newline", CSS, "6|   color: blue;\n7| }\n", "6|   color: navy;\n7| }\n", "a {\n  color: red;\n}\n\nb {\n  color: navy;\n}"],
+    ["the last line of a file with no final newline", "a\nb\nc", "3| c\n", "3| C\n", "a\nb\nC"],
+    ["an old line number on the only line with the text", "x\nq\nb\ny\n", "2| b\n", "2| B\n", "x\nq\nB\ny\n"],
+    ["an old line number before a blank line", "q\na\nb\n\nc\n", "2| b\n3| ", "2| B", "q\na\nB\nc\n"],
+    ["one rule between two blank lines", "x\n\n---  \n\ny\n", "2| \n3| ---\n4| ", "2| \n3| ***\n4| ", "x\n\n***\n\ny\n"],
+  ])("still changes the one place a numbered find can mean: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
+  it.each([
+    ["two rules with trailing spaces", "intro  \n\n---  \n\n---  \n\nend\n", "4| \n5| ---\n6| ", "4| \n5| ***\n6| ", "intro  \n\n***\n\n***\n\nend\n"],
+    ["two rules copied exactly", "intro\n\n---\n\n---\n\nend\n", "4| \n5| ---\n6| ", "4| \n5| ***\n6| ", "intro\n\n***\n\n***\n\nend\n"],
+    ["three rules in a row", "a\n\n---  \n\n---  \n\n---  \n\nb\n", "2| \n3| ---\n4| ", "2| \n3| ***\n4| ", "a\n\n***\n\n***\n\n***\n\nb\n"],
+    ["a shared blank line that holds spaces", "intro\n\n---  \n  \n---  \n\nend\n", "4| \n5| ---\n6| ", "4| \n5| ***\n6| ", "intro\n\n***\n\n***\n\nend\n"],
+    ["two indented lines", "x\n\n\tend\n\n\tend\n\ny\n", "4| \n5|     end\n6| ", "4| \n5|     END\n6| ", "x\n\n\tEND\n\n\tEND\n\ny\n"],
+    ["a replacement that drops the blank lines, with trailing spaces", "intro  \n\n---  \n\n---  \n\nend\n", "4| \n5| ---\n6| ", "5| ***", "intro  \n***\n***\nend\n"],
+    ["a replacement that drops the blank lines, copied exactly", "intro\n\n---\n\n---\n\nend\n", "4| \n5| ---\n6| ", "5| ***", "intro\n***\n***\nend\n"],
+  ])("changes every place when places share a blank line and every place is asked for: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace, replaceAll: true });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
+  it.each([
+    ["three lines alike after a blank line that holds spaces", "b\n  \nb  \nb\nb\n", "2| \n3| b\n4| b", "2| \n4| b", "b\n\nb\nb\n"],
+    [
+      "a function after a blank line that holds spaces",
+      "function a() {\n  x();\n}\n    \nfunction b() {  \n  y();\n}\n",
+      "4| \n5| function b() {\n6|   y();",
+      "4| \n5| function c() {\n6|   y();",
+      "function a() {\n  x();\n}\n\nfunction c() {\n  y();\n}\n",
+    ],
+    ["an indented line after a blank line that holds a tab", "a\n\t\n  b\nc\n", "2|\n3| b", "3| B", "a\n  B\nc\n"],
+  ])("indents the replacement like the first line with text, not like a blank first line: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
+  it("refuses to write a file where the path names a folder", async () => {
+    const dir = makeTmpDir();
+    const ctx = contextFor(dir);
+    for (const rel of ["assets/", "src/components/ ", "assets//"]) {
+      const refused = await runTool(ctx, "workspace_write_file", { path: rel, content: "" });
+      expect(refused.json.ok, rel).toBe(false);
+      expect(String(refused.json.error), rel).toMatch(/names a folder/);
+    }
+    expect(ctx.prompts).toHaveLength(0);
+    expect(existsSync(path.join(dir, "assets"))).toBe(false);
+    const written = await runTool(ctx, "workspace_write_file", { path: "assets/logo.svg", content: "<svg/>\n" });
+    expect(written.json).toMatchObject({ ok: true, path: "assets/logo.svg", created: true });
   });
 
   it("keeps CRLF endings and a missing final newline", async () => {
@@ -883,6 +1351,27 @@ describe("tool result cap", () => {
     const small = capToolResult(JSON.stringify({ text: "q".repeat(5_000) }), 512);
     expect(Buffer.byteLength(small)).toBeLessThanOrEqual(512);
     expect(JSON.parse(small).truncated).toBe(true);
+  });
+
+  it.each([
+    ["long lines", `needle ${"a".repeat(220)}`],
+    ["long lines of quotes and backslashes", `needle ${"\"\\".repeat(110)}`],
+    ["long lines of non-ASCII text", `needle ${"é漢".repeat(110)}`],
+  ])("keeps a search with many results a normal match list: %s", async (_name, line) => {
+    const dir = makeTmpDir();
+    writeFiles(dir, { "many.txt": `${Array.from({ length: 150 }, () => line).join("\n")}\n` });
+    const result = await runTool(contextFor(dir), "workspace_search", { query: "needle", maxResults: 150 });
+    expect(Buffer.byteLength(result.content)).toBeLessThanOrEqual(16 * 1024);
+    expect(result.json.truncated).toBeUndefined();
+    const matches = result.json.matches as string[];
+    expect(Array.isArray(matches)).toBe(true);
+    expect(result.json.total).toBe(150);
+    expect(matches.length).toBeGreaterThan(10);
+    // The matches shown are the first ones, in order, and the rest are counted.
+    expect(matches.map((match) => match.split(":")[1])).toEqual(matches.map((_, index) => String(index + 1)));
+    expect(result.json.more).toBe(150 - matches.length);
+    expect(result.json.more).toBeGreaterThan(0);
+    expect(String(result.json.note)).toContain(`${150 - matches.length} more matches are not shown.`);
   });
 });
 
@@ -1201,6 +1690,72 @@ describe("lenient tool arguments", () => {
     expect(ctx.prompts).toHaveLength(0);
     // Present but empty values still reach the tool's own checks and messages.
     expect(String((await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "", replace: "x" })).json.error)).toMatch(/find is required/);
+  });
+
+  it("accepts true, false and numbers sent as text where the tool expects a boolean or a number", async () => {
+    const dir = makeTmpDir();
+    writeFiles(dir, {
+      "a.txt": "x\nx\n",
+      "long.txt": Array.from({ length: 300 }, (_, i) => `line ${i + 1}\n`).join(""),
+      "n.ts": "// TODO: fix\n// todo: later\n",
+    });
+    const ctx = contextFor(dir);
+    const edited = await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "x", replace: "y", replaceAll: "true" });
+    expect(edited.json.error).toBeUndefined();
+    expect(edited.json.ok).toBe(true);
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("y\ny\n");
+    const ranged = await runTool(ctx, "workspace_read_file", { path: "long.txt", startLine: "120", maxLines: " 5 " });
+    expect(ranged.json).toMatchObject({ startLine: 120, endLine: 124 });
+    const pattern = await runTool(ctx, "workspace_search", { query: "todo\\S", regex: "TRUE", maxResults: "1" });
+    expect(pattern.json).toMatchObject({ matches: ["n.ts:1: // TODO: fix"], total: 2, more: 1 });
+    // "false" is false, not a truthy string.
+    const single = await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "y", replace: "z", replaceAll: "false" });
+    expect(String(single.json.error)).toMatch(/matches 2 places/);
+  });
+
+  it.skipIf(process.platform === "win32")("uses a timeout sent as text", async () => {
+    const result = await runTool(contextFor(makeTmpDir()), "workspace_run_command", { command: "sleep 5", timeoutSeconds: "1" });
+    expect(result.json).toMatchObject({ ok: false, outcome: "timed_out" });
+    expect(result.summary).toBe("Timed out after 1s");
+  }, 15_000);
+
+  it("never changes a text argument that happens to read as a number or a boolean", async () => {
+    const dir = makeTmpDir();
+    writeFiles(dir, { "a.txt": "120\ntrue\n" });
+    const ctx = contextFor(dir);
+    expect((await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "120", replace: "121" })).json.ok).toBe(true);
+    expect((await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "true", replace: "false" })).json.ok).toBe(true);
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("121\nfalse\n");
+    expect((await runTool(ctx, "workspace_write_file", { path: "b.txt", content: "true" })).json.ok).toBe(true);
+    expect(readFileSync(path.join(dir, "b.txt"), "utf8")).toBe("true");
+    expect((await runTool(ctx, "workspace_search", { query: "121" })).json.matches).toEqual(["a.txt:1: 121"]);
+  });
+
+  it("names the field and its type when text cannot be read as a number or a boolean", async () => {
+    const dir = makeTmpDir();
+    writeFiles(dir, { "a.txt": "x\nx\n" });
+    const ctx = contextFor(dir);
+    const lines = await runTool(ctx, "workspace_read_file", { path: "a.txt", maxLines: "lots" });
+    expect(lines.ok).toBe(false);
+    expect(String(lines.json.error)).toMatch(/^maxLines must be a whole number, such as 5\. workspace_read_file takes: /);
+    const all = await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "x", replace: "y", replaceAll: "yes" });
+    expect(all.ok).toBe(false);
+    expect(String(all.json.error)).toMatch(/^replaceAll must be true or false\. workspace_edit_file takes: /);
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("x\nx\n");
+    expect(ctx.prompts).toHaveLength(0);
+    // The value is not repeated back, so a secret pasted into the wrong field is never echoed.
+    const secret = await runTool(ctx, "workspace_read_file", { path: "a.txt", startLine: FAKE_KEY });
+    expect(secret.ok).toBe(false);
+    expect(secret.content).not.toContain(FAKE_KEY);
+    // An empty value means the field was left out, as before.
+    const blank = await runTool(ctx, "workspace_read_file", { path: "a.txt", startLine: "", maxLines: " " });
+    expect(blank.json).toMatchObject({ ok: true, startLine: 1, endLine: 2 });
+    // So does a null, or the word a model writes for one.
+    const nothing = await runTool(ctx, "workspace_read_file", { path: "a.txt", startLine: null, maxLines: "None" });
+    expect(nothing.json).toMatchObject({ ok: true, startLine: 1, endLine: 2 });
+    const unset = await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "x\nx", replace: "y", replaceAll: "null" });
+    expect(unset.json.error).toBeUndefined();
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("y\n");
   });
 
   it("does not describe a tool that is not available here", async () => {

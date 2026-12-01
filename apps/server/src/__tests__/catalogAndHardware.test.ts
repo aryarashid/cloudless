@@ -3,10 +3,11 @@ import { EventEmitter } from "node:events";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { HardwareProfile } from "@cloudless/shared";
+import { UNLIMITED_STORAGE_BUDGET_GB, type HardwareProfile } from "@cloudless/shared";
 import type { CloudlessPaths, IModelManager } from "../engineTypes.js";
 import { classifyHardwareTier } from "../hardware/profiler.js";
 import {
+  ENGINE_MARGIN_BYTES,
   getMlxFilesForModel,
   getMlxRepoForModel,
   getMlxRevisionForModel,
@@ -19,7 +20,7 @@ import {
   MODEL_CATALOG,
   recommendModelsForHardware,
 } from "../models/catalog.js";
-import { StorageManager } from "../storage/storageManager.js";
+import { smartBudgetGB, StorageManager } from "../storage/storageManager.js";
 
 const GiB = 1024 ** 3;
 
@@ -80,6 +81,93 @@ describe("hardware recommendations", () => {
     const bytes = recommendModelsForHardware(profile).reduce((sum, { model }) => sum + model.sizeBytes, 0);
     expect(bytes).toBeGreaterThan(0);
     expect(bytes).toBeLessThanOrEqual(profile.freeDiskBytes - 4 * GiB);
+  });
+
+  it.each([[32, 40], [32, 60], [64, 60]])(
+    "only recommends models the Automatic storage limit lets in, in download order (%i GB RAM, %i GB free)",
+    (ram, disk) => {
+      let free = disk * GiB;
+      let used = 0;
+      for (const { model } of recommendModelsForHardware(machine("Apple Silicon", ram, disk), new Set())) {
+        expect(used + model.sizeBytes, model.id).toBeLessThanOrEqual(smartBudgetGB(free / GiB, used / GiB) * GiB);
+        free -= model.sizeBytes;
+        used += model.sizeBytes;
+      }
+    },
+  );
+
+  /** The first pick the Automatic limit would refuse, downloading in order with `engines` bytes already in use. */
+  function firstRefused(picks: ReturnType<typeof recommendModelsForHardware>, freeBytes: number, engines: number): string | null {
+    let used = engines;
+    let free = freeBytes - engines;
+    for (const { model } of picks) {
+      if (used + model.sizeBytes > smartBudgetGB(free / GiB, used / GiB) * GiB) return model.id;
+      free -= model.sizeBytes;
+      used += model.sizeBytes;
+    }
+    return null;
+  }
+
+  it.each([8, 16, 32, 64, 128])("stays inside the Automatic limit at every disk size, whatever the engines take (%i GB RAM)", (ram) => {
+    const refused: string[] = [];
+    // Steps of 0.05 GB: the limit is rounded down to a whole GB, so a pick can fit at one size and not at the next.
+    for (let step = 100; step <= 4000; step += 1) {
+      const disk = step / 20;
+      const picks = recommendModelsForHardware(machine("Apple Silicon", ram, disk), new Set());
+      expect(picks.length, `${disk} GB free`).toBeGreaterThan(0);
+      for (const part of [0, 0.25, 0.5, 0.75, 1]) {
+        const id = firstRefused(picks, disk * GiB, part * ENGINE_MARGIN_BYTES);
+        if (id) refused.push(`${disk} GB free, ${part} of the engine margin: ${id}`);
+      }
+    }
+    expect(refused).toEqual([]);
+  });
+
+  it.each([16, 32, 64])("keeps the same pick while its models download, one after another (%i GB RAM)", (ram) => {
+    for (let disk = 16; disk <= 120; disk += 1) {
+      // The model manager adds what is on disk back into free space, so the profile stays the same.
+      const profile = machine("Apple Silicon", ram, disk);
+      const ids = recommendModelsForHardware(profile, new Set()).map(({ model }) => model.id);
+      for (let done = 1; done <= ids.length; done += 1) {
+        const picks = recommendModelsForHardware(profile, new Set(ids.slice(0, done)));
+        expect(picks.map(({ model }) => model.id), `${disk} GB free, ${done} installed`).toEqual(ids);
+      }
+    }
+  });
+
+  it("keeps recommending an installed trio that the Automatic limit would not let in again", () => {
+    const trio = ["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"];
+    // 27.8 GB of models on disk and 12 GB free: the model manager reports the two together.
+    const profile = machine("Apple M2 Pro", 32, 40);
+    expect(recommendModelsForHardware(profile, new Set(trio)).map(({ model }) => model.id)).toEqual(trio);
+    // The same machine with nothing installed gets the trio it can download.
+    expect(recommendModelsForHardware(profile, new Set()).map(({ model }) => model.id)).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+  });
+
+  it("counts every installed model against the limit, not only the ones in the pick", () => {
+    const ids = (installed: string[], budgetGB?: number) =>
+      recommendModelsForHardware(machine("Apple M2 Pro", 32, 100), new Set(installed), budgetGB).map(({ model }) => model.id);
+    expect(ids([])).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
+    // 32.7 GB of other models on disk: the limit would refuse the Smart model, so the pick is the trio that still fits.
+    expect(ids(["qwen3.8-27b", "gemma4-31b"])).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+  });
+
+  it("follows a storage limit the user set instead of the Automatic one", () => {
+    const ids = (ram: number, disk: number, budgetGB: number, installed: string[] = []) =>
+      recommendModelsForHardware(machine("Apple M2 Pro", ram, disk), new Set(installed), budgetGB).map(({ model }) => model.id);
+    // A 20 GB limit on a roomy disk lets the standard trio in and refuses the larger Smart model.
+    expect(ids(32, 100, 20)).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+    expect(ids(32, 100, 40)).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
+    // Raised after the Automatic limit refused the Smart model: the larger trio stays the pick.
+    expect(ids(32, 60, 0, ["qwen3.5-2b", "gpt-oss-20b"])).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+    expect(ids(32, 60, 40, ["qwen3.5-2b", "gpt-oss-20b"])).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
+    // Unlimited leaves only the disk rule.
+    expect(ids(32, 40, UNLIMITED_STORAGE_BUDGET_GB)).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
+  });
+
+  it("leaves the pick alone for a caller that does not say what is installed", () => {
+    const picks = recommendModelsForHardware(machine("Apple M2 Pro", 32, 40));
+    expect(picks.map(({ model }) => model.id)).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
   });
 });
 

@@ -22,6 +22,7 @@ import type { ApprovalDecision, ChatSession, MemoryEvent, RunUndoResult } from "
 import {
   answerClarification,
   canRetryImageRun,
+  failureReason,
   isLocalMessage,
   resolveApproval,
   sendQueued,
@@ -243,6 +244,32 @@ const JUMP_DISTANCE = 120;
 /** A message this new is one the person has just sent, so it rises into place. */
 const FRESH_MS = 1500;
 
+/** What the view measures at one moment: where it is, how tall it is, and how tall its content is. */
+export interface ScrollState {
+  top: number;
+  height: number;
+  contentHeight: number;
+}
+
+function measureScroll(element: HTMLElement): ScrollState {
+  return { top: element.scrollTop, height: element.clientHeight, contentHeight: element.scrollHeight };
+}
+
+/**
+ * Whether the view still follows the reply after a scroll. `now` is what the view measures now
+ * and `last` what it measured the time before.
+ */
+export function followsAfterScroll(following: boolean, now: ScrollState, last: ScrollState): boolean {
+  // Only the person scrolls upward: the view itself only ever moves down. The one exception is
+  // the browser pulling the view up when the view gets taller or its content shorter, as when
+  // the message box loses a line. The browser never pulls further than that change. The reply
+  // can grow before this runs, so the distance from the end says nothing about who moved it.
+  const pulled = Math.max(0, now.height - last.height) + Math.max(0, last.contentHeight - now.contentHeight);
+  if (last.top - now.top > pulled + 1) return false;
+  if (now.contentHeight - now.top - now.height <= FOLLOW_THRESHOLD) return true;
+  return following;
+}
+
 /**
  * Keeps the newest text in view while a reply is written, and lets go the moment the person
  * scrolls up. Following resumes when they return to the bottom.
@@ -251,7 +278,7 @@ function useStickToBottom(resetKey: string | null, loaded: boolean) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
-  const lastTop = useRef(0);
+  const last = useRef<ScrollState>({ top: 0, height: 0, contentHeight: 0 });
   const [showJump, setShowJump] = useState(false);
 
   const toBottom = useCallback(() => {
@@ -259,20 +286,18 @@ function useStickToBottom(resetKey: string | null, loaded: boolean) {
     if (!element) return;
     following.current = true;
     element.scrollTop = element.scrollHeight;
-    lastTop.current = element.scrollTop;
+    last.current = measureScroll(element);
     setShowJump(false);
   }, []);
 
   const onScroll = useCallback(() => {
     const element = scroller.current;
     if (!element) return;
-    const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    // Only the person scrolls upward: the view itself only ever moves down.
-    if (element.scrollTop < lastTop.current - 1) following.current = false;
-    else if (distance <= FOLLOW_THRESHOLD) following.current = true;
-    lastTop.current = element.scrollTop;
+    const now = measureScroll(element);
+    following.current = followsAfterScroll(following.current, now, last.current);
+    last.current = now;
     // Shown only once the person has really gone back up, not while they sit just above the end.
-    setShowJump(!following.current && distance > JUMP_DISTANCE);
+    setShowJump(!following.current && now.contentHeight - now.top - now.height > JUMP_DISTANCE);
   }, []);
 
   // Opening a conversation starts at its latest message, including once async history arrives.
@@ -287,9 +312,9 @@ function useStickToBottom(resetKey: string | null, loaded: boolean) {
     const inner = content.current;
     if (!view || !inner) return;
     const observer = new ResizeObserver(() => {
-      if (!following.current) return;
-      view.scrollTop = view.scrollHeight;
-      lastTop.current = view.scrollTop;
+      if (following.current) view.scrollTop = view.scrollHeight;
+      // Kept up to date even when not following, so the next scroll is compared with this size.
+      last.current = measureScroll(view);
     });
     observer.observe(inner);
     observer.observe(view);
@@ -548,13 +573,20 @@ export function ChatView({
                     <RunStatusLine
                       image={session.orphanRun.kind === "image"}
                       onAction={historyReady && selectedModel ? carryOn : undefined}
+                      // A failed turn is asked again the way its banner's Try again asked before the reload.
+                      onRetry={historyReady && selectedModel ? onRetryFailed : undefined}
                       // A cut-off picture is painted again from the same question, never carried on in words.
                       onRetryImage={
                         historyReady && selectedModel && imageAvailable && canRetryImageRun(session)
                           ? onRegenerate
                           : undefined
                       }
-                      status={session.orphanRun.status === "paused" ? "paused" : "interrupted"}
+                      reason={failureReason(session.orphanRun)}
+                      status={
+                        session.orphanRun.status === "paused" || session.orphanRun.status === "failed"
+                          ? session.orphanRun.status
+                          : "interrupted"
+                      }
                       steps={session.orphanRun.toolCount}
                     />
                   </li>

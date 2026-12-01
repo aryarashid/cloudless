@@ -54,6 +54,8 @@ class ChatStore(private val baseDir: File) {
                     val msgs = buildList {
                         for (j in 0 until msgsArr.length()) {
                             val m = msgsArr.optJSONObject(j) ?: continue
+                            // A reply saved before its first word, then cut off when the app was closed.
+                            if (m.optString("role") != "USER" && m.optString("content").isEmpty() && m.optString("reasoning", "").isEmpty()) continue
                             add(
                                 ChatMessage(
                                     id = m.optString("id"),

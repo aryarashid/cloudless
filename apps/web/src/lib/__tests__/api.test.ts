@@ -64,6 +64,44 @@ it("explains malformed JSON without displaying raw parser errors", async () => {
   });
 });
 
+it("explains an unreadable dictation response without displaying raw parser errors", async () => {
+  const unreadable = {
+    name: "ApiError", status: 200,
+    message: "Cloudless sent an unreadable response. Please try again.",
+  };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>Bad gateway</html>")));
+  await expect(api.transcribeAudio(new Uint8Array(4))).rejects.toMatchObject(unreadable);
+  // Cut off after a few characters, or with nothing in it at all.
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('{"text":"hel')));
+  await expect(api.transcribeAudio(new Uint8Array(4))).rejects.toMatchObject(unreadable);
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("")));
+  await expect(api.transcribeAudio(new Uint8Array(4))).rejects.toMatchObject(unreadable);
+
+  const dropped = new ReadableStream({ start(controller) { controller.error(new TypeError("terminated")); } });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(dropped)));
+  await expect(api.transcribeAudio(new Uint8Array(4))).rejects.toMatchObject({
+    name: "ApiError", status: 0,
+    message: "Cloudless isn't responding right now. Give it a moment and try again.",
+  });
+});
+
+it("still reads a dictation response, passes on the server's reason and preserves cancellation", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ text: "hello there", engine: "whisper", durationMs: 12 })));
+  await expect(api.transcribeAudio(new Uint8Array(4), "en")).resolves.toEqual({
+    text: "hello there", engine: "whisper", durationMs: 12,
+  });
+
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "The speech model isn't installed." }, { status: 503 })));
+  await expect(api.transcribeAudio(new Uint8Array(4))).rejects.toMatchObject({
+    name: "ApiError", status: 503, message: "The speech model isn't installed.",
+  });
+
+  const error = new DOMException("The operation was aborted.", "AbortError");
+  const body = new ReadableStream({ start(controller) { controller.error(error); } });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body)));
+  await expect(api.transcribeAudio(new Uint8Array(4))).rejects.toBe(error);
+});
+
 it("preserves cancellation while reading a successful response body", async () => {
   const error = new DOMException("The operation was aborted.", "AbortError");
   const body = new ReadableStream({ start(controller) { controller.error(error); } });

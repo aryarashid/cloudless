@@ -12,7 +12,10 @@ import type {
 import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
-import { getMlxRepoForModel, getMmprojLocalFileName, MODEL_CATALOG } from "../models/catalog.js";
+import { getMlxRepoForModel, getMmprojLocalFileName, MLX_UNLOADABLE_MODEL_IDS, MODEL_CATALOG } from "../models/catalog.js";
+import { smartBudgetGB } from "./storageBudget.js";
+
+export { smartBudgetGB };
 
 const GB = 1024 ** 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -116,11 +119,6 @@ const sum = (files: readonly FileEntry[]) => files.reduce((total, file) => total
 function isInside(dir: string, target: string): boolean {
   const root = path.resolve(dir) + path.sep;
   return path.resolve(target).startsWith(root);
-}
-
-/** The automatic budget when the user hasn't set one: roomy on big drives, gentle on tight ones. */
-export function smartBudgetGB(freeDiskGB: number, totalUsedGB: number): number {
-  return Math.max(12, Math.min(80, Math.floor(freeDiskGB * 0.25 + totalUsedGB)));
 }
 
 /**
@@ -599,11 +597,18 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       // a busy database just skips this round
     }
 
-    // 5b. Clear cached MLX weight repos that no installed or active chat model owns.
-    if (aggressive) {
+    // 5b. Clear cached MLX weight repos that MLX cannot load. Nothing runs from them, so every tidy does it.
+    // A deep clean also clears the ones no installed or active chat model owns.
+    {
       const mlxHubDir = path.join(this.paths.dataDir, "mlx-cache", "hub");
+      const unloadableMlxDirs = new Set<string>();
+      for (const id of MLX_UNLOADABLE_MODEL_IDS) {
+        const repo = getMlxRepoForModel(id);
+        if (repo) unloadableMlxDirs.add(`models--${repo.replace(/\//g, "--")}`);
+      }
       const keepMlxDirs = new Set<string>();
       for (const model of this.modelManager.getModels()) {
+        if (MLX_UNLOADABLE_MODEL_IDS.has(model.definition.id)) continue;
         if (model.status === "installed" || model.isActive || model.isLoading) {
           const repo = getMlxRepoForModel(model.definition.id);
           if (repo) keepMlxDirs.add(`models--${repo.replace(/\//g, "--")}`);
@@ -613,6 +618,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         const entries = await readdir(mlxHubDir, { withFileTypes: true });
         for (const entry of entries) {
           if (!entry.isDirectory() || !entry.name.startsWith("models--") || keepMlxDirs.has(entry.name)) continue;
+          if (!aggressive && !unloadableMlxDirs.has(entry.name)) continue;
           const full = path.join(mlxHubDir, entry.name);
           if (!isInside(mlxHubDir, full)) continue;
           try {
@@ -637,7 +643,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const evictedModelIds: string[] = [];
     if (aggressive && options.autoCleanupEnabled && options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB) {
       const before = await this.getSummary(options);
-      const reserveBytes = Math.max(0, (options as { reserveBytes?: number }).reserveBytes ?? 0);
+      let reserveBytes = Math.max(0, (options as { reserveBytes?: number }).reserveBytes ?? 0);
       let overBy = before.totalUsedBytes + reserveBytes - before.budgetBytes;
       if (overBy > 0) {
         const busy = new Set([
@@ -645,8 +651,24 @@ export class StorageManager extends EventEmitter implements IStorageManager {
           ...(this.modelManager.getBusyModelIds?.() ?? []),
         ]);
         const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
-        for (const candidate of await this.evictionCandidates(protectedIds)) {
-          if (overBy <= 0) break;
+        const candidates = await this.evictionCandidates(protectedIds);
+        if (reserveBytes > 0 && !(await this.evictionMakesRoom(candidates, before, reserveBytes, options.budgetGB))) {
+          // The download cannot fit even with every candidate gone, so no model is removed for it.
+          // Usage that is over the limit on its own is still brought back under it.
+          reserveBytes = 0;
+          overBy = before.totalUsedBytes - before.budgetBytes;
+        }
+        // A download also needs the disk to hold it with the system's free space kept. Meeting the
+        // limit alone is not enough: stopping there would lose a model and still refuse the download.
+        const diskShortBy = (freeBytes: number) =>
+          reserveBytes > 0 && freeBytes > 0 ? reserveBytes + SYSTEM_HEADROOM_BYTES - freeBytes : 0;
+        let diskShort = diskShortBy(before.freeDiskBytes);
+        // Free space as it should stand: what was free plus what the removed models held. The measured
+        // figure can stay put after a delete (a local snapshot still holds the blocks). Following it alone
+        // would remove every idle model for a download that is then refused anyway.
+        let freeOnPaper = before.freeDiskBytes;
+        for (const candidate of candidates) {
+          if (overBy <= 0 && diskShort <= 0) break;
           try {
             if (candidate.kind === "chat_model") {
               // Re-check right before deleting: never the active, loading, projector-busy, or last chat model.
@@ -672,8 +694,11 @@ export class StorageManager extends EventEmitter implements IStorageManager {
             const afterDelete = await this.getSummary(options);
             const actualDelta = Math.max(candidate.bytes, before.totalUsedBytes - afterDelete.totalUsedBytes);
             freedBytes += actualDelta;
+            // Unknown free space (0) stays unknown, so it never drives a removal.
+            if (freeOnPaper > 0) freeOnPaper += actualDelta;
             before.totalUsedBytes = afterDelete.totalUsedBytes;
             overBy = afterDelete.totalUsedBytes + reserveBytes - afterDelete.budgetBytes;
+            diskShort = Math.min(diskShortBy(afterDelete.freeDiskBytes), diskShortBy(freeOnPaper));
           } catch {
             // keep going with the next candidate
           }
@@ -686,6 +711,40 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const summary = await this.getSummary(options);
     this.emit("storage_update", summary);
     return { freedBytes, removedFiles, evictedModelIds, summary };
+  }
+
+  /**
+   * Whether removing every candidate would let a download of `reserveBytes` in:
+   * under the storage limit as it will stand afterwards, with the system's free
+   * space kept. The Automatic limit follows free space and usage, so it drops
+   * when models are removed.
+   */
+  private async evictionMakesRoom(
+    candidates: ReadonlyArray<{ id: string; kind: "chat_model" | "image_model"; bytes: number }>,
+    before: StorageSummary,
+    reserveBytes: number,
+    budgetGB: number | undefined,
+  ): Promise<boolean> {
+    let evictable = 0;
+    for (const candidate of candidates) {
+      evictable += candidate.bytes;
+      if (candidate.kind !== "chat_model") continue;
+      // Deleting a chat model also removes its vision projector and its cached MLX copy.
+      const definition = this.modelManager.getModel(candidate.id)?.definition;
+      const mmprojFile = definition ? getMmprojLocalFileName(definition) : null;
+      if (mmprojFile) evictable += await sizeOf(path.join(this.paths.modelsDir, mmprojFile));
+      const mlxRepo = getMlxRepoForModel(candidate.id);
+      if (mlxRepo) {
+        const mlxRepoDir = path.join(this.paths.dataDir, "mlx-cache", "hub", `models--${mlxRepo.replace(/\//g, "--")}`);
+        evictable += sum(await listFiles(mlxRepoDir, 8));
+      }
+    }
+    const usedAfter = Math.max(0, before.totalUsedBytes - evictable);
+    const freeAfter = before.freeDiskBytes + evictable;
+    const limitAfter =
+      budgetGB && budgetGB > 0 ? before.budgetBytes : Math.round(smartBudgetGB(freeAfter / GB, usedAfter / GB) * GB);
+    const diskFits = before.freeDiskBytes <= 0 || freeAfter >= reserveBytes + SYSTEM_HEADROOM_BYTES;
+    return diskFits && usedAfter + reserveBytes <= limitAfter;
   }
 
   /** Installed models that may be evicted, least recently used first. */

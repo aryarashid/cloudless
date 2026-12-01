@@ -9,8 +9,12 @@ import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless/shared";
+import { externalUrl } from "./externalUrl";
 import { createKeepAwake } from "./keepAwake";
 import { startPreviewBridge } from "./previewBridge";
+import { createOutputTail, describeServerExit } from "./serverFailure";
+import { serverPortEnv } from "./serverPort";
+import { resolveShellPath } from "./shellPath";
 
 // Keeps the computer from sleeping while a reply works. The screen may still turn off.
 const keepAwake = createKeepAwake({
@@ -311,8 +315,16 @@ function saveBounds(target: BrowserWindow): void {
   }
 }
 
+let commandPath: Promise<string | undefined> | undefined;
+
+// An app opened from Finder or the Dock gets a bare PATH, so commands run in a project could not
+// find node, npm, cargo and the like. This asks the person's shell for their terminal PATH, once.
+function shellPath(): Promise<string | undefined> {
+  return commandPath ??= resolveShellPath({ platform: process.platform, env: process.env });
+}
+
 async function loadBundledServer(): Promise<string> {
-  const preview = await (previewBridge ??= startPreviewBridge());
+  const [preview, terminalPath] = await Promise.all([previewBridge ??= startPreviewBridge(), shellPath()]);
   if (shutdown || mayQuit) throw new Error("Cloudless is shutting down.");
   closePreviewWindow = preview.closeWindow;
   const serverModule = app.isPackaged
@@ -328,8 +340,10 @@ async function loadBundledServer(): Promise<string> {
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    // Set on the server itself, not on each command: it also checks this PATH before running a command unasked.
+    ...(terminalPath ? { PATH: terminalPath } : {}),
     ELECTRON_RUN_AS_NODE: "1",
-    CLOUDLESS_PORT: "0",
+    ...serverPortEnv(),
     CLOUDLESS_PARENT_PIPE: "1",
     CLOUDLESS_PREVIEW_BRIDGE_URL: preview.url,
     CLOUDLESS_PREVIEW_BRIDGE_TOKEN: preview.token,
@@ -352,7 +366,11 @@ async function loadBundledServer(): Promise<string> {
     const lines = createInterface({ input: child.stdout });
     let ready = false;
     const timeout = setTimeout(() => reject(new Error("The local server did not start within 30 seconds.")), 30_000);
-    child.stderr.on("data", (data: Buffer) => process.stderr.write(data));
+    const errorOutput = createOutputTail();
+    child.stderr.on("data", (data: Buffer) => {
+      errorOutput.push(data);
+      process.stderr.write(data);
+    });
     lines.on("line", (line) => {
       if (!ready && line.startsWith(prefix)) {
         const url = line.slice(prefix.length).trim();
@@ -376,9 +394,12 @@ async function loadBundledServer(): Promise<string> {
       clearTimeout(timeout);
       lines.close();
       if (serverChild === child) serverChild = undefined;
-      const error = new Error(`The local server exited (${signal ?? code ?? "unknown status"}).`);
+      const failure = describeServerExit({
+        wasReady: ready, code, signal, output: errorOutput.text(), secrets: [apiToken, preview.token],
+      });
+      const error = new Error(failure.message);
       if (!ready) reject(error);
-      else if (!shutdown && !mayQuit) void fatal(error);
+      else if (!shutdown && !mayQuit) void fatal(error, failure.title);
     });
   });
 }
@@ -421,15 +442,6 @@ function authorized(event: IpcMainInvokeEvent): void {
     new URL(sender.url).origin !== new URL(rendererUrl).origin) {
     throw new Error("Untrusted Cloudless renderer.");
   }
-}
-
-function externalUrl(value: unknown): URL {
-  if (typeof value !== "string") throw new Error("Expected a URL.");
-  const url = new URL(value);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
-    throw new Error("Only HTTP or HTTPS links can be opened.");
-  }
-  return url;
 }
 
 async function fetchLocal(route: string): Promise<Response> {
@@ -635,7 +647,7 @@ async function createWindow(): Promise<BrowserWindow> {
     try {
       void shell.openExternal(externalUrl(url).href).catch(() => {});
     } catch {
-      // Ignore non-web links.
+      // Ignore links that are not web or email links.
     }
   };
   target.webContents.setWindowOpenHandler(({ url }) => {
@@ -676,10 +688,10 @@ async function showWindow(): Promise<BrowserWindow> {
   return target;
 }
 
-async function fatal(error: unknown): Promise<void> {
+async function fatal(error: unknown, title = "Cloudless could not start"): Promise<void> {
   const message = error instanceof Error ? error.message : "The local server failed to start.";
   console.error("Cloudless:", message);
-  if (!shutdown) dialog.showErrorBox("Cloudless could not start", message);
+  if (!shutdown) dialog.showErrorBox(title, message);
   app.quit();
 }
 
@@ -732,5 +744,7 @@ if (!app.requestSingleInstanceLock()) {
     keepAwake.release();
     serverChild?.kill("SIGTERM");
   });
+  // Started before the app is ready, so the lookup rarely holds up the window.
+  if (!devUrl) void shellPath();
   void app.whenReady().then(launch).catch(fatal);
 }

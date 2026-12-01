@@ -847,7 +847,18 @@ export const api = {
       body: new Blob([copy.buffer], { type: "audio/wav" }),
       signal,
     });
-    return (await response.json()) as { text: string; engine: string; durationMs: number };
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      if (isAbort(error)) throw error;
+      throw new ApiError(UNREACHABLE_MESSAGE, 0);
+    }
+    try {
+      return JSON.parse(text) as { text: string; engine: string; durationMs: number };
+    } catch {
+      throw new ApiError("Cloudless sent an unreadable response. Please try again.", response.status);
+    }
   },
   cleanupStorage: (aggressive = false) =>
     request<StorageCleanupResult>("/api/storage/cleanup", { method: "POST", body: { aggressive } }),

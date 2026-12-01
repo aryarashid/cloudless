@@ -197,6 +197,84 @@ describe("image attachments", () => {
   });
 });
 
+describe("text that was not saved as UTF-8", () => {
+  /** One byte per character, as Windows-1252 and Latin-1 save Western text. */
+  const singleByte = (text: string) => Uint8Array.from([...text].map((character) => character.charCodeAt(0)));
+  const utf8 = (text: string) => new TextEncoder().encode(text);
+  const read = (bytes: Uint8Array, name: string, type = "text/plain") =>
+    readAttachments([new File([bytes as BlobPart], name, { type })], [], { extract: never });
+
+  it("reads a Windows-1252 file, such as a CSV from Excel, with its accented letters", async () => {
+    const bytes = singleByte("Name;Stadt\nMüller;Köln\n");
+    const { attachments, problems } = await read(bytes, "kunden.csv", "text/csv");
+    expect(problems).toEqual([]);
+    expect(attachments).toEqual([
+      { name: "kunden.csv", size: bytes.length, content: "Name;Stadt\nMüller;Köln\n", mimeType: "text/csv" },
+    ]);
+
+    // The euro sign and curly quotes sit where Latin-1 has none: 0x80, 0x93 and 0x94.
+    const priced = Uint8Array.from([0x93, ...ascii("Caf"), 0xe9, 0x94, ...ascii(" costs "), 0x80, ...ascii("3,50\r\n")]);
+    const second = await read(priced, "menu.txt");
+    expect(second.problems).toEqual([]);
+    expect(second.attachments[0]?.content).toBe("“Café” costs €3,50\r\n");
+  });
+
+  it("reads UTF-8 exactly as before, with or without a byte order mark", async () => {
+    const words = "Füße über Größe\n日本語 — “quoted” ✓ 🙂\n";
+    for (const bytes of [utf8(words), Uint8Array.from([0xef, 0xbb, 0xbf, ...utf8(words)])]) {
+      const { attachments, problems } = await read(bytes, "notes.txt");
+      expect(problems).toEqual([]);
+      expect(attachments[0]?.content).toBe(words);
+      expect(attachments[0]?.content).toBe(await new File([bytes], "notes.txt").text());
+    }
+  });
+
+  it("leaves UTF-8 with a damaged character as it was, without scrambling the rest", async () => {
+    const bytes = Uint8Array.from([...utf8("Füße über Größe, café"), 0xe9, ...utf8(" und Öl\n")]);
+    const { attachments, problems } = await read(bytes, "damaged.txt");
+    expect(problems).toEqual([]);
+    expect(attachments[0]?.content).toBe("Füße über Größe, café� und Öl\n");
+    expect(attachments[0]?.content).toBe(await new File([bytes], "damaged.txt").text());
+  });
+
+  it("still turns away binary data that has no empty bytes in it", async () => {
+    const unsupported = (name: string) =>
+      `“${name}” isn't a file Cloudless can read. It reads text, code, pictures, PDF, Word and Excel files.`;
+    // Nothing but high bytes, as in the middle of a compressed file.
+    const packed = Uint8Array.from({ length: 96 }, (_, index) => 0xa0 + ((index * 37) % 0x5f));
+    // Control bytes with single high bytes between plain letters.
+    const mixed = Uint8Array.from({ length: 96 }, (_, index) => [0x01, 0xff, 0x41, 0x1b, 0xe9, 0x42][index % 6] ?? 0);
+    // A byte Windows-1252 has no character for, among single high bytes.
+    const undefinedByte = Uint8Array.from({ length: 96 }, (_, index) => [0x41, 0x81, 0x42, 0xe9, 0x43, 0xfc][index % 6] ?? 0);
+    for (const [name, bytes] of [["packed.txt", packed], ["mixed.log", mixed], ["odd.csv", undefinedByte]] as const) {
+      const { attachments, problems } = await read(bytes, name);
+      expect(attachments).toEqual([]);
+      expect(problems).toEqual([unsupported(name)]);
+    }
+  });
+
+  it("does not pass off text in another old encoding as Western text", async () => {
+    // "Привет, мир" saved as Windows-1251, where every letter is a high byte.
+    const russian = Uint8Array.from([0xcf, 0xf0, 0xe8, 0xe2, 0xe5, 0xf2, 0x2c, 0x20, 0xec, 0xe8, 0xf0, 0x0a]);
+    // "中文文本" saved as GB2312, two high bytes to a character.
+    const chinese = Uint8Array.from([0xd6, 0xd0, 0xce, 0xc4, 0xce, 0xc4, 0xb1, 0xbe, 0x0a]);
+    // "好，去，步，吧。" saved as Big5, where the second byte of each character is a plain letter.
+    const taiwanese = Uint8Array.from([
+      0xa6, 0x6e, 0xa1, 0x41, 0xa5, 0x68, 0xa1, 0x41, 0xa8, 0x42, 0xa1, 0x41, 0xa7, 0x61, 0xa1, 0x43, 0x0a,
+    ]);
+    const repeat = (bytes: Uint8Array, times: number) => Uint8Array.from({ length: bytes.length * times }, (_, index) => bytes[index % bytes.length] ?? 0);
+    for (const [name, bytes] of [
+      ["privet.txt", repeat(russian, 4)],
+      ["zhongwen.txt", repeat(chinese, 4)],
+      ["big5.txt", repeat(taiwanese, 4)],
+    ] as const) {
+      const { attachments, problems } = await read(bytes, name);
+      expect(attachments).toEqual([]);
+      expect(problems).toHaveLength(1);
+    }
+  });
+});
+
 describe("document attachments", () => {
   const extracted = (content: string): ChatAttachment => ({
     name: "ignored", size: 0, content, kind: "document", mimeType: "text/plain",
@@ -348,17 +426,27 @@ describe("pictures that would be unsafe to open", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   /** Stands in for the browser's decoder and canvas, and counts what is handed to them. */
-  function stubDecoder() {
+  function stubDecoder(painted: string[] = []) {
     const decode = vi.fn(async () => ({ width: 3000, height: 2000, close: () => undefined }));
     const shrunk = new Blob([new Uint8Array(jpeg(1600, 1067))], { type: "image/jpeg" });
     vi.stubGlobal("createImageBitmap", decode);
     vi.stubGlobal("document", {
-      createElement: () => ({
-        width: 0,
-        height: 0,
-        getContext: () => ({ drawImage: () => undefined }),
-        toBlob: (done: (blob: Blob) => void) => done(shrunk),
-      }),
+      createElement: () => {
+        // A new canvas is see-through and fills in black, as in a browser.
+        const context = {
+          fillStyle: "#000000",
+          fillRect(x: number, y: number, width: number, height: number) {
+            painted.push(`fill ${this.fillStyle} ${x},${y} ${width}x${height}`);
+          },
+          drawImage: () => void painted.push("draw"),
+        };
+        return {
+          width: 0,
+          height: 0,
+          getContext: () => context,
+          toBlob: (done: (blob: Blob) => void) => done(shrunk),
+        };
+      },
     });
     return decode;
   }
@@ -435,6 +523,20 @@ describe("pictures that would be unsafe to open", () => {
       ["retina.png", "image/jpeg", jpeg(1600, 1067).length],
       ["panorama.jpg", "image/jpeg", jpeg(1600, 1067).length],
     ]);
+  });
+
+  it("paints white behind a see-through picture before shrinking it to a JPEG", async () => {
+    // A JPEG cannot be see-through, and a canvas left unpainted turns those areas black.
+    const painted: string[] = [];
+    stubDecoder(painted);
+    const { attachments, problems } = await readAttachments(
+      [file("diagram.png", "image/png", png(3000, 2000), MAX_IMAGE_BYTES + 1)],
+      [],
+      { extract: never },
+    );
+    expect(problems).toEqual([]);
+    expect(attachments[0]).toMatchObject({ name: "diagram.png", mimeType: "image/jpeg" });
+    expect(painted).toEqual(["fill #fff 0,0 1600x1067", "draw"]);
   });
 });
 

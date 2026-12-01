@@ -230,11 +230,13 @@ public struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
+                    let tryAgain = offersTryAgain(messages: conv.messages, isGenerating: vm.isGenerating)
                     ForEach(conv.messages) { msg in
                         MessageRow(
                             message: msg,
                             isLastAssistant: msg.id == conv.messages.last?.id && msg.role == .assistant,
                             isStreaming: vm.isGenerating && msg.id == conv.messages.last?.id,
+                            showsTryAgain: tryAgain && msg.id == conv.messages.last?.id,
                             onRegenerate: { vm.regenerateLastReply() }
                         )
                         .id(msg.id)
@@ -244,6 +246,12 @@ public struct ChatView: View {
                 .padding(.vertical, 16)
             }
             .scrollDismissesKeyboard(.interactively)
+            // Open a chat at its latest message, on launch and when another chat is picked.
+            .onChange(of: conv.id, initial: true) { _, _ in
+                if let lastID = conv.messages.last?.id {
+                    proxy.scrollTo(lastID, anchor: .bottom)
+                }
+            }
             .onChange(of: conv.messages.last?.content) { _, _ in
                 if let lastID = conv.messages.last?.id {
                     withAnimation(.easeOut(duration: 0.15)) {
@@ -401,10 +409,31 @@ public struct ChatView: View {
     }
 }
 
+/// The actions under a reply once it has stopped.
+struct ReplyActions: Equatable {
+    let copy: Bool
+    let regenerate: Bool
+
+    var any: Bool { copy || regenerate }
+
+    init(content: String, reasoning: String, isLastAssistant: Bool, isStreaming: Bool) {
+        copy = !isStreaming && !content.isEmpty
+        // A reply stopped while still thinking has no answer to copy but can be asked for again.
+        regenerate = !isStreaming && isLastAssistant && !(content.isEmpty && reasoning.isEmpty)
+    }
+}
+
+/// A chat that ends with the person's question has no reply under it, as when the app was closed
+/// before the first word arrived. Offer to ask it again, unless a reply is on its way.
+func offersTryAgain(messages: [ChatMessage], isGenerating: Bool) -> Bool {
+    !isGenerating && messages.last?.role == .user
+}
+
 private struct MessageRow: View {
     let message: ChatMessage
     let isLastAssistant: Bool
     let isStreaming: Bool
+    var showsTryAgain = false
     let onRegenerate: () -> Void
 
     @State private var showThinking = false
@@ -412,16 +441,37 @@ private struct MessageRow: View {
 
     var body: some View {
         if message.role == .user {
-            HStack {
-                Spacer(minLength: 44)
-                Text(message.content)
-                    .font(.body)
-                    .foregroundStyle(CloudlessTheme.inkPrimary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(CloudlessTheme.userBubble)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .textSelection(.enabled)
+            // The line is part of the question's row, so opening the chat scrolls it into view too.
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Spacer(minLength: 44)
+                    Text(message.content)
+                        .font(.body)
+                        .foregroundStyle(CloudlessTheme.inkPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(CloudlessTheme.userBubble)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .textSelection(.enabled)
+                }
+
+                if showsTryAgain {
+                    HStack(spacing: 6) {
+                        Text("No reply was saved.")
+                            .font(.caption)
+                            .foregroundStyle(CloudlessTheme.inkMuted)
+                        Button(action: onRegenerate) {
+                            Text("Try again")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(CloudlessTheme.inkPrimary)
+                                // At very large text sizes the sentence wraps, so the button keeps its words on one line.
+                                .fixedSize(horizontal: true, vertical: false)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                                .padding(.vertical, -14)
+                        }
+                    }
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {
@@ -476,26 +526,34 @@ private struct MessageRow: View {
                     }
                 }
 
-                if !isStreaming && !message.content.isEmpty {
+                let actions = ReplyActions(
+                    content: message.content,
+                    reasoning: message.reasoning,
+                    isLastAssistant: isLastAssistant,
+                    isStreaming: isStreaming
+                )
+                if actions.any {
                     HStack(spacing: 14) {
-                        Button {
-                            UIPasteboard.general.string = message.content
-                            copied = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.5))
-                                copied = false
+                        if actions.copy {
+                            Button {
+                                UIPasteboard.general.string = message.content
+                                copied = true
+                                Task {
+                                    try? await Task.sleep(for: .seconds(1.5))
+                                    copied = false
+                                }
+                            } label: {
+                                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                                    .font(.caption)
+                                    .foregroundStyle(CloudlessTheme.inkMuted)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                                    .padding(.vertical, -15)
                             }
-                        } label: {
-                            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                                .font(.caption)
-                                .foregroundStyle(CloudlessTheme.inkMuted)
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                                .padding(.vertical, -15)
+                            .accessibilityLabel("Copy reply")
                         }
-                        .accessibilityLabel("Copy reply")
 
-                        if isLastAssistant {
+                        if actions.regenerate {
                             Button(action: onRegenerate) {
                                 Image(systemName: "arrow.clockwise")
                                     .font(.caption)

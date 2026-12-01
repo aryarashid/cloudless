@@ -192,6 +192,15 @@ export const pausedLine = (steps: number) =>
 export const interruptedLine = (desktop: boolean) =>
   desktop ? "Stopped when the app closed." : "Stopped when the window closed.";
 
+/**
+ * Under a reply whose turn failed. The reason is the server's own sentence, when it saved one.
+ * `wrote` is false for a reply that failed before it had any text or picture to show.
+ */
+export const failedLine = (wrote: boolean, reason?: string | null) =>
+  [wrote ? "This reply couldn't be finished." : "Failed before anything was written.", reason?.trim()]
+    .filter(Boolean)
+    .join(" ");
+
 /** "12s", "1m 05s": short, and steady in width as it counts. */
 export function formatElapsed(milliseconds: number): string {
   const total = Math.max(0, Math.floor(milliseconds / 1000));

@@ -51,6 +51,20 @@ import { cn, isDesktop } from "~/lib/utils";
 
 const MAX_HEIGHT = 224;
 
+/** Fits the field to its text, up to a limit, after which it scrolls. */
+export function fitField(element: HTMLTextAreaElement): void {
+  // Measuring lets the field fall back to one line for a moment. The card around it keeps its
+  // height meanwhile. Otherwise the conversation above would grow and shrink back within one
+  // keystroke, and lose its place at the bottom on the way.
+  const card = element.parentElement;
+  if (card) card.style.minHeight = `${card.offsetHeight}px`;
+  element.style.height = "auto";
+  const next = Math.min(element.scrollHeight, MAX_HEIGHT);
+  element.style.height = `${next}px`;
+  element.style.overflowY = element.scrollHeight > MAX_HEIGHT ? "auto" : "hidden";
+  if (card) card.style.minHeight = "";
+}
+
 export interface ComposerHandle {
   focus: () => void;
   /** Attaches files that were dropped onto the window. */
@@ -317,14 +331,8 @@ export function Composer({
 
   useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }));
 
-  // Fit the field to its text, up to a limit, after which it scrolls.
   useLayoutEffect(() => {
-    const element = field.current;
-    if (!element) return;
-    element.style.height = "auto";
-    const next = Math.min(element.scrollHeight, MAX_HEIGHT);
-    element.style.height = `${next}px`;
-    element.style.overflowY = element.scrollHeight > MAX_HEIGHT ? "auto" : "hidden";
+    if (field.current) fitField(field.current);
   }, [value]);
 
   useEffect(() => {

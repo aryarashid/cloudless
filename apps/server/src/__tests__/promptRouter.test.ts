@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ModelRole, ModelState } from "@cloudless/shared";
 import { getModelDefinition } from "../models/catalog.js";
+import { detectImageIntent } from "../runtime/imageRuntime.js";
 import { routePrompt, SYSTEM_GUIDANCE, type RoutePromptInput } from "../runtime/promptRouter.js";
 
 function installed(id: string, recommendedRole: ModelRole | null = null): ModelState {
@@ -169,6 +170,23 @@ describe("routePrompt intent", () => {
     expect(readme.resolvedModelId).toBe("qwen3.5-9b");
   });
 
+  it("keeps the working model when the person says keep going or continue", () => {
+    // The first two are what the Keep going and Continue buttons send. The paused reply ended in prose.
+    for (const content of ["Keep going.", "Continue where you left off.", "keep going", "Continue", "Go on!", "please continue"]) {
+      const inFolder = route(content, { hasWorkspace: true, previousAssistantHadCode: false, previousModelId: "qwen3.5-9b" });
+      expect(inFolder.resolvedModelId, content).toBe("qwen3.5-9b");
+      expect(route(content, { previousModelId: "qwen3.5-9b" }).resolvedModelId, content).toBe("qwen3.5-9b");
+    }
+    // A longer message that only starts the same way is a new request.
+    expect(route("Continue the story about the dragon", { previousModelId: "qwen3.5-9b" }).resolvedModelId).toBe("qwen3.5-2b");
+    expect(route("Go on a walk with me through the plot", { previousModelId: "qwen3.5-9b" }).resolvedModelId).toBe("qwen3.5-2b");
+    // With no earlier model there is nothing to keep, and after a code reply it still thinks.
+    expect(route("Keep going.").resolvedModelId).toBe("qwen3.5-2b");
+    expect(route("Keep going.", { previousAssistantHadCode: true, previousModelId: "gemma4-e4b" })).toMatchObject({
+      intent: "coding", resolvedModelId: "qwen3.5-9b", enableThinking: true,
+    });
+  });
+
   it("forces image mode, and never makes images in chat mode or from attachments", () => {
     const forced = route("a lighthouse at dusk, watercolor", { mode: "image" });
     expect(forced.intent).toBe("image");
@@ -314,5 +332,124 @@ describe("routing fixes from the v2.2 review", () => {
     // Picture asks that point at the build stay with the model so it can place the image.
     expect(route("Add a hero image of a cat", { previousAssistantHadCode: true }).intent).not.toBe("image");
     expect(route("Generate a logo for the site", { previousAssistantHadCode: true }).intent).not.toBe("image");
+  });
+});
+
+describe("questions and writing asks that mention a picture", () => {
+  it.each([
+    "Is a photo of my passport enough for the visa?",
+    "Does a picture of an ID count as valid ID?",
+    "Why is the picture of the black hole orange?",
+    "Summarize The Picture of Dorian Gray",
+    "Explain the art of negotiation",
+    "Describe the painting of the Last Supper",
+    "What does the portrait of Dorian Gray symbolize?",
+    "Has the photo of the suspect been released?",
+    "Do photos of receipts count as proof of purchase?",
+    "Then is a photo of my passport enough?",
+    "I have a photo of my grandmother. What year do you think it is from?",
+  ])("answers %j in words", (text) => {
+    expect(detectImageIntent(text)).toEqual({ isImageRequest: false, imagePrompt: "" });
+    expect(route(text).intent).not.toBe("image");
+  });
+
+  it("sends the passport question to the chat model", () => {
+    expect(route("Is a photo of my passport enough for the visa?").intent).toBe("chat");
+  });
+
+  it.each([
+    ["an image of a tiny house on a cliff please", "a tiny house on a cliff"],
+    ["Can I get a picture of a cat?", "a cat"],
+    ["i want a wallpaper of mountains", "a wallpaper of mountains"],
+    ["a cute cartoon picture of a dog", "a cute cartoon picture of a dog"],
+    ["the best possible photo of a mountain at dawn", "the best possible photo of a mountain at dawn"],
+    ["Do a sketch of my dog", "Do a sketch of my dog"],
+    ["do me a picture of a cat", "do me a picture of a cat"],
+    ["do two sketches of a dog", "do two sketches of a dog"],
+    ["do me 3 pictures of cats", "do me 3 pictures of cats"],
+  ])("still paints %j", (text, prompt) => {
+    expect(detectImageIntent(text)).toEqual({ isImageRequest: true, imagePrompt: prompt });
+    expect(route(text).intent).toBe("image");
+  });
+
+  // "do" opens a request far more often than a question, also without "a" or a number after it.
+  it.each([
+    "do pixel art of a dragon",
+    "Can you do pixel art of a dragon?",
+    "Would you do pixel art of a dragon?",
+    "do concept art of a spaceship",
+    "do fan art of Pikachu",
+    "hey, do fan art of Pikachu please",
+    "do five sketches of a dog",
+    "do several sketches of a dog",
+    "do more pictures of the fox",
+    "do cute stickers of a corgi",
+    "do portraits of my three cats",
+    "Would love a picture of a fox",
+    "Why not a picture of a fox?",
+    "Wouldn't mind a picture of a fox",
+    "Wouldn't hate a logo of a fox",
+    // A question word inside a hyphenated word describes the picture.
+    "a how-to poster showing knots",
+    "the what-if comic of Spiderman",
+    "a tell-tale heart illustration of Poe",
+    "has-been rockstar portrait of Elvis",
+    "a had-to-be-there photo of a party",
+  ])("paints the request %j", (text) => {
+    expect(detectImageIntent(text).isImageRequest).toBe(true);
+    expect(route(text).intent).toBe("image");
+  });
+
+  it.each([
+    "Isn't a photo of my passport enough?",
+    "Isn’t a photo of my passport enough?",
+    "Doesn't a picture of an ID count as valid ID?",
+    "Wouldn't a photo of the receipt be enough?",
+    "Don't photos of receipts count as proof?",
+    "Can't a photo of the receipt count as proof?",
+    "Won't a picture of the damage be enough for the claim?",
+    // Typed without the apostrophe.
+    "isnt a photo of my passport enough?",
+    "doesnt a picture of an ID count?",
+    "dont photos of receipts count as proof?",
+    "cant a photo of the receipt work?",
+    "wont a picture of the form do?",
+    "wouldnt a photo of the receipt be enough?",
+    "arent photos of documents accepted?",
+  ])("answers the negated question %j in words", (text) => {
+    expect(detectImageIntent(text)).toEqual({ isImageRequest: false, imagePrompt: "" });
+    expect(route(text).intent).not.toBe("image");
+  });
+
+  // "do I", "do you", "do we" and "do they" open a question whether or not a question mark follows.
+  it.each([
+    "do I need photos of my receipts",
+    "Do you like paintings of the sea",
+    "do they accept photos of documents",
+    "do people buy paintings of dogs",
+    "Do we need pictures of the damage",
+  ])("answers the question %j in words", (text) => {
+    expect(detectImageIntent(text)).toEqual({ isImageRequest: false, imagePrompt: "" });
+    expect(route(text).intent).not.toBe("image");
+  });
+
+  it.each([
+    "Do photos of receipts count?)",
+    "Do photos of receipts count as proof of purchase?\"",
+    "Do photos of receipts count as proof of purchase? \u{1F914}",
+    "Do photos of receipts count as proof of purchase?!",
+  ])("sees the question mark in %j though something follows it", (text) => {
+    expect(detectImageIntent(text).isImageRequest).toBe(false);
+  });
+
+  // What the question mark decides for "do", for better and for worse.
+  it("reads a bare \"do\" as a question only when the sentence ends with a question mark", () => {
+    expect(detectImageIntent("Do photos of receipts count as proof of purchase?").isImageRequest).toBe(false);
+    // Left over: without the question mark this question paints.
+    expect(detectImageIntent("Do photos of receipts count as proof of purchase").isImageRequest).toBe(true);
+    // Left over: a request typed with a question mark is answered in words.
+    expect(detectImageIntent("do pixel art of a dragon?").isImageRequest).toBe(false);
+    // Left over: a number after "do" still reads as a request, question mark or not.
+    expect(detectImageIntent("Do two photos of the same person need to match?").isImageRequest).toBe(true);
   });
 });

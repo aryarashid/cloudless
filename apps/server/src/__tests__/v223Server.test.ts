@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HardwareProfile, ModelState } from "@cloudless/shared";
+import { UNLIMITED_STORAGE_BUDGET_GB, type HardwareProfile, type ModelState } from "@cloudless/shared";
+import { MODEL_CATALOG } from "../models/catalog.js";
 import { ModelManager } from "../models/manager.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { LlamaRuntime } from "../runtime/llamaRuntime.js";
@@ -117,6 +118,119 @@ describe("Unicode chat search", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe("recommended models and the storage limit", () => {
+  const GiB = 1024 ** 3;
+  const LARGER_TRIO = ["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"];
+  const STANDARD_TRIO = ["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"];
+  const machine = (freeGiB: number) =>
+    ({ tier: "performance", totalMemoryGB: 32, freeDiskBytes: freeGiB * GiB, freeDiskGB: freeGiB }) as HardwareProfile;
+  const recommendedIds = (manager: ModelManager) => manager.getRecommendedModels().map((model) => model.definition.id);
+
+  /** A model file of the right size with a GGUF header. Sparse, so it takes no real disk space. */
+  async function installModelFile(modelsDir: string, id: string) {
+    const definition = MODEL_CATALOG.find((model) => model.id === id)!;
+    const handle = await open(join(modelsDir, definition.hfFile), "w");
+    try {
+      await handle.write(Buffer.from("GGUF", "ascii"));
+      await handle.truncate(definition.sizeBytes);
+    } finally {
+      await handle.close();
+    }
+  }
+
+  it("recommends only models the Automatic limit will let setup download", async () => {
+    // 32 GB of memory and 60 GB free: the limit starts at 15 GB and would refuse the larger Smart model.
+    const manager = new ModelManager(await fixturePaths(), machine(60));
+    await manager.initialize();
+    expect(recommendedIds(manager)).toEqual(STANDARD_TRIO);
+  });
+
+  it("keeps recommending a larger trio that is already installed", async () => {
+    const paths = await fixturePaths();
+    for (const id of LARGER_TRIO) await installModelFile(paths.modelsDir, id);
+    // The same disk after the downloads: 27.8 GB of models and 32.2 GB left.
+    const manager = new ModelManager(paths, machine(32.2));
+    await manager.initialize();
+    expect(manager.getInstalledModels().map((model) => model.definition.id).sort()).toEqual([...LARGER_TRIO].sort());
+    expect(recommendedIds(manager)).toEqual(LARGER_TRIO);
+  });
+
+  it("uses the storage limit saved in Settings", async () => {
+    const unlimited = new ModelManager(await fixturePaths(), machine(60), () => UNLIMITED_STORAGE_BUDGET_GB);
+    await unlimited.initialize();
+    expect(recommendedIds(unlimited)).toEqual(LARGER_TRIO);
+    // A limit that cannot be read falls back to Automatic.
+    const broken = new ModelManager(await fixturePaths(), machine(60), () => { throw new Error("database closed"); });
+    await broken.initialize();
+    expect(recommendedIds(broken)).toEqual(STANDARD_TRIO);
+  });
+
+  it("removes no model for a download setup starts in the background, and keeps only the download itself otherwise", async () => {
+    const paths = await fixturePaths();
+    for (const id of ["qwen3.5-2b", "gemma4-e4b"]) await installModelFile(paths.modelsDir, id);
+    const manager = new ModelManager(paths, machine(60));
+    await manager.initialize();
+    expect(recommendedIds(manager)).toEqual(STANDARD_TRIO);
+    // The limit refuses every download here. What matters is what each space check was asked to do.
+    const asked: Array<{ kept: string[]; autoCleanupEnabled: boolean | undefined }> = [];
+    manager.setStorageManager({
+      ensureSpaceForDownload: async (_bytes, options) => {
+        asked.push({ kept: [...(options?.protectedModelIds ?? [])].sort(), autoCleanupEnabled: options?.autoCleanupEnabled });
+        return { ok: false, freedBytes: 0, message: "Over the storage limit." };
+      },
+      reserveDownloadBytes: vi.fn(), releaseDownloadBytes: vi.fn(),
+    });
+    const refused = async (id: string, options?: { makeRoom?: boolean }) => {
+      asked.length = 0;
+      await manager.startDownload(id, options);
+      await vi.waitFor(() => expect(manager.getModel(id)?.status).toBe("error"));
+      return asked;
+    };
+    // Setup's background download turns auto-clean off for its space check, so it cannot delete the first
+    // two recommended models and then fetch them again without end.
+    expect(await refused("qwen3.5-9b", { makeRoom: false })).toEqual([{ kept: ["qwen3.5-9b"], autoCleanupEnabled: false }]);
+    // The same recommended model started by the person follows the saved setting, and only it is kept.
+    expect(await refused("qwen3.5-9b")).toEqual([{ kept: ["qwen3.5-9b"], autoCleanupEnabled: undefined }]);
+    // So does a model that is not recommended.
+    expect(await refused("gpt-oss-20b")).toEqual([{ kept: ["gpt-oss-20b"], autoCleanupEnabled: undefined }]);
+  });
+
+  it("picks again when the storage limit is changed in Settings", async () => {
+    let limitGB = 0;
+    const manager = new ModelManager(await fixturePaths(), machine(200), () => limitGB);
+    await manager.initialize();
+    expect(recommendedIds(manager)).toEqual(LARGER_TRIO);
+    const updates = vi.fn();
+    manager.on("models_update", updates);
+    // A 20 GB limit cannot hold the larger trio, so setup must stop heading for it.
+    limitGB = 20;
+    manager.refreshRecommendation();
+    expect(recommendedIds(manager)).toEqual(STANDARD_TRIO);
+    expect(manager.getModel("gpt-oss-20b")?.recommendedRole).toBeNull();
+    expect(updates).toHaveBeenCalled();
+    limitGB = UNLIMITED_STORAGE_BUDGET_GB;
+    manager.refreshRecommendation();
+    expect(recommendedIds(manager)).toEqual(LARGER_TRIO);
+    // Nothing changed: nothing is announced.
+    updates.mockClear();
+    manager.refreshRecommendation();
+    expect(updates).not.toHaveBeenCalled();
+  });
+
+  it("gives the pick a restart would after models were downloaded in this session", async () => {
+    // 79.5 GB free at start: the Automatic limit refuses the larger Smart model, so the standard trio is picked.
+    const paths = await fixturePaths();
+    const manager = new ModelManager(paths, machine(79.5));
+    await manager.initialize();
+    expect(recommendedIds(manager)).toEqual(STANDARD_TRIO);
+    // Setup downloads the trio. Free space fell by its size, so a second look must not count those bytes as free again.
+    for (const id of STANDARD_TRIO) await installModelFile(paths.modelsDir, id);
+    await manager.initialize();
+    expect(manager.getInstalledModels()).toHaveLength(3);
+    expect(recommendedIds(manager)).toEqual(STANDARD_TRIO);
   });
 });
 

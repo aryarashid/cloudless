@@ -188,6 +188,9 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
   let hunk: DiffHunk | null = null;
   let oldNumber = 0;
   let newNumber = 0;
+  // How many old and new lines the open hunk still holds, as its `@@` line said.
+  let oldLeft = 0;
+  let newLeft = 0;
 
   const begin = (path: string): FileDiff => {
     const next: FileDiff = { path, status: "modified", hunks: [], additions: 0, deletions: 0 };
@@ -202,13 +205,16 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
       file = begin(match?.[2] ?? line.slice(11));
       continue;
     }
-    if (line.startsWith("--- ")) {
+    // A removed "-- note" is written "--- note" and an added "++ i" is written "+++ i". While the
+    // hunk still holds lines they are changes, not the start of another file.
+    const inHunk = hunk !== null && (oldLeft > 0 || newLeft > 0) && /^[-+ ]/.test(line);
+    if (!inHunk && line.startsWith("--- ")) {
       // A patch without a `diff --git` line starts a file here.
       if (!file || file.hunks.length > 0) file = begin(stripPrefix(line.slice(4)));
       if (line.slice(4).startsWith("/dev/null")) file.status = "added";
       continue;
     }
-    if (line.startsWith("+++ ")) {
+    if (!inHunk && line.startsWith("+++ ")) {
       if (!file) file = begin(stripPrefix(line.slice(4)));
       if (line.slice(4).startsWith("/dev/null")) file.status = "deleted";
       else file.path = stripPrefix(line.slice(4));
@@ -220,10 +226,13 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
     else if (line.startsWith("Binary files ")) file.note = "Binary file";
     else if (line.startsWith("[Diff truncated")) file.note = "The remaining changes were too long to show.";
 
-    const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
     if (header) {
       oldNumber = Number(header[1]);
-      newNumber = Number(header[2]);
+      newNumber = Number(header[3]);
+      // A count that is left out is one.
+      oldLeft = header[2] === undefined ? 1 : Number(header[2]);
+      newLeft = header[4] === undefined ? 1 : Number(header[4]);
       hunk = { header: line, lines: [] };
       file.hunks.push(hunk);
       continue;
@@ -234,17 +243,26 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
     if (sign === "+") {
       hunk.lines.push({ kind: "add", text: line.slice(1), oldNumber: null, newNumber });
       newNumber += 1;
+      newLeft -= 1;
       file.additions += 1;
     } else if (sign === "-") {
       hunk.lines.push({ kind: "del", text: line.slice(1), oldNumber, newNumber: null });
       oldNumber += 1;
+      oldLeft -= 1;
       file.deletions += 1;
     } else if (sign === " ") {
       hunk.lines.push({ kind: "context", text: line.slice(1), oldNumber, newNumber });
       oldNumber += 1;
       newNumber += 1;
+      oldLeft -= 1;
+      newLeft -= 1;
+    } else if (line === "" && oldLeft > 0 && newLeft > 0) {
+      // A blank unchanged line that lost its leading space on the way here. It is still one of the
+      // hunk's lines, so the hunk ends where it should.
+      oldLeft -= 1;
+      newLeft -= 1;
     }
-    // "\ No newline at end of file" and blank separators carry nothing to draw.
+    // "\ No newline at end of file" and blank separators carry nothing to draw, and are not counted.
   }
   return files;
 }

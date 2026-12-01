@@ -1,8 +1,10 @@
 package ai.cloudless.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,8 +68,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -120,6 +127,9 @@ fun ChatScreen(
     val palette = LocalCloudlessPalette.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+
+    // Back closes the open chat list. Without this it would leave the app.
+    BackHandler(enabled = drawerState.isOpen) { scope.launch { drawerState.close() } }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -348,6 +358,30 @@ private fun SetupCard(state: CloudlessUiState, vm: CloudlessViewModel) {
     }
 }
 
+internal enum class TimelineScroll { STAY, SHOW_LAST_MESSAGE, FOLLOW_END }
+
+/**
+ * What the chat list does when the conversation changes. A new last message is brought into view.
+ * While a reply grows, the list keeps its end in view only for a reader who has not scrolled away,
+ * and it never moves under a finger.
+ */
+internal fun timelineScrollFor(isNewLastMessage: Boolean, followingEnd: Boolean, userDragging: Boolean): TimelineScroll = when {
+    isNewLastMessage -> TimelineScroll.SHOW_LAST_MESSAGE
+    followingEnd && !userDragging -> TimelineScroll.FOLLOW_END
+    else -> TimelineScroll.STAY
+}
+
+/** An offset past the end of any message. The list stops at its end, so this shows the newest text. */
+internal const val PAST_MESSAGE_END = 1_000_000
+
+/**
+ * How far into a newly shown last message the list scrolls. A reply is read from its top.
+ * A question is shown to its end, where "No reply was saved." sits, so a question taller
+ * than the list does not leave that line out of view.
+ */
+internal fun lastMessageScrollOffset(role: MessageRole): Int =
+    if (role == MessageRole.USER) PAST_MESSAGE_END else 0
+
 @Composable
 private fun ConversationTimeline(
     conversation: Conversation,
@@ -355,9 +389,32 @@ private fun ConversationTimeline(
     onRegenerate: () -> Unit
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(conversation.messages.size, conversation.messages.lastOrNull()?.content?.length) {
-        if (conversation.messages.isNotEmpty()) {
-            listState.animateScrollToItem(conversation.messages.lastIndex)
+    val lastMessage = conversation.messages.lastOrNull()
+    // True until the user scrolls away from the end. Set from their own scrolls, so text that
+    // arrives between two of them cannot change it.
+    var followEnd by remember { mutableStateOf(true) }
+    var shownLastId by remember { mutableStateOf<String?>(null) }
+    val dragged = listState.interactionSource.collectIsDraggedAsState()
+    val userScrollWatcher = remember(listState) {
+        object : NestedScrollConnection {
+            // Reached by drags and flings, not by the scrolls made in the effect below.
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                followEnd = !listState.canScrollForward
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(conversation.messages.size, lastMessage?.id, lastMessage?.content?.length, isGenerating) {
+        if (lastMessage == null) return@LaunchedEffect
+        val isNewLastMessage = lastMessage.id != shownLastId
+        shownLastId = lastMessage.id
+        when (timelineScrollFor(isNewLastMessage, followEnd, dragged.value)) {
+            TimelineScroll.SHOW_LAST_MESSAGE -> {
+                followEnd = true
+                listState.animateScrollToItem(conversation.messages.lastIndex, lastMessageScrollOffset(lastMessage.role))
+            }
+            TimelineScroll.FOLLOW_END -> listState.scrollToItem(conversation.messages.lastIndex, PAST_MESSAGE_END)
+            TimelineScroll.STAY -> Unit
         }
     }
 
@@ -365,14 +422,16 @@ private fun ConversationTimeline(
         state = listState,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize().nestedScroll(userScrollWatcher)
     ) {
+        val tryAgain = offersTryAgain(conversation.messages, isGenerating)
         items(conversation.messages, key = { it.id }) { msg ->
             val isLast = msg.id == conversation.messages.lastOrNull()?.id
             MessageRow(
                 message = msg,
                 isLastAssistant = isLast && msg.role == MessageRole.ASSISTANT,
                 isStreaming = isGenerating && isLast,
+                showsTryAgain = tryAgain && isLast,
                 onRegenerate = onRegenerate
             )
         }
@@ -384,6 +443,7 @@ private fun MessageRow(
     message: ChatMessage,
     isLastAssistant: Boolean,
     isStreaming: Boolean,
+    showsTryAgain: Boolean,
     onRegenerate: () -> Unit
 ) {
     val palette = LocalCloudlessPalette.current
@@ -391,19 +451,44 @@ private fun MessageRow(
     var showThinking by remember(message.id) { mutableStateOf(false) }
 
     if (message.role == MessageRole.USER) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = palette.userBubble,
-                modifier = Modifier.padding(start = 44.dp)
-            ) {
-                Text(
-                    text = message.content,
-                    fontSize = 15.sp,
-                    lineHeight = 22.sp,
-                    color = palette.inkPrimary,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                )
+        // The line is part of the question's row, and opening the chat scrolls to the end of that row,
+        // so the line is in view even under a question taller than the list.
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.userBubble,
+                    modifier = Modifier.padding(start = 44.dp)
+                ) {
+                    Text(
+                        text = message.content,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                        color = palette.inkPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    )
+                }
+            }
+
+            if (showsTryAgain) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // At very large text sizes the sentence wraps, so the button keeps its words on one line.
+                    Text(
+                        "No reply was saved.",
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = palette.inkMuted,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        "Try again",
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.inkPrimary,
+                        modifier = Modifier.clickable(role = Role.Button, onClick = onRegenerate)
+                    )
+                }
             }
         }
     } else {
@@ -481,15 +566,18 @@ private fun MessageRow(
                 }
             }
 
-            if (!isStreaming && message.content.isNotBlank()) {
+            val actions = replyActions(message.content, isLastAssistant, isStreaming)
+            if (actions.any) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(
-                        Icons.Outlined.ContentCopy,
-                        contentDescription = "Copy reply",
-                        tint = palette.inkMuted,
-                        modifier = Modifier.size(16.dp).clickable { clipboard.setText(AnnotatedString(message.content)) }
-                    )
-                    if (isLastAssistant) {
+                    if (actions.copy) {
+                        Icon(
+                            Icons.Outlined.ContentCopy,
+                            contentDescription = "Copy reply",
+                            tint = palette.inkMuted,
+                            modifier = Modifier.size(16.dp).clickable { clipboard.setText(AnnotatedString(message.content)) }
+                        )
+                    }
+                    if (actions.regenerate) {
                         Icon(
                             Icons.Outlined.Refresh,
                             contentDescription = "Regenerate reply",
@@ -508,6 +596,24 @@ private fun MessageRow(
         }
     }
 }
+
+internal data class ReplyActions(val copy: Boolean, val regenerate: Boolean) {
+    val any: Boolean get() = copy || regenerate
+}
+
+/**
+ * The actions under a reply once it has stopped. A reply with no answer text, such as one stopped
+ * while the model was still thinking, has nothing to copy but can still be tried again.
+ */
+internal fun replyActions(content: String, isLastAssistant: Boolean, isStreaming: Boolean): ReplyActions =
+    ReplyActions(copy = !isStreaming && content.isNotBlank(), regenerate = !isStreaming && isLastAssistant)
+
+/**
+ * A chat that ends with the person's question has no reply under it, as when the app was closed
+ * before the first word arrived. Offer to ask it again, unless a reply is on its way.
+ */
+internal fun offersTryAgain(messages: List<ChatMessage>, isGenerating: Boolean): Boolean =
+    !isGenerating && messages.lastOrNull()?.role == MessageRole.USER
 
 @Composable
 private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
@@ -665,7 +771,13 @@ private fun HistoryDrawer(
                     modifier = Modifier.padding(vertical = 12.dp)
                 )
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
+                val chatListState = rememberLazyListState()
+                // A new chat goes in above the first row. The list holds its place on the old first row,
+                // which leaves the new chat just out of view. Bring a list that was at the top back to the top.
+                LaunchedEffect(filtered.first().id) {
+                    if (chatListState.firstVisibleItemIndex <= 1) chatListState.scrollToItem(0)
+                }
+                LazyColumn(state = chatListState, verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                     items(filtered, key = { it.id }) { conv ->
                         val active = conv.id == state.activeConversationId
                         Row(

@@ -11,23 +11,23 @@ Every surface should feel calm, native, intentional, and unmistakably human-craf
 - **Pure Canvas** `#FFFFFF` — primary reading and conversation canvas
 - **Recessed Chrome** `#F5F5F7` — sidebar, quiet wells, secondary pills
 - **Ink** `#111214` — primary text and monochrome mark
-- **Secondary Ink** `#5A5E66` — secondary prose, labels, captions
-- **Muted Slate** `#7C838C` — hints, timestamps, inactive icons
-- **Clear Sky Blue** `#1B5AA6` — single restrained brand accent (primary CTA, active indicators, focus rings, chart series 1)
-- **Sunlit Brass** `#B57626` — warm optical glint (sun mark accent, chart series 2, subtle takeaway rule)
-- **Alpine Sage** `#2C6E58` — positive/success state, chart series 3
+- **Secondary Ink** `#555961` — secondary prose, labels, captions
+- **Muted Slate** `#686D76` — hints, timestamps, inactive icons
+- **Clear Sky Blue** `#184687` — single restrained brand accent (primary CTA, active indicators, focus rings, chart series 1)
+- **Sunlit Brass** `#C6811E` — warm optical glint (sun mark accent, chart series 2, subtle takeaway rule)
+- **Alpine Sage** `#247254` — positive/success state, chart series 3
 - **Structural Hairline** `rgba(17, 18, 20, 0.09)` — dividers and table rules only
 
 ### Twilight (Dark Theme)
 - **Obsidian Canvas** `#141416` — primary canvas (neutral dark aluminum, never generic dark navy `#0A0E17`)
-- **Elevated Slate** `#1C1D20` — elevated surfaces (composer, cards, charts, dialogs)
+- **Elevated Slate** `#1B1B1E` — elevated surfaces (composer, cards, charts, dialogs)
 - **Deep Well** `#0E0E10` — sidebar, recessed tracks, code wells
-- **Chalk Ink** `#F2F3F5` — primary text
-- **Silver Ink** `#9B9FA8` — secondary prose and labels
-- **Dim Pewter** `#666D76` — hints and inactive controls
-- **Clear Sky Steel** `#6BA3E8` — restrained dark-mode brand accent
-- **Warm Brass** `#E0A03E` — dark-mode sun accent and chart series 2
-- **Pine Mist** `#59A98C` — dark-mode positive state and chart series 3
+- **Chalk Ink** `#F2F2F4` — primary text
+- **Silver Ink** `#9A9EA8` — secondary prose and labels
+- **Dim Pewter** `#858A95` — hints and inactive controls
+- **Clear Sky Steel** `#5E9CF0` — restrained dark-mode brand accent
+- **Warm Brass** `#E0A347` — dark-mode sun accent and chart series 2
+- **Pine Mist** `#52A885` — dark-mode positive state and chart series 3
 - **Structural Hairline** `rgba(255, 255, 255, 0.09)` — dividers and crisp dark surface rings
 
 ## Typography (Zero Webfont Bloat)

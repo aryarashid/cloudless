@@ -7,6 +7,8 @@ import type { ChatStreamEvent, HardwareProfile, ModelState, RunRecord, SetupStat
 import type { IImageRuntime, ILlamaRuntime, IModelManager, ImageGenerationOptions, ISetupOrchestrator } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer } from "../routes/api.js";
+import { routingHintFrom } from "../runtime/agentOrchestrator.js";
+import { SYSTEM_GUIDANCE } from "../runtime/promptRouter.js";
 import { CloudlessDatabase } from "../storage/database.js";
 
 const hardware: HardwareProfile = {
@@ -156,6 +158,22 @@ async function startApi(
   return engine;
 }
 
+/** Starts the API with a fast and a smart model installed, so Auto has a choice to make. */
+async function startTwoModelApi(round: Round) {
+  const smartDefinition = { ...definition, id: "fixture-smart", displayName: "Fixture Smart", role: "smart", hfFile: "smart.gguf" } satisfies ModelState["definition"];
+  const engine = fakeEngine(dataDir, round);
+  const fast = engine.modelManager.getModels()[0]!;
+  const smart: ModelState = { ...fast, definition: smartDefinition, recommendedRole: "smart", localPath: join(dataDir, "models", "smart.gguf") };
+  const models = [fast, smart];
+  const modelManager = Object.assign(engine.modelManager, {
+    getModels: () => models, getInstalledModels: () => models, getRecommendedModels: () => models,
+    getModel: (id: string) => models.find((model) => model.definition.id === id),
+    getCatalog: () => models.map((model) => model.definition),
+  });
+  await startApi(() => answer("unused"), undefined, undefined, { ...engine, modelManager });
+  return engine;
+}
+
 function request(path: string, method = "GET", body?: unknown, signal?: AbortSignal) {
   return fetch(base + path, {
     method,
@@ -203,6 +221,13 @@ async function activity(conversationId: string): Promise<RunRecord[]> {
 }
 
 const toolNames = (options: StreamOptions | undefined) => (options?.tools ?? []).map((tool) => tool.function.name).sort();
+
+/** Reopens the store on its JSON fallback. Call it before `startApi`, which keeps the store it was given. */
+async function useJsonStore() {
+  db.close();
+  await writeFile(`${paths.dbPath}.json`, JSON.stringify({ messages: [], conversations: [], settings: {} }));
+  db = new CloudlessDatabase(paths.dbPath);
+}
 
 async function linkedProject(conversationId: string) {
   const repo = join(dataDir, "project");
@@ -305,6 +330,179 @@ describe("v2.3 run budget and endings", () => {
     expect(finished).toBeGreaterThan(-1);
     expect(finished).toBeLessThan(error);
     expect((await activity(chat.id))[0]).toMatchObject({ status: "failed", error: expect.stringContaining("fell over") });
+    // Nothing was written or done, so nothing is saved and the run points at no reply.
+    expect((await activity(chat.id))[0]!.messageId).toBeNull();
+    expect(db.listMessages(chat.id).map((message) => message.role)).toEqual(["user"]);
+    expect(events.some((event) => event.type === "done")).toBe(false);
+  });
+
+  /** A project turn that writes notes.txt (approved), then fails in its next step, with or without text. */
+  async function failAfterWrite(partialText: string) {
+    await startApi((_options, emit, index) => {
+      if (index === 0) return callTool("workspace_write_file", { path: "notes.txt", content: "hello\n" }, "call_write");
+      if (partialText) emit({ type: "content", delta: partialText });
+      throw new Error("The engine fell over.");
+    }, "v23-failed-turn");
+    const chat = db.createConversation(modelId);
+    const root = await linkedProject(chat.id);
+    const events = await streamChat(await send(chat.id, "Write notes, then tidy up"), async (event) => {
+      if (event.type !== "approval_required") return;
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "allow" });
+    });
+    await expect(readFile(join(root, "notes.txt"), "utf8")).resolves.toBe("hello\n");
+    return { chat, events };
+  }
+
+  it("keeps what a failed turn wrote, with its changed files and their undo", async () => {
+    const { chat, events } = await failAfterWrite("Half done");
+    const saved = db.listMessages(chat.id).filter((message) => message.role === "assistant");
+    expect(saved).toEqual([expect.objectContaining({ content: "Half done", aborted: true })]);
+
+    const [run] = await activity(chat.id);
+    expect(run).toMatchObject({
+      status: "failed", error: expect.stringContaining("fell over"), messageId: saved[0]!.id,
+      files: [expect.objectContaining({ path: "notes.txt", undoToken: expect.any(String) })],
+    });
+    // The client gets the finished run, then the error, and no `done`: it reads the saved reply back.
+    const finished = events.find((event) => event.type === "run_finished");
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "failed", messageId: saved[0]!.id });
+    expect(events.find((event) => event.type === "error")).toMatchObject({ error: expect.stringContaining("fell over") });
+    expect(events.findIndex((event) => event.type === "run_finished")).toBeLessThan(events.findIndex((event) => event.type === "error"));
+    expect(events.some((event) => event.type === "done")).toBe(false);
+    expect(events.at(-1)?.type).toBe("error");
+    // The next turn can start, and the history it reads holds the partial reply.
+    expect(db.getConversation(chat.id)?.title).toBe("New chat");
+  });
+
+  it("keeps the changed files of a failed turn that wrote no text", async () => {
+    const { chat, events } = await failAfterWrite("");
+    const saved = db.listMessages(chat.id).filter((message) => message.role === "assistant");
+    expect(saved).toEqual([expect.objectContaining({ content: "", aborted: true })]);
+    expect((await activity(chat.id))[0]).toMatchObject({
+      status: "failed", messageId: saved[0]!.id, files: [expect.objectContaining({ path: "notes.txt" })],
+    });
+    expect(events.some((event) => event.type === "done")).toBe(false);
+    expect(events.at(-1)?.type).toBe("error");
+  });
+
+  it.each([
+    ["sqlite", "Half done"], ["sqlite", ""], ["json", "Half done"], ["json", ""],
+  ])("Try again after a failed project turn keeps the failed run, its changed files and the work so far (%s, partial text %j)", async (backend, partialText) => {
+    if (backend === "json") await useJsonStore();
+    let retrying = false;
+    const engine = await startApi((_options, emit, index) => {
+      if (retrying) {
+        emit({ type: "content", delta: "Tidied up." });
+        return answer("Tidied up.");
+      }
+      if (index === 0) return callTool("workspace_write_file", { path: "notes.txt", content: "hello\n" }, "call_write");
+      if (partialText) emit({ type: "content", delta: partialText });
+      throw new Error("The engine fell over.");
+    }, "v23-failed-retry");
+    const chat = db.createConversation(modelId);
+    const root = await linkedProject(chat.id);
+    await streamChat(await send(chat.id, "Write notes, then tidy up"), async (event) => {
+      if (event.type !== "approval_required") return;
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "allow" });
+    });
+    const saved = db.listMessages(chat.id).filter((message) => message.role === "assistant");
+    expect(saved).toEqual([expect.objectContaining({ content: partialText, aborted: true })]);
+    const [failed] = await activity(chat.id);
+    expect(failed).toMatchObject({ status: "failed", messageId: saved[0]!.id });
+
+    retrying = true;
+    engine.stream.mockClear();
+    const events = await streamChat(await send(chat.id, "", { regenerate: true }));
+    expect(events.find((event) => event.type === "done")).toMatchObject({ message: expect.objectContaining({ content: "Tidied up." }) });
+
+    // The retry replaces the failed reply. The failed run stays, with no reply to point at.
+    const runs = await activity(chat.id);
+    expect(runs.map((run) => run.status)).toEqual(["failed", "done"]);
+    expect(runs[0]).toMatchObject({
+      id: failed!.id, messageId: null, error: expect.stringContaining("fell over"),
+      files: [expect.objectContaining({ path: "notes.txt", undoToken: expect.any(String) })],
+    });
+    await expect(readFile(join(root, "notes.txt"), "utf8")).resolves.toBe("hello\n");
+    const system = engine.stream.mock.calls[0]![0].messages[0];
+    expect(typeof system?.content === "string" ? system.content : "")
+      .toMatch(/\[Work so far\][\s\S]*ended with an error[\s\S]*fell over[\s\S]*notes\.txt/);
+  });
+
+  it.each(["failed", "stopped"])("Try again after a %s turn that only made a tool picture answers the question, and paints nothing", async (ending) => {
+    let retrying = false;
+    const engine = await startApi(async (options, emit, index) => {
+      if (retrying) {
+        emit({ type: "content", delta: "Here is the page." });
+        return answer("Here is the page.");
+      }
+      if (index === 0) return callTool("generate_image", { prompt: "a warm bakery storefront at dawn" }, "call_image");
+      if (ending === "failed") throw new Error("The engine fell over.");
+      // Stopped before the model writes anything about the picture.
+      await new Promise<void>((resolve) => {
+        if (options.signal?.aborted) resolve();
+        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { ...answer(""), aborted: true };
+    }, undefined, fakeImageRuntime());
+    const chat = db.createConversation(modelId);
+    let rounds = 0;
+    await streamChat(await send(chat.id, "Build a landing page for my bakery with a hero image"), async (event) => {
+      if (ending === "stopped" && event.type === "model_ready" && ++rounds === 2) await json(`/api/conversations/${chat.id}/stop`, "POST");
+    });
+    // The cut-off turn left a reply with the tool's picture and no text.
+    expect(db.listMessages(chat.id).filter((message) => message.role === "assistant")).toEqual([expect.objectContaining({
+      content: "", aborted: true, images: [expect.objectContaining({ prompt: "a warm bakery storefront at dawn" })],
+    })]);
+
+    retrying = true;
+    engine.stream.mockClear();
+    const events = await streamChat(await send(chat.id, "", { regenerate: true }));
+    expect(engine.stream).toHaveBeenCalledOnce();
+    expect(events.some((event) => event.type === "image_generated")).toBe(false);
+    expect(events.find((event) => event.type === "done")).toMatchObject({
+      message: expect.objectContaining({ content: "Here is the page.", images: null }),
+    });
+    expect(db.getConversation(chat.id)?.title).not.toBe("a warm bakery storefront at dawn");
+  });
+
+  it("keeps the text of a plain reply that failed part way", async () => {
+    await startApi((_options, emit) => {
+      emit({ type: "content", delta: "Half done" });
+      throw new Error("The engine fell over.");
+    });
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Hello"));
+    const saved = db.listMessages(chat.id).filter((message) => message.role === "assistant");
+    expect(saved).toEqual([expect.objectContaining({ content: "Half done", aborted: true })]);
+    expect((await activity(chat.id))[0]).toMatchObject({ status: "failed", messageId: saved[0]!.id, error: expect.stringContaining("fell over") });
+    expect(events.at(-1)).toMatchObject({ type: "error", error: expect.stringContaining("fell over") });
+  });
+
+  it("records a reply the engine cut short as failed, not as stopped by the app closing", async () => {
+    await startApi((_options, emit) => {
+      emit({ type: "content", delta: "Half an answer" });
+      return { ...answer("Half an answer"), aborted: true };
+    });
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Hello"));
+    const saved = db.listMessages(chat.id).filter((message) => message.role === "assistant");
+    expect(saved).toEqual([expect.objectContaining({ content: "Half an answer", aborted: true })]);
+    expect((await activity(chat.id))[0]).toMatchObject({
+      status: "failed", error: expect.stringContaining("ended unexpectedly"), messageId: saved[0]!.id,
+    });
+    expect(events.find((event) => event.type === "error")).toMatchObject({ error: expect.stringContaining("ended unexpectedly") });
+    expect(events.some((event) => event.type === "done")).toBe(false);
+
+    // Cut short before anything was written: still a failure, with nothing saved.
+    await stopApi();
+    await startApi(() => ({ ...answer(""), aborted: true }));
+    const empty = db.createConversation(modelId);
+    const emptyEvents = await streamChat(await send(empty.id, "Hello"));
+    expect((await activity(empty.id))[0]).toMatchObject({
+      status: "failed", error: expect.stringContaining("ended unexpectedly"), messageId: null,
+    });
+    expect(emptyEvents.some((event) => event.type === "error")).toBe(true);
+    expect(db.listMessages(empty.id).map((message) => message.role)).toEqual(["user"]);
   });
 
   it("refuses an orchestrator tool the surface does not offer", async () => {
@@ -502,6 +700,221 @@ describe("v2.3 run budget and endings", () => {
     await streamChat(await send(chat.id, "Keep going"));
     const next = engine.stream.mock.calls[0]![0].messages[0];
     expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\][\s\S]*paused|\[Work so far\][\s\S]*steps/i);
+  });
+
+  it("Continue after a turn cut off before any reply stays on the model that was working", async () => {
+    const engine = await startTwoModelApi(async (options) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      if (typeof asked === "string" && asked.startsWith("Continue")) return answer("Carrying on.");
+      // The first turn is cut off before the model writes anything, so no reply is saved.
+      await new Promise<void>((resolve) => {
+        if (options.signal?.aborted) resolve();
+        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { ...answer(""), aborted: true };
+    });
+    const chat = db.createConversation("auto");
+
+    await streamChat(await send(chat.id, "Refactor the auth module across the whole codebase and add tests"), async (event) => {
+      if (event.type === "model_ready") await json(`/api/conversations/${chat.id}/stop`, "POST");
+    });
+    expect(engine.stream.mock.calls[0]![0].modelId).toBe("fixture-smart");
+    expect(db.listMessages(chat.id).map((message) => message.role)).toEqual(["user"]);
+
+    await streamChat(await send(chat.id, "Continue where you left off."));
+    expect(engine.stream.mock.calls.at(-1)![0].modelId).toBe("fixture-smart");
+  });
+
+  /** A model that answers at once, except a question starting with one of `held`, which waits to be stopped. */
+  const holdOn = (...held: string[]): Round => async (options, emit) => {
+    const asked = options.messages.findLast((message) => message.role === "user")?.content;
+    const text = typeof asked === "string" ? asked : "";
+    if (held.some((start) => text.startsWith(start))) {
+      await new Promise<void>((resolve) => {
+        if (options.signal?.aborted) resolve();
+        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { ...answer(""), aborted: true };
+    }
+    const reply = text.startsWith("Refactor") ? "Done.\n\n```ts\nexport const login = () => true;\n```" : "Sure.";
+    emit({ type: "content", delta: reply });
+    return answer(reply);
+  };
+  /** Sends a message and stops it as soon as its model is ready, before any reply is written. */
+  const sendAndStop = (conversationId: string, content: string, extra: Record<string, unknown> = {}) =>
+    send(conversationId, content, extra).then((response) => streamChat(response, async (event) => {
+      if (event.type === "model_ready") await json(`/api/conversations/${conversationId}/stop`, "POST");
+    }));
+
+  it("a code follow-up stays on the coding model after an unanswered question that went to another model", async () => {
+    const engine = await startTwoModelApi(holdOn("Hello"));
+    const chat = db.createConversation("auto");
+    await streamChat(await send(chat.id, "Refactor the auth module across the whole codebase and add tests"));
+    await sendAndStop(chat.id, "Hello there, how are you today?");
+    // Only the small-talk question was saved, with the fast model it was routed to.
+    expect(db.listMessages(chat.id).at(-1)).toMatchObject({ role: "user", modelId: "fixture-fast" });
+
+    await streamChat(await send(chat.id, "add a pause button"));
+    expect(engine.stream.mock.calls.map(([options]) => options.modelId)).toEqual(["fixture-smart", "fixture-fast", "fixture-smart"]);
+  });
+
+  it.each(["sqlite", "json"])("Continue after an edited question was cut off stays on the model the edit ran on (%s)", async (backend) => {
+    if (backend === "json") await useJsonStore();
+    const engine = await startTwoModelApi(holdOn("Refactor"));
+    const chat = db.createConversation("auto");
+    await streamChat(await send(chat.id, "Hi there"));
+    const question = db.listMessages(chat.id)[0]!;
+    expect(question).toMatchObject({ role: "user", modelId: "fixture-fast" });
+
+    await sendAndStop(chat.id, "Refactor the auth module across the whole codebase and add tests", { editMessageId: question.id });
+    expect(db.listMessages(chat.id)).toEqual([expect.objectContaining({ id: question.id, role: "user", modelId: "fixture-smart" })]);
+
+    await streamChat(await send(chat.id, "Continue where you left off."));
+    expect(engine.stream.mock.calls.map(([options]) => options.modelId)).toEqual(["fixture-fast", "fixture-smart", "fixture-smart"]);
+  });
+
+  it.each(["sqlite", "json"])("Continue after a question asked again on Auto was cut off stays on the model that retry ran on (%s)", async (backend) => {
+    if (backend === "json") await useJsonStore();
+    const engine = await startTwoModelApi(holdOn("Refactor"));
+    const chat = db.createConversation("auto");
+    // Asked on the fast model by name and cut off, then asked again on Auto, which picks the smart one.
+    await sendAndStop(chat.id, "Refactor the auth module across the whole codebase and add tests", { modelId: "fixture-fast" });
+    expect(db.listMessages(chat.id)).toEqual([expect.objectContaining({ role: "user", modelId: "fixture-fast" })]);
+    await sendAndStop(chat.id, "", { regenerate: true, modelId: "auto" });
+
+    await streamChat(await send(chat.id, "Continue where you left off."));
+    expect(engine.stream.mock.calls.map(([options]) => options.modelId)).toEqual(["fixture-fast", "fixture-smart", "fixture-smart"]);
+  });
+
+  it("routes a code follow-up by the last code reply when a failed turn in between saved an empty reply", async () => {
+    const game = "Here it is.\n\n```python\nimport pygame\n\ndef main():\n    pass\n```";
+    let failing = false;
+    let searched = false;
+    const engine = await startTwoModelApi((options, emit) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      const text = typeof asked === "string" ? asked : "";
+      if (text.startsWith("Write a snake game")) {
+        emit({ type: "content", delta: game });
+        return answer(game);
+      }
+      if (failing && !searched) {
+        searched = true;
+        return callTool("search_past_chats", { query: "snake game" }, "call_search");
+      }
+      if (failing) throw new Error("The engine fell over.");
+      emit({ type: "content", delta: "Added a pause button." });
+      return answer("Added a pause button.");
+    });
+    const chat = db.createConversation("auto");
+    await streamChat(await send(chat.id, "Write a snake game in python"));
+    expect(engine.stream.mock.calls[0]![0].modelId).toBe("fixture-smart");
+
+    // The follow-up looks something up, then fails before it writes anything.
+    failing = true;
+    await streamChat(await send(chat.id, "add a pause button"));
+    expect(db.listMessages(chat.id).at(-1)).toMatchObject({ role: "assistant", content: "", aborted: true });
+
+    failing = false;
+    engine.stream.mockClear();
+    await streamChat(await send(chat.id, "add a pause button"));
+    const next = engine.stream.mock.calls[0]![0];
+    expect(next.modelId).toBe("fixture-smart");
+    const system = next.messages[0];
+    expect(typeof system?.content === "string" ? system.content : "").toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
+  });
+
+  it("routes a code follow-up by the last code reply when a failed turn in between wrote a few words first", async () => {
+    const game = "Here it is.\n\n```python\nimport pygame\n\ndef main():\n    pass\n```";
+    let failing = false;
+    const engine = await startTwoModelApi((options, emit) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      const text = typeof asked === "string" ? asked : "";
+      if (text.startsWith("Write a snake game")) {
+        emit({ type: "content", delta: game });
+        return answer(game);
+      }
+      if (failing) {
+        emit({ type: "content", delta: "Let me look at the game first." });
+        throw new Error("The engine fell over.");
+      }
+      emit({ type: "content", delta: "Added a pause button." });
+      return answer("Added a pause button.");
+    });
+    const chat = db.createConversation("auto");
+    await streamChat(await send(chat.id, "Write a snake game in python"));
+    expect(engine.stream.mock.calls[0]![0].modelId).toBe("fixture-smart");
+
+    // The follow-up starts in prose, then fails. What it wrote is saved, and says nothing about the chat.
+    failing = true;
+    await streamChat(await send(chat.id, "add a pause button"));
+    expect(db.listMessages(chat.id).at(-1)).toMatchObject({ role: "assistant", content: "Let me look at the game first.", aborted: true });
+
+    failing = false;
+    engine.stream.mockClear();
+    await streamChat(await send(chat.id, "add a pause button"));
+    const next = engine.stream.mock.calls[0]![0];
+    expect(next.modelId).toBe("fixture-smart");
+    const system = next.messages[0];
+    expect(typeof system?.content === "string" ? system.content : "").toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
+  });
+
+  it("still routes by a prose reply the person stopped, which is what the chat last turned to", async () => {
+    const game = "Here it is.\n\n```python\nimport pygame\n\ndef main():\n    pass\n```";
+    const engine = await startTwoModelApi(async (options, emit) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      const text = typeof asked === "string" ? asked : "";
+      if (text.startsWith("Write a snake game")) {
+        emit({ type: "content", delta: game });
+        return answer(game);
+      }
+      if (text.startsWith("Tell me about whales")) {
+        emit({ type: "content", delta: "Whales are large sea mammals." });
+        await new Promise<void>((resolve) => {
+          if (options.signal?.aborted) resolve();
+          else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return { ...answer("Whales are large sea mammals."), aborted: true };
+      }
+      emit({ type: "content", delta: "Whales are big." });
+      return answer("Whales are big.");
+    });
+    const chat = db.createConversation("auto");
+    await streamChat(await send(chat.id, "Write a snake game in python"));
+    await streamChat(await send(chat.id, "Tell me about whales in a few lines"), async (event) => {
+      if (event.type === "content_delta") await json(`/api/conversations/${chat.id}/stop`, "POST");
+    });
+    expect(db.listMessages(chat.id).at(-1)).toMatchObject({ role: "assistant", content: "Whales are large sea mammals.", aborted: true });
+
+    engine.stream.mockClear();
+    await streamChat(await send(chat.id, "make it shorter"));
+    const next = engine.stream.mock.calls[0]![0];
+    const system = next.messages[0];
+    expect(typeof system?.content === "string" ? system.content : "").not.toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
+  });
+
+  it("titles a chat from its first question when the first reply was cut off", async () => {
+    await startApi(async (options, emit) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      if (typeof asked === "string" && asked.startsWith("Continue")) {
+        emit({ type: "content", delta: "Here it is." });
+        return answer("Here it is.");
+      }
+      // The first turn is stopped before the model writes anything.
+      await new Promise<void>((resolve) => {
+        if (options.signal?.aborted) resolve();
+        else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      return { ...answer(""), aborted: true };
+    });
+    const chat = db.createConversation(modelId);
+    await streamChat(await send(chat.id, "Write a long story about a lighthouse"), async (event) => {
+      if (event.type === "model_ready") await json(`/api/conversations/${chat.id}/stop`, "POST");
+    });
+    expect(db.getConversation(chat.id)?.title).toBe("New chat");
+
+    const events = await streamChat(await send(chat.id, "Continue where you left off."));
+    expect(events.find((event) => event.type === "title_updated")).toMatchObject({ title: "Write a long story about a lighthouse" });
+    expect(db.getConversation(chat.id)?.title).toBe("Write a long story about a lighthouse");
   });
 
   it("R4-S9: keeps the work so far after more picture turns than the activity list holds", async () => {

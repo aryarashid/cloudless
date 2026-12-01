@@ -73,8 +73,8 @@ import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
 import { InferenceStallError } from "../runtime/llamaRuntime.js";
 import { OutputStore } from "../runtime/outputStore.js";
 import { buildProjectBrief } from "../runtime/projectBrief.js";
-import { routePrompt } from "../runtime/promptRouter.js";
-import { RunRecorder } from "../runtime/runRecorder.js";
+import { isBareContinuation, routePrompt } from "../runtime/promptRouter.js";
+import { RunRecorder, runHoldsWork } from "../runtime/runRecorder.js";
 import { decideSurfaceState, toolNamesForSurface } from "../runtime/surfaces.js";
 import { MAX_SPEECH_WAV_BYTES } from "../runtime/speechRuntime.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
@@ -575,6 +575,9 @@ function serveWeb(req: IncomingMessage, res: ServerResponse, root: string, route
   }
   return true;
 }
+
+/** The engine closed its stream without finishing, while the app was open and nobody pressed Stop. */
+const STREAM_ENDED_EARLY = "The local model stream ended unexpectedly before finishing the reply.";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "An unexpected error occurred.";
@@ -1348,17 +1351,28 @@ export function createApiServer({
       const promptInput = anchor?.content ?? input;
       const promptAttachments = anchor ? anchor.attachments : attachments;
       // Regenerate as a standalone image only when the previous reply was just an image. A chat or
-      // HTML reply that also called generate_image must regenerate as a chat turn.
+      // HTML reply that also called generate_image must regenerate as a chat turn. So must a chat
+      // turn cut off after its tool picture and before any text: only such a turn saves an aborted
+      // reply with a picture.
       const previousReply = anchor && regenerate
         ? history.slice(anchorIndex + 1).findLast((message) => message.role === "assistant") : undefined;
-      const retryImage = mode === "auto" && previousReply && !previousReply.content.trim() && (previousReply.images?.length ?? 0) > 0
+      const retryImage = mode === "auto" && previousReply && !previousReply.aborted && !previousReply.content.trim() && (previousReply.images?.length ?? 0) > 0
         ? previousReply.images![0] : undefined;
       const priorHistory = anchor
         ? history.slice(0, anchorIndex)
         : editIndex !== -1
           ? history.slice(0, editIndex)
           : history;
-      const priorAssistant = priorHistory.findLast((message) => message.role === "assistant");
+      // A turn cut off before it wrote anything can still save an empty reply, and a turn that
+      // failed saves the few words it got to. Neither says what the chat is about, so follow-ups
+      // are routed by the reply before it. Code already written counts, and so does a reply the
+      // person stopped: that is what the chat last turned to.
+      let failedReplies: Set<string | null> | undefined;
+      const endedInFailure = (message: ChatMessage) =>
+        (failedReplies ??= new Set(db.listRuns(id, 200).filter((run) => run.status === "failed").map((run) => run.messageId)))
+          .has(message.id);
+      const priorAssistant = priorHistory.findLast((message) => message.role === "assistant" &&
+        !(message.aborted && (!message.content.trim() || (!message.content.includes("```") && endedInFailure(message)))));
       const priorContent = priorAssistant?.content ?? "";
       const previousAssistantHadChart = /```(?:cloudless-chart|cloudless_chart|chart)\b/i.test(priorContent) ||
         /```json\b[^`]*?"type"\s*:\s*"(?:line|area|bar|donut|pie|comparison|kpi)"[^`]*?"(?:series|metrics|items|values|labels)"\s*:/i.test(priorContent) ||
@@ -1375,7 +1389,9 @@ export function createApiServer({
         hasImages: promptHasImages,
         hasWorkspace: Boolean(conversation.workspacePath),
         previousAssistantHadChart, previousAssistantHadCode,
-        previousModelId: priorAssistant?.modelId ?? null,
+        // A turn cut off before its reply was saved still left its model on the question. Only
+        // "Continue" follows it there: any other follow-up belongs with the last reply.
+        previousModelId: (isBareContinuation(promptInput) ? priorHistory.at(-1)?.modelId : null) ?? priorAssistant?.modelId ?? null,
         mode, installedModels, selectedModelId,
       });
       const imagePrompt = imageRuntime && mode !== "chat" && (routed.intent === "image" || retryImage)
@@ -1415,9 +1431,14 @@ export function createApiServer({
       let userMessage;
       if (anchor) {
         userMessage = anchor;
-        if (regenerate) db.deleteMessagesAfter(id, userMessage.id);
+        if (regenerate) {
+          db.deleteMessagesAfter(id, userMessage.id);
+          // The retry may run on another model than the first try did.
+          if (modelId && modelId !== anchor.modelId) userMessage = db.setMessageModel(id, anchor.id, modelId) ?? anchor;
+        }
       } else if (editMessageId !== undefined) {
-        userMessage = db.replaceMessageAndTruncateAfter(id, editMessageId, input, attachments);
+        // The edit is a new question, so it also takes the model it runs on.
+        userMessage = db.replaceMessageAndTruncateAfter(id, editMessageId, input, attachments, modelId);
         if (!userMessage) throw new HttpError(404, "User message not found in this conversation.");
         uncommittedFiles = [];
         // Remove stored images the edit dropped, along with those of the truncated turns. Files
@@ -1768,6 +1789,8 @@ export function createApiServer({
       let lastTps: number | null = null;
       let totalReasoningMs: number | null = null;
       let aborted = false;
+      /** Why the turn failed, when it failed with something worth keeping. Its partial reply is still saved. */
+      let failure: string | null = null;
 
       let mmprojPath: string | null = null;
       if (messagesHaveImages(rawLoopMessages) && model.definition.mmproj) {
@@ -1858,6 +1881,8 @@ export function createApiServer({
           if (roundResult.reasoningDurationMs !== null) {
             totalReasoningMs = (totalReasoningMs ?? 0) + roundResult.reasoningDurationMs;
           }
+          // A reply the engine cut short is a failure. Only Stop, a closed window or shutdown is a stop.
+          if (roundResult.aborted && !signal.aborted && !closing) throw new Error(STREAM_ENDED_EARLY);
           if (roundResult.aborted || signal.aborted) {
             aborted = true;
             break;
@@ -1935,7 +1960,14 @@ export function createApiServer({
           }
         }
       } catch (error) {
-        if (!signal.aborted) throw error;
+        if (!signal.aborted) {
+          // A turn that fails part way keeps what it wrote and did, as a stopped turn does. With
+          // nothing to keep, or with its question deleted, it fails as it always has.
+          const worthKeeping = Boolean(partialContent.trim() || partialReasoning.trim()) || generatedImages.length > 0 ||
+            clarifications.length > 0 || runHoldsWork(turnRecorder.snapshot());
+          if (!worthKeeping || !db.hasMessage(id, userMessage.id)) throw error;
+          failure = errorMessage(error);
+        }
         aborted = true;
       }
 
@@ -1951,7 +1983,8 @@ export function createApiServer({
         return;
       }
       // Avoid persisting empty aborted rows when the user stops before the first token arrives.
-      if (result.aborted && !result.content.trim() && !result.reasoning?.trim() && generatedImages.length === 0 && clarifications.length === 0) {
+      // A failed turn that only changed files or ran steps still saves its (empty) reply, so the run has one to point at.
+      if (failure === null && result.aborted && !result.content.trim() && !result.reasoning?.trim() && generatedImages.length === 0 && clarifications.length === 0) {
         const finished = finishRun(abortStatus(), { messageId: null });
         if (finished) send({ type: "run_finished", run: finished });
         conversationRuns.delete(id);
@@ -1968,15 +2001,22 @@ export function createApiServer({
       if (!result.aborted) recordModelUsed(modelId);
       if (generatedImages.length > 0) publishStorageUsage();
       const finished = finishRun(
-        result.aborted ? abortStatus() : budgetReached ? "paused" : "done",
-        { messageId: message.id, budgetReached },
+        failure !== null ? "failed" : result.aborted ? abortStatus() : budgetReached ? "paused" : "done",
+        { messageId: message.id, budgetReached, ...(failure !== null ? { error: failure } : {}) },
       );
       if (finished) send({ type: "run_finished", run: finished });
+      if (failure !== null) {
+        // No `done`: the client shows the error, then reads the saved partial reply back with its run.
+        send({ type: "error", error: failure });
+        return;
+      }
       send({ type: "done", message });
       conversationRuns.delete(id);
       if (!signal.aborted && !result.aborted && result.content.trim() && firstExchange && conversation.title === "New chat") {
         // Never overwrite a title the user changed, including while inference was running.
-        const prompt = userMessage.content.trim() || userMessage.attachments?.map((file) => file.name).join(", ") || "";
+        // The chat is named after its first question, also when that turn's reply was cut off.
+        const firstQuestion = savedMessages.find((item) => item.role === "user") ?? userMessage;
+        const prompt = firstQuestion.content.trim() || firstQuestion.attachments?.map((file) => file.name).join(", ") || "";
         let title: string | null = null;
         try {
           title = await useRuntime(
@@ -2051,7 +2091,7 @@ export function createApiServer({
       }), signal);
       if (result.aborted && !signal.aborted) {
         // Upstream inference stream terminated prematurely without a clean finish signal.
-        throw new HttpError(502, "The local model stream ended unexpectedly before finishing the reply.");
+        throw new HttpError(502, STREAM_ENDED_EARLY);
       }
       if (!result.aborted) recordModelUsed(modelId);
       const finishReason = result.finishReason || "stop";
@@ -2824,6 +2864,11 @@ export function createApiServer({
               }
             }
           }
+        }
+        if (patch.storageBudgetGB !== undefined) {
+          // The recommended models must fit the limit, so a new limit means a new pick. Setup follows it.
+          modelManager.refreshRecommendation?.();
+          void setup.refresh().catch(() => undefined);
         }
         if (patch.storageBudgetGB !== undefined || patch.autoCleanupEnabled !== undefined) publishStorageUsage();
         return json(res, updated);

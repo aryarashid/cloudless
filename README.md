@@ -14,7 +14,7 @@ Cloudless is a free, open-source, private AI desktop app that runs on the comput
 
 A notebook never asked for your email address. Your AI should feel just as personal.
 
-- **Everything stays on your machine.** Prompts, chats, local folder edits, and generated images run over a token-protected loopback server on your own processor. No account, telemetry, or remote API sits in the middle.
+- **Every model runs on your machine.** Prompts, chats, local folder edits, and generated images run over a token-protected loopback server on your own processor. No account, telemetry, or remote API sits in the middle. Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, an attachment, or web results in it, Cloudless shows each query or address and asks first. Turn off **Web search & page reader** in **Settings -> This Computer** for strict offline use.
 - **Use the machine you already have.** Cloud inference depends on data centers drawing power and cooling water around the clock. Running locally puts the hardware on your desk to work.
 - **No model jargon.** On first launch, Cloudless inspects your chip, memory, GPU, and free disk space, then sets up three right-sized 2026 open-source models (**Fast**, **Balanced**, **Smart**) from the Qwen 3.5, Gemma 4, OpenAI gpt-oss, and Inkling 2 families. Settings -> Models offers 21 models in all, including coding, reasoning, and vision options. Chat opens as soon as Fast is ready while the rest finish quietly in the background.
 - **Works offline.** Once your models are downloaded, turn off Wi-Fi and keep working.
@@ -23,12 +23,12 @@ A notebook never asked for your email address. Your AI should feel just as perso
 
 - **Invisible prompt routing.** No manual thinking toggles or model guesswork. Leave the picker on **Auto** and Cloudless routes quick questions to Fast, writing and charts to Balanced, and hard math or debugging to Smart with step-by-step reasoning enabled automatically.
 - **Interactive charts inside chat.** Ask for a chart or data comparison and Cloudless renders a clean, interactive chart right in the thread with hover tooltips, a Data table view, SVG export, and fullscreen expand.
-- **On-demand local image generation.** Ask Cloudless to draw or generate an image (or click **Image**) and it automatically provisions `stable-diffusion.cpp` plus a checkpoint sized for your RAM (`sd-turbo` or `sdxl-turbo`).
+- **On-demand local image generation.** Ask Cloudless to draw or generate an image (or click **Image**) and it automatically provisions `stable-diffusion.cpp` plus a checkpoint sized for your RAM (`sd-turbo` or `sdxl-turbo`). It works on Apple Silicon Macs and on x86_64 Windows and Linux, and is not available on Intel Macs.
 - **Morphing coding workbench.** Stay in a clean chat by default. When you write code or link a local folder, a **Workbench** drawer opens beside the conversation with multi-file **Code**, live **Preview**, **Changes** (revision or `git diff`), and safe folder browsing with Apply and Undo.
 - **Smart acceleration.** Uses **Apple MLX** on Apple Silicon when installed, with automatic fallback to the bundled native **Apple Metal `llama-server`** (Flash Attention enabled). On Windows and Linux, detects **CUDA**, **ROCm**, or **Vulkan** builds automatically.
 - **Self-cleaning storage.** Tracks disk usage across models, images, and cache, cleans stale downloads and orphaned files, lets you remove older model files in one click, and respects your storage budget.
 - **Sees your images.** Attach a photo or screenshot and vision-capable models (Qwen, Gemma 4, Mistral Small 3.2) read it locally through a verified vision projector.
-- **Private voice dictation.** Click the mic and speak. A local Whisper model transcribes it on your machine, and the audio is never uploaded.
+- **Private voice dictation.** With whisper-cpp (`brew install whisper-cpp` on a Mac) or uv installed, a mic button appears in the composer. A local Whisper model transcribes on your machine, and the audio is never uploaded.
 - **Works in your folders, with your say-so.** Link a local folder and the chat becomes a project: Cloudless can search and read files, change exact lines, run checks for up to 10 minutes, browse the web, and drive an iOS Simulator or Android Emulator. Simple read-only commands just run. Changes and other commands ask first, show only what changes, and never time out. A command you trust can be allowed for that folder for good.
 - **Remembers what matters.** Optional personal memory, full-text search across past chats, saved workflows, and in-turn plans, all stored in a local SQLite database.
 - **Local helpers for big jobs.** Long tasks can split into smaller sub-agents that run on your own models, sized to fit your memory.
@@ -43,12 +43,12 @@ A notebook never asked for your email address. Your AI should feel just as perso
 Download the latest installers from [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest):
 
 - **macOS (Apple Silicon & Intel):** `.dmg` and `.zip`, Developer ID signed, Apple notarized, and stapled (enables native automatic updates with zero Gatekeeper prompts).
-- **Windows (64-bit):** `.exe` installer.
-- **Linux (x86_64):** `.AppImage`.
+- **Windows (64-bit):** `.exe` installer. It is not code-signed yet. If SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**.
+- **Linux (x86_64):** `.AppImage`. Run `chmod +x Cloudless-*.AppImage`, then open it.
 - **Android (ARM64):** Release-signed `.apk` and `.aab` with bundled `llama.cpp` runtime (`apps/android`).
 - **iPhone & iPad:** Native SwiftUI + Apple Metal app (`apps/ios`, bundle ID `ai.cloudless.ios`, build from Xcode or via Xcode Cloud).
 
-Every release publishes a `SHA256SUMS.txt` manifest covering all desktop and mobile packages (`shasum -a 256 --ignore-missing -c SHA256SUMS.txt`).
+Every release publishes a `SHA256SUMS.txt` manifest covering all desktop and mobile packages (`shasum -a 256 --ignore-missing -c SHA256SUMS.txt`). On Windows, run `Get-FileHash .\Cloudless-*-win-x64.exe -Algorithm SHA256` in PowerShell and compare the result with the `.exe` line in `SHA256SUMS.txt`. Letter case does not matter.
 
 When online, Cloudless checks GitHub Releases for new versions when you choose **Cloudless -> Check for Updates...** or from **Settings -> This Computer**.
 

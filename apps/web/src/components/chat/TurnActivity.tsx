@@ -23,6 +23,7 @@ import {
   checkLine,
   checkPassed,
   CONTINUE_PROMPT,
+  failedLine,
   formatElapsed,
   interruptedLine,
   KEEP_GOING_PROMPT,
@@ -216,7 +217,8 @@ export function RunReceipt({
 /**
  * One line for a turn that stopped before it was done: paused at its step budget, or cut off when
  * the app or window closed. The button carries on from where it stopped. A picture that was cut off
- * is never carried on in words: it offers to paint again, or nothing.
+ * is never carried on in words: it offers to paint again, or nothing. A turn that failed with
+ * nothing saved has nothing to carry on from: it says why, and offers to ask again.
  */
 export function RunStatusLine({
   status,
@@ -224,9 +226,11 @@ export function RunStatusLine({
   onAction,
   image = false,
   onRetryImage,
+  reason,
+  onRetry,
   disabled = false,
 }: {
-  status: "paused" | "interrupted";
+  status: "paused" | "interrupted" | "failed";
   /** Steps taken so far. */
   steps: number;
   /** Sends the message that carries on. Absent where carrying on is not offered. */
@@ -235,8 +239,25 @@ export function RunStatusLine({
   image?: boolean;
   /** Asks for the same picture again. Absent where that is not offered. */
   onRetryImage?: () => void;
+  /** Why a failed turn failed, when a reason was saved. */
+  reason?: string | null;
+  /** Asks a failed turn's question again. Absent where that is not offered. */
+  onRetry?: () => void;
   disabled?: boolean;
 }) {
+  if (status === "failed") {
+    return (
+      <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-muted-foreground text-sm">
+        {/* The reason is the server's sentence, so it can be long, and it can be selected to copy. */}
+        <span className="min-w-0 select-text text-pretty [overflow-wrap:anywhere]">{failedLine(false, reason)}</span>
+        {onRetry && (
+          <Button disabled={disabled} onClick={onRetry} size="sm" variant="outline">
+            Try again
+          </Button>
+        )}
+      </div>
+    );
+  }
   const paused = status === "paused";
   if (image && !paused) {
     return (

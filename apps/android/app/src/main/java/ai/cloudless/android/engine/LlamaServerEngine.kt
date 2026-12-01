@@ -3,6 +3,7 @@ package ai.cloudless.android.engine
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import ai.cloudless.android.models.MobileModelDefinition
+import ai.cloudless.android.models.textOr
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -33,13 +34,16 @@ data class InferenceTurn(val role: String, val content: String)
 private const val REPLY_TOKEN_RESERVE = 1024
 
 internal fun clipInferenceTurns(turns: List<InferenceTurn>, contextTokens: Int): List<InferenceTurn> {
-    val characterBudget = (contextTokens - REPLY_TOKEN_RESERVE).coerceAtLeast(0).toLong() * 3
+    // Three UTF-8 bytes per token. Counting bytes keeps Chinese, Japanese and Korean text, which
+    // takes about a token per character, inside the window. Plain English counts the same as before.
+    val byteBudget = (contextTokens - REPLY_TOKEN_RESERVE).coerceAtLeast(0).toLong() * 3
     val lastUserIndex = turns.indexOfLast { it.role == "user" }
-    var characterCount = turns.sumOf { it.content.length.toLong() }
+    val sizes = turns.map { it.content.toByteArray(Charsets.UTF_8).size.toLong() }
+    var byteCount = sizes.sum()
     // Preserve instructions and the current question, even if those alone exceed the estimate.
     val kept = turns.filterIndexed { index, turn ->
-        if (characterCount > characterBudget && turn.role != "system" && index != lastUserIndex) {
-            characterCount -= turn.content.length
+        if (byteCount > byteBudget && turn.role != "system" && index != lastUserIndex) {
+            byteCount -= sizes[index]
             false
         } else true
     }
@@ -63,6 +67,54 @@ internal fun alternateInferenceTurns(turns: List<InferenceTurn>): List<Inference
         }
     }
     return result
+}
+
+/** The most of an error reply that is read. The reason sits in the first few hundred bytes. */
+private const val ERROR_BODY_LIMIT = 8 * 1024
+
+/** Reads the body of a failed reply, stopping at its stated length, its last chunk or the cap. */
+internal fun readInferenceErrorBody(input: InputStream, chunked: Boolean, contentLength: Int?): String {
+    val source = if (chunked) LlamaServerEngine.ChunkedInputStream(input) else input
+    val limit = (contentLength ?: ERROR_BODY_LIMIT).coerceIn(0, ERROR_BODY_LIMIT)
+    val buffer = ByteArray(limit)
+    var total = 0
+    while (total < limit) {
+        val n = source.read(buffer, total, limit - total)
+        if (n <= 0) break
+        total += n
+    }
+    return String(buffer, 0, total, Charsets.UTF_8)
+}
+
+/** Turns a failed reply from llama-server into the sentence shown in the chat. */
+internal fun inferenceHttpErrorMessage(status: Int, body: String): String =
+    inferenceHttpErrorMessage(status, runCatching { JSONObject(body).optJSONObject("error") }.getOrNull())
+
+/** The same sentence from the reply's error object. A type or message set to null counts as left out. */
+internal fun inferenceHttpErrorMessage(status: Int, error: JSONObject?): String {
+    val type = error?.textOr("type").orEmpty()
+    val message = error?.textOr("message").orEmpty().trim()
+    if (type == "exceed_context_size_error" || message.contains("exceeds the available context size")) {
+        return "This message is too long for the model on this phone. Shorten it or start a new chat."
+    }
+    return message.ifEmpty { "Local inference server returned HTTP $status." }
+}
+
+/**
+ * The sentence shown for an error sent in the middle of a streamed reply. A message set to null,
+ * left empty or made only of spaces counts as left out, because the error bar hides a blank sentence.
+ */
+internal fun streamErrorMessage(error: JSONObject): String =
+    error.textOr("message").ifBlank { "Local inference reported an error." }
+
+/**
+ * The answer text and the thinking text in one piece of a streamed reply. The server opens
+ * every reply with "content": null, and that must not be read as text.
+ */
+internal fun streamDeltaText(delta: JSONObject): Pair<String, String> {
+    val content = delta.textOr("content")
+    val reasoning = delta.textOr("reasoning_content").ifEmpty { delta.textOr("reasoning") }
+    return content to reasoning
 }
 
 data class InferenceChunk(
@@ -327,15 +379,22 @@ class LlamaServerEngine(
                     ?: throw IllegalStateException("Local inference server closed connection without a response.")
                 val statusCode = statusLine.split(" ").getOrNull(1)?.toIntOrNull() ?: 500
                 var chunked = false
+                var contentLength: Int? = null
                 while (true) {
                     val h = readAsciiLine(input) ?: break
                     if (h.isEmpty()) break
                     if (h.startsWith("Transfer-Encoding:", ignoreCase = true) && h.contains("chunked", ignoreCase = true)) {
                         chunked = true
                     }
+                    if (h.startsWith("Content-Length:", ignoreCase = true)) {
+                        contentLength = h.substringAfter(':').trim().toIntOrNull()
+                    }
                 }
                 if (statusCode !in 200..299) {
-                    throw IllegalStateException("Local inference server returned HTTP $statusCode.")
+                    // The body says why. Never wait long for it: the status alone still makes a message.
+                    sock.soTimeout = 2_000
+                    val errorBody = runCatching { readInferenceErrorBody(input, chunked, contentLength) }.getOrDefault("")
+                    throw IllegalStateException(inferenceHttpErrorMessage(statusCode, errorBody))
                 }
 
                 val bodyStream: InputStream = if (chunked) ChunkedInputStream(input) else input
@@ -355,13 +414,10 @@ class LlamaServerEngine(
                         }
                         val obj = runCatching { JSONObject(data) }.getOrNull() ?: continue
                         obj.optJSONObject("error")?.let { errObj ->
-                            val msg = errObj.optString("message", "Local inference reported an error.")
-                            throw IllegalStateException(msg)
+                            throw IllegalStateException(streamErrorMessage(errObj))
                         }
                         val delta = obj.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
-                        val content = delta.optString("content", "")
-                        val reasoning = delta.optString("reasoning_content", "")
-                            .ifEmpty { delta.optString("reasoning", "") }
+                        val (content, reasoning) = streamDeltaText(delta)
                         if (content.isNotEmpty() || reasoning.isNotEmpty()) {
                             tokenCount += 1
                             val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.05)
@@ -390,7 +446,7 @@ class LlamaServerEngine(
         return buf.toString("ISO-8859-1")
     }
 
-    private class ChunkedInputStream(private val source: InputStream) : InputStream() {
+    internal class ChunkedInputStream(private val source: InputStream) : InputStream() {
         private var remaining = 0
         private var eof = false
 

@@ -42,7 +42,7 @@ import {
   autoAllowedPathArguments, BLOCKED_WORDS, classifyCheckKind, isAutoAllowedReadOnlyCommand,
 } from "./commandPolicy.js";
 import {
-  DEFAULT_READ_LINES, MAX_READ_LINES, sliceNumberedLines, splitLines, type OutputStore,
+  DEFAULT_READ_LINES, MAX_READ_LINES, READ_BUDGET_BYTES, sliceNumberedLines, splitLines, type OutputStore,
 } from "./outputStore.js";
 import { BROWSER_TOOL_NAMES, DEVICE_TOOL_NAMES, toolNamesForSurface } from "./surfaces.js";
 
@@ -1411,6 +1411,39 @@ function isInertSegment(segment: string): boolean {
   return false;
 }
 
+/** The words a refusal may name. Only ever these, never text taken from the command, which may hold a secret. */
+const BLOCKED_WORD_LABELS: readonly string[] = ["sudo", "shutdown", "reboot", "halt", "mkfs", "dd if=", "diskutil erase", "rm -rf /"];
+const BLOCKED_WORD_LIST = `${BLOCKED_WORD_LABELS.slice(0, -1).join(", ")} or ${BLOCKED_WORD_LABELS.at(-1)}`;
+
+/** The word for the program that makes a simple command blocked (see isBlockedSegment). */
+function blockedProgramWord(segment: string): string {
+  const tokens = splitShellWords(segment);
+  const at = programIndex(tokens);
+  if (tokens.slice(0, at).some((token) => baseName(token).toLowerCase() === "sudo")) return "sudo";
+  const program = baseName(tokens[at] ?? "").toLowerCase();
+  if (program.startsWith("mkfs")) return "mkfs";
+  if (program === "dd") return "dd if=";
+  if (program === "diskutil") return "diskutil erase";
+  if (program === "rm") return "rm -rf /";
+  return program === "reboot" || program === "halt" ? program : "shutdown";
+}
+
+/** Why a command was refused, for the model: the blocked word, and that only the user can run it. */
+function blockedCommandMessage(command: string, texts: readonly string[]): string {
+  const segment = texts.flatMap((text) => splitUnquotedSegments(text)).find(isBlockedSegment);
+  if (segment !== undefined) {
+    return `That command is blocked for safety because it runs "${blockedProgramWord(segment)}". `
+      + `Cloudless never runs ${BLOCKED_WORD_LIST}, even with approval. Only the user can run it, in their own terminal.`;
+  }
+  // The patterns match these words with any spacing and case, so the match is tidied before it is looked up.
+  const found = (BLOCKED_WORDS.map((pattern) => pattern.exec(command)?.[0]).find((match) => match !== undefined) ?? "")
+    .toLowerCase().replace(/\s+/g, " ").trim();
+  const word = BLOCKED_WORD_LABELS.find((label) => label === (found.startsWith("rm ") ? "rm -rf /" : found));
+  return `That command is blocked for safety${word ? ` because it contains "${word}"` : ""}. `
+    + `A command that mentions ${BLOCKED_WORD_LIST} only runs when every part is a plain reader such as grep or cat. `
+    + "Ask the user to run it in their own terminal.";
+}
+
 function assertCommandAllowed(command: string): void {
   const texts = [command];
   // `sh -c '...'` and `eval "..."` run their quoted text as a command, so check that text too.
@@ -1425,7 +1458,7 @@ function assertCommandAllowed(command: string): void {
     // contains one is no longer inert. The segment split does not look inside them.
     blocked = /\$\(|`|[<>]\(/.test(command) || !splitUnquotedSegments(command).every(isInertSegment);
   }
-  if (blocked) throw new Error("That command is blocked for safety.");
+  if (blocked) throw new Error(blockedCommandMessage(command, texts));
 }
 
 /** True when one simple command (no separators) is an `rm` with a recursive or force flag. */
@@ -1832,6 +1865,21 @@ function combinedCommandOutput(pieces: readonly CommandOutputPiece[], trim: Reco
   return joined + ends.map((end) => end.text).join("\n");
 }
 
+/** Cloudless's own launch settings and tokens. A command the user or the model chose never gets them. */
+const PRIVATE_ENV_NAMES: ReadonlySet<string> = new Set([
+  "ELECTRON_RUN_AS_NODE", "CLOUDLESS_API_TOKEN", "CLOUDLESS_PREVIEW_BRIDGE_TOKEN", "CLOUDLESS_PREVIEW_BRIDGE_URL", "CLOUDLESS_PARENT_PIPE",
+]);
+
+/**
+ * The environment a workspace command runs with: the server's own, without the variables the
+ * desktop app sets to start the server. ELECTRON_RUN_AS_NODE would make any Electron app the
+ * command starts run as plain Node, and the tokens are not the command's to read. Everything else,
+ * the PATH included, is passed through unchanged. Read for each command, since it can change.
+ */
+function commandEnvironment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !PRIVATE_ENV_NAMES.has(name.toUpperCase())));
+}
+
 export function runWorkspaceCommand(
   cwd: string,
   command: string,
@@ -1851,6 +1899,7 @@ export function runWorkspaceCommand(
       windows ? ["/d", "/s", "/c", `"${trimmed}"`] : ["-c", trimmed],
       {
         cwd,
+        env: commandEnvironment(),
         detached: !windows,
         windowsHide: true,
         windowsVerbatimArguments: windows,
@@ -2140,6 +2189,35 @@ function toolSchema(name: string): ToolSchemaSummary | null {
     }
   }
   return toolSchemas.get(name) ?? null;
+}
+
+/**
+ * Local models often send a number or a boolean as text ("120", "true"). Where the tool's own
+ * schema types a property as integer, number or boolean, such text becomes the value it spells,
+ * and blank text or "null" counts as left out. A property typed string is never touched. Returns an error
+ * naming the first field whose text cannot be read that way (never the text itself), or null.
+ */
+function coerceTypedArguments(args: Record<string, unknown>, schema: ToolSchemaSummary | null): string | null {
+  for (const [key, property] of Object.entries(schema?.properties ?? {})) {
+    const value = args[key];
+    const type = property.type;
+    if (typeof value !== "string" || (type !== "integer" && type !== "number" && type !== "boolean")) continue;
+    const text = value.trim();
+    // Blank, or the word a model writes when it means "no value".
+    if (!text || /^(null|none|undefined)$/i.test(text)) {
+      delete args[key];
+    } else if (type === "boolean") {
+      const lower = text.toLowerCase();
+      if (lower !== "true" && lower !== "false") return `${key} must be true or false.`;
+      args[key] = lower === "true";
+    } else {
+      if (!/^-?\d+(\.\d+)?$/.test(text) || !Number.isFinite(Number(text))) {
+        return `${key} must be a ${type === "integer" ? "whole number" : "number"}, such as 5.`;
+      }
+      args[key] = Number(text);
+    }
+  }
+  return null;
 }
 
 /** "edit_file takes: path (string, required), replaceAll (boolean)." so the model can call again. */
@@ -3452,16 +3530,42 @@ function linesWord(count: number): string {
 
 /** Matches `  12| ` style prefixes copied from a ranged read. */
 const LINE_NUMBER_PREFIX = /^\s*\d+\| ?/;
+/** The exact prefix a read writes: the number, a pipe, then a space (or nothing on a blank line). */
+const READ_LINE_PREFIX = /^\s*\d+\|(?: |$)/;
 
-/** Removes line-number prefixes, only when every line carries one. */
+/** Removes line-number prefixes, only when every line carries one. A final newline may follow the last line. */
 function stripLineNumbers(text: string): string | null {
   const lines = text.split("\n");
-  if (!lines.every((line) => LINE_NUMBER_PREFIX.test(line))) return null;
+  const numbered = lines.length > 1 && lines.at(-1) === "" ? lines.slice(0, -1) : lines;
+  if (!numbered.every((line) => LINE_NUMBER_PREFIX.test(line))) return null;
   return lines.map((line) => line.replace(LINE_NUMBER_PREFIX, "")).join("\n");
 }
 
 function leadingSpace(line: string): string {
   return /^[ \t]*/.exec(line)![0];
+}
+
+/**
+ * True when a replacement repeats the find's read numbers, with or without the space after the pipe:
+ * every line with text has a number, no further in than the find's, rising, starting on one of the find's own.
+ * False when a line the find names starts with digits and a pipe in the file: there "1|Alice" is the text.
+ */
+function repeatsReadNumbers(findInput: string, strippedFind: string, replaceInput: string): boolean {
+  if (strippedFind.split("\n").some((line) => LINE_NUMBER_PREFIX.test(line))) return false;
+  const first = Number(/\d+/.exec(findInput)?.[0]);
+  const pad = Math.max(...findInput.split("\n").map((line) => leadingSpace(line).length));
+  const last = first + findInput.split("\n").filter((line) => line).length - 1;
+  const lines = replaceInput.split("\n").filter((line) => line.trim());
+  let previous = first - 1;
+  return lines.length > 0 && lines.every((line, i) => {
+    // A read pads its numbers with spaces, never a tab.
+    const m = /^( *)(\d+)\|/.exec(line);
+    if (m === null || m[1]!.length > pad) return false;
+    const number = Number(m[2]);
+    if (number <= previous || (i === 0 && number > last)) return false;
+    previous = number;
+    return true;
+  });
 }
 
 interface EditPlan {
@@ -3540,10 +3644,10 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
     }
     return found;
   };
-  const looseMatches = (find: string, replace: string): Match[] => {
+  const looseMatches = (find: string, replace: string, blankTail = false): Match[] => {
     const findLines = find.split("\n");
     let replaceText = replace;
-    if (findLines.length > 1 && findLines.at(-1) === "") {
+    if (!blankTail && findLines.length > 1 && findLines.at(-1) === "") {
       findLines.pop();
       if (replaceText.endsWith("\n")) replaceText = replaceText.slice(0, -1);
     }
@@ -3554,13 +3658,16 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
       if (!wanted.every((line, j) => view[i + j]!.trim() === line)) continue;
       const last = i + wanted.length - 1;
       // Indent the replacement like the file when the copied text was indented differently.
-      const fileIndent = leadingSpace(view[i]!);
-      const findIndent = leadingSpace(findLines[0]!);
+      // A blank first line has no indentation of its own, so read it from the first line with text.
+      const lead = findLines.findIndex((line) => line.trim());
+      const fileIndent = leadingSpace(view[i + lead]!);
+      const findIndent = leadingSpace(findLines[lead]!);
       const replacement = fileIndent === findIndent
         ? replaceText
         : replaceText.split("\n").map((line) => (line.trim() && line.startsWith(findIndent) ? fileIndent + line.slice(findIndent.length) : line)).join("\n");
       found.push({ start: viewStart[i]!, end: viewStart[last]! + view[last]!.length, firstLine: i, lastLine: last, replacement });
-      i = last;
+      // A match that ends on a numbered blank line can share that line with the next place, so look again from it.
+      i = blankTail ? last - 1 : last;
     }
     return found;
   };
@@ -3571,9 +3678,49 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
     throw new Error("The find text is only line numbers on blank lines. Copy a nearby line with text too, so the place is clear.");
   }
   if (!matches.length && strippedFind !== null) {
-    const strippedReplace = stripLineNumbers(replaceInput) ?? replaceInput;
-    matches = exactMatches(strippedFind, strippedReplace);
-    if (!matches.length) matches = looseMatches(strippedFind, strippedReplace);
+    // The find only matches without its line numbers, so a number on any replacement line was
+    // copied from a read too. Each line loses its own; a line without one is kept as it is.
+    // A read writes "N| text", so when the find has that shape a typed line such as "1|2) echo" is not a number.
+    // Unless the replacement repeats the find's own numbers without the space: then "2|B" is line 2 again.
+    const readShaped = findInput.split("\n").every((line) => !line || READ_LINE_PREFIX.test(line));
+    const prefix = readShaped && !repeatsReadNumbers(findInput, strippedFind, replaceInput) ? READ_LINE_PREFIX : LINE_NUMBER_PREFIX;
+    let strippedReplace = replaceInput.split("\n").map((line) => line.replace(prefix, "")).join("\n");
+    // A numbered find is whole lines. One that ends in a newline takes the line break with it, so put it back.
+    // Test the text as sent: a numbered blank last line strips to nothing and leaves a newline that only looks final.
+    if (findInput.endsWith("\n") && replaceInput && !replaceInput.endsWith("\n")) strippedReplace += "\n";
+    // A find that ends on a numbered blank line names that line too: it must be blank in the file, and it goes with the match.
+    const blankTail = strippedFind.endsWith("\n") && !findInput.endsWith("\n");
+    const exact = exactMatches(strippedFind, strippedReplace);
+    matches = exact;
+    if (blankTail) {
+      matches = matches.flatMap((match) => {
+        const tail = lineOf(match.end);
+        return tail < n && !view[tail]!.trim() ? [{ ...match, end: viewStart[tail]! + view[tail]!.length, lastLine: tail }] : [];
+      });
+    }
+    // The same for a numbered blank first line: the match starts on a blank line, not at the end of a line with text.
+    if (strippedFind.startsWith("\n")) {
+      matches = matches.flatMap((match) => (view[match.firstLine]!.trim() ? [] : [{ ...match, start: viewStart[match.firstLine]! }]));
+    }
+    // The line the find numbers, for telling the place it means from another place that holds the same text.
+    const numbered = Number(/\d+/.exec(findInput)?.[0]);
+    // A final newline on the find cannot match a last line that has none, or a line whose trailing spaces the copy lost.
+    // So when the one exact place is not the line the find numbers, count the places that match line by line as well.
+    if (matches.length === 1 && !replaceAll && findInput.endsWith("\n") && matches[0]!.firstLine + 1 !== numbered) {
+      const only = matches[0]!.firstLine;
+      matches = [...matches, ...looseMatches(strippedFind, strippedReplace).filter((match) => match.firstLine !== only)].sort((a, b) => a.start - b.start);
+    }
+    if (!matches.length) matches = looseMatches(strippedFind, strippedReplace, blankTail);
+    // Several places hold the text and the blank line left one that is not the line the find numbers: report them all, as before.
+    if (exact.length > 1 && matches.length === 1 && !replaceAll && matches[0]!.firstLine + 1 !== numbered) matches = exact;
+    // Two places can share the blank line between them. When both replacements put text on that line, keep the two on separate lines.
+    if (blankTail) {
+      matches = matches.map((match, k) => {
+        const before = matches[k - 1];
+        const joins = before !== undefined && match.firstLine === before.lastLine && before.replacement.split("\n").at(-1) !== "" && match.replacement.split("\n")[0] !== "";
+        return joins ? { ...match, replacement: "\n" + match.replacement } : match;
+      });
+    }
   }
   if (!matches.length) matches = looseMatches(findInput, replaceInput);
   if (!matches.length) {
@@ -3624,7 +3771,11 @@ interface TextMatcher {
  * stops the search instead of the server.
  */
 function buildMatcher(query: string, regex: boolean, deadline: number): TextMatcher {
-  const insensitive = !/\p{Lu}/u.test(query);
+  // In a pattern, the capital in an escape such as \S, \W, \D, \B or \x2F is not a capital the person typed.
+  const typed = regex
+    ? query.replace(/\\(?:x[\da-fA-F]{2}|u[\da-fA-F]{4}|c[a-zA-Z]|[pP]\{[^}]*\}|[\s\S])/g, "")
+    : query;
+  const insensitive = !/\p{Lu}/u.test(typed);
   if (!regex) {
     const needle = insensitive ? query.toLowerCase() : query;
     const has = (text: string) => (insensitive ? text.toLowerCase() : text).includes(needle);
@@ -3732,6 +3883,15 @@ function denied(label: string): ToolExecutionOutcome {
       error: `The user declined "${label}". Do not retry it. Continue without it, or explain what you would need.`,
     }),
   };
+}
+
+/**
+ * A path argument as the workspace routes expect it: no leading `./`, no doubled slash and no
+ * trailing slash. Nothing else changes, so `..`, `.git`, backslashes and absolute paths are still
+ * refused by the routes.
+ */
+function cleanRelPath(value: string): string {
+  return value.trim().replace(/^(?:\.\/+)+/, "").replace(/\/{2,}/g, "/").replace(/\/+$/, "");
 }
 
 export async function executeAgentTool(
@@ -3844,6 +4004,8 @@ async function executeAgentToolInner(
     return failed("Invalid arguments", params ? `${parsedArgs.error} ${params}` : parsedArgs.error);
   }
   const args = parsedArgs.args;
+  const mistyped = coerceTypedArguments(args, toolSchema(call.name));
+  if (mistyped) return failed("Invalid arguments", `${mistyped} ${describeParameters(call.name)}`);
   const missing = (toolSchema(call.name)?.required ?? []).filter((key) => args[key] === undefined || args[key] === null);
   if (missing.length) {
     return failed("Missing arguments", `Missing: ${missing.join(", ")}. ${describeParameters(call.name)}`);
@@ -4131,7 +4293,7 @@ async function executeAgentToolInner(
 
       case "workspace_list_files": {
         const root = workspace();
-        const sub = str("path").trim().replace(/^\.\/+/, "").replace(/\/+$/, "");
+        const sub = cleanRelPath(str("path"));
         const depth = num("depth");
         const listing = await listWorkspaceFiles(root.path, {
           ...(sub && sub !== "." ? { path: sub } : {}),
@@ -4159,7 +4321,7 @@ async function executeAgentToolInner(
       }
 
       case "workspace_read_file": {
-        const rel = str("path").trim();
+        const rel = cleanRelPath(str("path"));
         if (!rel) throw new Error("path is required.");
         const root = workspace();
         const file = await readWorkspaceFile(root.path, rel);
@@ -4203,7 +4365,7 @@ async function executeAgentToolInner(
         if (!query.trim()) throw new Error("query is required.");
         if (query.length > MAX_SEARCH_QUERY_CHARS) throw new Error(`query must be at most ${MAX_SEARCH_QUERY_CHARS} characters.`);
         const maxResults = Math.min(200, Math.max(1, Math.floor(num("maxResults") ?? 40)));
-        const scope = str("path").trim().replace(/^\.\/+/, "").replace(/\/+$/, "");
+        const scope = cleanRelPath(str("path"));
         const root = workspace();
         const deadline = Date.now() + SEARCH_BUDGET_MS;
         const matcher = buildMatcher(query, args.regex === true, deadline);
@@ -4218,8 +4380,16 @@ async function executeAgentToolInner(
           files = [scope];
         }
         const matches: string[] = [];
+        // The matches shown stop at a byte budget, like a file read, so the result stays under the
+        // tool result cap and is always a list. The rest are counted in `more`.
+        let matchBytes = 0;
+        let matchesFull = false;
         let total = 0;
         let searched = 0;
+        // Files in scope that could not be searched. The ones that are too large are named (up to three).
+        let skipped = 0;
+        let tooLarge = 0;
+        const tooLargeNames: string[] = [];
         try {
           for (const [index, file] of files.entries()) {
             if (Date.now() > deadline) { partial = true; break; }
@@ -4229,8 +4399,14 @@ async function executeAgentToolInner(
             let content: string;
             try {
               content = (await readWorkspaceFile(root.path, file)).content;
-            } catch {
-              continue; // Binary, too large, a link, or gone.
+            } catch (error) {
+              // Binary, too large, a link, or gone.
+              skipped++;
+              if (error instanceof WorkspaceError && error.status === 413) {
+                tooLarge++;
+                if (tooLargeNames.length < 3) tooLargeNames.push(file);
+              }
+              continue;
             }
             searched++;
             if (!matcher.test(content)) continue;
@@ -4238,9 +4414,17 @@ async function executeAgentToolInner(
             const lines = redactLines(content).lines.map(displayLine);
             for (const line of matcher.lines(lines)) {
               total++;
-              if (matches.length >= maxResults) continue;
+              if (matches.length >= maxResults || matchesFull) continue;
               const text = lines[line]!.trim();
-              matches.push(`${file}:${line + 1}: ${text.length > SEARCH_LINE_CHARS ? `${headChars(text, SEARCH_LINE_CHARS)}...` : text}`);
+              const match = `${file}:${line + 1}: ${text.length > SEARCH_LINE_CHARS ? `${headChars(text, SEARCH_LINE_CHARS)}...` : text}`;
+              // Counted as it is sent: quotes, backslashes and control characters grow in JSON.
+              const cost = Buffer.byteLength(JSON.stringify(match), "utf8") + 1;
+              if (matches.length && matchBytes + cost > READ_BUDGET_BYTES) {
+                matchesFull = true;
+                continue;
+              }
+              matches.push(match);
+              matchBytes += cost;
             }
           }
         } catch (error) {
@@ -4248,10 +4432,19 @@ async function executeAgentToolInner(
           partial = true;
         }
         const more = total - matches.length;
+        const unreadable = skipped - tooLarge;
+        const notSearched = (count: number) => `${count} file${count === 1 ? " was" : "s were"} not searched because ${count === 1 ? "it is" : "they are"}`;
         const notes = [
           ...(more > 0 ? [`${more} more matches are not shown. Narrow the query or the path.`] : []),
           ...(partial ? ["The search stopped early, so there may be more matches."] : []),
-          ...(!total && !partial ? ["No matches."] : []),
+          // "No matches." is only said when every file in scope was searched.
+          ...(!total && !partial && !skipped ? ["No matches."] : []),
+          ...(!total && !partial && skipped && searched ? [`No matches in the ${searched} file${searched === 1 ? "" : "s"} searched.`] : []),
+          ...(tooLarge
+            ? [`${notSearched(tooLarge)} over 512 KB: ${tooLargeNames.join(", ")}${tooLarge > tooLargeNames.length ? ` and ${tooLarge - tooLargeNames.length} more` : ""}.`]
+            : []),
+          // Images and other non-text files are in most folders, so they are only mentioned when nothing was found.
+          ...(unreadable > 0 && !total ? [`${notSearched(unreadable)} not plain text or could not be read.`] : []),
         ];
         return {
           ok: true,
@@ -4262,13 +4455,14 @@ async function executeAgentToolInner(
             total,
             ...(more > 0 ? { more } : {}),
             filesSearched: searched,
+            ...(skipped ? { skipped } : {}),
             ...(notes.length ? { note: notes.join(" ") } : {}),
           }),
         };
       }
 
       case "workspace_edit_file": {
-        const rel = str("path").trim();
+        const rel = cleanRelPath(str("path"));
         const find = typeof args.find === "string" ? args.find.replace(/\r\n/g, "\n") : "";
         const replace = typeof args.replace === "string" ? args.replace.replace(/\r\n/g, "\n") : null;
         if (!rel) throw new Error("path is required.");
@@ -4319,9 +4513,13 @@ async function executeAgentToolInner(
       }
 
       case "workspace_write_file": {
-        const rel = str("path").trim();
+        const rel = cleanRelPath(str("path"));
         const content = typeof args.content === "string" ? args.content : null;
         if (!rel || content === null) throw new Error("path and content are required.");
+        // "assets/" means a folder. Writing it would leave a file named assets, and nothing could go inside it.
+        if (/\/\s*$/.test(str("path"))) {
+          throw new Error("path names a folder. Give a file path, such as assets/logo.svg. A folder is made when a file is written in it.");
+        }
         const bytes = Buffer.byteLength(content, "utf8");
         // Refuse before asking: the user is never shown a change that could not be written.
         if (bytes > MAX_WORKSPACE_WRITE_BYTES) throw new Error("Workspace files must be at most 512 KB.");
@@ -4374,7 +4572,13 @@ async function executeAgentToolInner(
         const command = str("command").trim();
         if (!command) throw new Error("Command cannot be empty.");
         if (command.length > MAX_COMMAND_CHARS) throw new Error("Command is too long.");
-        assertCommandAllowed(command);
+        try {
+          assertCommandAllowed(command);
+        } catch (error) {
+          // The model gets the whole reason. The activity row shows its first sentence, not a cut one.
+          const reason = error instanceof Error ? error.message : "That command is blocked for safety.";
+          return failed(reason.includes(". ") ? reason.slice(0, reason.indexOf(". ") + 1) : reason, reason);
+        }
         const purpose = cleanPurpose(str("purpose"));
         const timeoutSeconds = Math.min(
           TOOL_COMMAND_MAX_TIMEOUT_S,

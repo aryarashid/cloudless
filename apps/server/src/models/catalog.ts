@@ -1,4 +1,6 @@
+import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type { HardwareProfile, HardwareTier, ModelDefinition, ModelMmprojDefinition, ModelRole } from "@cloudless/shared";
+import { smartBudgetGB } from "../storage/storageBudget.js";
 
 const ROLE_LABELS: Record<ModelRole, string> = {
   fast: "Fast",
@@ -566,15 +568,32 @@ const TIER_ORDER: readonly HardwareTier[] = ["compact", "standard", "performance
 export const DISK_HEADROOM_BYTES = 4 * 1024 ** 3;
 
 /**
+ * Room for what sits beside the models and counts towards the storage limit
+ * too: the engines, chat history and logs. About 0.55 GiB on an Apple silicon
+ * Mac. Kept under 0.88 GiB so the standard trio (11.12 GiB) still fits the
+ * 12 GB minimum limit.
+ */
+export const ENGINE_MARGIN_BYTES = 0.75 * 1024 ** 3;
+
+/**
  * Picks a [fast, balanced, smart] trio for this machine. If the disk is too
  * tight, it falls back to smaller tiers, then to two models, then to one, so
  * setup always has something it can download.
  *
  * Callers that already have models on disk should add those bytes back into
  * `freeDiskGB`, otherwise the pick would shrink after the first downloads.
+ *
+ * With `installedIds` (every installed model, not only recommended ones), the
+ * pick must also pass the storage limit as its models download one after
+ * another. A model that is already installed counts as downloaded, so an
+ * installed pick stays the pick. `budgetGB` is the limit saved in Settings:
+ * 0 for Automatic, UNLIMITED_STORAGE_BUDGET_GB for none. Without
+ * `installedIds`, only the disk is checked.
  */
 export function recommendModelsForHardware(
   profile: HardwareProfile,
+  installedIds?: ReadonlySet<string>,
+  budgetGB = 0,
 ): Array<{ model: ModelDefinition; role: ModelRole }> {
   // Prefer exact bytes; the rounded GB figure can be off by up to 50 MB.
   const freeBytes =
@@ -595,8 +614,30 @@ export function recommendModelsForHardware(
       .filter(({ id }) => CATALOG_BY_ID.get(id)!.minRamGB <= ramGB);
   const toPicks = (slots: readonly Slot[]) =>
     slots.map(({ id, role }) => ({ model: CATALOG_BY_ID.get(id)!, role }));
+  const sizeOf = (id: string) => CATALOG_BY_ID.get(id)!.sizeBytes;
+  // The limit lets a download in while usage plus the download stays under it. The Automatic limit
+  // moves with free space and usage. This follows the same sums through the slots in download order.
+  const limitEnforced = budgetGB !== UNLIMITED_STORAGE_BUDGET_GB;
+  const limitBytes = (free: number, used: number) =>
+    (budgetGB > 0 ? budgetGB : smartBudgetGB(free / 1024 ** 3, used / 1024 ** 3)) * 1024 ** 3;
+  const admitted = (slots: readonly Slot[]) => {
+    // Every installed model counts as usage, as it does for the real limit. `freeBytes` has them added back in.
+    let used = 0;
+    for (const id of installedIds!) used += CATALOG_BY_ID.get(id)?.sizeBytes ?? 0;
+    let free = freeBytes - used;
+    for (const { id } of slots) {
+      if (installedIds!.has(id)) continue;
+      // Engine files add to usage in full but raise the limit by less, and the limit is rounded down.
+      // Counting the margin as usage only keeps the pick inside the limit for any engine size up to it.
+      if (used + ENGINE_MARGIN_BYTES + sizeOf(id) > limitBytes(free, used)) return false;
+      used += sizeOf(id);
+      free -= sizeOf(id);
+    }
+    return true;
+  };
   const fits = (slots: readonly Slot[]) =>
-    slots.reduce((sum, { id }) => sum + CATALOG_BY_ID.get(id)!.sizeBytes, 0) <= budgetBytes;
+    slots.reduce((sum, { id }) => sum + sizeOf(id), 0) <= budgetBytes &&
+    (!installedIds || !limitEnforced || admitted(slots));
 
   for (const count of [3, 2, 1]) {
     for (const tier of tiersDown) {
@@ -737,6 +778,14 @@ export const MLX_MODEL_BLOB_ETAGS: Readonly<Record<string, readonly string[]>> =
   "qwen3.5-35b-a3b": ["0952c2fd5ec5f6163a045003eb0e60465290ac0ebedbe2cecde35dd95abed345", "0aa0ce0658d60ac4a5d609f4eadb0e8e43514176", "2ea84a437d448ff71b08df68fdd949d5cc4ebb64", "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe", "5e7d8deca9240eec828c9a451fbd8a95389a7cc18494f400c330d0717c41f6e1", "5ff346d6f85d566dd3e77105e91ce8dcfef766f0", "7ad6acdf4203f22b7b990e36ccc3a1fe38563d5e", "81a5583c70e7e1e9e0e4741a83bc875b6cfd0ba2", "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4", "a068e2468cff426a9b105006e74e044030a6faf4", "a585dec894e63da457d9440ec6aa7caa16d20860", "b540bac1ef081d7011e32428e0c2da77f00699db2f4f1508da73ee3b8de40551", "cc501b9825be599fdf3b2fb22ab536ab515bb81a", "ddf163fcbaa7fc1ff2e93ee2e3306b1c31c4fe3c7dd46990cd2737d0cc30197f"],
   "nemotron-3.5-lightning-30b": ["12e2ba8a7f0990b7e34ddb25cf4043fe39b105215fe61a0b7dc1447be6b247b3", "21843de40b11f8b1d45760afc0ff0a36ff27aac2", "3231c597ea1b4b28e5a533222996ddc2dc27f53a", "623c34567aebb18582765289fbe23d901c62704d6518d71866e0e58db892b5b7", "9c541daef892060fffb831afb9e20251ff18c492df7bacd0bfee4d8e43124d89", "a095b11193a9d58e2c67c83bc2aff0eedde8f76b77ff8ee4781fe08f6c3f5363", "a41201df53f9d0769947989353b5d02e70491c56", "c55808e0cf33a6b957d34ab57caf4185c4aed49c6ef15c7c69683e7af7e892cc", "d85b0c772f8fe585063847c5f6bf5ec48eb210be", "f3b94f4d971ab6f331c616a456bcb362c320ac94"],
 });
+
+/**
+ * Catalog models whose MLX build the pinned mlx-lm (0.32.2, see `PINNED_MLX_LM_SPEC`) cannot load.
+ * They run on llama.cpp, so the MLX copy is never downloaded only to fail, and a copy already on disk is cleared.
+ * The map entries stay, so removing the model still removes that copy.
+ * Inkling 2 Mini's build has model type `inkling2_loop`, and 0.32.2 has no loader for it.
+ */
+export const MLX_UNLOADABLE_MODEL_IDS: ReadonlySet<string> = new Set(["inkling-2-mini"]);
 
 export function getMlxRepoForModel(modelId: string): string | null {
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_MAP, modelId) ? MLX_MODEL_MAP[modelId]! : null;

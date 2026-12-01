@@ -582,6 +582,7 @@ it("pauses background downloads over HTTP, broadcasts durable bytes, resumes by 
     return Promise.resolve(new Response(body, { status: range ? 206 : 200, headers }));
   });
   const setup = new SetupOrchestrator(hardware, manager, engine.runtime);
+  const started = vi.spyOn(manager, "startDownload");
   const stop = new AbortController();
   let readEvents: Promise<void> | undefined;
   try {
@@ -591,6 +592,8 @@ it("pauses background downloads over HTTP, broadcasts durable bytes, resumes by 
     readEvents = collectServerEvents(response, events, stop.signal);
     await json("/api/setup/start", "POST", {});
     await vi.waitFor(async () => expect(await readFile(part)).toEqual(chunk));
+    // A download setup starts in the background never removes a model to make room.
+    expect(started.mock.calls).toEqual([[next.id, { makeRoom: false }]]);
     const paused = await json("/api/setup/pause", "POST");
     expect(paused).toMatchObject({ backgroundDownloadsPaused: true, backgroundDownloadsActive: false });
     await vi.waitFor(() => {
@@ -911,6 +914,10 @@ describe("v3 HTTP contracts", () => {
   it("validates storage settings atomically and reports actual cleanup", async () => {
     const engine = fakeEngine(dataDir);
     const storage = new StorageManager(paths, hardware, { modelManager: engine.modelManager });
+    // A new limit means a new pick of recommended models, and setup is told about it.
+    const repick = vi.fn();
+    Object.assign(engine.modelManager, { refreshRecommendation: repick });
+    const setupRefresh = vi.spyOn(engine.setup, "refresh");
     await startApi(engine, { storageManager: storage });
     for (const storageBudgetGB of [0, 12.5, 2000]) {
       expect(await json("/api/settings", "PATCH", { storageBudgetGB, autoCleanupEnabled: false }))
@@ -920,12 +927,16 @@ describe("v3 HTTP contracts", () => {
       if (storageBudgetGB) expect(summary.budgetGB).toBe(storageBudgetGB);
       else expect(summary.budgetGB).toBeGreaterThan(0);
     }
+    expect(repick).toHaveBeenCalledTimes(3);
+    expect(setupRefresh).toHaveBeenCalledTimes(3);
     for (const patch of [{ storageBudgetGB: -1 }, { storageBudgetGB: 2001 }, { storageBudgetGB: "12" },
       { storageBudgetGB: 1, autoCleanupEnabled: "false" }]) {
       expect((await request("/api/settings", "PATCH", patch)).status).toBe(400);
     }
     expect(await json("/api/settings")).toMatchObject({ storageBudgetGB: 2000, autoCleanupEnabled: false });
     await json("/api/settings", "PATCH", { autoCleanupEnabled: true });
+    // A refused limit, or a change that is not the limit, leaves the pick alone.
+    expect(repick).toHaveBeenCalledTimes(3);
     const log = join(paths.logsDir, "engine.log.1");
     await writeFile(log, "old log");
     const before = await json("/api/storage");

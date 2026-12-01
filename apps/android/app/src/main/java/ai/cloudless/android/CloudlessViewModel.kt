@@ -363,12 +363,12 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         val systemPrompt = buildSystemPrompt(decision)
 
         activeGenerationId = generationId
-        drafts.clear(cur.activeConversationId)
+        val composerText = composerTextAfterSend(drafts, cur.activeConversationId, convId, cur.composerText, overrideText)
         _state.update {
             it.copy(
                 conversations = nextConvs,
                 activeConversationId = convId,
-                composerText = "",
+                composerText = composerText,
                 isGenerating = true,
                 activeError = null
             )
@@ -493,6 +493,23 @@ internal class DraftBucket {
     fun clear(conversationId: String?) {
         map.remove(key(conversationId))
     }
+}
+
+/**
+ * What the composer holds once a prompt is on its way. It is cleared only when its own text was
+ * sent. Text typed before Regenerate or a starter prompt stays, filed under the chat it is now in.
+ */
+internal fun composerTextAfterSend(
+    drafts: DraftBucket,
+    previousConversationId: String?,
+    conversationId: String,
+    composerText: String,
+    overrideText: String?
+): String {
+    val kept = if (overrideText == null) "" else composerText
+    drafts.clear(previousConversationId)
+    drafts.save(conversationId, kept)
+    return kept
 }
 
 internal fun ramGbFromBytes(bytes: Long): Int = ceil(bytes / 1_073_741_824.0).toInt()

@@ -96,6 +96,204 @@ describe("parseUnifiedDiff", () => {
     expect(files[0]).toMatchObject({ path: "x.txt", additions: 1, deletions: 1 });
     expect(parseUnifiedDiff("")).toEqual([]);
   });
+
+  const marks = (file: ReturnType<typeof parseUnifiedDiff>[number] | undefined) =>
+    file?.hunks.flatMap((hunk) => hunk.lines.map((line) => `${line.kind[0]}${line.text}`));
+
+  it("keeps a removed line that starts with two dashes, such as an SQL comment", () => {
+    const files = parseUnifiedDiff(
+      [
+        "--- a/db/schema.sql",
+        "+++ b/db/schema.sql",
+        "@@ -1,5 +1,5 @@",
+        " CREATE TABLE users (",
+        "   id INTEGER PRIMARY KEY,",
+        "--- legacy column, remove later",
+        "+-- kept for the importer",
+        "-  age INTEGER",
+        "+  age INTEGER NOT NULL",
+        " );",
+      ].join("\n"),
+    );
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ path: "db/schema.sql", status: "modified", additions: 2, deletions: 2 });
+    expect(files[0]?.hunks).toHaveLength(1);
+    expect(marks(files[0])).toEqual([
+      "cCREATE TABLE users (",
+      "c  id INTEGER PRIMARY KEY,",
+      "d-- legacy column, remove later",
+      "a-- kept for the importer",
+      "d  age INTEGER",
+      "a  age INTEGER NOT NULL",
+      "c);",
+    ]);
+    expect(files[0]?.hunks[0]?.lines[2]).toMatchObject({ kind: "del", oldNumber: 3, newNumber: null });
+    expect(files[0]?.hunks[0]?.lines.at(-1)).toMatchObject({ kind: "context", oldNumber: 5, newNumber: 5 });
+  });
+
+  it("keeps an added line that starts with two plus signs", () => {
+    const files = parseUnifiedDiff(
+      [
+        "diff --git a/src/loop.c b/src/loop.c",
+        "index 1111111..2222222 100644",
+        "--- a/src/loop.c",
+        "+++ b/src/loop.c",
+        "@@ -1,3 +1,4 @@",
+        " while (i < n) {",
+        "+++ i;",
+        "--- n;",
+        "+++ total;",
+        " }",
+      ].join("\n"),
+    );
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ path: "src/loop.c", status: "modified", additions: 2, deletions: 1 });
+    expect(marks(files[0])).toEqual(["cwhile (i < n) {", "a++ i;", "d-- n;", "a++ total;", "c}"]);
+  });
+
+  it("reads hunk headers that leave out a count of one", () => {
+    const files = parseUnifiedDiff("--- a/sig.txt\n+++ b/sig.txt\n@@ -1 +1 @@\n--- \n+++ \n");
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ path: "sig.txt", additions: 1, deletions: 1 });
+    expect(marks(files[0])).toEqual(["d-- ", "a++ "]);
+
+    const grown = parseUnifiedDiff("--- a/list.md\n+++ b/list.md\n@@ -2 +2,2 @@\n--- old\n+++ new\n+++ newer\n");
+    expect(grown).toHaveLength(1);
+    expect(grown[0]).toMatchObject({ path: "list.md", additions: 2, deletions: 1 });
+    expect(marks(grown[0])).toEqual(["d-- old", "a++ new", "a++ newer"]);
+  });
+
+  it("still starts the next file of a bare patch after a hunk with such lines", () => {
+    const files = parseUnifiedDiff(
+      [
+        "--- a/one.lua",
+        "+++ b/one.lua",
+        "@@ -1,2 +1,2 @@",
+        " local x = 1",
+        "--- old note",
+        "\\ No newline at end of file",
+        "+-- new note",
+        "\\ No newline at end of file",
+        "--- a/two.lua",
+        "+++ b/two.lua",
+        "@@ -4,2 +4,3 @@",
+        " return x",
+        "+++ y",
+        "--- done",
+        "+-- finished",
+        "--- /dev/null",
+        "+++ b/three.lua",
+        "@@ -0,0 +1 @@",
+        "+-- new file",
+      ].join("\n"),
+    );
+    expect(files.map((file) => [file.path, file.status, file.additions, file.deletions])).toEqual([
+      ["one.lua", "modified", 1, 1],
+      ["two.lua", "modified", 2, 1],
+      ["three.lua", "added", 1, 0],
+    ]);
+    expect(marks(files[0])).toEqual(["clocal x = 1", "d-- old note", "a-- new note"]);
+    expect(marks(files[1])).toEqual(["creturn x", "a++ y", "d-- done", "a-- finished"]);
+    expect(files[1]?.hunks[0]?.lines.at(-1)).toMatchObject({ kind: "add", newNumber: 6 });
+  });
+
+  it("still ends a hunk in the right place when a blank unchanged line lost its leading space", () => {
+    const files = parseUnifiedDiff(
+      [
+        "--- a/one.sql",
+        "+++ b/one.sql",
+        "@@ -1,3 +1,3 @@",
+        " SELECT 1;",
+        "",
+        "--- old",
+        "+-- new",
+        "--- a/two.sql",
+        "+++ b/two.sql",
+        "@@ -1 +1 @@",
+        "--- before",
+        "+-- after",
+      ].join("\n"),
+    );
+    expect(files.map((file) => [file.path, file.hunks.length, file.additions, file.deletions])).toEqual([
+      ["one.sql", 1, 1, 1],
+      ["two.sql", 1, 1, 1],
+    ]);
+    expect(marks(files[0])).toEqual(["cSELECT 1;", "d-- old", "a-- new"]);
+    expect(marks(files[1])).toEqual(["d-- before", "a-- after"]);
+  });
+
+  it("keeps such lines in every hunk and file of what Git prints", () => {
+    const files = parseUnifiedDiff(
+      [
+        "diff --git a/a.sql b/a.sql",
+        "index 1111111..2222222 100644",
+        "--- a/a.sql",
+        "+++ b/a.sql",
+        "@@ -1,2 +1 @@",
+        "--- drop me",
+        " SELECT 1;",
+        "@@ -10,2 +9,2 @@ SELECT 2;",
+        " SELECT 3;",
+        "--- and me",
+        "+-- kept",
+        "diff --git a/b.sql b/b.sql",
+        "index 3333333..4444444 100644",
+        "--- a/b.sql",
+        "+++ b/b.sql",
+        "@@ -1 +1 @@",
+        "--- before",
+        "+-- after",
+      ].join("\n"),
+    );
+    expect(files.map((file) => [file.path, file.hunks.length, file.additions, file.deletions])).toEqual([
+      ["a.sql", 2, 1, 2],
+      ["b.sql", 1, 1, 1],
+    ]);
+    expect(marks(files[0])).toEqual(["d-- drop me", "cSELECT 1;", "cSELECT 3;", "d-- and me", "a-- kept"]);
+    expect(marks(files[1])).toEqual(["d-- before", "a-- after"]);
+  });
+
+  it("reads back every line of a change whose lines look like parts of a diff", () => {
+    const awkward = [
+      "-- note",
+      "++ i;",
+      "--- a/x.txt",
+      "+++ b/x.txt",
+      "--- /dev/null",
+      "@@ -1,2 +1,2 @@",
+      "diff --git a/x.txt b/x.txt",
+      "\\ No newline at end of file",
+      "new file mode 100644",
+      "",
+      "plain",
+    ];
+    const before = Array.from({ length: 80 }, (_v, i) => `${awkward[i % awkward.length]}${i % 3 === 0 ? "" : ` ${i}`}`);
+    const after = before
+      .filter((_v, i) => i % 7 !== 0)
+      .map((line, i) => (i % 5 === 0 ? `${awkward[(i + 3) % awkward.length]}` : line));
+    after.splice(30, 0, "++ added", "-- added", "--- a/added", "+++ b/added");
+    const written = diffVersions("x.txt", before.join("\n"), after.join("\n"));
+    const sign = { add: "+", del: "-", context: " " } as const;
+    const patch = [
+      "--- a/x.txt",
+      "+++ b/x.txt",
+      ...written.hunks.flatMap((hunk) => [hunk.header, ...hunk.lines.map((line) => `${sign[line.kind]}${line.text}`)]),
+    ].join("\n");
+
+    expect(written.deletions).toBeGreaterThan(10);
+    expect(written.additions).toBeGreaterThan(10);
+    expect(parseUnifiedDiff(patch)).toEqual([written]);
+    expect(parseUnifiedDiff(`${patch}\n`)).toEqual([written]);
+  });
+
+  it("still notes a diff that was cut off part-way through a hunk", () => {
+    const files = parseUnifiedDiff(
+      "--- a/x.sql\n+++ b/x.sql\n@@ -1,6 +1,6 @@\n SELECT 1;\n--- gone\n\n[Diff truncated at 200 KB]\n",
+    );
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatchObject({ path: "x.sql", deletions: 1, note: "The remaining changes were too long to show." });
+    expect(marks(files[0])).toEqual(["cSELECT 1;", "d-- gone"]);
+  });
 });
 
 describe("changeSummary", () => {

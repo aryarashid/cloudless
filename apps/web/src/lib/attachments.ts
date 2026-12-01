@@ -68,6 +68,38 @@ function looksBinary(text: string): boolean {
   return unreadable > Math.max(8, sample.length * 0.02);
 }
 
+/**
+ * Bytes that are not UTF-8 but read as Western text saved the old way (Windows-1252), such as a CSV
+ * from Excel on Windows: no control bytes, mostly plain letters, and accented letters that stand
+ * alone among them. Binary data, damaged UTF-8 and text in other old encodings (Cyrillic, Greek,
+ * Chinese, Japanese) do not pass, and are judged as they always were.
+ */
+function looksWindows1252(bytes: Uint8Array): boolean {
+  let plain = 0;
+  let high = 0;
+  let single = 0;
+  let joined = 0;
+  let run = 0;
+  for (let index = 0; index <= bytes.length; index += 1) {
+    // One step past the end, a plain byte closes the last run.
+    const byte = bytes[index] ?? 0x20;
+    if (byte >= 0x80) {
+      // The five bytes Windows-1252 gives no character to.
+      if (byte === 0x81 || byte === 0x8d || byte === 0x8f || byte === 0x90 || byte === 0x9d) return false;
+      high += 1;
+      run += 1;
+      continue;
+    }
+    // Control bytes other than tab, line feed, form feed and carriage return.
+    if (byte === 0x7f || (byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0c && byte !== 0x0d)) return false;
+    if ((byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a)) plain += 1;
+    if (run === 1) single += 1;
+    else if (run > 1) joined += 1;
+    run = 0;
+  }
+  return single > joined && plain >= high * 2;
+}
+
 // ─────────────────────────────── Images and documents ───────────────────────────────
 
 type ImageMime = "image/png" | "image/jpeg" | "image/webp";
@@ -223,6 +255,9 @@ async function downscaleOversizedImage(file: Blob): Promise<{ bytes: Uint8Array;
     canvas.height = height;
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;
+    // A JPEG cannot be see-through. Left unpainted, those areas would come out black.
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, width, height);
     ctx.drawImage(bitmap, 0, 0, width, height);
     for (const quality of [0.86, 0.72]) {
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
@@ -507,7 +542,14 @@ export async function readAttachments(
     }
     let content: string;
     try {
-      content = await file.text();
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      try {
+        content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        // Not UTF-8. Western text from an older Windows program is read as what it is. Anything
+        // else is read as UTF-8 all the same, so a binary file is still caught below.
+        content = new TextDecoder(looksWindows1252(bytes) ? "windows-1252" : "utf-8").decode(bytes);
+      }
     } catch {
       problems.add(`“${file.name}” couldn't be opened.`);
       continue;

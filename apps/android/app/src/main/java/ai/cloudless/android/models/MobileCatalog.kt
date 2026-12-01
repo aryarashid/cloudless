@@ -2,6 +2,7 @@ package ai.cloudless.android.models
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.Normalizer
 import java.util.UUID
 import java.util.Locale
 
@@ -162,31 +163,94 @@ object PromptRouter {
         "prove", "proof", "algorithm", "complexity", "debug", "refactor", "architecture",
         "derive", "calculate", "equation", "integral", "probability", "step by step",
         "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
-        "typescript", "swift", "kotlin", "python", "rust", "c++", "bug", "error", "fix"
+        "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix",
+        "swiftui", "mysql", "postgresql", "sqlite",
+        "nosql", "regexp", "debugger", "buggy", "bugfix",
+        "hotfix", "fixme", "fixup", "sqlalchemy", "psql", "swiftdata", "rustc", "pythonic",
+        "proven", "disprove", "analyzer", "analyser", "algorithmic", "recalculate",
+        "rustup", "rustfmt", "kotlinx", "mysqli", "mysqldump", "mssql", "xdebug", "pythonpath",
+        "ipython", "micropython", "cpython", "swiftlint"
     )
     private val chartVerbs = listOf(
         "plot", "chart", "graph", "visualize", "visualise", "bar chart",
-        "line chart", "donut chart", "area chart", "kpi"
+        "line chart", "donut chart", "area chart", "kpi", "scatterplot", "boxplot",
+        "barchart", "linechart", "piechart", "subplot", "ggplot",
+        "graphique", "graphe", "barplot", "lineplot"
     )
     private val proseOverrides = listOf(
         "thank-you note", "thank you note", "email", "letter", "poem",
         "what is a ", "explain what a ", "define "
     )
-    private val arithmeticRegex = Regex("""\d+\s*[\*\+\-\/\^×÷]\s*\d+""")
+
+    /**
+     * A sum such as "17 * 23" or "x² + 3". A number is a run of digits of any script, superscripts,
+     * subscripts or fractions. The classes are spelled out because \d and \s mean different things
+     * on the test JVM, on an Android phone and on iPhone.
+     */
+    private val arithmeticRegex =
+        Regex("""[\p{Nd}\p{No}]+[\s\p{Z}\u0085]*[*+\-/^×÷][\s\p{Z}\u0085]*[\p{Nd}\p{No}]+""")
+
+    /**
+     * The characters stripped from both ends of a prompt, the same list as on iPhone. Kotlin's own
+     * trim() keeps U+0085 and U+200B and Swift's keeps U+001C to U+001F, so a prompt right at a
+     * length limit took a different route on each phone.
+     */
+    private fun isEndSpace(c: Char): Boolean =
+        c in '\u0009'..'\u000D' || c in '\u001C'..'\u0020' || c == '\u0085' || c == '\u00A0' ||
+            c == '\u1680' || c in '\u2000'..'\u200B' || c == '\u2028' || c == '\u2029' ||
+            c == '\u202F' || c == '\u205F' || c == '\u3000'
+
+    /**
+     * Matches a hint only as a whole word or phrase, with a common ending such as "s", "ed" or "ing".
+     * A plain substring test read "paragraph" as "graph" and "trust" as "rust".
+     * A letter of the Latin script on either side blocks a match, accented letters included, so
+     * the Turkish "bugün" is not "bug" and the French "fixé" is not "fix".
+     * A digit or text in another script does not block one, so "python3" and a hint beside Chinese text still count.
+     * The text is lowercased and put in NFC form before it is matched, so an accent typed as its own
+     * mark is read as part of its letter.
+     * A hint that ends in "e" drops it before "ing", so "prove" also matches as "proving".
+     */
+    private fun wholeWordRegex(hints: List<String>): Regex {
+        val withoutE = hints.filter { it.endsWith("e") }.map { it.dropLast(1) + "ing" }
+        return Regex(
+            """(?<!\p{script=Latin})(?:""" + (hints + withoutE).joinToString("|") { Regex.escape(it) } +
+                """)(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?!\p{script=Latin})"""
+        )
+    }
+
+    private val chartRegex = wholeWordRegex(chartVerbs)
+    private val reasoningRegex = wholeWordRegex(reasoningHints)
+
+    /**
+     * An error name such as "TypeError", "OSError" or "errorMessage" holds "error" inside a longer
+     * word, so it is read from the text as typed. The capital letter inside the name keeps "terror" out.
+     */
+    private val errorNameRegex = Regex("""[A-Za-z]Errors?(?![a-z])|(?<![A-Za-z])[Ee]rror(?=[A-Z])""")
+
+    /**
+     * The same names typed all in one case, such as "keyerror" or "TYPEERROR", read from the lowered
+     * text: a whole Latin word that ends in "error" or "errors" and is not "terror" or "terrors".
+     */
+    private val oneCaseErrorNameRegex =
+        Regex("""(?<!\p{script=Latin})(?!terrors?(?!\p{script=Latin}))[a-z]+errors?(?!\p{script=Latin})""")
 
     fun classify(prompt: String): PromptRouteDecision {
-        val trimmed = prompt.trim()
-        val lower = trimmed.lowercase()
+        val trimmed = prompt.trim(::isEndSpace)
+        // Hints are matched against this form. The length limits count the text as typed.
+        val lower = Normalizer.normalize(trimmed.lowercase(), Normalizer.Form.NFC)
 
         val hasProseOverride = proseOverrides.any { lower.contains(it) }
-        val wantsChart = !hasProseOverride && chartVerbs.any { lower.contains(it) }
+        val wantsChart = !hasProseOverride && chartRegex.containsMatchIn(lower)
         if (wantsChart) {
             return PromptRouteDecision(ModelRole.BALANCED, false, true, "Structured chart")
         }
 
         val hasCodeFence = trimmed.contains("```")
-        val hasReasoningCue = reasoningHints.any { lower.contains(it) }
-        val hasArithmetic = arithmeticRegex.containsMatchIn(lower)
+        // "c++" ends in punctuation, so a word boundary cannot follow it.
+        val hasReasoningCue = reasoningRegex.containsMatchIn(lower) || lower.contains("c++") ||
+            errorNameRegex.containsMatchIn(trimmed) || oneCaseErrorNameRegex.containsMatchIn(lower)
+        // A prompt over the length limit is deep whatever it holds, and the sum check is slow on a long run of digits.
+        val hasArithmetic = trimmed.length <= 420 && arithmeticRegex.containsMatchIn(lower)
         if (hasCodeFence || hasReasoningCue || hasArithmetic || trimmed.length > 420) {
             return PromptRouteDecision(ModelRole.SMART, true, false, "Deep reasoning")
         }
@@ -264,7 +328,8 @@ data class Conversation(
 data class CloudlessChartSeries(val name: String, val values: List<Double>) {
     fun tableValue(index: Int): String {
         val value = values.getOrNull(index)?.takeIf { it.isFinite() } ?: return "–"
-        return value.toString().removeSuffix(".0")
+        // Double.toString switches to exponent form at 1e7 and below 1e-3, so go through a plain decimal.
+        return java.math.BigDecimal(value.toString()).stripTrailingZeros().toPlainString()
     }
 }
 
@@ -286,6 +351,13 @@ sealed class MessageSegment {
     data class Chart(val spec: CloudlessChartSpec) : MessageSegment()
     data object ChartBuilding : MessageSegment()
 }
+
+/**
+ * The text stored under [key], or [fallback] when the key is missing or holds a JSON null.
+ * Android's optString turns a JSON null into the word "null", which would then show on screen.
+ */
+internal fun JSONObject.textOr(key: String, fallback: String = ""): String =
+    if (isNull(key)) fallback else optString(key, fallback)
 
 object CloudlessChartParser {
     private val trailingCommaRegex = Regex(""",\s*([}\]])""")
@@ -325,32 +397,69 @@ object CloudlessChartParser {
         return out
     }
 
+    /**
+     * Straightens curly quotes that stand in for JSON quotes. Curly quotes inside a properly
+     * quoted string are text, such as a title, and changing them would break valid JSON.
+     */
+    private fun straightenQuoteDelimiters(raw: String): String {
+        val out = StringBuilder(raw.length)
+        var inString = false
+        var escaped = false
+        for (c in raw) {
+            if (inString) {
+                if (escaped) escaped = false
+                else if (c == '\\') escaped = true
+                else if (c == '"') inString = false
+                out.append(c)
+            } else when (c) {
+                '"' -> { inString = true; out.append(c) }
+                '\u201C', '\u201D' -> out.append('"')
+                '\u2018', '\u2019' -> out.append('\'')
+                else -> out.append(c)
+            }
+        }
+        return out.toString()
+    }
+
+    /** Straightens every curly quote. This also mends a string that opens straight and closes curly. */
+    private fun straightenAllQuotes(raw: String): String = raw
+        .replace('“', '"')
+        .replace('”', '"')
+        .replace('‘', '\'')
+        .replace('’', '\'')
+
     fun parseSpec(raw: String): CloudlessChartSpec? {
-        val cleaned = raw
-            .replace('\u201C', '"')
-            .replace('\u201D', '"')
-            .replace('\u2018', '\'')
-            .replace('\u2019', '\'')
+        // Keep curly quotes that are text first. Straighten them all only when that does not read.
+        val careful = straightenQuoteDelimiters(raw)
+        return decodeSpec(careful) ?: straightenAllQuotes(raw).takeIf { it != careful }?.let { decodeSpec(it) }
+    }
+
+    private fun decodeSpec(text: String): CloudlessChartSpec? {
+        val cleaned = text
             .replace(trailingCommaRegex, "$1")
             .trim()
+        return runCatching { JSONObject(cleaned) }.getOrNull()?.let { specFromJson(it) }
+    }
+
+    /** Builds the chart from parsed JSON. A field the model set to null counts as left out. */
+    internal fun specFromJson(obj: JSONObject): CloudlessChartSpec? {
         return runCatching {
-            val obj = JSONObject(cleaned)
-            val type = obj.optString("type", "line")
-            val title = obj.optString("title", "").ifBlank { return null }
-            val subtitle = obj.optString("subtitle", "").ifBlank { null }
-            val unit = obj.optString("unit", "").ifBlank { null }
-            val takeaway = obj.optString("takeaway", "").ifBlank { null }
+            val declaredType = if (obj.isNull("type")) null else obj.optString("type")
+            val title = obj.textOr("title").ifBlank { return null }
+            val subtitle = obj.textOr("subtitle").ifBlank { null }
+            val unit = obj.textOr("unit").ifBlank { null }
+            val takeaway = obj.textOr("takeaway").ifBlank { null }
 
             val labels = mutableListOf<String>()
             obj.optJSONArray("labels")?.let { arr ->
-                for (i in 0 until arr.length()) labels.add(arr.optString(i))
+                for (i in 0 until arr.length()) labels.add(if (arr.isNull(i)) "" else arr.optString(i))
             }
 
             val series = mutableListOf<CloudlessChartSeries>()
             obj.optJSONArray("series")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
-                    val name = item.optString("name", "Series ${i + 1}")
+                    val name = item.textOr("name", "Series ${i + 1}")
                     val vals = mutableListOf<Double>()
                     item.optJSONArray("values")?.let { vArr ->
                         for (j in 0 until vArr.length()) {
@@ -369,12 +478,20 @@ object CloudlessChartParser {
                     val item = arr.optJSONObject(i) ?: continue
                     metrics.add(
                         CloudlessChartMetric(
-                            label = item.optString("label", ""),
-                            value = item.optString("value", ""),
-                            delta = item.optString("delta", "").ifBlank { null }
+                            label = item.textOr("label"),
+                            value = item.textOr("value"),
+                            delta = item.textOr("delta").ifBlank { null }
                         )
                     )
                 }
+            }
+
+            // With no type, the content says what to draw. Nothing to draw is not a chart,
+            // so the block stays as JSON the person can read.
+            val type = declaredType ?: when {
+                series.any { it.values.isNotEmpty() } -> "line"
+                metrics.isNotEmpty() -> "kpi"
+                else -> return null
             }
 
             CloudlessChartSpec(type, title, subtitle, unit, labels, series, metrics, takeaway)
