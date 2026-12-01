@@ -55,8 +55,8 @@ import {
 } from "~/lib/artifacts";
 import {
   askAgainRequest,
+  editedQuestionWasImage,
   forgetConversation,
-  isImageReply,
   isStreaming,
   loadConversation,
   primeConversation,
@@ -367,10 +367,8 @@ export function App() {
       editMessageId: message.id,
       // The server replaces the message whole, so its files go along again.
       attachments: message.attachments ?? undefined,
-      mode:
-        imageAvailable && isImageReply(session.messages[session.messages.indexOf(message) + 1])
-          ? "image"
-          : undefined,
+      // No expected run id goes with an edit: the server takes one only with a regenerate.
+      mode: imageAvailable && editedQuestionWasImage(session, message) ? "image" : undefined,
       surfaceHints: surfaceHints(bench),
       hooks: sendHooks(),
     });

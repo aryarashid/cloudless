@@ -459,6 +459,20 @@ export function canRetryImageRun(session: Pick<ChatSession, "orphanRun" | "messa
 export const isImageReply = (message: ChatMessage | undefined): boolean =>
   message?.role === "assistant" && (message.images?.length ?? 0) > 0 && !message.content.trim() && !message.aborted;
 
+/**
+ * Whether an edited question is painted again. The reply under it says so when there is one. A picture
+ * that failed or was cut off before it was saved leaves no reply, so the latest turn says what it was.
+ */
+export function editedQuestionWasImage(
+  session: Pick<ChatSession, "messages" | "orphanRun" | "failedImage">,
+  question: ChatMessage,
+): boolean {
+  const index = session.messages.findIndex((message) => message.id === question.id);
+  if (index === -1) return false;
+  if (isImageReply(session.messages[index + 1])) return true;
+  return index === session.messages.length - 1 && (canRetryImageRun(session) || session.failedImage === question.id);
+}
+
 /** What asking the last question again sends: its text, and how to send it. */
 export interface AskAgainRequest {
   content: string;

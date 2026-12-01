@@ -7,6 +7,7 @@ import {
   askAgainRequest,
   canRetryImageRun,
   dismissError,
+  editedQuestionWasImage,
   failureReason,
   forgetConversation,
   isImageReply,
@@ -857,6 +858,36 @@ it("paints again after a reload when the turn that failed was a picture request"
   });
   // Without a picture engine it cannot paint, so it asks in words.
   expect(askAgainRequest(session(), false)?.options.mode).toBeUndefined();
+});
+
+it("paints an edited question again when its picture failed or was cut off before it was saved", async () => {
+  // Failed before the chat was opened: no reply sits under the question, so the run says what it was.
+  serveHistory([msg("u1", "user", "a red fox in snow")], { runs: [failedEarly({ kind: "image" })] });
+  await loadConversation(id);
+  await settle();
+  const question = session().messages.at(-1)!;
+  expect(editedQuestionWasImage(session(), question)).toBe(true);
+
+  // Cut off when the window closed.
+  const cutOffPicture = run({ id: "r1", messageId: null, status: "interrupted", surface: "chat", rounds: 0, kind: "image" });
+  expect(editedQuestionWasImage({ ...session(), orphanRun: cutOffPicture }, question)).toBe(true);
+  // Failed in this window, where the banner holds the failure and no run is kept.
+  expect(editedQuestionWasImage({ ...session(), orphanRun: null, failedImage: "u1" }, question)).toBe(true);
+
+  // A text turn that failed or was cut off is still asked in words.
+  expect(editedQuestionWasImage({ ...session(), orphanRun: { ...cutOffPicture, kind: undefined } }, question)).toBe(false);
+  expect(editedQuestionWasImage({ ...session(), orphanRun: null }, question)).toBe(false);
+  // An earlier question is told by the reply under it, not by the latest run.
+  const earlier = msg("u0", "user", "What is a fox?");
+  const withEarlier = { ...session(), messages: [earlier, msg("a0", "assistant", "A small wild dog."), question] };
+  expect(editedQuestionWasImage(withEarlier, earlier)).toBe(false);
+  expect(editedQuestionWasImage({ ...withEarlier, orphanRun: null, failedImage: "u1" }, earlier)).toBe(false);
+  // A picture reply under the question still means paint again, and a cut-off one still means words.
+  const painted = { ...session(), orphanRun: null, messages: [question, pictureOnly("a1", false)] };
+  expect(editedQuestionWasImage(painted, question)).toBe(true);
+  expect(editedQuestionWasImage({ ...painted, messages: [question, pictureOnly("a1", true)] }, question)).toBe(false);
+  // A question that is not in the chat is never a picture.
+  expect(editedQuestionWasImage(session(), msg("gone", "user"))).toBe(false);
 });
 
 it("takes the failed note away once Try again starts a new turn", async () => {
