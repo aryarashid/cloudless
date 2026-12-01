@@ -958,6 +958,21 @@ describe("workspace editing tools", () => {
     expect(readFileSync(file, "utf8")).toBe(expected);
   });
 
+  it.each([
+    ["the find ends on a blank line as a read prints it", "a\nb\n\nc\n", "2| b\n3| ", "2| b2", "a\nb2\nc\n"],
+    ["the find ends on a trimmed blank line", "foo\n\nnext\n", "1| foo\n2|", "1| bar", "bar\nnext\n"],
+    ["two new lines for a find that ends on a blank line", "foo\n\nnext\n", "1| foo\n2| ", "1| bar\n2| baz", "bar\nbaz\nnext\n"],
+    ["the replacement ends on a numbered blank line", "foo\nnext\n", "1| foo\n", "1| bar\n2| ", "bar\n\nnext\n"],
+  ])("adds or drops no blank line when a numbered find or replacement ends on one: %s", async (_name, before, find, replace, expected) => {
+    const dir = makeTmpDir();
+    const file = path.join(dir, "n.txt");
+    writeFileSync(file, before);
+    const ctx = contextFor(dir);
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace });
+    expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
+  });
+
   it("refuses to write a file where the path names a folder", async () => {
     const dir = makeTmpDir();
     const ctx = contextFor(dir);

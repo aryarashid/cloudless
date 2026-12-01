@@ -3658,7 +3658,8 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
     const prefix = findInput.split("\n").every((line) => !line || READ_LINE_PREFIX.test(line)) ? READ_LINE_PREFIX : LINE_NUMBER_PREFIX;
     let strippedReplace = replaceInput.split("\n").map((line) => line.replace(prefix, "")).join("\n");
     // A numbered find is whole lines. One that ends in a newline takes the line break with it, so put it back.
-    if (strippedFind.endsWith("\n") && replaceInput && !strippedReplace.endsWith("\n")) strippedReplace += "\n";
+    // Test the text as sent: a numbered blank last line strips to nothing and leaves a newline that only looks final.
+    if (findInput.endsWith("\n") && replaceInput && !replaceInput.endsWith("\n")) strippedReplace += "\n";
     matches = exactMatches(strippedFind, strippedReplace);
     if (!matches.length) matches = looseMatches(strippedFind, strippedReplace);
   }
