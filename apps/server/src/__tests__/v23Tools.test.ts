@@ -1480,6 +1480,12 @@ describe("lenient tool arguments", () => {
     // An empty value means the field was left out, as before.
     const blank = await runTool(ctx, "workspace_read_file", { path: "a.txt", startLine: "", maxLines: " " });
     expect(blank.json).toMatchObject({ ok: true, startLine: 1, endLine: 2 });
+    // So does a null, or the word a model writes for one.
+    const nothing = await runTool(ctx, "workspace_read_file", { path: "a.txt", startLine: null, maxLines: "None" });
+    expect(nothing.json).toMatchObject({ ok: true, startLine: 1, endLine: 2 });
+    const unset = await runTool(ctx, "workspace_edit_file", { path: "a.txt", find: "x\nx", replace: "y", replaceAll: "null" });
+    expect(unset.json.error).toBeUndefined();
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("y\n");
   });
 
   it("does not describe a tool that is not available here", async () => {

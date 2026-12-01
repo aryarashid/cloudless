@@ -2194,7 +2194,7 @@ function toolSchema(name: string): ToolSchemaSummary | null {
 /**
  * Local models often send a number or a boolean as text ("120", "true"). Where the tool's own
  * schema types a property as integer, number or boolean, such text becomes the value it spells,
- * and blank text counts as left out. A property typed string is never touched. Returns an error
+ * and blank text or "null" counts as left out. A property typed string is never touched. Returns an error
  * naming the first field whose text cannot be read that way (never the text itself), or null.
  */
 function coerceTypedArguments(args: Record<string, unknown>, schema: ToolSchemaSummary | null): string | null {
@@ -2203,7 +2203,8 @@ function coerceTypedArguments(args: Record<string, unknown>, schema: ToolSchemaS
     const type = property.type;
     if (typeof value !== "string" || (type !== "integer" && type !== "number" && type !== "boolean")) continue;
     const text = value.trim();
-    if (!text) {
+    // Blank, or the word a model writes when it means "no value".
+    if (!text || /^(null|none|undefined)$/i.test(text)) {
       delete args[key];
     } else if (type === "boolean") {
       const lower = text.toLowerCase();
