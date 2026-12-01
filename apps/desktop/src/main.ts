@@ -12,6 +12,7 @@ import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless
 import { externalUrl } from "./externalUrl";
 import { createKeepAwake } from "./keepAwake";
 import { startPreviewBridge } from "./previewBridge";
+import { serverPortEnv } from "./serverPort";
 
 // Keeps the computer from sleeping while a reply works. The screen may still turn off.
 const keepAwake = createKeepAwake({
@@ -330,7 +331,7 @@ async function loadBundledServer(): Promise<string> {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ELECTRON_RUN_AS_NODE: "1",
-    CLOUDLESS_PORT: "0",
+    ...serverPortEnv(),
     CLOUDLESS_PARENT_PIPE: "1",
     CLOUDLESS_PREVIEW_BRIDGE_URL: preview.url,
     CLOUDLESS_PREVIEW_BRIDGE_TOKEN: preview.token,
