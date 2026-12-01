@@ -12,6 +12,7 @@ import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless
 import { externalUrl } from "./externalUrl";
 import { createKeepAwake } from "./keepAwake";
 import { startPreviewBridge } from "./previewBridge";
+import { createOutputTail, describeServerExit } from "./serverFailure";
 import { serverPortEnv } from "./serverPort";
 
 // Keeps the computer from sleeping while a reply works. The screen may still turn off.
@@ -354,7 +355,11 @@ async function loadBundledServer(): Promise<string> {
     const lines = createInterface({ input: child.stdout });
     let ready = false;
     const timeout = setTimeout(() => reject(new Error("The local server did not start within 30 seconds.")), 30_000);
-    child.stderr.on("data", (data: Buffer) => process.stderr.write(data));
+    const errorOutput = createOutputTail();
+    child.stderr.on("data", (data: Buffer) => {
+      errorOutput.push(data);
+      process.stderr.write(data);
+    });
     lines.on("line", (line) => {
       if (!ready && line.startsWith(prefix)) {
         const url = line.slice(prefix.length).trim();
@@ -378,9 +383,12 @@ async function loadBundledServer(): Promise<string> {
       clearTimeout(timeout);
       lines.close();
       if (serverChild === child) serverChild = undefined;
-      const error = new Error(`The local server exited (${signal ?? code ?? "unknown status"}).`);
+      const failure = describeServerExit({
+        wasReady: ready, code, signal, output: errorOutput.text(), secrets: [apiToken, preview.token],
+      });
+      const error = new Error(failure.message);
       if (!ready) reject(error);
-      else if (!shutdown && !mayQuit) void fatal(error);
+      else if (!shutdown && !mayQuit) void fatal(error, failure.title);
     });
   });
 }
@@ -669,10 +677,10 @@ async function showWindow(): Promise<BrowserWindow> {
   return target;
 }
 
-async function fatal(error: unknown): Promise<void> {
+async function fatal(error: unknown, title = "Cloudless could not start"): Promise<void> {
   const message = error instanceof Error ? error.message : "The local server failed to start.";
   console.error("Cloudless:", message);
-  if (!shutdown) dialog.showErrorBox("Cloudless could not start", message);
+  if (!shutdown) dialog.showErrorBox(title, message);
   app.quit();
 }
 
