@@ -81,9 +81,9 @@ export function askShell(
       settled = true;
       resolve(result);
     };
-    // Stops the shell and whatever shares its group. zsh keeps a command from a startup file in
-    // the shell's group, so it stops too. bash gives each command a group of its own, so one
-    // that hangs is left to end by itself.
+    // Stops the shell and whatever shares its group. zsh and bash both keep a command from a
+    // startup file in the shell's group, so one that hangs stops too. Only a command that has
+    // moved to a group or session of its own, such as a daemon, is left to end by itself.
     const stopShell = () => {
       if (exited) return;
       try {

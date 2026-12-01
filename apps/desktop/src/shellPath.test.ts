@@ -136,13 +136,17 @@ it.skipIf(!hasRealShell)("stops a shell that is still starting when the app quit
 });
 
 it.skipIf(!hasRealShell)("stops watching for the app to quit once the shell has ended", async () => {
-  const before = process.listenerCount("exit");
-  expect(await askShell(realShell, `printf '%s' '${between("/one")}'`, marker, shellEnv, 4_000)).toContain("/one");
+  // Told apart one by one, not counted: an earlier test's shell may still be watched, and stop being watched at any moment.
+  const before = process.listeners("exit");
+  const added = () => process.listeners("exit").filter((listener) => !before.includes(listener));
+  const asked = askShell(realShell, `printf '%s' '${between("/one")}'`, marker, shellEnv, 4_000);
+  expect(added()).toHaveLength(1);
+  expect(await asked).toContain("/one");
   await vi.waitFor(() => {
-    expect(process.listenerCount("exit")).toBe(before);
+    expect(added()).toHaveLength(0);
   }, { timeout: 2_000 });
   expect(await askShell(path.join(home, "no-such-shell"), "true", marker, shellEnv, 1_000)).toBeUndefined();
-  expect(process.listenerCount("exit")).toBe(before);
+  expect(added()).toHaveLength(0);
 });
 
 it("gives nothing when the shell cannot be started", async () => {
