@@ -251,7 +251,8 @@ public enum PromptRouter {
         for decision: PromptRouteDecision,
         installedIDs: [String]
     ) -> MobileModelDefinition? {
-        let installed = installedIDs.compactMap { MobileCatalog.model(id: $0) }
+        // Catalog order, so the same installed set always gives the same model.
+        let installed = MobileCatalog.all.filter { installedIDs.contains($0.id) }
         guard !installed.isEmpty else { return nil }
 
         if let exact = installed.first(where: { $0.role == decision.role }) {

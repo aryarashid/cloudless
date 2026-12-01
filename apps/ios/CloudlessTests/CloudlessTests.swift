@@ -68,6 +68,15 @@ final class CloudlessTests: XCTestCase {
         XCTAssertFalse(PromptRouter.classify("What is a pie chart?").wantsChart)
     }
 
+    func testAutoPicksTheSameModelWhateverOrderInstalledModelsArriveIn() {
+        let fast = PromptRouter.classify("What is the capital of Japan?")
+        let swiftFirst = PromptRouter.pickInstalledModel(for: fast, installedIDs: ["qwen3.5-2b", "qwen3.5-0.8b"])?.id
+        let miniFirst = PromptRouter.pickInstalledModel(for: fast, installedIDs: ["qwen3.5-0.8b", "qwen3.5-2b"])?.id
+        XCTAssertEqual(swiftFirst, miniFirst)
+        // Catalog order, as on Android: the smaller Fast model answers quick questions.
+        XCTAssertEqual(swiftFirst, "qwen3.5-0.8b")
+    }
+
     func testThinkParserExtractsReasoningAndFinalReply() {
         let complete = ThinkParser.parse("<think>17 * 23 = 391</think>The answer is 391.")
         XCTAssertEqual(complete.reasoning, "17 * 23 = 391")
