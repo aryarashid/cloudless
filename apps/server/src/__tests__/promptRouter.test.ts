@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ModelRole, ModelState } from "@cloudless/shared";
 import { getModelDefinition } from "../models/catalog.js";
+import { detectImageIntent } from "../runtime/imageRuntime.js";
 import { routePrompt, SYSTEM_GUIDANCE, type RoutePromptInput } from "../runtime/promptRouter.js";
 
 function installed(id: string, recommendedRole: ModelRole | null = null): ModelState {
@@ -314,5 +315,41 @@ describe("routing fixes from the v2.2 review", () => {
     // Picture asks that point at the build stay with the model so it can place the image.
     expect(route("Add a hero image of a cat", { previousAssistantHadCode: true }).intent).not.toBe("image");
     expect(route("Generate a logo for the site", { previousAssistantHadCode: true }).intent).not.toBe("image");
+  });
+});
+
+describe("questions and writing asks that mention a picture", () => {
+  it.each([
+    "Is a photo of my passport enough for the visa?",
+    "Does a picture of an ID count as valid ID?",
+    "Why is the picture of the black hole orange?",
+    "Summarize The Picture of Dorian Gray",
+    "Explain the art of negotiation",
+    "Describe the painting of the Last Supper",
+    "What does the portrait of Dorian Gray symbolize?",
+    "Has the photo of the suspect been released?",
+    "Do photos of receipts count as proof of purchase?",
+    "Then is a photo of my passport enough?",
+    "I have a photo of my grandmother. What year do you think it is from?",
+  ])("answers %j in words", (text) => {
+    expect(detectImageIntent(text)).toEqual({ isImageRequest: false, imagePrompt: "" });
+    expect(route(text).intent).not.toBe("image");
+  });
+
+  it("sends the passport question to the chat model", () => {
+    expect(route("Is a photo of my passport enough for the visa?").intent).toBe("chat");
+  });
+
+  it.each([
+    ["an image of a tiny house on a cliff please", "a tiny house on a cliff"],
+    ["Can I get a picture of a cat?", "a cat"],
+    ["i want a wallpaper of mountains", "a wallpaper of mountains"],
+    ["a cute cartoon picture of a dog", "a cute cartoon picture of a dog"],
+    ["the best possible photo of a mountain at dawn", "the best possible photo of a mountain at dawn"],
+    ["Do a sketch of my dog", "Do a sketch of my dog"],
+    ["do me a picture of a cat", "do me a picture of a cat"],
+  ])("still paints %j", (text, prompt) => {
+    expect(detectImageIntent(text)).toEqual({ isImageRequest: true, imagePrompt: prompt });
+    expect(route(text).intent).toBe("image");
   });
 });

@@ -122,6 +122,14 @@ const NOUN_HEAD_FOLLOWER =
 /** Modifier words before the noun; prepositions and conjunctions end a noun phrase. */
 const MODIFIER =
   "(?:(?!(?:with|for|of|and|or|to|that|in|on|from|about|using|which|who|so|but)\\b)[\\w'’-]+\\s+)";
+/**
+ * Question words, auxiliaries and instruction verbs. "Is a photo of my passport enough?" and
+ * "Explain the art of negotiation" ask about a picture or a title, not for one, so these words
+ * cannot come before the noun in a request that opens with the noun. "Do a sketch of my dog" is
+ * still a request.
+ */
+const QUESTION_LEAD =
+  "is|are|was|were|do(?!\\s+(?:me\\s+|us\\s+)?(?:an?|another|some)\\b)|does|did|has|have|had|can|could|should|would|will|what|why|how|when|where|explain|describe|summari[sz]e|tell|define";
 /** Nouns that make "image of X" wording generic: they are dropped from the prompt. */
 const GENERIC_NOUNS = /^(?:an?\s+|the\s+|some\s+)?(?:images?|pictures?|pics?)\s+(?:of|showing|depicting|featuring|with|where)\s+/i;
 
@@ -220,7 +228,7 @@ function detectInSentence(sentence: string): ImageIntent | null {
 
   // "an image of a red fox", "picture of a sunset please", "i want a wallpaper of ..."
   const nounLed = new RegExp(
-    `^(?:(?:i\\s+(?:want|need|would\\s+like|'d\\s+like)|can\\s+i\\s+(?:get|have|see)|may\\s+i\\s+have)\\s+)?((?:an?\\s+|the\\s+|some\\s+)?${MODIFIER}{0,3}?(?:${IMAGE_NOUNS})\\s+(?:of|showing|depicting|featuring)\\s+.+)$`,
+    `^(?:(?:i\\s+(?:want|need|would\\s+like|'d\\s+like)|can\\s+i\\s+(?:get|have|see)|may\\s+i\\s+have)\\s+)?((?:an?\\s+|the\\s+|some\\s+)?(?:(?!(?:${QUESTION_LEAD})\\b)${MODIFIER}){0,3}?(?:${IMAGE_NOUNS})\\s+(?:of|showing|depicting|featuring)\\s+.+)$`,
     "i",
   ).exec(body);
   if (nounLed) {
