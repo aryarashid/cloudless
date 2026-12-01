@@ -1051,7 +1051,8 @@ async function deliver(
     );
   } catch (error) {
     if (!isAbortError(error) && !controller.signal.aborted) {
-      outcome.failure = errorMessage(error, REPLY_FAILED);
+      // Only the server's own reason is shown. A link that drops mid-reply has no words worth showing.
+      outcome.failure = error instanceof ApiError ? error.message : REPLY_FAILED;
     }
   }
 

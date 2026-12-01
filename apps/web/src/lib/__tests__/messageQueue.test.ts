@@ -398,6 +398,44 @@ it("lets go of the queued message once the server has it, even if the reply then
   expect(session().messages.map((entry) => entry.content)).toEqual(["first", "cut short", "second"]);
 });
 
+it("says in plain words that a reply broke off part-way, not what the browser called it", async () => {
+  const reply = openReply();
+  // The store looks for the saved copy after a reply that never finished.
+  const fetch = vi.fn().mockResolvedValueOnce(reply.response).mockRejectedValue(new TypeError("unreachable"));
+  vi.stubGlobal("fetch", fetch);
+
+  const turn = sendMessage(id, "hello");
+  await settle();
+  reply.emit({ type: "user_message", message: message("u1", "user", "hello") });
+  reply.emit({ type: "content_delta", delta: "half a rep" });
+  await settle();
+  // The link to the server drops after the reply has begun.
+  reply.fail(new TypeError("network error"));
+  await turn;
+  await settle();
+
+  expect(session().stream).toBeNull();
+  expect(session().error).toBe("The reply couldn't be finished. Please try again.");
+  // What had arrived is kept, and nothing is sent on the person's behalf.
+  expect(session().messages.map((entry) => entry.content)).toEqual(["hello", "half a rep"]);
+  expect(posts(fetch)).toHaveLength(1);
+});
+
+it("keeps the server's own reason, and its own words when it cannot be reached", async () => {
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ error: "That model isn't installed yet." }, { status: 400 }))
+    .mockRejectedValue(new TypeError("Failed to fetch"));
+  vi.stubGlobal("fetch", fetch);
+
+  await sendMessage(id, "hello");
+  await settle();
+  expect(session().error).toBe("That model isn't installed yet.");
+
+  await sendMessage(id, "hello again");
+  await settle();
+  expect(session().error).toBe("Cloudless isn't responding right now. Give it a moment and try again.");
+});
+
 it("does not bring a queued message back for a conversation deleted while it was being sent", async () => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
