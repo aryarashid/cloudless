@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { HardwareProfile, ImageModelState, ModelState } from "@cloudless/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudlessPaths, IImageRuntime, IModelManager } from "../engineTypes.js";
-import { getMlxRepoForModel, getMmprojLocalFileName, MODEL_CATALOG } from "../models/catalog.js";
+import { getMlxRepoForModel, getMmprojLocalFileName, MLX_UNLOADABLE_MODEL_IDS, MODEL_CATALOG } from "../models/catalog.js";
 import {
   detectImageIntent,
   IMAGE_MODEL_CATALOG,
@@ -583,6 +583,32 @@ describe("StorageManager", () => {
     const approved = await manager.ensureSpaceForDownload(1024 ** 2, { budgetGB, autoCleanupEnabled: true });
     expect(models.deleted).toEqual([definition.id]);
     expect(approved.ok).toBe(true);
+  });
+
+  it("clears an MLX copy that the pinned mlx-lm cannot load, and keeps the copies it can", async () => {
+    const paths = await tempPaths();
+    const hubDir = join(paths.dataDir, "mlx-cache", "hub");
+    const mlxDirOf = (id: string) => join(hubDir, `models--${getMlxRepoForModel(id)!.replace(/\//g, "--")}`);
+    const unloadable = [...MLX_UNLOADABLE_MODEL_IDS][0]!;
+    const models: ModelState[] = [];
+    for (const id of [unloadable, "qwen3.5-9b"]) {
+      const weights = join(paths.modelsDir, `${id}.gguf`);
+      await writeFile(weights, Buffer.alloc(1024));
+      await mkdir(join(mlxDirOf(id), "blobs"), { recursive: true });
+      await writeFile(join(mlxDirOf(id), "blobs", "weights"), Buffer.alloc(3 * 1024));
+      models.push(chatModel(id, weights));
+    }
+    const manager = new StorageManager(paths, hardware(16), {
+      modelManager: new FakeModelManager(models) as unknown as IModelManager,
+    });
+    await manager.initialize();
+    // An everyday tidy leaves both. A deep clean removes the copy nothing can run, and no model.
+    await manager.runHygiene();
+    expect((await readdir(hubDir)).sort()).toEqual([mlxDirOf(unloadable), mlxDirOf("qwen3.5-9b")].map((dir) => dir.slice(hubDir.length + 1)).sort());
+    const cleaned = await manager.runHygiene({ aggressive: true });
+    expect(await readdir(hubDir)).toEqual([mlxDirOf("qwen3.5-9b").slice(hubDir.length + 1)]);
+    expect(cleaned.freedBytes).toBeGreaterThanOrEqual(3 * 1024);
+    expect(cleaned.evictedModelIds).toEqual([]);
   });
 
   it("serializes concurrent download admissions so combined reservations cannot exceed the budget", async () => {

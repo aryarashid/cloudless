@@ -14,7 +14,13 @@ import type {
   StreamCompletionResult,
 } from "../engineTypes.js";
 import { classifyGpuVendor, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
-import { getMlxRepoForModel, getMlxSizeBytesForModel, MLX_MODEL_MAP, MODEL_CATALOG } from "../models/catalog.js";
+import {
+  getMlxRepoForModel,
+  getMlxSizeBytesForModel,
+  MLX_MODEL_MAP,
+  MLX_UNLOADABLE_MODEL_IDS,
+  MODEL_CATALOG,
+} from "../models/catalog.js";
 import { AdaptiveInferenceRouter, type MlxEngine } from "../runtime/backendRouter.js";
 import { planSdReleaseAssets, sdReleaseAssetCandidates } from "../runtime/imageRuntime.js";
 import { judgeDeviceListing, LlamaRuntime, planReleaseAssets, releaseAssetCandidates } from "../runtime/llamaRuntime.js";
@@ -487,6 +493,24 @@ describe("AdaptiveInferenceRouter", () => {
     await router.streamChatCompletion(chatOptions({ modelId: "custom-model" }), () => undefined);
     expect(llama.stream).toHaveBeenCalledTimes(1);
     expect(mlx.stream).not.toHaveBeenCalled();
+  });
+
+  it("keeps a model on llama.cpp when the pinned mlx-lm cannot load its MLX build", async () => {
+    // Inkling 2 Mini's MLX build needs a loader mlx-lm 0.32.2 does not have. Trying it would download 17 GB and then fail.
+    const { llama, mlx, router } = setup();
+    await router.ensureModelLoaded("inkling-2-mini", "/models/inkling.gguf", 8192);
+    expect(mlx.ensureModelLoaded).not.toHaveBeenCalled();
+    expect(llama.ensureModelLoaded).toHaveBeenCalledWith("inkling-2-mini", "/models/inkling.gguf", 8192);
+    await router.streamChatCompletion(chatOptions({ modelId: "inkling-2-mini" }), () => undefined);
+    expect(mlx.stream).not.toHaveBeenCalled();
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    // Asking for MLX in Settings does not change what the pinned release can load.
+    await router.setPreference("mlx");
+    await router.streamChatCompletion(chatOptions({ modelId: "inkling-2-mini" }), () => undefined);
+    expect(mlx.stream).not.toHaveBeenCalled();
+    expect(router.getAccelerationInfo()).toMatchObject({ activeEngine: "llama.cpp" });
+    // Each exclusion names a catalog model that has an MLX build, so a stale entry is noticed.
+    for (const id of MLX_UNLOADABLE_MODEL_IDS) expect(getMlxRepoForModel(id)).not.toBeNull();
   });
 
   it("never uses MLX off Apple silicon and reports the CUDA backend", async () => {

@@ -107,7 +107,10 @@ export const PINNED_SNAPSHOT_BOOTSTRAP = [
   "    raise RuntimeError('Incomplete MLX snapshot: missing required model files')",
   "print(out)",
 ].join("\n");
-/** Pinned mlx-lm release installed into Cloudless's managed venv. */
+/**
+ * Pinned mlx-lm release installed into Cloudless's managed venv.
+ * When this moves, check `MLX_UNLOADABLE_MODEL_IDS` in the catalog again: a newer release may load those builds.
+ */
 const PINNED_MLX_LM_SPEC = "mlx-lm==0.32.2";
 /** No browser origin may call the local server. */
 const NO_BROWSER_ORIGIN = "http://127.0.0.1:1";

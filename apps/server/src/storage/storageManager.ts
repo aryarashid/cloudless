@@ -12,7 +12,7 @@ import type {
 import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
-import { getMlxRepoForModel, getMmprojLocalFileName, MODEL_CATALOG } from "../models/catalog.js";
+import { getMlxRepoForModel, getMmprojLocalFileName, MLX_UNLOADABLE_MODEL_IDS, MODEL_CATALOG } from "../models/catalog.js";
 import { smartBudgetGB } from "./storageBudget.js";
 
 export { smartBudgetGB };
@@ -597,11 +597,12 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       // a busy database just skips this round
     }
 
-    // 5b. Clear cached MLX weight repos that no installed or active chat model owns.
+    // 5b. Clear cached MLX weight repos that no installed or active chat model owns, or that MLX cannot load.
     if (aggressive) {
       const mlxHubDir = path.join(this.paths.dataDir, "mlx-cache", "hub");
       const keepMlxDirs = new Set<string>();
       for (const model of this.modelManager.getModels()) {
+        if (MLX_UNLOADABLE_MODEL_IDS.has(model.definition.id)) continue;
         if (model.status === "installed" || model.isActive || model.isLoading) {
           const repo = getMlxRepoForModel(model.definition.id);
           if (repo) keepMlxDirs.add(`models--${repo.replace(/\//g, "--")}`);

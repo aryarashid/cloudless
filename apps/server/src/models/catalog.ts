@@ -779,6 +779,14 @@ export const MLX_MODEL_BLOB_ETAGS: Readonly<Record<string, readonly string[]>> =
   "nemotron-3.5-lightning-30b": ["12e2ba8a7f0990b7e34ddb25cf4043fe39b105215fe61a0b7dc1447be6b247b3", "21843de40b11f8b1d45760afc0ff0a36ff27aac2", "3231c597ea1b4b28e5a533222996ddc2dc27f53a", "623c34567aebb18582765289fbe23d901c62704d6518d71866e0e58db892b5b7", "9c541daef892060fffb831afb9e20251ff18c492df7bacd0bfee4d8e43124d89", "a095b11193a9d58e2c67c83bc2aff0eedde8f76b77ff8ee4781fe08f6c3f5363", "a41201df53f9d0769947989353b5d02e70491c56", "c55808e0cf33a6b957d34ab57caf4185c4aed49c6ef15c7c69683e7af7e892cc", "d85b0c772f8fe585063847c5f6bf5ec48eb210be", "f3b94f4d971ab6f331c616a456bcb362c320ac94"],
 });
 
+/**
+ * Catalog models whose MLX build the pinned mlx-lm (0.32.2, see `PINNED_MLX_LM_SPEC`) cannot load.
+ * They run on llama.cpp, so the MLX copy is never downloaded only to fail, and a copy already on disk is cleared.
+ * The map entries stay, so removing the model still removes that copy.
+ * Inkling 2 Mini's build has model type `inkling2_loop`, and 0.32.2 has no loader for it.
+ */
+export const MLX_UNLOADABLE_MODEL_IDS: ReadonlySet<string> = new Set(["inkling-2-mini"]);
+
 export function getMlxRepoForModel(modelId: string): string | null {
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_MAP, modelId) ? MLX_MODEL_MAP[modelId]! : null;
 }
