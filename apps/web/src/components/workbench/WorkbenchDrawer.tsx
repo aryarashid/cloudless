@@ -1036,10 +1036,17 @@ function WorkbenchPanel({
 
   const showPills = (active === "code" || active === "preview" || (active === "diff" && revised)) && artifacts.length > 1;
 
+  const tabsRow = useRef<HTMLDivElement>(null);
+  /** Opens the folder's files from Changes. The button pressed goes away with its pane, so focus moves to the Folder tab. */
+  const showFolder = () => {
+    onTabChange("folder");
+    requestAnimationFrame(() => tabsRow.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
+  };
+
   return (
     <>
       <header className={cn("flex h-12 shrink-0 items-center gap-2 ps-3 pe-2", docked && "app-drag")}>
-        <div className="@container flex min-w-0 flex-1 items-center">
+        <div className="@container flex min-w-0 flex-1 items-center" ref={tabsRow}>
           {/* There is not always room for every name, so in a narrow panel the quiet tabs show icons. */}
           <Segmented
             className="app-no-drag"
@@ -1094,7 +1101,7 @@ function WorkbenchPanel({
           chosen={changesSource}
           hasFolder={Boolean(workspacePath)}
           onChoose={onChangesSourceChange}
-          onShowFolder={() => onTabChange("folder")}
+          onShowFolder={showFolder}
           workspace={workspace}
         />
       )}
