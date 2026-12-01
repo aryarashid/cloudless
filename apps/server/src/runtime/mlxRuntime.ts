@@ -1,10 +1,9 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { constants as fsConstants, createWriteStream, existsSync, type WriteStream } from "node:fs";
 import { access, mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import type { HardwareProfile } from "@cloudless/shared";
 import type {
   CloudlessPaths,
@@ -38,10 +37,9 @@ import {
   isTextDelta,
   isToolCallDelta,
   lastLines,
+  ProbeProcesses,
   ThinkStreamParser,
 } from "./llamaRuntime.js";
-
-const execFileAsync = promisify(execFile);
 
 /**
  * `mlx_lm.server` answers /health before the weights load, so this only covers
@@ -220,6 +218,7 @@ export class MlxRuntime extends EventEmitter {
   private readonly platform: NodeJS.Platform;
   private readonly arch: string;
   private storageManager: IStorageManager | null = null;
+  private readonly probes = new ProbeProcesses();
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -319,7 +318,7 @@ export class MlxRuntime extends EventEmitter {
     pythons.push({ python: this.managedPython, source: "managed" });
     for (const { python, source } of pythons) {
       if (!(await isExecutable(python))) continue;
-      const version = await importMlxVersion(python);
+      const version = await importMlxVersion(python, this.probes);
       if (version !== null) {
         return {
           source,
@@ -331,16 +330,16 @@ export class MlxRuntime extends EventEmitter {
     }
 
     // 2. `mlx_lm.server` installed with pipx, uv tool or Homebrew.
-    const server = await findOnPath("mlx_lm.server");
+    const server = await findOnPath("mlx_lm.server", this.probes);
     if (server) {
-      const python = await resolvePythonForExecutable(server);
+      const python = await resolvePythonForExecutable(server, this.probes);
       return { source: "path", command: { cmd: server, args: [] }, python, version: null };
     }
 
     // 3. The system Python, when it already has mlx-lm.
-    const system = await findOnPath("python3");
+    const system = await findOnPath("python3", this.probes);
     if (system) {
-      const version = await importMlxVersion(system);
+      const version = await importMlxVersion(system, this.probes);
       if (version !== null) {
         return {
           source: "system",
@@ -354,7 +353,7 @@ export class MlxRuntime extends EventEmitter {
   }
 
   private findUv(): Promise<string | null> {
-    return findOnPath("uv");
+    return findOnPath("uv", this.probes);
   }
 
   /* ------------------------------- install ------------------------------- */
@@ -414,7 +413,7 @@ export class MlxRuntime extends EventEmitter {
         20 * 60 * 1000,
       );
       report(0.9, "Checking Apple MLX");
-      if ((await importMlxVersion(stagingPython)) === null) {
+      if ((await importMlxVersion(stagingPython, this.probes)) === null) {
         throw new Error("Apple MLX installed but couldn't be loaded.");
       }
       if (signal?.aborted) throw abortError();
@@ -559,7 +558,7 @@ export class MlxRuntime extends EventEmitter {
       if (revision) {
         const python =
           this.detection.python ??
-          (this.detection.source === "path" ? await resolvePythonForExecutable(command.cmd) : { cmd: command.cmd, args: [] });
+          (this.detection.source === "path" ? await resolvePythonForExecutable(command.cmd, this.probes) : { cmd: command.cmd, args: [] });
         if (!python) {
           this.setModelState(null, null);
           throw new Error("Could not find Python for the installed Apple MLX runtime to resolve pinned weights.");
@@ -1011,6 +1010,15 @@ export class MlxRuntime extends EventEmitter {
     this.closeLog();
   }
 
+  /**
+   * Final shutdown only: stops detection probes (`which`, the Python import
+   * check) that are still running and waits until they are gone. Unlike stop(),
+   * which also runs on model switches, no further probes start after this.
+   */
+  stopProbes(): Promise<void> {
+    return this.probes.stopAll();
+  }
+
   private async stopServer(): Promise<void> {
     const server = this.server;
     this.server = null;
@@ -1095,9 +1103,9 @@ const MLX_PROBE = [
   "sys.stdout.write(v)",
 ].join("\n");
 
-async function importMlxVersion(python: string): Promise<string | null> {
+async function importMlxVersion(python: string, probes: ProbeProcesses): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync(
+    const { stdout } = await probes.exec(
       python,
       ["-c", MLX_PROBE],
       { timeout: DETECT_TIMEOUT_MS, env: { ...process.env, PYTHONHOME: undefined } },
@@ -1112,9 +1120,9 @@ async function importMlxVersion(python: string): Promise<string | null> {
  * Finds a tool on PATH, then in the usual install folders. Apps opened from
  * the Dock get a bare PATH, so Homebrew and ~/.local are checked directly.
  */
-async function findOnPath(name: string): Promise<string | null> {
+async function findOnPath(name: string, probes: ProbeProcesses): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync("which", [name], { timeout: 1500 });
+    const { stdout } = await probes.exec("which", [name], { timeout: 1500 });
     const found = stdout.split(/\r?\n/).map((line) => line.trim()).find(Boolean);
     if (found && (await isExecutable(found))) return found;
   } catch {
@@ -1208,6 +1216,7 @@ function runCancellable(
  */
 export async function resolvePythonForExecutable(
   executablePath: string,
+  probes: ProbeProcesses = new ProbeProcesses(),
 ): Promise<{ cmd: string; args: string[] } | null> {
   const resolved = await realpath(executablePath).catch(() => executablePath);
   try {
@@ -1225,7 +1234,7 @@ export async function resolvePythonForExecutable(
           const candidate = rest.find((token) => !token.startsWith("-"));
           if (candidate && isPythonPath(candidate)) {
             if (path.isAbsolute(candidate) && (await isExecutable(candidate))) return { cmd: candidate, args: [] };
-            const onPath = await findOnPath(candidate);
+            const onPath = await findOnPath(candidate, probes);
             if (onPath) return { cmd: onPath, args: [] };
             return { cmd: "/usr/bin/env", args: [candidate] };
           }

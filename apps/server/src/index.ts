@@ -100,6 +100,8 @@ async function main(): Promise<void> {
         requestsClosed, browserPreview.close(), runtime.stop(), imageRuntime.stop(), listenerClosed, hygiene,
         // No workspace command (or anything it started) may outlive Cloudless.
         stopActiveCommands(),
+        // Nor may an engine probe (`--help`, the MLX check) that startup did not wait for.
+        runtime.stopProbes(),
       ]);
       // A model startup may already have passed its first async boundary.
       await Promise.all([runtime.stop(), imageRuntime.stop(), storageManager.stop()]);
@@ -193,7 +195,7 @@ async function main(): Promise<void> {
   } catch (error) {
     if (stopping) return;
     clearInterval(hygieneTimer);
-    await Promise.allSettled([browserPreview.close(), runtime.stop(), imageRuntime.stop(), hygiene]);
+    await Promise.allSettled([browserPreview.close(), runtime.stop(), runtime.stopProbes(), imageRuntime.stop(), hygiene]);
     await storageManager.stop();
     db.close();
     if (server?.listening) server.close();

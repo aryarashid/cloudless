@@ -1,4 +1,10 @@
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import {
+  execFile,
+  spawn,
+  type ChildProcess,
+  type ExecFileOptionsWithStringEncoding,
+  type PromiseWithChild,
+} from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { constants as fsConstants, createWriteStream, type WriteStream } from "node:fs";
@@ -170,10 +176,61 @@ interface RuntimeFeatures {
   mmproj: boolean;
 }
 
-async function probeRuntimeFeatures(binary: string): Promise<RuntimeFeatures> {
+/**
+ * Short helper processes (`--help`, `which`, a Python import check) that the
+ * engines start without anyone waiting for them. Final shutdown stops them and
+ * waits until they are gone, so nothing Cloudless started outlives it.
+ */
+export class ProbeProcesses {
+  private readonly running = new Set<ChildProcess>();
+  private stopped = false;
+
+  /** Like the promisified execFile. After stopAll() it rejects without starting anything. */
+  exec(
+    file: string,
+    args: readonly string[],
+    options: ExecFileOptionsWithStringEncoding,
+  ): PromiseWithChild<{ stdout: string; stderr: string }> {
+    if (this.stopped) {
+      const refused = Promise.reject(new Error("Cloudless is shutting down.")) as PromiseWithChild<{
+        stdout: string;
+        stderr: string;
+      }>;
+      return refused;
+    }
+    const run = execFileAsync(file, args, options);
+    const { child } = run;
+    // No pid means the process never started; it reports `error` and no `exit`.
+    if (child.pid !== undefined) {
+      this.running.add(child);
+      child.once("exit", () => this.running.delete(child));
+    }
+    return run;
+  }
+
+  /**
+   * Final shutdown only. The execFile promise settles when the kill is sent,
+   * not when the process is gone, so this waits for each `exit`.
+   */
+  async stopAll(): Promise<void> {
+    this.stopped = true;
+    await Promise.all(
+      [...this.running].map(
+        (child) =>
+          new Promise<void>((resolve) => {
+            if (child.exitCode !== null || child.signalCode !== null) return resolve();
+            child.once("exit", () => resolve());
+            child.kill("SIGKILL");
+          }),
+      ),
+    );
+  }
+}
+
+async function probeRuntimeFeatures(binary: string, probes: ProbeProcesses): Promise<RuntimeFeatures> {
   let text = "";
   try {
-    const { stdout, stderr } = await execFileAsync(binary, ["--help"], {
+    const { stdout, stderr } = await probes.exec(binary, ["--help"], {
       cwd: path.dirname(binary),
       timeout: 15_000,
       maxBuffer: 8 * 1024 * 1024,
@@ -620,6 +677,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   private stopEpoch = 0;
   /** Backend of the managed build that passed the probe, when known. */
   private installedBackend: GpuBackend | null = null;
+  private readonly probes = new ProbeProcesses();
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -665,7 +723,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
 
     try {
       const finder = process.platform === "win32" ? "where" : "which";
-      const { stdout } = await execFileAsync(finder, [name], { timeout: 3000, windowsHide: true });
+      const { stdout } = await this.probes.exec(finder, [name], { timeout: 3000, windowsHide: true });
       const found = stdout.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
       if (found && (await isExecutable(found))) return this.setRuntime(found, "system");
     } catch {
@@ -1001,7 +1059,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   private getFeatures(binary: string): Promise<RuntimeFeatures> {
     let probe = this.features.get(binary);
     if (!probe) {
-      const pending = probeRuntimeFeatures(binary).then((features) => {
+      const pending = probeRuntimeFeatures(binary, this.probes).then((features) => {
         // A failed probe (timeout, crash) must not pin "no optional flags" for the session.
         if (!features.parallel && this.features.get(binary) === pending) {
           this.features.delete(binary);
@@ -1500,6 +1558,15 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     clearTimeout(timer);
     this.setModelState(null, null);
     this.closeLog();
+  }
+
+  /**
+   * Final shutdown only: stops engine probes (`--help`, `which`) that are still
+   * running and waits until they are gone. Unlike stop(), which also runs on
+   * model switches, the runtime starts no further probes after this.
+   */
+  stopProbes(): Promise<void> {
+    return this.probes.stopAll();
   }
 
   private async stopServer(): Promise<void> {

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -17,7 +17,7 @@ import { classifyGpuVendor, gpuBackendOf, type GpuBackend } from "../hardware/pr
 import { getMlxRepoForModel, getMlxSizeBytesForModel, MLX_MODEL_MAP, MODEL_CATALOG } from "../models/catalog.js";
 import { AdaptiveInferenceRouter, type MlxEngine } from "../runtime/backendRouter.js";
 import { planSdReleaseAssets, sdReleaseAssetCandidates } from "../runtime/imageRuntime.js";
-import { judgeDeviceListing, planReleaseAssets, releaseAssetCandidates } from "../runtime/llamaRuntime.js";
+import { judgeDeviceListing, LlamaRuntime, planReleaseAssets, releaseAssetCandidates } from "../runtime/llamaRuntime.js";
 import {
   cachedMlxRevisionBytes,
   MlxOfflineError,
@@ -633,6 +633,76 @@ describe("AdaptiveInferenceRouter", () => {
     expect(runtimeUpdates).toEqual([{ ready: true }]);
     expect(modelStates).toEqual([{ activeModelId: null, loadingModelId: "qwen3.5-9b" }]);
     expect(router.getRuntimeInfo().ready).toBe(true);
+  });
+
+  it("stops engine probes still running at final shutdown and waits until they are gone", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "cloudless-probe-stop-"));
+    const prevLlama = process.env.CLOUDLESS_LLAMA_SERVER_PATH;
+    const prevPython = process.env.CLOUDLESS_MLX_PYTHON;
+    const pids: number[] = [];
+    try {
+      // Both stand-ins record their pid and then hang, like a slow `--help` or Python import check.
+      const stub = async (name: string) => {
+        const file = path.join(dir, name);
+        await writeFile(file, `#!/bin/sh\necho $$ > "${file}.pid"\nexec sleep 30\n`);
+        await chmod(file, 0o755);
+        return file;
+      };
+      process.env.CLOUDLESS_LLAMA_SERVER_PATH = await stub("llama-server");
+      process.env.CLOUDLESS_MLX_PYTHON = await stub("python");
+      const testPaths: CloudlessPaths = {
+        ...paths,
+        dataDir: dir,
+        runtimeDir: path.join(dir, "runtime"),
+        logsDir: path.join(dir, "logs"),
+      };
+      const hw = hardware();
+      const llama = new LlamaRuntime(testPaths, hw);
+      const mlx = new MlxRuntime(testPaths, hw, { platform: "darwin", arch: "arm64" });
+      const router = new AdaptiveInferenceRouter(testPaths, hw, { llama, mlx });
+
+      // Startup: finds the engine and starts both probes without waiting for them.
+      await router.detectRuntime();
+      for (const name of ["llama-server", "python"]) {
+        let pid = Number.NaN;
+        for (let i = 0; i < 100 && !Number.isInteger(pid); i++) {
+          pid = Number((await readFile(path.join(dir, `${name}.pid`), "utf8").catch(() => "")).trim() || Number.NaN);
+          if (!Number.isInteger(pid)) await new Promise((r) => setTimeout(r, 20));
+        }
+        expect(Number.isInteger(pid), `${name} probe started`).toBe(true);
+        expect(() => process.kill(pid, 0)).not.toThrow();
+        pids.push(pid);
+      }
+
+      // An ordinary stop also runs on model switches, so it leaves the probes alone.
+      await router.stop();
+      for (const pid of pids) expect(() => process.kill(pid, 0)).not.toThrow();
+
+      await router.stopProbes();
+      for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+
+      // Nothing new starts afterwards, even though detection moves on to its next candidate.
+      for (const name of ["llama-server", "python"]) await rm(path.join(dir, `${name}.pid`), { force: true });
+      await router.detectRuntime();
+      await mlx.detectMlx();
+      await new Promise((r) => setTimeout(r, 150));
+      for (const name of ["llama-server", "python"]) {
+        await expect(readFile(path.join(dir, `${name}.pid`), "utf8")).rejects.toThrow();
+      }
+    } finally {
+      for (const pid of pids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+      if (prevLlama === undefined) delete process.env.CLOUDLESS_LLAMA_SERVER_PATH;
+      else process.env.CLOUDLESS_LLAMA_SERVER_PATH = prevLlama;
+      if (prevPython === undefined) delete process.env.CLOUDLESS_MLX_PYTHON;
+      else process.env.CLOUDLESS_MLX_PYTHON = prevPython;
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
