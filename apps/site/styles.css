@@ -510,6 +510,12 @@ thead th {
   text-underline-offset: 3px;
 }
 
+/* The Requirements text wraps so the download links never slide out of view. */
+.download-table td:nth-child(2) {
+  min-width: 13rem;
+  white-space: normal;
+}
+
 /* ── First-launch disclosure ── */
 
 .first-launch {
@@ -658,6 +664,10 @@ thead th {
   .download-table th:nth-child(2),
   .download-table td:nth-child(2) {
     display: none;
+  }
+
+  .download-table td.num {
+    white-space: normal;
   }
 }
 

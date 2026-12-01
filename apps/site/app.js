@@ -38,7 +38,8 @@ function setupTheme() {
 function formatSize(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
   const mb = bytes / (1024 * 1024);
-  return mb >= 1000 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
+  // A non-breaking space keeps the number and its unit on one line when a narrow table wraps the label.
+  return mb >= 1000 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
 function setupDownload() {
