@@ -3667,7 +3667,7 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
         : replaceText.split("\n").map((line) => (line.trim() && line.startsWith(findIndent) ? fileIndent + line.slice(findIndent.length) : line)).join("\n");
       found.push({ start: viewStart[i]!, end: viewStart[last]! + view[last]!.length, firstLine: i, lastLine: last, replacement });
       // A match that ends on a numbered blank line can share that line with the next place, so look again from it.
-      i = blankTail && !replaceAll ? last - 1 : last;
+      i = blankTail ? last - 1 : last;
     }
     return found;
   };
@@ -3713,6 +3713,14 @@ function planEdit(raw: string, findInput: string, replaceInput: string, replaceA
     if (!matches.length) matches = looseMatches(strippedFind, strippedReplace, blankTail);
     // Several places hold the text and the blank line left one that is not the line the find numbers: report them all, as before.
     if (exact.length > 1 && matches.length === 1 && !replaceAll && matches[0]!.firstLine + 1 !== numbered) matches = exact;
+    // Two places can share the blank line between them. When both replacements put text on that line, keep the two on separate lines.
+    if (blankTail) {
+      matches = matches.map((match, k) => {
+        const before = matches[k - 1];
+        const joins = before !== undefined && match.firstLine === before.lastLine && before.replacement.split("\n").at(-1) !== "" && match.replacement.split("\n")[0] !== "";
+        return joins ? { ...match, replacement: "\n" + match.replacement } : match;
+      });
+    }
   }
   if (!matches.length) matches = looseMatches(findInput, replaceInput);
   if (!matches.length) {

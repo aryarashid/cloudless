@@ -1134,13 +1134,22 @@ describe("workspace editing tools", () => {
     expect(readFileSync(file, "utf8")).toBe(expected);
   });
 
-  it("changes both of two rules that share a blank line when every place is asked for", async () => {
+  it.each([
+    ["two rules with trailing spaces", "intro  \n\n---  \n\n---  \n\nend\n", "4| \n5| ---\n6| ", "4| \n5| ***\n6| ", "intro  \n\n***\n\n***\n\nend\n"],
+    ["two rules copied exactly", "intro\n\n---\n\n---\n\nend\n", "4| \n5| ---\n6| ", "4| \n5| ***\n6| ", "intro\n\n***\n\n***\n\nend\n"],
+    ["three rules in a row", "a\n\n---  \n\n---  \n\n---  \n\nb\n", "2| \n3| ---\n4| ", "2| \n3| ***\n4| ", "a\n\n***\n\n***\n\n***\n\nb\n"],
+    ["a shared blank line that holds spaces", "intro\n\n---  \n  \n---  \n\nend\n", "4| \n5| ---\n6| ", "4| \n5| ***\n6| ", "intro\n\n***\n\n***\n\nend\n"],
+    ["two indented lines", "x\n\n\tend\n\n\tend\n\ny\n", "4| \n5|     end\n6| ", "4| \n5|     END\n6| ", "x\n\n\tEND\n\n\tEND\n\ny\n"],
+    ["a replacement that drops the blank lines, with trailing spaces", "intro  \n\n---  \n\n---  \n\nend\n", "4| \n5| ---\n6| ", "5| ***", "intro  \n***\n***\nend\n"],
+    ["a replacement that drops the blank lines, copied exactly", "intro\n\n---\n\n---\n\nend\n", "4| \n5| ---\n6| ", "5| ***", "intro\n***\n***\nend\n"],
+  ])("changes every place when places share a blank line and every place is asked for: %s", async (_name, before, find, replace, expected) => {
     const dir = makeTmpDir();
     const file = path.join(dir, "n.txt");
-    writeFileSync(file, "intro  \n\n---  \n\n---  \n\nend\n");
+    writeFileSync(file, before);
     const ctx = contextFor(dir);
-    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find: "4| \n5| ---\n6| ", replace: "4| \n5| ***\n6| ", replaceAll: true });
+    const result = await runTool(ctx, "workspace_edit_file", { path: "n.txt", find, replace, replaceAll: true });
     expect(result.json.error).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(expected);
   });
 
   it.each([
