@@ -276,6 +276,17 @@ final class CloudlessTests: XCTestCase {
         // Short histories pass through unchanged.
         let short = [InferenceTurn(role: "user", content: "Hi"), InferenceTurn(role: "assistant", content: "Hello"), InferenceTurn(role: "user", content: "Bye")]
         XCTAssertEqual(clipInferenceTurns(short, contextTokens: 2048).map(\.content), ["Hi", "Hello", "Bye"])
+
+        // Chinese, Japanese and Korean text takes about a token per character, so it is measured in bytes.
+        let dense = [
+            InferenceTurn(role: "system", content: "Be concise."),
+            InferenceTurn(role: "user", content: String(repeating: "日", count: 4_000)),
+            InferenceTurn(role: "assistant", content: String(repeating: "本", count: 4_000)),
+            InferenceTurn(role: "user", content: "Short follow-up?"),
+        ]
+        let denseClipped = clipInferenceTurns(dense, contextTokens: 4096)
+        XCTAssertEqual(denseClipped.map(\.role), ["system", "user"])
+        XCTAssertEqual(denseClipped.last?.content, "Short follow-up?")
     }
 
     func testAlternateInferenceTurnsDropsLeadingReplyAndJoinsRepeats() {

@@ -11,17 +11,19 @@ public struct InferenceTurn: Sendable {
 /// Room kept free in the context for the reply when older turns are trimmed.
 private let replyTokenReserve = 1024
 
-/// Drops the oldest turns until the history fits about 3 characters per token, keeping the
+/// Drops the oldest turns until the history fits about 3 UTF-8 bytes per token, keeping the
 /// system prompt and the latest question. Without this, a long chat was cut at the token level,
 /// which removed the system prompt and chat-template header and left about 256 tokens for the reply.
 func clipInferenceTurns(_ turns: [InferenceTurn], contextTokens: Int) -> [InferenceTurn] {
-    let characterBudget = max(0, contextTokens - replyTokenReserve) * 3
+    // Three UTF-8 bytes per token. Counting bytes keeps Chinese, Japanese and Korean text, which
+    // takes about a token per character, inside the window. Plain English counts the same as before.
+    let byteBudget = max(0, contextTokens - replyTokenReserve) * 3
     let lastUserIndex = turns.lastIndex { $0.role == "user" }
-    var characterCount = turns.reduce(0) { $0 + $1.content.count }
+    var byteCount = turns.reduce(0) { $0 + $1.content.utf8.count }
     var kept: [InferenceTurn] = []
     for (index, turn) in turns.enumerated() {
-        if characterCount > characterBudget && turn.role != "system" && index != lastUserIndex {
-            characterCount -= turn.content.count
+        if byteCount > byteBudget && turn.role != "system" && index != lastUserIndex {
+            byteCount -= turn.content.utf8.count
         } else {
             kept.append(turn)
         }
