@@ -7,6 +7,8 @@ import type { ChatStreamEvent, HardwareProfile, ModelState, RunRecord, SetupStat
 import type { IImageRuntime, ILlamaRuntime, IModelManager, ImageGenerationOptions, ISetupOrchestrator } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer } from "../routes/api.js";
+import { routingHintFrom } from "../runtime/agentOrchestrator.js";
+import { SYSTEM_GUIDANCE } from "../runtime/promptRouter.js";
 import { CloudlessDatabase } from "../storage/database.js";
 
 const hardware: HardwareProfile = {
@@ -153,6 +155,22 @@ async function startApi(
   const address = api.address();
   if (!address || typeof address === "string") throw new Error("Expected a loopback port");
   base = `http://127.0.0.1:${address.port}`;
+  return engine;
+}
+
+/** Starts the API with a fast and a smart model installed, so Auto has a choice to make. */
+async function startTwoModelApi(round: Round) {
+  const smartDefinition = { ...definition, id: "fixture-smart", displayName: "Fixture Smart", role: "smart", hfFile: "smart.gguf" } satisfies ModelState["definition"];
+  const engine = fakeEngine(dataDir, round);
+  const fast = engine.modelManager.getModels()[0]!;
+  const smart: ModelState = { ...fast, definition: smartDefinition, recommendedRole: "smart", localPath: join(dataDir, "models", "smart.gguf") };
+  const models = [fast, smart];
+  const modelManager = Object.assign(engine.modelManager, {
+    getModels: () => models, getInstalledModels: () => models, getRecommendedModels: () => models,
+    getModel: (id: string) => models.find((model) => model.definition.id === id),
+    getCatalog: () => models.map((model) => model.definition),
+  });
+  await startApi(() => answer("unused"), undefined, undefined, { ...engine, modelManager });
   return engine;
 }
 
@@ -685,8 +703,7 @@ describe("v2.3 run budget and endings", () => {
   });
 
   it("Continue after a turn cut off before any reply stays on the model that was working", async () => {
-    const smartDefinition = { ...definition, id: "fixture-smart", displayName: "Fixture Smart", role: "smart", hfFile: "smart.gguf" } satisfies ModelState["definition"];
-    const engine = fakeEngine(dataDir, async (options) => {
+    const engine = await startTwoModelApi(async (options) => {
       const asked = options.messages.findLast((message) => message.role === "user")?.content;
       if (typeof asked === "string" && asked.startsWith("Continue")) return answer("Carrying on.");
       // The first turn is cut off before the model writes anything, so no reply is saved.
@@ -696,15 +713,6 @@ describe("v2.3 run budget and endings", () => {
       });
       return { ...answer(""), aborted: true };
     });
-    const fast = engine.modelManager.getModels()[0]!;
-    const smart: ModelState = { ...fast, definition: smartDefinition, recommendedRole: "smart", localPath: join(dataDir, "models", "smart.gguf") };
-    const models = [fast, smart];
-    const modelManager = Object.assign(engine.modelManager, {
-      getModels: () => models, getInstalledModels: () => models, getRecommendedModels: () => models,
-      getModel: (id: string) => models.find((model) => model.definition.id === id),
-      getCatalog: () => models.map((model) => model.definition),
-    });
-    await startApi(() => answer("unused"), undefined, undefined, { ...engine, modelManager });
     const chat = db.createConversation("auto");
 
     await streamChat(await send(chat.id, "Refactor the auth module across the whole codebase and add tests"), async (event) => {
@@ -715,6 +723,43 @@ describe("v2.3 run budget and endings", () => {
 
     await streamChat(await send(chat.id, "Continue where you left off."));
     expect(engine.stream.mock.calls.at(-1)![0].modelId).toBe("fixture-smart");
+  });
+
+  it("routes a code follow-up by the last code reply when a failed turn in between saved an empty reply", async () => {
+    const game = "Here it is.\n\n```python\nimport pygame\n\ndef main():\n    pass\n```";
+    let failing = false;
+    let searched = false;
+    const engine = await startTwoModelApi((options, emit) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      const text = typeof asked === "string" ? asked : "";
+      if (text.startsWith("Write a snake game")) {
+        emit({ type: "content", delta: game });
+        return answer(game);
+      }
+      if (failing && !searched) {
+        searched = true;
+        return callTool("search_past_chats", { query: "snake game" }, "call_search");
+      }
+      if (failing) throw new Error("The engine fell over.");
+      emit({ type: "content", delta: "Added a pause button." });
+      return answer("Added a pause button.");
+    });
+    const chat = db.createConversation("auto");
+    await streamChat(await send(chat.id, "Write a snake game in python"));
+    expect(engine.stream.mock.calls[0]![0].modelId).toBe("fixture-smart");
+
+    // The follow-up looks something up, then fails before it writes anything.
+    failing = true;
+    await streamChat(await send(chat.id, "add a pause button"));
+    expect(db.listMessages(chat.id).at(-1)).toMatchObject({ role: "assistant", content: "", aborted: true });
+
+    failing = false;
+    engine.stream.mockClear();
+    await streamChat(await send(chat.id, "add a pause button"));
+    const next = engine.stream.mock.calls[0]![0];
+    expect(next.modelId).toBe("fixture-smart");
+    const system = next.messages[0];
+    expect(typeof system?.content === "string" ? system.content : "").toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
   });
 
   it("titles a chat from its first question when the first reply was cut off", async () => {

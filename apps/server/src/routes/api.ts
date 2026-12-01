@@ -1363,7 +1363,10 @@ export function createApiServer({
         : editIndex !== -1
           ? history.slice(0, editIndex)
           : history;
-      const priorAssistant = priorHistory.findLast((message) => message.role === "assistant");
+      // A turn cut off before it wrote anything can still save an empty reply. It says nothing
+      // about the chat, so follow-ups are routed by the reply before it.
+      const priorAssistant = priorHistory.findLast((message) =>
+        message.role === "assistant" && !(message.aborted && !message.content.trim()));
       const priorContent = priorAssistant?.content ?? "";
       const previousAssistantHadChart = /```(?:cloudless-chart|cloudless_chart|chart)\b/i.test(priorContent) ||
         /```json\b[^`]*?"type"\s*:\s*"(?:line|area|bar|donut|pie|comparison|kpi)"[^`]*?"(?:series|metrics|items|values|labels)"\s*:/i.test(priorContent) ||
