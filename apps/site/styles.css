@@ -54,6 +54,8 @@ html {
   font-size: 16px;
   line-height: 1.55;
   scroll-behavior: smooth;
+  /* In-page links land below the sticky masthead (3.5rem tall) with a little air. */
+  scroll-padding-top: 4.5rem;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
