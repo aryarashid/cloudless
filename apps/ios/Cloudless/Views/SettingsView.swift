@@ -131,11 +131,14 @@ public struct SettingsView: View {
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(CloudlessTheme.inkSecondary)
                         Spacer()
-                        if download.speedBytesPerSecond > 0 && download.phase == .downloading {
-                            let mbps = download.speedBytesPerSecond / 1_048_576.0
-                            Text(String(format: "%.1f MB/s", mbps))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(CloudlessTheme.inkMuted)
+                        // Checked every second, so a stalled download stops claiming its last speed.
+                        TimelineView(.periodic(from: .now, by: 1)) { context in
+                            if download.showsSpeed(at: context.date) {
+                                let mbps = download.speedBytesPerSecond / 1_048_576.0
+                                Text(String(format: "%.1f MB/s", mbps))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(CloudlessTheme.inkMuted)
+                            }
                         }
                     }
                 }

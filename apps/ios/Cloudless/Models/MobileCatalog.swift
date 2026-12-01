@@ -208,7 +208,8 @@ public enum PromptRouter {
         "prove", "proof", "algorithm", "complexity", "debug", "refactor", "architecture",
         "derive", "calculate", "equation", "integral", "probability", "step by step",
         "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
-        "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix"
+        "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix",
+        "swiftui", "mysql", "postgresql", "sqlite"
     ]
 
     private static let chartVerbs = [
@@ -221,10 +222,12 @@ public enum PromptRouter {
         "explain what a ", "define "
     ]
 
-    /// Matches a hint only as a whole word or phrase, with an optional plural "s".
+    /// Matches a hint only as a whole word or phrase, with a common ending such as "s", "ed" or "ing".
     /// A plain substring test read "paragraph" as "graph" and "trust" as "rust".
+    /// Only a Latin letter on either side blocks a match, so "python3" and a hint beside Chinese text still count.
     private static func wholeWordPattern(_ hints: [String]) -> String {
-        #"\b(?:"# + hints.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|") + #")s?\b"#
+        #"(?<![a-z])(?:"# + hints.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+            + #")(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?![a-z])"#
     }
 
     private static let chartPattern = wholeWordPattern(chartVerbs)

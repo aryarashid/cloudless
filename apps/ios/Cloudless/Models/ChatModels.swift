@@ -145,7 +145,7 @@ extension CloudlessChartMetric {
 extension CloudlessChartSpec {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        type = try container.decodeIfPresent(String.self, forKey: .type) ?? "line"
+        let declaredType = try container.decodeIfPresent(String.self, forKey: .type)
         title = try container.decode(String.self, forKey: .title)
         subtitle = try container.decodeIfPresent(String.self, forKey: .subtitle)
         unit = try container.decodeIfPresent(String.self, forKey: .unit)
@@ -157,6 +157,20 @@ extension CloudlessChartSpec {
             }
         metrics = try container.decodeIfPresent([CloudlessChartMetric].self, forKey: .metrics)
         takeaway = try container.decodeIfPresent(String.self, forKey: .takeaway)
+        // With no type, the content says what to draw. Nothing to draw is not a chart,
+        // so the block stays as JSON the person can read.
+        if let declaredType {
+            type = declaredType
+        } else if series?.contains(where: { !$0.values.isEmpty }) == true {
+            type = "line"
+        } else if metrics?.isEmpty == false {
+            type = "kpi"
+        } else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.type,
+                .init(codingPath: container.codingPath, debugDescription: "No type, series or metrics")
+            )
+        }
     }
 }
 

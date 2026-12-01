@@ -172,6 +172,51 @@ final class CloudlessTests: XCTestCase {
         }
     }
 
+    func testPromptRouterMatchesHintsWithEndingsNumbersAndOtherScripts() {
+        // A hint keeps working with a common ending, a digit after it, or text in another script beside it.
+        for chart in ["Try plotting rainfall by month", "Sales plotted by region", "Graphing my runs this year", "Charting the budget", "把销售额画成chart图"] {
+            XCTAssertTrue(PromptRouter.classify(chart).wantsChart, chart)
+        }
+        for deep in [
+            "Help with debugging this", "Still fixing the login", "Two small fixes needed", "It was fixed, then broke",
+            "Refactoring the cart", "A SwiftUI list question", "MySQL or PostgreSQL?", "Why is SQLite slow?",
+            "Is python3 installed?", "这个bug怎么修", "Two regexes for dates", "We compared both"
+        ] {
+            XCTAssertEqual(PromptRouter.classify(deep).role, .smart, deep)
+        }
+        // A hint inside a longer word still does not count.
+        for quick in ["Is it a matplotlib thing?", "What is GraphQL?", "Draw me a flowchart", "A prefix question", "Fear and terror"] {
+            XCTAssertEqual(PromptRouter.classify(quick).role, .fast, quick)
+        }
+    }
+
+    func testDownloadSpeedIsHiddenOnceProgressGoesQuiet() {
+        let at = Date(timeIntervalSince1970: 5_000)
+        let moving = ModelDownloadProgress(modelId: "m", receivedBytes: 10, totalBytes: 100, speedBytesPerSecond: 2_000_000, phase: .downloading, updatedAt: at)
+        XCTAssertTrue(moving.showsSpeed(at: at.addingTimeInterval(0.5)))
+        // No bytes for two seconds: the last reading is no longer true, so it is not shown.
+        XCTAssertFalse(moving.showsSpeed(at: at.addingTimeInterval(2.5)))
+        let idle = ModelDownloadProgress(modelId: "m", receivedBytes: 0, totalBytes: 100, speedBytesPerSecond: 0, phase: .downloading, updatedAt: at)
+        XCTAssertFalse(idle.showsSpeed(at: at))
+        let verifying = ModelDownloadProgress(modelId: "m", receivedBytes: 100, totalBytes: 100, speedBytesPerSecond: 2_000_000, phase: .verifying, updatedAt: at)
+        XCTAssertFalse(verifying.showsSpeed(at: at))
+    }
+
+    func testChartWithNoTypeIsReadFromItsContent() {
+        // Metrics and no type: a KPI card, so the values are shown.
+        let metricsOnly = CloudlessChartParser.parseSpec(#"{"title":"Q4","metrics":[{"label":"Revenue","value":"1.2M"}]}"#)
+        XCTAssertEqual(metricsOnly?.type, "kpi")
+        XCTAssertEqual(metricsOnly?.metrics?.map(\.value), ["1.2M"])
+        // Nothing to draw: it stays a JSON block the person can read, not an empty chart.
+        let nothing = "```cloudless-chart\n{\"title\":\"Solar\",\"x\":[\"Q1\"],\"y\":[82]}\n```"
+        if case .chart? = CloudlessChartParser.splitSegments(nothing).first {
+            XCTFail("Expected a code block, not an empty chart")
+        }
+        XCTAssertNil(CloudlessChartParser.parseSpec(#"{"title":"Empty","series":[{"name":"A","values":[]}]}"#))
+        // A stated type is kept as written.
+        XCTAssertEqual(CloudlessChartParser.parseSpec(#"{"type":"bar","title":"T","metrics":[{"label":"A","value":1}]}"#)?.type, "bar")
+    }
+
     func testAutoPicksTheSameModelWhateverOrderInstalledModelsArriveIn() {
         let fast = PromptRouter.classify("What is the capital of Japan?")
         let swiftFirst = PromptRouter.pickInstalledModel(for: fast, installedIDs: ["qwen3.5-2b", "qwen3.5-0.8b"])?.id

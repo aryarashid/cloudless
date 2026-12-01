@@ -7,10 +7,17 @@ public struct ModelDownloadProgress: Equatable, Sendable {
     public let totalBytes: Int64
     public let speedBytesPerSecond: Double
     public let phase: Phase
+    /// When this reading was taken. Progress only arrives while bytes do, so an old reading means a stall.
+    public var updatedAt = Date()
 
     public enum Phase: Equatable, Sendable {
         case downloading
         case verifying
+    }
+
+    /// The speed is shown only while it is still true: bytes arrived within the last two seconds.
+    public func showsSpeed(at now: Date) -> Bool {
+        phase == .downloading && speedBytesPerSecond > 0 && now.timeIntervalSince(updatedAt) < 2
     }
 
     public var fraction: Double {
