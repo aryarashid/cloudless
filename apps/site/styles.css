@@ -645,17 +645,23 @@ thead th {
 }
 
 #zoom-content .artboard {
-  width: fit-content;
-  margin-inline: auto;
   box-shadow: none;
 }
 
-/* The expanded screenshot fits the window in full. 9rem covers the dialog's margin, title bar and padding. */
-#zoom-content .capture {
-  width: auto;
-  max-width: 100%;
-  max-height: calc(100vh - 9rem);
-  max-height: calc(100dvh - 9rem);
+/* On a tall window the expanded screenshot fits in full: 9rem covers the dialog's margin, title bar and padding.
+   Below 912px that would make it smaller than the one on the page, so the dialog scrolls instead. */
+@media (min-height: 912px) {
+  #zoom-content .artboard {
+    width: fit-content;
+    margin-inline: auto;
+  }
+
+  #zoom-content .capture {
+    width: auto;
+    max-width: 100%;
+    max-height: calc(100vh - 9rem);
+    max-height: calc(100dvh - 9rem);
+  }
 }
 
 @media (max-width: 680px) {
