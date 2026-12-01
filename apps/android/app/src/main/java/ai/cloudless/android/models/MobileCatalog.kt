@@ -337,12 +337,32 @@ object CloudlessChartParser {
         return out
     }
 
+    /**
+     * Straightens curly quotes that stand in for JSON quotes. Curly quotes inside a properly
+     * quoted string are text, such as a title, and changing them would break valid JSON.
+     */
+    private fun straightenQuoteDelimiters(raw: String): String {
+        val out = StringBuilder(raw.length)
+        var inString = false
+        var escaped = false
+        for (c in raw) {
+            if (inString) {
+                if (escaped) escaped = false
+                else if (c == '\\') escaped = true
+                else if (c == '"') inString = false
+                out.append(c)
+            } else when (c) {
+                '"' -> { inString = true; out.append(c) }
+                '\u201C', '\u201D' -> out.append('"')
+                '\u2018', '\u2019' -> out.append('\'')
+                else -> out.append(c)
+            }
+        }
+        return out.toString()
+    }
+
     fun parseSpec(raw: String): CloudlessChartSpec? {
-        val cleaned = raw
-            .replace('\u201C', '"')
-            .replace('\u201D', '"')
-            .replace('\u2018', '\'')
-            .replace('\u2019', '\'')
+        val cleaned = straightenQuoteDelimiters(raw)
             .replace(trailingCommaRegex, "$1")
             .trim()
         return runCatching {

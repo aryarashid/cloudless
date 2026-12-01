@@ -265,6 +265,29 @@ class CloudlessAndroidTest {
     }
 
     @Test
+    fun chartParserKeepsCurlyQuotesInsideTextAndStraightensTheRest() {
+        val inside = CloudlessChartParser.parseSpec("""{"type":"bar","title":"The “big three” vendors","labels":["A","B",],"series":[{"name":"It’s share","values":[1,2]}]}""")
+        assertEquals("The “big three” vendors", inside?.title)
+        assertEquals(listOf("A", "B"), inside?.labels)
+        assertEquals("It’s share", inside?.series?.single()?.name)
+        val escaped = CloudlessChartParser.parseSpec("""{"title":"Say \"hi\" “now”","series":[{"name":"A","values":[1]}]}""")
+        assertEquals("Say \"hi\" “now”", escaped?.title)
+
+        // Curly quotes standing in for the JSON quotes are still repaired, in whole or in part.
+        val curly = CloudlessChartParser.parseSpec("""{“type”: “bar”, “title”: “Monthly sales”, “labels”: [“Q1”, “Q2”,], “series”: [{“name”: “A”, “values”: [1, 2]}]}""")
+        assertEquals("Monthly sales", curly?.title)
+        assertEquals(listOf("Q1", "Q2"), curly?.labels)
+        val mixed = CloudlessChartParser.parseSpec("""{"type":"bar","title":“Sales”,"labels":[“Q1”,“Q2”],"series":[{"name":"A","values":[1,2]}]}""")
+        assertEquals("Sales", mixed?.title)
+        assertEquals(listOf("Q1", "Q2"), mixed?.labels)
+
+        // Numbers used as labels or as a KPI value read as text.
+        val numeric = CloudlessChartParser.parseSpec("""{"type":"kpi","title":"Q4","labels":[2021,2022],"metrics":[{"label":"Revenue","value":1200,"delta":"+8%"}]}""")
+        assertEquals(listOf("2021", "2022"), numeric?.labels)
+        assertEquals("1200", numeric?.metrics?.single()?.value)
+    }
+
+    @Test
     fun chatStorePersistsAndSearches() {
         val dir = Files.createTempDirectory("cloudless-android-test").toFile()
         try {
