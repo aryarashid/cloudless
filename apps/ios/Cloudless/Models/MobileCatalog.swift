@@ -209,12 +209,13 @@ public enum PromptRouter {
         "derive", "calculate", "equation", "integral", "probability", "step by step",
         "compare", "tradeoff", "trade-off", "analyze", "analyse", "sql", "regex",
         "typescript", "swift", "kotlin", "python", "rust", "bug", "error", "fix",
-        "swiftui", "mysql", "postgresql", "sqlite"
+        "swiftui", "mysql", "postgresql", "sqlite",
+        "nosql", "regexp", "debugger", "buggy", "bugfix"
     ]
 
     private static let chartVerbs = [
         "plot", "chart", "graph", "visualize", "visualise", "bar chart",
-        "line chart", "donut chart", "area chart", "kpi"
+        "line chart", "donut chart", "area chart", "kpi", "scatterplot", "boxplot"
     ]
 
     private static let proseOverrideHints = [
@@ -225,9 +226,10 @@ public enum PromptRouter {
     /// Matches a hint only as a whole word or phrase, with a common ending such as "s", "ed" or "ing".
     /// A plain substring test read "paragraph" as "graph" and "trust" as "rust".
     /// Only a Latin letter on either side blocks a match, so "python3" and a hint beside Chinese text still count.
+    /// Accented letters block too: "Bugün" is Turkish for "today", not a bug.
     private static func wholeWordPattern(_ hints: [String]) -> String {
-        #"(?<![a-z])(?:"# + hints.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
-            + #")(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?![a-z])"#
+        #"(?<![\p{Latin}])(?:"# + hints.map { NSRegularExpression.escapedPattern(for: $0) }.joined(separator: "|")
+            + #")(?:s|es|d|ed|ing|ged|ging|ted|ting)?(?![\p{Latin}])"#
     }
 
     private static let chartPattern = wholeWordPattern(chartVerbs)
@@ -235,7 +237,10 @@ public enum PromptRouter {
 
     public static func classify(_ prompt: String) -> PromptRouteDecision {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
+        // One composed letter per accent, so "a" with a separate umlaut mark before a hint blocks it as "ä" does.
+        let lower = trimmed.lowercased().precomposedStringWithCanonicalMapping
+        // Android and the desktop count UTF-16 units, so the same prompt meets the same length limits here.
+        let length = trimmed.utf16.count
 
         let hasProseOverride = proseOverrideHints.contains { lower.contains($0) }
         let wantsChart = !hasProseOverride && lower.range(of: chartPattern, options: .regularExpression) != nil
@@ -245,15 +250,19 @@ public enum PromptRouter {
         }
 
         let hasCodeFence = trimmed.contains("```")
+        // "TypeError" holds "error" inside a longer word, so error names are read in their original case.
+        // The capital E keeps "terror" out.
+        let hasErrorName = trimmed.range(of: #"[a-z]Errors?(?![a-z])"#, options: .regularExpression) != nil
         // "c++" ends in punctuation, so a word boundary cannot follow it.
-        let hasReasoningCue = lower.range(of: reasoningPattern, options: .regularExpression) != nil || lower.contains("c++")
+        let hasReasoningCue = lower.range(of: reasoningPattern, options: .regularExpression) != nil
+            || lower.contains("c++") || hasErrorName
         let hasArithmetic = lower.range(of: #"\d+\s*[\*\+\-\/\^×÷]\s*\d+"#, options: .regularExpression) != nil
 
-        if hasCodeFence || hasReasoningCue || hasArithmetic || trimmed.count > 420 {
+        if hasCodeFence || hasReasoningCue || hasArithmetic || length > 420 {
             return PromptRouteDecision(role: .smart, enableThinking: true, wantsChart: false, reason: "Deep reasoning")
         }
 
-        if trimmed.count < 85 && !lower.contains("write ") && !lower.contains("draft ") {
+        if length < 85 && !lower.contains("write ") && !lower.contains("draft ") {
             return PromptRouteDecision(role: .fast, enableThinking: false, wantsChart: false, reason: "Quick answer")
         }
 

@@ -237,6 +237,72 @@ final class CloudlessTests: XCTestCase {
         }
     }
 
+    func testPromptRouterIgnoresHintsInsideAccentedWords() {
+        // "bug" in Bugün, "fix" in fixé and "fix" in Präfix sit inside a longer Latin word.
+        for quick in [
+            "Bug\u{FC}n hava nas\u{131}l?", "Bug\u{FC}nk\u{FC} ma\u{E7} saat ka\u{E7}ta?", "Le prix est fix\u{E9}",
+            "Mon v\u{E9}lo est fix\u{E9} au mur", "Les pr\u{E9}fixes en fran\u{E7}ais",
+            "Ora fix\u{103} a \u{EE}nt\u{E2}lnirii", "Was ist ein Pr\u{E4}fix?"
+        ] {
+            let decision = PromptRouter.classify(quick)
+            XCTAssertEqual(decision.role, .fast, quick)
+            XCTAssertFalse(decision.enableThinking, quick)
+            XCTAssertFalse(decision.wantsChart, quick)
+        }
+        // "plot" in plotů and "graph" in graphène are not chart requests.
+        for prose in [
+            "Kolik stoj\u{ED} oprava plot\u{16F}?", "Nous avons vu les t\u{E9}l\u{E9}graphes", "Plot\u{EB}soje formularin",
+            "Explique le graph\u{E8}ne en deux phrases", "Ky \u{EB}sht\u{EB} nj\u{EB} tekst i plot\u{EB}"
+        ] {
+            XCTAssertFalse(PromptRouter.classify(prose).wantsChart, prose)
+        }
+        // An accent typed as a separate combining mark reads the same as the single letter.
+        for decomposed in ["fixe\u{301} le prix", "Was ist ein Pra\u{308}fix?"] {
+            let decision = PromptRouter.classify(decomposed)
+            XCTAssertEqual(decision.role, .fast, decomposed)
+            XCTAssertFalse(decision.enableThinking, decomposed)
+            XCTAssertFalse(decision.wantsChart, decomposed)
+        }
+        // A digit or another script beside a hint still counts.
+        XCTAssertEqual(PromptRouter.classify("How do I fix this in python3?").role, .smart)
+        XCTAssertEqual(PromptRouter.classify("\u{8FD9}\u{4E2A}bug\u{600E}\u{4E48}\u{4FEE}").role, .smart)
+        XCTAssertTrue(PromptRouter.classify("What is graph2vec?").wantsChart)
+    }
+
+    func testPromptRouterKeepsErrorNamesAndWordsBuiltOnAHint() {
+        // "TypeError" and "debugger" hold a hint inside a longer word, and still mean code.
+        for deep in [
+            "Why do I get a TypeError here?", "What does SyntaxError: invalid syntax mean?",
+            "Why does the debugger skip my breakpoint?", "How do I test a RegExp in JavaScript?",
+            "Is NoSQL faster for this?", "Review my bugfix", "My code is buggy", "Two KeyErrors in the log"
+        ] {
+            let decision = PromptRouter.classify(deep)
+            XCTAssertEqual(decision.role, .smart, deep)
+            XCTAssertTrue(decision.enableThinking, deep)
+        }
+        // An error name needs its capital E, so "terror" never counts.
+        for quick in ["why do i get a typeerror here?", "The terror of the seas", "Fear and Terror", "TERROR ALERT"] {
+            let decision = PromptRouter.classify(quick)
+            XCTAssertEqual(decision.role, .fast, quick)
+            XCTAssertFalse(decision.enableThinking, quick)
+        }
+        // The one-word spelling gets the chart, as "scatter plot" does.
+        for chart in ["Make a scatterplot of height vs weight", "Draw a boxplot of these scores"] {
+            XCTAssertTrue(PromptRouter.classify(chart).wantsChart, chart)
+        }
+    }
+
+    func testPromptRouterMeasuresLengthInUTF16UnitsAsAndroidDoes() {
+        // 78 characters on screen, 95 UTF-16 units: Thai vowel and tone marks join the letter before them.
+        let thai = "วันนี้อากาศเป็นอย่างไรบ้างครับ ช่วยบอกหน่อยว่าควรพกร่มออกไปข้างนอกไหม เพราะฟ้าดูครึ้มมากเลยครับ"
+        XCTAssertEqual(thai.count, 78)
+        XCTAssertEqual(thai.utf16.count, 95)
+        let decision = PromptRouter.classify(thai)
+        XCTAssertEqual(decision.role, .balanced)
+        XCTAssertFalse(decision.enableThinking)
+        XCTAssertFalse(decision.wantsChart)
+    }
+
     func testDownloadSpeedIsHiddenOnceProgressGoesQuiet() {
         let at = Date(timeIntervalSince1970: 5_000)
         let moving = ModelDownloadProgress(modelId: "m", receivedBytes: 10, totalBytes: 100, speedBytesPerSecond: 2_000_000, phase: .downloading, updatedAt: at)
