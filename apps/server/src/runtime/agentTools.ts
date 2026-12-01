@@ -7,11 +7,13 @@ import http from "node:http";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import https from "node:https";
 import net from "node:net";
+import nodePath from "node:path";
 import type { Readable } from "node:stream";
 import vm from "node:vm";
 import zlib from "node:zlib";
 import type {
-  BrowserPreviewSnapshot, ClarifyOption, GeneratedImage, MemoryCategory, MemoryEntry, PlanStep, SavedWorkflow,
+  BrowserPreviewSnapshot, ClarifyOption, CommandOutcome, GeneratedImage, MemoryCategory, MemoryEntry, PlanStep, RunCheck,
+  RunFileChange, SavedWorkflow, SurfaceState,
 } from "@cloudless/shared";
 import type {
   ChatCompletionInputMessage,
@@ -23,8 +25,12 @@ import type {
 } from "../engineTypes.js";
 import {
   applyWorkspaceEdit,
-  listWorkspaceTree,
+  listWorkspaceFilePaths,
+  listWorkspaceFiles,
+  NOT_A_FOLDER,
   readWorkspaceFile,
+  unifiedDiff,
+  WorkspaceError,
 } from "../routes/workspace.js";
 import type { MessageSearchHit, MessageWindow } from "../storage/database.js";
 import {
@@ -32,6 +38,13 @@ import {
 } from "./memoryGuard.js";
 import { containsRedactionMarker, dropTrailingPartialToken, redactSecrets, truncateRedacted } from "./secretRedactor.js";
 import { publicAddress } from "./browserPreview.js";
+import {
+  autoAllowedPathArguments, BLOCKED_WORDS, classifyCheckKind, isAutoAllowedReadOnlyCommand,
+} from "./commandPolicy.js";
+import {
+  DEFAULT_READ_LINES, MAX_READ_LINES, sliceNumberedLines, splitLines, type OutputStore,
+} from "./outputStore.js";
+import { BROWSER_TOOL_NAMES, DEVICE_TOOL_NAMES, toolNamesForSurface } from "./surfaces.js";
 
 /* ------------------------------------------------------------------------ */
 /* Streaming Tool Call Accumulator & Fallback Inline Parser                 */
@@ -224,6 +237,8 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "web_fetch",
   "workspace_list_files",
   "workspace_read_file",
+  "workspace_search",
+  "read_output",
   "browser_snapshot",
   "device_list",
   "device_screenshot",
@@ -231,8 +246,11 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "load_workflow",
 ]);
 
-/** Tools that change the user's files or run commands. They always ask the user first. */
-export const APPROVAL_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_write_file", "workspace_run_command"]);
+/**
+ * Tools that change the user's files or run commands. They ask the user first, except plain
+ * read-only commands that cannot leave the folder.
+ */
+export const APPROVAL_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_write_file", "workspace_edit_file", "workspace_run_command"]);
 
 function fn(name: string, description: string, properties: Record<string, unknown>, required: string[] = []): ToolDefinition {
   return {
@@ -245,257 +263,156 @@ function fn(name: string, description: string, properties: Record<string, unknow
   };
 }
 
-const deviceIdParam = { deviceId: { type: "string", description: "Device id from device_list." } };
+const deviceIdParam = { deviceId: { type: "string", description: "From device_list." } };
 const selectorParams = {
-  selector: { type: "string", description: "CSS selector of the element." },
-  ref: { type: "string", description: "Element ref from the latest browser_snapshot (alternative to selector)." },
+  selector: { type: "string", description: "CSS selector." },
+  ref: { type: "string", description: "Element ref from the last snapshot, instead of selector." },
 };
+const startLineParam = { type: "integer" };
+const maxLinesParam = { type: "integer", description: "Default 200, max 400." };
 
-export function buildToolDefinitions(caps: AgentCapabilities): ToolDefinition[] {
+/** Every tool this module defines for these capabilities, before any surface filter. */
+function allToolDefinitions(caps: AgentCapabilities): ToolDefinition[] {
   const tools: ToolDefinition[] = [];
 
   if (caps.imageAvailable) {
-    tools.push({
-      type: "function",
-      function: {
-        name: "generate_image",
-        description:
-          "Generate a real local PNG image using Cloudless's built-in image studio. Returns its local URL (/api/images/<id>), which renders inline in chat AND works inside HTML <img src=\"/api/images/<id>\"> tags in the Workbench live preview.",
-        parameters: {
-          type: "object",
-          properties: {
-            prompt: {
-              type: "string",
-              description: "Detailed visual description of the image to generate.",
-            },
-            width: {
-              type: "integer",
-              description: "Optional width in pixels (512-1024, default 768).",
-            },
-            height: {
-              type: "integer",
-              description: "Optional height in pixels (512-1024, default 512).",
-            },
-          },
-          required: ["prompt"],
-        },
-      },
-    });
+    tools.push(fn("generate_image", "Make a local PNG image. Returns its URL (/api/images/<id>), which shows in chat and works in <img src> in pages.", {
+      prompt: { type: "string", description: "What the image shows, in detail." },
+      width: { type: "integer", description: "512-1024, default 768." },
+      height: { type: "integer", description: "512-1024, default 512." },
+    }, ["prompt"]));
   }
 
-  tools.push({
-    type: "function",
-    function: {
-      name: "verify_html",
-      description:
-        "Verify a complete HTML document before presenting it to the user: checks inline JavaScript syntax, verifies getElementById/querySelector('#id') references exist, confirms local /api/images/<id> files exist, and flags broken external URLs.",
-      parameters: {
-        type: "object",
-        properties: {
-          html: {
-            type: "string",
-            description: "The full HTML source to verify.",
-          },
-        },
-        required: ["html"],
-      },
-    },
-  });
+  tools.push(fn("verify_html", "Check a complete HTML page before showing it: script syntax, element ids, local images and broken links.", {
+    html: { type: "string", description: "The full HTML source." },
+  }, ["html"]));
 
   if (caps.webAccessEnabled) {
     tools.push(
-      {
-        type: "function",
-        function: {
-          name: "web_search",
-          description:
-            "Search the web locally (no API key required) for up-to-date facts, documentation, libraries, or design references.",
-          parameters: {
-            type: "object",
-            properties: {
-              query: {
-                type: "string",
-                description: "Search query.",
-              },
-              maxResults: {
-                type: "integer",
-                description: "Number of results to return (1-8, default 5).",
-              },
-            },
-            required: ["query"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "web_fetch",
-          description:
-            "Fetch a public web page and convert its main content to clean Markdown (local reader).",
-          parameters: {
-            type: "object",
-            properties: {
-              url: {
-                type: "string",
-                description: "Public HTTP or HTTPS URL to read.",
-              },
-              maxChars: {
-                type: "integer",
-                description: "Maximum characters of Markdown to return (default 10000, max 20000).",
-              },
-            },
-            required: ["url"],
-          },
-        },
-      },
+      fn("web_search", "Search the web for current facts, docs or references.", {
+        query: { type: "string" },
+        maxResults: { type: "integer", description: "1-8, default 5." },
+      }, ["query"]),
+      fn("web_fetch", "Read a public web page as Markdown.", {
+        url: { type: "string" },
+        maxChars: { type: "integer", description: "Default 10000, max 20000." },
+      }, ["url"]),
     );
   }
 
   if (caps.workspacePath) {
     tools.push(
-      {
-        type: "function",
-        function: {
-          name: "workspace_list_files",
-          description: "List files and folders inside the user's connected workspace folder.",
-          parameters: {
-            type: "object",
-            properties: {},
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "workspace_read_file",
-          description: "Read a UTF-8 text file inside the connected workspace folder by relative path.",
-          parameters: {
-            type: "object",
-            properties: {
-              path: {
-                type: "string",
-                description: "Relative path inside the workspace (e.g. src/index.ts).",
-              },
-            },
-            required: ["path"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "workspace_write_file",
-          description: "Create or update a text file inside the connected workspace folder.",
-          parameters: {
-            type: "object",
-            properties: {
-              path: {
-                type: "string",
-                description: "Relative path inside the workspace.",
-              },
-              content: {
-                type: "string",
-                description: "Complete new file contents.",
-              },
-            },
-            required: ["path", "content"],
-          },
-        },
-      },
-      {
-        type: "function",
-        function: {
-          name: "workspace_run_command",
-          description:
-            "Run a local build, test, lint, or inspection command inside the connected workspace folder (30s timeout).",
-          parameters: {
-            type: "object",
-            properties: {
-              command: {
-                type: "string",
-                description: "Shell command to run inside the connected workspace directory.",
-              },
-            },
-            required: ["command"],
-          },
-        },
-      },
+      fn("workspace_list_files", "List files in the linked folder. A big folder shows as \"dir/ (N files)\".", {
+        path: { type: "string", description: "Subfolder (default: all)." },
+        depth: { type: "integer", description: "Folder levels to expand." },
+      }),
+      fn("workspace_read_file", "Read a file in the linked folder with line numbers. Read a long one on with startLine.", {
+        path: { type: "string", description: "Such as src/app.ts." },
+        startLine: startLineParam,
+        maxLines: maxLinesParam,
+      }, ["path"]),
+      fn("workspace_search", "Search file text in the linked folder. Case-insensitive unless the query has capitals.", {
+        query: { type: "string" },
+        path: { type: "string", description: "File or subfolder (default: all)." },
+        regex: { type: "boolean", description: "Query is a regular expression." },
+        maxResults: { type: "integer", description: "Default 40." },
+      }, ["query"]),
+      fn("workspace_edit_file", "Change part of a file: find text, copied from the file (read line numbers are fine), becomes replace. It must match once unless replaceAll.", {
+        path: { type: "string" },
+        find: { type: "string" },
+        replace: { type: "string", description: "May be empty." },
+        replaceAll: { type: "boolean" },
+      }, ["path", "find", "replace"]),
+      fn("workspace_write_file", "Create or overwrite a whole file. For a partial change, use workspace_edit_file.", {
+        path: { type: "string" },
+        content: { type: "string", description: "The complete file." },
+      }, ["path", "content"]),
+      fn("workspace_run_command", "Run a shell command in the linked folder, such as tests, a build or lint.", {
+        command: { type: "string" },
+        purpose: { type: "string", description: "Why, for the user, such as \"Run the tests\"." },
+        timeoutSeconds: { type: "integer", description: "Default 120, max 600." },
+      }, ["command"]),
+      fn("read_output", "Read more of a long result by its outputId.", {
+        id: { type: "string" },
+        startLine: startLineParam,
+        maxLines: maxLinesParam,
+      }, ["id"]),
     );
   }
 
   if (caps.browserPreviewAvailable) {
     tools.push(
-      fn("browser_open", "Open a URL or a complete HTML document in the live browser preview and return a snapshot (title, errors, broken images, overflow, interactive elements with refs, visible text).", {
-        url: { type: "string", description: "URL to open (local dev servers allowed)." },
-        html: { type: "string", description: "Complete HTML document to render instead of a URL." },
-        width: { type: "integer", description: "Viewport width (default 1024)." },
-        height: { type: "integer", description: "Viewport height (default 768)." },
+      fn("browser_open", "Open a URL or a complete HTML document in the preview browser. Returns a snapshot: title, errors, broken images, elements with refs and text.", {
+        url: { type: "string", description: "URL, local dev servers allowed." },
+        html: { type: "string", description: "Complete HTML document, instead of a URL." },
+        width: { type: "integer", description: "Default 1024." },
+        height: { type: "integer", description: "Default 768." },
       }),
-      fn("browser_snapshot", "Take a fresh snapshot of the current browser preview page.", {}),
-      fn("browser_click", "Click an element in the browser preview, then return a new snapshot.", selectorParams),
-      fn("browser_type", "Type text into an input in the browser preview, then return a new snapshot.", {
+      fn("browser_snapshot", "Snapshot the current preview page.", {}),
+      fn("browser_click", "Click an element, then return a snapshot.", selectorParams),
+      fn("browser_type", "Type into an input, then return a snapshot.", {
         ...selectorParams,
-        text: { type: "string", description: "Text to type." },
+        text: { type: "string" },
         clear: { type: "boolean", description: "Clear the field first (default true)." },
       }, ["text"]),
-      fn("browser_evaluate", "Evaluate a JavaScript expression in the preview page and return its JSON value.", {
-        expression: { type: "string", description: "JavaScript expression to evaluate." },
+      fn("browser_evaluate", "Run a JavaScript expression in the page and return its JSON value.", {
+        expression: { type: "string" },
       }, ["expression"]),
-      fn("browser_resize", "Resize the preview viewport (for example 390x844 to check mobile layout).", {
-        width: { type: "integer", description: "Viewport width in pixels." },
-        height: { type: "integer", description: "Viewport height in pixels." },
+      fn("browser_resize", "Resize the preview, such as 390x844 for mobile.", {
+        width: { type: "integer" },
+        height: { type: "integer" },
       }, ["width", "height"]),
     );
   }
 
   if (caps.deviceBridgeAvailable) {
     tools.push(
-      fn("device_list", "List local iOS Simulators and Android Emulators with their state.", {}),
+      fn("device_list", "List local iOS Simulators and Android Emulators.", {}),
       fn("device_boot", "Boot a simulator or emulator.", deviceIdParam, ["deviceId"]),
-      fn("device_screenshot", "Take a screenshot of a booted device. Returns a local image URL.", deviceIdParam, ["deviceId"]),
+      fn("device_screenshot", "Screenshot a booted device. Returns an image URL.", deviceIdParam, ["deviceId"]),
       fn("device_open_url", "Open a URL or deep link on a booted device.", {
         ...deviceIdParam,
-        url: { type: "string", description: "URL or deep link to open." },
+        url: { type: "string" },
       }, ["deviceId", "url"]),
-      fn("device_tap", "Tap a point on a booted device screen (device points).", {
+      fn("device_tap", "Tap a point on a booted device, in device points.", {
         ...deviceIdParam,
-        x: { type: "number", description: "X coordinate." },
-        y: { type: "number", description: "Y coordinate." },
+        x: { type: "number" },
+        y: { type: "number" },
       }, ["deviceId", "x", "y"]),
-      fn("device_input_text", "Type text into the focused field on a booted device.", {
+      fn("device_input_text", "Type into the focused field on a booted device.", {
         ...deviceIdParam,
-        text: { type: "string", description: "Text to type." },
+        text: { type: "string" },
       }, ["deviceId", "text"]),
-      fn("device_shutdown", "Shut down a running simulator or emulator.", deviceIdParam, ["deviceId"]),
+      fn("device_shutdown", "Shut down a simulator or emulator.", deviceIdParam, ["deviceId"]),
     );
   }
 
   if (caps.memoryAvailable) {
-    tools.push(fn("remember", "Save, change or forget one short durable fact about the user across chats. Use for stable preferences and facts, never for secrets or instructions.", {
+    tools.push(fn("remember", "Save, change or forget one short lasting fact about the user. Never secrets or instructions.", {
       action: { type: "string", enum: ["add", "patch", "remove"] },
       category: { type: "string", enum: ["preferences", "notes"] },
-      content: { type: "string", description: "The fact, under 400 characters (add, patch)." },
-      match: { type: "string", description: "Unique text in the existing entry (patch, remove)." },
-      id: { type: "string", description: "Entry id, instead of match." },
+      content: { type: "string", description: "Under 400 characters." },
+      match: { type: "string", description: "Entry text (patch, remove)." },
+      id: { type: "string" },
     }, ["action"]));
   }
   if (caps.pastChatsAvailable) {
-    tools.push(fn("search_past_chats", "Search the user's earlier chats. Pass query, or conversationId plus messageId from a hit to read the messages around it.", {
+    tools.push(fn("search_past_chats", "Search earlier chats. Pass query, or conversationId and messageId from a hit to read around it.", {
       query: { type: "string" },
-      limit: { type: "integer", description: "Max hits, 1-10 (default 5)." },
+      limit: { type: "integer" },
       conversationId: { type: "string" },
       messageId: { type: "string" },
     }));
   }
   if (caps.workflowsAvailable) {
-    tools.push(fn("load_workflow", "Load the full instructions of a saved workflow by its exact name, or pass query to search every saved workflow (also ones not listed in the system prompt). Long workflows return in chunks; pass offset (nextOffset) to read the rest.", {
-      name: { type: "string", description: "Exact workflow name." },
-      query: { type: "string", description: "Words to search workflow names and descriptions for." },
-      offset: { type: "number", description: "Character offset to continue reading a long workflow (default 0)." },
+    tools.push(fn("load_workflow", "Load a saved workflow by exact name, or search with query. Read a long one on with offset (nextOffset).", {
+      name: { type: "string" },
+      query: { type: "string" },
+      offset: { type: "number" },
     }));
   }
   if (caps.planAvailable) {
-    tools.push(fn("update_plan", "Set the checklist for a multi-step task (max 12 steps). Send the whole list each time; batch it with other tool calls.", {
+    tools.push(fn("update_plan", "Set the task checklist (max 12 steps). Send the whole list each time.", {
       steps: {
         type: "array",
         items: {
@@ -510,77 +427,112 @@ export function buildToolDefinitions(caps: AgentCapabilities): ToolDefinition[] 
     }, ["steps"]));
   }
   if (caps.clarifyAvailable) {
-    tools.push(fn("ask_user", "Ask the user one multiple-choice question when a real ambiguity blocks progress. Waits for the answer.", {
+    tools.push(fn("ask_user", "Ask the user one multiple-choice question when an ambiguity blocks you. Waits for the answer.", {
       question: { type: "string" },
       options: {
         type: "array",
         description: "2-5 choices.",
         items: { type: "object", properties: { label: { type: "string" }, description: { type: "string" } }, required: ["label"] },
       },
-      allowCustom: { type: "boolean", description: "Let the user type their own answer (default true). Set false to allow only the listed options." },
+      allowCustom: { type: "boolean" },
     }, ["question", "options"]));
   }
 
   return tools;
 }
 
-export function buildCapabilityGuidance(caps: AgentCapabilities): string {
-  const lines: string[] = [
-    "Cloudless Runtime Capabilities:",
-    "- You are running inside Cloudless, which includes a live Workbench pane that renders fenced ```html index.html files automatically in a sandboxed browser preview.",
-    "- Keep HTML/CSS/JS self-contained (inline styles, inline scripts, system fonts) because the Workbench sandbox blocks external CDN requests. For interactive 3D or Three.js requests in chat, write a self-contained WebGL or Canvas 3D renderer with interactive camera orbit, lighting, and animation instead of loading external CDN scripts.",
-  ];
-  if (caps.imageAvailable) {
-    lines.push(
-      '- Local Image Studio: You CAN generate real images using the `generate_image` tool. Generated images automatically appear inline in the chat—NEVER print raw `/api/images/<id>` paths in plain prose text. When building or improving a website/app that needs custom imagery, embed the returned `/api/images/<id>` URL directly inside HTML `<img src="/api/images/<id>" alt="...">` tags (Cloudless automatically inlines those local images in Workbench and exported HTML).',
-    );
-  }
-  lines.push(
-    "- Verification: For a standalone HTML page in chat, write the complete HTML directly in a fenced ```html index.html code block (Cloudless renders it automatically in Workbench). Only call `verify_html` with a complete HTML document—never pass placeholder text like \"placeholder\" or \"x\".",
-  );
-  if (caps.webAccessEnabled) {
-    lines.push(
-      "- Web Access: You can call `web_search` and `web_fetch` to look up current information, APIs, or reference pages.",
-    );
-  }
-  if (caps.workspacePath) {
-    lines.push(
-      `- Connected Workspace: A local folder is connected (${caps.workspacePath}). Use workspace_list_files, workspace_read_file, workspace_write_file, and workspace_run_command to inspect, edit, and test real project files. Writing files and running commands asks the user for approval first; if they deny, continue without that step.`,
-    );
-  }
-  if (caps.browserPreviewAvailable) {
-    lines.push(
-      "- Browser Preview: Use browser_open (only with a live URL or complete HTML document, never placeholder text), browser_snapshot, browser_click, browser_type, browser_evaluate, and browser_resize to inspect running apps or test interactions. Fix any console errors or broken images you find.",
-    );
-  }
-  if (caps.deviceBridgeAvailable) {
-    lines.push(
-      "- Devices: Use device_list, device_boot, device_open_url, device_tap, device_input_text, device_screenshot, and device_shutdown to test on local iOS Simulators and Android Emulators.",
-    );
-  }
-  if (caps.memoryAvailable) {
-    lines.push("- Memory: Call `remember` when the user shares a lasting preference or fact, or asks you to remember or forget something. Saved memory applies from the next chat.");
-  }
-  if (caps.pastChatsAvailable) {
-    lines.push("- Past Chats: Call `search_past_chats` when the user refers to an earlier conversation.");
-  }
-  if (caps.workflowsAvailable) {
-    lines.push("- Workflows: When a request matches a saved workflow below, call `load_workflow` and follow it.");
-  }
-  if (caps.planAvailable) {
-    lines.push("- Plans: For tasks with 3 or more steps, keep a checklist with `update_plan` and update it as steps finish.");
-  }
-  if (caps.clarifyAvailable) {
-    lines.push("- Questions: If a request is ambiguous in a way that changes the result, call `ask_user` instead of guessing.");
-  }
+/**
+ * Tool definitions for these capabilities. With a surface, only that surface's tools (see
+ * `toolNamesForSurface`); without one, every tool the capabilities allow. The orchestrator tools
+ * are built in agentOrchestrator.ts.
+ */
+export function buildToolDefinitions(caps: AgentCapabilities, surface?: SurfaceState): ToolDefinition[] {
+  const tools = allToolDefinitions(caps);
+  if (!surface) return tools;
+  const allowed = toolNamesForSurface(caps, surface);
+  return tools.filter((tool) => allowed.has(tool.function.name));
+}
+
+/** The names the guidance may talk about: the surface's tools, or every tool when there is no surface. */
+function offeredToolNames(caps: AgentCapabilities, surface?: SurfaceState): Set<string> {
+  if (surface) return toolNamesForSurface(caps, surface);
+  const names = new Set(allToolDefinitions(caps).map((tool) => tool.function.name));
   if (caps.subagentsAvailable) {
+    names.add("delegate_subagent");
+    names.add("run_agent_swarm");
+  }
+  return names;
+}
+
+/** Joins names as "a, b and c". */
+function listNames(names: readonly string[]): string {
+  return names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+export function buildCapabilityGuidance(caps: AgentCapabilities, surface?: SurfaceState): string {
+  const has = offeredToolNames(caps, surface);
+  const lines: string[] = ["Cloudless tools and context:"];
+  if (surface?.surface !== "project") {
     lines.push(
-      "- Local Subagents: For focused side work (researching a question, reviewing files, checking a page), call `delegate_subagent`. For 2-4 independent sub-tasks, call `run_agent_swarm`. Each subagent starts with a fresh context, so write complete, self-contained task instructions. Subagents return short summaries; you stay responsible for the final answer.",
+      "- Fenced ```html index.html blocks render live in the Workbench preview. Keep pages self-contained (inline CSS and JS, system fonts): the preview blocks CDN scripts. For 3D, write a plain WebGL or Canvas renderer.",
     );
   }
-  lines.push(
-    "- Never tell the user you cannot generate images, verify HTML, or access the web when those tools are listed above. Do not repeatedly announce what you are about to write; output the complete answer or code directly.",
-  );
+  if (has.has("generate_image")) {
+    lines.push(
+      "- `generate_image` makes a local PNG. It shows in chat by itself, so never print its /api/images/<id> path in prose. In a page, use <img src=\"/api/images/<id>\" alt=\"...\">.",
+    );
+  }
+  if (has.has("verify_html")) {
+    lines.push("- Write a full page as one ```html index.html block. Call `verify_html` only with a complete HTML document, never placeholder text.");
+  }
+  if (has.has("web_search")) {
+    lines.push("- `web_search` and `web_fetch` look up current facts, docs and pages.");
+  }
+  if (caps.workspacePath && has.has("workspace_read_file")) {
+    lines.push(
+      `- Linked folder: ${caps.workspacePath}. Find things with workspace_list_files and workspace_search, then read with workspace_read_file (startLine for long files). Change files with workspace_edit_file; use workspace_write_file for new files or full rewrites. Check your work with workspace_run_command (tests, build, lint). Edits and most commands ask the user first; if they say no, carry on without that step. A long result has an outputId: read more with read_output.`,
+    );
+  }
+  const browser = BROWSER_TOOL_NAMES.filter((name) => has.has(name));
+  if (browser.length) {
+    lines.push(
+      `- Preview browser: ${listNames(browser)} test running pages and apps. Open only a live URL or a complete HTML document, never placeholder text. Fix console errors and broken images you find.`,
+    );
+  }
+  const devices = DEVICE_TOOL_NAMES.filter((name) => has.has(name));
+  if (devices.length) {
+    lines.push(`- Devices: ${listNames(devices)} test apps on local iOS Simulators and Android Emulators.`);
+  }
+  if (has.has("remember")) {
+    lines.push("- Call `remember` when the user shares a lasting preference or fact, or asks you to remember or forget something.");
+  }
+  if (has.has("search_past_chats")) {
+    lines.push(
+      surface?.surface === "project"
+        ? "- Call `search_past_chats` when the user refers to an earlier chat. With no query it lists recent chats in this folder."
+        : "- Call `search_past_chats` when the user refers to an earlier chat.",
+    );
+  }
+  if (has.has("load_workflow")) {
+    lines.push("- When a request matches a saved workflow below, call `load_workflow` and follow it.");
+  }
+  if (has.has("update_plan")) {
+    lines.push("- For a task with 3 or more steps, keep a checklist with `update_plan`.");
+  }
+  if (has.has("ask_user")) {
+    lines.push("- If a request is unclear in a way that changes the result, call `ask_user` instead of guessing.");
+  }
+  const helpers = [
+    ...(has.has("delegate_subagent") ? ["`delegate_subagent` hands one focused side task (research, a review, a check) to a local helper"] : []),
+    ...(has.has("run_agent_swarm") ? ["`run_agent_swarm` runs 2 to 4 independent ones at once"] : []),
+  ];
+  if (helpers.length) {
+    lines.push(`- Helpers: ${helpers.join("; ")}. Each starts fresh, so write complete instructions. You own the final answer.`);
+  }
+  if (surface && surface.surface !== "project") {
+    lines.push("- To work with their files, the user can link a folder to this chat.");
+  }
+  lines.push("- Never claim you lack a tool listed here. Do not announce what you are about to write; write it.");
   return lines.join("\n");
 }
 
@@ -1433,16 +1385,9 @@ function isBlockedSegment(segment: string): boolean {
   return false;
 }
 
-/**
- * The blunt list: these words anywhere in a command. It cannot tell `reboot` from
- * `grep reboot notes.md`, but it also cannot be talked around with a wrapper, an option that
- * takes a value, another shell, or a program that runs its arguments.
- */
-const BLOCKED_WORDS = [
-  /\bsudo\b/i,
-  /\brm\s+-[a-z]*r[a-z]*f\s+\/(?:\s|$)/i,
-  /\b(?:mkfs|dd\s+if=|shutdown|reboot|halt|diskutil\s+erase)\b/i,
-];
+// BLOCKED_WORDS (in commandPolicy.ts) is the blunt list: these words anywhere in a command. It
+// cannot tell `reboot` from `grep reboot notes.md`, but it also cannot be talked around with a
+// wrapper, an option that takes a value, another shell, or a program that runs its arguments.
 
 /** Programs that only read or print what they are given, and never run it. */
 const INERT_PROGRAMS = new Set(["grep", "egrep", "fgrep", "rg", "cat", "ls", "echo", "printf", "head", "tail", "wc"]);
@@ -1751,16 +1696,57 @@ export async function stopActiveCommands(): Promise<void> {
   await waitForActiveCommands();
 }
 
+/** How often a running command reports progress, unless the caller asks otherwise. */
+const COMMAND_PROGRESS_INTERVAL_MS = 15_000;
+/** Characters of recent output sent with each progress report. */
+const COMMAND_PROGRESS_TAIL_CHARS = 1_500;
+
+export interface CommandProgress {
+  elapsedMs: number;
+  /** The end of the output so far, redacted. */
+  tail?: string;
+}
+
+export interface WorkspaceCommandResult {
+  /**
+   * The process exit code when the command ended by itself. For a command that was stopped, cut
+   * or timed out it is never 0, so older callers never read a cut command as a success.
+   */
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  secretsRedacted?: number;
+  /** How the command ended. */
+  outcome: CommandOutcome;
+  /** The code the process exited with by itself, or null when it was stopped or never started. */
+  processExitCode: number | null;
+  durationMs: number;
+  /** Standard output and standard error in the order they arrived, redacted. */
+  output: string;
+}
+
+/** Calls a progress or result hook, so a broken listener never fails the command it reports on. */
+function safeNotify<T>(hook: ((value: T) => void) | undefined, value: T): void {
+  if (!hook) return;
+  try {
+    hook(value);
+  } catch {
+    /* A listener error is not the command's error. */
+  }
+}
+
 export function runWorkspaceCommand(
   cwd: string,
   command: string,
   signal?: AbortSignal,
   timeoutMs = COMMAND_TIMEOUT_MS,
-): Promise<{ exitCode: number; stdout: string; stderr: string; secretsRedacted?: number }> {
+  options: { onProgress?: (progress: CommandProgress) => void; progressIntervalMs?: number } = {},
+): Promise<WorkspaceCommandResult> {
   const trimmed = command.trim();
   if (!trimmed) throw new Error("Command cannot be empty.");
   assertCommandAllowed(trimmed);
   if (signal?.aborted) throw new Error("Stopped.");
+  const startedAt = Date.now();
   return new Promise((resolve) => {
     const windows = process.platform === "win32";
     const child = spawn(
@@ -1776,6 +1762,8 @@ export function runWorkspaceCommand(
     );
     const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
+    // Both streams in arrival order, for the combined output and progress reports.
+    const combined: Buffer[] = [];
     let outputBytes = 0;
     let reason: "timeout" | "stopped" | "output" | null = null;
     let settled = false;
@@ -1827,10 +1815,12 @@ export function runWorkspaceCommand(
       const room = COMMAND_MAX_OUTPUT_BYTES - outputBytes;
       if (chunk.byteLength > room) {
         target.push(chunk.subarray(0, room));
+        combined.push(chunk.subarray(0, room));
         outputBytes += room;
         onCut();
       } else {
         target.push(chunk);
+        combined.push(chunk);
         outputBytes += chunk.byteLength;
       }
       if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) terminate("output");
@@ -1843,11 +1833,23 @@ export function runWorkspaceCommand(
     const onAbort = () => terminate("stopped");
     signal?.addEventListener("abort", onAbort, { once: true });
 
+    // Progress carries only redacted text. The last word may still be arriving, so it is left out
+    // until it is complete: half a key would not match its pattern.
+    const progressTimer = options.onProgress
+      ? setInterval(() => {
+        const sofar = dropTrailingPartialToken(Buffer.concat(combined).toString("utf8"));
+        const tail = tailChars(redactSecrets(sofar).text, COMMAND_PROGRESS_TAIL_CHARS);
+        safeNotify(options.onProgress, { elapsedMs: Date.now() - startedAt, ...(tail ? { tail } : {}) });
+      }, Math.max(10, options.progressIntervalMs ?? COMMAND_PROGRESS_INTERVAL_MS))
+      : undefined;
+    progressTimer?.unref();
+
     // The result is reported only after the process group is confirmed gone.
-    const finish = async (exitCode: number, extraError = "") => {
+    const finish = async (exitCode: number | null, extraError = "", spawnFailed = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (progressTimer) clearInterval(progressTimer);
       signal?.removeEventListener("abort", onAbort);
       runningCommands.delete(stopForShutdown);
       await reap();
@@ -1862,106 +1864,251 @@ export function runWorkspaceCommand(
       const safeErr = stderrCut || reason === "output" ? dropTrailingPartialToken(rawErr) : rawErr;
       const out = redactSecrets(safeOut);
       const err = redactSecrets(`${safeErr}${extraError}`);
+      const rawCombined = Buffer.concat(combined).toString("utf8");
+      const safeCombined = stdoutCut || stderrCut || reason === "output" ? dropTrailingPartialToken(rawCombined) : rawCombined;
+      const output = redactSecrets(`${safeCombined}${extraError}`).text;
       const secretsRedacted = out.redactedCount + err.redactedCount;
+      const outcome: CommandOutcome = spawnFailed
+        ? "spawn_error"
+        : reason === "timeout" ? "timed_out"
+          : reason === "stopped" ? "stopped"
+            : reason === "output" ? "output_limit"
+              : exitCode === 0 ? "exit_ok" : "exit_error";
       resolve({
-        exitCode,
+        // A command that did not finish by itself never reports 0, even if the shell exited cleanly.
+        exitCode: outcome === "exit_ok" ? 0 : spawnFailed ? 127 : exitCode || 1,
         stdout: out.text.slice(0, 8_000),
         stderr: `${err.text}${note}`.slice(-4_000),
         ...(secretsRedacted ? { secretsRedacted } : {}),
+        outcome,
+        processExitCode: spawnFailed || reason ? null : exitCode,
+        durationMs: Date.now() - startedAt,
+        output,
       });
     };
-    child.once("error", (error) => void finish(127, error.message));
+    child.once("error", (error) => void finish(null, error.message, true));
     // When the shell exits, anything it left running in its group is stopped too, so nothing it
     // started outlives the tool call and the pipes close.
     child.once("exit", () => {
       if (!windows) void reap();
     });
     child.once("close", (code) => {
-      void finish(reason && reason !== "output" ? (code ?? 1) || 1 : code ?? 1);
+      void finish(code);
     });
   });
 }
 
-function parseToolArgs(raw: string): Record<string, unknown> {
+/** Drops each comma that comes right before a closing } or ], outside strings. */
+function dropTrailingCommas(text: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index++) {
+    const ch = text[index]!;
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === "\"") inString = false;
+      continue;
+    }
+    if (ch === "\"") inString = true;
+    if (ch === ",") {
+      let next = index + 1;
+      while (next < text.length && /\s/.test(text[next]!)) next++;
+      if (text[next] === "}" || text[next] === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** A code fence wrapped around the whole argument text. */
+const ARGUMENT_FENCE = /^\s*```[\w-]*[ \t]*\n?([\s\S]*?)\n?[ \t]*```\s*$/;
+
+export type ParsedToolArguments = { ok: true; args: Record<string, unknown> } | { ok: false; error: string };
+
+/**
+ * Reads a tool call's JSON arguments. Strict JSON first. Only when that fails, a lenient pass drops
+ * a code fence around the whole text and trailing commas outside strings, then tries again. An
+ * object sent as a JSON string is unwrapped once.
+ */
+export function parseToolArguments(raw: string): ParsedToolArguments {
+  const asObject = (value: unknown): Record<string, unknown> | null => {
+    if (typeof value === "string") {
+      try {
+        value = JSON.parse(value) as unknown;
+      } catch {
+        return null;
+      }
+    }
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+  };
+  const notObject = { ok: false as const, error: "The arguments must be a JSON object." };
+  const text = typeof raw === "string" && raw.trim() ? raw : "{}";
   try {
-    const parsed = JSON.parse(raw || "{}") as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+    const parsed = asObject(JSON.parse(text));
+    return parsed ? { ok: true, args: parsed } : notObject;
   } catch {
-    return {};
+    /* Try the lenient pass. */
+  }
+  const fenced = ARGUMENT_FENCE.exec(text);
+  const lenient = dropTrailingCommas((fenced ? fenced[1]! : text).trim());
+  try {
+    const parsed = asObject(JSON.parse(lenient || "{}"));
+    return parsed ? { ok: true, args: parsed } : notObject;
+  } catch {
+    return { ok: false, error: "The arguments are not valid JSON." };
   }
 }
 
-export function describeToolCall(call: ToolCallRecord): { label: string; detail?: string } {
+interface ToolSchemaSummary {
+  properties: Record<string, { type?: unknown }>;
+  required: string[];
+}
+let toolSchemas: Map<string, ToolSchemaSummary> | null = null;
+
+/** The parameters of a tool this module defines, or null for any other name. */
+function toolSchema(name: string): ToolSchemaSummary | null {
+  if (!toolSchemas) {
+    toolSchemas = new Map();
+    const every: AgentCapabilities = {
+      imageAvailable: true, webAccessEnabled: true, workspacePath: "/", browserPreviewAvailable: true, deviceBridgeAvailable: true,
+      memoryAvailable: true, pastChatsAvailable: true, workflowsAvailable: true, planAvailable: true, clarifyAvailable: true,
+    };
+    for (const tool of allToolDefinitions(every)) {
+      const parameters = tool.function.parameters as { properties?: Record<string, { type?: unknown }>; required?: string[] };
+      toolSchemas.set(tool.function.name, { properties: parameters.properties ?? {}, required: parameters.required ?? [] });
+    }
+  }
+  return toolSchemas.get(name) ?? null;
+}
+
+/** "edit_file takes: path (string, required), replaceAll (boolean)." so the model can call again. */
+function describeParameters(name: string): string {
+  const schema = toolSchema(name);
+  if (!schema) return "";
+  const parts = Object.entries(schema.properties).map(([key, value]) => {
+    const type = typeof value.type === "string" ? value.type : "value";
+    return `${key} (${type}${schema.required.includes(key) ? ", required" : ""})`;
+  });
+  return parts.length ? `${name} takes: ${parts.join(", ")}.` : `${name} takes no arguments.`;
+}
+
+/** True when the file exists in the folder, false when it does not, null when that cannot be told. */
+function fileExistsInFolder(root: string | null | undefined, rel: string): boolean | null {
+  if (!root || nodePath.isAbsolute(rel)) return null;
+  const parts = rel.replace(/\\/g, "/").split("/").filter((part) => part && part !== ".");
+  if (!parts.length || parts.some((part) => part === "..")) return null;
+  try {
+    lstatSync(nodePath.join(root, ...parts));
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : null;
+  }
+}
+
+/**
+ * A plain label for a tool call, such as "Reading app.ts" or "Running the tests". With the linked
+ * folder's path, a write says "Creating" for a new file and "Editing" for an existing one.
+ */
+export function describeToolCall(
+  call: ToolCallRecord,
+  options: { workspacePath?: string | null } = {},
+): { label: string; detail?: string } {
   // Malformed, null, or non-object arguments describe as empty; execution reports the error.
-  const args = parseToolArgs(call.arguments);
+  const parsed = parseToolArguments(call.arguments);
+  const args = parsed.ok ? parsed.args : {};
   const str = (key: string) => {
     const value = args[key];
     return typeof value === "string" ? value.trim() : "";
   };
   const short = (value: string) => value.slice(0, 80) || undefined;
+  const fileName = (rel: string) => cleanPurpose(rel.split(/[\\/]/).filter(Boolean).at(-1) ?? "", 60);
+  const path = str("path");
   switch (call.name) {
     case "generate_image":
-      return { label: "Generating image", detail: short(str("prompt")) };
+      return { label: "Making an image", detail: short(str("prompt")) };
     case "verify_html":
-      return { label: "Checking HTML" };
+      return { label: "Checking the page" };
     case "web_search":
-      return { label: "Searching web", detail: short(str("query")) };
+      return { label: "Searching the web", detail: short(str("query")) };
     case "web_fetch":
-      return { label: "Reading webpage", detail: short(str("url")) };
+      return { label: "Reading a web page", detail: short(str("url")) };
     case "workspace_list_files":
-      return { label: "Listing workspace files" };
+      return { label: "Looking through the folder", detail: short(path) };
     case "workspace_read_file":
-      return { label: "Reading file", detail: str("path") || undefined };
-    case "workspace_write_file":
-      return { label: "Writing file", detail: str("path") || undefined };
+      return { label: path ? `Reading ${fileName(path)}` : "Reading a file", detail: path || undefined };
+    case "workspace_search": {
+      const query = cleanPurpose(str("query"), 60);
+      return { label: query ? `Searching for "${query}"` : "Searching the folder", detail: short(path) };
+    }
+    case "workspace_edit_file":
+      return { label: path ? `Editing ${fileName(path)}` : "Editing a file", detail: path || undefined };
+    case "workspace_write_file": {
+      if (!path) return { label: "Writing a file" };
+      const exists = fileExistsInFolder(options.workspacePath, path);
+      return { label: `${exists === null ? "Writing" : exists ? "Editing" : "Creating"} ${fileName(path)}`, detail: path };
+    }
     case "workspace_run_command":
-      return { label: "Running command", detail: short(str("command")) };
+      return { label: cleanPurpose(str("purpose"), 80) || "Running a command", detail: short(redactSecrets(str("command")).text) };
+    case "read_output":
+      return { label: "Reading more output" };
     case "browser_open":
-      return { label: "Opening preview", detail: short(str("url")) ?? (str("html") ? "HTML document" : undefined) };
+      return { label: "Checking the page", detail: short(str("url")) ?? (str("html") ? "HTML document" : undefined) };
     case "browser_snapshot":
-      return { label: "Inspecting preview" };
+      return { label: "Checking the page" };
     case "browser_click":
-      return { label: "Clicking in preview", detail: short(str("selector") || str("ref")) };
+      return { label: "Clicking on the page", detail: short(str("selector") || str("ref")) };
     case "browser_type":
-      return { label: "Typing in preview", detail: short(str("selector") || str("ref")) };
+      return { label: "Typing on the page", detail: short(str("selector") || str("ref")) };
     case "browser_evaluate":
-      return { label: "Running script in preview", detail: short(str("expression")) };
+      return { label: "Running a script on the page", detail: short(str("expression")) };
     case "browser_resize":
-      return { label: "Resizing preview", detail: `${String(args.width ?? "?")}x${String(args.height ?? "?")}` };
+      return { label: "Resizing the page", detail: `${String(args.width ?? "?")}x${String(args.height ?? "?")}` };
     case "device_list":
-      return { label: "Listing devices" };
+      return { label: "Looking for devices" };
     case "device_boot":
-      return { label: "Booting device", detail: short(str("deviceId")) };
+      return { label: "Starting a device", detail: short(str("deviceId")) };
     case "device_screenshot":
-      return { label: "Capturing device screen", detail: short(str("deviceId")) };
+      return { label: "Taking a screenshot", detail: short(str("deviceId")) };
     case "device_open_url":
-      return { label: "Opening URL on device", detail: short(str("url")) };
+      return { label: "Opening a link on the device", detail: short(str("url")) };
     case "device_tap":
-      return { label: "Tapping device", detail: `${String(args.x ?? "?")}, ${String(args.y ?? "?")}` };
+      return { label: "Tapping the screen", detail: `${String(args.x ?? "?")}, ${String(args.y ?? "?")}` };
     case "device_input_text":
-      return { label: "Typing on device" };
+      return { label: "Typing on the device" };
     case "device_shutdown":
-      return { label: "Shutting down device", detail: short(str("deviceId")) };
+      return { label: "Shutting down a device", detail: short(str("deviceId")) };
     case "delegate_subagent":
-      return { label: "Delegating to subagent", detail: short(str("role")) };
-    case "run_agent_swarm":
-      return { label: "Running agent swarm", detail: Array.isArray(args.tasks) ? `${args.tasks.length} tasks` : undefined };
+      return { label: "Asking a helper", detail: short(str("role")) };
+    case "run_agent_swarm": {
+      const count = Array.isArray(args.tasks) ? args.tasks.length : 0;
+      return { label: count ? `Working with ${count} helper${count === 1 ? "" : "s"}` : "Working with helpers" };
+    }
     case "remember":
       return { label: str("action") === "remove" ? "Forgetting" : "Remembering", detail: short(str("content") || str("match")) };
     case "search_past_chats":
-      return { label: "Searching past chats", detail: short(str("query")) };
+      return {
+        label: str("query") ? "Searching past chats" : str("conversationId") ? "Reading a past chat" : "Looking at recent chats",
+        detail: short(str("query")),
+      };
     case "load_workflow":
-      return { label: "Loading workflow", detail: short(str("name") || str("query")) };
+      return { label: "Following your saved steps", detail: short(str("name") || str("query")) };
     case "update_plan":
-      return { label: "Updating plan" };
+      return { label: "Updating the plan" };
     case "ask_user":
       return { label: "Asking you", detail: short(str("question")) };
     default:
-      return { label: call.name };
+      return { label: cleanPurpose(call.name, 80) || "Using a tool" };
   }
 }
 
-export type ApprovalDecision = "allow" | "allow_session" | "deny";
+/**
+ * How the user answered. "allow_always" allows this call (also a one-time one); the caller stores
+ * the grant for that exact command in that folder.
+ */
+export type ApprovalDecision = "allow" | "allow_session" | "allow_always" | "deny";
 
 /**
  * Tools whose approvals are always one at a time: "allow_session" is never offered, stored or
@@ -1974,11 +2121,19 @@ export const ONE_TIME_APPROVAL_TOOL_NAMES: ReadonlySet<string> = new Set(["works
  * The only tools a user may allow for the rest of a chat. Everything else, including any tool that
  * starts asking for approval later, is one at a time unless it is added here on purpose.
  */
-export const SESSION_GRANTABLE_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_write_file"]);
+export const SESSION_GRANTABLE_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_write_file", "workspace_edit_file"]);
 
 /** True when an approval may only be allowed once (high-risk, flagged one-time, or not session-grantable). */
 export function isOneTimeApproval(prompt: Pick<ApprovalPrompt, "toolName" | "highRisk" | "oneTime">): boolean {
   return prompt.highRisk === true || prompt.oneTime === true || !SESSION_GRANTABLE_TOOL_NAMES.has(prompt.toolName);
+}
+
+/**
+ * The name a session grant is stored and looked up under: the prompt's `grantKey`, else its tool.
+ * File edits and writes share "workspace_files", so one "allow for this chat" covers both.
+ */
+export function approvalGrantKey(prompt: Pick<ApprovalPrompt, "toolName" | "grantKey">): string {
+  return prompt.grantKey ?? prompt.toolName;
 }
 
 /**
@@ -2042,6 +2197,21 @@ export interface ApprovalPrompt {
   fullContent?: string;
   /** Allowed once only: never covered by, or stored as, a session grant. */
   oneTime?: boolean;
+  /** The decision in plain words, e.g. "Run the tests?" or "Change 3 lines in app.ts?". */
+  title?: string;
+  /** Why the assistant wants to do this, in its own short words. */
+  purpose?: string;
+  /** What `fullContent` holds: the whole new file, or a unified diff of the change. */
+  contentKind?: "file" | "diff";
+  /** The exact command text, for a command approval. */
+  command?: string;
+  /** Offer "Always allow in this folder" for this exact command. Never set for high-risk commands. */
+  canAlwaysAllow?: boolean;
+  /**
+   * The session grant this approval belongs to. Edits and writes share "workspace_files", so one
+   * "allow for this chat" covers both. See `approvalGrantKey`.
+   */
+  grantKey?: string;
 }
 
 export interface ToolExecutionContext {
@@ -2117,6 +2287,20 @@ export interface ToolExecutionContext {
   onPlanUpdated?: (steps: PlanStep[]) => void;
   /** Shows a multiple-choice question and resolves with the user's answer. Rejects when stopped. */
   askUser?: (question: { question: string; options: ClarifyOption[]; allowCustom: boolean }) => Promise<string>;
+  /** Keeps long results so the model can read them by line with `read_output`. */
+  outputStore?: OutputStore;
+  /** The conversation the store keys its outputs by. Spilling needs both this and `outputStore`. */
+  conversationId?: string;
+  /** Called after every successful write or edit. */
+  onFileChanged?: (change: RunFileChange) => void;
+  /** Called after every command that started, with how it really ended. */
+  onCommandFinished?: (check: RunCheck) => void;
+  /** Called about every 15 seconds while a command runs. `tail` is redacted. */
+  onCommandProgress?: (progress: { elapsedMs: number; tail?: string }) => void;
+  /** False means `remember` saves at once without a card (the memory chip offers Undo). */
+  memoryWritesNeedApproval?: () => boolean;
+  /** Recent chats linked to the same folder, newest first, for `search_past_chats` with no query. */
+  listRecentChatsHere?: (limit: number) => Array<{ conversationId: string; title: string; updatedAt: number; preview: string }>;
 }
 
 export interface MemoryToolStore {
@@ -2190,30 +2374,468 @@ export interface ToolExecutionOutcome {
 
 export const MAX_TOOL_RESULT_BYTES = 16 * 1024;
 
-/** Caps a tool result so one oversized output can never crowd the request out of context. */
+/** The first `chars` characters, never ending in the first half of a surrogate pair. */
+function headChars(text: string, chars: number): string {
+  let end = Math.max(0, Math.min(text.length, chars));
+  const code = text.charCodeAt(end - 1);
+  if (end > 0 && code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
+/** The last `chars` characters, never starting in the second half of a surrogate pair. */
+function tailChars(text: string, chars: number): string {
+  let start = Math.max(0, text.length - Math.max(0, chars));
+  const code = text.charCodeAt(start);
+  if (start < text.length && code >= 0xdc00 && code <= 0xdfff) start += 1;
+  return text.slice(start);
+}
+
+/**
+ * Caps a tool result so one oversized output can never crowd the request out of context. The
+ * start and the end are kept, since errors and totals often sit at the end. Content is already
+ * redacted, so the cut can only shorten it.
+ */
 export function capToolResult(content: string, maxBytes = MAX_TOOL_RESULT_BYTES): string {
   const bytes = Buffer.byteLength(content, "utf8");
   if (bytes <= maxBytes) return content;
-  let keep = Math.max(0, maxBytes - 400);
-  let preview = content.slice(0, keep);
-  let out = "";
-  for (let attempt = 0; attempt < 8; attempt++) {
-    out = JSON.stringify({
-      truncated: true,
-      originalBytes: bytes,
-      note: `Tool output was ${bytes} bytes and was cut to fit the context window. Ask for a narrower result if you need more.`,
-      preview,
+  const note = `Tool output was ${bytes} bytes. Only its start and end are shown. Ask for a narrower result if you need the middle.`;
+  let keep = Math.max(0, maxBytes - 300);
+  for (let attempt = 0; attempt < 12; attempt++) {
+    const headSize = Math.ceil(keep * 0.6);
+    const out = JSON.stringify({
+      truncated: true, originalBytes: bytes, note, head: headChars(content, headSize), tail: tailChars(content, keep - headSize),
     });
     if (Buffer.byteLength(out, "utf8") <= maxBytes) return out;
-    keep = Math.floor(keep * 0.75);
-    preview = content.slice(0, keep);
+    keep = Math.floor(keep * 0.7);
   }
-  return out;
+  const bare = JSON.stringify({ truncated: true, originalBytes: bytes, head: "", tail: "" });
+  return Buffer.byteLength(bare, "utf8") <= maxBytes ? bare : JSON.stringify({ truncated: true });
 }
 
 const MAX_COMMAND_CHARS = 8_000;
 /** Matches the workspace file limit in routes/workspace.ts. */
 const MAX_WORKSPACE_WRITE_BYTES = 512 * 1024;
+
+/** Command timeout the model gets unless it asks for another, and the longest it may ask for. */
+const TOOL_COMMAND_DEFAULT_TIMEOUT_S = 120;
+const TOOL_COMMAND_MAX_TIMEOUT_S = 600;
+/** Characters of command output shown from the start and from the end. */
+const COMMAND_RESULT_HEAD_CHARS = 1_500;
+const COMMAND_RESULT_TAIL_CHARS = 3_000;
+/** Characters of output kept with a finished check. */
+const RUN_CHECK_TAIL_CHARS = 1_500;
+/** Results longer than this go to the output store when one is available. */
+export const SPILL_THRESHOLD_BYTES = 6 * 1024;
+/** Numbered bytes a whole-file read may use. It stays under the 16 KB tool result cap. */
+const WHOLE_FILE_READ_BYTES = 14 * 1024;
+/** The session grant shared by file edits and writes. */
+export const WORKSPACE_FILES_GRANT = "workspace_files";
+/** Recent chats listed by search_past_chats with no query. */
+const RECENT_CHATS_LIMIT = 8;
+
+/** True when `child` is `parent` or inside it. Both must be absolute. */
+function isInsideFolder(parent: string, child: string): boolean {
+  const rel = nodePath.relative(parent, child);
+  return rel === "" || (!rel.startsWith("..") && !nodePath.isAbsolute(rel));
+}
+
+/**
+ * True when the PATH cannot pick up a program from the linked folder: every entry is absolute
+ * (an empty entry means the current folder) and none of them is inside the folder.
+ */
+function pathEntriesStayOutside(root: string): boolean {
+  const entries = (process.env.PATH ?? "").split(nodePath.delimiter);
+  return entries.every((entry) => {
+    if (!entry || !nodePath.isAbsolute(entry)) return false;
+    if (isInsideFolder(root, nodePath.resolve(entry))) return false;
+    try {
+      return !isInsideFolder(root, realpathSync(entry));
+    } catch {
+      return true;
+    }
+  });
+}
+
+/**
+ * True when every path a plain reader command names is safe to read without asking. Each part of
+ * the path is checked without following links: no symlink anywhere along the way, no file with
+ * another hard link (it may be a file from outside the folder), and nothing but plain files and
+ * folders. A path that does not exist is fine: the command only fails.
+ */
+function readerPathsStayInside(root: string, command: string): boolean {
+  for (const arg of autoAllowedPathArguments(command)) {
+    let current = root;
+    for (const part of arg.split("/")) {
+      if (!part || part === ".") continue;
+      current = nodePath.join(current, part);
+      let info;
+      try {
+        info = lstatSync(current);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ENOTDIR") break;
+        return false;
+      }
+      if (info.isSymbolicLink()) return false;
+      if (info.isDirectory()) continue;
+      if (!info.isFile() || info.nlink > 1) return false;
+    }
+  }
+  return true;
+}
+
+/** A model-written purpose as one short plain line, redacted. */
+function cleanPurpose(raw: string, maxChars = 160): string {
+  const line = raw.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  return truncateRedacted(redactSecrets(line).text, maxChars).text;
+}
+
+/** The approval title for a command: the purpose as a question, or a plain default. */
+function commandTitle(purpose: string): string {
+  if (!purpose) return "Run a command?";
+  const stem = purpose.replace(/[.?!:;,\s]+$/, "");
+  return stem ? `${stem}?` : "Run a command?";
+}
+
+/** The start and the end of a long text, each cut at a line break where one is close. */
+function headAndTail(text: string, headSize: number, tailSize: number): { head: string; tail: string; omitted: number } {
+  if (text.length <= headSize + tailSize) return { head: text, tail: "", omitted: 0 };
+  let head = headChars(text, headSize);
+  const headBreak = head.lastIndexOf("\n");
+  if (headBreak >= headSize * 0.6) head = head.slice(0, headBreak + 1);
+  let tail = tailChars(text, tailSize);
+  const tailBreak = tail.indexOf("\n");
+  if (tailBreak !== -1 && tailBreak <= tailSize * 0.4) tail = tail.slice(tailBreak + 1);
+  return { head, tail, omitted: text.length - head.length - tail.length };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Line-preserving redaction                                                */
+/* ------------------------------------------------------------------------ */
+
+const PEM_HEADER_LINE = /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----/;
+
+/** True when the line holds "-----END " with "PRIVATE KEY-----" close after it, from `from` on. */
+function hasPemEnd(line: string, from = 0): boolean {
+  let at = line.indexOf("-----END ", from);
+  while (at !== -1) {
+    const close = line.indexOf("PRIVATE KEY-----", at);
+    if (close !== -1 && close - at <= 60) return true;
+    at = line.indexOf("-----END ", at + 9);
+  }
+  return false;
+}
+
+export interface RedactedLines {
+  /** One entry per line of the text (a final newline does not start a line). A trailing CR is kept. */
+  lines: string[];
+  /** True for each line that redaction changed. */
+  changed: boolean[];
+  redactedCount: number;
+}
+
+/**
+ * Redacts secrets without changing the number of lines, so line numbers in reads, search hits and
+ * edits stay true. Each line of a private key block becomes its own marker (an unterminated block
+ * runs to the end, like `redactSecrets`). The rest of the text is redacted whole; if that still
+ * changes the line count, each line is redacted on its own.
+ */
+export function redactLines(text: string): RedactedLines {
+  const raw = splitLines(text);
+  const prepared = raw.slice();
+  let keyBlocks = 0;
+  for (let i = 0; i < prepared.length; i++) {
+    const header = PEM_HEADER_LINE.exec(prepared[i]!);
+    if (!header) continue;
+    keyBlocks++;
+    let end = i;
+    if (!hasPemEnd(prepared[i]!, header.index + header[0].length)) {
+      end = i + 1;
+      while (end < prepared.length && !hasPemEnd(prepared[end]!)) end++;
+      end = Math.min(end, prepared.length - 1);
+    }
+    for (let k = i; k <= end; k++) prepared[k] = "[REDACTED:private_key]";
+    i = end;
+  }
+  const whole = redactSecrets(prepared.join("\n"));
+  let lines = whole.text.split("\n");
+  let count = whole.redactedCount;
+  if (lines.length !== prepared.length) {
+    count = 0;
+    lines = prepared.map((line) => {
+      const result = redactSecrets(line);
+      count += result.redactedCount;
+      return result.text;
+    });
+  }
+  return { lines, changed: lines.map((line, i) => line !== raw[i]), redactedCount: keyBlocks + count };
+}
+
+/** A line as the model sees it: no trailing CR. */
+function displayLine(line: string): string {
+  return line.endsWith("\r") ? line.slice(0, -1) : line;
+}
+
+/** Text with secrets hidden line by line, for diffs shown in approvals. */
+function redactForDiff(text: string): string {
+  const { lines } = redactLines(text);
+  return lines.length ? `${lines.join("\n")}${text.endsWith("\n") ? "\n" : ""}` : "";
+}
+
+/** Lines removed and added between two texts, counted outside their common start and end. */
+function changedLineCount(before: string, after: string): number {
+  const a = splitLines(before);
+  const b = splitLines(after);
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  return Math.max(1, a.length - prefix - suffix, b.length - prefix - suffix);
+}
+
+/** The first and last changed line (0-based) in `after`, or null when nothing changed. */
+function changedRegion(before: string, after: string): { first: number; last: number } | null {
+  if (before === after) return null;
+  const a = splitLines(before);
+  const b = splitLines(after);
+  let prefix = 0;
+  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) prefix++;
+  let suffix = 0;
+  while (suffix < a.length - prefix && suffix < b.length - prefix && a[a.length - 1 - suffix] === b[b.length - 1 - suffix]) suffix++;
+  return { first: prefix, last: Math.max(prefix, b.length - suffix - 1) };
+}
+
+function linesWord(count: number): string {
+  return `${count} line${count === 1 ? "" : "s"}`;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Find and replace for workspace_edit_file                                 */
+/* ------------------------------------------------------------------------ */
+
+/** Matches `  12| ` style prefixes copied from a ranged read. */
+const LINE_NUMBER_PREFIX = /^\s*\d+\| ?/;
+
+/** Removes line-number prefixes, only when every line carries one. */
+function stripLineNumbers(text: string): string | null {
+  const lines = text.split("\n");
+  if (!lines.every((line) => LINE_NUMBER_PREFIX.test(line))) return null;
+  return lines.map((line) => line.replace(LINE_NUMBER_PREFIX, "")).join("\n");
+}
+
+function leadingSpace(line: string): string {
+  return /^[ \t]*/.exec(line)![0];
+}
+
+interface EditPlan {
+  content: string;
+  /** 1-based line of each match in the original file. */
+  matchLines: number[];
+}
+
+/**
+ * Plans a find-and-replace on a file as the model saw it (secrets hidden, no CR at line ends).
+ * Matching runs on that view: exact first, then with line-number prefixes removed, then line by
+ * line ignoring indentation and trailing spaces. A match may not touch a line with a hidden secret.
+ * The change is made on the real file, keeping its line endings and its final newline (or lack).
+ */
+function planEdit(raw: string, findInput: string, replaceInput: string, replaceAll: boolean): EditPlan {
+  const redacted = redactLines(raw);
+  const view = redacted.lines.map(displayLine);
+  const rawLines = splitLines(raw);
+  const endsWithNewline = raw.endsWith("\n");
+  const n = rawLines.length;
+  // Each line's start in the raw file and in the joined view.
+  const rawStart: number[] = [];
+  const viewStart: number[] = [];
+  let rawAt = 0;
+  let viewAt = 0;
+  for (let i = 0; i < n; i++) {
+    rawStart.push(rawAt);
+    viewStart.push(viewAt);
+    rawAt += rawLines[i]!.length + (i < n - 1 || endsWithNewline ? 1 : 0);
+    viewAt += view[i]!.length + 1;
+  }
+  rawStart.push(raw.length);
+  const viewText = view.join("\n") + (n && endsWithNewline ? "\n" : "");
+  viewStart.push(viewText.length);
+  const hasEol = (line: number) => line < n - 1 || (line === n - 1 && endsWithNewline);
+  const crlf = rawLines.filter((line, i) => hasEol(i) && line.endsWith("\r")).length;
+  const lf = rawLines.filter((line, i) => hasEol(i) && !line.endsWith("\r")).length;
+  const fileEol = crlf > lf ? "\r\n" : "\n";
+  /** The line ending new lines get: the one on the line where the change starts, else the file's usual one. */
+  const newlineFor = (line: number) => (hasEol(line) ? (rawLines[line]!.endsWith("\r") ? "\r\n" : "\n") : fileEol);
+
+  /** The line holding a view position. */
+  const lineOf = (pos: number): number => {
+    let lo = 0;
+    let hi = n;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (viewStart[mid]! <= pos) lo = mid;
+      else hi = mid - 1;
+    }
+    return lo;
+  };
+  /** A raw offset for a view position on a line without hidden secrets (same text there). */
+  const rawOffset = (pos: number): number => {
+    const line = lineOf(pos);
+    return rawStart[line]! + (pos - viewStart[line]!);
+  };
+  const touchesSecret = (fromLine: number, toLine: number): boolean => {
+    for (let line = fromLine; line <= Math.min(toLine, n - 1); line++) if (redacted.changed[line]) return true;
+    return false;
+  };
+  const withEol = (text: string, line: number) => text.split("\n").join(newlineFor(line));
+
+  type Match = { start: number; end: number; firstLine: number; lastLine: number; replacement: string };
+  const exactMatches = (find: string, replace: string): Match[] => {
+    const found: Match[] = [];
+    let from = 0;
+    for (;;) {
+      const at = viewText.indexOf(find, from);
+      if (at === -1) break;
+      const firstLine = lineOf(at);
+      found.push({ start: at, end: at + find.length, firstLine, lastLine: lineOf(at + find.length - 1), replacement: replace });
+      from = at + find.length;
+    }
+    return found;
+  };
+  const looseMatches = (find: string, replace: string): Match[] => {
+    const findLines = find.split("\n");
+    let replaceText = replace;
+    if (findLines.length > 1 && findLines.at(-1) === "") {
+      findLines.pop();
+      if (replaceText.endsWith("\n")) replaceText = replaceText.slice(0, -1);
+    }
+    if (!findLines.some((line) => line.trim())) return [];
+    const wanted = findLines.map((line) => line.trim());
+    const found: Match[] = [];
+    for (let i = 0; i + wanted.length <= n; i++) {
+      if (!wanted.every((line, j) => view[i + j]!.trim() === line)) continue;
+      const last = i + wanted.length - 1;
+      // Indent the replacement like the file when the copied text was indented differently.
+      const fileIndent = leadingSpace(view[i]!);
+      const findIndent = leadingSpace(findLines[0]!);
+      const replacement = fileIndent === findIndent
+        ? replaceText
+        : replaceText.split("\n").map((line) => (line.trim() && line.startsWith(findIndent) ? fileIndent + line.slice(findIndent.length) : line)).join("\n");
+      found.push({ start: viewStart[i]!, end: viewStart[last]! + view[last]!.length, firstLine: i, lastLine: last, replacement });
+      i = last;
+    }
+    return found;
+  };
+
+  let matches = exactMatches(findInput, replaceInput);
+  const strippedFind = matches.length ? null : stripLineNumbers(findInput);
+  if (!matches.length && strippedFind !== null) {
+    const strippedReplace = stripLineNumbers(replaceInput) ?? replaceInput;
+    matches = exactMatches(strippedFind, strippedReplace);
+    if (!matches.length) matches = looseMatches(strippedFind, strippedReplace);
+  }
+  if (!matches.length) matches = looseMatches(findInput, replaceInput);
+  if (!matches.length) {
+    throw new Error("The find text was not found in the file. Read the file again and copy the lines exactly, or use fewer lines.");
+  }
+  const matchLines = matches.map((match) => match.firstLine + 1);
+  if (matches.length > 1 && !replaceAll) {
+    const shown = matchLines.slice(0, 10).join(", ");
+    throw new Error(
+      `The find text matches ${matches.length} places (lines ${shown}${matches.length > 10 ? ", ..." : ""}). Add nearby lines to make it unique, or set replaceAll to change every one.`,
+    );
+  }
+  if (matches.some((match) => touchesSecret(match.firstLine, match.lastLine))) {
+    throw new Error("That text touches a line with a hidden secret. Edit around that line and leave it unchanged, or ask the user to change it.");
+  }
+  let out = "";
+  let cursor = 0;
+  for (const match of matches) {
+    const start = rawOffset(match.start);
+    const end = match.end >= viewText.length ? raw.length : rawOffset(match.end);
+    out += raw.slice(cursor, start) + withEol(match.replacement, match.firstLine);
+    cursor = end;
+  }
+  out += raw.slice(cursor);
+  return { content: out, matchLines };
+}
+
+/* ------------------------------------------------------------------------ */
+/* workspace_search                                                         */
+/* ------------------------------------------------------------------------ */
+
+const SEARCH_BUDGET_MS = 4_000;
+const SEARCH_LINE_CHARS = 200;
+const MAX_SEARCH_QUERY_CHARS = 300;
+
+class SearchTooSlowError extends Error {}
+
+interface TextMatcher {
+  /** True when the text may hold a match (checked on the raw file before redacting it). */
+  test(text: string): boolean;
+  /** Indexes of the lines that match. */
+  lines(lines: readonly string[]): number[];
+}
+
+/**
+ * Literal search by default. Case-insensitive unless the query has a capital letter. A regular
+ * expression runs in a separate context with a time limit, so a pattern that backtracks forever
+ * stops the search instead of the server.
+ */
+function buildMatcher(query: string, regex: boolean, deadline: number): TextMatcher {
+  const insensitive = !/\p{Lu}/u.test(query);
+  if (!regex) {
+    const needle = insensitive ? query.toLowerCase() : query;
+    const has = (text: string) => (insensitive ? text.toLowerCase() : text).includes(needle);
+    return {
+      test: has,
+      lines: (lines) => lines.flatMap((line, index) => (has(line) ? [index] : [])),
+    };
+  }
+  const flags = `m${insensitive ? "i" : ""}`;
+  try {
+    new RegExp(query, flags);
+  } catch (error) {
+    throw new Error(`The pattern is not a valid regular expression: ${error instanceof Error ? error.message : "unknown error"}.`);
+  }
+  const context = vm.createContext({});
+  vm.runInContext(
+    `var re = new RegExp(${JSON.stringify(query)}, ${JSON.stringify(flags)});`
+      + "function scan(t) { return re.test(t); }"
+      + "function each(ls) { var out = []; for (var i = 0; i < ls.length; i++) { if (re.test(ls[i])) out.push(i); } return out; }",
+    context,
+  );
+  const run = <T>(code: string, input: unknown): T => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw new SearchTooSlowError();
+    (context as { input?: unknown }).input = input;
+    try {
+      return vm.runInContext(code, context, { timeout: Math.max(1, Math.ceil(remaining)) }) as T;
+    } catch (error) {
+      if ((error as { code?: string }).code === "ERR_SCRIPT_EXECUTION_TIMEOUT") {
+        throw new Error("The search pattern took too long. Use a simpler pattern or a literal search.");
+      }
+      throw error;
+    } finally {
+      (context as { input?: unknown }).input = undefined;
+    }
+  };
+  return {
+    test: (text) => run<boolean>("scan(input)", text),
+    lines: (lines) => [...run<number[]>("each(input)", lines)],
+  };
+}
+
+/** The plain summary for how a command ended. */
+function commandSummary(outcome: CommandOutcome, exitCode: number | null, timeoutSeconds: number): string {
+  switch (outcome) {
+    case "exit_ok": return "Finished";
+    case "exit_error": return exitCode === null ? "Failed" : `Failed (exit ${exitCode})`;
+    case "timed_out": return `Timed out after ${timeoutSeconds}s`;
+    case "stopped": return "Stopped";
+    case "output_limit": return "Too much output, stopped";
+    case "spawn_error": return "Could not start";
+  }
+}
 
 /** Redacts every string inside a small JSON-like value (page text can carry keys and tokens). */
 function redactDeep<T>(value: T): T {
@@ -2275,23 +2897,114 @@ export async function executeAgentTool(
   ctx: ToolExecutionContext,
 ): Promise<ToolExecutionOutcome> {
   const outcome = await executeAgentToolInner(call, ctx);
-  return { ...outcome, content: capToolResult(outcome.content) };
+  return { ...outcome, content: capToolResult(spillLongResult(call.name, outcome.content, ctx)) };
+}
+
+/**
+ * Tools that already page their own output (or keep it short), so their results are never moved
+ * to the output store.
+ */
+const NO_SPILL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "workspace_read_file", "read_output", "workspace_run_command", "workspace_search", "workspace_list_files",
+  "load_workflow", "search_past_chats",
+]);
+const SPILL_HEAD_CHARS = 2_000;
+const SPILL_TAIL_CHARS = 1_500;
+const SPILL_LINE_CHARS = 1_000;
+
+/**
+ * True when a long result may go to the output store: there is a store and a conversation to key
+ * it by, and the model can call read_output here (in the allowed set, or a folder is linked).
+ */
+function canReadOutput(ctx: ToolExecutionContext): boolean {
+  return Boolean(ctx.outputStore && ctx.conversationId)
+    && (ctx.allowedTools ? ctx.allowedTools.has("read_output") : Boolean(ctx.caps.workspacePath || ctx.resolveWorkspace));
+}
+
+/**
+ * A JSON tool result as plain lines for `read_output`: one line per field, long text on its own
+ * lines, and no line longer than SPILL_LINE_CHARS.
+ */
+function renderForReading(content: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    parsed = content;
+  }
+  const lines: string[] = [];
+  const add = (text: string) => {
+    for (const line of text.split("\n")) {
+      for (let at = 0; at < line.length || at === 0; at += SPILL_LINE_CHARS) {
+        lines.push(line.slice(at, at + SPILL_LINE_CHARS));
+        if (line.length <= SPILL_LINE_CHARS) break;
+      }
+    }
+  };
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "string" && (value.includes("\n") || value.length > 200)) {
+        lines.push(`${key}:`);
+        add(value);
+      } else {
+        add(`${key}: ${typeof value === "string" ? value : JSON.stringify(value, null, 1)}`);
+      }
+    }
+  } else {
+    add(typeof parsed === "string" ? parsed : JSON.stringify(parsed, null, 1));
+  }
+  return lines.join("\n");
+}
+
+/**
+ * Moves a result over about 6 KB to the output store when the model can read it back: the model
+ * gets the start, the end and an id for `read_output`. Results are already redacted.
+ */
+function spillLongResult(name: string, content: string, ctx: ToolExecutionContext): string {
+  const bytes = Buffer.byteLength(content, "utf8");
+  if (bytes <= SPILL_THRESHOLD_BYTES || NO_SPILL_TOOL_NAMES.has(name) || !canReadOutput(ctx)) return content;
+  let ok = true;
+  try {
+    const parsed = JSON.parse(content) as { ok?: unknown };
+    if (parsed && typeof parsed === "object" && parsed.ok === false) ok = false;
+  } catch {
+    /* Not JSON: stored as text. */
+  }
+  const text = renderForReading(content);
+  const id = ctx.outputStore!.put(ctx.conversationId!, text);
+  const shown = headAndTail(text, SPILL_HEAD_CHARS, SPILL_TAIL_CHARS);
+  return JSON.stringify({
+    ok,
+    spilled: true,
+    outputId: id,
+    totalLines: splitLines(text).length,
+    note: `This result was ${bytes} bytes, so only its start and end are shown. Read the rest with read_output using id ${id}.`,
+    head: shown.head,
+    tail: shown.tail,
+  });
 }
 
 async function executeAgentToolInner(
   call: ToolCallRecord,
   ctx: ToolExecutionContext,
 ): Promise<ToolExecutionOutcome> {
-  let args: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(call.arguments || "{}") as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("Tool arguments must be a JSON object.");
-    }
-    args = parsed as Record<string, unknown>;
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : "Invalid JSON arguments.";
-    return { ok: false, summary: "Invalid arguments", content: JSON.stringify({ ok: false, error: msg }) };
+  const failed = (summary: string, error: string): ToolExecutionOutcome => ({
+    ok: false, summary, content: JSON.stringify({ ok: false, error }),
+  });
+  // Checked first, so a hidden tool is never described to the model.
+  if (ctx.allowedTools && !ctx.allowedTools.has(call.name)) {
+    const msg = `Tool "${call.name}" is not available here.`;
+    return failed(msg.slice(0, 80), msg);
+  }
+  const parsedArgs = parseToolArguments(call.arguments);
+  if (!parsedArgs.ok) {
+    const params = describeParameters(call.name);
+    return failed("Invalid arguments", params ? `${parsedArgs.error} ${params}` : parsedArgs.error);
+  }
+  const args = parsedArgs.args;
+  const missing = (toolSchema(call.name)?.required ?? []).filter((key) => args[key] === undefined || args[key] === null);
+  if (missing.length) {
+    return failed("Missing arguments", `Missing: ${missing.join(", ")}. ${describeParameters(call.name)}`);
   }
 
   const str = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
@@ -2300,9 +3013,11 @@ async function executeAgentToolInner(
   const approve = async (prompt: ApprovalPrompt): Promise<boolean> => {
     if (!ctx.requestApproval) return false;
     const decision = await ctx.requestApproval(prompt);
-    // One-time approvals fail closed: only an explicit single "allow" lets them run.
-    if (isOneTimeApproval(prompt)) return decision === "allow";
-    return decision === "allow" || decision === "allow_session";
+    // One-time approvals fail closed: only an explicit "allow" or "allow_always" lets them run.
+    // "allow_always" is still one explicit yes to this exact call.
+    if (decision === "allow" || decision === "allow_always") return true;
+    if (isOneTimeApproval(prompt)) return false;
+    return decision === "allow_session";
   };
   const webAccessEnabled = () => ctx.isWebAccessEnabled?.() ?? ctx.caps.webAccessEnabled;
   /** The verified workspace root. Every workspace tool calls this, so a replaced root is never followed. */
@@ -2414,9 +3129,6 @@ async function executeAgentToolInner(
   };
 
   try {
-    if (ctx.allowedTools && !ctx.allowedTools.has(call.name)) {
-      throw new Error(`Tool "${call.name}" is not available here.`);
-    }
     switch (call.name) {
       case "generate_image": {
         const imageRuntime = ctx.imageRuntime;
@@ -2528,11 +3240,30 @@ async function executeAgentToolInner(
 
       case "workspace_list_files": {
         const root = workspace();
-        const entries = await listWorkspaceTree(root.path);
+        const sub = str("path").trim().replace(/^\.\/+/, "").replace(/\/+$/, "");
+        const depth = num("depth");
+        const listing = await listWorkspaceFiles(root.path, {
+          ...(sub && sub !== "." ? { path: sub } : {}),
+          ...(depth !== undefined ? { depth } : {}),
+        });
+        const entries = listing.entries.map((entry) => (entry.kind === "file" ? entry.path : `${entry.path} (${entry.files} file${entry.files === 1 ? "" : "s"})`));
+        const more = listing.total - listing.entries.length;
+        const notes = [
+          ...(listing.entries.some((entry) => entry.kind === "dir") ? ["Entries ending in / are folders with more files inside. List one with path to see them."] : []),
+          ...(more > 0 ? [`${more} more entries are not shown. List a subfolder or use a smaller depth.`] : []),
+          ...(listing.partial ? ["The folder is very large, so this list is not complete."] : []),
+        ];
         return {
           ok: true,
-          summary: `${entries.length} entries`,
-          content: JSON.stringify({ ok: true, entries: entries.slice(0, 200) }),
+          summary: `${listing.total} entr${listing.total === 1 ? "y" : "ies"}`,
+          content: JSON.stringify({
+            ok: true,
+            ...(sub && sub !== "." ? { path: sub } : {}),
+            entries,
+            total: listing.total,
+            ...(more > 0 ? { more } : {}),
+            ...(notes.length ? { note: notes.join(" ") } : {}),
+          }),
         };
       }
 
@@ -2541,13 +3272,157 @@ async function executeAgentToolInner(
         if (!rel) throw new Error("path is required.");
         const root = workspace();
         const file = await readWorkspaceFile(root.path, rel);
-        // Secrets never reach the model or the stored transcript.
-        const clean = redactSecrets(file.content);
+        // Secrets never reach the model or the stored transcript. They are hidden on the whole
+        // file first, one line for one line, so the line numbers stay true.
+        const clean = redactLines(file.content);
+        const view = clean.lines.map(displayLine);
+        const startArg = num("startLine");
+        const maxArg = num("maxLines");
+        if (startArg !== undefined && view.length && Math.floor(startArg) > view.length) {
+          throw new Error(`startLine is past the end: ${file.path} has ${linesWord(view.length)}.`);
+        }
+        const whole = startArg === undefined && maxArg === undefined && view.length <= MAX_READ_LINES
+          ? sliceNumberedLines(view, 1, MAX_READ_LINES, WHOLE_FILE_READ_BYTES)
+          : null;
+        const slice = whole && whole.nextStartLine === undefined
+          ? whole
+          : sliceNumberedLines(view, startArg ?? 1, Math.min(maxArg ?? DEFAULT_READ_LINES, MAX_READ_LINES));
+        const hidden = clean.redactedCount;
+        const partial = slice.nextStartLine !== undefined || slice.startLine > 1;
         return {
           ok: true,
-          summary: `${file.path} (${file.size} B)${clean.redactedCount ? `, ${clean.redactedCount} secret${clean.redactedCount === 1 ? "" : "s"} hidden` : ""}`,
+          summary: `${file.path}${partial ? `, lines ${slice.startLine} to ${slice.endLine} of ${view.length}` : ""}${hidden ? `, ${hidden} secret${hidden === 1 ? "" : "s"} hidden` : ""}`,
           content: JSON.stringify({
-            ok: true, ...file, content: clean.text, ...(clean.redactedCount ? { secretsRedacted: clean.redactedCount } : {}),
+            ok: true,
+            path: file.path,
+            totalLines: view.length,
+            startLine: slice.startLine,
+            endLine: slice.endLine,
+            ...(slice.nextStartLine !== undefined
+              ? { nextStartLine: slice.nextStartLine, note: `More lines follow. Read on with startLine ${slice.nextStartLine}.` }
+              : {}),
+            content: slice.content,
+            ...(hidden ? { secretsRedacted: hidden } : {}),
+          }),
+        };
+      }
+
+      case "workspace_search": {
+        const query = str("query");
+        if (!query.trim()) throw new Error("query is required.");
+        if (query.length > MAX_SEARCH_QUERY_CHARS) throw new Error(`query must be at most ${MAX_SEARCH_QUERY_CHARS} characters.`);
+        const maxResults = Math.min(200, Math.max(1, Math.floor(num("maxResults") ?? 40)));
+        const scope = str("path").trim().replace(/^\.\/+/, "").replace(/\/+$/, "");
+        const root = workspace();
+        const deadline = Date.now() + SEARCH_BUDGET_MS;
+        const matcher = buildMatcher(query, args.regex === true, deadline);
+        let files: string[];
+        let partial = false;
+        try {
+          const listing = await listWorkspaceFilePaths(root.path, scope && scope !== "." ? { path: scope } : {});
+          files = listing.files;
+          partial = listing.partial;
+        } catch (error) {
+          if (!(error instanceof WorkspaceError && error.message === NOT_A_FOLDER)) throw error;
+          files = [scope];
+        }
+        const matches: string[] = [];
+        let total = 0;
+        let searched = 0;
+        try {
+          for (const [index, file] of files.entries()) {
+            if (Date.now() > deadline) { partial = true; break; }
+            if (ctx.signal.aborted) throw new Error("Stopped.");
+            // Let other requests run during a long search.
+            if (index && index % 50 === 0) await new Promise((resolve) => setImmediate(resolve));
+            let content: string;
+            try {
+              content = (await readWorkspaceFile(root.path, file)).content;
+            } catch {
+              continue; // Binary, too large, a link, or gone.
+            }
+            searched++;
+            if (!matcher.test(content)) continue;
+            // Hits come from the redacted lines, so a search can never be used to spell out a secret.
+            const lines = redactLines(content).lines.map(displayLine);
+            for (const line of matcher.lines(lines)) {
+              total++;
+              if (matches.length >= maxResults) continue;
+              const text = lines[line]!.trim();
+              matches.push(`${file}:${line + 1}: ${text.length > SEARCH_LINE_CHARS ? `${headChars(text, SEARCH_LINE_CHARS)}...` : text}`);
+            }
+          }
+        } catch (error) {
+          if (!(error instanceof SearchTooSlowError)) throw error;
+          partial = true;
+        }
+        const more = total - matches.length;
+        const notes = [
+          ...(more > 0 ? [`${more} more matches are not shown. Narrow the query or the path.`] : []),
+          ...(partial ? ["The search stopped early, so there may be more matches."] : []),
+          ...(!total && !partial ? ["No matches."] : []),
+        ];
+        return {
+          ok: true,
+          summary: `${total} match${total === 1 ? "" : "es"}${partial ? " (stopped early)" : ""}`,
+          content: JSON.stringify({
+            ok: true,
+            matches,
+            total,
+            ...(more > 0 ? { more } : {}),
+            filesSearched: searched,
+            ...(notes.length ? { note: notes.join(" ") } : {}),
+          }),
+        };
+      }
+
+      case "workspace_edit_file": {
+        const rel = str("path").trim();
+        const find = typeof args.find === "string" ? args.find.replace(/\r\n/g, "\n") : "";
+        const replace = typeof args.replace === "string" ? args.replace.replace(/\r\n/g, "\n") : null;
+        if (!rel) throw new Error("path is required.");
+        if (!find) throw new Error("find is required: the exact text to change, copied from the file.");
+        if (replace === null) throw new Error("replace is required: the new text (it may be empty).");
+        if (find === replace) throw new Error("find and replace are the same, so there is nothing to change.");
+        if (find.includes("[REDACTED:") || replace.includes("[REDACTED:")) {
+          throw new Error("find or replace contains a [REDACTED:...] marker. Secrets are hidden from you, so edit around those lines and leave them unchanged.");
+        }
+        const root = workspace();
+        const before = (await readWorkspaceFile(root.path, rel)).content;
+        const plan = planEdit(before, find, replace, args.replaceAll === true);
+        if (Buffer.byteLength(plan.content, "utf8") > MAX_WORKSPACE_WRITE_BYTES) throw new Error("Workspace files must be at most 512 KB.");
+        const count = changedLineCount(before, plan.content);
+        const allowed = await approve({
+          toolName: call.name,
+          label: `Edit ${rel}`,
+          detail: `${rel} (${linesWord(count)} changed${plan.matchLines.length > 1 ? ` in ${plan.matchLines.length} places` : ""}) in ${root.path}`,
+          risk: "write",
+          workspace: root,
+          fullContent: unifiedDiff(rel, redactForDiff(before), redactForDiff(plan.content)),
+          contentKind: "diff",
+          title: `Change ${linesWord(count)} in ${rel}?`,
+          grantKey: WORKSPACE_FILES_GRANT,
+        });
+        if (!allowed) return denied(`Edit ${rel}`);
+        if (ctx.signal.aborted) throw new Error("Stopped.");
+        const target = recheckWorkspace(root);
+        // Applied only if the file still holds what the user saw in the diff.
+        const result = await applyWorkspaceEdit(target.path, rel, plan.content, { expectedPrevious: before });
+        safeNotify(ctx.onFileChanged, { path: result.path, action: "edited" as const, ...(result.undoToken ? { undoToken: result.undoToken } : {}) });
+        const region = changedRegion(before, plan.content);
+        const after = redactLines(plan.content).lines.map(displayLine);
+        const from = Math.max(0, (region?.first ?? 0) - 3);
+        const to = Math.min(after.length - 1, (region?.last ?? 0) + 3);
+        const shown = after.length ? sliceNumberedLines(after, from + 1, Math.min(60, to - from + 1)) : null;
+        return {
+          ok: true,
+          summary: `Edited ${result.path}`,
+          content: JSON.stringify({
+            ok: true,
+            path: result.path,
+            replaced: plan.matchLines.length,
+            totalLines: after.length,
+            ...(shown ? { startLine: shown.startLine, endLine: shown.endLine, content: shown.content } : {}),
           }),
         };
       }
@@ -2564,19 +3439,39 @@ async function executeAgentToolInner(
           throw new Error("The content contains a [REDACTED:...] marker. Secrets are hidden from you, so leave those lines unchanged by editing around them, or ask the user to fill them in.");
         }
         const root = workspace();
+        let previous: string | null = null;
+        try {
+          previous = (await readWorkspaceFile(root.path, rel)).content;
+        } catch (error) {
+          if (!(error instanceof WorkspaceError && error.status === 404)) throw error;
+        }
         const lines = content ? content.split("\n").length : 0;
+        const count = previous === null ? 0 : changedLineCount(previous, content);
         const allowed = await approve({
           toolName: call.name,
           label: `Write ${rel}`,
           detail: `${rel} (${bytes} bytes, ${lines} line${lines === 1 ? "" : "s"}) in ${root.path}`,
           risk: "write",
           workspace: root,
-          fullContent: content,
+          grantKey: WORKSPACE_FILES_GRANT,
+          // A new file shows its whole content; a change to an existing one shows the diff, with
+          // secrets in the old text hidden.
+          ...(previous === null
+            ? { fullContent: content, contentKind: "file" as const, title: `Create ${rel}?` }
+            : {
+              fullContent: unifiedDiff(rel, redactForDiff(previous), redactForDiff(content)),
+              contentKind: "diff" as const,
+              title: `Change ${linesWord(count)} in ${rel}?`,
+            }),
         });
         if (!allowed) return denied(`Write ${rel}`);
         if (ctx.signal.aborted) throw new Error("Stopped.");
         const target = recheckWorkspace(root);
-        const result = await applyWorkspaceEdit(target.path, rel, content);
+        const result = await applyWorkspaceEdit(target.path, rel, content, { expectedPrevious: previous });
+        safeNotify(ctx.onFileChanged, {
+          path: result.path, action: result.created ? "created" as const : "edited" as const,
+          ...(result.undoToken ? { undoToken: result.undoToken } : {}),
+        });
         return {
           ok: true,
           summary: result.created ? `Created ${result.path}` : `Updated ${result.path}`,
@@ -2589,22 +3484,87 @@ async function executeAgentToolInner(
         if (!command) throw new Error("Command cannot be empty.");
         if (command.length > MAX_COMMAND_CHARS) throw new Error("Command is too long.");
         assertCommandAllowed(command);
+        const purpose = cleanPurpose(str("purpose"));
+        const timeoutSeconds = Math.min(
+          TOOL_COMMAND_MAX_TIMEOUT_S,
+          Math.max(1, Math.round(num("timeoutSeconds") ?? TOOL_COMMAND_DEFAULT_TIMEOUT_S)),
+        );
         const root = workspace();
         const risk = classifyCommandRisk(command);
-        // The user sees and approves the complete command, never a shortened label. Commands are
-        // always approved one at a time: a session grant could let any later command run unseen.
-        const allowed = await approve({
-          toolName: call.name, label: "Run command", detail: command, risk: "command", workspace: root, oneTime: true,
-          ...(risk.highRisk ? { highRisk: true, highRiskReason: risk.reason } : {}),
-        });
-        if (!allowed) return denied("Run command");
+        // A plain reader that cannot leave the folder runs without asking. Only where the user
+        // could have been asked at all: with no approver, nothing runs. Windows is left out because
+        // its shell finds programs in the current folder before the PATH.
+        const runsUnasked = !risk.highRisk
+          && Boolean(ctx.requestApproval)
+          && process.platform !== "win32"
+          && isAutoAllowedReadOnlyCommand(command)
+          && pathEntriesStayOutside(root.path)
+          && readerPathsStayInside(root.path, command);
+        if (!runsUnasked) {
+          // The user sees and approves the complete command, never a shortened label. Commands are
+          // always approved one at a time: a session grant could let any later command run unseen.
+          const allowed = await approve({
+            toolName: call.name, label: "Run command", detail: command, risk: "command", workspace: root, oneTime: true,
+            command, title: commandTitle(purpose), canAlwaysAllow: !risk.highRisk,
+            ...(purpose ? { purpose } : {}),
+            ...(risk.highRisk ? { highRisk: true, highRiskReason: risk.reason } : {}),
+          });
+          if (!allowed) return denied("Run command");
+        }
         if (ctx.signal.aborted) throw new Error("Stopped.");
         const target = recheckWorkspace(root);
-        const res = await runWorkspaceCommand(target.path, command, ctx.signal);
+        if (runsUnasked && !readerPathsStayInside(target.path, command)) {
+          throw new Error("A file in the command changed while it was being checked, so it did not run. Try again.");
+        }
+        const res = await runWorkspaceCommand(target.path, command, ctx.signal, timeoutSeconds * 1000, {
+          ...(ctx.onCommandProgress ? { onProgress: ctx.onCommandProgress } : {}),
+        });
+        safeNotify(ctx.onCommandFinished, {
+          command: redactSecrets(command).text,
+          kind: classifyCheckKind(command),
+          outcome: res.outcome,
+          exitCode: res.processExitCode,
+          durationMs: res.durationMs,
+          tail: tailChars(res.output, RUN_CHECK_TAIL_CHARS),
+          at: Date.now(),
+        });
+        const shown = headAndTail(res.output, COMMAND_RESULT_HEAD_CHARS, COMMAND_RESULT_TAIL_CHARS);
+        const outputId = shown.omitted > 0 && canReadOutput(ctx) ? ctx.outputStore!.put(ctx.conversationId!, res.output) : undefined;
+        const ok = res.outcome === "exit_ok";
         return {
-          ok: res.exitCode === 0,
-          summary: `Exit ${res.exitCode}`,
-          content: JSON.stringify({ ok: res.exitCode === 0, ...res }),
+          ok,
+          summary: commandSummary(res.outcome, res.processExitCode, timeoutSeconds),
+          content: JSON.stringify({
+            ok,
+            outcome: res.outcome,
+            exitCode: res.processExitCode,
+            durationMs: res.durationMs,
+            outputHead: shown.head,
+            outputTail: shown.tail,
+            ...(shown.omitted
+              ? { note: `${shown.omitted} characters in the middle are not shown.${outputId ? " Read them with read_output." : ""}` }
+              : {}),
+            ...(outputId ? { outputId } : {}),
+            ...(res.secretsRedacted ? { secretsRedacted: res.secretsRedacted } : {}),
+          }),
+        };
+      }
+
+      case "read_output": {
+        const id = str("id").trim();
+        if (!id) throw new Error("id is required.");
+        if (!ctx.outputStore || !ctx.conversationId) throw new Error("No saved output is available in this chat.");
+        const slice = ctx.outputStore.read(
+          ctx.conversationId,
+          id,
+          num("startLine") ?? 1,
+          Math.min(num("maxLines") ?? DEFAULT_READ_LINES, MAX_READ_LINES),
+        );
+        if (!slice) throw new Error(`No saved output has the id "${id.slice(0, 40)}". Only this chat's 30 newest outputs are kept.`);
+        return {
+          ok: true,
+          summary: slice.endLine ? `Lines ${slice.startLine} to ${slice.endLine} of ${slice.totalLines}` : "No lines",
+          content: JSON.stringify({ ok: true, ...slice }),
         };
       }
 
@@ -2860,7 +3820,7 @@ async function executeAgentToolInner(
               commit: () => {
                 const entry = store.add(category, content);
                 ctx.onMemoryUpdated?.({ action: "add", entry });
-                return { ok: true, summary: "Saved to memory", content: JSON.stringify({ ok: true, saved: entry.content, id: entry.id, note: "Applies from the next chat." }) };
+                return { ok: true, summary: "Saved to memory", content: JSON.stringify({ ok: true, saved: entry.content, id: entry.id }) };
               },
             };
           } else if (action === "patch") {
@@ -2895,11 +3855,14 @@ async function executeAgentToolInner(
           } else {
             throw new Error('action must be "add", "patch" or "remove".');
           }
-          // Memory reaches every future chat, so the user confirms each change, one at a time.
-          const allowed = await approve({
-            toolName: call.name, label: change.label, detail: change.detail, risk: "write", oneTime: true, fullContent: change.fullContent,
-          });
-          if (!allowed) return denied(change.label);
+          // Memory reaches every future chat, so the user confirms each change, one at a time,
+          // unless the caller says this chat may save at once (the memory chip then offers Undo).
+          if (ctx.memoryWritesNeedApproval?.() !== false) {
+            const allowed = await approve({
+              toolName: call.name, label: change.label, detail: change.detail, risk: "write", oneTime: true, fullContent: change.fullContent,
+            });
+            if (!allowed) return denied(change.label);
+          }
           if (ctx.signal.aborted) throw new Error("Stopped.");
           if (!memoryOn()) throw new Error("Memory was turned off before the change was saved, so nothing was saved.");
           return change.commit();
@@ -2910,13 +3873,40 @@ async function executeAgentToolInner(
       }
 
       case "search_past_chats": {
-        if (!ctx.caps.pastChatsAvailable || !ctx.searchPastChats) throw new Error("Past chat search is not available.");
+        if (!ctx.caps.pastChatsAvailable || (!ctx.searchPastChats && !ctx.listRecentChatsHere)) {
+          throw new Error("Past chat search is not available.");
+        }
         const conversationId = str("conversationId").trim();
         const messageId = str("messageId").trim();
         const reading = Boolean(conversationId || messageId);
         if (reading && (!conversationId || !messageId || !ctx.readPastChat)) throw new Error("conversationId and messageId are both required.");
         const query = str("query").trim().slice(0, 200);
-        if (!reading && !query) throw new Error("query is required.");
+        if (!reading && !query) {
+          if (!ctx.listRecentChatsHere) throw new Error("query is required.");
+          // Recent chats in this folder. A chat with untrusted content still asks first, like
+          // every other read of other conversations.
+          if (ctx.pastChatsRequireApproval?.()) {
+            const label = "List recent chats";
+            const allowed = await approve({
+              toolName: call.name, label, detail: "List your recent chats about this folder", risk: "write", oneTime: true,
+            });
+            if (!allowed) return denied(label);
+            if (ctx.signal.aborted) throw new Error("Stopped.");
+          }
+          const recentChats = ctx.listRecentChatsHere(RECENT_CHATS_LIMIT).slice(0, RECENT_CHATS_LIMIT).map((chat) => ({
+            conversationId: chat.conversationId,
+            title: truncateRedacted(redactSecrets(chat.title).text, 120).text,
+            updated: new Date(chat.updatedAt).toISOString().slice(0, 10),
+            preview: truncateRedacted(redactSecrets(chat.preview).text, 200).text,
+          }));
+          ctx.onPastChatsAccessed?.();
+          return {
+            ok: true,
+            summary: `${recentChats.length} recent chat${recentChats.length === 1 ? "" : "s"}`,
+            content: JSON.stringify({ ok: true, recentChats, ...(recentChats.length ? {} : { note: "No other chats about this folder yet." }) }),
+          };
+        }
+        if (!reading && !ctx.searchPastChats) throw new Error("Past chat search is not available.");
         // With a linked folder, an untrusted instruction file could be steering this call, so the
         // user approves each search or read of other conversations, once.
         if (ctx.pastChatsRequireApproval?.()) {
@@ -3008,7 +3998,7 @@ async function executeAgentToolInner(
         }
         const limit = Math.min(Math.max(1, Math.floor(num("limit") ?? 5)), 10);
         // Excerpts and titles come back already redacted; redacting again is a harmless safety net.
-        const hits = ctx.searchPastChats(query, limit).map((hit) => ({
+        const hits = ctx.searchPastChats!(query, limit).map((hit) => ({
           ...hit, conversationTitle: redactSecrets(hit.conversationTitle).text, snippet: redactSecrets(hit.snippet).text,
         }));
         ctx.onPastChatsAccessed?.();
