@@ -43,6 +43,17 @@ export function patchBenchState(current: BenchState, patch: Partial<BenchState>)
   return next;
 }
 
+/**
+ * When the side panel reads the linked folder again. It changes when a reply finishes, when
+ * "N files changed" is followed, and when a reply's changes are undone, so the panel never shows
+ * the folder as it stood before. `stamp` counts the first two; the notes say which replies were undone.
+ */
+export function folderReadKey(stamp: number, notes: Readonly<Record<string, { filesUndone?: boolean }>>): string {
+  let undone = 0;
+  for (const turn of Object.values(notes)) if (turn.filesUndone) undone += 1;
+  return `${stamp}:${undone}`;
+}
+
 /** The tool groups to hint to the next reply: the quiet tabs the person opened in this chat. */
 export function surfaceHints(bench: BenchState): ToolGroup[] {
   return QUIET_TABS.filter((tab) => bench.used?.includes(tab));

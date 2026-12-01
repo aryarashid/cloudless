@@ -73,6 +73,7 @@ import { useIsNarrow, useMediaQuery, useStableCallback } from "~/lib/hooks";
 import { useKeepAwake } from "~/lib/keepAwake";
 import {
   BENCH_CLOSED,
+  folderReadKey,
   forgetSavedBench,
   patchBenchState,
   QUIET_TABS,
@@ -177,6 +178,10 @@ export function App() {
   const sidebarVisible = narrow ? overlayOpen : sidebarOpen;
 
   const session = useChatSession(activeId);
+  // The side panel reads the linked folder again whenever its files may have changed: a reply
+  // finished, "N files changed" was followed, or a reply's changes were undone.
+  const [folderStamp, setFolderStamp] = useState(0);
+  const folderKey = useMemo(() => folderReadKey(folderStamp, session.turnNotes), [folderStamp, session.turnNotes]);
   const streamingIds = useStreamingConversationIds();
   // The computer stays awake while any reply is working, so a long task is not cut short by sleep.
   useKeepAwake(streamingIds.size > 0);
@@ -445,6 +450,8 @@ export function App() {
     const streaming = session.stream !== null;
     streamWatch.current = { id: activeId, streaming };
     if (!activeId || previous.id !== activeId || !previous.streaming || streaming) return;
+    // The reply may have changed files in the folder, so an open panel reads it again.
+    setFolderStamp((stamp) => stamp + 1);
     const reply = session.messages.at(-1);
     if (!reply || reply.role !== "assistant") return;
     const made = artifactsFromMessage(artifacts, reply.id);
@@ -485,8 +492,9 @@ export function App() {
     }
   };
 
-  // "N files changed" under a reply: the folder's own changes, where those files are.
+  // "N files changed" under a reply: the folder's own changes, where those files are, read fresh.
   const openChanges = useStableCallback(() => {
+    setFolderStamp((stamp) => stamp + 1);
     patchBench(benchKey, { open: true, fresh: false, tab: "diff", changesSource: "folder" });
   });
 
@@ -988,6 +996,7 @@ export function App() {
               open={bench.open}
               quietTabs={quietTabs}
               tab={bench.tab}
+              folderKey={folderKey}
               workspacePath={workspacePath}
             />
           </Suspense>

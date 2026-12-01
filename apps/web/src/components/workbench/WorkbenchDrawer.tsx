@@ -90,6 +90,8 @@ export interface WorkbenchProps {
   artifactId: string | null;
   /** The folder linked to this conversation, if any. */
   workspacePath: string | null;
+  /** Changes when the folder's files may have changed, such as after a reply or an undo. The panel reads it again. */
+  folderKey?: string;
   onTabChange: (tab: WorkbenchTab) => void;
   onSelectArtifact: (artifactId: string) => void;
   onClose: () => void;
@@ -944,6 +946,7 @@ function WorkbenchPanel({
   browserFresh = false,
   artifactId,
   workspacePath,
+  folderKey,
   onTabChange,
   onSelectArtifact,
   onClose,
@@ -953,7 +956,7 @@ function WorkbenchPanel({
   ignoreInstructionFile,
   onIgnoreInstructionFile,
 }: Omit<WorkbenchProps, "open">) {
-  const workspace = useWorkspace(conversationId, workspacePath, true);
+  const workspace = useWorkspace(conversationId, workspacePath, true, folderKey);
   const selected = artifacts.find((artifact) => artifact.id === artifactId) ?? artifacts.at(-1);
   const preview = previewTarget(selected, artifacts);
   const revised = selected && isRevised(selected) ? selected : artifacts.findLast(isRevised);

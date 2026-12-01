@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it } from "vitest";
 import {
   BENCH_CLOSED,
   benchTabs,
+  folderReadKey,
   forgetSavedBench,
   gitStatusWord,
   patchBenchState,
@@ -137,4 +138,16 @@ it("keeps only the most recent chats", () => {
   expect(Object.keys(saved)).toHaveLength(200);
   expect(saved).not.toHaveProperty("c0");
   expect(saved).toHaveProperty("c204");
+});
+
+it("reads the folder again after a reply, a followed receipt or an undo", () => {
+  const notes = { m1: {}, m2: { filesUndone: false } };
+  const before = folderReadKey(0, notes);
+  expect(folderReadKey(0, { ...notes })).toBe(before);
+  // A reply finished, or "N files changed" was followed.
+  expect(folderReadKey(1, notes)).not.toBe(before);
+  // A reply's changes were undone.
+  const undone = folderReadKey(0, { ...notes, m2: { filesUndone: true } });
+  expect(undone).not.toBe(before);
+  expect(folderReadKey(0, { ...notes, m1: { filesUndone: true }, m2: { filesUndone: true } })).not.toBe(undone);
 });

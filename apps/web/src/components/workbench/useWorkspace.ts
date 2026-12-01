@@ -18,8 +18,16 @@ export interface WorkspaceData {
 
 const EMPTY: WorkspaceEntry[] = [];
 
-/** The files and Git state of the folder linked to a conversation. Idle while none is linked. */
-export function useWorkspace(conversationId: string | null, path: string | null, active: boolean): WorkspaceData {
+/**
+ * The files and Git state of the folder linked to a conversation. Idle while none is linked.
+ * A new `readKey` reads the folder again, for example after a reply changed files in it.
+ */
+export function useWorkspace(
+  conversationId: string | null,
+  path: string | null,
+  active: boolean,
+  readKey = "",
+): WorkspaceData {
   const [entries, setEntries] = useState<WorkspaceEntry[]>(EMPTY);
   const [git, setGit] = useState<WorkspaceGitStatus | null>(null);
   const [info, setInfo] = useState<WorkspaceInfo | null>(null);
@@ -62,7 +70,7 @@ export function useWorkspace(conversationId: string | null, path: string | null,
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [conversationId, path, active, version]);
+  }, [conversationId, path, active, version, readKey]);
 
   return { entries, git, info, loading, error, refresh };
 }

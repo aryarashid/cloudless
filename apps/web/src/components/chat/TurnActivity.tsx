@@ -150,12 +150,13 @@ export function RunReceipt({
   const [undoing, setUndoing] = useState(false);
   const [report, setReport] = useState<string | null>(null);
   const mounted = useRef(true);
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // Set on every mount: in development React mounts, unmounts and mounts again.
+    mounted.current = true;
+    return () => {
       mounted.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
   const count = changedFileCount(files);
   if (count === 0 && !lastCheck) return null;
   const canUndo = Boolean(onUndo) && !undone && !report && files.some((file) => file.undoToken);
