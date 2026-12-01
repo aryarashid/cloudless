@@ -230,11 +230,13 @@ public struct ChatView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
+                    let tryAgain = offersTryAgain(messages: conv.messages, isGenerating: vm.isGenerating)
                     ForEach(conv.messages) { msg in
                         MessageRow(
                             message: msg,
                             isLastAssistant: msg.id == conv.messages.last?.id && msg.role == .assistant,
                             isStreaming: vm.isGenerating && msg.id == conv.messages.last?.id,
+                            showsTryAgain: tryAgain && msg.id == conv.messages.last?.id,
                             onRegenerate: { vm.regenerateLastReply() }
                         )
                         .id(msg.id)
@@ -421,10 +423,17 @@ struct ReplyActions: Equatable {
     }
 }
 
+/// A chat that ends with the person's question has no reply under it, as when the app was closed
+/// before the first word arrived. Offer to ask it again, unless a reply is on its way.
+func offersTryAgain(messages: [ChatMessage], isGenerating: Bool) -> Bool {
+    !isGenerating && messages.last?.role == .user
+}
+
 private struct MessageRow: View {
     let message: ChatMessage
     let isLastAssistant: Bool
     let isStreaming: Bool
+    var showsTryAgain = false
     let onRegenerate: () -> Void
 
     @State private var showThinking = false
@@ -432,16 +441,35 @@ private struct MessageRow: View {
 
     var body: some View {
         if message.role == .user {
-            HStack {
-                Spacer(minLength: 44)
-                Text(message.content)
-                    .font(.body)
-                    .foregroundStyle(CloudlessTheme.inkPrimary)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(CloudlessTheme.userBubble)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .textSelection(.enabled)
+            // The line is part of the question's row, so opening the chat scrolls it into view too.
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Spacer(minLength: 44)
+                    Text(message.content)
+                        .font(.body)
+                        .foregroundStyle(CloudlessTheme.inkPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(CloudlessTheme.userBubble)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .textSelection(.enabled)
+                }
+
+                if showsTryAgain {
+                    HStack(spacing: 6) {
+                        Text("No reply was saved.")
+                            .font(.caption)
+                            .foregroundStyle(CloudlessTheme.inkMuted)
+                        Button(action: onRegenerate) {
+                            Text("Try again")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(CloudlessTheme.inkPrimary)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                                .padding(.vertical, -14)
+                        }
+                    }
+                }
             }
         } else {
             VStack(alignment: .leading, spacing: 10) {

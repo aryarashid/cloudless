@@ -45,6 +45,53 @@ final class CloudlessTests: XCTestCase {
         XCTAssertFalse(ReplyActions(content: "", reasoning: "", isLastAssistant: true, isStreaming: false).any)
     }
 
+    func testChatEndingWithAQuestionOffersTryAgain() {
+        let question = ChatMessage(role: .user, content: "Plan a trip")
+        let reply = ChatMessage(role: .assistant, content: "Start in Lisbon.")
+        let followUp = ChatMessage(role: .user, content: "And after that?")
+
+        XCTAssertTrue(offersTryAgain(messages: [question], isGenerating: false))
+        XCTAssertTrue(offersTryAgain(messages: [question, reply, followUp], isGenerating: false))
+
+        // A chat that ends with a reply has its own Regenerate, and an empty chat has nothing to ask again.
+        XCTAssertFalse(offersTryAgain(messages: [question, reply], isGenerating: false))
+        XCTAssertFalse(offersTryAgain(messages: [], isGenerating: false))
+        // Nothing is offered while a reply is on its way.
+        XCTAssertFalse(offersTryAgain(messages: [question], isGenerating: true))
+        XCTAssertFalse(offersTryAgain(messages: [question, reply], isGenerating: true))
+    }
+
+    @MainActor
+    func testTryAgainOnAnUnansweredQuestionAsksItOnceAndOpensSettingsWithNoModel() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-tryagain-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let store = ChatStore(baseDirectory: tmp)
+        // The app was closed before the first word, so the reply was saved empty.
+        let conv = Conversation(
+            title: "Trip",
+            messages: [ChatMessage(role: .user, content: "Plan a trip"), ChatMessage(role: .assistant, content: "")]
+        )
+        store.saveConversations([conv])
+
+        let vm = CloudlessViewModel(store: store)
+        XCTAssertTrue(offersTryAgain(messages: vm.activeConversation?.messages ?? [], isGenerating: vm.isGenerating))
+
+        // With no model installed the chat is left alone and Settings opens.
+        vm.regenerateLastReply()
+        XCTAssertTrue(vm.showSettings)
+        XCTAssertEqual(vm.activeConversation?.messages.map(\.content), ["Plan a trip"])
+        XCTAssertTrue(offersTryAgain(messages: vm.activeConversation?.messages ?? [], isGenerating: vm.isGenerating))
+
+        // With a model the question is asked again once, not added a second time.
+        vm.showSettings = false
+        vm.installedModelIDs = ["qwen3.5-2b"]
+        vm.regenerateLastReply()
+        XCTAssertEqual(vm.activeConversation?.messages.map(\.role), [.user, .assistant])
+        XCTAssertEqual(vm.activeConversation?.messages.first?.content, "Plan a trip")
+        XCTAssertFalse(offersTryAgain(messages: vm.activeConversation?.messages ?? [], isGenerating: vm.isGenerating))
+        vm.stopGeneration()
+    }
+
     func testChatStoreRemovesStalePartialDownloadsOnStartup() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-stale-test-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
