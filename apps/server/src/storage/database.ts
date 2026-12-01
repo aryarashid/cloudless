@@ -1,13 +1,14 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type {
-  AppSettings, ChatAttachment, ChatMessage, Conversation, GeneratedImage, MemoryCategory, MemoryEntry, MemorySnapshot,
-  SavedWorkflow,
+  AgentSurface, AppSettings, ChatAttachment, ChatMessage, Conversation, GeneratedImage, MemoryCategory, MemoryEntry, MemorySnapshot,
+  RunRecord, SavedWorkflow, SurfaceState, ToolGroup,
 } from "@cloudless/shared";
 import { MAX_MEMORY_ENTRY_CHARS, MEMORY_LIMITS, MemoryValidationError } from "../runtime/memoryGuard.js";
+import { applyRunPatch, isAgentSurface, sanitizeRunRecord, type RunPatch } from "../runtime/runRecorder.js";
 import { redactSecrets } from "../runtime/secretRedactor.js";
 
 type StoredSettings = AppSettings & { dismissedModelIds: string[] };
@@ -42,7 +43,33 @@ export interface ConversationPromptState {
   memorySnapshot: string | null;
   /** Rendered workflow index frozen on the conversation's first turn. null = not captured yet. */
   workflowSnapshot: string | null;
+  /** Short description of the linked folder, built once per link. null = not built yet. */
+  projectBrief: string | null;
+  /** The conversation's surface and tool groups. null = not decided yet. */
+  surfaceState: SurfaceState | null;
 }
+
+/** Prompt pieces that `setPromptSnapshots` can save. Leave a field out to keep its value. */
+export interface PromptSnapshotsPatch {
+  memorySnapshot?: string | null;
+  workflowSnapshot?: string | null;
+  projectBrief?: string | null;
+  surfaceState?: SurfaceState | null;
+}
+
+/** Another conversation linked to the same folder. Title and preview are redacted. */
+export interface FolderConversation {
+  conversationId: string;
+  title: string;
+  updatedAt: number;
+  preview: string;
+}
+
+/** A stored "always allow" for one exact command in one folder. Only a hash of the command is kept. */
+type StoredCommandGrant = { folderKey: string; commandHash: string; createdAt: number };
+
+/** Grants kept per folder; the oldest go first. */
+export const MAX_COMMAND_GRANTS_PER_FOLDER = 500;
 
 /** `workspaceIdentity` and the prompt state are server-only: stored but never returned with a conversation. */
 type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePreview"> & {
@@ -50,6 +77,8 @@ type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePrevie
   compaction?: StoredCompaction | null;
   memorySnapshot?: string | null;
   workflowSnapshot?: string | null;
+  projectBrief?: string | null;
+  surfaceState?: SurfaceState | null;
   untrustedContext?: boolean;
   pastChatsAccessed?: boolean;
 };
@@ -67,6 +96,8 @@ type JsonStore = {
   settings: StoredSettings;
   memories: MemoryEntry[];
   workflows: SavedWorkflow[];
+  runs: RunRecord[];
+  commandGrants: StoredCommandGrant[];
 };
 
 export class StoreValidationError extends Error {
@@ -112,7 +143,61 @@ type MessagePosition = { rowid: number; createdAt: number };
 type PromptStateRow = {
   compaction_summary: string | null; compaction_covered_key: string | null; compaction_covered_count: number | null;
   memory_snapshot: string | null; workflow_snapshot: string | null;
+  project_brief: string | null; surface_state: string | null;
 };
+type RunRow = {
+  id: string; conversation_id: string; user_message_id: string; message_id: string | null; status: string;
+  started_at: number; updated_at: number; record: string;
+};
+
+const TOOL_GROUPS = new Set<ToolGroup>(["browser", "device", "research"]);
+
+/** A surface state with known values only, or null. */
+function cleanSurfaceState(value: unknown): SurfaceState | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { surface, groups } = value as { surface?: unknown; groups?: unknown };
+  if (!isAgentSurface(surface) || !Array.isArray(groups)) return null;
+  if (!groups.every((group) => TOOL_GROUPS.has(group as ToolGroup))) return null;
+  return { surface: surface as AgentSurface, groups: [...new Set(groups as ToolGroup[])] };
+}
+
+function parseSurfaceState(raw: string | null): SurfaceState | null {
+  if (!raw) return null;
+  try {
+    return cleanSurfaceState(JSON.parse(raw));
+  } catch {
+    return null;
+  }
+}
+
+const sameSurfaceState = (a: SurfaceState | null, b: SurfaceState | null) => JSON.stringify(a) === JSON.stringify(b);
+
+/** A run read back from storage, with the indexed columns as the source of truth. Undefined if damaged. */
+function fromRunRow(row: RunRow): RunRecord | undefined {
+  try {
+    const record = JSON.parse(row.record) as RunRecord;
+    return sanitizeRunRecord({
+      ...record,
+      id: row.id, conversationId: row.conversation_id, userMessageId: row.user_message_id, messageId: row.message_id,
+      status: row.status as RunRecord["status"], startedAt: Number(row.started_at), updatedAt: Number(row.updated_at),
+    }, { redact: false });
+  } catch {
+    return undefined;
+  }
+}
+
+const commandHash = (command: string) => createHash("sha256").update(command, "utf8").digest("hex");
+const clampLimit = (limit: unknown, fallback: number, max: number) =>
+  typeof limit === "number" && Number.isFinite(limit) ? Math.min(Math.max(1, Math.floor(limit)), max) : fallback;
+
+/**
+ * Deletes runs that point at a message that is gone: their user message, or a saved reply. Runs
+ * inside the same transaction as the message delete, so no run outlives its message.
+ */
+const deleteOrphanRunsSql = `DELETE FROM runs WHERE conversation_id = ? AND (
+  NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = runs.user_message_id AND m.conversationId = runs.conversation_id)
+  OR (message_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM messages m WHERE m.id = runs.message_id AND m.conversationId = runs.conversation_id)))`;
 
 const conversationSelect = `
   SELECT c.id, c.title, c.modelId, c.createdAt, c.updatedAt, c.pinned, c.workspace_path, c.ignore_instruction_file,
@@ -290,6 +375,8 @@ export class CloudlessDatabase {
         settings: normalizeSettings(data.settings),
         memories: Array.isArray(data.memories) ? data.memories : [],
         workflows: Array.isArray(data.workflows) ? data.workflows : [],
+        runs: Array.isArray(data.runs) ? data.runs : [],
+        commandGrants: Array.isArray(data.commandGrants) ? data.commandGrants : [],
       };
       return;
     }
@@ -331,6 +418,17 @@ export class CloudlessDatabase {
         ) STRICT;
         CREATE UNIQUE INDEX IF NOT EXISTS workflows_name ON workflows(lower(name));
         CREATE TABLE IF NOT EXISTS cloudless_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS runs (
+          id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+          user_message_id TEXT NOT NULL, message_id TEXT, status TEXT NOT NULL,
+          started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, record TEXT NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS runs_conversation_started ON runs(conversation_id, started_at);
+        CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
+        CREATE TABLE IF NOT EXISTS command_grants (
+          folder_key TEXT NOT NULL, command_hash TEXT NOT NULL, created_at INTEGER NOT NULL,
+          PRIMARY KEY (folder_key, command_hash)
+        ) STRICT;
         `);
         const columns = this.sqlite!.prepare("PRAGMA table_info(messages)").all();
         if (!columns.some((column) => column.name === "attachments")) {
@@ -359,6 +457,8 @@ export class CloudlessDatabase {
           ["ignore_instruction_file", "INTEGER NOT NULL DEFAULT 0"],
           ["untrusted_context", "INTEGER NOT NULL DEFAULT 0"],
           ["past_chats_accessed", "INTEGER NOT NULL DEFAULT 0"],
+          ["project_brief", "TEXT"],
+          ["surface_state", "TEXT"],
         ];
         for (const [name, type] of added) {
           if (!conversationColumns.has(name)) this.sqlite!.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type}`);
@@ -598,11 +698,15 @@ export class CloudlessDatabase {
       : patch.workspacePath !== undefined && patch.workspacePath !== current.workspacePath
         ? null
         : this.getWorkspaceIdentity(id);
+    // Linking, relinking or unlinking a folder makes its brief stale; the surface stays.
+    const dropBrief = patch.workspacePath !== undefined || patch.workspaceIdentity !== undefined;
     if (this.sqlite) {
       this.sqlite.prepare(`UPDATE conversations SET title = ?, modelId = ?, pinned = ?, workspace_path = ?,
-        workspace_identity = ?, ignore_instruction_file = ?, updatedAt = ? WHERE id = ?`)
+        workspace_identity = ?, ignore_instruction_file = ?, updatedAt = ?,
+        project_brief = CASE WHEN ? THEN NULL ELSE project_brief END WHERE id = ?`)
         .run(next.title, next.modelId, Number(next.pinned), next.workspacePath ?? null,
-          identity === null ? null : JSON.stringify(identity), Number(next.ignoreInstructionFile), next.updatedAt, id);
+          identity === null ? null : JSON.stringify(identity), Number(next.ignoreInstructionFile), next.updatedAt,
+          Number(dropBrief), id);
     } else {
       // Merge onto the stored row so server-only state (snapshots, compaction) survives every patch.
       this.writeJson({
@@ -616,6 +720,7 @@ export class CloudlessDatabase {
           ignoreInstructionFile: Boolean(next.ignoreInstructionFile),
           updatedAt: next.updatedAt,
           workspaceIdentity: identity,
+          projectBrief: dropBrief ? null : item.projectBrief ?? null,
         } : item),
       });
     }
@@ -624,14 +729,18 @@ export class CloudlessDatabase {
 
   /** Records the linked folder's identity without touching anything else (used for older links). */
   setWorkspaceIdentity(id: string, identity: string | null): void {
+    // A different folder identity means the brief may describe another folder.
+    const dropBrief = this.getWorkspaceIdentity(id) !== identity;
     if (this.sqlite) {
-      this.sqlite.prepare("UPDATE conversations SET workspace_identity = ? WHERE id = ?")
-        .run(identity === null ? null : JSON.stringify(identity), id);
+      this.sqlite.prepare(`UPDATE conversations SET workspace_identity = ?,
+        project_brief = CASE WHEN ? THEN NULL ELSE project_brief END WHERE id = ?`)
+        .run(identity === null ? null : JSON.stringify(identity), Number(dropBrief), id);
       return;
     }
     this.writeJson({
       ...this.state,
-      conversations: this.state.conversations.map((item) => item.id === id ? { ...item, workspaceIdentity: identity } : item),
+      conversations: this.state.conversations.map((item) => item.id === id
+        ? { ...item, workspaceIdentity: identity, projectBrief: dropBrief ? null : item.projectBrief ?? null } : item),
     });
   }
 
@@ -658,7 +767,8 @@ export class CloudlessDatabase {
   getPromptState(id: string): ConversationPromptState | undefined {
     if (this.sqlite) {
       const row = this.sqlite.prepare(`SELECT compaction_summary, compaction_covered_key, compaction_covered_count,
-        memory_snapshot, workflow_snapshot FROM conversations WHERE id = ?`).get(id) as PromptStateRow | undefined;
+        memory_snapshot, workflow_snapshot, project_brief, surface_state FROM conversations WHERE id = ?`).get(id) as
+        PromptStateRow | undefined;
       if (!row) return undefined;
       return {
         compaction: row.compaction_summary !== null && row.compaction_covered_key !== null && row.compaction_covered_count !== null
@@ -666,6 +776,8 @@ export class CloudlessDatabase {
           : null,
         memorySnapshot: row.memory_snapshot,
         workflowSnapshot: row.workflow_snapshot,
+        projectBrief: row.project_brief,
+        surfaceState: parseSurfaceState(row.surface_state),
       };
     }
     const stored = this.state.conversations.find((item) => item.id === id);
@@ -674,6 +786,8 @@ export class CloudlessDatabase {
       compaction: stored.compaction ? { ...stored.compaction } : null,
       memorySnapshot: stored.memorySnapshot ?? null,
       workflowSnapshot: stored.workflowSnapshot ?? null,
+      projectBrief: typeof stored.projectBrief === "string" ? stored.projectBrief : null,
+      surfaceState: cleanSurfaceState(stored.surfaceState),
     };
   }
 
@@ -699,23 +813,70 @@ export class CloudlessDatabase {
     });
   }
 
-  /** Freezes the rendered memory and workflow index for a conversation. Does not touch updatedAt. */
-  setPromptSnapshots(id: string, snapshots: { memorySnapshot?: string | null; workflowSnapshot?: string | null }): void {
+  /**
+   * Saves the frozen memory and workflow index, the project brief and the surface state for a
+   * conversation. Fields left out keep their value. Does not touch updatedAt; writes only on change.
+   */
+  setPromptSnapshots(id: string, snapshots: PromptSnapshotsPatch): void {
     const current = this.getPromptState(id);
     if (!current) return;
-    const memory = snapshots.memorySnapshot === undefined ? current.memorySnapshot : snapshots.memorySnapshot;
-    const workflows = snapshots.workflowSnapshot === undefined ? current.workflowSnapshot : snapshots.workflowSnapshot;
-    if (memory === current.memorySnapshot && workflows === current.workflowSnapshot) return;
+    const pick = <T>(value: T | undefined, fallback: T) => value === undefined ? fallback : value;
+    const memory = pick(snapshots.memorySnapshot, current.memorySnapshot);
+    const workflows = pick(snapshots.workflowSnapshot, current.workflowSnapshot);
+    const brief = pick(snapshots.projectBrief, current.projectBrief);
+    const surface = snapshots.surfaceState === undefined ? current.surfaceState : cleanSurfaceState(snapshots.surfaceState);
+    if (memory === current.memorySnapshot && workflows === current.workflowSnapshot && brief === current.projectBrief &&
+      sameSurfaceState(surface, current.surfaceState)) return;
     if (this.sqlite) {
-      this.sqlite.prepare("UPDATE conversations SET memory_snapshot = ?, workflow_snapshot = ? WHERE id = ?")
-        .run(memory, workflows, id);
+      this.sqlite.prepare(`UPDATE conversations SET memory_snapshot = ?, workflow_snapshot = ?, project_brief = ?,
+        surface_state = ? WHERE id = ?`)
+        .run(memory, workflows, brief, surface === null ? null : JSON.stringify(surface), id);
       return;
     }
     this.writeJson({
       ...this.state,
       conversations: this.state.conversations.map((item) => item.id === id
-        ? { ...item, memorySnapshot: memory, workflowSnapshot: workflows } : item),
+        ? { ...item, memorySnapshot: memory, workflowSnapshot: workflows, projectBrief: brief, surfaceState: surface } : item),
     });
+  }
+
+  /**
+   * Other conversations linked to the same folder path that have at least one message, newest
+   * first. Titles and previews are redacted before they are cut.
+   */
+  listConversationsInFolder(workspacePath: string, excludeId: string, limit = 3): FolderConversation[] {
+    if (typeof workspacePath !== "string" || !workspacePath) return [];
+    const max = clampLimit(limit, 3, 50);
+    type Row = { id: string; title: string; updatedAt: number; last: string };
+    let rows: Row[];
+    if (this.sqlite) {
+      rows = this.sqlite.prepare(`SELECT c.id, c.title, c.updatedAt,
+          (SELECT content FROM messages WHERE conversationId = c.id ORDER BY createdAt DESC, rowid DESC LIMIT 1) AS last
+        FROM conversations c
+        WHERE c.workspace_path = ? AND c.id <> ? AND EXISTS (SELECT 1 FROM messages WHERE conversationId = c.id)
+        ORDER BY c.updatedAt DESC, c.rowid DESC LIMIT ?`).all(workspacePath, excludeId, max) as Row[];
+    } else {
+      const last = new Map<string, StoredMessage>();
+      for (const message of this.state.messages) {
+        const seen = last.get(message.conversationId);
+        if (!seen || message.createdAt >= seen.createdAt) last.set(message.conversationId, message);
+      }
+      rows = this.state.conversations
+        .map((conversation, index) => ({ conversation, index }))
+        .filter(({ conversation }) => conversation.workspacePath === workspacePath && conversation.id !== excludeId &&
+          last.has(conversation.id))
+        .sort((a, b) => b.conversation.updatedAt - a.conversation.updatedAt || b.index - a.index)
+        .slice(0, max)
+        .map(({ conversation }) => ({
+          id: conversation.id, title: conversation.title, updatedAt: conversation.updatedAt, last: last.get(conversation.id)!.content,
+        }));
+    }
+    return rows.map((row) => ({
+      conversationId: row.id,
+      title: redactSecrets(row.title).text,
+      updatedAt: Number(row.updatedAt),
+      preview: preview(redactSecrets(row.last ?? "").text),
+    }));
   }
 
   /** Persisted provenance flags so cross-chat reads and web egress stay gated across turns and restarts. */
@@ -761,6 +922,7 @@ export class CloudlessDatabase {
         ...this.state,
         conversations: this.state.conversations.filter((item) => item.id !== id),
         messages: this.state.messages.filter((item) => item.conversationId !== id),
+        runs: this.state.runs.filter((run) => run.conversationId !== id),
       });
     }
   }
@@ -1031,6 +1193,7 @@ export class CloudlessDatabase {
           // The summary may cover deleted turns, so it goes in the same transaction.
           this.sqlite!.prepare(`UPDATE conversations SET updatedAt = ?, ${clearCompactionSql} WHERE id = ?`).run(now, conversationId);
         }
+        this.sqlite!.prepare(deleteOrphanRunsSql).run(conversationId);
       });
     } else {
       const index = this.jsonPosition(conversationId, messageId);
@@ -1041,8 +1204,17 @@ export class CloudlessDatabase {
         ...this.state, messages,
         conversations: this.state.conversations.map((item) =>
           item.id === conversationId ? { ...item, updatedAt: now, compaction: null } : item),
+        runs: this.runsWithMessages(this.state.runs, messages, conversationId),
       });
     }
+  }
+
+  /** JSON store: the runs that still point only at messages in `messages`. */
+  private runsWithMessages(runs: RunRecord[], messages: StoredMessage[], conversationId: string, dropUserMessageId?: string): RunRecord[] {
+    const ids = new Set(messages.filter((message) => message.conversationId === conversationId).map((message) => message.id));
+    return runs.filter((run) => run.conversationId !== conversationId || (
+      ids.has(run.userMessageId) && run.userMessageId !== dropUserMessageId && (run.messageId === null || ids.has(run.messageId))
+    ));
   }
 
   replaceMessageAndTruncateAfter(
@@ -1059,6 +1231,9 @@ export class CloudlessDatabase {
         this.deleteSqliteMessagesAfter(conversationId, anchor);
         // An edited turn invalidates any summary of it, atomically with the edit.
         this.sqlite!.prepare(`UPDATE conversations SET updatedAt = ?, ${clearCompactionSql} WHERE id = ?`).run(now, conversationId);
+        // The edited request is a new request: runs that answered the old text no longer describe it.
+        this.sqlite!.prepare("DELETE FROM runs WHERE conversation_id = ? AND user_message_id = ?").run(conversationId, messageId);
+        this.sqlite!.prepare(deleteOrphanRunsSql).run(conversationId);
         return fromMessageRow(row);
       });
     }
@@ -1066,11 +1241,13 @@ export class CloudlessDatabase {
     const anchor = this.state.messages[index];
     if (anchor?.role !== "user") return;
     const message = cloneMessage({ ...anchor, content, attachments: attachments ?? null });
+    const messages = this.jsonMessagesThrough(conversationId, index).map((item) => item === anchor ? message : item);
     this.writeJson({
       ...this.state,
-      messages: this.jsonMessagesThrough(conversationId, index).map((item) => item === anchor ? message : item),
+      messages,
       conversations: this.state.conversations.map((item) =>
         item.id === conversationId ? { ...item, updatedAt: now, compaction: null } : item),
+      runs: this.runsWithMessages(this.state.runs, messages, conversationId, messageId),
     });
     return cloneMessage(message);
   }
@@ -1125,12 +1302,28 @@ export class CloudlessDatabase {
     const now = Date.now();
     const entry: MemoryEntry = { id: `mem_${randomUUID().replaceAll("-", "").slice(0, 20)}`, category, content, createdAt: now, updatedAt: now };
     if (this.sqlite) {
-      this.sqlite.prepare("INSERT INTO memories (id, category, content, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)")
-        .run(entry.id, entry.category, entry.content, entry.createdAt, entry.updatedAt);
+      this.transaction(() => {
+        this.sqlite!.prepare("INSERT INTO memories (id, category, content, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)")
+          .run(entry.id, entry.category, entry.content, entry.createdAt, entry.updatedAt);
+        this.clearSqliteMemorySnapshots();
+      });
     } else {
-      this.writeJson({ ...this.state, memories: [...this.state.memories, entry] });
+      this.writeJson({ ...this.state, memories: [...this.state.memories, entry], conversations: this.jsonWithoutMemorySnapshots() });
     }
     return { ...entry };
+  }
+
+  /**
+   * Every memory change drops the frozen memory of every conversation, so the next turn of any chat
+   * sees the change (a deleted memory stops reaching old chats). Runs in the same transaction as the
+   * memory write, and only after it succeeded. Does not touch updatedAt.
+   */
+  private clearSqliteMemorySnapshots(): void {
+    this.sqlite!.exec("UPDATE conversations SET memory_snapshot = NULL WHERE memory_snapshot IS NOT NULL");
+  }
+
+  private jsonWithoutMemorySnapshots(): StoredConversation[] {
+    return this.state.conversations.map((item) => item.memorySnapshot == null ? item : { ...item, memorySnapshot: null });
   }
 
   /**
@@ -1146,11 +1339,18 @@ export class CloudlessDatabase {
     // Strictly increasing, so two edits in the same millisecond still get different revisions.
     const entry: MemoryEntry = { ...current, content, updatedAt: Math.max(Date.now(), current.updatedAt + 1) };
     if (this.sqlite) {
-      const changed = this.sqlite.prepare("UPDATE memories SET content = ?, updatedAt = ? WHERE id = ? AND updatedAt = ?")
-        .run(content, entry.updatedAt, id, current.updatedAt).changes;
-      if (!Number(changed)) throw staleMemory();
+      this.transaction(() => {
+        const changed = this.sqlite!.prepare("UPDATE memories SET content = ?, updatedAt = ? WHERE id = ? AND updatedAt = ?")
+          .run(content, entry.updatedAt, id, current.updatedAt).changes;
+        if (!Number(changed)) throw staleMemory();
+        this.clearSqliteMemorySnapshots();
+      });
     } else {
-      this.writeJson({ ...this.state, memories: this.state.memories.map((item) => item.id === id ? entry : item) });
+      this.writeJson({
+        ...this.state,
+        memories: this.state.memories.map((item) => item.id === id ? entry : item),
+        conversations: this.jsonWithoutMemorySnapshots(),
+      });
     }
     return { entry: { ...entry }, previousContent: current.content };
   }
@@ -1161,12 +1361,164 @@ export class CloudlessDatabase {
     if (!current) return undefined;
     if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) throw staleMemory();
     if (this.sqlite) {
-      const changed = this.sqlite.prepare("DELETE FROM memories WHERE id = ? AND updatedAt = ?").run(id, current.updatedAt).changes;
-      if (!Number(changed)) throw staleMemory();
+      this.transaction(() => {
+        const changed = this.sqlite!.prepare("DELETE FROM memories WHERE id = ? AND updatedAt = ?").run(id, current.updatedAt).changes;
+        if (!Number(changed)) throw staleMemory();
+        this.clearSqliteMemorySnapshots();
+      });
     } else {
-      this.writeJson({ ...this.state, memories: this.state.memories.filter((item) => item.id !== id) });
+      this.writeJson({
+        ...this.state,
+        memories: this.state.memories.filter((item) => item.id !== id),
+        conversations: this.jsonWithoutMemorySnapshots(),
+      });
     }
     return current;
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Runs                                                                   */
+  /* ---------------------------------------------------------------------- */
+
+  /** Starts the durable record of one assistant turn. Throws when the conversation does not exist. */
+  createRun(input: { conversationId: string; userMessageId: string; surface: RunRecord["surface"] }): RunRecord {
+    const now = Date.now();
+    const run = sanitizeRunRecord({
+      id: randomUUID(), conversationId: input.conversationId, userMessageId: input.userMessageId, messageId: null,
+      status: "running", surface: isAgentSurface(input.surface) ? input.surface : "chat", startedAt: now, updatedAt: now,
+      rounds: 0, budgetReached: false, error: null, tools: [], toolCount: 0, plan: [], subagents: [], compaction: null,
+      memoryEvents: [], files: [], lastCheck: null,
+    });
+    if (this.sqlite) {
+      if (!this.sqlite.prepare("SELECT 1 FROM conversations WHERE id = ?").get(run.conversationId)) {
+        throw new Error("Conversation not found.");
+      }
+      this.sqlite.prepare(`INSERT INTO runs (id, conversation_id, user_message_id, message_id, status, started_at, updated_at, record)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(run.id, run.conversationId, run.userMessageId, run.messageId, run.status, run.startedAt, run.updatedAt, JSON.stringify(run));
+    } else {
+      if (!this.state.conversations.some((item) => item.id === run.conversationId)) throw new Error("Conversation not found.");
+      this.writeJson({ ...this.state, runs: [...this.state.runs, run] });
+    }
+    return structuredClone(run);
+  }
+
+  /** One run by id, or undefined. */
+  getRun(id: string): RunRecord | undefined {
+    if (this.sqlite) {
+      const row = this.sqlite.prepare("SELECT * FROM runs WHERE id = ?").get(id) as RunRow | undefined;
+      return row ? fromRunRow(row) : undefined;
+    }
+    const run = this.state.runs.find((item) => item.id === id);
+    return run ? sanitizeRunRecord(structuredClone(run), { redact: false }) : undefined;
+  }
+
+  /**
+   * Updates a run. Identity fields and the start time never change, values of the wrong type are
+   * ignored, text is redacted and cut, lists are capped. Returns the stored run, or undefined.
+   */
+  updateRun(id: string, patch: RunPatch): RunRecord | undefined {
+    const current = this.getRun(id);
+    if (!current) return undefined;
+    const next = applyRunPatch(current, patch);
+    if (this.sqlite) {
+      const changed = this.sqlite.prepare(`UPDATE runs SET message_id = ?, status = ?, updated_at = ?, record = ? WHERE id = ?`)
+        .run(next.messageId, next.status, next.updatedAt, JSON.stringify(next), id).changes;
+      if (!Number(changed)) return undefined;
+    } else {
+      this.writeJson({ ...this.state, runs: this.state.runs.map((item) => item.id === id ? next : item) });
+    }
+    return structuredClone(next);
+  }
+
+  /** The most recent run whose user message still exists. */
+  latestRun(conversationId: string): RunRecord | undefined {
+    return this.listRuns(conversationId, 1)[0];
+  }
+
+  /** The newest `limit` runs (at most 200) whose user message still exists, oldest first. */
+  listRuns(conversationId: string, limit = 50): RunRecord[] {
+    const max = clampLimit(limit, 50, 200);
+    if (this.sqlite) {
+      const rows = this.sqlite.prepare(`SELECT r.* FROM runs r WHERE r.conversation_id = ? AND EXISTS (
+          SELECT 1 FROM messages m WHERE m.id = r.user_message_id AND m.conversationId = r.conversation_id)
+        ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?`).all(conversationId, max) as RunRow[];
+      return rows.flatMap((row) => fromRunRow(row) ?? []).reverse();
+    }
+    const ids = new Set(this.state.messages.filter((message) => message.conversationId === conversationId).map((message) => message.id));
+    return this.state.runs
+      .map((run, index) => ({ run, index }))
+      .filter(({ run }) => run.conversationId === conversationId && ids.has(run.userMessageId))
+      .sort((a, b) => b.run.startedAt - a.run.startedAt || b.index - a.index)
+      .slice(0, max)
+      .reverse()
+      .map(({ run }) => sanitizeRunRecord(structuredClone(run), { redact: false }));
+  }
+
+  /** At startup: runs still marked running were cut off when the app closed. Returns how many. */
+  markRunningRunsInterrupted(): number {
+    if (this.sqlite) {
+      return Number(this.sqlite.prepare("UPDATE runs SET status = 'interrupted' WHERE status = 'running'").run().changes);
+    }
+    const running = this.state.runs.filter((run) => run.status === "running").length;
+    if (!running) return 0;
+    this.writeJson({
+      ...this.state,
+      runs: this.state.runs.map((run) => run.status === "running" ? { ...run, status: "interrupted" } : run),
+    });
+    return running;
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Command grants                                                         */
+  /* ---------------------------------------------------------------------- */
+
+  /** Whether this exact command text was allowed for this folder. */
+  hasCommandGrant(folderKey: string, command: string): boolean {
+    if (typeof folderKey !== "string" || !folderKey || typeof command !== "string" || !command) return false;
+    const hash = commandHash(command);
+    if (this.sqlite) {
+      return Boolean(this.sqlite.prepare("SELECT 1 FROM command_grants WHERE folder_key = ? AND command_hash = ?").get(folderKey, hash));
+    }
+    return this.state.commandGrants.some((grant) => grant.folderKey === folderKey && grant.commandHash === hash);
+  }
+
+  /** Always allows this exact command text in this folder. Stores a SHA-256 hash, never the text. */
+  addCommandGrant(folderKey: string, command: string): void {
+    if (typeof folderKey !== "string" || !folderKey || typeof command !== "string" || !command) return;
+    const hash = commandHash(command);
+    const now = Date.now();
+    if (this.sqlite) {
+      this.transaction(() => {
+        this.sqlite!.prepare(`INSERT INTO command_grants (folder_key, command_hash, created_at) VALUES (?, ?, ?)
+          ON CONFLICT (folder_key, command_hash) DO UPDATE SET created_at = excluded.created_at`).run(folderKey, hash, now);
+        this.sqlite!.prepare(`DELETE FROM command_grants WHERE folder_key = ? AND rowid NOT IN (
+          SELECT rowid FROM command_grants WHERE folder_key = ? ORDER BY created_at DESC, rowid DESC LIMIT ?)`)
+          .run(folderKey, folderKey, MAX_COMMAND_GRANTS_PER_FOLDER);
+      });
+      return;
+    }
+    const others = this.state.commandGrants.filter((grant) => !(grant.folderKey === folderKey && grant.commandHash === hash));
+    const folder = others.filter((grant) => grant.folderKey === folderKey);
+    const evict = new Set(folder.length >= MAX_COMMAND_GRANTS_PER_FOLDER
+      ? folder.sort((a, b) => a.createdAt - b.createdAt).slice(0, folder.length - MAX_COMMAND_GRANTS_PER_FOLDER + 1)
+      : []);
+    this.writeJson({
+      ...this.state,
+      commandGrants: [...others.filter((grant) => !evict.has(grant)), { folderKey, commandHash: hash, createdAt: now }],
+    });
+  }
+
+  /** Forgets the grants for one folder, or for every folder when no key is given. */
+  clearCommandGrants(folderKey?: string): void {
+    if (this.sqlite) {
+      if (folderKey === undefined) this.sqlite.exec("DELETE FROM command_grants");
+      else this.sqlite.prepare("DELETE FROM command_grants WHERE folder_key = ?").run(folderKey);
+      return;
+    }
+    const commandGrants = folderKey === undefined ? [] : this.state.commandGrants.filter((grant) => grant.folderKey !== folderKey);
+    if (commandGrants.length === this.state.commandGrants.length) return;
+    this.writeJson({ ...this.state, commandGrants });
   }
 
   /* ---------------------------------------------------------------------- */
