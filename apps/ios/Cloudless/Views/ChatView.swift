@@ -244,6 +244,12 @@ public struct ChatView: View {
                 .padding(.vertical, 16)
             }
             .scrollDismissesKeyboard(.interactively)
+            // Open a chat at its latest message, on launch and when another chat is picked.
+            .onChange(of: conv.id, initial: true) { _, _ in
+                if let lastID = conv.messages.last?.id {
+                    proxy.scrollTo(lastID, anchor: .bottom)
+                }
+            }
             .onChange(of: conv.messages.last?.content) { _, _ in
                 if let lastID = conv.messages.last?.id {
                     withAnimation(.easeOut(duration: 0.15)) {
