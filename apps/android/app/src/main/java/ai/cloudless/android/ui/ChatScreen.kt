@@ -305,8 +305,8 @@ private fun SetupCard(state: CloudlessUiState, vm: CloudlessViewModel) {
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("${starter.displayName} · ${starter.parameterLabel}", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
-                Text("${starter.formattedSize} · Pinned Hugging Face commit with SHA-256 verification.", fontSize = 12.sp, color = palette.inkSecondary)
+                Text("${starter.displayName} (${starter.parameterLabel})", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                Text("${starter.formattedSize} download from a pinned Hugging Face commit, verified with SHA-256.", fontSize = 12.sp, color = palette.inkSecondary)
             }
 
             if (progress != null) {

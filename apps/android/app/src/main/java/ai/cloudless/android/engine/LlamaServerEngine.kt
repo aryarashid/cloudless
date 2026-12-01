@@ -29,6 +29,42 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class InferenceTurn(val role: String, val content: String)
 
+/** Room kept free in the context for the reply when older turns are trimmed. */
+private const val REPLY_TOKEN_RESERVE = 1024
+
+internal fun clipInferenceTurns(turns: List<InferenceTurn>, contextTokens: Int): List<InferenceTurn> {
+    val characterBudget = (contextTokens - REPLY_TOKEN_RESERVE).coerceAtLeast(0).toLong() * 3
+    val lastUserIndex = turns.indexOfLast { it.role == "user" }
+    var characterCount = turns.sumOf { it.content.length.toLong() }
+    // Preserve instructions and the current question, even if those alone exceed the estimate.
+    val kept = turns.filterIndexed { index, turn ->
+        if (characterCount > characterBudget && turn.role != "system" && index != lastUserIndex) {
+            characterCount -= turn.content.length
+            false
+        } else true
+    }
+    return alternateInferenceTurns(kept)
+}
+
+/**
+ * Some chat templates, Gemma's among them, refuse a history that opens with a reply or has two
+ * turns in a row from the same side. Trimming can leave a reply first, and a reply stopped before
+ * its first word leaves two questions together. A leading reply is dropped and neighbours are joined.
+ */
+internal fun alternateInferenceTurns(turns: List<InferenceTurn>): List<InferenceTurn> {
+    val result = ArrayList<InferenceTurn>(turns.size)
+    for (turn in turns) {
+        val last = result.lastOrNull()
+        if (turn.role == "assistant" && (last == null || last.role == "system")) continue
+        if (last != null && last.role == turn.role && turn.role != "system") {
+            result[result.lastIndex] = last.copy(content = last.content + "\n\n" + turn.content)
+        } else {
+            result.add(turn)
+        }
+    }
+    return result
+}
+
 data class InferenceChunk(
     val textDelta: String,
     val reasoningDelta: String,
@@ -106,6 +142,7 @@ class LlamaServerEngine(
             modelId = modelDef.id,
             turns = turns,
             systemPrompt = systemPrompt,
+            contextTokens = minOf(modelDef.contextLength, if (ramGB >= 8) 4096 else 2048),
             enableThinking = enableThinking,
             onChunk = onChunk
         )
@@ -241,14 +278,16 @@ class LlamaServerEngine(
         modelId: String,
         turns: List<InferenceTurn>,
         systemPrompt: String,
+        contextTokens: Int,
         enableThinking: Boolean,
         onChunk: (InferenceChunk) -> Unit
     ) = withContext(Dispatchers.IO) {
         val messages = JSONArray()
-        if (systemPrompt.isNotBlank()) {
-            messages.put(JSONObject().put("role", "system").put("content", systemPrompt))
+        val requestTurns = buildList {
+            if (systemPrompt.isNotBlank()) add(InferenceTurn("system", systemPrompt))
+            addAll(turns)
         }
-        for (turn in turns) {
+        for (turn in clipInferenceTurns(requestTurns, contextTokens)) {
             messages.put(JSONObject().put("role", turn.role).put("content", turn.content))
         }
         val payload = JSONObject()

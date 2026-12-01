@@ -660,7 +660,7 @@ function StorageTab({
   settings: AppSettings;
   models: ModelState[];
   imageModels: ImageModelState[];
-  onUpdate: (patch: Partial<AppSettings>) => Promise<void> | void;
+  onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
   onDeleteModel: (modelId: string) => Promise<unknown> | void;
   onDeleteImageModel: (modelId: string) => Promise<unknown> | void;
   onDownloadModel: (modelId: string) => void;
@@ -916,7 +916,7 @@ function AppearanceTab({
   onUpdate,
 }: {
   settings: AppSettings;
-  onUpdate: (patch: Partial<AppSettings>) => Promise<void> | void;
+  onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
 }) {
   const [draft, setDraft] = useState(settings.systemPrompt ?? "");
   const [saved, setSaved] = useState(false);
@@ -936,13 +936,29 @@ function AppearanceTab({
   useEffect(() => () => window.clearTimeout(savedTimer.current), []);
 
   const save = async (value: string) => {
-    if (value === lastSaved.current) return;
+    const before = lastSaved.current;
+    if (value === before) return;
     lastSaved.current = value;
-    await onUpdate({ systemPrompt: value });
+    // A save that failed is not marked saved. The text stays in the box, and leaving the box
+    // tries again.
+    if ((await onUpdate({ systemPrompt: value })) === false) {
+      if (lastSaved.current === value) lastSaved.current = before;
+      return;
+    }
     setSaved(true);
     window.clearTimeout(savedTimer.current);
     savedTimer.current = window.setTimeout(() => setSaved(false), 1800);
   };
+
+  // Closing Settings, or moving to another tab, inside the pause below still saves what was typed.
+  const latest = useRef({ draft, save });
+  latest.current = { draft, save };
+  useEffect(
+    () => () => {
+      void latest.current.save(latest.current.draft);
+    },
+    [],
+  );
 
   // Saves a moment after typing stops, so nothing is lost if the window closes.
   useEffect(() => {
@@ -989,8 +1005,9 @@ function AppearanceTab({
             description="Optional. Tell Cloudless about yourself or how you'd like it to answer. It applies to every new reply."
             title="Custom instructions"
           />
+          {/* Always laid out, so the heading never shifts. The line after it is what is read aloud. */}
           <span
-            aria-live="polite"
+            aria-hidden="true"
             className={cn(
               "mt-0.5 flex shrink-0 items-center gap-1 text-success-foreground text-xs transition-opacity duration-200",
               saved ? "opacity-100" : "opacity-0",
@@ -998,6 +1015,9 @@ function AppearanceTab({
           >
             <CheckIcon aria-hidden="true" className="size-3" strokeWidth={2.5} />
             Saved
+          </span>
+          <span aria-live="polite" className="sr-only">
+            {saved ? "Custom instructions saved" : ""}
           </span>
         </div>
         <textarea
@@ -1091,7 +1111,7 @@ function ComputerTab({
   onInstallUpdate: () => void;
   onSetInferenceEngine?: (preference: EnginePreference) => Promise<void> | void;
   onInstallMlx?: () => Promise<void> | void;
-  onUpdate: (patch: Partial<AppSettings>) => Promise<void> | void;
+  onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
 }) {
   const hardware = setup.hardware;
   const [apiUrl, setApiUrl] = useState("");
@@ -1266,7 +1286,7 @@ function ComputerTab({
                 <div className="min-w-0 flex-1 narrow:basis-full">
                   <p className="text-foreground text-sm">Engine preference</p>
                   <p className="text-muted-foreground text-xs leading-relaxed">
-                    Automatic uses Apple MLX for text on Apple Silicon and falls back to llama.cpp Metal seamlessly.
+                    Automatic uses Apple MLX for text on Apple Silicon and falls back to llama.cpp Metal.
                   </p>
                 </div>
                 <Segmented<EnginePreference>
@@ -1391,7 +1411,7 @@ export interface SettingsModalProps {
   /** Live acceleration / engine status from the server. */
   acceleration?: AccelerationInfo | null;
   settings: AppSettings | null;
-  onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void> | void;
+  onUpdateSettings: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
   onSetInferenceEngine?: (preference: EnginePreference) => Promise<void> | void;
   onInstallMlx?: () => Promise<void> | void;
   onDownloadModel: (modelId: string) => void;

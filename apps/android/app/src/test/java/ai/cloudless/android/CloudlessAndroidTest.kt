@@ -1,6 +1,8 @@
 package ai.cloudless.android
 
 import ai.cloudless.android.engine.withCancellableClose
+import ai.cloudless.android.engine.InferenceTurn
+import ai.cloudless.android.engine.clipInferenceTurns
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.CloudlessChartParser
 import ai.cloudless.android.models.Conversation
@@ -22,6 +24,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.io.File
+import java.util.Locale
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
@@ -33,6 +37,85 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 class CloudlessAndroidTest {
+    @Test
+    fun emptyAssistantCleanupPreservesUserAndPartialReplies() {
+        val user = ChatMessage(role = MessageRole.USER, content = "Hello")
+        val empty = ChatMessage(role = MessageRole.ASSISTANT, content = "")
+        assertEquals(listOf(user), dropEmptyAssistantMessage(listOf(user, empty), empty.id))
+        assertEquals(listOf(user), dropEmptyAssistantMessage(listOf(user), user.id))
+        for (partial in listOf(empty.copy(content = "Hi"), empty.copy(reasoning = "Thinking"))) {
+            assertEquals(listOf(user, partial), dropEmptyAssistantMessage(listOf(user, partial), partial.id))
+        }
+    }
+
+    @Test
+    fun chatStoreRemovesStalePartialDownloadsOnStartup() {
+        val dir = Files.createTempDirectory("cloudless-stale-test").toFile()
+        try {
+            val models = File(dir, "models").apply { mkdirs() }
+            val stale = File(models, ".x.part").apply { writeText("partial") }
+            val installed = File(models, "model.gguf").apply { writeText("installed") }
+            ChatStore(dir)
+            assertFalse(stale.exists())
+            assertTrue(installed.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun inferenceHistoryDropsOldestTurnsAndKeepsSystemAndFinalUser() {
+        val system = InferenceTurn("system", "Instructions")
+        val oldest = InferenceTurn("user", "a".repeat(2000))
+        val reply = InferenceTurn("assistant", "b".repeat(1000))
+        val recent = InferenceTurn("user", "c".repeat(100))
+        val latest = InferenceTurn("user", "Latest question")
+        // The reply left at the front is dropped, and the two questions are sent as one turn.
+        val joined = InferenceTurn("user", recent.content + "\n\n" + latest.content)
+        assertEquals(listOf(system, joined), clipInferenceTurns(listOf(system, oldest, reply, recent, latest), 2048))
+        assertEquals(listOf(system, latest), clipInferenceTurns(listOf(system, oldest, reply, latest), 1025))
+        val fits = listOf(system, oldest.copy(content = "Hi"), reply.copy(content = "Hello"), latest)
+        assertEquals(fits, clipInferenceTurns(fits, 2048))
+    }
+
+    @Test
+    fun inferenceHistoryAlwaysAlternatesAfterTheInstructions() {
+        val turns = listOf(
+            InferenceTurn("assistant", "Left over"),
+            InferenceTurn("user", "First"),
+            InferenceTurn("user", "Second"),
+            InferenceTurn("assistant", "Answer"),
+            InferenceTurn("user", "Third"),
+        )
+        assertEquals(
+            listOf(InferenceTurn("user", "First\n\nSecond"), InferenceTurn("assistant", "Answer"), InferenceTurn("user", "Third")),
+            clipInferenceTurns(turns, 4096),
+        )
+    }
+
+    @Test
+    fun ramRoundsUpReservedMemory() {
+        assertEquals(8, ramGbFromBytes(7_800_000_000L))
+        assertEquals(8, ramGbFromBytes(8L * 1_073_741_824L))
+    }
+
+    @Test
+    fun catalogSizeUsesBinaryUnitsAndFixedLocale() {
+        val previous = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.FRANCE)
+            assertEquals("2.55 GB", MobileCatalog.model("qwen3.5-4b")!!.formattedSize)
+        } finally {
+            Locale.setDefault(previous)
+        }
+    }
+
+    @Test
+    fun statusCaptionUsesSingularAndPluralSentences() {
+        assertEquals("1 local model ready. Everything stays on this device.", CloudlessUiState(installedModelIds = setOf("qwen3.5-2b")).statusCaption)
+        assertEquals("2 local models ready. Everything stays on this device.", CloudlessUiState(installedModelIds = setOf("qwen3.5-2b", "qwen3.5-4b")).statusCaption)
+    }
+
     @Test
     fun catalogPinsAndDigestsAreValid() {
         assertTrue(MobileCatalog.all.size >= 4)

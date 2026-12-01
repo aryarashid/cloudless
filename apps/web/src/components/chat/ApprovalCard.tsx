@@ -169,7 +169,7 @@ export function ApprovalCard({
             className={cn("size-3.5 transition-transform duration-150", showFull && "rotate-180")}
           />
           {showFull ? `Hide ${whole}` : `Show ${whole}`}
-          {!showFull && <span className="font-normal text-secondary-label tabular-nums">· {lineCount(full)}</span>}
+          {!showFull && <span className="font-normal text-secondary-label tabular-nums">({lineCount(full)})</span>}
         </button>
       )}
 

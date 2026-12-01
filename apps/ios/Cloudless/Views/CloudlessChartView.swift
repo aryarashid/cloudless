@@ -215,7 +215,7 @@ public struct CloudlessChartView: View {
     }
 
     private func formatNumber(_ value: Double) -> String {
-        guard value.isFinite else { return "—" }
+        guard value.isFinite else { return "n/a" }
         if value.rounded() == value && abs(value) < 1e15 {
             return String(format: "%.0f", value)
         }

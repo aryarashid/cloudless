@@ -47,6 +47,13 @@ public final class ChatStore {
         self.conversationsFile = root.appendingPathComponent("conversations.json")
         self.settingsFile = root.appendingPathComponent("settings.json")
         ensureDirectories()
+        // A terminated download can leave its staging file in our persistent cache.
+        let cachedFiles = (try? FileManager.default.contentsOfDirectory(at: self.cacheDirectory, includingPropertiesForKeys: [.isRegularFileKey])) ?? []
+        for file in cachedFiles where file.pathExtension == "part" {
+            if (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 
     private func ensureDirectories() {

@@ -20,17 +20,62 @@ interface SecretPattern {
   pattern: RegExp;
   /** Builds the replacement. Defaults to replacing the whole match. */
   replace?: (match: string, ...groups: string[]) => string;
-  /** When set, a match is only redacted if this returns true (cheaper than a lookahead per restart). */
-  accept?: (match: string) => boolean;
+  /**
+   * When set, a match is only redacted if this returns true (cheaper than a lookahead per restart).
+   * `rest` is what follows the match on the same line.
+   */
+  accept?: (match: string, rest: string) => boolean;
 }
 
+/** How far past a match the rest of its line is read when deciding whether it is code. */
+const MAX_LINE_LOOKAHEAD = 512;
+
 const marker = (kind: string) => `${REDACTION_MARKER}:${kind}]`;
+
+const IDENTIFIER = String.raw`[A-Za-z_$][\w$]*`;
+const DOTTED = `${IDENTIFIER}(?:\\.${IDENTIFIER})*`;
+/** A read from the environment: `process.env.X`, `import.meta.env.X`, `os.environ.get(`, `ENV["X"]`. */
+const ENV_READ = new RegExp(String.raw`^(?:process\.env|import\.meta\.env|os\.environ|ENV)(?:\.${IDENTIFIER}|\[["'][\w.-]+["']\])`);
+/** One whole call with no nested brackets: `settings.load_token(path)`, `getenv("X")`. */
+const WHOLE_CALL = new RegExp(`^(${DOTTED})\\(([^()]*)\\)$`);
+/** One whole lookup by a quoted name: `config["API_TOKEN"]`. */
+const WHOLE_LOOKUP = new RegExp(String.raw`^${DOTTED}\[["'][^"'\]]*["']\]$`);
+/**
+ * Names whose value is a size, a count or a time, where a long number is not a secret. Whole
+ * words only, so `ADMIN_PASSWORD` and `ACCOUNT_TOKEN` are not taken for `MIN` and `COUNT`.
+ */
+const NUMERIC_SETTING = /(?:^|_)(?:MAX|MIN|LIMIT|COUNT|TTL|TIMEOUT|EXPIR[A-Z]*|SIZE|LENGTH|BUDGET|TOKENS|WINDOW|RETRIES)(?:_|$)/;
+
+/**
+ * True when the unquoted right-hand side of `SECRET_NAME = ...` is plainly not a secret. Redacting
+ * code corrupts source files the agent then cannot write back, because writes refuse the marker.
+ *
+ * The whole rest of the line has to read as code or a setting. A secret that merely starts like
+ * one (`Hunter2(x)9fk...`, `ENV-9f8a...`) or hides in a link (`.../services/T0/B0/<token>`) is
+ * still redacted. `name` is the variable name, `value` everything after the `=` on that line.
+ */
+function looksLikeCodeOrSetting(name: string, value: string): boolean {
+  const text = value.trim().replace(/[;,]$/, "");
+  if (/^[\d_.]+$/.test(text)) return NUMERIC_SETTING.test(name.trim());
+  if (ENV_READ.test(text)) return true;
+  const call = WHOLE_CALL.exec(text);
+  // A bare `word(x)` could be a password. A dotted name, or a quoted argument, makes it code.
+  if (call) return call[1]!.includes(".") || /["']/.test(call[2]!);
+  if (WHOLE_LOOKUP.test(text)) return true;
+  // A link with no credentials, query or fragment, whose path has no long or `:`-joined part.
+  // Webhook and bot links carry their secret in the path.
+  const link = /^https?:\/\/[^\s/@?#]+(\/[^\s@?#]*)?$/i.exec(text);
+  if (link) return (link[1] ?? "").split("/").every((part) => part.length <= 20 && !/[:=&]/.test(part));
+  return false;
+}
 
 const PATTERNS: readonly SecretPattern[] = [
   // Connection strings with an embedded password: keep scheme, user and host, drop the password.
   {
     kind: "password",
-    pattern: /\b((?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?):\/\/[^\s:/@'"]{1,256}:)([^\s@/'"]{1,512})@/gi,
+    // The user may be empty (`redis://:password@host`) and the scheme may carry a driver
+    // suffix (`postgresql+psycopg2://`, `mongodb+srv://`).
+    pattern: /\b((?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|amqps?)(?:\+[a-z0-9]{1,32})?:\/\/[^\s:/@'"]{0,256}:)([^\s@/'"]{1,512})@/gi,
     replace: (_match, prefix) => `${prefix}${marker("password")}@`,
   },
   // Authorization headers: keep the header name and scheme so the output still reads correctly.
@@ -58,6 +103,10 @@ const PATTERNS: readonly SecretPattern[] = [
     kind: "env_secret",
     pattern: /\b([A-Z0-9_]{0,64}(?:API_KEY|APIKEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY)[A-Z0-9_]{0,32}\s*=\s*)([^\s'"$][^\s'"]{11,})/g,
     replace: (_match, prefix) => `${prefix}${marker("env_secret")}`,
+    accept: (match, rest) => {
+      const at = match.indexOf("=");
+      return !looksLikeCodeOrSetting(match.slice(0, at), match.slice(at + 1) + rest);
+    },
   },
   { kind: "anthropic_key", pattern: /\bsk-ant-[A-Za-z0-9_-]{20,}/g },
   // Real keys always contain digits; this keeps names like "sk-learn-compatible-estimator" intact.
@@ -186,7 +235,12 @@ export function redactSecrets(text: string): RedactionResult {
   for (const { kind, pattern, replace, accept } of PATTERNS) {
     pattern.lastIndex = 0;
     out = out.replace(pattern, (match: string, ...rest: unknown[]) => {
-      if (accept && !accept(match)) return match;
+      if (accept) {
+        const offset = rest[rest.length - 2] as number;
+        const end = offset + match.length;
+        const line = (rest[rest.length - 1] as string).slice(end, end + MAX_LINE_LOOKAHEAD);
+        if (!accept(match, /^[^\r\n]*/.exec(line)![0])) return match;
+      }
       redactedCount++;
       const groups = rest.slice(0, -2).map((group) => (typeof group === "string" ? group : ""));
       return replace ? replace(match, ...groups) : marker(kind);

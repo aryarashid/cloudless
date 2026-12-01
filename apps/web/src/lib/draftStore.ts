@@ -17,8 +17,22 @@ interface StoredDraft {
 type DraftMap = Record<string, StoredDraft>;
 
 const memoryAttachments = new Map<string, ChatAttachment[]>();
-/** Files still being read for each draft. A draft is not sent while this is above zero. */
-const readsInFlight = new Map<string, number>();
+
+interface ReadInFlight {
+  /** The draft the files will join. It changes when the draft is handed to another conversation. */
+  key: string;
+  files: number;
+  documents: number;
+}
+
+/** Batches of files still being read. A draft is not sent while one of them is its own. */
+const readsInFlight = new Set<ReadInFlight>();
+
+/** Ends a read when called. `key` is the draft its files belong to at this moment. */
+export interface DraftRead {
+  (): void;
+  readonly key: string;
+}
 
 function readMap(): DraftMap {
   const raw = readStored(STORAGE_KEY);
@@ -121,29 +135,61 @@ export function addDraftAttachments(
 
 /**
  * Notes that files are being read for a draft. Call what comes back when the read ends, however it
- * ends. Batches overlap and finish in any order, so each one takes away only what it added.
+ * ends. Batches overlap and finish in any order, so each one takes away only what it added. Add
+ * the files to the draft named by `key` on what comes back, not the one the read began under: the
+ * draft may have moved in the meantime. `documents` says how many of the files are documents.
  */
-export function beginDraftRead(conversationKey: string, files: number): () => void {
+export function beginDraftRead(conversationKey: string, files: number, documents = 0): DraftRead {
   const count = Math.max(0, Math.floor(files));
-  readsInFlight.set(conversationKey, draftReadsInFlight(conversationKey) + count);
-  let ended = false;
-  return () => {
-    if (ended) return;
-    ended = true;
-    const left = draftReadsInFlight(conversationKey) - count;
-    if (left > 0) readsInFlight.set(conversationKey, left);
-    else readsInFlight.delete(conversationKey);
+  const read: ReadInFlight = {
+    key: conversationKey,
+    files: count,
+    documents: Math.min(count, Math.max(0, Math.floor(documents))),
   };
+  readsInFlight.add(read);
+  const end = () => {
+    readsInFlight.delete(read);
+  };
+  return Object.defineProperty(end, "key", { get: () => read.key }) as DraftRead;
+}
+
+function countInFlight(conversationKey: string, field: "files" | "documents"): number {
+  let total = 0;
+  for (const read of readsInFlight) if (read.key === conversationKey) total += read[field];
+  return total;
 }
 
 /** How many files a draft is still waiting on. Asked at the moment of sending, not at the last render. */
 export function draftReadsInFlight(conversationKey: string): number {
-  return readsInFlight.get(conversationKey) ?? 0;
+  return countInFlight(conversationKey, "files");
+}
+
+/** How many of those files are documents, the only ones slow enough to be worth showing. */
+export function draftDocumentsInFlight(conversationKey: string): number {
+  return countInFlight(conversationKey, "documents");
 }
 
 export function clearDraft(conversationKey: string): void {
   saveDraftText(conversationKey, "");
   memoryAttachments.delete(conversationKey);
+}
+
+/**
+ * Hands a draft to another conversation: text, files, and files still being read. Used when the
+ * unsent "new chat" becomes a real one by a route other than sending (linking a folder, picking a
+ * starter), so what was being written stays in the chat it was written in. A draft with nothing in
+ * it moves nothing.
+ */
+export function moveDraft(fromKey: string, toKey: string): void {
+  if (fromKey === toKey) return;
+  // A file that finishes reading after the move joins the draft where it now is.
+  for (const read of readsInFlight) if (read.key === fromKey) read.key = toKey;
+  const text = loadDraftText(fromKey);
+  const files = loadDraftAttachments(fromKey);
+  if (!text && files.length === 0) return;
+  if (text) saveDraftText(toKey, text);
+  if (files.length > 0) saveDraftAttachments(toKey, files);
+  clearDraft(fromKey);
 }
 
 export function resetDraftStoreForTests(): void {

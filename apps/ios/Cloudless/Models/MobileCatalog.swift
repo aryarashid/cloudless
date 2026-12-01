@@ -60,7 +60,7 @@ public struct MobileModelDefinition: Identifiable, Hashable, Sendable {
     }
 
     public var formattedSize: String {
-        ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
+        formatBytes(sizeBytes)
     }
 }
 
@@ -185,7 +185,7 @@ public struct DeviceHardwareInfo: Sendable {
         let label = "Simulator (Apple Metal on device)"
         #else
         let sim = false
-        let label = "Apple Metal · llama.cpp b12852"
+        let label = "llama.cpp b12852 (Apple Metal)"
         #endif
         return DeviceHardwareInfo(
             totalMemoryGB: gb,
@@ -295,4 +295,14 @@ public enum ThinkParser {
             return ParsedAssistantReply(reasoning: reasoning, content: before, isThinking: true)
         }
     }
+}
+
+public func formatBytes(_ bytes: Int64) -> String {
+    guard bytes > 0 else { return "0 B" }
+    let value = Double(bytes)
+    let locale = Locale(identifier: "en_US_POSIX")
+    if value >= 1_073_741_824 { return String(format: "%.2f GB", locale: locale, value / 1_073_741_824) }
+    if value >= 1_048_576 { return String(format: "%.1f MB", locale: locale, value / 1_048_576) }
+    if value >= 1024 { return String(format: "%.0f KB", locale: locale, value / 1024) }
+    return "\(bytes) B"
 }

@@ -38,6 +38,7 @@ import {
   addDraftAttachments,
   beginDraftRead,
   clearDraft,
+  draftDocumentsInFlight,
   draftReadsInFlight,
   loadDraftAttachments,
   loadDraftText,
@@ -49,14 +50,6 @@ import { showToast } from "~/lib/toast";
 import { cn, isDesktop } from "~/lib/utils";
 
 const MAX_HEIGHT = 224;
-
-/** Files a draft is still waiting on. */
-interface FilesInFlight {
-  files: number;
-  /** The PDF, Word and Excel files among them, which are slow enough to show. */
-  documents: number;
-}
-const NOTHING_IN_FLIGHT: FilesInFlight = { files: 0, documents: 0 };
 
 export interface ComposerHandle {
   focus: () => void;
@@ -245,10 +238,10 @@ export function Composer({
   const imageMode = imageChoice && imageAvailable;
   const [attachments, setAttachments] = useState<ChatAttachment[]>(() => loadDraftAttachments(conversationKey));
   const [sending, setSending] = useState(false);
-  // Files still being read, counted per conversation. Documents are counted apart, because only
-  // they take long enough to be worth showing. The draft store keeps the same count where Enter
-  // can see it before the next render.
-  const [reading, setReading] = useState<Readonly<Record<string, FilesInFlight>>>({});
+  // Files still being read are counted in the draft store, where Enter can see the count before
+  // the next render and where it follows a draft that moves to another chat. This only asks for a
+  // fresh render when a read begins or ends.
+  const [, readsChanged] = useState(0);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const draftKeyRef = useRef(conversationKey);
@@ -302,35 +295,23 @@ export function Composer({
 
   const addFiles = (files: readonly File[]) => {
     if (files.length === 0) return;
-    const targetKey = draftKeyRef.current;
-    const documents = files.filter(isDocumentFile).length;
-    const countReading = (sign: 1 | -1) => {
-      setReading((all) => {
-        const now = all[targetKey] ?? NOTHING_IN_FLIGHT;
-        return {
-          ...all,
-          [targetKey]: {
-            files: Math.max(0, now.files + sign * files.length),
-            documents: Math.max(0, now.documents + sign * documents),
-          },
-        };
-      });
-    };
-    const readEnded = beginDraftRead(targetKey, files.length);
-    countReading(1);
+    // The read knows which draft its files belong to, even if that draft moves to a new chat
+    // before the files are ready.
+    const read = beginDraftRead(draftKeyRef.current, files.length, files.filter(isDocumentFile).length);
+    readsChanged((count) => count + 1);
     // The files attached right now only help the read skip what is plainly a repeat. Whether each
     // new file fits is decided afresh below, against whatever is attached when the read is done.
-    void readAttachments(files, loadDraftAttachments(targetKey), { visionAvailable: visionRef.current })
+    void readAttachments(files, loadDraftAttachments(read.key), { visionAvailable: visionRef.current })
       .then(({ attachments: added, problems }) => {
         for (const problem of problems) showToast(problem);
         if (added.length === 0) return;
-        attach(targetKey, added);
-        if (targetKey === draftKeyRef.current) field.current?.focus();
+        attach(read.key, added);
+        if (read.key === draftKeyRef.current) field.current?.focus();
       })
       .catch(() => showToast("Those files couldn't be read. Try attaching them again."))
       .finally(() => {
-        readEnded();
-        countReading(-1);
+        read();
+        readsChanged((count) => count + 1);
       });
   };
 
@@ -351,7 +332,8 @@ export function Composer({
   }, []);
 
   const hasDraft = value.trim().length > 0 || attachments.length > 0;
-  const { files: filesInFlight, documents: readingCount } = reading[conversationKey] ?? NOTHING_IN_FLIGHT;
+  const filesInFlight = draftReadsInFlight(conversationKey);
+  const readingCount = draftDocumentsInFlight(conversationKey);
   // During a reply the message is queued instead, so the box never has to wait for the answer.
   // A file still being read holds the message back, so it never leaves without one it was given.
   const ready = hasDraft && canSend && !sending && filesInFlight === 0;

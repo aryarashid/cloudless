@@ -155,10 +155,10 @@ public struct ChatView: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(starter.displayName) · \(starter.parameterLabel)")
+                Text("\(starter.displayName) (\(starter.parameterLabel))")
                     .font(.system(.headline, weight: .semibold))
                     .foregroundStyle(CloudlessTheme.inkPrimary)
-                Text("\(starter.formattedSize) · Pinned Hugging Face commit with SHA-256 verification.")
+                Text("\(starter.formattedSize) download from a pinned Hugging Face commit, verified with SHA-256.")
                     .font(.caption)
                     .foregroundStyle(CloudlessTheme.inkSecondary)
             }
@@ -271,6 +271,7 @@ public struct ChatView: View {
                     .font(.caption2)
                     .foregroundStyle(CloudlessTheme.inkSecondary)
             }
+            .accessibilityLabel("Dismiss error")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -308,6 +309,9 @@ public struct ChatView: View {
                                 .frame(width: 30, height: 30)
                                 .background(CloudlessTheme.inkPrimary)
                                 .clipShape(Circle())
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                                .padding(.vertical, -7)
                         }
                         .accessibilityLabel("Stop generating")
                     } else {
@@ -321,6 +325,9 @@ public struct ChatView: View {
                                 .frame(width: 30, height: 30)
                                 .background(canSend ? CloudlessTheme.inkPrimary : CloudlessTheme.surfaceElevated)
                                 .clipShape(Circle())
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                                .padding(.vertical, -7)
                         }
                         .disabled(!canSend)
                         .accessibilityLabel("Send message")
@@ -482,6 +489,9 @@ private struct MessageRow: View {
                             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                                 .font(.caption)
                                 .foregroundStyle(CloudlessTheme.inkMuted)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                                .padding(.vertical, -15)
                         }
                         .accessibilityLabel("Copy reply")
 
@@ -490,6 +500,9 @@ private struct MessageRow: View {
                                 Image(systemName: "arrow.clockwise")
                                     .font(.caption)
                                     .foregroundStyle(CloudlessTheme.inkMuted)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                                    .padding(.vertical, -15)
                             }
                             .accessibilityLabel("Regenerate reply")
                         }
@@ -556,11 +569,8 @@ private struct HistorySheet: View {
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(CloudlessTheme.inkPrimary)
                                     .lineLimit(1)
-                                HStack {
-                                    Text("\(conv.messages.count) messages")
-                                    Text("·")
-                                    Text(conv.updatedAt, style: .relative)
-                                }
+                                (Text("\(conv.messages.count) \(conv.messages.count == 1 ? "message" : "messages"), ")
+                                    + Text(conv.updatedAt, style: .relative))
                                 .font(.caption2)
                                 .foregroundStyle(CloudlessTheme.inkMuted)
                             }
@@ -590,6 +600,7 @@ private struct HistorySheet: View {
                     } label: {
                         Image(systemName: "square.and.pencil")
                     }
+                    .accessibilityLabel("New chat")
                 }
             }
         }

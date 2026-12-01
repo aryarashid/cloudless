@@ -5,7 +5,7 @@
   --surface-strong: #ebecf0;
   --ink: #111214;
   --ink-2: #555961;
-  --ink-3: #7a7f88;
+  --ink-3: #686d76;
   --accent: #184687;
   --accent-hover: #13396f;
   --accent-ink: #ffffff;
@@ -30,7 +30,7 @@
   --surface-strong: #242429;
   --ink: #f2f2f4;
   --ink-2: #9a9ea8;
-  --ink-3: #6e737e;
+  --ink-3: #8a8f99;
   --accent: #5e9cf0;
   --accent-hover: #7bb0f4;
   --accent-ink: #0d1117;
@@ -658,6 +658,20 @@ thead th {
   .download-table th:nth-child(2),
   .download-table td:nth-child(2) {
     display: none;
+  }
+}
+
+/* The four tabs are a little wider than a small phone. Tighter spacing keeps them in their bar. */
+@media (max-width: 400px) {
+  .tour-tabs {
+    gap: 0;
+    /* On the narrowest screens the last tab is reached by scrolling the bar, never by spilling out of it. */
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .tour-tabs button {
+    padding: 0 0.3rem;
   }
 }
 

@@ -2,6 +2,48 @@ import XCTest
 @testable import Cloudless
 
 final class CloudlessTests: XCTestCase {
+    func testEmptyAssistantCleanupPreservesUserAndPartialReplies() {
+        let user = ChatMessage(role: .user, content: "Hello")
+        let empty = ChatMessage(role: .assistant, content: "")
+        XCTAssertEqual(dropEmptyAssistantMessage([user, empty], messageID: empty.id), [user])
+        XCTAssertEqual(dropEmptyAssistantMessage([user], messageID: user.id), [user])
+        for partial in [ChatMessage(role: .assistant, content: "Hi"), ChatMessage(role: .assistant, content: "", reasoning: "Thinking")] {
+            XCTAssertEqual(dropEmptyAssistantMessage([user, partial], messageID: partial.id), [user, partial])
+        }
+    }
+
+    func testChatStoreRemovesStalePartialDownloadsOnStartup() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-stale-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let cache = tmp.appendingPathComponent("Caches")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        let stale = cache.appendingPathComponent("model-attempt.part")
+        let kept = cache.appendingPathComponent("keep.txt")
+        try Data("partial".utf8).write(to: stale)
+        try Data("keep".utf8).write(to: kept)
+        _ = ChatStore(baseDirectory: tmp)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stale.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.path))
+    }
+
+    func testCatalogSizeUsesBinaryUnits() {
+        XCTAssertEqual(MobileCatalog.model(id: "qwen3.5-4b")?.formattedSize, "2.55 GB")
+        XCTAssertEqual(formatBytes(0), "0 B")
+        XCTAssertEqual(formatBytes(1024), "1 KB")
+        XCTAssertEqual(formatBytes(1_048_576), "1.0 MB")
+    }
+
+    @MainActor
+    func testStatusCaptionUsesSingularAndPluralSentences() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-caption-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let vm = CloudlessViewModel(store: ChatStore(baseDirectory: tmp))
+        vm.installedModelIDs = ["qwen3.5-2b"]
+        XCTAssertEqual(vm.statusCaption, "1 local model ready. Everything stays on this device.")
+        vm.installedModelIDs.insert("qwen3.5-4b")
+        XCTAssertEqual(vm.statusCaption, "2 local models ready. Everything stays on this device.")
+    }
+
     func testCatalogPinsAndDigestsAreValidHex() {
         XCTAssertGreaterThanOrEqual(MobileCatalog.all.count, 4)
         for model in MobileCatalog.all {

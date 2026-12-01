@@ -341,7 +341,10 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const modelsBytes = sum(modelFiles.filter((file) => !isPart(file))) + sum(mlxCacheFiles);
     const imageModelsBytes = sum(imageModelFiles.filter((file) => !isPart(file)));
     const generatedImagesBytes = sum(imageFiles);
-    const enginesBytes = sum([...runtimeFiles, ...sdRuntimeFiles].filter((file) => !isRuntimeScratch(file)));
+    // The image engine normally lives inside the engines folder (runtime/sd), where the recursive
+    // listing above already found it. Add it separately only when it is somewhere else.
+    const engineFiles = isInside(this.paths.runtimeDir, this.paths.sdRuntimeDir) ? runtimeFiles : [...runtimeFiles, ...sdRuntimeFiles];
+    const enginesBytes = sum(engineFiles.filter((file) => !isRuntimeScratch(file)));
     const logsBytes = sum(logFiles);
     const partialBytes = sum(partFiles);
     const totalUsedBytes = sum(allFiles);

@@ -225,7 +225,8 @@ export function useCloudless() {
     [],
   );
 
-  const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
+  /** Resolves to whether the change was saved. A failure is shown to the person here. */
+  const updateSettings = useCallback(async (patch: Partial<AppSettings>): Promise<boolean> => {
     let previous: AppSettings | null = null;
     setSettings((current) => {
       previous = current;
@@ -233,9 +234,11 @@ export function useCloudless() {
     });
     try {
       setSettings(await api.updateSettings(patch));
+      return true;
     } catch (error) {
       setSettings((current) => previous ?? current);
       showError(errorMessage(error, "That setting couldn't be saved."));
+      return false;
     }
   }, []);
 

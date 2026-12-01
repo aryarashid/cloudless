@@ -40,7 +40,7 @@ public struct SettingsView: View {
                 modelRow(model)
             }
         } header: {
-            Text("Local Models")
+            Text("Local models").textCase(nil)
         } footer: {
             Text("Every weight downloads from a pinned 40-character Hugging Face commit and is verified against its SHA-256 digest before loading.")
         }
@@ -77,12 +77,10 @@ public struct SettingsView: View {
                         .font(.caption)
                         .foregroundStyle(CloudlessTheme.inkSecondary)
 
-                    HStack(spacing: 8) {
-                        Text("\(model.parameterLabel) · \(model.quantization)")
-                        Text("·")
-                        Text(model.formattedSize)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(model.parameterLabel) / \(model.quantization) / \(model.formattedSize)")
                         if !fitsRam {
-                            Text("· Needs \(model.minRamGB) GB RAM")
+                            Text("Needs \(model.minRamGB) GB RAM")
                                 .foregroundStyle(CloudlessTheme.sunGold)
                         }
                     }
@@ -98,6 +96,8 @@ public struct SettingsView: View {
                     } label: {
                         Image(systemName: "trash")
                             .font(.subheadline)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Delete \(model.displayName)")
@@ -114,6 +114,8 @@ public struct SettingsView: View {
                         Image(systemName: "arrow.down.circle")
                             .font(.title3)
                             .foregroundStyle(CloudlessTheme.accent)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Download \(model.displayName)")
@@ -150,8 +152,8 @@ public struct SettingsView: View {
 
     private var storageSection: some View {
         let usage = vm.storageUsage
-        let totalStr = ByteCountFormatter.string(fromByteCount: usage.totalBytes, countStyle: .file)
-        let freeStr = ByteCountFormatter.string(fromByteCount: usage.freeDiskBytes, countStyle: .file)
+        let totalStr = formatBytes(usage.totalBytes)
+        let freeStr = formatBytes(usage.freeDiskBytes)
         let limitRatio: Double = {
             guard let limit = usage.limitBytes, limit > 0 else { return 0 }
             return min(1.0, Double(usage.totalBytes) / Double(limit))
@@ -181,19 +183,19 @@ public struct SettingsView: View {
                 HStack {
                     Text("Models").font(.caption).foregroundStyle(CloudlessTheme.inkSecondary)
                     Spacer()
-                    Text(ByteCountFormatter.string(fromByteCount: usage.modelsBytes, countStyle: .file))
+                    Text(formatBytes(usage.modelsBytes))
                         .font(.caption.monospacedDigit())
                 }
                 HStack {
                     Text("Chat history").font(.caption).foregroundStyle(CloudlessTheme.inkSecondary)
                     Spacer()
-                    Text(ByteCountFormatter.string(fromByteCount: usage.historyBytes, countStyle: .file))
+                    Text(formatBytes(usage.historyBytes))
                         .font(.caption.monospacedDigit())
                 }
                 HStack {
                     Text("Temporary cache").font(.caption).foregroundStyle(CloudlessTheme.inkSecondary)
                     Spacer()
-                    Text(ByteCountFormatter.string(fromByteCount: usage.cacheBytes, countStyle: .file))
+                    Text(formatBytes(usage.cacheBytes))
                         .font(.caption.monospacedDigit())
                 }
             }
@@ -214,6 +216,7 @@ public struct SettingsView: View {
                 vm.clearCache()
             }
         }
+        .textCase(nil)
     }
 
     private var appearanceSection: some View {
@@ -228,13 +231,15 @@ public struct SettingsView: View {
             }
             .pickerStyle(.segmented)
         }
+        .textCase(nil)
     }
 
     private var deviceSection: some View {
-        Section("This Device") {
+        Section("This device") {
             LabeledContent("Engine", value: vm.hardware.engineLabel)
             LabeledContent("Memory", value: "\(vm.hardware.totalMemoryGB) GB")
-            LabeledContent("Privacy", value: "Local only · Zero telemetry")
+            LabeledContent("Privacy", value: "Local only, no telemetry")
         }
+        .textCase(nil)
     }
 }

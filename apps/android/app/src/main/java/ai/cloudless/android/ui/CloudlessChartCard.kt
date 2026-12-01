@@ -1,5 +1,7 @@
 package ai.cloudless.android.ui
 
+import java.util.Locale
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -366,9 +368,9 @@ private fun ChartTable(spec: CloudlessChartSpec) {
                 spec.series.forEach { s ->
                     val v = s.values.getOrElse(idx) { 0.0 }
                     val formatted = when {
-                        !v.isFinite() -> "—"
-                        v % 1.0 == 0.0 && kotlin.math.abs(v) < 1e15 -> String.format("%.0f", v)
-                        else -> String.format("%.1f", v)
+                        !v.isFinite() -> "n/a"
+                        v % 1.0 == 0.0 && kotlin.math.abs(v) < 1e15 -> String.format(Locale.US, "%.0f", v)
+                        else -> String.format(Locale.US, "%.1f", v)
                     }
                     Text(formatted, fontSize = 12.sp, color = palette.inkPrimary)
                     Spacer(Modifier.width(12.dp))

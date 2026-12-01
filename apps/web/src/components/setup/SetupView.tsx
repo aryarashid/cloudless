@@ -20,6 +20,7 @@ import {
   ROLE_BLURB,
   ROLE_LABEL,
   ROLE_ORDER,
+  warmingModel,
 } from "~/lib/models";
 import { cn } from "~/lib/utils";
 
@@ -88,12 +89,14 @@ function describeStage(setup: SetupStatus, trio: ModelState[]): Stage {
         progress: current ? downloadFraction(current) : null,
       };
     }
-    case "warming_up":
+    case "warming_up": {
+      const warming = warmingModel(trio, setup.loadingModelId);
       return {
-        headline: `Almost there. Warming up ${firstName}`,
+        headline: `Almost there. Warming up ${warming ? modelLabel(warming) : firstName}`,
         detail: "Your first chat opens in a moment.",
         progress: 1,
       };
+    }
     case "ready":
       return { headline: "All set", detail: "Opening Cloudless.", progress: 1 };
     default:

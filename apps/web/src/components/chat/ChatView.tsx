@@ -324,6 +324,8 @@ export interface ChatViewProps {
   /** Rewrites an earlier question and answers it again. Must keep its identity between renders. */
   onEditMessage: (message: ChatMessage, text: string) => void;
   onRegenerate: () => void;
+  /** Runs the turn that just failed again. */
+  onRetryFailed: () => void;
   onStop: () => void;
   onRetryLoad: () => void;
 }
@@ -342,6 +344,7 @@ export function ChatView({
   onSend,
   onEditMessage,
   onRegenerate,
+  onRetryFailed,
   onStop,
   onRetryLoad,
 }: ChatViewProps) {
@@ -361,6 +364,21 @@ export function ChatView({
   useLayoutEffect(() => {
     if (streaming) toBottom();
   }, [streaming, toBottom]);
+
+  // Said aloud, never shown: that a reply has started, and that it is ready. The words of the
+  // reply itself are not read as they arrive, which would talk over the person the whole time.
+  const [spokenStatus, setSpokenStatus] = useState("");
+  const spokenFor = useRef({ conversationId, streaming: false });
+  const failed = Boolean(session.error);
+  useEffect(() => {
+    const before = spokenFor.current;
+    spokenFor.current = { conversationId, streaming };
+    if (streaming) setSpokenStatus("Writing a reply");
+    // Another chat was opened: what happened in the last one is not said here.
+    else if (before.conversationId !== conversationId) setSpokenStatus("");
+    // A failure is announced by its own alert.
+    else if (before.streaming) setSpokenStatus(failed ? "" : "Reply ready");
+  }, [conversationId, streaming, failed]);
 
   const nameFor = (message: ChatMessage): string | null => {
     const model = findModel(models, message.modelId);
@@ -536,7 +554,7 @@ export function ChatView({
                   role="alert"
                 >
                   <p className="select-text text-foreground text-sm">{session.error}</p>
-                  <Button className="shrink-0" onClick={onRegenerate} size="sm" variant="outline">
+                  <Button className="shrink-0" onClick={onRetryFailed} size="sm" variant="outline">
                     <RotateCwIcon />
                     Try again
                   </Button>
@@ -567,6 +585,10 @@ export function ChatView({
           </button>
         </div>
       </div>
+
+      <p aria-live="polite" className="sr-only">
+        {spokenStatus}
+      </p>
 
       <div className={cn("mx-auto w-full max-w-[46rem] shrink-0 px-6 pb-4 narrow:px-3", !empty && "pt-2")}>
         <Composer

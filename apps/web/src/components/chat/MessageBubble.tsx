@@ -586,7 +586,6 @@ export function StreamingBubble({
         <p className="flex h-[1.65em] items-center gap-2.5 text-[0.9375rem] text-muted-foreground">
           <span aria-hidden="true" className="caret-dot" />
           {waiting}
-          {!waiting && <span className="sr-only">Writing a reply</span>}
         </p>
       )}
       {/* Keeps the row the action bar will occupy, so nothing jumps when the reply finishes. */}

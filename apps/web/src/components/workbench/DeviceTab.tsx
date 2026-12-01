@@ -166,9 +166,9 @@ function DeviceScreen({
         <HeaderAction iconOnly label="All devices" onClick={onBack}>
           <ArrowLeftIcon aria-hidden="true" />
         </HeaderAction>
-        <p className="min-w-0 flex-1 truncate text-xs" title={device.runtime ? `${name} · ${device.runtime}` : name}>
+        <p className="min-w-0 flex-1 truncate text-xs" title={device.runtime ? `${name}, ${device.runtime}` : name}>
           <span className="font-medium text-foreground">{name}</span>
-          {device.runtime && <span className="text-secondary-label"> · {device.runtime}</span>}
+          {device.runtime && <span className="ms-1.5 text-secondary-label">{device.runtime}</span>}
         </p>
         <HeaderAction label={stopping ? "Shutting down…" : "Shut down"} onClick={onShutdown}>
           {stopping ? <Spinner size="xs" /> : null}

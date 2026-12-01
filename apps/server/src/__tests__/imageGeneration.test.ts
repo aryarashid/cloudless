@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } fro
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HardwareProfile } from "@cloudless/shared";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudlessPaths, ILlamaRuntime, IStorageManager } from "../engineTypes.js";
 import { IMAGE_MODEL_CATALOG, ImageRuntime } from "../runtime/imageRuntime.js";
 
@@ -224,5 +224,119 @@ describe("ImageRuntime.generateImage", () => {
       name: "AbortError",
     });
     expect(await exists(join(fakeDir, "events.log"))).toBe(false);
+  });
+});
+
+describe("ImageRuntime cancellation and holds (v2.2.2)", () => {
+  const settle = <T,>(run: Promise<T>, ms = 500) =>
+    Promise.race([
+      run.then(() => "resolved", (error: Error) => error.name),
+      new Promise<string>((resolve) => setTimeout(() => resolve("still waiting"), ms)),
+    ]);
+
+  it("Stop releases a request that is waiting for the image engine to install", async () => {
+    const runtime = new ImageRuntime(paths, hardware(32));
+    // An install that never finishes on its own, like a slow engine download.
+    vi.spyOn(runtime, "ensureSdBinary").mockReturnValue(new Promise<string>(() => {}));
+    const controller = new AbortController();
+    const run = runtime.generateImage({ prompt: "a fox", modelId: "sd-turbo", signal: controller.signal });
+    await new Promise((r) => setTimeout(r, 30));
+    controller.abort();
+    expect(await settle(run)).toBe("AbortError");
+    expect(runtime.getBusyModelIds().size).toBe(0);
+  });
+
+  it("does not start painting when Stop arrives while memory is being freed", async () => {
+    const controller = new AbortController();
+    class StoppingLlama extends FakeLlama {
+      override async stop() {
+        this.stops += 1;
+        controller.abort();
+      }
+    }
+    const runtime = new ImageRuntime(paths, hardware(16), { llamaRuntime: new StoppingLlama() as unknown as ILlamaRuntime });
+    const stages: string[] = [];
+    const run = runtime.generateImage({
+      prompt: "a fox", modelId: "sd-turbo", signal: controller.signal, onStatus: (s) => stages.push(s.stage),
+    });
+    await expect(run).rejects.toMatchObject({ name: "AbortError" });
+    expect(stages).not.toContain("generating");
+    expect(await exists(join(fakeDir, "events.log"))).toBe(false);
+  });
+
+  it("a new caller is not failed by a download another caller already stopped", async () => {
+    const model = IMAGE_MODEL_CATALOG.find((entry) => entry.id !== "sd-turbo")!;
+    let admissions = 0;
+    let releaseFirst: (value: { ok: boolean; freedBytes: number }) => void = () => {};
+    const { storage } = fakeStorage();
+    (storage as unknown as { ensureSpaceForDownload: unknown }).ensureSpaceForDownload = () => {
+      admissions += 1;
+      if (admissions === 1) return new Promise((resolve) => { releaseFirst = resolve; });
+      return Promise.resolve({ ok: false, freedBytes: 0, message: "no space for the second caller" });
+    };
+    const runtime = new ImageRuntime(paths, hardware(32), { storageManager: storage });
+    await runtime.initialize();
+
+    const controller = new AbortController();
+    const first = runtime.ensureImageModel(model.id, undefined, controller.signal);
+    const firstOutcome = first.then(() => "resolved", (error: Error) => error.name);
+    await waitFor(async () => admissions === 1);
+    controller.abort();
+    expect(await firstOutcome).toBe("AbortError");
+
+    // The stopped transfer is still winding down when the second caller arrives.
+    const second = runtime.ensureImageModel(model.id).then(() => "resolved", (error: Error) => `${error.name}: ${error.message}`);
+    releaseFirst({ ok: true, freedBytes: 0 });
+    const outcome = await second;
+    expect(outcome).not.toContain("AbortError");
+    expect(outcome).toContain("no space for the second caller");
+    expect(admissions).toBe(2);
+  });
+
+  it("Stop releases a caller that is waiting out a download someone else stopped", async () => {
+    const model = IMAGE_MODEL_CATALOG.find((entry) => entry.id !== "sd-turbo")!;
+    let admissions = 0;
+    let releaseFirst: (value: { ok: boolean; freedBytes: number }) => void = () => {};
+    const { storage } = fakeStorage();
+    (storage as unknown as { ensureSpaceForDownload: unknown }).ensureSpaceForDownload = () => {
+      admissions += 1;
+      return new Promise((resolve) => { releaseFirst = resolve; });
+    };
+    const runtime = new ImageRuntime(paths, hardware(32), { storageManager: storage });
+    await runtime.initialize();
+
+    const firstStop = new AbortController();
+    const first = runtime.ensureImageModel(model.id, undefined, firstStop.signal).catch((error: Error) => error.name);
+    await waitFor(async () => admissions === 1);
+    firstStop.abort();
+    expect(await first).toBe("AbortError");
+
+    // The stopped transfer has not wound down yet. The second caller waits for it, then stops.
+    const secondStop = new AbortController();
+    let secondOutcome = "pending";
+    void runtime.ensureImageModel(model.id, undefined, secondStop.signal).then(
+      () => { secondOutcome = "resolved"; },
+      (error: Error) => { secondOutcome = error.name; },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    secondStop.abort();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(secondOutcome).toBe("AbortError");
+    expect(admissions).toBe(1);
+    releaseFirst({ ok: false, freedBytes: 0 });
+  });
+
+  it("holds a finished image against cleanup until its message is saved", async () => {
+    const runtime = new ImageRuntime(paths, hardware(32));
+    const image = await runtime.generateImage({ prompt: "a fox", modelId: "sd-turbo" });
+    expect(runtime.getInFlightImageIds().has(image.id)).toBe(true);
+    runtime.releaseImageHolds([image.id]);
+    expect(runtime.getInFlightImageIds().has(image.id)).toBe(false);
+
+    // A held image can still be deleted on purpose (the turn was cancelled), which drops the hold.
+    const second = await runtime.generateImage({ prompt: "a hare", modelId: "sd-turbo" });
+    await runtime.deleteImageFile(second.id);
+    expect(runtime.getImagePath(second.id)).toBeNull();
+    expect(runtime.getInFlightImageIds().size).toBe(0);
   });
 });
