@@ -3,6 +3,7 @@ package ai.cloudless.android.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,13 +36,17 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import ai.cloudless.android.CloudlessUiState
 import ai.cloudless.android.CloudlessViewModel
 import ai.cloudless.android.engine.DownloadPhase
@@ -66,6 +71,19 @@ fun SettingsSheet(
         containerColor = palette.canvas,
         dragHandle = null
     ) {
+        // The sheet is its own window and picks the colour of its status bar icons when it opens.
+        // Switching appearance in here would leave white icons on Daylight until it is reopened.
+        val sheetWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        val dark = usesDarkAppearance(state.settings.appearance, isSystemInDarkTheme())
+        DisposableEffect(sheetWindow, dark) {
+            if (sheetWindow != null) {
+                WindowCompat.getInsetsController(sheetWindow, sheetWindow.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            onDispose {}
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()

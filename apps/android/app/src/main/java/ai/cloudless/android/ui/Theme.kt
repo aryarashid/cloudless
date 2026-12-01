@@ -74,16 +74,19 @@ internal val TwilightPalette = CloudlessPalette(
 
 val LocalCloudlessPalette = staticCompositionLocalOf { DaylightPalette }
 
+/** Whether the app draws dark. Only the System choice follows the phone. */
+internal fun usesDarkAppearance(preference: AppearancePreference, systemDark: Boolean): Boolean = when (preference) {
+    AppearancePreference.SYSTEM -> systemDark
+    AppearancePreference.LIGHT -> false
+    AppearancePreference.DARK -> true
+}
+
 @Composable
 fun CloudlessTheme(
     preference: AppearancePreference,
     content: @Composable () -> Unit
 ) {
-    val isDark = when (preference) {
-        AppearancePreference.SYSTEM -> isSystemInDarkTheme()
-        AppearancePreference.LIGHT -> false
-        AppearancePreference.DARK -> true
-    }
+    val isDark = usesDarkAppearance(preference, isSystemInDarkTheme())
     val palette = if (isDark) TwilightPalette else DaylightPalette
     val m3Scheme = if (isDark) {
         darkColorScheme(

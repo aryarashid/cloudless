@@ -6,6 +6,7 @@ import ai.cloudless.android.engine.clipInferenceTurns
 import ai.cloudless.android.engine.inferenceHttpErrorMessage
 import ai.cloudless.android.engine.readInferenceErrorBody
 import ai.cloudless.android.engine.streamDeltaText
+import ai.cloudless.android.models.AppearancePreference
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.CloudlessChartMetric
 import ai.cloudless.android.models.CloudlessChartParser
@@ -28,6 +29,7 @@ import ai.cloudless.android.ui.ReplyActions
 import ai.cloudless.android.ui.TimelineScroll
 import ai.cloudless.android.ui.replyActions
 import ai.cloudless.android.ui.timelineScrollFor
+import ai.cloudless.android.ui.usesDarkAppearance
 import androidx.compose.ui.graphics.Color
 import ai.cloudless.android.ui.computeDonutSlices
 import kotlinx.coroutines.CancellationException
@@ -560,6 +562,16 @@ class CloudlessAndroidTest {
                 val ratio = contrastRatio(palette.inkMuted, background)
                 assertTrue("$name muted text on $where is %.2f:1, below 4.5:1".format(Locale.US, ratio), ratio >= 4.5)
             }
+        }
+    }
+
+    @Test
+    fun appearanceChoiceDecidesDarkAndOnlySystemFollowsThePhone() {
+        // The system bar icons use this answer too, so Daylight on a dark phone gets dark icons.
+        for (systemDark in listOf(true, false)) {
+            assertEquals(systemDark, usesDarkAppearance(AppearancePreference.SYSTEM, systemDark))
+            assertFalse(usesDarkAppearance(AppearancePreference.LIGHT, systemDark))
+            assertTrue(usesDarkAppearance(AppearancePreference.DARK, systemDark))
         }
     }
 
