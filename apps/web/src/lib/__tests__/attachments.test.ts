@@ -75,6 +75,28 @@ function file(name: string, type: string, signature: readonly number[], size = s
 
 const never: DocumentExtractor = () => Promise.reject(new Error("no document expected"));
 
+describe("code files with generic or misleading MIME types", () => {
+  it.each([
+    ["index.ts", "video/mp2t", "export const answer = 42;"],
+    ["script.py", "application/octet-stream", "print('hello')"],
+    ["config.yaml", "application/x-yaml", "enabled: true"],
+  ])("reads %s as text even when its MIME type is %s", async (name, type, content) => {
+    const result = await readAttachments([new File([content], name, { type })], [], { extract: never });
+    expect(result.problems).toEqual([]);
+    expect(result.attachments).toHaveLength(1);
+    expect(result.attachments[0]?.content).toBe(content);
+  });
+
+  it("still rejects actual binary data renamed as a supported code file", async () => {
+    const result = await readAttachments([
+      new File([new Uint8Array([0, 1, 2, 3])], "index.ts", { type: "video/mp2t" }),
+      new File(["binary archive"], "archive.zip", { type: "application/zip" }),
+    ], [], { extract: never });
+    expect(result.attachments).toEqual([]);
+    expect(result.problems).toHaveLength(2);
+  });
+});
+
 describe("image attachments", () => {
   it("reads PNG, JPEG and WebP pictures as data URLs for the model to look at", async () => {
     const { attachments, problems } = await readAttachments(

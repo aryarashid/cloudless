@@ -33,6 +33,7 @@ const READABLE_ACCEPT = [
   ".svg,.log,.sh,.bash,.zsh,.ps1,.bat,.lua,.r,.dart,.vue,.svelte,.tex,.diff,.patch,.gradle,.conf",
 ];
 const PICTURE_ACCEPT = ["image/png,image/jpeg,image/webp", ".png,.jpg,.jpeg,.webp"];
+const READABLE_EXTENSIONS = new Set(READABLE_ACCEPT.flatMap((entry) => entry.split(",")).filter((entry) => entry.startsWith(".")));
 
 /** Offered in the file picker. Other plain-text files still work when dropped or chosen. */
 export const ATTACHMENT_ACCEPT = [...READABLE_ACCEPT, ...PICTURE_ACCEPT].join(",");
@@ -497,7 +498,10 @@ export async function readAttachments(
     const unsupported = visionAvailable
       ? `“${file.name}” isn't a file Cloudless can read. It reads text, code, pictures, PDF, Word and Excel files.`
       : `“${file.name}” isn't a file Cloudless can read. It reads text, code, PDF, Word and Excel files.`;
-    if (BINARY_TYPE.test(file.type) && !TEXT_TYPE.test(file.type)) {
+    // Browsers can label .ts as video or code as octet-stream. For advertised text
+    // extensions, inspect the contents below instead of trusting that MIME type.
+    const extension = /\.[^.]+$/.exec(file.name)?.[0]?.toLowerCase() ?? "";
+    if (BINARY_TYPE.test(file.type) && !TEXT_TYPE.test(file.type) && !READABLE_EXTENSIONS.has(extension)) {
       problems.add(unsupported);
       continue;
     }
