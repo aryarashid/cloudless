@@ -197,6 +197,31 @@ describe("parseUnifiedDiff", () => {
     expect(files[1]?.hunks[0]?.lines.at(-1)).toMatchObject({ kind: "add", newNumber: 6 });
   });
 
+  it("still ends a hunk in the right place when a blank unchanged line lost its leading space", () => {
+    const files = parseUnifiedDiff(
+      [
+        "--- a/one.sql",
+        "+++ b/one.sql",
+        "@@ -1,3 +1,3 @@",
+        " SELECT 1;",
+        "",
+        "--- old",
+        "+-- new",
+        "--- a/two.sql",
+        "+++ b/two.sql",
+        "@@ -1 +1 @@",
+        "--- before",
+        "+-- after",
+      ].join("\n"),
+    );
+    expect(files.map((file) => [file.path, file.hunks.length, file.additions, file.deletions])).toEqual([
+      ["one.sql", 1, 1, 1],
+      ["two.sql", 1, 1, 1],
+    ]);
+    expect(marks(files[0])).toEqual(["cSELECT 1;", "d-- old", "a-- new"]);
+    expect(marks(files[1])).toEqual(["d-- before", "a-- after"]);
+  });
+
   it("keeps such lines in every hunk and file of what Git prints", () => {
     const files = parseUnifiedDiff(
       [

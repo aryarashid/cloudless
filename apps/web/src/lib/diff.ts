@@ -256,6 +256,11 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
       newNumber += 1;
       oldLeft -= 1;
       newLeft -= 1;
+    } else if (line === "" && oldLeft > 0 && newLeft > 0) {
+      // A blank unchanged line that lost its leading space on the way here. It is still one of the
+      // hunk's lines, so the hunk ends where it should.
+      oldLeft -= 1;
+      newLeft -= 1;
     }
     // "\ No newline at end of file" and blank separators carry nothing to draw, and are not counted.
   }
