@@ -165,7 +165,18 @@ async function main(): Promise<void> {
       webDistDir: process.env.CLOUDLESS_WEB_DIST,
     });
     server.listen(port, host);
-    await once(server, "listening");
+    try {
+      await once(server, "listening");
+    } catch (error) {
+      // The desktop app asks for a fixed port so its saved drafts and layout survive a restart.
+      // If another program holds that port, take any free one instead of failing to start.
+      const busy = (error as NodeJS.ErrnoException).code === "EADDRINUSE";
+      if (!busy || port === 0 || process.env.CLOUDLESS_PORT_FALLBACK !== "1" || stopping) throw error;
+      // Standard output: this is not a failure, and the desktop app shows the end of the error output when one happens.
+      console.log(`Cloudless port ${port} is in use. Using another port.`);
+      server.listen(0, host);
+      await once(server, "listening");
+    }
     if (stopping) return;
     const address = server.address();
     if (!address || typeof address === "string") throw new Error("Cloudless has no HTTP address.");
