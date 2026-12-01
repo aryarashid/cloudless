@@ -349,6 +349,39 @@ final class CloudlessTests: XCTestCase {
         ])
     }
 
+    func testPromptRouterReadsFrenchChartWordsAndToolNames() {
+        // The same inputs as the Android test. A plain substring test read these through "graph", "plot" or a
+        // hint inside the name, and the whole-word rule lost them.
+        assertRoutes(.chart, [
+            "Fais-moi un graphique des ventes par mois", "Trace un graphe de la fonction",
+            "Dessine des graphiques pour ces chiffres", "Make a barplot of sales by region",
+            "Make a lineplot of my weight"
+        ])
+        // The accented letter is part of the word, so graphene and telegraphs are not charts.
+        assertRoutes(.fast, ["Explique le graph\u{E8}ne en deux phrases", "Nous avons vu les t\u{E9}l\u{E9}graphes"])
+        assertRoutes(.deep, [
+            "How do I update rustup?", "rustfmt keeps changing my code", "kotlinx.serialization is not decoding my JSON",
+            "mysqli_connect(): Access denied for user", "How do I use mysqldump?", "How do I connect to MSSQL?",
+            "Xdebug is not connecting to VS Code", "How do I set PYTHONPATH?", "MicroPython on an ESP32",
+            "IPython or Jupyter?", "How do I use CPython?", "SwiftLint warns about line length"
+        ])
+    }
+
+    func testPromptRouterRoutesALongRunOfDigitsWithoutDelay() {
+        // The same inputs as the Android test. A prompt over the length limit is deep without the sum check,
+        // which took seconds on a pasted run of digits.
+        let started = Date()
+        XCTAssertEqual(PromptRoute(PromptRouter.classify(String(repeating: "7", count: 32_000))), .deep)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2, "a long run of digits took over two seconds")
+        // Under the limit a sum is still found.
+        XCTAssertEqual(PromptRoute(PromptRouter.classify(String(repeating: "7", count: 200) + " + 1")), .deep)
+    }
+
+    func testPromptRouterPatternsAllCompile() {
+        // A pattern that does not compile matches nothing in the app, so this is where it shows.
+        XCTAssertTrue(PromptRouter.everyPatternCompiled)
+    }
+
     func testPromptRouterMatchesAHintThatDropsItsEBeforeIng() {
         // "prove" becomes "proving" and "calculate" becomes "calculating".
         assertRoutes(.deep, [

@@ -167,12 +167,15 @@ object PromptRouter {
         "swiftui", "mysql", "postgresql", "sqlite",
         "nosql", "regexp", "debugger", "buggy", "bugfix",
         "hotfix", "fixme", "fixup", "sqlalchemy", "psql", "swiftdata", "rustc", "pythonic",
-        "proven", "disprove", "analyzer", "analyser", "algorithmic", "recalculate"
+        "proven", "disprove", "analyzer", "analyser", "algorithmic", "recalculate",
+        "rustup", "rustfmt", "kotlinx", "mysqli", "mysqldump", "mssql", "xdebug", "pythonpath",
+        "ipython", "micropython", "cpython", "swiftlint"
     )
     private val chartVerbs = listOf(
         "plot", "chart", "graph", "visualize", "visualise", "bar chart",
         "line chart", "donut chart", "area chart", "kpi", "scatterplot", "boxplot",
-        "barchart", "linechart", "piechart", "subplot", "ggplot"
+        "barchart", "linechart", "piechart", "subplot", "ggplot",
+        "graphique", "graphe", "barplot", "lineplot"
     )
     private val proseOverrides = listOf(
         "thank-you note", "thank you note", "email", "letter", "poem",
@@ -246,7 +249,8 @@ object PromptRouter {
         // "c++" ends in punctuation, so a word boundary cannot follow it.
         val hasReasoningCue = reasoningRegex.containsMatchIn(lower) || lower.contains("c++") ||
             errorNameRegex.containsMatchIn(trimmed) || oneCaseErrorNameRegex.containsMatchIn(lower)
-        val hasArithmetic = arithmeticRegex.containsMatchIn(lower)
+        // A prompt over the length limit is deep whatever it holds, and the sum check is slow on a long run of digits.
+        val hasArithmetic = trimmed.length <= 420 && arithmeticRegex.containsMatchIn(lower)
         if (hasCodeFence || hasReasoningCue || hasArithmetic || trimmed.length > 420) {
             return PromptRouteDecision(ModelRole.SMART, true, false, "Deep reasoning")
         }

@@ -402,6 +402,38 @@ class CloudlessAndroidTest {
     }
 
     @Test
+    fun promptRouterReadsFrenchChartWordsAndToolNames() {
+        // The same inputs as the iPhone test. A plain substring test read these through "graph", "plot" or a
+        // hint inside the name, and the whole-word rule lost them.
+        assertRoute(
+            "chart",
+            "Fais-moi un graphique des ventes par mois", "Trace un graphe de la fonction",
+            "Dessine des graphiques pour ces chiffres", "Make a barplot of sales by region",
+            "Make a lineplot of my weight"
+        )
+        // The accented letter is part of the word, so graphene and telegraphs are not charts.
+        assertRoute("fast", "Explique le graph\u00E8ne en deux phrases", "Nous avons vu les t\u00E9l\u00E9graphes")
+        assertRoute(
+            "deep",
+            "How do I update rustup?", "rustfmt keeps changing my code", "kotlinx.serialization is not decoding my JSON",
+            "mysqli_connect(): Access denied for user", "How do I use mysqldump?", "How do I connect to MSSQL?",
+            "Xdebug is not connecting to VS Code", "How do I set PYTHONPATH?", "MicroPython on an ESP32",
+            "IPython or Jupyter?", "How do I use CPython?", "SwiftLint warns about line length"
+        )
+    }
+
+    @Test
+    fun promptRouterRoutesALongRunOfDigitsWithoutDelay() {
+        // The same inputs as the iPhone test. A prompt over the length limit is deep without the sum check,
+        // which took seconds on a pasted run of digits.
+        val started = System.nanoTime()
+        assertRoute("deep", "7".repeat(32_000))
+        assertTrue("a long run of digits took over two seconds", (System.nanoTime() - started) / 1_000_000 < 2_000)
+        // Under the limit a sum is still found.
+        assertRoute("deep", "7".repeat(200) + " + 1")
+    }
+
+    @Test
     fun promptRouterMatchesAHintThatDropsItsLastLetterBeforeIng() {
         // The same inputs as the iPhone test. "prove" becomes "proving", not "proveing".
         assertRoute(

@@ -212,13 +212,16 @@ public enum PromptRouter {
         "swiftui", "mysql", "postgresql", "sqlite",
         "nosql", "regexp", "debugger", "buggy", "bugfix",
         "hotfix", "fixme", "fixup", "sqlalchemy", "psql", "swiftdata", "rustc", "pythonic",
-        "proven", "disprove", "analyzer", "analyser", "algorithmic", "recalculate"
+        "proven", "disprove", "analyzer", "analyser", "algorithmic", "recalculate",
+        "rustup", "rustfmt", "kotlinx", "mysqli", "mysqldump", "mssql", "xdebug", "pythonpath",
+        "ipython", "micropython", "cpython", "swiftlint"
     ]
 
     private static let chartVerbs = [
         "plot", "chart", "graph", "visualize", "visualise", "bar chart",
         "line chart", "donut chart", "area chart", "kpi", "scatterplot", "boxplot",
-        "barchart", "linechart", "piechart", "subplot", "ggplot"
+        "barchart", "linechart", "piechart", "subplot", "ggplot",
+        "graphique", "graphe", "barplot", "lineplot"
     ]
 
     private static let proseOverrideHints = [
@@ -239,14 +242,10 @@ public enum PromptRouter {
 
     /// Every pattern is compiled once and run by NSRegularExpression over UTF-16 units, as Android matches.
     /// String.range(of:options: .regularExpression) picks its engine by how the string is stored, so the
-    /// same text could take two routes. The patterns are fixed text and the unit tests run each one, so
-    /// one that does not compile stops the tests, instead of quietly matching nothing in the app.
-    private static func compiled(_ pattern: String) -> NSRegularExpression {
-        do {
-            return try NSRegularExpression(pattern: pattern)
-        } catch {
-            fatalError("PromptRouter pattern does not compile: \(pattern)")
-        }
+    /// same text could take two routes. A pattern that does not compile on some iOS version matches
+    /// nothing there, so that phone still answers, with the quick model. A unit test checks each one compiles.
+    private static func compiled(_ pattern: String) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: pattern)
     }
 
     private static let chartRegex = compiled(wholeWordPattern(chartVerbs))
@@ -281,8 +280,14 @@ public enum PromptRouter {
         return ranges.reduce(into: CharacterSet()) { $0.insert(charactersIn: $1) }
     }()
 
-    private static func matches(_ regex: NSRegularExpression, _ text: String) -> Bool {
-        regex.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)) != nil
+    /// False when a pattern did not compile on the iOS version the tests run on.
+    static var everyPatternCompiled: Bool {
+        [chartRegex, reasoningRegex, errorNameRegex, oneCaseErrorNameRegex, arithmeticRegex].allSatisfy { $0 != nil }
+    }
+
+    private static func matches(_ regex: NSRegularExpression?, _ text: String) -> Bool {
+        guard let regex else { return false }
+        return regex.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)) != nil
     }
 
     /// A plain substring test over UTF-16 units, as Kotlin's contains is. Swift's contains compares whole
@@ -310,7 +315,8 @@ public enum PromptRouter {
         let hasErrorName = matches(errorNameRegex, trimmed) || matches(oneCaseErrorNameRegex, lower)
         // "c++" ends in punctuation, so a word boundary cannot follow it.
         let hasReasoningCue = matches(reasoningRegex, lower) || holds(lower, "c++") || hasErrorName
-        let hasArithmetic = matches(arithmeticRegex, lower)
+        // A prompt over the length limit is deep whatever it holds, and the sum check is slow on a long run of digits.
+        let hasArithmetic = length <= 420 && matches(arithmeticRegex, lower)
 
         if hasCodeFence || hasReasoningCue || hasArithmetic || length > 420 {
             return PromptRouteDecision(role: .smart, enableThinking: true, wantsChart: false, reason: "Deep reasoning")
