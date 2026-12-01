@@ -8,7 +8,11 @@ import {
   MAX_ATTACHMENTS,
 } from "../attachments";
 import {
+  addDraftAttachments,
+  beginDraftRead,
   clearDraft,
+  draftDocumentsInFlight,
+  draftReadsInFlight,
   loadDraftAttachments,
   loadDraftText,
   NEW_CHAT_DRAFT_KEY,
@@ -82,6 +86,32 @@ describe("draftStore", () => {
     expect(loadDraftText("chat-b")).toBe("Draft for B");
     moveDraft("chat-b", "chat-b");
     expect(loadDraftText("chat-b")).toBe("Draft for B");
+  });
+
+  it("takes files still being read along when a draft moves", () => {
+    const file = { name: "report.pdf", size: 5, content: "hello" };
+    const read = beginDraftRead(NEW_CHAT_DRAFT_KEY, 2, 1);
+    expect(read.key).toBe(NEW_CHAT_DRAFT_KEY);
+
+    // Nothing is typed or attached yet. The read alone is enough to move.
+    moveDraft(NEW_CHAT_DRAFT_KEY, "chat-new");
+    expect(read.key).toBe("chat-new");
+    expect(draftReadsInFlight("chat-new")).toBe(2);
+    expect(draftDocumentsInFlight("chat-new")).toBe(1);
+    expect(draftReadsInFlight(NEW_CHAT_DRAFT_KEY)).toBe(0);
+    expect(draftDocumentsInFlight(NEW_CHAT_DRAFT_KEY)).toBe(0);
+
+    // A read begun for the next new chat stays with it.
+    const later = beginDraftRead(NEW_CHAT_DRAFT_KEY, 1);
+    addDraftAttachments(read.key, [file]);
+    read();
+    expect(loadDraftAttachments("chat-new")).toEqual([file]);
+    expect(loadDraftAttachments(NEW_CHAT_DRAFT_KEY)).toEqual([]);
+    expect(draftReadsInFlight("chat-new")).toBe(0);
+    expect(draftDocumentsInFlight("chat-new")).toBe(0);
+    expect(draftReadsInFlight(NEW_CHAT_DRAFT_KEY)).toBe(1);
+    later();
+    expect(draftReadsInFlight(NEW_CHAT_DRAFT_KEY)).toBe(0);
   });
 
   it("recovers cleanly from corrupt localStorage data", () => {
