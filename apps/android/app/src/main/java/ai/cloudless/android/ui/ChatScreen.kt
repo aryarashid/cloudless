@@ -449,7 +449,9 @@ private fun MessageRow(
                     Text("Generating locally…", fontSize = 13.sp, color = palette.inkSecondary)
                 }
             } else {
-                val segments = remember(message.content) { CloudlessChartParser.splitSegments(message.content) }
+                val segments = remember(message.content, isStreaming) {
+                    CloudlessChartParser.splitSegments(message.content, isStreaming)
+                }
                 segments.forEach { seg ->
                     when (seg) {
                         is MessageSegment.Markdown -> {

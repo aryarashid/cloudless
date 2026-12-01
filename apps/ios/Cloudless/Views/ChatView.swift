@@ -453,7 +453,7 @@ private struct MessageRow: View {
                             .foregroundStyle(CloudlessTheme.inkSecondary)
                     }
                 } else {
-                    let segments = CloudlessChartParser.splitSegments(message.content)
+                    let segments = CloudlessChartParser.splitSegments(message.content, isStreaming: isStreaming)
                     ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                         switch segment {
                         case .markdown(let text):

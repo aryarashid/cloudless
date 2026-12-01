@@ -453,13 +453,11 @@ const trimZeros = (value: string): string => (value.includes(".") ? value.replac
 /** An exact figure for a tooltip or a table: grouped thousands, no more decimals than needed. */
 export function formatValue(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return "–";
-  const abs = Math.abs(value);
-  const decimals = abs >= 1000 ? 0 : abs >= 100 ? 1 : abs >= 1 ? 2 : 3;
-  const fixed = trimZeros(Math.abs(value).toFixed(abs !== 0 && abs < 0.001 ? 6 : decimals));
-  const [whole = "0", fraction] = fixed.split(".");
-  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  const body = fraction ? `${grouped}.${fraction}` : grouped;
-  return value < 0 && Number(fixed) !== 0 ? `−${body}` : body;
+  const magnitude = String(Math.abs(value));
+  const body = magnitude.includes("e")
+    ? magnitude
+    : magnitude.replace(/^\d+/, digits => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ","));
+  return value < 0 ? `−${body}` : body;
 }
 
 /** A short figure for an axis or a card: 1,800 stays, 12,000 becomes 12K, 1,500,000 becomes 1.5M. */
@@ -475,7 +473,8 @@ export function formatCompact(value: number): string {
   if (abs >= 1e9) return scaled(1e9, "B");
   if (abs >= 1e6) return scaled(1e6, "M");
   if (abs >= 1e4) return scaled(1e3, "K");
-  return formatValue(value);
+  const decimals = abs >= 1000 ? 0 : abs >= 100 ? 1 : abs >= 1 ? 2 : abs >= 0.001 ? 3 : 6;
+  return formatValue(Number(value.toFixed(decimals)));
 }
 
 /** A unit short enough to sit right after a number, such as "GW" or "%". */
@@ -592,15 +591,18 @@ function metricsFromSeries(labels: string[], series: ChartSeries[], unit: string
   if (labels.length <= 1) return series.map((entry) => metric(entry.name, entry.values[0] ?? null));
   // Several series over time: the latest figure of each, with how far it moved.
   return series.map((entry) => {
-    const known = entry.values.filter((value): value is number => value !== null);
-    const last = known.at(-1) ?? null;
-    const start = known[0] ?? null;
-    const card = metric(entry.name, last, labels.at(-1) ?? "");
-    if (last !== null && start !== null && start !== 0 && known.length > 1) {
+    const firstIndex = entry.values.findIndex(value => value !== null);
+    const lastIndex = entry.values.findLastIndex(value => value !== null);
+    const last = entry.values[lastIndex] ?? null;
+    const start = entry.values[firstIndex] ?? null;
+    const card = metric(entry.name, last, labels[lastIndex] ?? "");
+    if (last !== null && start !== null && start !== 0 && lastIndex > firstIndex) {
       const change = ((last - start) / Math.abs(start)) * 100;
       card.delta = `${change > 0 ? "+" : ""}${formatValue(Math.round(change * 10) / 10)}%`;
       card.trend = change > 0 ? "up" : change < 0 ? "down" : "flat";
-      card.note = `since ${labels[0] ?? "the start"}`;
+      card.note = lastIndex === labels.length - 1
+        ? `since ${labels[firstIndex]}`
+        : `${labels[firstIndex]} to ${labels[lastIndex]}`;
     }
     return card;
   });

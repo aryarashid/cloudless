@@ -1,7 +1,5 @@
 package ai.cloudless.android.ui
 
-import java.util.Locale
-
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -274,7 +272,7 @@ private fun BarCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.ui
             drawLine(palette.hairline, Offset(0f, zeroY), Offset(size.width, zeroY), strokeWidth = 1.8f)
             for (g in 0 until groups) {
                 spec.series.forEachIndexed { sIdx, s ->
-                    val v = s.values.getOrElse(g) { 0.0 }
+                    val v = s.values.getOrNull(g) ?: return@forEachIndexed
                     val valY = yFor(v)
                     val top = minOf(zeroY, valY)
                     val h = kotlin.math.abs(zeroY - valY).coerceAtLeast(2f)
@@ -366,13 +364,7 @@ private fun ChartTable(spec: CloudlessChartSpec) {
             Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
                 Text(label, fontSize = 12.sp, color = palette.inkPrimary, modifier = Modifier.weight(1f))
                 spec.series.forEach { s ->
-                    val v = s.values.getOrElse(idx) { 0.0 }
-                    val formatted = when {
-                        !v.isFinite() -> "n/a"
-                        v % 1.0 == 0.0 && kotlin.math.abs(v) < 1e15 -> String.format(Locale.US, "%.0f", v)
-                        else -> String.format(Locale.US, "%.1f", v)
-                    }
-                    Text(formatted, fontSize = 12.sp, color = palette.inkPrimary)
+                    Text(s.tableValue(idx), fontSize = 12.sp, color = palette.inkPrimary)
                     Spacer(Modifier.width(12.dp))
                 }
             }

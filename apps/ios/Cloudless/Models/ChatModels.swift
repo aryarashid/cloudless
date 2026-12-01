@@ -77,6 +77,12 @@ public struct Conversation: Identifiable, Codable, Equatable, Sendable {
 public struct CloudlessChartSeries: Codable, Equatable, Sendable {
     public let name: String
     public let values: [Double]
+
+    func tableValue(at index: Int) -> String {
+        guard values.indices.contains(index), values[index].isFinite else { return "–" }
+        let text = String(values[index])
+        return text.hasSuffix(".0") ? String(text.dropLast(2)) : text
+    }
 }
 
 public struct CloudlessChartMetric: Codable, Equatable, Sendable {
@@ -103,7 +109,7 @@ public enum MessageSegment: Equatable, Sendable {
 }
 
 public enum CloudlessChartParser {
-    public static func splitSegments(_ text: String) -> [MessageSegment] {
+    public static func splitSegments(_ text: String, isStreaming: Bool = false) -> [MessageSegment] {
         let fence = "```cloudless-chart"
         guard text.contains(fence) else {
             return text.isEmpty ? [] : [.markdown(text)]
@@ -128,7 +134,7 @@ public enum CloudlessChartParser {
                 }
                 cursor = end.upperBound
             } else {
-                segments.append(.chartBuilding)
+                segments.append(isStreaming ? .chartBuilding : .markdown(String(text[start.lowerBound...])))
                 cursor = text.endIndex
                 break
             }
