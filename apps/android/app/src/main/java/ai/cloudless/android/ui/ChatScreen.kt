@@ -3,6 +3,7 @@ package ai.cloudless.android.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,7 +67,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -348,6 +353,22 @@ private fun SetupCard(state: CloudlessUiState, vm: CloudlessViewModel) {
     }
 }
 
+internal enum class TimelineScroll { STAY, SHOW_LAST_MESSAGE, FOLLOW_END }
+
+/**
+ * What the chat list does when the conversation changes. A new last message is brought into view.
+ * While a reply grows, the list keeps its end in view only for a reader who has not scrolled away,
+ * and it never moves under a finger.
+ */
+internal fun timelineScrollFor(isNewLastMessage: Boolean, followingEnd: Boolean, userDragging: Boolean): TimelineScroll = when {
+    isNewLastMessage -> TimelineScroll.SHOW_LAST_MESSAGE
+    followingEnd && !userDragging -> TimelineScroll.FOLLOW_END
+    else -> TimelineScroll.STAY
+}
+
+/** An offset past the end of any message. The list stops at its end, so this shows the newest text. */
+private const val PAST_MESSAGE_END = 1_000_000
+
 @Composable
 private fun ConversationTimeline(
     conversation: Conversation,
@@ -355,9 +376,32 @@ private fun ConversationTimeline(
     onRegenerate: () -> Unit
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(conversation.messages.size, conversation.messages.lastOrNull()?.content?.length) {
-        if (conversation.messages.isNotEmpty()) {
-            listState.animateScrollToItem(conversation.messages.lastIndex)
+    val lastMessage = conversation.messages.lastOrNull()
+    // True until the user scrolls away from the end. Set from their own scrolls, so text that
+    // arrives between two of them cannot change it.
+    var followEnd by remember { mutableStateOf(true) }
+    var shownLastId by remember { mutableStateOf<String?>(null) }
+    val dragged = listState.interactionSource.collectIsDraggedAsState()
+    val userScrollWatcher = remember(listState) {
+        object : NestedScrollConnection {
+            // Reached by drags and flings, not by the scrolls made in the effect below.
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                followEnd = !listState.canScrollForward
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(conversation.messages.size, lastMessage?.id, lastMessage?.content?.length, isGenerating) {
+        if (lastMessage == null) return@LaunchedEffect
+        val isNewLastMessage = lastMessage.id != shownLastId
+        shownLastId = lastMessage.id
+        when (timelineScrollFor(isNewLastMessage, followEnd, dragged.value)) {
+            TimelineScroll.SHOW_LAST_MESSAGE -> {
+                followEnd = true
+                listState.animateScrollToItem(conversation.messages.lastIndex)
+            }
+            TimelineScroll.FOLLOW_END -> listState.scrollToItem(conversation.messages.lastIndex, PAST_MESSAGE_END)
+            TimelineScroll.STAY -> Unit
         }
     }
 
@@ -365,7 +409,7 @@ private fun ConversationTimeline(
         state = listState,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier.fillMaxSize().nestedScroll(userScrollWatcher)
     ) {
         items(conversation.messages, key = { it.id }) { msg ->
             val isLast = msg.id == conversation.messages.lastOrNull()?.id

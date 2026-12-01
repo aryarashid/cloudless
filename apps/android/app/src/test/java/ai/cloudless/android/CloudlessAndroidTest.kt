@@ -21,7 +21,9 @@ import ai.cloudless.android.ui.LegendEntry
 import ai.cloudless.android.ui.TwilightPalette
 import ai.cloudless.android.ui.chartLegendEntries
 import ai.cloudless.android.ui.ReplyActions
+import ai.cloudless.android.ui.TimelineScroll
 import ai.cloudless.android.ui.replyActions
+import ai.cloudless.android.ui.timelineScrollFor
 import androidx.compose.ui.graphics.Color
 import ai.cloudless.android.ui.computeDonutSlices
 import kotlinx.coroutines.CancellationException
@@ -347,6 +349,19 @@ class CloudlessAndroidTest {
         assertEquals(ReplyActions(copy = true, regenerate = false), replyActions(content = "Hi", isLastAssistant = false, isStreaming = false))
         assertFalse(replyActions(content = "  ", isLastAssistant = false, isStreaming = false).any)
         assertFalse(replyActions(content = "Hi", isLastAssistant = true, isStreaming = true).any)
+    }
+
+    @Test
+    fun chatListFollowsAGrowingReplyOnlyUntilTheUserScrollsAway() {
+        // A new last message is always brought into view.
+        assertEquals(TimelineScroll.SHOW_LAST_MESSAGE, timelineScrollFor(isNewLastMessage = true, followingEnd = false, userDragging = false))
+        assertEquals(TimelineScroll.SHOW_LAST_MESSAGE, timelineScrollFor(isNewLastMessage = true, followingEnd = true, userDragging = false))
+        // While the reply grows, a reader at the end keeps seeing the newest text, not the top of the reply.
+        assertEquals(TimelineScroll.FOLLOW_END, timelineScrollFor(isNewLastMessage = false, followingEnd = true, userDragging = false))
+        // Once they scroll away, or while a finger is on the list, new text does not move it.
+        assertEquals(TimelineScroll.STAY, timelineScrollFor(isNewLastMessage = false, followingEnd = false, userDragging = false))
+        assertEquals(TimelineScroll.STAY, timelineScrollFor(isNewLastMessage = false, followingEnd = false, userDragging = true))
+        assertEquals(TimelineScroll.STAY, timelineScrollFor(isNewLastMessage = false, followingEnd = true, userDragging = true))
     }
 
     @Test
