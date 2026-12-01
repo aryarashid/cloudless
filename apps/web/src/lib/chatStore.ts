@@ -441,9 +441,12 @@ export function canRetryImageRun(session: Pick<ChatSession, "orphanRun" | "messa
   return last?.role === "user" && last.id === run.userMessageId;
 }
 
-/** A reply that is a picture and nothing else, so asking again means painting again. */
+/**
+ * A reply that is a picture and nothing else, so asking again means painting again. A cut-off one is
+ * a chat turn that stopped after its tool picture and before any text, so it is asked again in words.
+ */
 export const isImageReply = (message: ChatMessage | undefined): boolean =>
-  message?.role === "assistant" && (message.images?.length ?? 0) > 0 && !message.content.trim();
+  message?.role === "assistant" && (message.images?.length ?? 0) > 0 && !message.content.trim() && !message.aborted;
 
 /** What asking the last question again sends: its text, and how to send it. */
 export interface AskAgainRequest {
@@ -647,8 +650,9 @@ function partialReply(conversationId: string, stream: StreamState): ChatMessage 
     modelId: stream.modelId,
     createdAt: Date.now(),
     tokensPerSecond: null,
-    // A finished picture is a whole reply, even if the stream closed before saying so.
-    aborted: stream.images.length === 0 || Boolean(stream.content.trim()),
+    // A finished picture is a whole reply, even if the stream closed before saying so. Only a
+    // chat turn reports steps, so a picture that came with one is a chat turn cut off before its text.
+    aborted: stream.images.length === 0 || Boolean(stream.content.trim()) || stream.toolEvents.length > 0,
   };
 }
 

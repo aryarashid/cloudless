@@ -1,4 +1,4 @@
-import type { ChatMessage, ChatStreamEvent, ConversationActivity, RunRecord } from "@cloudless/shared";
+import type { ChatMessage, ChatStreamEvent, ConversationActivity, GeneratedImage, RunRecord } from "@cloudless/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, readActivity } from "../api";
@@ -8,9 +8,11 @@ import {
   canRetryImageRun,
   dismissError,
   forgetConversation,
+  isImageReply,
   loadConversation,
   primeConversation,
   resolveApproval,
+  type SendOptions,
   sendMessage,
   stopGeneration,
   undoRunChanges,
@@ -294,6 +296,110 @@ it("R4-S21: a stopped picture request is not kept for painting again", async () 
   await sent;
   await settle();
   expect(session().failedImage).toBeNull();
+});
+
+// ───────────────────── A chat turn cut off right after its tool picture ─────────────────────
+
+const fox: GeneratedImage = {
+  id: "i1", prompt: "a red fox in snow", modelId: "image", modelName: "Image", width: 512, height: 512,
+  url: "/api/images/i1", createdAt: 1, durationMs: 900,
+};
+const pictureOnly = (messageId: string, aborted: boolean): ChatMessage => ({
+  ...msg(messageId, "assistant", ""), images: [fox], aborted,
+});
+
+it("asks again in words after a saved reply that was cut off right after its tool picture", async () => {
+  // Only a chat turn cut off after its tool picture saves an aborted reply with a picture and no text.
+  serveHistory([msg("u1", "user", "Explain foxes, with a picture"), pictureOnly("a1", true)], { runs: [] });
+  await loadConversation(id);
+  await settle();
+  expect(isImageReply(session().messages.at(-1))).toBe(false);
+  expect(askAgainRequest(session(), true)).toEqual({
+    content: "Explain foxes, with a picture",
+    options: { regenerate: true, attachments: undefined, mode: undefined, expectedUserMessageId: "u1" },
+  });
+});
+
+it("still paints again after a picture reply that finished", async () => {
+  serveHistory([msg("u1", "user", "a red fox in snow"), pictureOnly("a1", false)], { runs: [] });
+  await loadConversation(id);
+  await settle();
+  expect(isImageReply(session().messages.at(-1))).toBe(true);
+  expect(askAgainRequest(session(), true)?.options.mode).toBe("image");
+  // A reply with words beside its picture was never a picture reply.
+  expect(isImageReply({ ...pictureOnly("a1", false), content: "Here is a fox." })).toBe(false);
+});
+
+/** Sends a turn, plays the server's events, then drops the link before any final message. */
+async function cutOff(content: string, options: SendOptions, events: ChatStreamEvent[]) {
+  primeConversation(id);
+  // The saved copy cannot be read back, so the part shown on this side is what Try again sees.
+  vi.spyOn(api, "getConversation").mockRejectedValue(new ApiError("Cloudless isn't responding right now.", 0));
+  const reply = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply.response));
+  const sent = sendMessage(id, content, { modelId: "fast", ...options });
+  await settle();
+  reply.emit({ type: "user_message", message: msg("u1", "user", content) });
+  for (const event of events) reply.emit(event);
+  reply.close();
+  await sent;
+  await settle();
+}
+
+const painting: ChatStreamEvent = { type: "image_status", stage: "generating", modelName: "Image", progress: 0.5, detail: "" };
+const toolPicture: ChatStreamEvent[] = [
+  { type: "tool_call", id: "t1", name: "generate_image", label: "Making a picture" },
+  painting,
+  { type: "image_generated", image: fox },
+  { type: "tool_result", id: "t1", name: "generate_image", label: "Making a picture", ok: true },
+];
+
+it("asks again in words right after a chat turn is cut off after its tool picture", async () => {
+  await cutOff("Explain foxes, with a picture", {}, toolPicture);
+  expect(session().messages.at(-1)).toMatchObject({ role: "assistant", content: "", images: [fox], aborted: true });
+  expect(askAgainRequest(session(), true)?.options).toEqual({
+    regenerate: true, attachments: undefined, mode: undefined, expectedUserMessageId: "u1",
+  });
+});
+
+it("asks again in words when a helper's step made the picture before the cut-off", async () => {
+  await cutOff("Explain foxes, with a picture", {}, [
+    { type: "tool_call", id: "t1", name: "delegate_subagent", label: "Handing off" },
+    painting,
+    { type: "image_generated", image: fox },
+  ]);
+  expect(session().messages.at(-1)).toMatchObject({ images: [fox], aborted: true });
+  expect(askAgainRequest(session(), true)?.options.mode).toBeUndefined();
+});
+
+it("asks again in words after a chat turn fails right after its tool picture", async () => {
+  const failed = run({ id: "r9", userMessageId: "u1", messageId: "a9", status: "failed", error: STALLED, surface: "chat" });
+  await cutOff("Explain foxes, with a picture", {}, [
+    ...toolPicture,
+    { type: "run_finished", run: failed },
+    { type: "error", error: STALLED },
+  ]);
+  expect(session()).toMatchObject({ error: STALLED, failedImage: null });
+  expect(session().messages.at(-1)).toMatchObject({ images: [fox], aborted: true });
+  // The banner's Try again answers the question. It does not paint the question's words.
+  expect(askAgainRequest(session(), true)?.options.mode).toBeUndefined();
+});
+
+it("still paints again when a picture turn's stream closes after the picture and before its final message", async () => {
+  // Asked for with the Image toggle.
+  await cutOff("a red fox in snow", { mode: "image" }, [painting, { type: "image_generated", image: fox }]);
+  expect(session().messages.at(-1)).toMatchObject({ role: "assistant", images: [fox], aborted: false });
+  expect(askAgainRequest(session(), true)?.options.mode).toBe("image");
+
+  // Sent to the picture engine by Auto, with no toggle: no step is reported, so it is still a whole reply.
+  forgetConversation(id);
+  await cutOff("Paint a red fox in snow", {}, [
+    { type: "run_started", runId: "r1", surface: "chat" },
+    painting,
+    { type: "image_generated", image: fox },
+  ]);
+  expect(session().messages.at(-1)).toMatchObject({ role: "assistant", images: [fox], aborted: false });
+  expect(askAgainRequest(session(), true)?.options.mode).toBe("image");
 });
 
 it("R4-S22: Regenerate names the question it replaces, and only a regenerate sends expected ids", async () => {
