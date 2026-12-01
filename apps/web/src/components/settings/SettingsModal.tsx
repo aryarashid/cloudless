@@ -1557,7 +1557,8 @@ export function SettingsModal({
             </Tabs.List>
           </div>
 
-          <div className="flex min-w-0 flex-1 flex-col bg-background">
+          {/* In a narrow window the sections sit under the tabs. Without min-h-0 this pane grows to fit its section and nothing scrolls. */}
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
             <div className="flex h-13 shrink-0 items-center border-b ps-6 pe-12 narrow:hidden">
               <h2 className="font-semibold text-[0.9375rem] text-foreground tracking-[-0.015em]">
                 {current?.label}
