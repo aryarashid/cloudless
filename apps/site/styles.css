@@ -664,6 +664,14 @@ thead th {
   }
 }
 
+/* Up to 1150px wide the dialog (94vw less its border, padding and a scrollbar) is narrower than the
+   screenshot on the page, so the expanded one would be smaller. */
+@media (max-width: 1150px) {
+  .expand {
+    display: none;
+  }
+}
+
 @media (max-width: 680px) {
   .wrap {
     width: calc(100% - 1.5rem);
@@ -682,11 +690,6 @@ thead th {
   .tour-tabs button {
     padding: 0 0.45rem;
     font-size: 0.75rem;
-  }
-
-  /* On a phone the expanded screenshot would be smaller than the one on the page. */
-  .expand {
-    display: none;
   }
 
   .download-table th:nth-child(2),
