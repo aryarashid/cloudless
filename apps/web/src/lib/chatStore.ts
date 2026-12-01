@@ -7,14 +7,22 @@ import type {
   GeneratedImage,
   MemoryEntry,
   PlanStep,
+  RunCheck,
+  RunFileChange,
+  RunRecord,
+  RunStatus,
+  RunToolEvent,
   SubagentUpdate,
+  ToolApprovalDecision,
   ToolApprovalRequest,
+  ToolGroup,
 } from "@cloudless/shared";
 import { useSyncExternalStore } from "react";
 
-import { api, ApiError, isAbortError } from "./api";
+import { api, ApiError, isAbortError, readActivity } from "./api";
 import { mergeAttachments, mergeProblems } from "./attachments";
 import { rememberPreview } from "./preview";
+import { undoTokensNewestFirst } from "./runActivity";
 import { errorMessage } from "./utils";
 
 /** What the assistant is doing right now, in the order it usually happens. */
@@ -27,6 +35,12 @@ export interface ToolActivityItem {
   detail?: string;
   status: "running" | "done" | "error";
   summary?: string;
+  /** When this side first heard of the step. */
+  startedAt?: number;
+  /** How long a long step has been running, as the server last reported it. */
+  elapsedMs?: number;
+  /** The last lines a long command printed, as the server last reported them. */
+  tail?: string;
 }
 
 /** Where a picture is in its making. */
@@ -74,6 +88,10 @@ export interface StreamState {
   /** What the reply chose to remember or forget during this turn, in order. */
   memoryEvents: MemoryEvent[];
   stopping: boolean;
+  /** The server's name for this turn's record, once it has said. */
+  runId?: string | null;
+  /** The turn's record as the server finished it, when that came before the saved reply. */
+  run?: RunRecord | null;
 }
 
 /** One change the reply made to what Cloudless remembers. */
@@ -99,12 +117,31 @@ export interface ContextCompaction {
   summaryPreview: string;
 }
 
-/** What went on behind a finished reply. Kept for this session only; the saved message has no room for it. */
+/**
+ * What went on behind a finished reply. Built live while the reply streams, and rebuilt from the
+ * server's run records when a conversation opens, so it survives a reload or a restart. The run
+ * fields are absent for a reply from before run records existed.
+ */
 export interface TurnNotes {
   subagents: SubagentUpdate[];
   compaction: ContextCompaction | null;
   planSteps: PlanStep[];
   memoryEvents: MemoryEvent[];
+  /** The steps the reply took, oldest first. The record keeps the newest ones only. */
+  tools?: RunToolEvent[];
+  /** Every step the reply took, including any the record no longer lists. */
+  toolCount?: number;
+  /** Files the reply created or changed, in the order it first touched them. */
+  files?: RunFileChange[];
+  /** The last command the reply ran, with its real outcome. */
+  lastCheck?: RunCheck | null;
+  /** How the turn ended, when the server recorded it. */
+  status?: RunStatus;
+  /** The turn stopped at its step budget with work left. */
+  budgetReached?: boolean;
+  runId?: string;
+  /** The reply's file changes were taken back (or found to be past undoing). */
+  filesUndone?: boolean;
 }
 
 /** A message written while a reply was still arriving. It is sent the moment that reply finishes. */
@@ -157,6 +194,11 @@ export interface ChatSession {
    * replaced. The changes themselves still stand, so their chips stay under the conversation.
    */
   strandedMemory: readonly MemoryEvent[];
+  /**
+   * The latest turn, when it ended without a saved reply because the app or window closed (or it
+   * paused before writing anything). Shown under the last question with a way to carry on.
+   */
+  orphanRun: RunRecord | null;
 }
 
 export interface SendHooks {
@@ -177,6 +219,7 @@ const EMPTY_SESSION: ChatSession = {
   preview: null,
   turnNotes: {},
   strandedMemory: [],
+  orphanRun: null,
 };
 
 const LOCAL_PREFIX = "local-";
@@ -189,6 +232,10 @@ const sessions = new Map<string, ChatSession>();
 const sessionListeners = new Map<string, Set<() => void>>();
 const controllers = new Map<string, AbortController>();
 const historyLoads = new Map<string, AbortController>();
+/** Reads of what each reply did. Kept apart from history loads, because a new turn does not make them stale. */
+const activityLoads = new Map<string, AbortController>();
+/** Turns started per conversation, so a read can tell whether a turn began while it was away. */
+const turnCounts = new Map<string, number>();
 const pendingText = new Map<string, { content: string; reasoning: string }>();
 const flushTimers = new Map<string, number>();
 
@@ -283,16 +330,23 @@ export async function loadConversation(conversationId: string, force = false): P
   const controller = new AbortController();
   historyLoads.set(conversationId, controller);
   setSession(conversationId, { loading: true, loadError: null });
+  // Read alongside the history, and laid beside it only once the messages are in.
+  const activity = startActivityLoad(conversationId, { orphans: true });
   try {
     const { messages } = await api.getConversation(conversationId, controller.signal);
     // A newer turn owns the history even if it has already finished streaming.
-    if (historyLoads.get(conversationId) !== controller) return;
+    if (historyLoads.get(conversationId) !== controller) {
+      activity.cancel();
+      return;
+    }
     setSession(conversationId, {
       messages: messages.filter((message) => message.role !== "system"),
       loaded: true,
       loading: false,
     });
+    activity.ready();
   } catch (error) {
+    activity.cancel();
     if (historyLoads.get(conversationId) !== controller) return;
     setSession(conversationId, {
       loading: false,
@@ -303,6 +357,154 @@ export async function loadConversation(conversationId: string, force = false): P
   }
 }
 
+const turnCount = (conversationId: string) => turnCounts.get(conversationId) ?? 0;
+
+/**
+ * Starts reading what each reply did. `ready` lays the notes beside the messages once both are in;
+ * `cancel` drops the read. A read is never allowed to replace notes already on screen: those came
+ * from a reply that finished in this session, which is newer than anything the read can hold.
+ */
+function startActivityLoad(conversationId: string, { orphans }: { orphans: boolean }) {
+  activityLoads.get(conversationId)?.abort();
+  const controller = new AbortController();
+  activityLoads.set(conversationId, controller);
+  const turnsAtStart = turnCount(conversationId);
+  // An older server has no record of runs. The conversation opens the same without them.
+  const runs = api.getActivity(conversationId, controller.signal).then(
+    (activity) => activity.runs,
+    () => null,
+  );
+  const current = () => activityLoads.get(conversationId) === controller;
+  return {
+    ready: () => {
+      void runs.then((list) => {
+        if (!current()) return;
+        activityLoads.delete(conversationId);
+        if (list) applyRuns(conversationId, list, orphans && turnCount(conversationId) === turnsAtStart);
+      });
+    },
+    cancel: () => {
+      if (!current()) return;
+      controller.abort();
+      activityLoads.delete(conversationId);
+    },
+  };
+}
+
+/** The run that started last. Later in the list wins a tie. */
+function latestRun(runs: readonly RunRecord[]): RunRecord | null {
+  let latest: RunRecord | null = null;
+  for (const run of runs) if (!latest || run.startedAt >= latest.startedAt) latest = run;
+  return latest;
+}
+
+/** A turn that ended with nothing saved, but with a way to carry on. */
+const isOrphan = (run: RunRecord | null): run is RunRecord =>
+  Boolean(run && run.messageId === null && (run.status === "interrupted" || run.status === "paused"));
+
+function applyRuns(conversationId: string, runs: readonly RunRecord[], findOrphan: boolean): void {
+  const session = getSession(conversationId);
+  const shown = new Set(session.messages.map((message) => message.id));
+  let turnNotes = session.turnNotes;
+  for (const run of runs) {
+    // A run still under way, perhaps in another window, has nothing final to show yet.
+    if (!run.messageId || run.status === "running" || !shown.has(run.messageId) || turnNotes[run.messageId]) continue;
+    const notes = notesFromRun(run);
+    if (!notes) continue;
+    if (turnNotes === session.turnNotes) turnNotes = { ...turnNotes };
+    (turnNotes as Record<string, TurnNotes>)[run.messageId] = notes;
+  }
+  const latest = latestRun(runs);
+  const patch: Partial<ChatSession> = {};
+  if (turnNotes !== session.turnNotes) patch.turnNotes = turnNotes;
+  if (findOrphan && !session.stream) {
+    const orphan = isOrphan(latest) ? latest : null;
+    if (orphan?.id !== session.orphanRun?.id) patch.orphanRun = orphan;
+  }
+  if (Object.keys(patch).length > 0) setSession(conversationId, patch);
+}
+
+/** A saved step, from one seen live. */
+function savedStep(item: ToolActivityItem): RunToolEvent {
+  return {
+    id: item.id,
+    name: item.name,
+    label: item.label,
+    ...(item.detail ? { detail: item.detail } : {}),
+    ...(item.status === "running" ? {} : { ok: item.status === "done" }),
+    ...(item.summary ? { summary: item.summary } : {}),
+    startedAt: item.startedAt ?? 0,
+  };
+}
+
+/** Lays a run's record over notes built live. What the reply showed live stays as it was. */
+function withRun(notes: TurnNotes, run: RunRecord): TurnNotes {
+  return {
+    ...notes,
+    subagents: notes.subagents.length > 0 ? notes.subagents : settledHelpers(run.subagents),
+    compaction: notes.compaction ?? run.compaction,
+    planSteps: notes.planSteps.length > 0 ? notes.planSteps : readPlanSteps(run.plan),
+    // Live steps carry what this side saw; the record may hold more, so the longer list wins.
+    tools: run.tools.length >= (notes.tools?.length ?? 0) ? run.tools : notes.tools,
+    toolCount: Math.max(run.toolCount, notes.toolCount ?? 0),
+    files: run.files,
+    lastCheck: run.lastCheck,
+    status: run.status,
+    budgetReached: run.budgetReached === true,
+    runId: run.id,
+  };
+}
+
+/** Notes for a reply, rebuilt from its saved run. Null when the run did nothing worth showing. */
+function notesFromRun(run: RunRecord): TurnNotes | null {
+  const notes = withRun(
+    {
+      subagents: [],
+      compaction: null,
+      planSteps: [],
+      // Each change gets a name of its own, so its chip can be undone like one seen live.
+      memoryEvents: run.memoryEvents.map((event) => ({
+        eventId: newMemoryEventId(),
+        action: event.action === "patch" || event.action === "remove" ? event.action : "add",
+        entry: event.entry,
+        ...(typeof event.previousContent === "string" ? { previousContent: event.previousContent } : {}),
+      })),
+    },
+    run,
+  );
+  return worthNoting(notes) ? notes : null;
+}
+
+function worthNoting(notes: TurnNotes): boolean {
+  return (
+    notes.subagents.length > 0 ||
+    notes.compaction !== null ||
+    notes.planSteps.length > 0 ||
+    notes.memoryEvents.length > 0 ||
+    (notes.tools?.length ?? 0) > 0 ||
+    (notes.toolCount ?? 0) > 0 ||
+    (notes.files?.length ?? 0) > 0 ||
+    Boolean(notes.lastCheck) ||
+    notes.budgetReached === true ||
+    notes.status === "paused" ||
+    notes.status === "interrupted"
+  );
+}
+
+/** A helper still marked as running when the reply ended did not report back. It is not left spinning. */
+function settledHelpers(helpers: readonly SubagentUpdate[]): SubagentUpdate[] {
+  return helpers.map((entry) => (entry.status === "running" ? { ...entry, status: "done" as const } : entry));
+}
+
+/** Puts a run's record on the reply it belongs to, once that reply is on screen. */
+function attachRun(conversationId: string, messageId: string, run: RunRecord): void {
+  const session = getSession(conversationId);
+  if (!session.messages.some((message) => message.id === messageId)) return;
+  const existing = session.turnNotes[messageId];
+  const notes = existing ? withRun(existing, run) : notesFromRun(run);
+  if (notes) setSession(conversationId, { turnNotes: { ...session.turnNotes, [messageId]: notes } });
+}
+
 /** Marks a brand-new conversation as loaded, so the first message does not wait on a fetch. */
 export function primeConversation(conversationId: string): void {
   cancelHistoryLoad(conversationId);
@@ -311,6 +513,9 @@ export function primeConversation(conversationId: string): void {
 
 export function forgetConversation(conversationId: string): void {
   cancelHistoryLoad(conversationId);
+  activityLoads.get(conversationId)?.abort();
+  activityLoads.delete(conversationId);
+  turnCounts.delete(conversationId);
   controllers.get(conversationId)?.abort();
   controllers.delete(conversationId);
   pendingText.delete(conversationId);
@@ -380,6 +585,8 @@ export interface SendOptions {
   enableThinking?: boolean;
   /** "image" always paints a picture. Left out, the server decides from the wording. */
   mode?: "image";
+  /** Workbench tabs opened in this chat (Browser, Device), so the reply can use what they show. */
+  surfaceHints?: ToolGroup[];
   hooks?: SendHooks;
 }
 
@@ -403,6 +610,7 @@ async function deliver(
   cancelHistoryLoad(conversationId);
   const controller = new AbortController();
   controllers.set(conversationId, controller);
+  turnCounts.set(conversationId, turnCount(conversationId) + 1);
 
   const attachments = options.attachments?.length ? options.attachments : undefined;
   let messages = [...session.messages];
@@ -446,6 +654,8 @@ async function deliver(
     loadError: null,
     error: null,
     failedEdit: null,
+    // A new turn carries on from where the last one stopped, so its note goes.
+    orphanRun: null,
     stream: {
       phase: "sending",
       content: "",
@@ -465,6 +675,8 @@ async function deliver(
       pendingClarify: null,
       memoryEvents: [],
       stopping: false,
+      runId: null,
+      run: null,
     },
   });
 
@@ -480,10 +692,12 @@ async function deliver(
     pending.entry = null;
     if (getSession(conversationId).queued === entry) setSession(conversationId, { queued: null });
   };
-  const outcome: { finished: boolean; stopped: boolean; failure: string | null } = {
+  const outcome: { finished: boolean; stopped: boolean; failure: string | null; replyId: string | null } = {
     finished: false,
     stopped: false,
     failure: null,
+    // The saved reply, so a run reported after it can still find its place.
+    replyId: null,
   };
 
   const handle = (event: ChatStreamEvent) => {
@@ -530,6 +744,7 @@ async function deliver(
             label: event.label,
             detail: event.detail,
             status: "running",
+            startedAt: Date.now(),
           };
           patchStream(conversationId, {
             phase: "tooling",
@@ -550,6 +765,35 @@ async function deliver(
             ),
           });
         }
+        break;
+      }
+      case "tool_progress": {
+        const current = getSession(conversationId).stream;
+        const elapsedMs = Number.isFinite(event.elapsedMs) ? Math.max(0, event.elapsedMs) : null;
+        if (!current || elapsedMs === null) break;
+        if (!current.toolEvents.some((entry) => entry.id === event.id && entry.status === "running")) break;
+        patchStream(conversationId, {
+          toolEvents: current.toolEvents.map((entry) =>
+            entry.id === event.id
+              ? { ...entry, elapsedMs, ...(typeof event.tail === "string" ? { tail: event.tail } : {}) }
+              : entry,
+          ),
+        });
+        break;
+      }
+      case "run_started":
+        if (typeof event.runId === "string" && event.runId) patchStream(conversationId, { runId: event.runId });
+        break;
+      case "run_finished": {
+        const [run] = readActivity([event.run]).runs;
+        if (!run) break;
+        if (getSession(conversationId).stream) {
+          patchStream(conversationId, { run });
+          break;
+        }
+        // Reported after the saved reply: it belongs to that reply.
+        const messageId = run.messageId ?? outcome.replyId;
+        if (messageId) attachRun(conversationId, messageId, run);
         break;
       }
       case "approval_required": {
@@ -675,6 +919,7 @@ async function deliver(
             ? { ...event.message, images: painted }
             : event.message;
         const notes = finished.stream ? turnNotesOf(finished.stream) : null;
+        outcome.replyId = message.id;
         setSession(conversationId, {
           messages: [...finished.messages, message],
           stream: null,
@@ -706,6 +951,8 @@ async function deliver(
         editMessageId,
         mode: options.mode === "image" ? "image" : undefined,
         clientMessageId: fromQueue?.clientMessageId,
+        // Left out when there are none, so an older server sees the same request as before.
+        surfaceHints: options.surfaceHints?.length ? [...new Set(options.surfaceHints)] : undefined,
       },
       handle,
       controller.signal,
@@ -761,24 +1008,17 @@ async function deliver(
 }
 
 function turnNotesOf(stream: StreamState): TurnNotes | null {
-  if (
-    stream.subagents.length === 0 &&
-    !stream.compaction &&
-    stream.planSteps.length === 0 &&
-    stream.memoryEvents.length === 0
-  ) {
-    return null;
-  }
-  // A helper still marked as running when the reply ended did not report back. It is not left spinning.
-  const subagents = stream.subagents.map((entry) =>
-    entry.status === "running" ? { ...entry, status: "done" as const } : entry,
-  );
-  return {
-    subagents,
+  const tools = stream.toolEvents.map(savedStep);
+  const live: TurnNotes = {
+    subagents: settledHelpers(stream.subagents),
     compaction: stream.compaction,
     planSteps: stream.planSteps,
     memoryEvents: stream.memoryEvents,
+    // Without a record from the server, the steps seen live still leave their summary behind.
+    ...(tools.length > 0 ? { tools, toolCount: tools.length } : {}),
   };
+  const notes = stream.run ? withRun(live, stream.run) : live;
+  return worthNoting(notes) ? notes : null;
 }
 
 const PLAN_STATUSES: ReadonlySet<string> = new Set(["pending", "in_progress", "done", "skipped"]);
@@ -897,22 +1137,36 @@ export function sendQueued(conversationId: string): void {
 
 // ────────────────────────────────── Approvals ──────────────────────────────────
 
-export type ApprovalDecision = "allow" | "allow_session" | "deny";
-
-/** The only requests that may be allowed for the rest of a chat. Everything else is asked each time. */
-const SESSION_GRANT_TOOLS: ReadonlySet<string> = new Set(["workspace_write_file"]);
+export type ApprovalDecision = ToolApprovalDecision;
 
 /**
- * The answers a request may be given. Only writing a file in the chat's folder can be allowed for
- * the rest of the chat. Commands, saving to memory, searching past chats, and anything that could
- * do lasting damage are allowed one time or not at all.
+ * The only requests that may be allowed for the rest of a chat. Writing and editing share one grant
+ * on the server, so allowing either for the chat covers both. Everything else is asked each time.
  */
-export function approvalDecisions(
-  approval: Pick<ToolApprovalRequest, "highRisk" | "toolName">,
-): ApprovalDecision[] {
-  return approval.highRisk !== true && SESSION_GRANT_TOOLS.has(approval.toolName)
-    ? ["allow", "allow_session", "deny"]
-    : ["allow", "deny"];
+const SESSION_GRANT_TOOLS: ReadonlySet<string> = new Set(["workspace_write_file", "workspace_edit_file"]);
+/** The server's name for that shared grant, when it says so itself. */
+const SESSION_GRANT_KEYS: ReadonlySet<string> = new Set(["workspace_files"]);
+
+/** What deciding which answers to offer needs to know about a request. */
+export type ApprovalPolicyInput = Pick<ToolApprovalRequest, "toolName"> &
+  Partial<Pick<ToolApprovalRequest, "highRisk" | "canAlwaysAllow">> & { grantKey?: string };
+
+/**
+ * The answers a request may be given. Anything that could do lasting damage is allowed one time or
+ * not at all. An ordinary command the server says may be kept can be allowed in this folder from
+ * now on. Writing or editing a file in the chat's folder can be allowed for the rest of the chat.
+ * Saving to memory, searching past chats, and the rest are asked each time.
+ */
+export function approvalDecisions(approval: ApprovalPolicyInput): ApprovalDecision[] {
+  if (approval.highRisk === true) return ["allow", "deny"];
+  if (approval.canAlwaysAllow === true) return ["allow", "allow_always", "deny"];
+  if (
+    SESSION_GRANT_TOOLS.has(approval.toolName) ||
+    (typeof approval.grantKey === "string" && SESSION_GRANT_KEYS.has(approval.grantKey))
+  ) {
+    return ["allow", "allow_session", "deny"];
+  }
+  return ["allow", "deny"];
 }
 
 /** Why a request deserves a second look, in plain words. Null for an ordinary one. */
@@ -936,8 +1190,8 @@ export async function resolveApproval(
   decision: ApprovalDecision,
 ): Promise<void> {
   const approval = getSession(conversationId).stream?.pendingApprovals.find((entry) => entry.id === approvalId);
-  // Whatever was clicked, "for this chat" is only sent for a request known to offer it. Any other
-  // request, and one this side no longer holds, is allowed this one time.
+  // Whatever was clicked, "for this chat" and "always" are only sent for a request known to offer
+  // them. Any other request, and one this side no longer holds, is allowed this one time.
   const offered: ApprovalDecision[] = approval ? approvalDecisions(approval) : ["allow", "deny"];
   const answer = offered.includes(decision) ? decision : "allow";
   await api.resolveApproval(conversationId, approvalId, answer);
@@ -1087,10 +1341,52 @@ async function reconcile(conversationId: string): Promise<void> {
     if (saved.length >= current.messages.length || !localOnly) {
       setSession(conversationId, { messages: saved });
       keepReplacedMemory(conversationId);
+      // The saved copy of a cut-short reply can carry what it did. A dropped link is not the app
+      // closing, so no "stopped when the app closed" note is raised from here.
+      startActivityLoad(conversationId, { orphans: false }).ready();
     }
   } catch {
     // The local copy stays on screen. It is refreshed the next time the conversation opens.
   }
+}
+
+// ──────────────────────────────── Undoing a run ────────────────────────────────
+
+/** How undoing a reply's file changes went, counted per change. */
+export interface RunUndoResult {
+  restored: number;
+  /** Past undoing: the file changed since, or the server no longer holds the undo (it restarted). */
+  unavailable: number;
+  /** Refused for some other reason. These can be tried again. */
+  failed: number;
+}
+
+/**
+ * Takes back the files a reply changed, newest change first, through the folder's own undo. Never
+ * overwrites newer edits: the server leaves a file that changed since as it is. Keeps going past a
+ * change that cannot be undone, and counts each outcome for the caller to report.
+ */
+export async function undoRunChanges(conversationId: string, messageId: string): Promise<RunUndoResult> {
+  const notes = getSession(conversationId).turnNotes[messageId];
+  const result: RunUndoResult = { restored: 0, unavailable: 0, failed: 0 };
+  if (!notes || notes.filesUndone) return result;
+  for (const token of undoTokensNewestFirst(notes.files ?? [])) {
+    try {
+      const outcome = await api.undoWorkspaceApply(conversationId, token);
+      if (outcome?.restored === false) result.unavailable += 1;
+      else result.restored += 1;
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 410)) result.unavailable += 1;
+      else result.failed += 1;
+    }
+  }
+  if (result.failed === 0) {
+    // Found again by id: the notes may have been replaced while the undo was away.
+    const session = getSession(conversationId);
+    const latest = session.turnNotes[messageId];
+    if (latest) setSession(conversationId, { turnNotes: { ...session.turnNotes, [messageId]: { ...latest, filesUndone: true } } });
+  }
+  return result;
 }
 
 export function stopGeneration(conversationId: string): void {
