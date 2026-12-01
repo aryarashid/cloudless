@@ -1,4 +1,4 @@
-import type { AccelerationInfo, AppSettings, SetupStatus } from "@cloudless/shared";
+import type { AccelerationInfo, AppSettings, ModelState, SetupStatus } from "@cloudless/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
@@ -13,9 +13,11 @@ import {
   ModelsTab,
   speedSummary,
 } from "../../components/settings/SettingsModal";
+import { SetupView } from "../../components/setup/SetupView";
 import { footerLine } from "../../components/sidebar/Sidebar";
 import { workflowSavedToast } from "../../components/workflows/SaveWorkflowModal";
 import { parseUnifiedDiff } from "../diff";
+import { downloadDetail } from "../models";
 
 const JARGON = /workbench|cloudless-chart|subagent|swarm|tool call|inference|llama\.cpp|gguf|\bmlx\b/i;
 
@@ -164,4 +166,33 @@ it("says where the work runs in the sidebar, without naming engines", () => {
   expect(footerLine(info({ activeEngine: "mlx", label: "Apple MLX" }))).toBe("Running on this computer");
   expect(footerLine(info({ activeEngine: "llama.cpp", label: "llama.cpp (Metal)" }))).toBe("Running on this computer");
   expect(footerLine(info({ mlxInstalling: true }))).toBe("Getting faster in the background…");
+});
+
+it("announces the setup stage once, not every tick of the download", () => {
+  const model = {
+    definition: { id: "fast", role: "fast", displayName: "Fast model", shortName: "Fast", tagline: "Quick replies", sizeBytes: 4.1e9 },
+    recommended: true,
+    recommendedRole: "fast",
+    status: "downloading",
+    progress: 0.29,
+    downloadedBytes: 1.2e9,
+    totalBytes: 4.1e9,
+    speedBytesPerSec: 24e6,
+    etaSeconds: 120,
+  } as unknown as ModelState;
+  const setup = { ...MAC, phase: "downloading_first", recommendedModelIds: ["fast"], runtimeProgress: 0 } as unknown as SetupStatus;
+  const html = renderToStaticMarkup(createElement(SetupView, { setup, models: [model], onRetry: noop }));
+
+  // The numbers that change many times a second are on screen, and in the progress bar.
+  const detail = downloadDetail(model);
+  expect(detail).toMatch(/ of .+\/s/);
+  expect(html).toContain(detail);
+  expect(html).toContain('role="progressbar"');
+
+  // Only the headline is a live region, so only a new stage is read aloud.
+  expect(html).not.toContain('<div aria-live="polite">');
+  const live = [...html.matchAll(/<(\w+)[^>]*aria-live="polite"[^>]*>([^<]*)</g)];
+  expect(live.map((match) => [match[1], match[2]])).toEqual([
+    ["p", "Getting Fast ready first so you can start chatting right away"],
+  ]);
 });
