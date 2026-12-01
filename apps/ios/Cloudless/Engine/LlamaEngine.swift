@@ -8,6 +8,44 @@ public struct InferenceTurn: Sendable {
     public let content: String
 }
 
+/// Room kept free in the context for the reply when older turns are trimmed.
+private let replyTokenReserve = 1024
+
+/// Drops the oldest turns until the history fits about 3 characters per token, keeping the
+/// system prompt and the latest question. Without this, a long chat was cut at the token level,
+/// which removed the system prompt and chat-template header and left about 256 tokens for the reply.
+func clipInferenceTurns(_ turns: [InferenceTurn], contextTokens: Int) -> [InferenceTurn] {
+    let characterBudget = max(0, contextTokens - replyTokenReserve) * 3
+    let lastUserIndex = turns.lastIndex { $0.role == "user" }
+    var characterCount = turns.reduce(0) { $0 + $1.content.count }
+    var kept: [InferenceTurn] = []
+    for (index, turn) in turns.enumerated() {
+        if characterCount > characterBudget && turn.role != "system" && index != lastUserIndex {
+            characterCount -= turn.content.count
+        } else {
+            kept.append(turn)
+        }
+    }
+    return alternateInferenceTurns(kept)
+}
+
+/// Chat templates such as Gemma's reject a history that opens with a reply or repeats a role.
+/// Trimming can leave a reply first, and a reply stopped before its first word is removed,
+/// leaving two questions together. Drop a leading reply and join neighbours from the same side.
+func alternateInferenceTurns(_ turns: [InferenceTurn]) -> [InferenceTurn] {
+    var result: [InferenceTurn] = []
+    for turn in turns {
+        let last = result.last
+        if turn.role == "assistant" && (last == nil || last?.role == "system") { continue }
+        if let last, last.role == turn.role, turn.role != "system" {
+            result[result.count - 1] = InferenceTurn(role: last.role, content: last.content + "\n\n" + turn.content)
+        } else {
+            result.append(turn)
+        }
+    }
+    return result
+}
+
 public struct InferenceChunk: Sendable {
     public let textDelta: String
     public let reasoningDelta: String
@@ -136,7 +174,13 @@ public actor LlamaEngine {
 
         llama_memory_clear(llama_get_memory(context), true)
 
-        let prompt = formatChatPrompt(model: model, systemPrompt: systemPrompt, turns: turns)
+        var requestTurns: [InferenceTurn] = []
+        if !systemPrompt.isEmpty {
+            requestTurns.append(InferenceTurn(role: "system", content: systemPrompt))
+        }
+        requestTurns.append(contentsOf: turns)
+        let clippedTurns = clipInferenceTurns(requestTurns, contextTokens: Int(llama_n_ctx(context)))
+        let prompt = formatChatPrompt(model: model, turns: clippedTurns)
         let promptTokens = tokenize(vocab: vocab, text: prompt, addSpecial: true)
         guard !promptTokens.isEmpty else { throw InferenceError.tokenizationFailed }
 
@@ -259,12 +303,7 @@ public actor LlamaEngine {
     }
 
     #if !targetEnvironment(simulator) && canImport(llama)
-    private func formatChatPrompt(model: OpaquePointer, systemPrompt: String, turns: [InferenceTurn]) -> String {
-        var allTurns: [InferenceTurn] = []
-        if !systemPrompt.isEmpty {
-            allTurns.append(InferenceTurn(role: "system", content: systemPrompt))
-        }
-        allTurns.append(contentsOf: turns)
+    private func formatChatPrompt(model: OpaquePointer, turns allTurns: [InferenceTurn]) -> String {
 
         if let tmpl = llama_model_chat_template(model, nil) {
             let roleCStrs = allTurns.map { strdup($0.role) }

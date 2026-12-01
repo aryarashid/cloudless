@@ -46,3 +46,34 @@ it("keeps event names and multiline data together across split CRLF delimiters",
   await readSse(new Response(body), event => events.push(event));
   expect(events).toEqual([{ event: "image_status", data: "first\nsecond" }, { event: "message", data: "next" }]);
 });
+
+it("explains a dropped response body without exposing the browser's transport error", async () => {
+  const body = new ReadableStream({ start(controller) { controller.error(new TypeError("terminated")); } });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body)));
+  await expect(api.getConversation("chat")).rejects.toMatchObject({
+    name: "ApiError", status: 0,
+    message: "Cloudless isn't responding right now. Give it a moment and try again.",
+  });
+});
+
+it("explains malformed JSON without displaying raw parser errors", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response('<html>Bad gateway</html>')));
+  await expect(api.getConversation("chat")).rejects.toMatchObject({
+    name: "ApiError", status: 200,
+    message: "Cloudless sent an unreadable response. Please try again.",
+  });
+});
+
+it("preserves cancellation while reading a successful response body", async () => {
+  const error = new DOMException("The operation was aborted.", "AbortError");
+  const body = new ReadableStream({ start(controller) { controller.error(error); } });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body)));
+  await expect(api.getConversation("chat")).rejects.toBe(error);
+});
+
+it("preserves cancellation while reading an error response body", async () => {
+  const error = new DOMException("The operation was aborted.", "AbortError");
+  const body = new ReadableStream({ start(controller) { controller.error(error); } });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status: 500 })));
+  await expect(api.getConversation("chat")).rejects.toBe(error);
+});

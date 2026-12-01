@@ -296,6 +296,9 @@ export class CloudlessDatabase {
 
     this.sqlite = new SQLite(dbPath);
     try {
+      // SQLite lower() folds ASCII only; use the same Unicode casing as the JSON store.
+      this.sqlite.function("cloudless_lower", { deterministic: true },
+        (value) => typeof value === "string" ? value.toLowerCase() : null);
       this.sqlite.exec(`
         PRAGMA busy_timeout = 5000;
         PRAGMA foreign_keys = ON;
@@ -514,8 +517,8 @@ export class CloudlessDatabase {
         .all().map(fromConversationRow);
       if (!query) return all();
       // Substring matches keep mid-word and CJK searches working; ranked FTS hits come first.
-      const substring = this.sqlite.prepare(`${conversationSelect} WHERE instr(lower(c.title), ?) > 0 OR EXISTS (
-          SELECT 1 FROM messages m WHERE m.conversationId = c.id AND instr(lower(m.content), ?) > 0
+      const substring = this.sqlite.prepare(`${conversationSelect} WHERE instr(cloudless_lower(c.title), ?) > 0 OR EXISTS (
+          SELECT 1 FROM messages m WHERE m.conversationId = c.id AND instr(cloudless_lower(m.content), ?) > 0
         ) ORDER BY c.pinned DESC, c.updatedAt DESC, c.rowid DESC`).all(query, query).map(fromConversationRow);
       const ranked = this.rankedConversationIds(query);
       if (!ranked?.length) return substring;
@@ -829,7 +832,7 @@ export class CloudlessDatabase {
           m.createdAt AS createdAt, m.content AS content, c.title AS title
         FROM messages m JOIN conversations c ON c.id = m.conversationId
         WHERE m.role IN ('user', 'assistant') AND m.aborted = 0 AND length(trim(m.content)) > 0
-          AND (? IS NULL OR m.conversationId <> ?) AND (instr(lower(m.content), ?) > 0 OR instr(lower(c.title), ?) > 0)
+          AND (? IS NULL OR m.conversationId <> ?) AND (instr(cloudless_lower(m.content), ?) > 0 OR instr(cloudless_lower(c.title), ?) > 0)
         ORDER BY m.createdAt DESC LIMIT ?`).all(exclude, exclude, needle, needle, limit) as Row[];
       return rows.map((row) => toHit(row, [needle]));
     }

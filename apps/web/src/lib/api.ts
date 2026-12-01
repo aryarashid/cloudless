@@ -113,7 +113,8 @@ async function readErrorMessage(response: Response): Promise<string> {
         if (text.length < 200 && !text.trimStart().startsWith("<")) return text;
       }
     }
-  } catch {
+  } catch (error) {
+    if (isAbort(error)) throw error;
     // Fall through to the generic message.
   }
   return response.status >= 500
@@ -150,8 +151,18 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     signal: options.signal,
   });
   if (response.status === 204) return undefined as T;
-  const text = await response.text();
-  return (text ? JSON.parse(text) : undefined) as T;
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    throw new ApiError(UNREACHABLE_MESSAGE, 0);
+  }
+  try {
+    return (text ? JSON.parse(text) : undefined) as T;
+  } catch {
+    throw new ApiError("Cloudless sent an unreadable response. Please try again.", response.status);
+  }
 }
 
 const id = (value: string) => encodeURIComponent(value);

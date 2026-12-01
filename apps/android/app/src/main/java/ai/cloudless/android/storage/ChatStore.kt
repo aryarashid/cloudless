@@ -79,7 +79,16 @@ class ChatStore(private val baseDir: File) {
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        }.getOrElse {
+            // An unreadable file would be overwritten by the next save. Keep it so history can be recovered.
+            preserveCorruptFile(conversationsFile)
+            emptyList()
+        }
+    }
+
+    private fun preserveCorruptFile(file: File) {
+        val backup = File(baseDir, "${file.nameWithoutExtension}.corrupt-${System.currentTimeMillis()}.json")
+        if (!file.renameTo(backup)) runCatching { file.copyTo(backup, overwrite = false) }
     }
 
     fun saveConversations(conversations: List<Conversation>) {
