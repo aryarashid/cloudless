@@ -56,6 +56,28 @@ function must(source: string): ChartSpec {
   return spec;
 }
 
+describe("fractional chart values", () => {
+  it.each([
+    [".5", 0.5],
+    ["-.25", -0.25],
+    ["−.75%", -0.75],
+    ["$.5M", 500_000],
+    [".5e-3", 0.0005],
+  ])("preserves the decimal and sign in %s", (input, expected) => {
+    expect(toNumber(input)).toBe(expected);
+    const spec = must(JSON.stringify({ type: "bar", labels: ["A"], values: [input] }));
+    expect(spec.series[0]?.values).toEqual([expected]);
+  });
+
+  it("treats overflowing magnitudes as missing values", () => {
+    expect(toNumber("1e308M")).toBeNull();
+    const spec = must('{"type":"bar","labels":["A","B"],"values":["1e308M",2]}');
+    expect(spec.series[0]?.values).toEqual([null, 2]);
+    const layout = layoutCartesian(spec, 400, 240);
+    expect(layout.ticks.every(tick => Number.isFinite(tick.y))).toBe(true);
+  });
+});
+
 describe("parseChartSpec: well-formed charts", () => {
   it("reads a line chart as written", () => {
     expect(must(LINE)).toEqual({

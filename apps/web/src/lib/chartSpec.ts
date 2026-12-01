@@ -268,13 +268,14 @@ export function toNumber(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (typeof value !== "string") return null;
   const text = value.replace(/[−–]/g, "-").replace(/(\d)[,_   ](?=\d{3}\b)/g, "$1");
-  const match = /(-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)\s*(bn|[kmbt])?\b/i.exec(text);
+  const match = /(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)\s*(bn|[kmbt])?\b/i.exec(text);
   if (!match?.[1]) return null;
   const number = Number(match[1]);
   if (!Number.isFinite(number)) return null;
   const scale = match[2] ? MAGNITUDE[match[2].toLowerCase()] : undefined;
   // "5 months" is five, not five million: a magnitude letter only counts when it ends the word.
-  return scale && new RegExp(`${match[2]}(?![a-z])`, "i").test(text.slice(match.index)) ? number * scale : number;
+  const scaled = scale && new RegExp(`${match[2]}(?![a-z])`, "i").test(text.slice(match.index)) ? number * scale : number;
+  return Number.isFinite(scaled) ? scaled : null;
 }
 
 function text(value: unknown, limit = 160): string {
