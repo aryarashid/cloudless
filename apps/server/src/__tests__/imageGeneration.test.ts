@@ -293,6 +293,39 @@ describe("ImageRuntime cancellation and holds (v2.2.2)", () => {
     expect(admissions).toBe(2);
   });
 
+  it("Stop releases a caller that is waiting out a download someone else stopped", async () => {
+    const model = IMAGE_MODEL_CATALOG.find((entry) => entry.id !== "sd-turbo")!;
+    let admissions = 0;
+    let releaseFirst: (value: { ok: boolean; freedBytes: number }) => void = () => {};
+    const { storage } = fakeStorage();
+    (storage as unknown as { ensureSpaceForDownload: unknown }).ensureSpaceForDownload = () => {
+      admissions += 1;
+      return new Promise((resolve) => { releaseFirst = resolve; });
+    };
+    const runtime = new ImageRuntime(paths, hardware(32), { storageManager: storage });
+    await runtime.initialize();
+
+    const firstStop = new AbortController();
+    const first = runtime.ensureImageModel(model.id, undefined, firstStop.signal).catch((error: Error) => error.name);
+    await waitFor(async () => admissions === 1);
+    firstStop.abort();
+    expect(await first).toBe("AbortError");
+
+    // The stopped transfer has not wound down yet. The second caller waits for it, then stops.
+    const secondStop = new AbortController();
+    let secondOutcome = "pending";
+    void runtime.ensureImageModel(model.id, undefined, secondStop.signal).then(
+      () => { secondOutcome = "resolved"; },
+      (error: Error) => { secondOutcome = error.name; },
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    secondStop.abort();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(secondOutcome).toBe("AbortError");
+    expect(admissions).toBe(1);
+    releaseFirst({ ok: false, freedBytes: 0 });
+  });
+
   it("holds a finished image against cleanup until its message is saved", async () => {
     const runtime = new ImageRuntime(paths, hardware(32));
     const image = await runtime.generateImage({ prompt: "a fox", modelId: "sd-turbo" });

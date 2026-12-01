@@ -1476,7 +1476,9 @@ function assertCommandAllowed(command: string): void {
   // A blocked word that is not in command position is let through to the approval prompt only
   // when every part of the command is a plain reader. Anything else keeps the old refusal.
   if (!blocked && BLOCKED_WORDS.some((pattern) => pattern.test(command))) {
-    blocked = !splitUnquotedSegments(command).every(isInertSegment);
+    // A substitution runs its own command list, even inside double quotes, so a reader that
+    // contains one is no longer inert. The segment split does not look inside them.
+    blocked = /\$\(|`|[<>]\(/.test(command) || !splitUnquotedSegments(command).every(isInertSegment);
   }
   if (blocked) throw new Error("That command is blocked for safety.");
 }

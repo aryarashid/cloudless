@@ -197,6 +197,8 @@ describe("command gate (v2.2.2)", () => {
       "systemctl reboot", "launchctl reboot", "setsid reboot", "caffeinate -i shutdown -h now", "find . -exec sudo rm {} \\;",
       "ssh host sudo reboot", "echo 'sudo reboot' | sh", "python3 -c \"os.system('shutdown -h now')\"", "function f { reboot; }; f",
       "GIT_PAGER=reboot git log", "git -c core.pager=reboot log", "rg --pre sudo x", "echo $(sudo ls)", "cat x | xargs reboot",
+      'echo "$(echo harmless; reboot)"', 'echo "$(echo ok; sudo ls)"', 'echo "`echo ok; shutdown -h now`"', "cat <(echo ok; reboot)",
+      "echo $(echo ok; echo $(reboot))", "grep reboot notes.md; echo ${X:-$(reboot)}",
       "npm run halt-check --script-shell=sudo", "grep -r shutdown . && $SHELL -c reboot", "awk 'BEGIN { system(\"reboot\") }'",
     ]) {
       const result = await gate(command);

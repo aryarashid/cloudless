@@ -881,7 +881,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     if (download?.controller.signal.aborted) {
       // The last waiter stopped this transfer and it is still winding down. Joining it would
       // hand this caller a "Download stopped" it never asked for, so wait it out and start over.
-      await download.promise.catch(() => undefined);
+      await waitUnlessAborted(download.promise.catch(() => undefined), signal);
       if (signal?.aborted) throw abortError();
       return this.ensureImageModel(modelId, onProgress, signal);
     }
