@@ -372,7 +372,15 @@ internal fun timelineScrollFor(isNewLastMessage: Boolean, followingEnd: Boolean,
 }
 
 /** An offset past the end of any message. The list stops at its end, so this shows the newest text. */
-private const val PAST_MESSAGE_END = 1_000_000
+internal const val PAST_MESSAGE_END = 1_000_000
+
+/**
+ * How far into a newly shown last message the list scrolls. A reply is read from its top.
+ * A question is shown to its end, where "No reply was saved." sits, so a question taller
+ * than the list does not leave that line out of view.
+ */
+internal fun lastMessageScrollOffset(role: MessageRole): Int =
+    if (role == MessageRole.USER) PAST_MESSAGE_END else 0
 
 @Composable
 private fun ConversationTimeline(
@@ -403,7 +411,7 @@ private fun ConversationTimeline(
         when (timelineScrollFor(isNewLastMessage, followEnd, dragged.value)) {
             TimelineScroll.SHOW_LAST_MESSAGE -> {
                 followEnd = true
-                listState.animateScrollToItem(conversation.messages.lastIndex)
+                listState.animateScrollToItem(conversation.messages.lastIndex, lastMessageScrollOffset(lastMessage.role))
             }
             TimelineScroll.FOLLOW_END -> listState.scrollToItem(conversation.messages.lastIndex, PAST_MESSAGE_END)
             TimelineScroll.STAY -> Unit
@@ -443,7 +451,8 @@ private fun MessageRow(
     var showThinking by remember(message.id) { mutableStateOf(false) }
 
     if (message.role == MessageRole.USER) {
-        // The line is part of the question's row, so opening the chat scrolls it into view too.
+        // The line is part of the question's row, and opening the chat scrolls to the end of that row,
+        // so the line is in view even under a question taller than the list.
         Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(

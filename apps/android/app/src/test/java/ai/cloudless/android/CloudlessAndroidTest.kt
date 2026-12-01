@@ -22,6 +22,7 @@ import ai.cloudless.android.models.ThinkParser
 import ai.cloudless.android.storage.ChatStore
 import ai.cloudless.android.ui.DaylightPalette
 import ai.cloudless.android.ui.LegendEntry
+import ai.cloudless.android.ui.PAST_MESSAGE_END
 import ai.cloudless.android.ui.TwilightPalette
 import ai.cloudless.android.ui.axisLabelStarts
 import ai.cloudless.android.ui.axisLabelStep
@@ -33,6 +34,7 @@ import ai.cloudless.android.ui.timelineScrollFor
 import ai.cloudless.android.ui.usesDarkAppearance
 import androidx.compose.ui.graphics.Color
 import ai.cloudless.android.ui.computeDonutSlices
+import ai.cloudless.android.ui.lastMessageScrollOffset
 import ai.cloudless.android.ui.offersTryAgain
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -578,6 +580,14 @@ class CloudlessAndroidTest {
         assertEquals(TimelineScroll.STAY, timelineScrollFor(isNewLastMessage = false, followingEnd = false, userDragging = false))
         assertEquals(TimelineScroll.STAY, timelineScrollFor(isNewLastMessage = false, followingEnd = false, userDragging = true))
         assertEquals(TimelineScroll.STAY, timelineScrollFor(isNewLastMessage = false, followingEnd = true, userDragging = true))
+    }
+
+    @Test
+    fun chatEndingWithAQuestionOpensAtTheEndOfThatQuestion() {
+        // "No reply was saved." sits under the question, so a pasted question taller than the list must not hide it.
+        assertEquals(PAST_MESSAGE_END, lastMessageScrollOffset(MessageRole.USER))
+        // A reply is still read from its top.
+        assertEquals(0, lastMessageScrollOffset(MessageRole.ASSISTANT))
     }
 
     @Test
