@@ -83,6 +83,7 @@ it("tells a folder it could not read from one whose changes it cannot list", () 
   expect(unread).toContain("The folder has moved.");
   expect(unread).toContain("Try again");
   expect(unread).not.toContain("Nothing has changed");
+  expect(unread).not.toMatch(/0 changed|>main</);
 
   // The folder was read, its changes were not.
   const failed = text(folderChanges({ gitFailed: true }));

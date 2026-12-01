@@ -442,6 +442,8 @@ export function DiffTab({
     (file) => !folderChanges.some((change) => change.path === file.path),
   );
 
+  // What the header names. After a failed read, the branch and count from before are not current.
+  const current = workspace.error ? null : workspace.git;
   // Nothing to show yet: the first read, or another try after one that failed.
   const waiting = !workspace.git && (workspace.loading || !(workspace.error || workspace.gitFailed));
 
@@ -463,15 +465,13 @@ export function DiffTab({
           </p>
         ) : (
           <p className="flex min-w-0 flex-1 items-center gap-1.5 text-muted-foreground text-xs">
-            {workspace.git?.branch && (
+            {current?.branch && (
               <>
                 <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="min-w-0 truncate font-mono text-foreground">{workspace.git.branch}</span>
+                <span className="min-w-0 truncate font-mono text-foreground">{current.branch}</span>
               </>
             )}
-            {workspace.git?.isGitRepo && (
-              <span className="shrink-0">{workspace.git.changedFiles.length} changed</span>
-            )}
+            {current?.isGitRepo && <span className="shrink-0">{current.changedFiles.length} changed</span>}
           </p>
         )}
         {artifact && hasFolder && (
