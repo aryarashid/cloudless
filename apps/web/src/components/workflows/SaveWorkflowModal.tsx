@@ -18,6 +18,11 @@ import { checkWorkflow, suggestWorkflow } from "~/lib/workflows";
 
 import { WorkflowFields } from "./WorkflowFields";
 
+/** The toast after saving: what was saved, and how to use it. */
+export function workflowSavedToast(name: string): { title: string; detail: string } {
+  return { title: `Saved “${name}”`, detail: `Say “${name}” in any chat to use it.` };
+}
+
 /**
  * Saves what a conversation did as a workflow to use again. It opens already filled in from what
  * the person asked for in that conversation, so most of the time it only needs a glance and Save.
@@ -63,9 +68,10 @@ export function SaveWorkflowModal({
       .createWorkflow(checked.draft)
       .then(() => {
         onOpenChange(false);
-        showToast(`Saved “${checked.draft.name}”`, {
+        const toast = workflowSavedToast(checked.draft.name);
+        showToast(toast.title, {
           tone: "success",
-          detail: "You'll find it under Workflows in Settings.",
+          detail: toast.detail,
           action: onSaved ? { label: "Show", onAction: onSaved } : undefined,
         });
       })

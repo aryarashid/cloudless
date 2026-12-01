@@ -911,7 +911,54 @@ function ThemePreview({ theme }: { theme: ThemePreference }) {
   );
 }
 
-function AppearanceTab({
+export function AppearanceTab({
+  settings,
+  onUpdate,
+}: {
+  settings: AppSettings;
+  onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
+}) {
+  return (
+    <div className="space-y-7">
+      <section>
+        <SectionHeading title="Theme" />
+        <div aria-label="Theme" className="grid grid-cols-3 gap-2.5" role="radiogroup">
+          {THEMES.map((theme) => {
+            const active = settings.theme === theme.id;
+            return (
+              <button
+                aria-checked={active}
+                className={cn(
+                  "rounded-xl border bg-card p-2 text-left outline-none transition-[border-color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+                  active ? "border-primary ring-1 ring-primary" : "hover:border-input",
+                )}
+                key={theme.id}
+                onClick={() => void onUpdate({ theme: theme.id })}
+                role="radio"
+                type="button"
+              >
+                <ThemePreview theme={theme.id} />
+                <span className="mt-2 flex items-center gap-1.5 px-0.5 text-foreground text-sm">
+                  <theme.icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                  <span className="flex-1 font-medium">{theme.label}</span>
+                  {active && <CheckIcon aria-hidden="true" className="size-3.5 text-primary" strokeWidth={2.5} />}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+// ───────────────────────────────── Memory tab ─────────────────────────────────
+
+/**
+ * What Cloudless should always know about the person, in their own words. It sits with memory:
+ * both are things every new reply is told.
+ */
+function CustomInstructions({
   settings,
   onUpdate,
 }: {
@@ -969,73 +1016,58 @@ function AppearanceTab({
   }, [draft]);
 
   return (
-    <div className="space-y-7">
-      <section>
-        <SectionHeading title="Theme" />
-        <div aria-label="Theme" className="grid grid-cols-3 gap-2.5" role="radiogroup">
-          {THEMES.map((theme) => {
-            const active = settings.theme === theme.id;
-            return (
-              <button
-                aria-checked={active}
-                className={cn(
-                  "rounded-xl border bg-card p-2 text-left outline-none transition-[border-color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
-                  active ? "border-primary ring-1 ring-primary" : "hover:border-input",
-                )}
-                key={theme.id}
-                onClick={() => void onUpdate({ theme: theme.id })}
-                role="radio"
-                type="button"
-              >
-                <ThemePreview theme={theme.id} />
-                <span className="mt-2 flex items-center gap-1.5 px-0.5 text-foreground text-sm">
-                  <theme.icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-                  <span className="flex-1 font-medium">{theme.label}</span>
-                  {active && <CheckIcon aria-hidden="true" className="size-3.5 text-primary" strokeWidth={2.5} />}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      <section>
-        <div className="flex items-start justify-between gap-3">
-          <SectionHeading
-            description="Optional. Tell Cloudless about yourself or how you'd like it to answer. It applies to every new reply."
-            title="Custom instructions"
-          />
-          {/* Always laid out, so the heading never shifts. The line after it is what is read aloud. */}
-          <span
-            aria-hidden="true"
-            className={cn(
-              "mt-0.5 flex shrink-0 items-center gap-1 text-success-foreground text-xs transition-opacity duration-200",
-              saved ? "opacity-100" : "opacity-0",
-            )}
-          >
-            <CheckIcon aria-hidden="true" className="size-3" strokeWidth={2.5} />
-            Saved
-          </span>
-          <span aria-live="polite" className="sr-only">
-            {saved ? "Custom instructions saved" : ""}
-          </span>
-        </div>
-        <textarea
-          aria-label="Custom instructions"
-          className="scroll-quiet block min-h-32 w-full resize-y rounded-xl border bg-card px-3.5 py-3 text-foreground text-sm leading-relaxed outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-placeholder focus:border-ring focus:ring-[3px] focus:ring-ring/20"
-          maxLength={4000}
-          onBlur={() => {
-            focused.current = false;
-            void save(draft);
-          }}
-          onChange={(event) => setDraft(event.target.value)}
-          onFocus={() => {
-            focused.current = true;
-          }}
-          placeholder="For example: I'm a nurse studying for a pharmacology exam. Keep answers short and use everyday words."
-          value={draft}
+    <section>
+      <div className="flex items-start justify-between gap-3">
+        <SectionHeading
+          description="Optional. Tell Cloudless about yourself or how you'd like it to answer. It applies to every new reply."
+          title="Custom instructions"
         />
-      </section>
+        {/* Always laid out, so the heading never shifts. The line after it is what is read aloud. */}
+        <span
+          aria-hidden="true"
+          className={cn(
+            "mt-0.5 flex shrink-0 items-center gap-1 text-success-foreground text-xs transition-opacity duration-200",
+            saved ? "opacity-100" : "opacity-0",
+          )}
+        >
+          <CheckIcon aria-hidden="true" className="size-3" strokeWidth={2.5} />
+          Saved
+        </span>
+        <span aria-live="polite" className="sr-only">
+          {saved ? "Custom instructions saved" : ""}
+        </span>
+      </div>
+      <textarea
+        aria-label="Custom instructions"
+        className="scroll-quiet block min-h-32 w-full resize-y rounded-xl border bg-card px-3.5 py-3 text-foreground text-sm leading-relaxed outline-none transition-[border-color,box-shadow] duration-150 placeholder:text-placeholder focus:border-ring focus:ring-[3px] focus:ring-ring/20"
+        maxLength={4000}
+        onBlur={() => {
+          focused.current = false;
+          void save(draft);
+        }}
+        onChange={(event) => setDraft(event.target.value)}
+        onFocus={() => {
+          focused.current = true;
+        }}
+        placeholder="For example: I'm a nurse studying for a pharmacology exam. Keep answers short and use everyday words."
+        value={draft}
+      />
+    </section>
+  );
+}
+
+/** Custom instructions first, then what Cloudless has remembered from chats. */
+export function MemoryTab({
+  settings,
+  onUpdate,
+}: {
+  settings: AppSettings;
+  onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
+}) {
+  return (
+    <div className="space-y-7">
+      <CustomInstructions onUpdate={onUpdate} settings={settings} />
+      <MemorySection onUpdate={onUpdate} settings={settings} />
     </div>
   );
 }
@@ -1564,7 +1596,7 @@ export function SettingsModal({
                   </Tabs.Panel>
                   {/* Read from the server each time they are opened, so they show what a chat just changed. */}
                   <Tabs.Panel className="outline-none" value="memory">
-                    <MemorySection onUpdate={onUpdateSettings} settings={settings} />
+                    <MemoryTab onUpdate={onUpdateSettings} settings={settings} />
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="workflows">
                     <WorkflowsSection />

@@ -1,11 +1,13 @@
-import type { AccelerationInfo } from "@cloudless/shared";
+import type { AccelerationInfo, AppSettings } from "@cloudless/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 
 import { EmptyState, STARTERS } from "../../components/chat/ChatView";
 import { languageName } from "../../components/chat/code";
+import { AppearanceTab, MemoryTab } from "../../components/settings/SettingsModal";
 import { footerLine } from "../../components/sidebar/Sidebar";
+import { workflowSavedToast } from "../../components/workflows/SaveWorkflowModal";
 
 const JARGON = /workbench|cloudless-chart|subagent|swarm|tool call|inference|llama\.cpp|gguf|\bmlx\b/i;
 
@@ -29,6 +31,24 @@ it("starts from prompts a person would type themselves", () => {
 
 it("labels a block of changes in words", () => {
   expect(languageName("diff")).toBe("Changes");
+});
+
+it("keeps custom instructions with memory, not with the theme", () => {
+  const settings = { theme: "system", systemPrompt: "Keep it short." } as unknown as AppSettings;
+  const onUpdate = () => undefined;
+  const look = renderToStaticMarkup(createElement(AppearanceTab, { settings, onUpdate }));
+  expect(look).toContain("Theme");
+  expect(look).not.toContain("Custom instructions");
+  const memory = renderToStaticMarkup(createElement(MemoryTab, { settings, onUpdate }));
+  expect(memory).toContain("Custom instructions");
+  expect(memory).toContain("Keep it short.");
+});
+
+it("says how to use a saved workflow rather than where it is filed", () => {
+  expect(workflowSavedToast("Weekly report")).toEqual({
+    title: "Saved “Weekly report”",
+    detail: "Say “Weekly report” in any chat to use it.",
+  });
 });
 
 it("says where the work runs in the sidebar, without naming engines", () => {
