@@ -21,6 +21,8 @@ import ai.cloudless.android.storage.ChatStore
 import ai.cloudless.android.ui.DaylightPalette
 import ai.cloudless.android.ui.LegendEntry
 import ai.cloudless.android.ui.TwilightPalette
+import ai.cloudless.android.ui.axisLabelStarts
+import ai.cloudless.android.ui.axisLabelStep
 import ai.cloudless.android.ui.chartLegendEntries
 import ai.cloudless.android.ui.ReplyActions
 import ai.cloudless.android.ui.TimelineScroll
@@ -578,6 +580,35 @@ class CloudlessAndroidTest {
         assertEquals(listOf(LegendEntry("Spend", 0), LegendEntry("Plan", 1)), chartLegendEntries(bar))
         assertEquals(listOf(LegendEntry("Spend", 0)), chartLegendEntries(donut.copy(labels = emptyList())))
         assertTrue(chartLegendEntries(donut.copy(type = "kpi")).isEmpty())
+    }
+
+    @Test
+    fun axisLabelsSitUnderTheirPointsAndThinOutBeforeTheyTouch() {
+        // Four short labels under four groups of bars in a 400 px row. All are shown, each centred on its group.
+        val shortWidths = List(4) { 40 }
+        val shortStarts = axisLabelStarts(shortWidths, List(4) { (it + 0.5f) * 100f }, rowWidth = 400)
+        assertEquals(listOf(30, 130, 230, 330), shortStarts)
+        assertEquals(1, axisLabelStep(shortWidths, shortStarts, gap = 12))
+
+        // Twelve month names cannot sit side by side in 900 px, so every second one is shown.
+        val monthWidths = listOf(90, 100, 70, 60, 50, 60, 55, 85, 130, 100, 125, 125)
+        val monthStarts = axisLabelStarts(monthWidths, List(12) { (it + 0.5f) * 75f }, rowWidth = 900)
+        assertTrue(monthStarts[0] + monthWidths[0] > monthStarts[1])
+        val step = axisLabelStep(monthWidths, monthStarts, gap = 12)
+        assertEquals(2, step)
+        monthWidths.indices.filter { it % step == 0 }.zipWithNext().forEach { (a, b) ->
+            assertTrue("labels $a and $b touch", monthStarts[a] + monthWidths[a] + 12 <= monthStarts[b])
+        }
+
+        // On a line chart the first and last labels belong to the edges, and stay inside the row.
+        assertEquals(listOf(0, 170, 340), axisLabelStarts(listOf(60, 60, 60), listOf(0f, 200f, 400f), rowWidth = 400))
+        // A label wider than the row starts at its left edge.
+        assertEquals(listOf(0), axisLabelStarts(listOf(500), listOf(200f), rowWidth = 400))
+
+        // When nothing fits, only the first label is shown.
+        assertEquals(3, axisLabelStep(listOf(500, 500, 500), listOf(0, 0, 0), gap = 12))
+        assertEquals(1, axisLabelStep(listOf(50), listOf(0), gap = 12))
+        assertEquals(1, axisLabelStep(emptyList(), emptyList(), gap = 12))
     }
 
     @Test

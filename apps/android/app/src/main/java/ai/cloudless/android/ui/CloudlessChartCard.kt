@@ -4,20 +4,23 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,12 +36,18 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ai.cloudless.android.models.CloudlessChartSpec
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun CloudlessChartCard(spec: CloudlessChartSpec) {
@@ -239,11 +248,7 @@ private fun LineCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.u
             }
         }
         if (spec.labels.isNotEmpty()) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                spec.labels.forEach { label ->
-                    Text(label, fontSize = 11.sp, color = palette.inkMuted)
-                }
-            }
+            AxisLabels(spec.labels) { index -> index.toFloat() / (count - 1).toFloat() }
         }
     }
 }
@@ -293,10 +298,52 @@ private fun BarCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.ui
             }
         }
         if (spec.labels.isNotEmpty()) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-                spec.labels.forEach { label ->
-                    Text(label, fontSize = 11.sp, color = palette.inkMuted)
-                }
+            AxisLabels(spec.labels) { index -> (index + 0.5f) / groups }
+        }
+    }
+}
+
+/** Where each axis label starts when it is centred on its point and kept inside the row. */
+internal fun axisLabelStarts(widths: List<Int>, centres: List<Float>, rowWidth: Int): List<Int> =
+    widths.indices.map { index ->
+        (centres[index] - widths[index] / 2f).roundToInt().coerceIn(0, (rowWidth - widths[index]).coerceAtLeast(0))
+    }
+
+/**
+ * How many labels to step over so the ones shown stay [gap] apart: 1 shows every label, 2 every
+ * second one. Twelve month names on a narrow phone thin out instead of running together.
+ */
+internal fun axisLabelStep(widths: List<Int>, starts: List<Int>, gap: Int): Int {
+    for (step in 1 until widths.size) {
+        val shown = widths.indices.filter { it % step == 0 }
+        if (shown.zipWithNext().all { (a, b) -> starts[a] + widths[a] + gap <= starts[b] }) return step
+    }
+    return widths.size.coerceAtLeast(1)
+}
+
+/**
+ * The labels under a line or bar chart. [centreFraction] says where along the width a label's
+ * point or group of bars sits, so each label is drawn right under it.
+ */
+@Composable
+private fun AxisLabels(labels: List<String>, centreFraction: (Int) -> Float) {
+    val palette = LocalCloudlessPalette.current
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            labels.forEach { label ->
+                Text(label, fontSize = 11.sp, color = palette.inkMuted, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    ) { measurables, constraints ->
+        val rowWidth = constraints.maxWidth
+        val placeables = measurables.map { it.measure(Constraints(maxWidth = rowWidth)) }
+        val widths = placeables.map { it.width }
+        val starts = axisLabelStarts(widths, widths.indices.map { rowWidth * centreFraction(it) }, rowWidth)
+        val step = axisLabelStep(widths, starts, gap = 6.dp.roundToPx())
+        layout(rowWidth, placeables.maxOfOrNull { it.height } ?: 0) {
+            placeables.forEachIndexed { index, placeable ->
+                if (index % step == 0) placeable.place(starts[index], 0)
             }
         }
     }
@@ -373,21 +420,55 @@ private fun DonutCanvas(spec: CloudlessChartSpec, colors: List<androidx.compose.
 @Composable
 private fun ChartTable(spec: CloudlessChartSpec) {
     val palette = LocalCloudlessPalette.current
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text("Item", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary, modifier = Modifier.weight(1f))
-            spec.series.forEach { s ->
-                Text(s.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
-                Spacer(Modifier.width(12.dp))
-            }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val cellStyle = LocalTextStyle.current.copy(fontSize = 12.sp)
+    val headerStyle = cellStyle.copy(fontWeight = FontWeight.SemiBold)
+    // Each column is as wide as its widest text, so every value sits right under its heading.
+    val columnWidths = remember(spec, density, cellStyle) {
+        spec.series.map { s ->
+            val heading = measurer.measure(s.name, headerStyle, maxLines = 1).size.width
+            val widestValue = spec.labels.indices.maxOfOrNull { measurer.measure(s.tableValue(it), cellStyle, maxLines = 1).size.width } ?: 0
+            with(density) { max(heading, widestValue).toDp() + 1.dp }.coerceIn(36.dp, 132.dp)
         }
-        HorizontalDivider(color = palette.hairline)
-        spec.labels.forEachIndexed { idx, label ->
-            Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                Text(label, fontSize = 12.sp, color = palette.inkPrimary, modifier = Modifier.weight(1f))
-                spec.series.forEach { s ->
-                    Text(s.tableValue(idx), fontSize = 12.sp, color = palette.inkPrimary)
-                    Spacer(Modifier.width(12.dp))
+    }
+    BoxWithConstraints {
+        // The names keep room to be read. With many series the table scrolls sideways instead.
+        val valuesWidth = columnWidths.fold(0.dp) { sum, width -> sum + width + 12.dp }
+        val tableWidth = (96.dp + valuesWidth).coerceAtLeast(maxWidth)
+        Column(
+            modifier = Modifier.horizontalScroll(rememberScrollState()).width(tableWidth),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text("Item", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary, modifier = Modifier.weight(1f))
+                spec.series.forEachIndexed { column, s ->
+                    Text(
+                        s.name,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.inkSecondary,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 12.dp).width(columnWidths[column])
+                    )
+                }
+            }
+            HorizontalDivider(color = palette.hairline)
+            spec.labels.forEachIndexed { idx, label ->
+                Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Text(label, fontSize = 12.sp, color = palette.inkPrimary, modifier = Modifier.weight(1f))
+                    spec.series.forEachIndexed { column, s ->
+                        Text(
+                            s.tableValue(idx),
+                            fontSize = 12.sp,
+                            color = palette.inkPrimary,
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                            modifier = Modifier.padding(start = 12.dp).width(columnWidths[column])
+                        )
+                    }
                 }
             }
         }
