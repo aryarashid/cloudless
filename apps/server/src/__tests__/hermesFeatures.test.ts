@@ -294,7 +294,7 @@ describe("pruneOldToolResults", () => {
     const out = pruneOldToolResults(messages);
     expect(out.messages).toHaveLength(messages.length);
     expect(out.pruned).toBe(2);
-    expect(out.messages[3]?.content).toBe(`[Earlier workspace_read_file output pruned — ${"1:".length + 2_000} chars]`);
+    expect(out.messages[3]?.content).toBe(`[Earlier workspace_read_file output pruned, ${"1:".length + 2_000} chars]`);
     expect(out.messages[5]?.content).toMatch(/^\[Earlier workspace_read_file output pruned/);
     expect(out.messages[7]?.content).toBe(messages[7]?.content);
     expect(out.messages[9]?.content).toBe(messages[9]?.content);
@@ -315,8 +315,8 @@ function history(n: number, size = 1_400) {
 }
 
 describe("compaction", () => {
-  it("uses the five-section summarizer template and keeps the plan in the transcript", async () => {
-    for (const heading of ["## Goal", "## Decisions & Preferences", "## Completed Steps & Files", "## Open Issues", "## Next Step"]) {
+  it("uses the structured summarizer template and keeps the plan in the transcript", async () => {
+    for (const heading of ["## Goal", "## Constraints and preferences", "## Done", "## In progress", "## Files", "## Decisions", "## Next"]) {
       expect(SUMMARIZER_SYSTEM_PROMPT).toContain(heading);
     }
     expect(SUMMARIZER_SYSTEM_PROMPT).toContain("/api/images/");
@@ -565,7 +565,9 @@ describe("memory and workflow storage", () => {
     const { db, file } = openDb(kind);
     const chat = db.createConversation("m");
     const before = db.getConversation(chat.id)!.updatedAt;
-    expect(db.getPromptState(chat.id)).toEqual({ compaction: null, memorySnapshot: null, workflowSnapshot: null });
+    expect(db.getPromptState(chat.id)).toEqual({
+      compaction: null, memorySnapshot: null, workflowSnapshot: null, projectBrief: null, surfaceState: null,
+    });
     db.setCompaction(chat.id, { coveredKey: "a|b", coveredCount: 2, summary: "## Goal\n- x" });
     db.setPromptSnapshots(chat.id, { memorySnapshot: "", workflowSnapshot: "[Saved workflows]" });
     // Prompt state is server bookkeeping, so it must not reorder the chat list.
@@ -576,6 +578,7 @@ describe("memory and workflow storage", () => {
     try {
       expect(reopened.getPromptState(chat.id)).toEqual({
         compaction: { coveredKey: "a|b", coveredCount: 2, summary: "## Goal\n- x" }, memorySnapshot: "", workflowSnapshot: "[Saved workflows]",
+        projectBrief: null, surfaceState: null,
       });
       const conversation = reopened.getConversation(chat.id)!;
       expect(conversation.ignoreInstructionFile).toBe(true);
@@ -604,7 +607,9 @@ describe("memory and workflow storage", () => {
     try {
       expect(db.getConversation("c1")).toMatchObject({ title: "Old chat", ignoreInstructionFile: false, workspacePath: null });
       expect(db.listConversations("old").map((c) => c.id)).toEqual(["c1"]);
-      expect(db.getPromptState("c1")).toEqual({ compaction: null, memorySnapshot: null, workflowSnapshot: null });
+      expect(db.getPromptState("c1")).toEqual({
+        compaction: null, memorySnapshot: null, workflowSnapshot: null, projectBrief: null, surfaceState: null,
+      });
     } finally {
       db.close();
     }
@@ -991,10 +996,10 @@ describe("chat turn integration", () => {
       expect(second.slice(0, stableEnd)).toBe(first.slice(0, stableEnd));
       expect(toolNames(h.calls[0])).toEqual(expect.arrayContaining(["remember", "search_past_chats", "load_workflow", "update_plan", "ask_user"]));
 
-      // New memory is saved at once but this chat keeps its frozen snapshot.
+      // A memory change reaches existing chats on their next turn, not only new ones.
       await h.post("/api/memory", { category: "notes", content: "Works at a bakery" });
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hi again" }));
-      expect(systemOf(h.calls[2])).not.toContain("bakery");
+      expect(systemOf(h.calls[2])).toContain("- Works at a bakery");
       const fresh = await h.conversation();
       await readEvents(await h.post(`/api/conversations/${fresh}/messages`, { content: "Hi" }));
       expect(systemOf(h.calls[3])).toContain("- Works at a bakery");
@@ -1004,6 +1009,25 @@ describe("chat turn integration", () => {
       await readEvents(await h.post(`/api/conversations/${fresh}/messages`, { content: "Hi" }));
       expect(systemOf(h.calls[4])).not.toContain("bakery");
       expect(toolNames(h.calls[4])).not.toContain("remember");
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("stops sending a memory to an old chat once it is deleted in Settings", async () => {
+    const h = await startHarness(async () => result("ok"));
+    try {
+      const created = await h.post("/api/memory", { category: "notes", content: "Lives in Lisbon" });
+      const entry = await created.json() as { id: string };
+      const id = await h.conversation();
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hello" }));
+      expect(systemOf(h.calls[0])).toContain("- Lives in Lisbon");
+      expect(h.db.getPromptState(id)?.memorySnapshot).toContain("Lives in Lisbon");
+
+      expect(await (await h.send("DELETE", `/api/memory/${entry.id}`)).json()).toEqual({ ok: true });
+      expect(h.db.getPromptState(id)?.memorySnapshot).toBeNull();
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Where do I live?" }));
+      expect(systemOf(h.calls[1])).not.toContain("Lisbon");
     } finally {
       await h.close();
     }
@@ -1479,17 +1503,20 @@ describe("chat turn fixes", () => {
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hi" }));
       expect(systemOf(h.calls[1])).toContain("<user_memory_data>");
       expect(systemOf(h.calls[1])).toContain("- Grows tomatoes");
+      // A memory change is picked up on the next turn; a new workflow alone is not a memory change.
       await h.post("/api/memory", { category: "notes", content: "Keeps bees" });
       await h.post("/api/workflows", { name: "Garden log", instructions: "Write what grew." });
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hi" }));
-      expect(systemOf(h.calls[2])).not.toContain("bees");
+      expect(systemOf(h.calls[2])).toContain("- Keeps bees");
       expect(systemOf(h.calls[2])).toContain("- Garden log");
       expect(toolNames(h.calls[2])).toContain("load_workflow");
       expect(h.db.getPromptState(id)?.workflowSnapshot).toContain("- Garden log");
+      const snapshot = h.db.getPromptState(id)?.memorySnapshot;
+      expect(snapshot).toContain("- Keeps bees");
       // Storing only the new workflow index never disturbs the frozen memory snapshot.
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hi" }));
       expect(systemOf(h.calls[3])).toContain("- Grows tomatoes");
-      expect(systemOf(h.calls[3])).not.toContain("bees");
+      expect(h.db.getPromptState(id)?.memorySnapshot).toBe(snapshot);
     } finally {
       await h.close();
     }
@@ -1819,8 +1846,9 @@ describe("untrusted-input gates", () => {
       })),
       { role: "user" as const, content: `mid-6 ${"m".repeat(500)}` },
       { role: "assistant" as const, content: `mid-7 ${"m".repeat(500)}` },
-      { role: "user" as const, content: `tail-8 ${"t".repeat(1_600)}` },
-      { role: "assistant" as const, content: `tail-9 ${"t".repeat(1_600)}` },
+      // Sized so the last two exchanges fit the 30% recent tail: only mid-6 and mid-7 are new to summarize.
+      { role: "user" as const, content: `tail-8 ${"t".repeat(1_000)}` },
+      { role: "assistant" as const, content: `tail-9 ${"t".repeat(1_000)}` },
       { role: "user" as const, content: `tail-10 ${"t".repeat(1_600)}` },
     ];
     const fullMsgs = [{ role: "system" as const, content: "s".repeat(4_800) }, ...body];

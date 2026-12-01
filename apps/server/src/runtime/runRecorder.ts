@@ -1,0 +1,448 @@
+import type {
+  AgentSurface, ChatStreamEvent, CheckKind, CommandOutcome, MemoryEntry, PlanStep, RunCheck, RunFileChange, RunMemoryEvent,
+  RunRecord, RunStatus, RunToolEvent, SubagentUpdate,
+} from "@cloudless/shared";
+import { redactSecrets } from "./secretRedactor.js";
+
+/** Size limits that keep a stored run small. */
+export const RUN_LIMITS = Object.freeze({
+  tools: 80,
+  files: 100,
+  plan: 50,
+  subagents: 20,
+  memoryEvents: 50,
+  /** Labels, details, summaries, commands and errors. */
+  text: 200,
+  /** The end of a command's output. */
+  tail: 1_500,
+  path: 1_024,
+  preview: 240,
+  id: 200,
+});
+
+const RUN_STATUSES = new Set<RunStatus>(["running", "done", "paused", "stopped", "interrupted", "failed"]);
+const SURFACES = new Set<AgentSurface>(["chat", "make", "project"]);
+const CHECK_KINDS = new Set<CheckKind>(["test", "build", "lint", "typecheck", "other"]);
+const OUTCOMES = new Set<CommandOutcome>(["exit_ok", "exit_error", "timed_out", "stopped", "output_limit", "spawn_error"]);
+const PLAN_STATUSES = new Set<PlanStep["status"]>(["pending", "in_progress", "done", "skipped"]);
+const SUBAGENT_STATUSES = new Set<SubagentUpdate["status"]>(["running", "done", "error"]);
+const TIERS = new Set<SubagentUpdate["tier"]>(["fast", "balanced", "smart"]);
+const MEMORY_ACTIONS = new Set<RunMemoryEvent["action"]>(["add", "patch", "remove"]);
+const MEMORY_CATEGORIES = new Set<MemoryEntry["category"]>(["preferences", "notes"]);
+
+export function isRunStatus(value: unknown): value is RunStatus {
+  return typeof value === "string" && RUN_STATUSES.has(value as RunStatus);
+}
+
+export function isAgentSurface(value: unknown): value is AgentSurface {
+  return typeof value === "string" && SURFACES.has(value as AgentSurface);
+}
+
+type Loose = Record<string, unknown>;
+const isObject = (value: unknown): value is Loose => typeof value === "object" && value !== null && !Array.isArray(value);
+const finite = (value: unknown, fallback: number) => typeof value === "number" && Number.isFinite(value) ? value : fallback;
+const count = (value: unknown) => Math.max(0, Math.floor(finite(value, 0)));
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** Redacts first, then cuts, so a cut can never leave part of a credential behind. */
+function cleanText(value: unknown, max: number, redact: boolean): string {
+  if (typeof value !== "string") return "";
+  return clip(redact ? redactSecrets(value).text : value, max);
+}
+
+function optionalText(value: unknown, max: number, redact: boolean): string | undefined {
+  return typeof value === "string" ? cleanText(value, max, redact) : undefined;
+}
+
+/** Keeps the end of command output, where failures are. */
+function cleanTail(value: unknown, redact: boolean): string {
+  if (typeof value !== "string") return "";
+  const text = redact ? redactSecrets(value).text : value;
+  return text.length > RUN_LIMITS.tail ? `…${text.slice(-(RUN_LIMITS.tail - 1))}` : text;
+}
+
+function cleanTool(value: Loose, redact: boolean): RunToolEvent {
+  const tool: RunToolEvent = {
+    id: clip(String(value.id ?? ""), RUN_LIMITS.id),
+    name: clip(String(value.name ?? ""), 80),
+    label: cleanText(value.label, RUN_LIMITS.text, redact),
+    startedAt: finite(value.startedAt, 0),
+  };
+  const detail = optionalText(value.detail, RUN_LIMITS.text, redact);
+  if (detail !== undefined) tool.detail = detail;
+  if (typeof value.ok === "boolean") tool.ok = value.ok;
+  const summary = optionalText(value.summary, RUN_LIMITS.text, redact);
+  if (summary !== undefined) tool.summary = summary;
+  if (typeof value.endedAt === "number" && Number.isFinite(value.endedAt)) tool.endedAt = value.endedAt;
+  return tool;
+}
+
+function cleanPlanStep(value: Loose, redact: boolean): PlanStep {
+  return {
+    id: clip(String(value.id ?? ""), RUN_LIMITS.id),
+    label: cleanText(value.label, RUN_LIMITS.text, redact),
+    status: PLAN_STATUSES.has(value.status as PlanStep["status"]) ? value.status as PlanStep["status"] : "pending",
+  };
+}
+
+function cleanSubagent(value: Loose, redact: boolean): SubagentUpdate {
+  const subagent: SubagentUpdate = {
+    id: clip(String(value.id ?? ""), RUN_LIMITS.id),
+    role: cleanText(value.role, 80, redact),
+    task: cleanText(value.task, RUN_LIMITS.text, redact),
+    modelName: cleanText(value.modelName, 120, redact),
+    tier: TIERS.has(value.tier as SubagentUpdate["tier"]) ? value.tier as SubagentUpdate["tier"] : "balanced",
+    status: SUBAGENT_STATUSES.has(value.status as SubagentUpdate["status"]) ? value.status as SubagentUpdate["status"] : "error",
+  };
+  const summary = optionalText(value.summary, RUN_LIMITS.text, redact);
+  if (summary !== undefined) subagent.summary = summary;
+  if (typeof value.durationMs === "number" && Number.isFinite(value.durationMs)) subagent.durationMs = value.durationMs;
+  return subagent;
+}
+
+/**
+ * Memory events keep their exact text: undo restores `previousContent`, and memory writes are
+ * already screened for secrets before they are saved.
+ */
+function cleanMemoryEvent(value: Loose): RunMemoryEvent | null {
+  const entry = value.entry;
+  if (!MEMORY_ACTIONS.has(value.action as RunMemoryEvent["action"]) || !isObject(entry)) return null;
+  if (typeof entry.id !== "string" || typeof entry.content !== "string") return null;
+  const event: RunMemoryEvent = {
+    action: value.action as RunMemoryEvent["action"],
+    entry: {
+      id: entry.id,
+      category: MEMORY_CATEGORIES.has(entry.category as MemoryEntry["category"]) ? entry.category as MemoryEntry["category"] : "notes",
+      content: entry.content,
+      createdAt: finite(entry.createdAt, 0),
+      updatedAt: finite(entry.updatedAt, 0),
+    },
+  };
+  if (typeof value.previousContent === "string") event.previousContent = value.previousContent;
+  return event;
+}
+
+/** One entry per path, in first-touched order. "created" wins, and the first undo handle is kept. */
+function cleanFiles(values: unknown[]): RunFileChange[] {
+  const byPath = new Map<string, RunFileChange>();
+  for (const value of values) {
+    if (!isObject(value) || typeof value.path !== "string" || !value.path) continue;
+    const path = clip(value.path, RUN_LIMITS.path);
+    const action = value.action === "created" ? "created" : "edited";
+    const undoToken = typeof value.undoToken === "string" && value.undoToken ? clip(value.undoToken, RUN_LIMITS.id) : undefined;
+    const existing = byPath.get(path);
+    if (existing) {
+      if (action === "created") existing.action = "created";
+      if (!existing.undoToken && undoToken) existing.undoToken = undoToken;
+      continue;
+    }
+    if (byPath.size >= RUN_LIMITS.files) continue;
+    byPath.set(path, undoToken ? { path, action, undoToken } : { path, action });
+  }
+  return [...byPath.values()];
+}
+
+function cleanCheck(value: unknown, redact: boolean): RunCheck | null {
+  if (!isObject(value) || !OUTCOMES.has(value.outcome as CommandOutcome)) return null;
+  return {
+    command: cleanText(value.command, RUN_LIMITS.text, redact),
+    kind: CHECK_KINDS.has(value.kind as CheckKind) ? value.kind as CheckKind : "other",
+    outcome: value.outcome as CommandOutcome,
+    exitCode: typeof value.exitCode === "number" && Number.isInteger(value.exitCode) ? value.exitCode : null,
+    durationMs: Math.max(0, finite(value.durationMs, 0)),
+    tail: cleanTail(value.tail, redact),
+    at: finite(value.at, 0),
+  };
+}
+
+const objects = (value: unknown): Loose[] => Array.isArray(value) ? value.filter(isObject) : [];
+
+/**
+ * Returns a run record that is safe and small enough to store: known values only, text redacted
+ * and cut to its limit, the newest 80 tools, the first 100 files. Never throws. Running it twice
+ * gives the same result. With `redact: false` it only checks the shape (for rows read back from
+ * storage, which were redacted when written).
+ */
+export function sanitizeRunRecord(input: RunRecord, options: { redact?: boolean } = {}): RunRecord {
+  const redact = options.redact ?? true;
+  const value = (isObject(input) ? input : {}) as Loose;
+  const rawTools = objects(value.tools);
+  const startedAt = finite(value.startedAt, 0);
+  const compaction = isObject(value.compaction) ? {
+    summarizedMessages: count(value.compaction.summarizedMessages),
+    summaryPreview: cleanText(value.compaction.summaryPreview, RUN_LIMITS.preview, redact),
+  } : null;
+  return {
+    id: String(value.id ?? ""),
+    conversationId: String(value.conversationId ?? ""),
+    userMessageId: String(value.userMessageId ?? ""),
+    messageId: typeof value.messageId === "string" ? value.messageId : null,
+    status: isRunStatus(value.status) ? value.status : "interrupted",
+    surface: isAgentSurface(value.surface) ? value.surface : "chat",
+    startedAt,
+    updatedAt: finite(value.updatedAt, startedAt),
+    rounds: count(value.rounds),
+    budgetReached: value.budgetReached === true,
+    error: typeof value.error === "string" ? cleanText(value.error, RUN_LIMITS.text, redact) : null,
+    tools: rawTools.slice(-RUN_LIMITS.tools).map((tool) => cleanTool(tool, redact)),
+    toolCount: Math.max(count(value.toolCount), rawTools.length),
+    plan: objects(value.plan).slice(0, RUN_LIMITS.plan).map((step) => cleanPlanStep(step, redact)),
+    subagents: objects(value.subagents).slice(-RUN_LIMITS.subagents).map((item) => cleanSubagent(item, redact)),
+    compaction,
+    memoryEvents: objects(value.memoryEvents).slice(-RUN_LIMITS.memoryEvents).flatMap((event) => cleanMemoryEvent(event) ?? []),
+    files: cleanFiles(Array.isArray(value.files) ? value.files : []),
+    lastCheck: cleanCheck(value.lastCheck, redact),
+  };
+}
+
+/** The fields a run update may change. Identity fields and the start time never change. */
+export type RunPatch = Partial<Omit<RunRecord, "id" | "conversationId" | "userMessageId" | "startedAt">>;
+
+/**
+ * Applies a patch to a stored run: values of the wrong type or outside the known set are ignored,
+ * identity fields are never touched, `updatedAt` is set to now, and the result is sanitized.
+ */
+export function applyRunPatch(current: RunRecord, patch: RunPatch, now = Date.now()): RunRecord {
+  const next: RunRecord = { ...current };
+  const input = (isObject(patch) ? patch : {}) as Loose;
+  if (input.messageId === null || typeof input.messageId === "string") next.messageId = input.messageId as string | null;
+  if (isRunStatus(input.status)) next.status = input.status;
+  if (isAgentSurface(input.surface)) next.surface = input.surface;
+  if (typeof input.rounds === "number" && Number.isFinite(input.rounds) && input.rounds >= 0) next.rounds = input.rounds;
+  if (typeof input.budgetReached === "boolean") next.budgetReached = input.budgetReached;
+  if (input.error === null || typeof input.error === "string") next.error = input.error as string | null;
+  if (Array.isArray(input.tools)) next.tools = input.tools as RunToolEvent[];
+  if (typeof input.toolCount === "number" && Number.isFinite(input.toolCount) && input.toolCount >= 0) next.toolCount = input.toolCount;
+  if (Array.isArray(input.plan)) next.plan = input.plan as PlanStep[];
+  if (Array.isArray(input.subagents)) next.subagents = input.subagents as SubagentUpdate[];
+  if (input.compaction === null || isObject(input.compaction)) next.compaction = input.compaction as RunRecord["compaction"];
+  if (Array.isArray(input.memoryEvents)) next.memoryEvents = input.memoryEvents as RunMemoryEvent[];
+  if (Array.isArray(input.files)) next.files = input.files as RunFileChange[];
+  if (input.lastCheck === null || isObject(input.lastCheck)) next.lastCheck = input.lastCheck as RunCheck | null;
+  next.updatedAt = Math.max(now, finite(current.updatedAt, 0));
+  return sanitizeRunRecord(next);
+}
+
+/** Where a recorder writes. `CloudlessDatabase` satisfies it. */
+export interface RunStore {
+  updateRun(id: string, patch: Partial<RunRecord>): RunRecord | undefined;
+}
+
+const clone = <T>(value: T): T => structuredClone(value);
+
+/**
+ * Collects what one turn does (tools, plan, helpers, compaction, memory changes, files, the last
+ * command) and saves it as it goes, so the record survives a reload or a crash. Writes at most
+ * once per interval, plus once when the turn finishes. It never throws: a storage error is logged
+ * once and the turn carries on.
+ */
+export class RunRecorder {
+  readonly runId: string;
+  private record: RunRecord;
+  private readonly intervalMs: number;
+  private dirty = false;
+  private lastFlush = Number.NEGATIVE_INFINITY;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private final: RunRecord | undefined;
+  private loggedError = false;
+
+  constructor(private readonly store: RunStore, run: RunRecord, options: { flushIntervalMs?: number } = {}) {
+    this.runId = run.id;
+    this.record = sanitizeRunRecord(clone(run));
+    const interval = options.flushIntervalMs;
+    this.intervalMs = typeof interval === "number" && Number.isFinite(interval) && interval >= 0 ? interval : 750;
+  }
+
+  /** Records the stream events that describe the turn's work. Other events are ignored. */
+  onEvent(event: ChatStreamEvent): void {
+    if (this.final) return;
+    try {
+      if (this.apply(event)) this.changed();
+    } catch (error) {
+      this.logOnce(error);
+    }
+  }
+
+  /** Notes a file the turn created or edited. One entry per path; "created" wins. */
+  recordFile(change: RunFileChange): void {
+    if (this.final) return;
+    try {
+      if (!change || typeof change.path !== "string" || !change.path) return;
+      const existing = this.record.files.find((file) => file.path === change.path);
+      if (existing) {
+        const action = change.action === "created" ? "created" : existing.action;
+        const undoToken = existing.undoToken ?? (change.undoToken || undefined);
+        if (action === existing.action && undoToken === existing.undoToken) return;
+        existing.action = action;
+        if (undoToken) existing.undoToken = undoToken;
+      } else {
+        if (this.record.files.length >= RUN_LIMITS.files) return;
+        const action = change.action === "created" ? "created" : "edited";
+        this.record.files.push(change.undoToken ? { path: change.path, action, undoToken: change.undoToken } : { path: change.path, action });
+      }
+      this.changed();
+    } catch (error) {
+      this.logOnce(error);
+    }
+  }
+
+  /** Records the last command the turn ran, with its real outcome. */
+  recordCheck(check: RunCheck): void {
+    if (this.final) return;
+    try {
+      this.record.lastCheck = { ...check };
+      this.changed();
+    } catch (error) {
+      this.logOnce(error);
+    }
+  }
+
+  /** Counts one model round. */
+  countRound(): void {
+    if (this.final) return;
+    this.record.rounds += 1;
+    this.changed();
+  }
+
+  /** The record as it stands, cleaned the same way storage would clean it. */
+  snapshot(): RunRecord {
+    if (this.final) return clone(this.final);
+    try {
+      return sanitizeRunRecord({ ...this.record, updatedAt: Math.max(Date.now(), this.record.updatedAt) });
+    } catch {
+      return clone(this.record);
+    }
+  }
+
+  /**
+   * Ends the run and writes it at once. Later events and calls are ignored, and calling it again
+   * returns the same record without writing.
+   */
+  finish(status: RunStatus, patch: { messageId?: string | null; budgetReached?: boolean; error?: string | null } = {}): RunRecord {
+    if (this.final) return clone(this.final);
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    try {
+      if (isRunStatus(status)) this.record.status = status;
+      if (patch.messageId !== undefined) this.record.messageId = patch.messageId;
+      if (patch.budgetReached !== undefined) this.record.budgetReached = Boolean(patch.budgetReached);
+      if (patch.error !== undefined) this.record.error = patch.error;
+    } catch (error) {
+      this.logOnce(error);
+    }
+    let stored: RunRecord | undefined;
+    try {
+      stored = this.store.updateRun(this.runId, {
+        ...this.mutableFields(),
+        status: this.record.status,
+        messageId: this.record.messageId,
+        budgetReached: Boolean(this.record.budgetReached),
+        error: this.record.error ?? null,
+      });
+    } catch (error) {
+      this.logOnce(error);
+    }
+    this.dirty = false;
+    this.final = stored ? clone(stored) : this.snapshot();
+    return clone(this.final);
+  }
+
+  /** True when the event changed the record. */
+  private apply(event: ChatStreamEvent): boolean {
+    const record = this.record;
+    switch (event?.type) {
+      case "tool_call": {
+        const tool: RunToolEvent = { id: String(event.id), name: String(event.name), label: String(event.label ?? ""), startedAt: Date.now() };
+        if (typeof event.detail === "string") tool.detail = event.detail;
+        record.tools.push(tool);
+        if (record.tools.length > RUN_LIMITS.tools) record.tools.splice(0, record.tools.length - RUN_LIMITS.tools);
+        record.toolCount += 1;
+        return true;
+      }
+      case "tool_result": {
+        for (let i = record.tools.length - 1; i >= 0; i--) {
+          const tool = record.tools[i]!;
+          if (tool.id !== event.id || tool.ok !== undefined) continue;
+          tool.ok = Boolean(event.ok);
+          if (typeof event.summary === "string") tool.summary = event.summary;
+          tool.endedAt = Date.now();
+          return true;
+        }
+        return false;
+      }
+      case "plan_updated":
+        if (!Array.isArray(event.steps)) return false;
+        record.plan = event.steps.map((step) => ({ ...step }));
+        return true;
+      case "subagent_update": {
+        if (!event.subagent || typeof event.subagent.id !== "string") return false;
+        const index = record.subagents.findIndex((item) => item.id === event.subagent.id);
+        if (index === -1) record.subagents.push({ ...event.subagent });
+        else record.subagents[index] = { ...event.subagent };
+        if (record.subagents.length > RUN_LIMITS.subagents) record.subagents.splice(0, record.subagents.length - RUN_LIMITS.subagents);
+        return true;
+      }
+      case "context_compacted":
+        record.compaction = { summarizedMessages: event.summarizedMessages, summaryPreview: event.summaryPreview };
+        return true;
+      case "memory_updated": {
+        if (!event.entry) return false;
+        const memory: RunMemoryEvent = { action: event.action, entry: { ...event.entry } };
+        if (typeof event.previousContent === "string") memory.previousContent = event.previousContent;
+        record.memoryEvents.push(memory);
+        if (record.memoryEvents.length > RUN_LIMITS.memoryEvents) {
+          record.memoryEvents.splice(0, record.memoryEvents.length - RUN_LIMITS.memoryEvents);
+        }
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
+  private mutableFields(): Partial<RunRecord> {
+    const record = sanitizeRunRecord(this.record);
+    return {
+      rounds: record.rounds, toolCount: record.toolCount, tools: record.tools, plan: record.plan, subagents: record.subagents,
+      compaction: record.compaction, memoryEvents: record.memoryEvents, files: record.files, lastCheck: record.lastCheck,
+    };
+  }
+
+  /** Writes now when the last write is at least one interval old, otherwise once the interval ends. */
+  private changed(): void {
+    this.dirty = true;
+    if (this.final) return;
+    const wait = this.lastFlush + this.intervalMs - Date.now();
+    if (wait <= 0) {
+      this.flush();
+      return;
+    }
+    if (this.timer) return;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.flush();
+    }, wait);
+    this.timer.unref?.();
+  }
+
+  private flush(): void {
+    if (!this.dirty || this.final) return;
+    this.dirty = false;
+    this.lastFlush = Date.now();
+    try {
+      this.store.updateRun(this.runId, this.mutableFields());
+    } catch (error) {
+      this.logOnce(error);
+    }
+  }
+
+  private logOnce(error: unknown): void {
+    if (this.loggedError) return;
+    this.loggedError = true;
+    const name = error instanceof Error ? error.name : "Error";
+    console.error(`Cloudless could not save the activity of run ${this.runId} (${name}). The reply continues.`);
+  }
+}
