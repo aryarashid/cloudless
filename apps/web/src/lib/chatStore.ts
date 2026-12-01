@@ -188,6 +188,7 @@ const FLUSH_INTERVAL_MS = 40;
 const sessions = new Map<string, ChatSession>();
 const sessionListeners = new Map<string, Set<() => void>>();
 const controllers = new Map<string, AbortController>();
+const historyLoads = new Map<string, AbortController>();
 const pendingText = new Map<string, { content: string; reasoning: string }>();
 const flushTimers = new Map<string, number>();
 
@@ -271,36 +272,45 @@ function queueText(conversationId: string, kind: "content" | "reasoning", delta:
 
 // ─────────────────────────────────── Loading ───────────────────────────────────
 
+function cancelHistoryLoad(conversationId: string): void {
+  historyLoads.get(conversationId)?.abort();
+  historyLoads.delete(conversationId);
+}
+
 export async function loadConversation(conversationId: string, force = false): Promise<void> {
   const session = getSession(conversationId);
   if (session.loading || session.stream || (session.loaded && !force)) return;
+  const controller = new AbortController();
+  historyLoads.set(conversationId, controller);
   setSession(conversationId, { loading: true, loadError: null });
   try {
-    const { messages } = await api.getConversation(conversationId);
-    // A reply that started while this was loading owns the message list now.
-    if (getSession(conversationId).stream) {
-      setSession(conversationId, { loading: false });
-      return;
-    }
+    const { messages } = await api.getConversation(conversationId, controller.signal);
+    // A newer turn owns the history even if it has already finished streaming.
+    if (historyLoads.get(conversationId) !== controller) return;
     setSession(conversationId, {
       messages: messages.filter((message) => message.role !== "system"),
       loaded: true,
       loading: false,
     });
   } catch (error) {
+    if (historyLoads.get(conversationId) !== controller) return;
     setSession(conversationId, {
       loading: false,
       loadError: errorMessage(error, "This conversation couldn't be opened."),
     });
+  } finally {
+    if (historyLoads.get(conversationId) === controller) historyLoads.delete(conversationId);
   }
 }
 
 /** Marks a brand-new conversation as loaded, so the first message does not wait on a fetch. */
 export function primeConversation(conversationId: string): void {
+  cancelHistoryLoad(conversationId);
   setSession(conversationId, { messages: [], loaded: true, loading: false, loadError: null });
 }
 
 export function forgetConversation(conversationId: string): void {
+  cancelHistoryLoad(conversationId);
   controllers.get(conversationId)?.abort();
   controllers.delete(conversationId);
   pendingText.delete(conversationId);
@@ -390,6 +400,7 @@ async function deliver(
   const session = getSession(conversationId);
   if (session.stream) return;
 
+  cancelHistoryLoad(conversationId);
   const controller = new AbortController();
   controllers.set(conversationId, controller);
 
@@ -431,6 +442,8 @@ async function deliver(
   setSession(conversationId, {
     messages,
     loaded: true,
+    loading: false,
+    loadError: null,
     error: null,
     failedEdit: null,
     stream: {

@@ -65,3 +65,35 @@ it("forgets a failed edit once another turn starts", async () => {
   await sendMessage(id, "a new question", { modelId: "fast" });
   expect(useChatSession(id).failedEdit).toBeNull();
 });
+
+it.each([false, true])("ignores a history load that finishes after a new reply (failure: %s)", async (fails) => {
+  let finish!: (response: Response) => void;
+  const history = new Promise<Response>((resolve) => { finish = resolve; });
+  const fresh = { ...answer, id: "new-answer", content: "new reply" };
+  const events: ChatStreamEvent[] = [
+    { type: "user_message", message: question },
+    { type: "done", message: fresh },
+  ];
+  vi.stubGlobal("fetch", vi.fn()
+    .mockReturnValueOnce(history)
+    .mockResolvedValueOnce(new Response(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(""))));
+
+  const loading = loadConversation(id);
+  await sendMessage(id, "new question");
+  finish(fails ? Response.json({ error: "Old load failed" }, { status: 500 }) : Response.json({ messages: original }));
+  await loading;
+
+  expect(useChatSession(id)).toMatchObject({ messages: [question, fresh], loading: false, loadError: null });
+});
+
+it("does not restore a forgotten conversation when its history load finishes", async () => {
+  let finish!: (response: Response) => void;
+  vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>((resolve) => { finish = resolve; })));
+  const loading = loadConversation(id);
+  // Let the API reach fetch before deleting the conversation.
+  await Promise.resolve();
+  forgetConversation(id);
+  finish(Response.json({ messages: original }));
+  await loading;
+  expect(useChatSession(id)).toMatchObject({ messages: [], loaded: false, loading: false, loadError: null });
+});
