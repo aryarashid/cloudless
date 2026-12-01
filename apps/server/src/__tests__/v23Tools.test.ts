@@ -282,6 +282,40 @@ describe.skipIf(process.platform === "win32")("command runner outcomes", () => {
     expect((await pending).outcome).toBe("stopped");
   }, 20_000);
 
+  it("runs commands without Cloudless's own launch settings and tokens, and keeps the rest of the environment", async () => {
+    const dir = makeTmpDir();
+    const hidden = [
+      "ELECTRON_RUN_AS_NODE", "CLOUDLESS_API_TOKEN", "CLOUDLESS_PREVIEW_BRIDGE_TOKEN", "CLOUDLESS_PREVIEW_BRIDGE_URL", "CLOUDLESS_PARENT_PIPE",
+    ];
+    const names = [...hidden, "CLOUDLESS_TEST_KEPT"];
+    const saved = names.map((name) => [name, process.env[name]] as const);
+    try {
+      process.env.ELECTRON_RUN_AS_NODE = "1";
+      for (const name of hidden.slice(1)) process.env[name] = "t";
+      process.env.CLOUDLESS_TEST_KEPT = "kept";
+      const shown = hidden.map((name) => `[$${name}]`).join("");
+      const result = await runWorkspaceCommand(dir, `echo "${shown}"; echo "kept=$CLOUDLESS_TEST_KEPT"; echo "path=$PATH"; echo "home=$HOME"`);
+      expect(result.outcome).toBe("exit_ok");
+      const lines = result.stdout.split("\n");
+      expect(lines[0]).toBe("[][][][][]");
+      // Everything else, the PATH included, reaches the command unchanged.
+      expect(lines[1]).toBe("kept=kept");
+      expect(lines[2]).toBe(`path=${process.env.PATH ?? ""}`);
+      expect(lines[3]).toBe(`home=${process.env.HOME ?? ""}`);
+      // The same holds for a command the model runs through the tool.
+      const viaTool = await runTool(contextFor(dir), "workspace_run_command", { command: `env | grep -c -E "^(${hidden.join("|")})=" || true` });
+      expect(viaTool.json.outputHead).toBe("0\n");
+      // The server's own environment is left as it was.
+      expect(process.env.CLOUDLESS_API_TOKEN).toBe("t");
+    } finally {
+      // Deleted, not assigned: assigning undefined would store the text "undefined".
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   it("sends redacted progress while a command runs", async () => {
     const dir = makeTmpDir();
     const seen: Array<{ elapsedMs: number; tail?: string }> = [];

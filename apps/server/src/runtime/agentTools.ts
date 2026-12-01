@@ -1865,6 +1865,21 @@ function combinedCommandOutput(pieces: readonly CommandOutputPiece[], trim: Reco
   return joined + ends.map((end) => end.text).join("\n");
 }
 
+/** Cloudless's own launch settings and tokens. A command the user or the model chose never gets them. */
+const PRIVATE_ENV_NAMES: ReadonlySet<string> = new Set([
+  "ELECTRON_RUN_AS_NODE", "CLOUDLESS_API_TOKEN", "CLOUDLESS_PREVIEW_BRIDGE_TOKEN", "CLOUDLESS_PREVIEW_BRIDGE_URL", "CLOUDLESS_PARENT_PIPE",
+]);
+
+/**
+ * The environment a workspace command runs with: the server's own, without the variables the
+ * desktop app sets to start the server. ELECTRON_RUN_AS_NODE would make any Electron app the
+ * command starts run as plain Node, and the tokens are not the command's to read. Everything else,
+ * the PATH included, is passed through unchanged. Read for each command, since it can change.
+ */
+function commandEnvironment(): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !PRIVATE_ENV_NAMES.has(name.toUpperCase())));
+}
+
 export function runWorkspaceCommand(
   cwd: string,
   command: string,
@@ -1884,6 +1899,7 @@ export function runWorkspaceCommand(
       windows ? ["/d", "/s", "/c", `"${trimmed}"`] : ["-c", trimmed],
       {
         cwd,
+        env: commandEnvironment(),
         detached: !windows,
         windowsHide: true,
         windowsVerbatimArguments: windows,
