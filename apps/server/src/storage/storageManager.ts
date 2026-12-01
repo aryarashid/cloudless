@@ -597,9 +597,15 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       // a busy database just skips this round
     }
 
-    // 5b. Clear cached MLX weight repos that no installed or active chat model owns, or that MLX cannot load.
-    if (aggressive) {
+    // 5b. Clear cached MLX weight repos that MLX cannot load. Nothing runs from them, so every tidy does it.
+    // A deep clean also clears the ones no installed or active chat model owns.
+    {
       const mlxHubDir = path.join(this.paths.dataDir, "mlx-cache", "hub");
+      const unloadableMlxDirs = new Set<string>();
+      for (const id of MLX_UNLOADABLE_MODEL_IDS) {
+        const repo = getMlxRepoForModel(id);
+        if (repo) unloadableMlxDirs.add(`models--${repo.replace(/\//g, "--")}`);
+      }
       const keepMlxDirs = new Set<string>();
       for (const model of this.modelManager.getModels()) {
         if (MLX_UNLOADABLE_MODEL_IDS.has(model.definition.id)) continue;
@@ -612,6 +618,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         const entries = await readdir(mlxHubDir, { withFileTypes: true });
         for (const entry of entries) {
           if (!entry.isDirectory() || !entry.name.startsWith("models--") || keepMlxDirs.has(entry.name)) continue;
+          if (!aggressive && !unloadableMlxDirs.has(entry.name)) continue;
           const full = path.join(mlxHubDir, entry.name);
           if (!isInside(mlxHubDir, full)) continue;
           try {

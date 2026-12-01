@@ -598,17 +598,61 @@ describe("StorageManager", () => {
       await writeFile(join(mlxDirOf(id), "blobs", "weights"), Buffer.alloc(3 * 1024));
       models.push(chatModel(id, weights));
     }
+    // A copy no installed model owns.
+    const orphan = join(hubDir, "models--mlx-community--removed-model-4bit");
+    await mkdir(join(orphan, "blobs"), { recursive: true });
+    await writeFile(join(orphan, "blobs", "weights"), Buffer.alloc(1024));
     const manager = new StorageManager(paths, hardware(16), {
       modelManager: new FakeModelManager(models) as unknown as IModelManager,
     });
     await manager.initialize();
-    // An everyday tidy leaves both. A deep clean removes the copy nothing can run, and no model.
-    await manager.runHygiene();
-    expect((await readdir(hubDir)).sort()).toEqual([mlxDirOf(unloadable), mlxDirOf("qwen3.5-9b")].map((dir) => dir.slice(hubDir.length + 1)).sort());
+    const left = async () => (await readdir(hubDir)).sort();
+    const names = (...dirs: string[]) => dirs.map((dir) => dir.slice(hubDir.length + 1)).sort();
+    // An everyday tidy removes the copy nothing can run, and no model. The copy no model owns waits for a deep clean.
+    const tidied = await manager.runHygiene();
+    expect(await left()).toEqual(names(orphan, mlxDirOf("qwen3.5-9b")));
+    expect(tidied.freedBytes).toBeGreaterThanOrEqual(3 * 1024);
+    expect(tidied.evictedModelIds).toEqual([]);
     const cleaned = await manager.runHygiene({ aggressive: true });
-    expect(await readdir(hubDir)).toEqual([mlxDirOf("qwen3.5-9b").slice(hubDir.length + 1)]);
-    expect(cleaned.freedBytes).toBeGreaterThanOrEqual(3 * 1024);
+    expect(await left()).toEqual(names(mlxDirOf("qwen3.5-9b")));
+    expect(cleaned.freedBytes).toBeGreaterThanOrEqual(1024);
     expect(cleaned.evictedModelIds).toEqual([]);
+  });
+
+  it("clears an MLX copy the pinned mlx-lm cannot load in an everyday tidy, so it stops counting against the limit", async () => {
+    const paths = await tempPaths();
+    const hubDir = join(paths.dataDir, "mlx-cache", "hub");
+    const mlxDirOf = (id: string) => join(hubDir, `models--${getMlxRepoForModel(id)!.replace(/\//g, "--")}`);
+    const unloadable = [...MLX_UNLOADABLE_MODEL_IDS][0]!;
+    // Sparse: the file reports its full size without using disk space.
+    const sized = async (file: string, bytes: number) => {
+      const handle = await open(file, "w");
+      await handle.truncate(bytes);
+      await handle.close();
+    };
+    const weights = join(paths.modelsDir, `${unloadable}.gguf`);
+    const active = join(paths.modelsDir, "active.gguf");
+    await sized(weights, 15.5 * GB);
+    await sized(active, 2 * GB);
+    for (const id of [unloadable, "qwen3.5-9b"]) await mkdir(join(mlxDirOf(id), "blobs"), { recursive: true });
+    await sized(join(mlxDirOf(unloadable), "blobs", "weights"), 17 * GB);
+    await writeFile(join(mlxDirOf("qwen3.5-9b"), "blobs", "weights"), Buffer.alloc(1024));
+    const models = new FakeModelManager([
+      chatModel(unloadable, weights),
+      chatModel("active", active, { isActive: true }),
+      chatModel("qwen3.5-9b", join(paths.modelsDir, "qwen3.5-9b.gguf")),
+    ]);
+    const manager = new StorageManager(paths, hardware(16), { modelManager: models as unknown as IModelManager });
+    await manager.initialize();
+    // The startup and six-hourly tidy, and the Clean up button, all run this.
+    const tidy = await manager.runHygiene();
+    expect(await readdir(hubDir)).toEqual([mlxDirOf("qwen3.5-9b").slice(hubDir.length + 1)]);
+    expect(tidy.freedBytes).toBeGreaterThanOrEqual(17 * GB);
+    // 34.5 GB was in use with the copy and 17.5 GB without it. Under a 35 GB limit a 1 GB download
+    // fits only with the copy gone, and no model is removed for it.
+    const download = await manager.ensureSpaceForDownload(GB, { budgetGB: 35, autoCleanupEnabled: false });
+    expect(download.ok).toBe(true);
+    expect(models.deleted).toEqual([]);
   });
 
   it("serializes concurrent download admissions so combined reservations cannot exceed the budget", async () => {
