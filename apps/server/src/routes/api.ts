@@ -74,7 +74,7 @@ import { InferenceStallError } from "../runtime/llamaRuntime.js";
 import { OutputStore } from "../runtime/outputStore.js";
 import { buildProjectBrief } from "../runtime/projectBrief.js";
 import { routePrompt } from "../runtime/promptRouter.js";
-import { RunRecorder } from "../runtime/runRecorder.js";
+import { RunRecorder, runHoldsWork } from "../runtime/runRecorder.js";
 import { decideSurfaceState, toolNamesForSurface } from "../runtime/surfaces.js";
 import { MAX_SPEECH_WAV_BYTES } from "../runtime/speechRuntime.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
@@ -1769,6 +1769,8 @@ export function createApiServer({
       let lastTps: number | null = null;
       let totalReasoningMs: number | null = null;
       let aborted = false;
+      /** Why the turn failed, when it failed with something worth keeping. Its partial reply is still saved. */
+      let failure: string | null = null;
 
       let mmprojPath: string | null = null;
       if (messagesHaveImages(rawLoopMessages) && model.definition.mmproj) {
@@ -1936,7 +1938,14 @@ export function createApiServer({
           }
         }
       } catch (error) {
-        if (!signal.aborted) throw error;
+        if (!signal.aborted) {
+          // A turn that fails part way keeps what it wrote and did, as a stopped turn does. With
+          // nothing to keep, or with its question deleted, it fails as it always has.
+          const worthKeeping = Boolean(partialContent.trim() || partialReasoning.trim()) || generatedImages.length > 0 ||
+            clarifications.length > 0 || runHoldsWork(turnRecorder.snapshot());
+          if (!worthKeeping || !db.hasMessage(id, userMessage.id)) throw error;
+          failure = errorMessage(error);
+        }
         aborted = true;
       }
 
@@ -1952,7 +1961,8 @@ export function createApiServer({
         return;
       }
       // Avoid persisting empty aborted rows when the user stops before the first token arrives.
-      if (result.aborted && !result.content.trim() && !result.reasoning?.trim() && generatedImages.length === 0 && clarifications.length === 0) {
+      // A failed turn that only changed files or ran steps still saves its (empty) reply, so the run has one to point at.
+      if (failure === null && result.aborted && !result.content.trim() && !result.reasoning?.trim() && generatedImages.length === 0 && clarifications.length === 0) {
         const finished = finishRun(abortStatus(), { messageId: null });
         if (finished) send({ type: "run_finished", run: finished });
         conversationRuns.delete(id);
@@ -1969,10 +1979,15 @@ export function createApiServer({
       if (!result.aborted) recordModelUsed(modelId);
       if (generatedImages.length > 0) publishStorageUsage();
       const finished = finishRun(
-        result.aborted ? abortStatus() : budgetReached ? "paused" : "done",
-        { messageId: message.id, budgetReached },
+        failure !== null ? "failed" : result.aborted ? abortStatus() : budgetReached ? "paused" : "done",
+        { messageId: message.id, budgetReached, ...(failure !== null ? { error: failure } : {}) },
       );
       if (finished) send({ type: "run_finished", run: finished });
+      if (failure !== null) {
+        // No `done`: the client shows the error, then reads the saved partial reply back with its run.
+        send({ type: "error", error: failure });
+        return;
+      }
       send({ type: "done", message });
       conversationRuns.delete(id);
       if (!signal.aborted && !result.aborted && result.content.trim() && firstExchange && conversation.title === "New chat") {

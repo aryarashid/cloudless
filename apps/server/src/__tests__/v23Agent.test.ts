@@ -305,6 +305,72 @@ describe("v2.3 run budget and endings", () => {
     expect(finished).toBeGreaterThan(-1);
     expect(finished).toBeLessThan(error);
     expect((await activity(chat.id))[0]).toMatchObject({ status: "failed", error: expect.stringContaining("fell over") });
+    // Nothing was written or done, so nothing is saved and the run points at no reply.
+    expect((await activity(chat.id))[0]!.messageId).toBeNull();
+    expect(db.listMessages(chat.id).map((message) => message.role)).toEqual(["user"]);
+    expect(events.some((event) => event.type === "done")).toBe(false);
+  });
+
+  /** A project turn that writes notes.txt (approved), then fails in its next step, with or without text. */
+  async function failAfterWrite(partialText: string) {
+    await startApi((_options, emit, index) => {
+      if (index === 0) return callTool("workspace_write_file", { path: "notes.txt", content: "hello\n" }, "call_write");
+      if (partialText) emit({ type: "content", delta: partialText });
+      throw new Error("The engine fell over.");
+    }, "v23-failed-turn");
+    const chat = db.createConversation(modelId);
+    const root = await linkedProject(chat.id);
+    const events = await streamChat(await send(chat.id, "Write notes, then tidy up"), async (event) => {
+      if (event.type !== "approval_required") return;
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "allow" });
+    });
+    await expect(readFile(join(root, "notes.txt"), "utf8")).resolves.toBe("hello\n");
+    return { chat, events };
+  }
+
+  it("keeps what a failed turn wrote, with its changed files and their undo", async () => {
+    const { chat, events } = await failAfterWrite("Half done");
+    const saved = db.listMessages(chat.id).filter((message) => message.role === "assistant");
+    expect(saved).toEqual([expect.objectContaining({ content: "Half done", aborted: true })]);
+
+    const [run] = await activity(chat.id);
+    expect(run).toMatchObject({
+      status: "failed", error: expect.stringContaining("fell over"), messageId: saved[0]!.id,
+      files: [expect.objectContaining({ path: "notes.txt", undoToken: expect.any(String) })],
+    });
+    // The client gets the finished run, then the error, and no `done`: it reads the saved reply back.
+    const finished = events.find((event) => event.type === "run_finished");
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "failed", messageId: saved[0]!.id });
+    expect(events.find((event) => event.type === "error")).toMatchObject({ error: expect.stringContaining("fell over") });
+    expect(events.findIndex((event) => event.type === "run_finished")).toBeLessThan(events.findIndex((event) => event.type === "error"));
+    expect(events.some((event) => event.type === "done")).toBe(false);
+    expect(events.at(-1)?.type).toBe("error");
+    // The next turn can start, and the history it reads holds the partial reply.
+    expect(db.getConversation(chat.id)?.title).toBe("New chat");
+  });
+
+  it("keeps the changed files of a failed turn that wrote no text", async () => {
+    const { chat, events } = await failAfterWrite("");
+    const saved = db.listMessages(chat.id).filter((message) => message.role === "assistant");
+    expect(saved).toEqual([expect.objectContaining({ content: "", aborted: true })]);
+    expect((await activity(chat.id))[0]).toMatchObject({
+      status: "failed", messageId: saved[0]!.id, files: [expect.objectContaining({ path: "notes.txt" })],
+    });
+    expect(events.some((event) => event.type === "done")).toBe(false);
+    expect(events.at(-1)?.type).toBe("error");
+  });
+
+  it("keeps the text of a plain reply that failed part way", async () => {
+    await startApi((_options, emit) => {
+      emit({ type: "content", delta: "Half done" });
+      throw new Error("The engine fell over.");
+    });
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Hello"));
+    const saved = db.listMessages(chat.id).filter((message) => message.role === "assistant");
+    expect(saved).toEqual([expect.objectContaining({ content: "Half done", aborted: true })]);
+    expect((await activity(chat.id))[0]).toMatchObject({ status: "failed", messageId: saved[0]!.id, error: expect.stringContaining("fell over") });
+    expect(events.at(-1)).toMatchObject({ type: "error", error: expect.stringContaining("fell over") });
   });
 
   it("refuses an orchestrator tool the surface does not offer", async () => {
