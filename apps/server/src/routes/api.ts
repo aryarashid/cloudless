@@ -10,9 +10,9 @@ import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import { ModelBusyError } from "../models/manager.js";
 import type {
-  AccelerationInfo, AppSettings, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, Conversation, GeneratedImage, HardwareProfile,
-  ClarifyOption, ClarifyQuestionRequest, ImageModelState, ModelRole, ModelState, PlanStep, ServerEvent, SpeechStatus, StorageCleanupResult,
-  StorageSummary, ToolApprovalRequest, WorkspaceInfo,
+  AccelerationInfo, AppSettings, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, Conversation, ConversationActivity, GeneratedImage, HardwareProfile,
+  ClarifyOption, ClarifyQuestionRequest, ImageModelState, ModelRole, ModelState, PlanStep, RunRecord, RunStatus, ServerEvent, SpeechStatus,
+  StorageCleanupResult, StorageSummary, SurfaceState, ToolApprovalRequest, WorkspaceInfo,
 } from "@cloudless/shared";
 import type {
   ChatCompletionInputMessage, ChatContentPart, CloudlessPaths, IBrowserPreviewController, IDeviceBridgeController, IImageRuntime,
@@ -33,6 +33,7 @@ import {
   renderPlan,
   renderProjectInstructions,
   renderWorkflowIndex,
+  renderWorkSoFar,
   routingHintFrom,
   SUMMARIZER_SYSTEM_PROMPT,
   estimateTokens,
@@ -42,6 +43,7 @@ import {
   type ResolvedSubagentModel,
 } from "../runtime/agentOrchestrator.js";
 import {
+  approvalGrantKey,
   buildCapabilityGuidance,
   buildToolDefinitions,
   describeToolCall,
@@ -69,7 +71,11 @@ import {
 } from "../runtime/documentExtractor.js";
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
 import { InferenceStallError } from "../runtime/llamaRuntime.js";
+import { OutputStore } from "../runtime/outputStore.js";
+import { buildProjectBrief } from "../runtime/projectBrief.js";
 import { routePrompt } from "../runtime/promptRouter.js";
+import { RunRecorder } from "../runtime/runRecorder.js";
+import { decideSurfaceState, toolNamesForSurface } from "../runtime/surfaces.js";
 import { MAX_SPEECH_WAV_BYTES } from "../runtime/speechRuntime.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
 import { StoreValidationError, type CloudlessDatabase } from "../storage/database.js";
@@ -194,7 +200,10 @@ const maxExtractJsonBytes = Math.ceil(MAX_DOCUMENT_BYTES * 4 / 3) + 64 * 1024;
 const maxImageAttachmentBytes = 2 * 1024 * 1024;
 const maxTotalImageAttachmentBytes = 8 * 1024 * 1024;
 const imageDataUrlPattern = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
-const approvalTimeoutMs = 5 * 60 * 1000;
+/** Model rounds per turn by surface. A project turn that uses them all pauses with "Keep going". */
+const ROUND_BUDGET: Record<SurfaceState["surface"], number> = { chat: 10, make: 16, project: 30 };
+/** An SSE comment while a turn runs, so a long silent command never looks like a dead connection. */
+const chatKeepAliveMs = 15_000;
 const maxSseBufferBytes = 8 * 1024 * 1024;
 const maxChatAttachments = 5;
 const maxChatAttachmentBytes = 250_000;
@@ -571,6 +580,18 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "An unexpected error occurred.";
 }
 
+/** Client hints about tools in use ("browser" or "device" tab opened in this chat). Unknown values are ignored. */
+function readSurfaceHints(body: JsonObject): string[] {
+  const raw = body.surfaceHints;
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter((hint): hint is string => hint === "browser" || hint === "device"))];
+}
+
+function sameSurface(a: SurfaceState | null, b: SurfaceState): boolean {
+  if (!a || a.surface !== b.surface || a.groups.length !== b.groups.length) return false;
+  return a.groups.every((group) => b.groups.includes(group));
+}
+
 export function createApiServer({
   db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, apiToken, browserPreview, deviceBridge,
   speechRuntime, runtimeScheduler,
@@ -594,6 +615,8 @@ export function createApiServer({
     highRisk: boolean;
     /** One-time approvals (high-risk, commands, memory, past chats) never accept "allow_session". */
     oneTime: boolean;
+    /** "allow_always" is accepted only when the card offered it (a non-risky command in a pinned folder). */
+    canAlwaysAllow: boolean;
     settle: (decision: ApprovalDecision) => void;
   }>();
   /** ask_user questions waiting for an answer. `settle(null)` means stopped or timed out. */
@@ -617,6 +640,14 @@ export function createApiServer({
   const compactionThrash = new Map<string, CompactionThrashState>();
   /** The active update_plan checklist per conversation. Cleared on edit, regenerate and delete. */
   const activePlans = new Map<string, PlanStep[]>();
+  /** Long tool output kept in memory so the model can page through it with read_output. */
+  const outputStore = new OutputStore();
+  // A turn still marked running was cut off when the app last quit. Its record stays, marked interrupted.
+  try {
+    db.markRunningRunsInterrupted();
+  } catch (error) {
+    console.error("Cloudless could not update unfinished runs:", errorMessage(error));
+  }
   /** Bumped on every web-access toggle; sent with every preview call so a stale policy is refused. */
   let webPolicyRevision = 0;
   /** In-flight agent web reads (search and fetch). Switching web access off aborts them all. */
@@ -626,10 +657,12 @@ export function createApiServer({
   let closing = false;
 
   /**
-   * Suspends a tool call until the user answers in the UI, the run is stopped, or five minutes
-   * pass. Stops and timeouts count as a denial. "allow_session" covers that tool for the rest of
-   * this conversation until the server restarts, except for one-time approvals (high-risk,
-   * commands, memory writes and past-chat reads), which are never covered by or stored as a grant.
+   * Suspends a tool call until the user answers in the UI or the run ends (Stop, a closed window,
+   * a deleted chat or shutdown). There is no timer: a long task waits for its answer. A run that
+   * ends counts as a denial. "allow_session" covers that grant name for the rest of this
+   * conversation until the server restarts, except for one-time approvals (high-risk, commands,
+   * memory writes and past-chat reads), which are never covered by or stored as a session grant.
+   * "allow_always" stores the exact command for this folder, so it runs without asking next time.
    */
   function requestApproval(
     conversationId: string,
@@ -640,8 +673,13 @@ export function createApiServer({
     const scope = prompt.workspace?.key ?? "";
     const highRisk = prompt.highRisk === true;
     const oneTime = isOneTimeApproval(prompt);
+    const grantName = approvalGrantKey(prompt);
     // A session grant never covers a one-time approval: each one is shown and approved on its own.
-    if (!oneTime && sessionApprovals.get(conversationId)?.get(scope)?.has(prompt.toolName)) return Promise.resolve("allow_session");
+    if (!oneTime && sessionApprovals.get(conversationId)?.get(scope)?.has(grantName)) return Promise.resolve("allow_session");
+    const command = prompt.command?.trim();
+    const canAlwaysAllow = Boolean(prompt.canAlwaysAllow && !highRisk && command && prompt.workspace);
+    // A command the user chose to always allow in this exact folder runs without a card.
+    if (canAlwaysAllow && db.hasCommandGrant(prompt.workspace!.key, command!)) return Promise.resolve("allow");
     if (signal.aborted || closing) return Promise.resolve("deny");
     const approval: ToolApprovalRequest = {
       id: `appr_${randomBytes(12).toString("hex")}`,
@@ -650,30 +688,43 @@ export function createApiServer({
       label: prompt.label,
       detail: prompt.detail,
       risk: prompt.risk,
+      ...(prompt.title ? { title: prompt.title } : {}),
+      ...(prompt.purpose ? { purpose: prompt.purpose } : {}),
       ...(prompt.workspace ? { workspacePath: prompt.workspace.path } : {}),
       ...(prompt.fullContent === undefined ? {} : { fullContent: prompt.fullContent }),
+      ...(prompt.contentKind ? { contentKind: prompt.contentKind } : {}),
+      ...(canAlwaysAllow ? { canAlwaysAllow: true } : {}),
+      // The web offers "Allow for this chat" by grant key, so only send one the server will accept.
+      ...(!oneTime && prompt.grantKey ? { grantKey: prompt.grantKey } : {}),
       ...(highRisk ? { highRisk: true, ...(prompt.highRiskReason ? { highRiskReason: prompt.highRiskReason } : {}) } : {}),
     };
     return new Promise<ApprovalDecision>((resolve) => {
-      let timer: NodeJS.Timeout | undefined;
       const settle = (decision: ApprovalDecision) => {
         if (!pendingApprovals.delete(approval.id)) return;
-        if (timer) clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         if (decision === "allow_session" && !oneTime) {
           const scopes = sessionApprovals.get(conversationId) ?? new Map<string, Set<string>>();
           const allowed = scopes.get(scope) ?? new Set<string>();
-          allowed.add(prompt.toolName);
+          allowed.add(grantName);
           scopes.set(scope, allowed);
           sessionApprovals.set(conversationId, scopes);
+        }
+        if (decision === "allow_always") {
+          if (canAlwaysAllow) {
+            try {
+              db.addCommandGrant(prompt.workspace!.key, command!);
+            } catch (error) {
+              console.error("Cloudless could not save the command grant:", errorMessage(error));
+            }
+          } else {
+            decision = "allow";
+          }
         }
         send({ type: "approval_resolved", approvalId: approval.id, decision });
         resolve(decision);
       };
       const onAbort = () => settle("deny");
-      pendingApprovals.set(approval.id, { conversationId, toolName: prompt.toolName, highRisk, oneTime, settle });
-      timer = setTimeout(() => settle("deny"), approvalTimeoutMs);
-      timer.unref();
+      pendingApprovals.set(approval.id, { conversationId, toolName: prompt.toolName, highRisk, oneTime, canAlwaysAllow, settle });
       signal.addEventListener("abort", onAbort, { once: true });
       send({ type: "approval_required", approval });
     });
@@ -693,8 +744,8 @@ export function createApiServer({
 
   /**
    * Suspends an ask_user call until the user answers, the run is stopped or disconnected, the
-   * conversation is deleted, the server shuts down, or five minutes pass. Resolves with the answer
-   * or rejects so the tool reports that no answer came.
+   * conversation is deleted, or the server shuts down. Resolves with the answer or rejects so the
+   * tool reports that no answer came.
    */
   function requestClarification(
     conversationId: string,
@@ -712,17 +763,15 @@ export function createApiServer({
       allowCustom: Boolean(question.allowCustom),
     };
     return new Promise<string>((resolve, reject) => {
-      let timer: NodeJS.Timeout | undefined;
       const settle = (answer: string | null) => {
         if (!pendingClarifications.delete(request.id)) return;
-        if (timer) clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         // The card always closes, also when nobody answered.
         send({ type: "clarify_resolved", requestId: request.id, answer: answer ?? "" });
         if (answer === null) {
           reject(new Error(signal.aborted || closing
             ? "Stopped."
-            : "The user did not answer within 5 minutes. Make a reasonable assumption, say what you assumed, and continue."));
+            : "The user did not answer. Make a reasonable assumption, say what you assumed, and continue."));
         } else {
           resolve(answer);
         }
@@ -731,8 +780,6 @@ export function createApiServer({
       pendingClarifications.set(request.id, {
         conversationId, options: question.options, allowCustom: question.allowCustom, settle,
       });
-      timer = setTimeout(() => settle(null), approvalTimeoutMs);
-      timer.unref();
       signal.addEventListener("abort", onAbort, { once: true });
       send({ type: "clarify_required", request });
     });
@@ -742,6 +789,7 @@ export function createApiServer({
     resetWorkspaceAuthority(id);
     compactionThrash.delete(id);
     activePlans.delete(id);
+    outputStore.clear(id);
     for (const pending of [...pendingClarifications.values()]) {
       if (pending.conversationId === id) pending.settle(null);
     }
@@ -1037,13 +1085,12 @@ export function createApiServer({
     return toResolved(match ?? parent);
   }
 
-  /** Summarizes older turns with the Fast model when installed, else the loaded model, else the chat model. */
+  /**
+   * Summarizes older turns with the turn's own chat model. That model is about to answer anyway,
+   * so the summary never unloads it for another model and reloads it with a cold cache.
+   */
   async function summarizeHistory(transcript: string, chatModel: ModelState & { localPath: string }, signal: AbortSignal): Promise<string> {
-    const installed = installedWithPath();
-    const activeId = runtime.getActiveModelId();
-    const chosen = installed.find((m) => m.recommendedRole === "fast") ?? installed.find((m) => m.definition.role === "fast")
-      ?? installed.find((m) => m.definition.id === activeId) ?? chatModel;
-    const target = toResolved(chosen);
+    const target = toResolved(chatModel);
     const result = await useRuntime(() => runtime.streamChatCompletion({
       modelId: target.modelId,
       modelPath: target.modelPath,
@@ -1196,8 +1243,29 @@ export function createApiServer({
     const { signal } = controller;
     controllers.add(controller);
     conversationRuns.set(id, controller);
-    res.once("close", () => { if (!res.writableFinished) controller.abort(); });
-    const send = (event: ChatStreamEvent) => sendSse(res, event);
+    // A closed window or dropped connection ends the turn. The run record keeps it as interrupted.
+    res.once("close", () => { if (!res.writableFinished) controller.abort("disconnect"); });
+    /** Sees every event of this turn before it is streamed (the run recorder, once the turn has a run). */
+    let observeEvent: ((event: ChatStreamEvent) => void) | null = null;
+    const send = (event: ChatStreamEvent) => {
+      observeEvent?.(event);
+      sendSse(res, event);
+    };
+    let recorder: RunRecorder | null = null;
+    let runFinished = false;
+    /** Ends this turn's run record once, with its real outcome. Never throws into the turn. */
+    const finishRun = (status: RunStatus, patch: { messageId?: string | null; budgetReached?: boolean; error?: string | null } = {}): RunRecord | null => {
+      if (!recorder || runFinished) return null;
+      runFinished = true;
+      try {
+        return recorder.finish(status, patch);
+      } catch {
+        return null;
+      }
+    };
+    /** Stop pressed by the user, versus a closed window, a dropped connection or shutdown. */
+    const abortStatus = (): RunStatus => signal.reason === "user" ? "stopped" : "interrupted";
+    let keepAlive: NodeJS.Timeout | undefined;
     let partialContent = "";
     let partialReasoning = "";
     let reasoningStart: number | undefined;
@@ -1217,7 +1285,25 @@ export function createApiServer({
       if (clientMessageId !== undefined && !/^[A-Za-z0-9._:-]{1,128}$/.test(clientMessageId)) {
         throw new HttpError(400, "clientMessageId must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
       }
+      // What a regenerate expects to replace: the question it asks again, and (for a cut-off picture)
+      // the run it retries. A window that fell behind another must not replace a newer turn.
+      const expectedUserMessageId = optionalString(body, "expectedUserMessageId");
+      if (expectedUserMessageId !== undefined && (!expectedUserMessageId.trim() || !regenerate)) {
+        throw new HttpError(400, "expectedUserMessageId must identify a user message and is only used with regenerate.");
+      }
+      const expectedRunId = optionalString(body, "expectedRunId");
+      if (expectedRunId !== undefined && (!expectedRunId.trim() || !regenerate)) {
+        throw new HttpError(400, "expectedRunId must identify a run and is only used with regenerate.");
+      }
       const history = db.listMessages(id);
+      // Checked before anything is saved, deleted or started: no await comes between this and the
+      // regenerate's truncation below.
+      if (
+        (expectedUserMessageId !== undefined && history.findLast((message) => message.role === "user")?.id !== expectedUserMessageId) ||
+        (expectedRunId !== undefined && db.latestRun(id)?.id !== expectedRunId)
+      ) {
+        throw new HttpError(409, "This chat changed in another window. Reload it to see the latest.");
+      }
       const editIndex = editMessageId !== undefined
         ? history.findIndex((message) => message.id === editMessageId && message.role === "user")
         : -1;
@@ -1354,8 +1440,22 @@ export function createApiServer({
 
       startSse(res);
       trackStream(res);
+      keepAlive = setInterval(() => {
+        if (!res.destroyed && !res.writableEnded) res.write(": keep-alive\n\n");
+      }, chatKeepAliveMs);
+      keepAlive.unref();
       send({ type: "user_message", message: withoutImageData(userMessage) });
       if (imagePrompt !== undefined && imageRuntime) {
+        // An image turn gets a run record too, so a closed window leaves an interrupted run behind.
+        // It is made here, not before the branch, so a chat turn's work so far still reads the previous run.
+        const imageRun = db.createRun({
+          conversationId: id, userMessageId: userMessage.id, surface: db.getPromptState(id)?.surfaceState?.surface ?? "chat",
+          kind: "image",
+        });
+        const imageRecorder = new RunRecorder(db, imageRun);
+        recorder = imageRecorder;
+        observeEvent = (event) => imageRecorder.onEvent(event);
+        send({ type: "run_started", runId: imageRun.id, surface: imageRun.surface });
         const result = await useRuntime(async () => {
           const image = await imageRuntime.generateImage({
             prompt: imagePrompt, signal, onStatus: (status) => send({ type: "image_status", ...status }),
@@ -1373,15 +1473,26 @@ export function createApiServer({
             throw error;
           }
         }, signal);
-        if (!result || signal.aborted || !db.hasMessage(id, result.message.id)) return;
-        send({ type: "image_generated", image: result.image });
-        if (firstExchange && db.getConversation(id)?.title === "New chat") {
-          const title = imagePrompt.replace(/\s+/g, " ").split(" ").slice(0, 8).join(" ").slice(0, 80).trim();
-          if (title) {
-            db.updateConversation(id, { title });
-            send({ type: "title_updated", conversationId: id, title });
-          }
+        if (!result || signal.aborted || !db.hasMessage(id, result.message.id)) {
+          const finished = finishRun(signal.aborted ? abortStatus() : "stopped", { messageId: null });
+          if (finished) send({ type: "run_finished", run: finished });
+          return;
         }
+        send({ type: "image_generated", image: result.image });
+        // The picture is saved, so a title that cannot be set must not turn the run into a failure.
+        try {
+          if (firstExchange && db.getConversation(id)?.title === "New chat") {
+            const title = imagePrompt.replace(/\s+/g, " ").split(" ").slice(0, 8).join(" ").slice(0, 80).trim();
+            if (title) {
+              db.updateConversation(id, { title });
+              send({ type: "title_updated", conversationId: id, title });
+            }
+          }
+        } catch (error) {
+          console.error("Cloudless could not set the chat title:", errorMessage(error));
+        }
+        const finished = finishRun("done", { messageId: result.message.id });
+        if (finished) send({ type: "run_finished", run: finished });
         send({ type: "done", message: result.message });
         publishStorageUsage();
         return;
@@ -1392,13 +1503,18 @@ export function createApiServer({
       const settings = db.getSettings();
       // Host tools (workspace, preview, devices) need an authenticated desktop session.
       const linkedWorkspace = privileged ? db.getConversation(id)?.workspacePath ?? null : null;
+      // Folder content can stay in this chat after an unlink, so a linked folder marks the chat for good.
+      // This runs before the prompt reads the folder or awaits anything, so a later unlink cannot skip it.
+      if (db.getConversation(id)?.workspacePath) db.markConversationTaint(id, { untrustedContext: true });
       let workspaceContext = "";
       /** True when this turn's prompt carries an untrusted project instruction file. */
       let projectInstructionsLoaded = false;
+      let verifiedWorkspace: WorkspaceIdentity | null = null;
       if (linkedWorkspace) {
         // Pin the folder now if this is its first use since a restart.
         try {
           const verified = currentWorkspace(id);
+          verifiedWorkspace = verified;
           const lines = [`[Linked workspace] ${basename(verified.path) || verified.path} at ${verified.path}`];
           // The instruction file is read only from the verified, pinned folder (checked again
           // around the read), and only when not switched off. It is fenced as untrusted data.
@@ -1439,7 +1555,43 @@ export function createApiServer({
         planAvailable: true,
         clarifyAvailable: true,
       };
-      const tools = [...buildToolDefinitions(caps), ...buildOrchestratorToolDefinitions()];
+      // The surface decides tools, guidance and chrome together. It is stored per conversation and
+      // never drops back to chat, so the tool list (the start of the cached prompt) rarely changes.
+      // A project becomes make while its folder is unlinked, and project again when relinked.
+      const previousSurface = promptState?.surfaceState ?? null;
+      const surfaceState = decideSurfaceState({
+        previous: previousSurface,
+        hasWorkspace: Boolean(linkedWorkspace),
+        intent: routed.intent,
+        content: promptInput,
+        previousAssistantHadCode,
+        hints: readSurfaceHints(body),
+      });
+      if (!sameSurface(previousSurface, surfaceState)) db.setPromptSnapshots(id, { surfaceState });
+      const allowedToolNames = toolNamesForSurface(caps, surfaceState);
+      const tools = [...buildToolDefinitions(caps, surfaceState), ...buildOrchestratorToolDefinitions(allowedToolNames)];
+      // The project brief is built once per conversation and folder, then frozen like memory, so
+      // it never shifts the cached prefix. Relinking the folder clears it.
+      let projectBrief = "";
+      if (surfaceState.surface === "project" && verifiedWorkspace) {
+        projectBrief = promptState?.projectBrief ?? "";
+        if (promptState?.projectBrief == null) {
+          try {
+            projectBrief = buildProjectBrief(verifiedWorkspace.path, {
+              recentChats: db.listConversationsInFolder(verifiedWorkspace.path, id, 3),
+            });
+          } catch {
+            projectBrief = "";
+          }
+          db.setPromptSnapshots(id, { projectBrief });
+        }
+      }
+      // What the previous turn did (plan, files, last command), built by the harness at no model cost.
+      // The latest run that reached the model and either holds work or ended a normal exchange
+      // (`runHoldsWork`), looked up across all of this chat's runs. Image turns and empty stopped,
+      // interrupted or failed turns never hide the work before them, however many there are; a
+      // finished plain exchange still ends the carry-over.
+      const workSoFar = renderWorkSoFar(db.latestRunWithWork(id) ?? null);
       const historyMessages = savedMessages
         .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length) || Boolean(message.clarifications?.length));
       const latestUserIndex = historyMessages.findLastIndex((message) => message.role === "user");
@@ -1451,12 +1603,14 @@ export function createApiServer({
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);
       // Stable layer, then context, then the volatile routing hint. The summary and plan follow.
       const systemPrompt = buildLayeredSystemPrompt({
-        capabilityGuidance: buildCapabilityGuidance(caps),
+        capabilityGuidance: buildCapabilityGuidance(caps, surfaceState),
         customInstructions: settings.systemPrompt,
         memorySnapshot: memoryEnabled ? memorySnapshot ?? "" : "",
         workflowIndex: workflowSnapshot,
         workspaceContext,
+        ...(projectBrief ? { projectBrief } : {}),
         routingHint: routingHintFrom(routed.systemGuidance),
+        ...(workSoFar ? { workSoFar } : {}),
       });
       rawMessages.unshift({ role: "system", content: systemPrompt });
       // Every user turn starts with an empty plan: a checklist from an earlier (stopped or finished)
@@ -1469,6 +1623,13 @@ export function createApiServer({
       // Tool schemas are sent beside the messages, so leave room for them when tools are included.
       // Compaction, cache reuse and trimming all use this same reserve.
       const toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
+      // The durable record of this turn. Every streamed event also goes to it from here on.
+      // It comes after workSoFar, which reads the previous run, and before compaction, so the run records it.
+      const run = db.createRun({ conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface });
+      const turnRecorder = new RunRecorder(db, run);
+      recorder = turnRecorder;
+      observeEvent = (event) => turnRecorder.onEvent(event);
+      send({ type: "run_started", runId: run.id, surface: surfaceState.surface });
       try {
         const compaction = await compactHistoryIfNeeded({
           messages: rawMessages,
@@ -1502,8 +1663,33 @@ export function createApiServer({
       const generatedImages: GeneratedImage[] = [];
       turnImages = generatedImages;
       const clarifications: ClarificationRecord[] = [];
+      /**
+       * True when the conversation holds untrusted content: a linked folder or its instruction file,
+       * attachments, or fetched web or browser data. Such content could be steering the model.
+       * A folder that was linked during any turn still counts after it is unlinked (the taint latch above).
+       */
+      const hasUntrustedContext = () =>
+        projectInstructionsLoaded ||
+        Boolean(db.getConversation(id)?.workspacePath) ||
+        savedMessages.some((message) => Boolean(message.attachments?.length)) ||
+        db.getConversationTaint(id).untrustedContext;
+      /** The tool call running now, so command progress reaches the right activity line. */
+      let activeToolCallId = "";
       const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {
         imageRuntime,
+        conversationId: id,
+        outputStore,
+        onFileChanged: (change) => turnRecorder.recordFile(change),
+        onCommandFinished: (check) => turnRecorder.recordCheck(check),
+        onCommandProgress: (progress) => {
+          if (activeToolCallId) send({ type: "tool_progress", id: activeToolCallId, ...progress });
+        },
+        // In an ordinary chat, remember saves at once and the chip offers Undo. With untrusted
+        // content in the conversation, each memory change still needs the user's OK.
+        memoryWritesNeedApproval: hasUntrustedContext,
+        ...(linkedWorkspace
+          ? { listRecentChatsHere: (limit: number) => db.listConversationsInFolder(linkedWorkspace, id, limit) }
+          : {}),
         ...(privileged && browserPreview ? { browserPreview } : {}),
         ...(privileged && deviceBridge ? { deviceBridge } : {}),
         signal,
@@ -1539,21 +1725,8 @@ export function createApiServer({
         // Untrusted content (linked folder/instructions, attachments, or fetched web/browser data)
         // requires one-time user approval for any cross-chat read or subsequent outbound web egress.
         // Reading past chats also gates subsequent outbound web egress in that conversation.
-        pastChatsRequireApproval: () =>
-          projectInstructionsLoaded ||
-          Boolean(db.getConversation(id)?.workspacePath) ||
-          savedMessages.some((message) => Boolean(message.attachments?.length)) ||
-          db.getConversationTaint(id).untrustedContext,
-        webEgressRequiresApproval: () => {
-          const taint = db.getConversationTaint(id);
-          return (
-            projectInstructionsLoaded ||
-            Boolean(db.getConversation(id)?.workspacePath) ||
-            savedMessages.some((message) => Boolean(message.attachments?.length)) ||
-            taint.untrustedContext ||
-            taint.pastChatsAccessed
-          );
-        },
+        pastChatsRequireApproval: hasUntrustedContext,
+        webEgressRequiresApproval: () => hasUntrustedContext() || db.getConversationTaint(id).pastChatsAccessed,
         onUntrustedContentLoaded: () => db.markConversationTaint(id, { untrustedContext: true }),
         onPastChatsAccessed: () => db.markConversationTaint(id, { pastChatsAccessed: true }),
         searchPastChats: (query, limit) => db.searchMessages(query, { excludeConversationId: id, limit }),
@@ -1580,11 +1753,14 @@ export function createApiServer({
         activeModelId: () => runtime.getActiveModelId(),
         parentModelId: modelId,
         caps,
+        surface: surfaceState,
         toolContext,
         emit: send,
         temperature: settings.temperature,
       };
-      const MAX_TOOL_ROUNDS = 10;
+      // Steps this turn may take. Running out pauses the turn so the user can say "keep going".
+      const roundBudget = ROUND_BUDGET[surfaceState.surface];
+      let budgetReached = false;
       let lastRoundFingerprint: string | null = null;
       let stagnantRepeatRounds = 0;
       let consecutiveFailureRounds = 0;
@@ -1603,12 +1779,15 @@ export function createApiServer({
       }
 
       try {
-        for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        for (let round = 0; round < roundBudget; round++) {
           if (signal.aborted) {
             aborted = true;
             break;
           }
-          const isFinalRound = round === MAX_TOOL_ROUNDS - 1 || forceFinalRound;
+          const budgetRound = round === roundBudget - 1 && !forceFinalRound;
+          const isFinalRound = budgetRound || forceFinalRound;
+          if (budgetRound && round > 0) budgetReached = true;
+          turnRecorder.countRound();
           const roundTools = isFinalRound || tools.length === 0 ? undefined : tools;
           let roundContentPrefix = "";
           if (round > 0 && partialContent.trim().length > 0 && !partialContent.endsWith("\n\n")) {
@@ -1649,8 +1828,9 @@ export function createApiServer({
           }
           // Attach the final-answer instruction to the system prompt (not as a synthetic user turn)
           // so trimMessagesToContext preserves the real active user request and its tool exchange.
-          const finalNote =
-            "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply.";
+          const finalNote = budgetReached
+            ? "This turn has used its steps. Do not call any tools. In a few short lines, say what is done and what is left, so the user can say keep going."
+            : "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply.";
           const roundInput: ChatCompletionInputMessage[] = round > 0 && isFinalRound
             ? (rawLoopMessages[0]?.role === "system" && typeof rawLoopMessages[0].content === "string"
                 ? [{ ...rawLoopMessages[0], content: `${rawLoopMessages[0].content}\n\n${finalNote}` }, ...rawLoopMessages.slice(1)]
@@ -1707,7 +1887,7 @@ export function createApiServer({
               aborted = true;
               break;
             }
-            const desc = describeToolCall(call);
+            const desc = describeToolCall(call, { workspacePath: linkedWorkspace });
             send({
               type: "tool_call",
               id: call.id,
@@ -1715,9 +1895,13 @@ export function createApiServer({
               label: desc.label,
               ...(desc.detail ? { detail: desc.detail } : {}),
             });
+            activeToolCallId = call.id;
             const outcome = ORCHESTRATOR_TOOL_NAMES.has(call.name)
-              ? await executeOrchestratorTool(call, orchestrator, 0)
-              : await executeAgentTool(call, { ...toolContext, caps });
+              ? allowedToolNames.has(call.name)
+                ? await executeOrchestratorTool(call, orchestrator, 0)
+                : { ok: false, summary: "Not available here", content: JSON.stringify({ ok: false, error: `${call.name} is not available in this chat.` }) }
+              : await executeAgentTool(call, { ...toolContext, caps, allowedTools: allowedToolNames });
+            activeToolCallId = "";
             if (outcome.ok) roundSuccesses++;
             roundParts.push(`${call.name}:${call.arguments.trim()}=>${outcome.ok ? "ok" : "err"}:${outcome.content}`);
             send({
@@ -1768,6 +1952,8 @@ export function createApiServer({
       }
       // Avoid persisting empty aborted rows when the user stops before the first token arrives.
       if (result.aborted && !result.content.trim() && !result.reasoning?.trim() && generatedImages.length === 0 && clarifications.length === 0) {
+        const finished = finishRun(abortStatus(), { messageId: null });
+        if (finished) send({ type: "run_finished", run: finished });
         conversationRuns.delete(id);
         return;
       }
@@ -1781,6 +1967,11 @@ export function createApiServer({
       });
       if (!result.aborted) recordModelUsed(modelId);
       if (generatedImages.length > 0) publishStorageUsage();
+      const finished = finishRun(
+        result.aborted ? abortStatus() : budgetReached ? "paused" : "done",
+        { messageId: message.id, budgetReached },
+      );
+      if (finished) send({ type: "run_finished", run: finished });
       send({ type: "done", message });
       conversationRuns.delete(id);
       if (!signal.aborted && !result.aborted && result.content.trim() && firstExchange && conversation.title === "New chat") {
@@ -1805,9 +1996,14 @@ export function createApiServer({
         }
       }
     } catch (error) {
+      const finished = finishRun(signal.aborted ? abortStatus() : "failed", signal.aborted ? {} : { error: errorMessage(error) });
       if (!res.headersSent) throw error;
+      if (finished) send({ type: "run_finished", run: finished });
       if (!signal.aborted) send({ type: "error", error: errorMessage(error) });
     } finally {
+      clearInterval(keepAlive);
+      // A turn that left by any other path (the user message was deleted mid-turn) still ends its record.
+      if (!runFinished) finishRun(signal.aborted ? abortStatus() : "stopped", { messageId: null });
       // Saved images are now referenced by their message; unsaved ones are ordinary orphans.
       if (turnImages.length) imageRuntime?.releaseImageHolds?.(turnImages.map((image) => image.id));
       try {
@@ -2198,8 +2394,8 @@ export function createApiServer({
     const approvalRoute = /^\/api\/conversations\/([^/]+)\/approvals\/([^/]+)$/.exec(route);
     if (approvalRoute?.[1] && approvalRoute[2] && method === "POST") {
       const decision = optionalString(await readBody(req), "decision");
-      if (decision !== "allow" && decision !== "allow_session" && decision !== "deny") {
-        throw new HttpError(400, "decision must be allow, allow_session, or deny.");
+      if (decision !== "allow" && decision !== "allow_session" && decision !== "allow_always" && decision !== "deny") {
+        throw new HttpError(400, "decision must be allow, allow_session, allow_always, or deny.");
       }
       const pending = pendingApprovals.get(approvalRoute[2]);
       // Host tools (workspace, devices, preview) need the authenticated desktop session. Memory and
@@ -2216,6 +2412,9 @@ export function createApiServer({
         throw new HttpError(400, pending.highRisk
           ? "High-risk commands must be approved one at a time."
           : "This action must be approved one at a time.");
+      }
+      if (decision === "allow_always" && !pending.canAlwaysAllow) {
+        throw new HttpError(400, "This action cannot be allowed always. Allow it once instead.");
       }
       pending.settle(decision);
       return json(res, { ok: true, decision });
@@ -2423,15 +2622,20 @@ export function createApiServer({
     }
     const workspace = /^\/api\/conversations\/([^/]+)\/workspace(?:\/(tree|file|apply|undo|git))?$/.exec(route);
     if (workspace?.[1]) return workspaceRoute(req, res, workspace[1], workspace[2], target);
-    const conversationRoute = /^\/api\/conversations\/([^/]+)(?:\/(messages|stop|export))?$/.exec(route);
+    const conversationRoute = /^\/api\/conversations\/([^/]+)(?:\/(messages|stop|export|activity))?$/.exec(route);
     if (conversationRoute?.[1]) {
       const id = conversationRoute[1];
       const action = conversationRoute[2];
       if (method === "POST" && action === "messages") return conversationChat(req, res, id);
       if (method === "GET" && action === "export") return exportConversation(res, id, `http://${req.headers.host}`);
+      if (method === "GET" && action === "activity") {
+        getConversation(id);
+        return json(res, { runs: db.listRuns(id) } satisfies ConversationActivity);
+      }
       if (method === "POST" && action === "stop") {
         getConversation(id);
-        conversationRuns.get(id)?.abort();
+        // "user" marks the run as stopped on purpose, not cut off by a closed window.
+        conversationRuns.get(id)?.abort("user");
         return json(res, { ok: true });
       }
       if (action === undefined) {

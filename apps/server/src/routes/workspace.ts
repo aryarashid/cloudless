@@ -141,6 +141,170 @@ export async function listWorkspaceTree(dirPath: string): Promise<WorkspaceEntry
   } catch (error) { fsError(error); }
 }
 
+/** Folders the assistant's file list and search skip when the folder is not a git repo. */
+const agentIgnored = new Set([
+  ...ignored, ".venv", "venv", "__pycache__", ".cache", "coverage", ".turbo", ".parcel-cache", ".svelte-kit", ".nuxt",
+  ".gradle", "pods", "deriveddata", ".pytest_cache", ".mypy_cache", ".tox", ".expo", ".output",
+]);
+/** Most files one scan looks at. A bigger folder is listed in part. */
+const maxScannedFiles = 20_000;
+/** Deepest view the file list tries when the caller does not choose one. */
+const maxListDepth = 12;
+
+/** The error message when a folder was expected and the path is a file. */
+export const NOT_A_FOLDER = "That path is a file, not a folder.";
+
+export type WorkspaceListEntry ={ path: string; kind: "file" } | { path: string; kind: "dir"; files: number };
+
+export interface WorkspaceFileListing {
+  /** Files, and folders cut off at the depth limit (path ends in "/"), in path order. */
+  entries: WorkspaceListEntry[];
+  /** Entries before the limit was applied. */
+  total: number;
+  /** The depth used: files this many levels below the listed folder are shown, deeper ones are counted. */
+  depth: number;
+  /** "git" when the list honours .gitignore. */
+  source: "git" | "walk";
+  /** True when the scan stopped early, so the counts are a lower bound. */
+  partial: boolean;
+}
+
+/**
+ * The folder under the root that a relative path names: every part plain, no link on the way, and
+ * a real folder at the end. An empty path is the root itself.
+ */
+function folderPath(root: string, path: string): string {
+  const trimmed = path.replace(/^\.\/+/, "").replace(/\/+$/, "");
+  if (!trimmed || trimmed === ".") return root;
+  const parts = trimmed.split("/");
+  if (!parts.every(safeComponent)) throw new WorkspaceError(400, "Use a relative folder path inside the workspace.");
+  requireStableRoot(root);
+  let current = root;
+  for (const part of parts) {
+    current = join(current, part);
+    const info = lstatSync(current, { throwIfNoEntry: false });
+    if (!info) throw new WorkspaceError(404, "Workspace folder not found.");
+    if (info.isSymbolicLink() || !contained(root, realpathSync(current))) {
+      throw new WorkspaceError(400, "Symbolic links are not supported in workspace file paths.");
+    }
+    if (!info.isDirectory()) throw new WorkspaceError(400, NOT_A_FOLDER);
+  }
+  return current;
+}
+
+/** Relative paths of plain files under `base`, skipping links, hard-linked files and ignored folders. */
+function walkFiles(root: string, base: string): { files: string[]; partial: boolean } {
+  const files: string[] = [];
+  let partial = false;
+  const walk = (folder: string, prefix: string, depth: number): void => {
+    if (depth > maxListDepth + 4) return;
+    let children;
+    try {
+      children = readdirSync(folder, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    children.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const child of children) {
+      if (files.length >= maxScannedFiles) { partial = true; return; }
+      if (!safeComponent(child.name) || agentIgnored.has(child.name.toLowerCase())) continue;
+      const full = join(folder, child.name);
+      const info = lstatSync(full, { throwIfNoEntry: false });
+      if (!info || info.isSymbolicLink()) continue;
+      if (info.isDirectory()) walk(full, `${prefix}${child.name}/`, depth + 1);
+      else if (info.isFile() && info.nlink === 1) files.push(`${prefix}${child.name}`);
+    }
+  };
+  const prefix = base === root ? "" : `${relative(root, base).split(sep).join("/")}/`;
+  walk(base, prefix, 1);
+  return { files, partial };
+}
+
+/** Relative paths from `git ls-files` (tracked and new, not ignored) under `base`, or null when git cannot say. */
+async function gitFiles(root: string, base: string): Promise<{ files: string[]; partial: boolean } | null> {
+  const info = await gitInfo(root);
+  if (!info.isGitRepo) return null;
+  const scope = base === root ? "." : relative(root, base).split(sep).join("/");
+  const out = await git(root, ["--literal-pathspecs", "ls-files", "-z", "-c", "-o", "--exclude-standard", "--", scope], 4 * 1024 * 1024, 5_000);
+  if (out.code === null || (out.code !== 0 && !out.truncated)) return null;
+  const raw = out.bytes.toString("utf8").split("\0");
+  // The last item is either the empty text after the final NUL or, in a cut listing, half a path.
+  raw.pop();
+  const seen = new Set<string>();
+  for (const file of raw) {
+    if (!file || !file.split("/").every(safeComponent)) continue;
+    seen.add(file);
+    if (seen.size >= maxScannedFiles) break;
+  }
+  return { files: [...seen], partial: out.truncated || seen.size >= maxScannedFiles };
+}
+
+/** Files at most `depth` levels below the base, and deeper ones folded into their folder at that depth. */
+function foldEntries(files: readonly string[], basePrefix: string, depth: number): WorkspaceListEntry[] {
+  const folders = new Map<string, number>();
+  const entries: WorkspaceListEntry[] = [];
+  for (const file of files) {
+    const parts = file.slice(basePrefix.length).split("/");
+    if (parts.length <= depth) {
+      entries.push({ path: file, kind: "file" });
+    } else {
+      const folder = `${basePrefix}${parts.slice(0, depth).join("/")}/`;
+      folders.set(folder, (folders.get(folder) ?? 0) + 1);
+    }
+  }
+  for (const [path, count] of folders) entries.push({ path, kind: "dir", files: count });
+  return entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/**
+ * The folder's files for the assistant. In a git repo it uses `git ls-files` (tracked and new
+ * files, .gitignore honoured); otherwise it walks the folder and skips common build and package
+ * folders. Without a depth, it shows the deepest view that fits in `limit` entries.
+ */
+/**
+ * Relative paths of the plain files under a folder, sorted. In a git repo it uses `git ls-files`
+ * (tracked and new files, .gitignore honoured); otherwise it walks the folder and skips common
+ * build and package folders. Links and hard-linked files are left out.
+ */
+export async function listWorkspaceFilePaths(
+  dirPath: string,
+  options: { path?: string } = {},
+): Promise<{ files: string[]; basePrefix: string; source: "git" | "walk"; partial: boolean }> {
+  try {
+    const root = rootDirectory(dirPath);
+    const base = folderPath(root, options.path ?? "");
+    const fromGit = await gitFiles(root, base);
+    // Git can list nothing for a folder its parent repo ignores; the walk still sees the files.
+    const scan = fromGit && fromGit.files.length ? fromGit : walkFiles(root, base);
+    const source = scan === fromGit ? "git" : "walk";
+    // Git lists tracked files that were deleted and files behind links; only plain files are kept.
+    const files = (source === "git" ? scan.files.filter((file) => {
+      const info = lstatSync(join(root, ...file.split("/")), { throwIfNoEntry: false });
+      return Boolean(info?.isFile() && info.nlink === 1);
+    }) : scan.files).sort();
+    const basePrefix = base === root ? "" : `${relative(root, base).split(sep).join("/")}/`;
+    return { files, basePrefix, source, partial: scan.partial };
+  } catch (error) { fsError(error); }
+}
+
+/**
+ * The folder's files for the assistant (see `listWorkspaceFilePaths`). Without a depth, it shows
+ * the deepest view that fits in `limit` entries, folding deeper files into folder counts.
+ */
+export async function listWorkspaceFiles(
+  dirPath: string,
+  options: { path?: string; depth?: number; limit?: number } = {},
+): Promise<WorkspaceFileListing> {
+  const { files, basePrefix, source, partial } = await listWorkspaceFilePaths(dirPath, options);
+  const limit = Math.max(1, Math.min(options.limit ?? 200, 1_000));
+  let depth = options.depth === undefined ? maxListDepth : Math.max(1, Math.min(Math.floor(options.depth) || 1, maxListDepth));
+  let entries = foldEntries(files, basePrefix, depth);
+  if (options.depth === undefined) {
+    while (entries.length > limit && depth > 1) entries = foldEntries(files, basePrefix, --depth);
+  }
+  return { entries: entries.slice(0, limit), total: entries.length, depth, source, partial };
+}
+
 export async function readWorkspaceFile(dirPath: string, relativePath: string): Promise<{ path: string; content: string; size: number }> {
   try {
     const { content, size } = readText(filePath(rootDirectory(dirPath), relativePath));
@@ -188,7 +352,8 @@ function middleEdits(before: string[], after: string[]): LineEdit[] {
   return [...edits("-", before), ...edits("+", after)];
 }
 
-function unifiedDiff(path: string, previous: string | null, content: string): string {
+/** A unified diff from `previous` (null for a new file) to `content`, with 3 lines of context. */
+export function unifiedDiff(path: string, previous: string | null, content: string): string {
   if (previous === content) return "";
   const before = lines(previous ?? "");
   const after = lines(content);
@@ -267,13 +432,38 @@ function atomicWrite(
   }
 }
 
-export async function applyWorkspaceEdit(dirPath: string, relativePath: string, content: string): Promise<WorkspaceApplyResult> {
+/**
+ * Writes a workspace file. With `expectedPrevious`, the write happens only when the file still
+ * holds exactly that text (null: the file must not exist yet), so a change the user approved is
+ * never applied over something newer. A mismatch is a 409.
+ */
+export async function applyWorkspaceEdit(
+  dirPath: string,
+  relativePath: string,
+  content: string,
+  options: { expectedPrevious?: string | null } = {},
+): Promise<WorkspaceApplyResult> {
   validateText(content);
   try {
     const root = rootDirectory(dirPath);
     const { dev: rootDev, ino: rootIno } = statSync(root);
+    const checkFirst = options.expectedPrevious !== undefined;
+    const changed = () => new WorkspaceError(409, "The file changed since this change was prepared. Read it again and retry.");
+    if (checkFirst) {
+      // Checked before any parent folder is created, so a refused write leaves nothing behind.
+      let existing: string | null = null;
+      try {
+        const found = filePath(root, relativePath);
+        existing = lstatSync(found, { throwIfNoEntry: false }) ? readText(found).content : null;
+      } catch (error) {
+        // A missing parent folder means the file does not exist yet.
+        if (!(error instanceof WorkspaceError && error.status === 404)) throw error;
+      }
+      if (existing !== options.expectedPrevious) throw changed();
+    }
     const file = filePath(root, relativePath, true);
     const original = lstatSync(file, { throwIfNoEntry: false }) ? readText(file) : null;
+    if (checkFirst && (original?.content ?? null) !== options.expectedPrevious) throw changed();
     const previous = original?.content ?? null;
     const undoToken = randomUUID();
     const diff = unifiedDiff(relativePath, previous, content);
@@ -311,7 +501,7 @@ export async function undoWorkspaceEdit(dirPath: string, undoToken: string): Pro
 
 type GitOutput = { code: number | null; bytes: Buffer; truncated: boolean };
 
-function git(cwd: string, args: string[], limit = 1024 * 1024): Promise<GitOutput> {
+function git(cwd: string, args: string[], limit = 1024 * 1024, timeoutMs = 2_000): Promise<GitOutput> {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^git_/i.test(key)));
   Object.assign(env, {
     GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_SYSTEM: devNull, GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0",
@@ -326,7 +516,7 @@ function git(cwd: string, args: string[], limit = 1024 * 1024): Promise<GitOutpu
     let size = 0;
     let truncated = false;
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, 2_000);
+    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
     timer.unref();
     child.stdout.on("data", (chunk: Buffer) => {
       if (truncated) return;

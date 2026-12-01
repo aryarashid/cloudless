@@ -5,6 +5,7 @@ import type {
   ChatAttachment,
   ChatStreamEvent,
   Conversation,
+  ConversationActivity,
   ConversationWithMessages,
   EnginePreference,
   HardwareProfile,
@@ -13,6 +14,7 @@ import type {
   MemoryEntry,
   MemorySnapshot,
   ModelState,
+  RunRecord,
   SavedWorkflow,
   ServerEvent,
   SetupStatus,
@@ -20,6 +22,8 @@ import type {
   SpeechStatus,
   StorageCleanupResult,
   StorageSummary,
+  ToolApprovalDecision,
+  ToolGroup,
   WorkspaceApplyResult,
   WorkspaceEntry,
   WorkspaceGitStatus,
@@ -280,6 +284,7 @@ const CHAT_EVENT_KEYS: Record<string, string> = {
   preview_updated: "snapshot",
   plan_updated: "steps",
   clarify_required: "request",
+  run_finished: "run",
   reasoning_delta: "delta",
   content_delta: "delta",
   error: "error",
@@ -338,6 +343,10 @@ export interface SendMessageBody {
   content: string;
   modelId?: string;
   regenerate?: boolean;
+  /** With regenerate: the question being asked again. The server answers 409 if it is no longer the last. */
+  expectedUserMessageId?: string;
+  /** With regenerate: the cut-off run being retried. The server answers 409 if a newer run exists. */
+  expectedRunId?: string;
   /** Whether the model thinks before answering. Left out, the server decides from the model. */
   enableThinking?: boolean;
   attachments?: ChatAttachment[];
@@ -350,6 +359,8 @@ export interface SendMessageBody {
    * under this name, so sending it again after a dropped link cannot add it twice.
    */
   clientMessageId?: string;
+  /** Workbench tabs the person opened in this chat, so the reply can use what they show. */
+  surfaceHints?: ToolGroup[];
 }
 
 // ─────────────────────────────── Tolerant readers ───────────────────────────────
@@ -368,6 +379,81 @@ function asList<T>(value: unknown, ...keys: string[]): T[] {
     if (record && Array.isArray(record[key])) return record[key] as T[];
   }
   return [];
+}
+
+const RUN_STATUSES: ReadonlySet<string> = new Set(["running", "done", "paused", "stopped", "interrupted", "failed"]);
+const objects = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value) ? value.flatMap((entry) => (asRecord(entry) ? [entry as Record<string, unknown>] : [])) : [];
+const finite = (value: unknown, fallback = 0) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
+
+/**
+ * One saved turn, read with care: a record from an older or newer server keeps what can be shown
+ * and drops the rest. Null when it is not a run at all.
+ */
+function readRun(value: unknown): RunRecord | null {
+  const record = asRecord(value);
+  if (!record || typeof record.id !== "string" || !record.id) return null;
+  const status = typeof record.status === "string" && RUN_STATUSES.has(record.status) ? record.status : "done";
+  const tools = objects(record.tools).filter((tool) => typeof tool.id === "string" && typeof tool.name === "string");
+  const check = asRecord(record.lastCheck);
+  const compaction = asRecord(record.compaction);
+  return {
+    ...(record as unknown as RunRecord),
+    status: status as RunRecord["status"],
+    messageId: typeof record.messageId === "string" && record.messageId ? record.messageId : null,
+    startedAt: finite(record.startedAt),
+    updatedAt: finite(record.updatedAt),
+    rounds: finite(record.rounds),
+    budgetReached: record.budgetReached === true,
+    tools: tools.map((tool) => ({
+      ...(tool as unknown as RunRecord["tools"][number]),
+      label: typeof tool.label === "string" ? tool.label : "",
+      detail: typeof tool.detail === "string" ? tool.detail : undefined,
+      startedAt: finite(tool.startedAt),
+    })),
+    toolCount: Math.max(finite(record.toolCount, tools.length), tools.length),
+    plan: objects(record.plan) as unknown as RunRecord["plan"],
+    subagents: objects(record.subagents).filter((entry) => typeof entry.id === "string") as unknown as RunRecord["subagents"],
+    compaction:
+      compaction && typeof compaction.summarizedMessages === "number" && compaction.summarizedMessages > 0
+        ? {
+            summarizedMessages: compaction.summarizedMessages,
+            summaryPreview: typeof compaction.summaryPreview === "string" ? compaction.summaryPreview : "",
+          }
+        : null,
+    memoryEvents: objects(record.memoryEvents).filter((event) => {
+      const entry = asRecord(event.entry);
+      return Boolean(entry && typeof entry.id === "string" && typeof entry.content === "string");
+    }) as unknown as RunRecord["memoryEvents"],
+    files: objects(record.files).flatMap((file) =>
+      typeof file.path === "string" && file.path
+        ? [
+            {
+              path: file.path,
+              action: file.action === "created" ? ("created" as const) : ("edited" as const),
+              ...(typeof file.undoToken === "string" && file.undoToken ? { undoToken: file.undoToken } : {}),
+            },
+          ]
+        : [],
+    ),
+    lastCheck:
+      check && typeof check.kind === "string" && typeof check.outcome === "string"
+        ? {
+            command: typeof check.command === "string" ? check.command : "",
+            kind: check.kind as NonNullable<RunRecord["lastCheck"]>["kind"],
+            outcome: check.outcome as NonNullable<RunRecord["lastCheck"]>["outcome"],
+            exitCode: typeof check.exitCode === "number" ? check.exitCode : null,
+            durationMs: finite(check.durationMs),
+            tail: typeof check.tail === "string" ? check.tail : "",
+            at: finite(check.at),
+          }
+        : null,
+  };
+}
+
+/** What a conversation's replies did, oldest first. A bare list and `{ runs }` are both read. */
+export function readActivity(value: unknown): ConversationActivity {
+  return { runs: asList<unknown>(value, "runs").flatMap((entry) => readRun(entry) ?? []) };
 }
 
 /**
@@ -577,6 +663,9 @@ export const api = {
     request<Conversation>("/api/conversations", { method: "POST", body }),
   getConversation: (conversationId: string, signal?: AbortSignal) =>
     request<ConversationWithMessages>(`/api/conversations/${id(conversationId)}`, { signal }),
+  /** What each reply in the conversation did: steps, files, the last check, and how it ended. */
+  getActivity: async (conversationId: string, signal?: AbortSignal): Promise<ConversationActivity> =>
+    readActivity(await request<unknown>(`/api/conversations/${id(conversationId)}/activity`, { signal })),
   updateConversation: (
     conversationId: string,
     body: { title?: string; modelId?: string; pinned?: boolean; ignoreInstructionFile?: boolean },
@@ -593,7 +682,7 @@ export const api = {
   resolveApproval: (
     conversationId: string,
     approvalId: string,
-    decision: "allow" | "allow_session" | "deny",
+    decision: ToolApprovalDecision,
   ) =>
     request<unknown>(`/api/conversations/${id(conversationId)}/approvals/${id(approvalId)}`, {
       method: "POST",

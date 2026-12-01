@@ -1,0 +1,688 @@
+import type { ChatMessage, ChatStreamEvent, ConversationActivity, RunRecord } from "@cloudless/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { api, ApiError, readActivity } from "../api";
+import {
+  approvalDecisions,
+  askAgainRequest,
+  canRetryImageRun,
+  dismissError,
+  forgetConversation,
+  loadConversation,
+  primeConversation,
+  resolveApproval,
+  sendMessage,
+  stopGeneration,
+  undoRunChanges,
+  useChatSession,
+} from "../chatStore";
+
+vi.mock("react", async (load) => ({
+  ...(await load<typeof import("react")>()),
+  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read(),
+}));
+
+const id = "runs-chat";
+const session = () => useChatSession(id);
+const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
+
+const msg = (messageId: string, role: "user" | "assistant", content = "text"): ChatMessage => ({
+  id: messageId, conversationId: id, role, content, attachments: null, createdAt: 1,
+  reasoning: null, reasoningDurationMs: null, modelId: "fast", tokensPerSecond: null, aborted: false,
+});
+
+const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
+  id: "r1", conversationId: id, userMessageId: "u1", messageId: "a1", status: "done", surface: "project",
+  startedAt: 1, updatedAt: 2, rounds: 3, tools: [], toolCount: 0, plan: [], subagents: [], compaction: null,
+  memoryEvents: [], files: [], lastCheck: null, ...patch,
+});
+
+const worked = run({
+  tools: [
+    { id: "t1", name: "workspace_read_file", label: "Reading file", detail: "app.ts", ok: true, startedAt: 1, endedAt: 2 },
+    { id: "t2", name: "workspace_run_command", label: "Running command", detail: "pnpm test", ok: true, startedAt: 2, endedAt: 3 },
+  ],
+  toolCount: 2,
+  files: [{ path: "app.ts", action: "edited", undoToken: "u-1" }],
+  lastCheck: { command: "pnpm test", kind: "test", outcome: "exit_ok", exitCode: 0, durationMs: 900, tail: "ok", at: 3 },
+  memoryEvents: [{ action: "add", entry: { id: "m1", category: "notes", content: "Uses pnpm", createdAt: 1, updatedAt: 1 } }],
+  plan: [{ id: "p1", label: "Fix the bug", status: "done" }],
+});
+
+function openReply() {
+  const encoder = new TextEncoder();
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start: (c) => void (controller = c) });
+  return {
+    response: new Response(body),
+    emit: (event: ChatStreamEvent) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)),
+    emitNamed: (name: string, payload: unknown) =>
+      controller.enqueue(encoder.encode(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`)),
+    close: () => controller.close(),
+  };
+}
+
+beforeEach(() => {
+  vi.stubGlobal("window", { setTimeout, clearTimeout });
+});
+
+afterEach(() => {
+  forgetConversation(id);
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+// ─────────────────────────────────── Client ───────────────────────────────────
+
+it("reads the activity route and keeps only runs it can show", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ runs: [worked, { id: 4 }, null, run({ id: "r2", tools: "x" as never })] }));
+  vi.stubGlobal("fetch", fetch);
+  const activity = await api.getActivity(id);
+  expect(fetch.mock.calls[0]?.[0]).toBe(`/api/conversations/${id}/activity`);
+  expect(activity.runs.map((entry) => entry.id)).toEqual(["r1", "r2"]);
+  // A malformed list inside a run is read as empty, not passed on.
+  expect(activity.runs[1]?.tools).toEqual([]);
+  expect(readActivity([worked]).runs).toHaveLength(1);
+  expect(readActivity(null).runs).toEqual([]);
+});
+
+// ─────────────────────────────── Loading history ───────────────────────────────
+
+function serveHistory(
+  messages: ChatMessage[],
+  activity: Promise<ConversationActivity> | ConversationActivity | (() => Promise<ConversationActivity>),
+) {
+  vi.spyOn(api, "getConversation").mockResolvedValue({ id, messages } as never);
+  return vi.spyOn(api, "getActivity").mockImplementation(() =>
+    typeof activity === "function" ? activity() : Promise.resolve(activity),
+  );
+}
+
+it("rebuilds each reply's notes from its run when the conversation opens", async () => {
+  serveHistory([msg("u1", "user"), msg("a1", "assistant")], { runs: [worked, run({ id: "r0", messageId: "gone" })] });
+  await loadConversation(id);
+  await settle();
+  const notes = session().turnNotes.a1;
+  expect(notes).toMatchObject({
+    runId: "r1", status: "done", toolCount: 2, files: worked.files, lastCheck: worked.lastCheck,
+    planSteps: worked.plan,
+  });
+  expect(notes?.tools?.map((entry) => entry.name)).toEqual(["workspace_read_file", "workspace_run_command"]);
+  // Memory changes come back with names of their own, so each chip can still be undone.
+  expect(notes?.memoryEvents[0]).toMatchObject({ action: "add", entry: { id: "m1" } });
+  expect(notes?.memoryEvents[0]?.eventId).toEqual(expect.any(String));
+  // A run whose reply is not in the history is not shown anywhere.
+  expect(Object.keys(session().turnNotes)).toEqual(["a1"]);
+  expect(session().orphanRun).toBeNull();
+});
+
+it("opens the conversation even when its activity cannot be read", async () => {
+  serveHistory([msg("u1", "user"), msg("a1", "assistant")], () => Promise.reject(new ApiError("Not found", 404)));
+  await loadConversation(id);
+  await settle();
+  expect(session()).toMatchObject({ loaded: true, loading: false, loadError: null, turnNotes: {} });
+});
+
+it("does not wait on activity before the history can be used", async () => {
+  let finish!: (value: ConversationActivity) => void;
+  serveHistory([msg("u1", "user"), msg("a1", "assistant")], new Promise((resolve) => { finish = resolve; }));
+  await loadConversation(id);
+  expect(session()).toMatchObject({ loaded: true, loading: false });
+  finish({ runs: [worked] });
+  await settle();
+  expect(session().turnNotes.a1?.runId).toBe("r1");
+});
+
+it("shows an interrupted latest run under the last question, and only the latest", async () => {
+  serveHistory([msg("u1", "user"), msg("a1", "assistant"), msg("u2", "user")], {
+    runs: [worked, run({ id: "r2", userMessageId: "u2", messageId: null, status: "interrupted", toolCount: 4 })],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toMatchObject({ id: "r2", status: "interrupted" });
+
+  forgetConversation(id);
+  serveHistory([msg("u1", "user"), msg("a1", "assistant")], {
+    runs: [run({ id: "r0", messageId: null, status: "interrupted", startedAt: 0 }), worked],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toBeNull();
+});
+
+it("S21: offers to paint again only for a cut-off picture whose question is still the last message", async () => {
+  const picture = run({ id: "r2", userMessageId: "u2", messageId: null, status: "interrupted", surface: "chat", rounds: 0, kind: "image" });
+  serveHistory([msg("u1", "user"), msg("a1", "assistant"), msg("u2", "user", "a red fox in snow")], { runs: [worked, picture] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun).toMatchObject({ id: "r2", kind: "image" });
+  expect(canRetryImageRun(session())).toBe(true);
+
+  // A text turn that was cut off carries on in words instead.
+  expect(canRetryImageRun({ ...session(), orphanRun: { ...picture, kind: undefined } })).toBe(false);
+  // A saved record from before runs had a kind is treated as text.
+  const { kind: _kind, ...older } = picture;
+  expect(canRetryImageRun({ ...session(), orphanRun: older })).toBe(false);
+  // The question is no longer the last message, so painting again would answer the wrong one.
+  expect(canRetryImageRun({ ...session(), messages: [...session().messages, msg("a2", "assistant")] })).toBe(false);
+  expect(canRetryImageRun({ ...session(), orphanRun: { ...picture, userMessageId: "u1" } })).toBe(false);
+  expect(canRetryImageRun({ ...session(), orphanRun: null })).toBe(false);
+});
+
+it("S21: paints again in image mode, as a regenerate of the same question", async () => {
+  serveHistory([msg("u1", "user", "a red fox in snow")], {
+    runs: [run({ id: "r1", messageId: null, status: "interrupted", surface: "chat", rounds: 0, kind: "image" })],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(canRetryImageRun(session())).toBe(true);
+  const reply = openReply();
+  const fetch = vi.fn().mockResolvedValue(reply.response);
+  vi.stubGlobal("fetch", fetch);
+  const sent = sendMessage(id, "a red fox in snow", { modelId: "fast", regenerate: true, mode: "image" });
+  await settle();
+  const body = JSON.parse(String(fetch.mock.calls[0]?.[1]?.body));
+  expect(body).toMatchObject({ content: "a red fox in snow", regenerate: true, mode: "image" });
+  // The question is not sent twice, and the note goes once the new turn starts.
+  expect(session().messages.filter((message) => message.role === "user")).toHaveLength(1);
+  expect(session().orphanRun).toBeNull();
+  reply.close();
+  await sent.catch(() => undefined);
+});
+
+/** Sends what Try again or Regenerate would send for the session as it stands. */
+function askAgain(imageAvailable = true) {
+  const again = askAgainRequest(session(), imageAvailable);
+  if (!again) throw new Error("Nothing to ask again");
+  return sendMessage(id, again.content, { modelId: "fast", ...again.options });
+}
+
+const sentBody = (fetch: ReturnType<typeof vi.fn>, call = 0) => JSON.parse(String(fetch.mock.calls[call]?.[1]?.body));
+
+it("R4-S21: Try again on a cut-off picture that fails still paints again on the next try", async () => {
+  const question = msg("u1", "user", "a red fox in snow");
+  serveHistory([question], {
+    runs: [run({ id: "r1", messageId: null, status: "interrupted", surface: "chat", rounds: 0, kind: "image" })],
+  });
+  await loadConversation(id);
+  await settle();
+  expect(askAgainRequest(session(), true)).toEqual({
+    content: "a red fox in snow",
+    options: { regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1" },
+  });
+
+  // The server takes the retry, then the picture fails before it is saved.
+  const reply = openReply();
+  const fetch = vi.fn().mockResolvedValue(reply.response);
+  vi.stubGlobal("fetch", fetch);
+  const sent = askAgain();
+  await settle();
+  expect(sentBody(fetch)).toMatchObject({ regenerate: true, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1" });
+  reply.emit({ type: "user_message", message: question });
+  reply.emit({ type: "image_status", stage: "generating", modelName: "Image", progress: 0.2, detail: "" });
+  reply.emit({ type: "error", error: "The picture couldn't be made." });
+  reply.close();
+  await sent;
+  await settle();
+  expect(session()).toMatchObject({ error: "The picture couldn't be made.", failedImage: "u1", orphanRun: null, stream: null });
+
+  // The banner's Try again paints again, though the cut-off note is gone.
+  expect(askAgainRequest(session(), true)?.options).toEqual({
+    regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u1",
+  });
+  // Without a picture engine it cannot paint, so it asks in words.
+  expect(askAgainRequest(session(), false)?.options.mode).toBeUndefined();
+  // Once the error is put away, so is the picture retry.
+  dismissError(id);
+  expect(session().failedImage).toBeNull();
+  expect(askAgainRequest(session(), true)?.options.mode).toBeUndefined();
+});
+
+it("R4-S21: a first picture request that fails paints again on Try again, whether or not the server took it", async () => {
+  serveHistory([], { runs: [] });
+  await loadConversation(id);
+  await settle();
+
+  // Refused before the server saved the question: it is sent again as a new picture request.
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "Local image generation is unavailable." }, { status: 503 })));
+  await sendMessage(id, "a blue whale", { modelId: "fast", mode: "image" });
+  await settle();
+  const local = session().messages.at(-1)!;
+  expect(local).toMatchObject({ role: "user", content: "a blue whale" });
+  expect(session()).toMatchObject({ error: "Local image generation is unavailable.", failedImage: local.id });
+  expect(askAgainRequest(session(), true)?.options).toEqual({ regenerate: false, attachments: undefined, mode: "image" });
+
+  // Taken by the server, then failed: regenerated as a picture, naming the saved question.
+  const question = msg("u9", "user", "a blue whale");
+  vi.spyOn(api, "getConversation").mockResolvedValue({ id, messages: [question] } as never);
+  const reply = openReply();
+  const fetch = vi.fn().mockResolvedValue(reply.response);
+  vi.stubGlobal("fetch", fetch);
+  const sent = askAgain();
+  await settle();
+  // The next send puts the old flag away.
+  expect(session().failedImage).toBeNull();
+  expect(sentBody(fetch)).toMatchObject({ content: "a blue whale", mode: "image" });
+  expect(sentBody(fetch).regenerate).toBeUndefined();
+  reply.emit({ type: "user_message", message: question });
+  reply.emit({ type: "error", error: "The picture couldn't be made." });
+  reply.close();
+  await sent;
+  await settle();
+  expect(session()).toMatchObject({ error: "The picture couldn't be made.", failedImage: "u9" });
+  expect(askAgainRequest(session(), true)?.options).toEqual({
+    regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u9",
+  });
+});
+
+it("R4-S21: a stopped picture request is not kept for painting again", async () => {
+  const question = msg("u1", "user", "a red fox in snow");
+  serveHistory([question], { runs: [] });
+  await loadConversation(id);
+  await settle();
+  const reply = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply.response));
+  vi.spyOn(api, "stopConversation").mockResolvedValue(undefined as never);
+  const sent = sendMessage(id, question.content, { modelId: "fast", regenerate: true, mode: "image" });
+  await settle();
+  reply.emit({ type: "user_message", message: question });
+  await settle();
+  stopGeneration(id);
+  // Even when the stop comes back as an error, a stop is a choice.
+  reply.emit({ type: "error", error: "Image generation stopped" });
+  reply.close();
+  await sent;
+  await settle();
+  expect(session().failedImage).toBeNull();
+});
+
+it("R4-S22: Regenerate names the question it replaces, and only a regenerate sends expected ids", async () => {
+  serveHistory([msg("u1", "user", "What is two plus two?"), msg("a1", "assistant", "Four.")], { runs: [worked] });
+  await loadConversation(id);
+  await settle();
+  expect(askAgainRequest(session(), true)).toEqual({
+    content: "What is two plus two?",
+    options: { regenerate: true, attachments: undefined, mode: undefined, expectedUserMessageId: "u1" },
+  });
+  const reply = openReply();
+  const fetch = vi.fn().mockResolvedValue(reply.response);
+  vi.stubGlobal("fetch", fetch);
+  const sent = askAgain();
+  await settle();
+  expect(sentBody(fetch)).toMatchObject({ regenerate: true, expectedUserMessageId: "u1" });
+  expect(sentBody(fetch).expectedRunId).toBeUndefined();
+  reply.close();
+  await sent.catch(() => undefined);
+  await settle();
+
+  // A plain send never carries them, even if asked to.
+  const second = openReply();
+  const plain = vi.fn().mockResolvedValue(second.response);
+  vi.stubGlobal("fetch", plain);
+  const next = sendMessage(id, "Thanks", { modelId: "fast", expectedUserMessageId: "u1", expectedRunId: "r1" });
+  await settle();
+  expect(sentBody(plain).expectedUserMessageId).toBeUndefined();
+  expect(sentBody(plain).expectedRunId).toBeUndefined();
+  second.close();
+  await next.catch(() => undefined);
+});
+
+it("R4-S22: a chat changed in another window shows the server's plain message, not a crash", async () => {
+  serveHistory([msg("u1", "user", "What is two plus two?"), msg("a1", "assistant", "Four.")], { runs: [worked] });
+  await loadConversation(id);
+  await settle();
+  const before = session().messages;
+  const changed = "This chat changed in another window. Reload it to see the latest.";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: changed }, { status: 409 })));
+  await askAgain();
+  await settle();
+  expect(session()).toMatchObject({ error: changed, stream: null });
+  expect(session().messages).toEqual(before);
+});
+
+describe("R5-S1 a picture retry keeps the run guard it failed with", () => {
+  const changed = "This chat changed in another window. Reload it to see the latest.";
+  const question = msg("u1", "user", "a red fox in snow");
+  const cutOff = run({ id: "r1", messageId: null, status: "interrupted", surface: "chat", rounds: 0, kind: "image" });
+  const refuse = () => Promise.resolve(Response.json({ error: changed }, { status: 409 }));
+
+  /** Opens the chat with a cut-off picture, then holds the next history reads until `release`. */
+  async function openCutOffPicture() {
+    serveHistory([question], { runs: [cutOff] });
+    await loadConversation(id);
+    await settle();
+    expect(canRetryImageRun(session())).toBe(true);
+    let release!: (messages: ChatMessage[]) => void;
+    const held = new Promise<ChatMessage[]>((resolve) => { release = resolve; });
+    const history = vi.spyOn(api, "getConversation").mockImplementation(
+      () => held.then((messages) => ({ id, messages })) as never,
+    );
+    history.mockClear();
+    return { release, history };
+  }
+
+  it("names the same run on the banner's Try again after a 409, before the history comes back", async () => {
+    const { release, history } = await openCutOffPicture();
+    const fetch = vi.fn().mockImplementation(refuse);
+    vi.stubGlobal("fetch", fetch);
+    await askAgain();
+    await settle();
+    expect(sentBody(fetch)).toMatchObject({ regenerate: true, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1" });
+    expect(session()).toMatchObject({ error: changed, failedImage: "u1", failedRunGuard: "r1", orphanRun: null, stream: null });
+    // The conflict starts a history reload at once.
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(askAgainRequest(session(), true)?.options).toEqual({
+      regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1",
+    });
+
+    // The banner's Try again goes out with the same guard, so the server refuses it again.
+    await askAgain();
+    await settle();
+    expect(sentBody(fetch, 1)).toMatchObject({ regenerate: true, mode: "image", expectedUserMessageId: "u1", expectedRunId: "r1" });
+    expect(session()).toMatchObject({ error: changed, failedImage: "u1", failedRunGuard: "r1" });
+
+    // The history comes back with the other window's reply: it is shown, and no guard is left over.
+    release([question, msg("a2", "assistant", "A fox.")]);
+    await settle();
+    expect(session().messages.map((message) => message.id)).toEqual(["u1", "a2"]);
+    expect(session().failedRunGuard).toBeNull();
+  });
+
+  it("keeps the guard while a reload still ends in the same question, and drops it once it does not", async () => {
+    const { release } = await openCutOffPicture();
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(refuse));
+    await askAgain();
+    await settle();
+    // The other window's reply is not saved yet, so the reload still ends in the question.
+    release([question]);
+    await settle();
+    expect(session()).toMatchObject({ failedImage: "u1", failedRunGuard: "r1" });
+    expect(askAgainRequest(session(), true)?.options.expectedRunId).toBe("r1");
+
+    // Opening the chat again works the same way.
+    vi.spyOn(api, "getConversation").mockResolvedValue({ id, messages: [question] } as never);
+    await loadConversation(id, true);
+    await settle();
+    expect(session().failedRunGuard).toBe("r1");
+    vi.spyOn(api, "getConversation").mockResolvedValue({ id, messages: [question, msg("a2", "assistant")] } as never);
+    await loadConversation(id, true);
+    await settle();
+    expect(session().failedRunGuard).toBeNull();
+    expect(askAgainRequest(session(), true)?.options.expectedRunId).toBeUndefined();
+  });
+
+  it("puts the guard away with the error", async () => {
+    await openCutOffPicture();
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(refuse));
+    await askAgain();
+    await settle();
+    expect(session().failedRunGuard).toBe("r1");
+    dismissError(id);
+    expect(session()).toMatchObject({ error: null, failedImage: null, failedRunGuard: null });
+    expect(askAgainRequest(session(), true)?.options.expectedRunId).toBeUndefined();
+  });
+
+  it("keeps no guard after a send that succeeds", async () => {
+    await openCutOffPicture();
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(refuse));
+    await askAgain();
+    await settle();
+    expect(session().failedRunGuard).toBe("r1");
+
+    // The banner's Try again is taken and finishes.
+    const reply = openReply();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(reply.response));
+    const sent = askAgain();
+    await settle();
+    // The new turn puts the old guard away at once.
+    expect(session().failedRunGuard).toBeNull();
+    reply.emit({ type: "user_message", message: question });
+    reply.emit({ type: "done", message: { ...msg("a2", "assistant", ""), images: [{ id: "i1", url: "/i1.png" }] as never } });
+    reply.close();
+    await sent;
+    await settle();
+    expect(session()).toMatchObject({ error: null, failedImage: null, failedRunGuard: null });
+    expect(askAgainRequest(session(), true)?.options.expectedRunId).toBeUndefined();
+  });
+
+  it("keeps no guard for a failed picture send that carried none", async () => {
+    serveHistory([question], { runs: [] });
+    await loadConversation(id);
+    await settle();
+    const fetch = vi.fn().mockImplementation(refuse);
+    vi.stubGlobal("fetch", fetch);
+    await sendMessage(id, question.content, { modelId: "fast", regenerate: true, mode: "image", expectedUserMessageId: "u1" });
+    await settle();
+    expect(sentBody(fetch).expectedRunId).toBeUndefined();
+    expect(session()).toMatchObject({ error: changed, failedImage: "u1", failedRunGuard: null });
+    expect(askAgainRequest(session(), true)?.options).toEqual({
+      regenerate: true, attachments: undefined, mode: "image", expectedUserMessageId: "u1",
+    });
+  });
+
+  it("keeps no guard when the guarded retry is stopped", async () => {
+    await openCutOffPicture();
+    let fail!: (error: unknown) => void;
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise((_resolve, reject) => { fail = reject; })));
+    vi.spyOn(api, "stopConversation").mockRejectedValue(new Error("offline"));
+    const sent = askAgain();
+    await settle();
+    stopGeneration(id);
+    await settle();
+    fail(new DOMException("The operation was aborted.", "AbortError"));
+    await sent;
+    await settle();
+    expect(session()).toMatchObject({ error: null, failedImage: null, failedRunGuard: null });
+  });
+});
+
+it("never lets a late activity read replace notes from a reply that just finished", async () => {
+  let finish!: (value: ConversationActivity) => void;
+  serveHistory([msg("u1", "user"), msg("a1", "assistant")], new Promise((resolve) => { finish = resolve; }));
+  await loadConversation(id);
+
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const turn = sendMessage(id, "again");
+  await settle();
+  stream.emit({ type: "user_message", message: msg("u2", "user") });
+  stream.emit({ type: "tool_call", id: "t9", name: "workspace_run_command", label: "Running command", detail: "ls" });
+  stream.emit({ type: "tool_result", id: "t9", name: "workspace_run_command", label: "Running command", ok: true });
+  stream.emit({ type: "done", message: msg("a2", "assistant") });
+  stream.close();
+  await turn;
+  const live = session().turnNotes.a2;
+  expect(live?.tools?.map((entry) => entry.id)).toEqual(["t9"]);
+
+  // The old read lands now. It still fills in the older reply, and leaves the new one alone.
+  finish({ runs: [worked, run({ id: "r2", userMessageId: "u2", messageId: "a2", status: "done", tools: [], toolCount: 0 })] });
+  await settle();
+  expect(session().turnNotes.a2).toBe(live);
+  expect(session().turnNotes.a1?.runId).toBe("r1");
+  expect(session().orphanRun).toBeNull();
+});
+
+it("drops an activity read for a conversation that was forgotten", async () => {
+  let finish!: (value: ConversationActivity) => void;
+  serveHistory([msg("u1", "user"), msg("a1", "assistant")], new Promise((resolve) => { finish = resolve; }));
+  await loadConversation(id);
+  forgetConversation(id);
+  finish({ runs: [worked] });
+  await settle();
+  expect(session()).toMatchObject({ loaded: false, turnNotes: {} });
+});
+
+// ─────────────────────────────── Live run events ───────────────────────────────
+
+it("follows a run as it streams and keeps its record on the finished reply", async () => {
+  primeConversation(id);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const turn = sendMessage(id, "fix it");
+  await settle();
+  stream.emit({ type: "run_started", runId: "r7", surface: "project" });
+  stream.emit({ type: "user_message", message: msg("u7", "user") });
+  stream.emit({ type: "tool_call", id: "t1", name: "workspace_run_command", label: "Running command", detail: "pnpm test" });
+  stream.emitNamed("tool_progress", { id: "t1", elapsedMs: 12_000, tail: "PASS app.test.ts" });
+  await settle();
+  expect(session().stream?.runId).toBe("r7");
+  expect(session().stream?.toolEvents[0]).toMatchObject({ id: "t1", status: "running", elapsedMs: 12_000 });
+  // Progress for a step that is not known is ignored.
+  stream.emit({ type: "tool_progress", id: "nope", elapsedMs: 5 });
+  stream.emit({ type: "tool_result", id: "t1", name: "workspace_run_command", label: "Running command", ok: true });
+
+  const record = run({
+    id: "r7", userMessageId: "u7", messageId: "a7", status: "paused", budgetReached: true, toolCount: 9,
+    tools: [{ id: "t1", name: "workspace_run_command", label: "Running command", detail: "pnpm test", ok: true, startedAt: 1 }],
+    lastCheck: worked.lastCheck, files: worked.files,
+  });
+  // The bare record under a named event, the other shape the server may use.
+  stream.emitNamed("run_finished", record);
+  stream.emit({ type: "done", message: msg("a7", "assistant") });
+  stream.close();
+  await turn;
+  expect(session().turnNotes.a7).toMatchObject({
+    runId: "r7", status: "paused", budgetReached: true, toolCount: 9, files: worked.files, lastCheck: worked.lastCheck,
+  });
+});
+
+it("attaches a run that is reported after the reply was saved", async () => {
+  primeConversation(id);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const turn = sendMessage(id, "fix it");
+  await settle();
+  stream.emit({ type: "user_message", message: msg("u8", "user") });
+  stream.emit({ type: "done", message: msg("a8", "assistant") });
+  stream.emit({ type: "run_finished", run: run({ id: "r8", userMessageId: "u8", messageId: null, files: worked.files }) });
+  stream.close();
+  await turn;
+  expect(session().turnNotes.a8).toMatchObject({ runId: "r8", files: worked.files });
+});
+
+it("keeps a summary of the steps even when the server sends no run record", async () => {
+  primeConversation(id);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const turn = sendMessage(id, "look");
+  await settle();
+  stream.emit({ type: "tool_call", id: "t1", name: "workspace_read_file", label: "Reading file", detail: "a.ts" });
+  stream.emit({ type: "tool_result", id: "t1", name: "workspace_read_file", label: "Reading file", ok: false, summary: "Not found" });
+  stream.emit({ type: "done", message: msg("a1", "assistant") });
+  stream.close();
+  await turn;
+  expect(session().turnNotes.a1?.tools).toMatchObject([{ id: "t1", name: "workspace_read_file", ok: false, summary: "Not found" }]);
+  expect(session().turnNotes.a1?.toolCount).toBe(1);
+});
+
+it("sends which Workbench tabs were used, and nothing when there are none", async () => {
+  primeConversation(id);
+  const first = openReply();
+  const second = openReply();
+  const fetch = vi.fn().mockResolvedValueOnce(first.response).mockResolvedValueOnce(second.response);
+  vi.stubGlobal("fetch", fetch);
+  let turn = sendMessage(id, "click the button", { surfaceHints: ["browser"] });
+  await settle();
+  first.emit({ type: "done", message: msg("a1", "assistant") });
+  first.close();
+  await turn;
+  turn = sendMessage(id, "hi", { surfaceHints: [] });
+  await settle();
+  second.emit({ type: "done", message: msg("a2", "assistant") });
+  second.close();
+  await turn;
+  const bodies = fetch.mock.calls.map((call) => JSON.parse((call[1] as { body: string }).body) as Record<string, unknown>);
+  expect(bodies[0]?.surfaceHints).toEqual(["browser"]);
+  expect("surfaceHints" in (bodies[1] ?? {})).toBe(false);
+});
+
+it("clears an interrupted run once a new turn starts", async () => {
+  serveHistory([msg("u1", "user")], { runs: [run({ id: "r1", messageId: null, status: "interrupted" })] });
+  await loadConversation(id);
+  await settle();
+  expect(session().orphanRun?.id).toBe("r1");
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const turn = sendMessage(id, "Continue where you left off.");
+  await settle();
+  expect(session().orphanRun).toBeNull();
+  stream.emit({ type: "done", message: msg("a1", "assistant") });
+  stream.close();
+  await turn;
+});
+
+// ─────────────────────────────────── Undo ───────────────────────────────────
+
+it("undoes a reply's file changes newest first and says what could not be put back", async () => {
+  serveHistory([msg("u1", "user"), msg("a1", "assistant")], {
+    runs: [run({
+      files: [
+        { path: "a.ts", action: "edited", undoToken: "t1" },
+        { path: "b.ts", action: "created", undoToken: "t2" },
+        { path: "c.ts", action: "created", undoToken: "t3" },
+        { path: "d.ts", action: "created" },
+      ],
+    })],
+  });
+  await loadConversation(id);
+  await settle();
+  const undo = vi.spyOn(api, "undoWorkspaceApply").mockImplementation((_conversation, token) => {
+    if (token === "t3") return Promise.reject(new ApiError("Undo is no longer available for this workspace.", 404));
+    if (token === "t2") return Promise.resolve({ path: "b.ts", restored: false });
+    return Promise.resolve({ path: "a.ts", restored: true });
+  });
+  const result = await undoRunChanges(id, "a1");
+  expect(undo.mock.calls.map((call) => call[1])).toEqual(["t3", "t2", "t1"]);
+  expect(result).toEqual({ restored: 1, unavailable: 2, failed: 0 });
+  expect(session().turnNotes.a1?.filesUndone).toBe(true);
+});
+
+it("reports a failed undo without marking the changes as undone", async () => {
+  serveHistory([msg("u1", "user"), msg("a1", "assistant")], {
+    runs: [run({ files: [{ path: "a.ts", action: "edited", undoToken: "t1" }] })],
+  });
+  await loadConversation(id);
+  await settle();
+  vi.spyOn(api, "undoWorkspaceApply").mockRejectedValue(new ApiError("The folder is not linked.", 400));
+  expect(await undoRunChanges(id, "a1")).toEqual({ restored: 0, unavailable: 0, failed: 1 });
+  expect(session().turnNotes.a1?.filesUndone).toBeFalsy();
+});
+
+// ────────────────────────────────── Approvals ──────────────────────────────────
+
+it("offers 'always allow' only on an ordinary command the server says may be kept", async () => {
+  const command = { toolName: "workspace_run_command", highRisk: false, canAlwaysAllow: true };
+  expect(approvalDecisions(command)).toEqual(["allow", "allow_always", "deny"]);
+  expect(approvalDecisions({ ...command, highRisk: true })).toEqual(["allow", "deny"]);
+  expect(approvalDecisions({ ...command, canAlwaysAllow: undefined })).toEqual(["allow", "deny"]);
+  // One "allow for this chat" covers both ways of changing a file.
+  expect(approvalDecisions({ toolName: "workspace_edit_file" })).toEqual(["allow", "allow_session", "deny"]);
+  expect(approvalDecisions({ toolName: "workspace_write_file" })).toEqual(["allow", "allow_session", "deny"]);
+
+  primeConversation(id);
+  const stream = openReply();
+  const calls: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+    if (path.endsWith("/messages")) return Promise.resolve(stream.response);
+    calls.push(JSON.parse(String(init?.body)));
+    return Promise.resolve(Response.json({ ok: true }));
+  }));
+  const turn = sendMessage(id, "run it");
+  await settle();
+  stream.emit({
+    type: "approval_required",
+    approval: { id: "ap1", conversationId: id, toolName: "workspace_run_command", label: "Run", detail: "ls", risk: "command", canAlwaysAllow: true },
+  });
+  stream.emit({
+    type: "approval_required",
+    approval: { id: "ap2", conversationId: id, toolName: "workspace_run_command", label: "Run", detail: "rm -rf x", risk: "command", highRisk: true, canAlwaysAllow: true },
+  });
+  await settle();
+  await resolveApproval(id, "ap1", "allow_always");
+  // A high-risk command is never kept, whatever was clicked.
+  await resolveApproval(id, "ap2", "allow_always");
+  expect(calls).toEqual([{ decision: "allow_always" }, { decision: "allow" }]);
+  stream.emit({ type: "done", message: msg("a1", "assistant") });
+  stream.close();
+  await turn;
+});

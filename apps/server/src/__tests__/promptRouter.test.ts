@@ -66,8 +66,45 @@ describe("routePrompt intent", () => {
     expect(route(content).intent).toBe(intent);
   });
 
-  it("treats every message in a workspace as coding", () => {
-    expect(route("what does this do?", { hasWorkspace: true }).intent).toBe("coding");
+  it("keeps questions about a linked folder as questions", () => {
+    for (const content of [
+      "what does this do?", "What does the parseConfig function do?", "How do I run the tests?", "Why does the build take so long?",
+      "Explain how the router works", "Where is the login handled?", "Could you explain how the router works?", "is there a bug in auth.ts?",
+      "What does this do? I am new to the project.",
+      "which file sets up the database?", "Hi", "thanks!",
+    ]) {
+      expect(route(content, { hasWorkspace: true }).intent, content).not.toBe("coding");
+    }
+    expect(route("Summarize the README", { hasWorkspace: true }).intent).toBe("writing");
+  });
+
+  it("still routes action requests in a linked folder as coding", () => {
+    for (const content of [
+      "fix the login bug", "Change the header color to blue", "add a dark mode toggle", "run the tests", "Build the project",
+      "refactor the auth module", "test the parser", "Can you fix the failing test?", "Could you add input validation to the signup form?",
+      "please update the README with the new setup steps", "rename getUser to fetchUser everywhere", "remove the unused imports",
+      "write tests for utils.ts", "The tests fail with a TypeError", "the signup page is broken", "make the header sticky",
+    ]) {
+      expect(route(content, { hasWorkspace: true }).intent, content).toBe("coding");
+    }
+  });
+
+  it("lets charts and pictures keep their own intent in a linked folder unless they ask for work there", () => {
+    expect(route("Show me a chart of US solar capacity from 2010 to 2024", { hasWorkspace: true }).intent).toBe("chart");
+    expect(route("Draw a picture of a cat in a spacesuit", { hasWorkspace: true }).intent).toBe("image");
+    expect(route("add a chart of signups to the dashboard page", { hasWorkspace: true }).intent).toBe("coding");
+    expect(route("add a hero image to the landing page", { hasWorkspace: true }).intent).toBe("coding");
+  });
+
+  it("does not treat the same action words as coding without a folder", () => {
+    expect(route("run the numbers on my budget for me").intent).not.toBe("coding");
+    expect(route("Change the tone of this paragraph").intent).not.toBe("coding");
+  });
+
+  it("answers folder questions with a model that can use tools, not the smallest one", () => {
+    expect(route("what does this do?", { hasWorkspace: true }).resolvedModelId).toBe("gemma4-e4b");
+    expect(route("hi there!").resolvedModelId).toBe("qwen3.5-2b");
+    expect(route("refactor the auth module across the codebase", { hasWorkspace: true }).resolvedModelId).toBe("qwen3.5-9b");
   });
 
   it("keeps chart and coding guidance on targeted edit follow-ups without hijacking plain questions or prose", () => {

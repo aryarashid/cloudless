@@ -5,11 +5,19 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
-import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, screen, shell, systemPreferences } from "electron";
+import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, powerSaveBlocker, screen, shell, systemPreferences } from "electron";
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless/shared";
+import { createKeepAwake } from "./keepAwake";
 import { startPreviewBridge } from "./previewBridge";
+
+// Keeps the computer from sleeping while a reply works. The screen may still turn off.
+const keepAwake = createKeepAwake({
+  start: () => powerSaveBlocker.start("prevent-app-suspension"),
+  stop: (id) => powerSaveBlocker.stop(id),
+  isStarted: (id) => powerSaveBlocker.isStarted(id),
+});
 
 let previewBridge: ReturnType<typeof startPreviewBridge> | undefined;
 let closePreviewWindow: (() => void) | undefined;
@@ -491,6 +499,10 @@ function installIpc(): void {
     });
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
+  ipcMain.handle("cloudless:set-keep-awake", (event, active: unknown) => {
+    authorized(event);
+    keepAwake.set(active === true);
+  });
 }
 
 function background(): string {
@@ -639,8 +651,13 @@ async function createWindow(): Promise<BrowserWindow> {
   target.webContents.on("will-redirect", (event, url) => {
     if (!sameOrigin(url)) event.preventDefault();
   });
+  // A window that reloads, crashes or closes can no longer say its reply finished, so it lets the computer sleep.
+  // did-navigate fires only once the main frame has a new document, so a cancelled navigation keeps it.
+  target.webContents.on("did-navigate", () => keepAwake.release());
+  target.webContents.on("render-process-gone", () => keepAwake.release());
   target.on("close", () => saveBounds(target));
   target.on("closed", () => {
+    keepAwake.release();
     if (window === target) { window = undefined; closePreviewWindow?.(); }
   });
   await target.loadURL(rendererUrl);
@@ -711,6 +728,9 @@ if (!app.requestSingleInstanceLock()) {
       app.quit();
     });
   });
-  app.on("will-quit", () => { serverChild?.kill("SIGTERM"); });
+  app.on("will-quit", () => {
+    keepAwake.release();
+    serverChild?.kill("SIGTERM");
+  });
   void app.whenReady().then(launch).catch(fatal);
 }

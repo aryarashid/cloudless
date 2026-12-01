@@ -35,7 +35,6 @@ import { Toaster } from "~/components/ui/toaster";
 import { TooltipProvider } from "~/components/ui/tooltip";
 import { OpenInWorkbenchContext } from "~/components/workbench/context";
 import { folderName } from "~/components/workbench/useWorkspace";
-import type { WorkbenchTab } from "~/components/workbench/WorkbenchDrawer";
 
 const SettingsModal = lazy(() =>
   import("~/components/settings/SettingsModal").then((m) => ({ default: m.SettingsModal })),
@@ -55,8 +54,9 @@ import {
   isSubstantial,
 } from "~/lib/artifacts";
 import {
+  askAgainRequest,
   forgetConversation,
-  isLocalMessage,
+  isImageReply,
   isStreaming,
   loadConversation,
   primeConversation,
@@ -70,6 +70,19 @@ import {
 import { clearDraft, moveDraft, NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { exportConversation } from "~/lib/exportChat";
 import { useIsNarrow, useMediaQuery, useStableCallback } from "~/lib/hooks";
+import { useKeepAwake } from "~/lib/keepAwake";
+import {
+  BENCH_CLOSED,
+  folderReadKey,
+  forgetSavedBench,
+  patchBenchState,
+  QUIET_TABS,
+  readSavedBench,
+  saveBench,
+  surfaceHints,
+  type BenchState,
+  type QuietTab,
+} from "~/lib/workbench";
 import { AUTO_MODEL_ID, findModel, isAutoModel, isInstalled, resolveSelectedModel } from "~/lib/models";
 import { storedTheme, useTheme } from "~/lib/theme";
 import { showError, showToast } from "~/lib/toast";
@@ -98,25 +111,6 @@ const MENU_ECHO_MS = 400;
 const WIDE_QUERY = "(min-width: 1080px)";
 /** A chat that has not been sent yet has no id, so its Workbench is kept under this name. */
 const NEW_CHAT = "new";
-
-/** How the Workbench stands for one conversation. Each chat keeps its own. */
-interface BenchState {
-  open: boolean;
-  tab: WorkbenchTab;
-  artifactId: string | null;
-  /** The person closed it themselves, so it does not open on its own again in this chat. */
-  dismissed: boolean;
-  /** Something new was written while it was closed. Shown as a dot on the pill. */
-  fresh: boolean;
-  /** A reply opened a page while another tab was showing. Shown as a dot on the Browser tab. */
-  browserFresh?: boolean;
-}
-
-const BENCH_CLOSED: BenchState = { open: false, tab: "code", artifactId: null, dismissed: false, fresh: false };
-
-/** A reply that is a picture and nothing else, so asking again means painting again. */
-const isImageReply = (message: ChatMessage | undefined): boolean =>
-  message?.role === "assistant" && (message.images?.length ?? 0) > 0 && !message.content.trim();
 
 /** Setup is asked to start at most this often, so a server that stays idle is not flooded. */
 const AUTO_START_INTERVAL_MS = 15_000;
@@ -184,7 +178,13 @@ export function App() {
   const sidebarVisible = narrow ? overlayOpen : sidebarOpen;
 
   const session = useChatSession(activeId);
+  // The side panel reads the linked folder again whenever its files may have changed: a reply
+  // finished, "N files changed" was followed, or a reply's changes were undone.
+  const [folderStamp, setFolderStamp] = useState(0);
+  const folderKey = useMemo(() => folderReadKey(folderStamp, session.turnNotes), [folderStamp, session.turnNotes]);
   const streamingIds = useStreamingConversationIds();
+  // The computer stays awake while any reply is working, so a long task is not cut short by sleep.
+  useKeepAwake(streamingIds.size > 0);
   const ready = Boolean(setup?.readyForChat);
   /** This computer has an image studio, so pictures can be asked for. */
   const imageAvailable = imageModels.length > 0;
@@ -320,12 +320,15 @@ export function App() {
       showToast("A model is still getting ready. You can send this in a moment.");
       return false;
     }
+    // Read before a new chat is made, while the panel is still filed under the unsent chat.
+    const hints = surfaceHints(bench);
     const conversationId = await ensureConversation();
     if (!conversationId) return false;
     const turn = {
       modelId: selectedModelId,
       attachments,
       mode: options?.mode === "image" && imageAvailable ? ("image" as const) : undefined,
+      surfaceHints: hints,
       hooks: sendHooks(),
     };
     // A message written during a reply waits for it, and goes out the moment the reply finishes.
@@ -340,15 +343,14 @@ export function App() {
 
   const regenerate = () => {
     if (!activeId || !selectedModelId || session.stream) return;
-    const lastQuestion = session.messages.findLast((message) => message.role === "user");
-    if (!lastQuestion) return;
-    void sendMessage(activeId, lastQuestion.content, {
+    // The last question again: regenerated with the ids this window expects to replace, or sent
+    // afresh if it never reached the server; painted again when the turn was a picture.
+    const again = askAgainRequest(session, imageAvailable);
+    if (!again) return;
+    void sendMessage(activeId, again.content, {
       modelId: selectedModelId,
-      // A question that never reached the server is simply sent again, files and all.
-      regenerate: !isLocalMessage(lastQuestion),
-      attachments: lastQuestion.attachments ?? undefined,
-      // A picture is painted again, not answered in words.
-      mode: imageAvailable && isImageReply(session.messages.at(-1)) ? "image" : undefined,
+      ...again.options,
+      surfaceHints: surfaceHints(bench),
       hooks: sendHooks(),
     });
   };
@@ -369,6 +371,7 @@ export function App() {
         imageAvailable && isImageReply(session.messages[session.messages.indexOf(message) + 1])
           ? "image"
           : undefined,
+      surfaceHints: surfaceHints(bench),
       hooks: sendHooks(),
     });
   });
@@ -386,14 +389,54 @@ export function App() {
   const wide = useMediaQuery(WIDE_QUERY);
   const [benches, setBenches] = useState<Record<string, BenchState>>({});
   const benchKey = activeId ?? NEW_CHAT;
+  // A chat opened for the first time since launch takes the panel as it was left. Read here rather
+  // than in an effect, so the panel never flashes closed before it opens.
+  if (activeId && !Object.hasOwn(benches, activeId)) {
+    const restored = readSavedBench(activeId, { wide }) ?? BENCH_CLOSED;
+    setBenches((all) => (Object.hasOwn(all, activeId) ? all : { ...all, [activeId]: restored }));
+  }
   const bench = benches[benchKey] ?? BENCH_CLOSED;
   // The Workbench is loaded the first time it is opened, then stays mounted, so closing it can
   // glide out. Unmounting it on close would cut the exit short.
   const [benchSeen, setBenchSeen] = useState(false);
   if (bench.open && !benchSeen) setBenchSeen(true);
-  const patchBench = useCallback((key: string, patch: Partial<BenchState>) => {
-    setBenches((all) => ({ ...all, [key]: { ...(all[key] ?? BENCH_CLOSED), ...patch } }));
+  /** Every change to a chat's panel goes through here, so a tab the person opens counts as used. */
+  const updateBench = useCallback((key: string, next: (current: BenchState) => Partial<BenchState> | null) => {
+    setBenches((all) => {
+      const current = all[key] ?? BENCH_CLOSED;
+      const patch = next(current);
+      return patch ? { ...all, [key]: patchBenchState(current, patch) } : all;
+    });
   }, []);
+  const patchBench = useCallback(
+    (key: string, patch: Partial<BenchState>) => updateBench(key, () => patch),
+    [updateBench],
+  );
+
+  // Each chat's panel is remembered across restarts. The unsent chat's is not: it moves to the
+  // chat once one is made.
+  const savedBenches = useRef<Record<string, BenchState>>({});
+  useEffect(() => {
+    for (const [key, state] of Object.entries(benches)) {
+      if (key === NEW_CHAT || savedBenches.current[key] === state) continue;
+      savedBenches.current[key] = state;
+      saveBench(key, state);
+    }
+  }, [benches]);
+
+  // The browser and device views join the tab row once they have something or were used here,
+  // by the person or by a reply.
+  const quietTabs = useMemo((): QuietTab[] => {
+    const seen = new Set<QuietTab>(bench.used ?? []);
+    if (session.preview || bench.browserFresh) seen.add("browser");
+    const look = (name: string) => {
+      if (name.startsWith("browser_")) seen.add("browser");
+      else if (name.startsWith("device_")) seen.add("device");
+    };
+    for (const notes of Object.values(session.turnNotes)) for (const step of notes.tools ?? []) look(step.name);
+    for (const step of session.stream?.toolEvents ?? []) look(step.name);
+    return QUIET_TABS.filter((tab) => seen.has(tab));
+  }, [bench.used, bench.browserFresh, session.preview, session.turnNotes, session.stream?.toolEvents]);
 
   // Read from the saved messages only, so nothing half-written is ever offered as a file.
   const artifacts = useMemo(() => extractArtifacts(session.messages), [session.messages]);
@@ -407,22 +450,22 @@ export function App() {
     const streaming = session.stream !== null;
     streamWatch.current = { id: activeId, streaming };
     if (!activeId || previous.id !== activeId || !previous.streaming || streaming) return;
+    // The reply may have changed files in the folder, so an open panel reads it again.
+    setFolderStamp((stamp) => stamp + 1);
     const reply = session.messages.at(-1);
     if (!reply || reply.role !== "assistant") return;
     const made = artifactsFromMessage(artifacts, reply.id);
     const focus = made.findLast(isSubstantial) ?? made.at(-1);
     if (!focus) return;
     const substantial = isSubstantial(focus);
-    setBenches((all) => {
-      const current = all[activeId] ?? BENCH_CLOSED;
-      let next: BenchState;
-      if (current.open) next = { ...current, artifactId: focus.id };
-      else if (substantial && wide && !current.dismissed) {
-        next = { ...current, open: true, fresh: false, artifactId: focus.id, tab: focus.kind === "html" ? "preview" : "code" };
-      } else next = { ...current, fresh: true, artifactId: focus.id };
-      return { ...all, [activeId]: next };
+    updateBench(activeId, (current): Partial<BenchState> => {
+      if (current.open) return { artifactId: focus.id };
+      if (substantial && wide && !current.dismissed) {
+        return { open: true, fresh: false, artifactId: focus.id, tab: focus.kind === "html" ? "preview" : "code" };
+      }
+      return { fresh: true, artifactId: focus.id };
     });
-  }, [activeId, session.stream, session.messages, artifacts, wide]);
+  }, [activeId, session.stream, session.messages, artifacts, wide, updateBench]);
 
   // A page a reply opens is offered, never pushed: a dot on the pill while the Workbench is closed,
   // a dot on the Browser tab while another tab is showing.
@@ -431,15 +474,11 @@ export function App() {
     const previous = previewWatch.current;
     previewWatch.current = { id: activeId, preview: session.preview };
     if (!activeId || previous.id !== activeId || !session.preview || previous.preview === session.preview) return;
-    setBenches((all) => {
-      const current = all[activeId] ?? BENCH_CLOSED;
-      if (current.open && current.tab === "browser") return all;
-      const next: BenchState = current.open
-        ? { ...current, browserFresh: true }
-        : { ...current, fresh: true, tab: "browser" };
-      return { ...all, [activeId]: next };
+    updateBench(activeId, (current) => {
+      if (current.open && current.tab === "browser") return null;
+      return current.open ? { browserFresh: true } : { fresh: true, tab: "browser" };
     });
-  }, [activeId, session.preview]);
+  }, [activeId, session.preview, updateBench]);
 
   const toggleBench = () => {
     if (bench.open) patchBench(benchKey, { open: false, dismissed: true });
@@ -452,6 +491,12 @@ export function App() {
       });
     }
   };
+
+  // "N files changed" under a reply: the folder's own changes, where those files are, read fresh.
+  const openChanges = useStableCallback(() => {
+    setFolderStamp((stamp) => stamp + 1);
+    patchBench(benchKey, { open: true, fresh: false, tab: "diff", changesSource: "folder" });
+  });
 
   // Stable, so the code blocks and visuals it is handed to stay memoised while a reply streams in.
   const openInWorkbench = useStableCallback((code: string) => {
@@ -521,6 +566,13 @@ export function App() {
     if (!removed) return;
     forgetConversation(conversationId);
     clearDraft(conversationId);
+    forgetSavedBench(conversationId);
+    delete savedBenches.current[conversationId];
+    setBenches((all) => {
+      if (!Object.hasOwn(all, conversationId)) return all;
+      const { [conversationId]: _gone, ...rest } = all;
+      return rest;
+    });
     if (conversationId === activeId) newChat();
   };
 
@@ -636,7 +688,7 @@ export function App() {
     },
     {
       id: "toggle-workbench",
-      label: bench.open ? "Close Workbench" : "Open Workbench",
+      label: bench.open ? "Close Side Panel" : "Open Side Panel",
       icon: PanelRightIcon,
       keywords: "toggle workbench code preview browser device folder files panel",
       run: toggleBench,
@@ -819,9 +871,7 @@ export function App() {
             )}
             {artifacts.length > 0 || workspacePath || session.preview ? (
               <button
-                aria-label={
-                  bench.open ? "Close Workbench" : bench.fresh ? "Open Workbench, new work" : "Open Workbench"
-                }
+                aria-label={bench.open ? "Close panel" : bench.fresh ? "Open panel, something new" : "Open panel"}
                 aria-pressed={bench.open}
                 className={cn(
                   "app-no-drag ms-1 flex h-7 shrink-0 animate-glide items-center gap-1.5 rounded-full border ps-2 pe-2.5 font-medium text-xs outline-none transition-[background-color,border-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
@@ -833,7 +883,7 @@ export function App() {
                 type="button"
               >
                 <PanelRightIcon aria-hidden="true" className="size-3.5 text-primary" />
-                <span className="max-w-36 truncate">{workspacePath ? folderName(workspacePath) : "Workbench"}</span>
+                <span className="max-w-36 truncate">{workspacePath ? folderName(workspacePath) : "Preview"}</span>
                 {artifacts.length > 0 && (
                   <span className="rounded-full bg-foreground/[0.07] px-1.5 font-mono text-[11px] text-muted-foreground leading-4 tabular-nums narrow:hidden">
                     {artifacts.length}
@@ -847,7 +897,7 @@ export function App() {
               <div className="app-no-drag flex shrink-0 items-center">
                 <IconButton
                   aria-pressed={bench.open}
-                  label={bench.open ? "Close Workbench" : "Workbench"}
+                  label={bench.open ? "Close panel" : "Open panel"}
                   onClick={toggleBench}
                   variant="ghost-muted"
                 >
@@ -907,6 +957,7 @@ export function App() {
             }
             models={models}
             onEditMessage={editMessage}
+            onOpenChanges={workspacePath ? openChanges : undefined}
             onRegenerate={regenerate}
             onRetryFailed={retryFailedTurn}
             onRetryLoad={() => {
@@ -938,10 +989,14 @@ export function App() {
               onIgnoreInstructionFile={(ignore) => {
                 if (activeId) void data.updateConversation(activeId, { ignoreInstructionFile: ignore });
               }}
+              onChangesSourceChange={(changesSource) => patchBench(benchKey, { changesSource })}
               onSelectArtifact={(artifactId) => patchBench(benchKey, { artifactId })}
               onTabChange={(tab) => patchBench(benchKey, tab === "browser" ? { tab, browserFresh: false } : { tab })}
+              changesSource={bench.changesSource}
               open={bench.open}
+              quietTabs={quietTabs}
               tab={bench.tab}
+              folderKey={folderKey}
               workspacePath={workspacePath}
             />
           </Suspense>

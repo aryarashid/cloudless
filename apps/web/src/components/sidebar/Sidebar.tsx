@@ -371,6 +371,11 @@ function UpdatePill({ update, onInstall }: { update: UpdateState | null; onInsta
   );
 }
 
+/** The sidebar's one line about where replies are made. Engine names stay in Settings. */
+export function footerLine(acceleration: AccelerationInfo | null): string {
+  return acceleration?.mlxInstalling ? "Getting faster in the background…" : "Running on this computer";
+}
+
 function Footer({
   acceleration,
   update,
@@ -385,9 +390,6 @@ function Footer({
   onOpenSettings: () => void;
 }) {
   const updating = updatePill(update) !== null;
-  const engineLabel = acceleration?.mlxInstalling
-    ? "Optimizing Apple MLX…"
-    : acceleration?.label?.trim() || "Local inference";
   return (
     <div className="flex items-center gap-1.5 px-2.5 py-2">
       <span
@@ -402,19 +404,10 @@ function Footer({
           <button
             className="flex min-w-0 items-center gap-1.5 rounded-md py-0.5 text-left text-[0.75rem] text-secondary-label outline-none transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             onClick={onOpenComputer}
-            title={acceleration?.detail || "View local engine and hardware settings"}
+            title="See this computer's settings"
             type="button"
           >
-            {acceleration && (
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "size-1.5 shrink-0 rounded-full",
-                  acceleration.activeEngine === "mlx" ? "bg-primary" : "bg-foreground/30",
-                )}
-              />
-            )}
-            <span className="truncate">{engineLabel}</span>
+            <span className="truncate">{footerLine(acceleration)}</span>
           </button>
         )}
       </span>

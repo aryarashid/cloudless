@@ -42,6 +42,7 @@ import {
   buildToolDefinitions,
   classifyCommandRisk,
   executeAgentTool,
+  mayAlwaysAllow,
   pinWorkspaceRoot,
   READ_ONLY_TOOL_NAMES,
   runWebFetch,
@@ -50,7 +51,7 @@ import {
   type ToolExecutionContext,
 } from "../runtime/agentTools.js";
 import { isPromptInjectionMemory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
-import { containsRedactionMarker, redactSecrets } from "../runtime/secretRedactor.js";
+import { containsRedactionMarker, dropUnfinishedLine, redactSecrets } from "../runtime/secretRedactor.js";
 import { buildFtsQuery, CloudlessDatabase, StoreValidationError } from "../storage/database.js";
 
 const tmpDirs: string[] = [];
@@ -119,6 +120,78 @@ describe("redactSecrets", () => {
     expect(redactSecrets(`x ${begin}\nMIIE`).text).toBe("x [REDACTED:private_key]");
   });
 
+  it("R4-S18: keeps every line break when asked, so redacted lines line up with the original", () => {
+    const begin = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+    const end = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
+    const lineBreaks = (text: string) => text.split("\n").length - 1;
+    const cases: Array<[string, string, string]> = [
+      // A PEM block over several lines, terminated and unterminated.
+      [`before\n${begin}\nMIIEabc\nMIIEdef\n${end}\nafter`, "MIIE", "[REDACTED:private_key]"],
+      [`x ${begin}\nMIIEabc\nMIIEdef\n`, "MIIE", "[REDACTED:private_key]"],
+      // A header whose token is on the next line.
+      ["start\nauthorization:\n bearer abcdefghijklmnop12345\nend", "abcdefghijklmnop12345", "[REDACTED:auth_header]"],
+      // A key on one line, with Windows line endings around it.
+      [`one\r\nkey ${FAKE.github}\r\nthree\r\n`, FAKE.github, "[REDACTED:github_token]"],
+    ];
+    for (const [input, secret, kind] of cases) {
+      const kept = redactSecrets(input, { keepLineBreaks: true });
+      expect(kept.text, input).not.toContain(secret);
+      expect(kept.text, input).toContain(kind);
+      expect(lineBreaks(kept.text), input).toBe(lineBreaks(input));
+      expect(kept.redactedCount, input).toBe(redactSecrets(input).redactedCount);
+    }
+    // The first and last lines stay where they were.
+    const pem = redactSecrets(`before\n${begin}\nMIIEabc\n${end}\nafter`, { keepLineBreaks: true }).text;
+    expect(pem).toBe("before\n[REDACTED:private_key]\n\n\nafter");
+    // Without the option nothing changes.
+    expect(redactSecrets(`before\n${begin}\nMIIEabc\n${end}\nafter`).text).toBe("before\n[REDACTED:private_key]\nafter");
+    expect(redactSecrets("plain\ntext", { keepLineBreaks: true })).toEqual({ text: "plain\ntext", redactedCount: 0 });
+  });
+
+  it("R4b-P1: keeps the rest of a private key's last line next to its marker, so later patterns still match", () => {
+    const begin = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+    const end = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
+    const pem = `${begin}\nMIIEbodyLineOne\nMIIEbodyLineTwo\n${end}`;
+    const lineBreaks = (text: string) => text.split("\n").length - 1;
+    const filled = (text: string) => text.split("\n").filter(Boolean).join("\n");
+    const cases: Array<[string, string]> = [
+      [`postgres://u:${pem}tailPw9x@h/db\n`, "tailPw9x"],
+      [`postgres://u:headPw9x${pem}@h/db\n`, "headPw9x"],
+      [`API_KEY="${pem}tail words here"\n`, "tail words here"],
+      [`API_KEY=${pem}TailValue123secret\n`, "TailValue123secret"],
+      [`postgres://u:${begin}\nMIIEbodyLineOne\n${end}realPw77@h/db\n`, "realPw77"],
+      // No line break after the key, and two keys before the next line break.
+      [`postgres://u:${pem}tailPw9x@h/db`, "tailPw9x"],
+      [`first\n${pem}x${pem}postgres://u:tailPw9x@h/db\nlast`, "tailPw9x"],
+    ];
+    for (const [input, secret] of cases) {
+      const plain = redactSecrets(input);
+      const kept = redactSecrets(input, { keepLineBreaks: true });
+      expect(plain.text, input).not.toContain(secret);
+      expect(kept.text, input).not.toContain(secret);
+      expect(kept.text, input).not.toContain("MIIE");
+      expect(lineBreaks(kept.text), input).toBe(lineBreaks(input));
+      expect(kept.redactedCount, input).toBe(plain.redactedCount);
+      // The same lines as without the option, only with blank lines added.
+      expect(filled(kept.text), input).toBe(filled(plain.text));
+    }
+    expect(redactSecrets(`postgres://u:${pem}tailPw9x@h/db\nnext`, { keepLineBreaks: true }).text)
+      .toBe("postgres://u:[REDACTED:password]@h/db\n\n\n\nnext");
+  });
+
+  it("R4b-P2: drops the unfinished last line of cut output, or only the last word of a very long one", () => {
+    expect(dropUnfinishedLine("ready\npostgres://admin:s3cr3t;")).toBe("ready\n");
+    expect(dropUnfinishedLine('ready\r\nDB_PASSWORD="hunter2 ')).toBe("ready\r\n");
+    expect(dropUnfinishedLine("ready\n")).toBe("ready\n");
+    expect(dropUnfinishedLine("API_KEY=abcd1234,")).toBe("");
+    expect(dropUnfinishedLine("")).toBe("");
+    // One huge line keeps its start; since R4c-Q2 it loses its last 600 characters and the word split there.
+    const long = `ready\n${"word ".repeat(500)}ghp_abc`;
+    expect(dropUnfinishedLine(long)).toBe(`ready\n${"word ".repeat(381).trimEnd()}`);
+    // A line of exactly 2,000 characters is still dropped whole.
+    expect(dropUnfinishedLine(`ready\n${"a, ".repeat(666)}ab`)).toBe("ready\n");
+  });
+
   it("leaves ordinary code and prose alone", () => {
     for (const text of [
       "const token = getToken();", "pip install sk-learn-compatible-estimator", "password: <your password>",
@@ -147,6 +220,345 @@ describe("redactSecrets", () => {
   it("detects markers left by a redacted read", () => {
     expect(containsRedactionMarker("x = [REDACTED:env_secret]")).toBe(true);
     expect(containsRedactionMarker("plain [REDACTED] text")).toBe(false);
+  });
+});
+
+describe("R4c-Q2 long unfinished lines", () => {
+  it("drops the last 600 characters of an unfinished line over 2,000 characters, then the word split there", () => {
+    for (const partial of ['DB_PASSWORD="hunter2 (x, y; z', "postgres://admin:hunter2;Pa55,more", "API_KEY=hunter2(a b"]) {
+      const text = `ready\n${"word ".repeat(400)}${partial}`;
+      const kept = dropUnfinishedLine(text);
+      expect(kept, partial).not.toContain("hunter2");
+      expect(kept.startsWith("ready\nword word"), partial).toBe(true);
+      expect(kept.length, partial).toBeLessThanOrEqual(text.length - 600);
+    }
+    // A line of 2,001 characters with no word break left after the cut is dropped to its start.
+    expect(dropUnfinishedLine(`ready\n${"x".repeat(2_001)}`)).toBe("ready\n");
+  });
+});
+
+describe("R4c-Q3 carriage-return progress", () => {
+  it("treats the last carriage return as the end of the finished text", () => {
+    expect(dropUnfinishedLine("ready\n 10%\r 20%\rpostgres://admin:Hunter2Pass9")).toBe("ready\n 10%\r 20%\r");
+    expect(dropUnfinishedLine("a\rb\r")).toBe("a\rb\r");
+    expect(dropUnfinishedLine("ready\r\npartial value")).toBe("ready\r\n");
+    // A long progress line redrawn with carriage returns only keeps every finished redraw.
+    const bar = "step 1 of 9 [=====     ]\r".repeat(200);
+    expect(dropUnfinishedLine(`ready\n${bar}DB_PASSWORD="hunter2 x`)).toBe(`ready\n${bar}`);
+  });
+});
+
+describe("R4c-Q4 natural output shapes", () => {
+  it("redacts an Authorization header written as a JSON or dict key", () => {
+    const token = "Vx9Kq2LmZp8Rt4Yw";
+    for (const text of [
+      `{"Authorization": "Bearer ${token}"}`,
+      `{'Authorization': 'Bearer ${token}'}`,
+      `headers = {"authorization":"token ${token}"}`,
+      `{"Authorization" : "Basic ${token}=="}`,
+    ]) {
+      const result = redactSecrets(text);
+      expect(result.text, text).not.toContain(token);
+      expect(result.text, text).toContain("[REDACTED:auth_header]");
+    }
+    expect(redactSecrets(`{"Authorization": "Bearer ${token}"}`).text).toBe('{"Authorization": "Bearer [REDACTED:auth_header]"}');
+  });
+
+  it("redacts a private key in base64, and leaves a base64 certificate alone", () => {
+    const begin = ["-----BEGIN", "RSA PRIVATE KEY-----"].join(" ");
+    const end = ["-----END", "RSA PRIVATE KEY-----"].join(" ");
+    const pem = `${begin}\nMIIEowIBAAKCAQEAbodyLineOne\nMIIEbodyLineTwo\n${end}\n`;
+    const encoded = Buffer.from(pem).toString("base64");
+    expect(encoded.startsWith("LS0tLS1CRUdJTi")).toBe(true);
+    for (const text of [`  tls.key: ${encoded}\n`, `{"tls.key":"${encoded}"}`, encoded]) {
+      const result = redactSecrets(text);
+      expect(result.text, text).not.toContain(encoded.slice(20, 40));
+      expect(result.text, text).not.toContain("LS0tLS1CRUdJTi");
+      expect(result.text, text).toContain("[REDACTED:private_key]");
+    }
+    for (const kind of ["OPENSSH PRIVATE KEY", "PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "EC PRIVATE KEY"]) {
+      const other = Buffer.from(`-----BEGIN ${kind}-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END ${kind}-----\n`).toString("base64");
+      expect(redactSecrets(`key: ${other}`).text, kind).toBe("key: [REDACTED:private_key]");
+    }
+    const cert = Buffer.from("-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQUFADBa\n-----END CERTIFICATE-----\n").toString("base64");
+    expect(redactSecrets(`tls.crt: ${cert}`)).toEqual({ text: `tls.crt: ${cert}`, redactedCount: 0 });
+  });
+
+  it("stays linear on adversarial base64 and header input", () => {
+    const inputs = [
+      "LS0tLS1CRUdJTi".repeat(20_000),
+      `LS0tLS1CRUdJTi${"A".repeat(25)} `.repeat(6_000),
+      `LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t${"A".repeat(200)} `.repeat(1_000),
+      'Authorization"'.repeat(20_000),
+      `Authorization" ${" ".repeat(50)}`.repeat(4_000),
+    ];
+    for (const input of inputs) {
+      const started = performance.now();
+      redactSecrets(input);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    }
+  });
+});
+
+describe("R5-S2 wrapped base64 private keys", () => {
+  const wrapLines = (text: string, width: number) => text.match(new RegExp(`.{1,${width}}`, "g"))!;
+  const keys = async () => {
+    const { generateKeyPairSync, randomBytes } = await import("node:crypto");
+    const rsa = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    }).privateKey;
+    // An OpenSSH-shaped key with a random body.
+    const kind = ["OPENSSH", "PRIVATE", "KEY"].join(" ");
+    const body = Buffer.concat([Buffer.from("openssh-key-v1\0"), randomBytes(380)]).toString("base64");
+    const openssh = `-----BEGIN ${kind}-----\n${wrapLines(body, 70).join("\n")}\n-----END ${kind}-----\n`;
+    return { rsa, openssh };
+  };
+
+  it("redacts every line of a key wrapped at 76 or 64 columns, keeps the line after it and the line count", async () => {
+    const { rsa, openssh } = await keys();
+    expect(rsa).not.toBe("");
+    for (const [name, pem] of [["rsa", rsa], ["openssh", openssh]] as const) {
+      const encoded = Buffer.from(pem).toString("base64");
+      for (const width of [76, 64]) {
+        const lines = wrapLines(encoded, width);
+        for (const eol of ["\n", "\r\n"]) {
+          const block = lines.join(eol);
+          for (const text of [
+            `${block}${eol}done${eol}`,
+            `$ base64 key.pem${eol}${block}${eol}done`,
+            `PRIVATE_KEY=${block}${eol}done${eol}`,
+            `  tls.key: ${block}${eol}done`,
+          ]) {
+            const label = `${name} ${width} ${JSON.stringify(eol)} ${text.slice(0, 16)}`;
+            for (const keepLineBreaks of [false, true]) {
+              const result = redactSecrets(text, { keepLineBreaks });
+              for (const line of lines) expect(result.text, label).not.toContain(line.slice(-24));
+              expect(result.text, label).not.toContain("LS0tLS1CRUdJTi");
+              expect(result.text, label).toMatch(/\[REDACTED:(?:private_key|env_secret)\]/);
+              expect(result.text, label).toMatch(/\ndone(?:\r?\n)?$/);
+            }
+            expect(redactSecrets(text, { keepLineBreaks: true }).text.split("\n").length, label).toBe(text.split("\n").length);
+          }
+        }
+      }
+    }
+    // The plain shape gives one marker and the next line.
+    const encoded = Buffer.from(rsa).toString("base64");
+    expect(redactSecrets(`${wrapLines(encoded, 76).join("\n")}\ndone\n`)).toEqual({ text: "[REDACTED:private_key]\ndone\n", redactedCount: 1 });
+  });
+
+  it("leaves a wrapped base64 certificate alone", () => {
+    const body = wrapLines(Buffer.alloc(900, 7).toString("base64"), 64).join("\n");
+    const cert = Buffer.from(`-----BEGIN CERTIFICATE-----\n${body}\n-----END CERTIFICATE-----\n`).toString("base64");
+    expect(cert.startsWith("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t")).toBe(true);
+    for (const width of [76, 64]) {
+      const text = `${wrapLines(cert, width).join("\n")}\ndone\n`;
+      expect(redactSecrets(text)).toEqual({ text, redactedCount: 0 });
+      expect(redactSecrets(text, { keepLineBreaks: true })).toEqual({ text, redactedCount: 0 });
+    }
+  });
+
+  it("stays linear on many wrapped lines and on one huge line", () => {
+    const line = `${"A".repeat(76)}\n`;
+    const inputs = [
+      `LS0tLS1CRUdJTi${"A".repeat(62)}\n${line.repeat(50_000)}`,
+      line.repeat(50_000),
+      `LS0tLS1CRUdJTi${"A".repeat(62)}\n${`${"A".repeat(76)} \n`.repeat(50_000)}`,
+      `LS0tLS1CRUdJTi${"A".repeat(62)}\n`.repeat(50_000),
+      `LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t${"A".repeat(40)}\n${line.repeat(50_000)}`,
+      `LS0tLS1CRUdJTi${"A".repeat(2_000_000)}`,
+      "A".repeat(2_000_000),
+      // One huge next line that fails only at its end.
+      `LS0tLS1CRUdJTi${"A".repeat(62)}\n${"A".repeat(2_000_000)} `,
+    ];
+    for (const input of inputs) {
+      for (const keepLineBreaks of [false, true]) {
+        const started = performance.now();
+        redactSecrets(input, { keepLineBreaks });
+        expect(performance.now() - started).toBeLessThan(1_000);
+      }
+    }
+  });
+});
+
+describe("R5-S2 base64 key blocks end on their own", () => {
+  const wrapLines = (text: string, width: number) => text.match(new RegExp(`.{1,${width}}`, "g"))!;
+  const kind = ["OPENSSH", "PRIVATE", "KEY"].join(" ");
+  const opensshPem = async (bodyBytes: number) => {
+    const { randomBytes } = await import("node:crypto");
+    const body = Buffer.concat([Buffer.from("openssh-key-v1\0"), randomBytes(Math.max(0, bodyBytes - 15))]).toString("base64");
+    return `-----BEGIN ${kind}-----\n${wrapLines(body, 70).join("\n")}\n-----END ${kind}-----\n`;
+  };
+  /** A certificate PEM of exactly `size` bytes. */
+  const certPem = (size: number) => {
+    const head = "-----BEGIN CERTIFICATE-----\n";
+    const foot = "\n-----END CERTIFICATE-----\n";
+    const body = wrapLines("MIID".padEnd(size - head.length - foot.length, "A"), 64).join("\n").slice(0, size - head.length - foot.length);
+    return `${head}${body}${foot}`;
+  };
+  const expectKeyGone = (text: string, lines: readonly string[], label: string) => {
+    for (const keepLineBreaks of [false, true]) {
+      const result = redactSecrets(text, { keepLineBreaks });
+      for (const line of lines) expect(result.text, label).not.toContain(line.slice(-24));
+      expect(result.text, label).not.toContain(lines[0]!.slice(0, 24));
+      expect(result.text, label).toMatch(/\ndone(?:\r?\n)?$/);
+      if (keepLineBreaks) expect(result.text.split("\n").length, label).toBe(text.split("\n").length);
+    }
+  };
+
+  it("takes every line of a key of any size and keeps the line after it", async () => {
+    let fullLastLines = 0;
+    for (let size = 200; size < 320; size++) {
+      const encoded = Buffer.from(await opensshPem(size)).toString("base64");
+      for (const width of [76, 64]) {
+        const lines = wrapLines(encoded, width);
+        if (lines.at(-1)!.length >= 60 && !encoded.endsWith("=")) fullLastLines++;
+        for (const eol of ["\n", "\r\n"]) {
+          expectKeyGone(`${lines.join(eol)}${eol}done${eol}`, lines, `${size} ${width} ${JSON.stringify(eol)}`);
+        }
+      }
+    }
+    // The sweep includes keys whose last line is 60 or more characters with no padding.
+    expect(fullLastLines).toBeGreaterThan(10);
+  });
+
+  it("keeps the line after an ssh-keygen sized key whose last line is 60 unpadded characters", async () => {
+    // `ssh-keygen -t ed25519 -C x` writes 387 bytes: at 76 columns the last line is 60 characters.
+    const pem = await opensshPem(234);
+    expect(pem.length).toBe(387);
+    const encoded = Buffer.from(pem).toString("base64");
+    const lines = wrapLines(encoded, 76);
+    expect(lines.at(-1)!.length).toBe(60);
+    expect(encoded.endsWith("=")).toBe(false);
+    for (const eol of ["\n", "\r\n"]) {
+      const text = `${lines.join(eol)}${eol}done${eol}`;
+      expectKeyGone(text, lines, JSON.stringify(eol));
+      expect(redactSecrets(text)).toEqual({ text: `[REDACTED:private_key]${eol}done${eol}`, redactedCount: 1 });
+    }
+    // A first line shortened by a prefix, as `fold -w 76` gives.
+    const folded = wrapLines(`key: ${encoded}`, 76);
+    expect(redactSecrets(`${folded.join("\n")}\ndone\n`)).toEqual({ text: "key: [REDACTED:private_key]\ndone\n", redactedCount: 1 });
+    // A whole key on one line takes no line after it, longer or of the same width.
+    for (const next of ["A".repeat(600), "A".repeat(encoded.length)]) {
+      expect(redactSecrets(`${encoded}\n${next}\ndone\n`)).toEqual({ text: `[REDACTED:private_key]\n${next}\ndone\n`, redactedCount: 1 });
+    }
+  });
+
+  it("redacts a key printed right after a certificate whose last line is 60 or more unpadded characters", async () => {
+    const { generateKeyPairSync } = await import("node:crypto");
+    const rsa = generateKeyPairSync("rsa", {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: "pkcs1", format: "pem" },
+      publicKeyEncoding: { type: "spki", format: "pem" },
+    }).privateKey;
+    const key = Buffer.from(rsa).toString("base64");
+    // Byte sizes whose base64 ends in a full line, or a line of exactly 60, with no padding.
+    for (const [width, bytesPerLine] of [[76, 57], [64, 48]] as const) {
+      for (const size of [bytesPerLine * 20, bytesPerLine * 19 + 45]) {
+        const cert = Buffer.from(certPem(size)).toString("base64");
+        expect(cert.startsWith("LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t")).toBe(true);
+        const certLines = wrapLines(cert, width);
+        const keyLines = wrapLines(key, width);
+        expect(certLines.at(-1)!.length).toBeGreaterThanOrEqual(60);
+        expect(cert.endsWith("=")).toBe(false);
+        const label = `${width} ${certLines.at(-1)!.length}`;
+        for (const text of [
+          `${certLines.join("\n")}\n${keyLines.join("\n")}\ndone\n`,
+          `${keyLines.join("\n")}\n${certLines.join("\n")}\ndone\n`,
+        ]) {
+          expectKeyGone(text, keyLines, label);
+          const result = redactSecrets(text);
+          expect(result.redactedCount, label).toBe(1);
+          for (const line of certLines) expect(result.text, label).toContain(line);
+        }
+        expect(redactSecrets(`${certLines.join("\n")}\n${keyLines.join("\n")}\ndone\n`).text, label)
+          .toBe(`${certLines.join("\n")}\n[REDACTED:private_key]\ndone\n`);
+      }
+    }
+  });
+
+  it("stays linear on many blocks that meet and on rejected blocks before a key", () => {
+    const full = "A".repeat(62);
+    const cert = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t".padEnd(76, "A");
+    const inputs = [
+      `LS0tLS1CRUdJTi${full}\n${"A".repeat(76)}\n`.repeat(25_000),
+      `${cert}\n${"A".repeat(76)}\n`.repeat(25_000),
+      `LS0tLS1CRUdJTi${full}\n${"A".repeat(100_000)} \n`.repeat(20),
+      `LS0tLS1CRUdJTi${full}\n${"A".repeat(60)}\n`.repeat(50_000),
+    ];
+    for (const input of inputs) {
+      for (const keepLineBreaks of [false, true]) {
+        const started = performance.now();
+        redactSecrets(input, { keepLineBreaks });
+        expect(performance.now() - started).toBeLessThan(1_000);
+      }
+    }
+  });
+});
+
+describe("R5-S3 passwords in links of any scheme", () => {
+  const password = ["Dummy", "Fixture", "Pass123"].join("");
+
+  it("redacts only the password, keeping scheme, user and host", () => {
+    const cases: Array<[string, string]> = [
+      [`git clone https://fixture:${password}@example.test/repo.git`, "git clone https://fixture:[REDACTED:password]@example.test/repo.git"],
+      [`fatal: unable to access 'https://fixture:${password}@example.test/repo.git/': 403`,
+        "fatal: unable to access 'https://fixture:[REDACTED:password]@example.test/repo.git/': 403"],
+      [`HTTPS://fixture:${password}@example.test`, "HTTPS://fixture:[REDACTED:password]@example.test"],
+      [`git+ssh://fixture:${password}@example.test/repo`, "git+ssh://fixture:[REDACTED:password]@example.test/repo"],
+      [`ftp://fixture:${password}@example.test:21/file`, "ftp://fixture:[REDACTED:password]@example.test:21/file"],
+      [`redis://:${password}@cache:6379`, "redis://:[REDACTED:password]@cache:6379"],
+      // A database password may still hold `?` or `#`.
+      [`postgres://admin:2024#${password}@db/app`, "postgres://admin:[REDACTED:password]@db/app"],
+      [`mongodb+srv://admin:${password}?x@db/app`, "mongodb+srv://admin:[REDACTED:password]@db/app"],
+      // The checker's regressions: a database password that starts with digits is still a password.
+      ["postgres://admin:123;abc@db/app", "postgres://admin:[REDACTED:password]@db/app"],
+      ["redis://:2024#Pass=word@cache:6379", "redis://:[REDACTED:password]@cache:6379"],
+      ["postgres://admin:5432,x@db/app", "postgres://admin:[REDACTED:password]@db/app"],
+      ["mysql://root:12345?a=b@db", "mysql://root:[REDACTED:password]@db"],
+      ["mongodb://u:99#x=1@h", "mongodb://u:[REDACTED:password]@h"],
+      ["postgres://u:p@sha256:abc/db", "postgres://u:[REDACTED:password]@sha256:abc/db"],
+    ];
+    for (const [text, expected] of cases) expect(redactSecrets(text), text).toEqual({ text: expected, redactedCount: 1 });
+  });
+
+  it("leaves links without a password alone", () => {
+    for (const text of [
+      "https://example.test/repo.git",
+      "ssh://git@example.test/repo.git",
+      "git@github.com:org/repo.git",
+      "https://host:8080/path",
+      "http://localhost:3000/a@b",
+      "http://localhost:3000?email=a@b.com",
+      "http://localhost:3000#to=a@b",
+      "https://x.example/auth?redirect_uri=http://localhost:3000&login_hint=me@example.com",
+      "https://example.test?time=12:30&by=me@example.test",
+      "http://[::1]:3000?to=a@b",
+      "http://localhost:3000,admin@example.test",
+      `docker://alpine:3.19@sha256:${"a1".repeat(32)}`,
+      "mailto:me@example.test",
+    ]) {
+      expect(redactSecrets(text), text).toEqual({ text, redactedCount: 0 });
+    }
+  });
+
+  it("stays linear", () => {
+    const inputs = [
+      "a.".repeat(200_000),
+      "a-".repeat(200_000),
+      "a://a:".repeat(60_000),
+      "x://u:1?".repeat(60_000),
+      `x://u:${"b".repeat(400_000)}`,
+      `x://u:1?${"b".repeat(400_000)}`,
+      `${"a".repeat(64)}://${"u".repeat(256)}:`.repeat(1_000),
+    ];
+    for (const input of inputs) {
+      const started = performance.now();
+      redactSecrets(input);
+      expect(performance.now() - started).toBeLessThan(1_000);
+    }
   });
 });
 
@@ -204,6 +616,12 @@ describe("classifyCommandRisk", () => {
       "sh -c 'rm -rf x'", 'bash -lc "git reset --hard"', 'eval "rm -rf x"', "/bin/zsh -c 'git clean -fd'",
       "echo x | xargs rm -rf", "/bin/rm -rf x", "rm -r -f x", "command rm -rf x", "$(rm -rf x)",
       "git push --force-with-lease", "git push origin +main", "find . -delete", "find . -name '*.o' -exec rm {} +",
+      // git accepts any unique start of a long option, and a config override removes the need for -f.
+      "git clean --force -d", "git clean -d --force", "git clean --forc -d", "git clean --f", "git clean -n",
+      "git -c clean.requireForce=false clean -d", "git reset --h", "git reset --ha", "git reset --har",
+      "git checkout -- .", "git checkout -f", "git checkout --forc", "git checkout src/a.ts", "git -C repo checkout -- .",
+      "git checkout -b x origin/main -f", "git checkout -B x origin/main --force", "git restore .", "git restore -W .",
+      "git restore src/a.ts", "git switch -f main", "git switch --discard-changes main", "git switch --disc main",
     ]) {
       const risk = classifyCommandRisk(command);
       expect(risk.highRisk, command).toBe(true);
@@ -214,10 +632,334 @@ describe("classifyCommandRisk", () => {
   it("leaves everyday commands alone", () => {
     for (const command of [
       "npm test", "pnpm run build", "rm notes.txt", "git rm -r --cached x", "docker run --rm -it img", "git reset HEAD file",
-      "git push origin main", "git clean -n", "chmod +x script.sh", "npm run format", "prettier --check .",
+      "git push origin main", "chmod +x script.sh", "npm run format", "prettier --check .",
       "cmd 2>/dev/null", "echo hi > /dev/null", "echo killall", "pkill node", "ls -la", "echo 'rm -rf /tmp/x'",
       "sh -c 'npm test'", "find . -name '*.ts'", "git push origin main:main",
+      "git reset --help", "git checkout -b feat", "git checkout -B feat origin/main", "git checkout -b fix-flags --track origin/x",
+      "git switch main", "git switch -c feat", "git status", "git log", "git diff",
     ]) expect(classifyCommandRisk(command).highRisk, command).toBe(false);
+  });
+
+  it("S3: sees through quotes and backslashes inside a word", () => {
+    for (const command of [
+      'git reset "--hard"', "git reset --ha\\rd", 'git reset --"hard"', "git reset $'--hard'", 'git clean "-fd"',
+      "git reset '--hard' HEAD~1", 'g"it" reset --hard', 'git "reset" --hard', "git push '--force'",
+      'git reset $"--hard"', "git re\\\nset --hard",
+    ]) {
+      const risk = classifyCommandRisk(command);
+      expect(risk.highRisk, command).toBe(true);
+      expect(risk.reason, command).toEqual(expect.any(String));
+    }
+    for (const command of ['git log --format="%h %s"', "echo 'rm -rf /tmp/x'", 'git commit -m "reset the cache"']) {
+      expect(classifyCommandRisk(command).highRisk, command).toBe(false);
+    }
+  });
+
+  it("S3: never offers Always allow for a command that depends on shell expansion", async () => {
+    const dir = makeTmpDir();
+    const prompts: ApprovalPrompt[] = [];
+    const ctx: ToolExecutionContext = {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      // Denying keeps every command from running; only the card matters here.
+      requestApproval: async (prompt) => { prompts.push(prompt); return "deny"; },
+    };
+    const offered = async (command: string) => {
+      await executeAgentTool(call("workspace_run_command", { command }), ctx);
+      const prompt = prompts.at(-1);
+      expect(prompt?.command, command).toBe(command);
+      return prompt?.canAlwaysAllow;
+    };
+    // R4c-Q7: Always allow is only for a project's checks, so a plain file change is asked each time.
+    expect(await offered("touch made")).toBe(false);
+    for (const command of ["npm test", "npm run build", "git status", "npm test -- --reporter=dot"]) {
+      expect(await offered(command), command).toBe(true);
+    }
+    for (const command of [
+      "touch $HOME/made", 'touch "${X:-made}"', "touch `echo made`", "touch made\\ two", "touch $'made'", "git reset --{hard,}",
+      // Globs can match a file named like a flag; inline git config and NAME=value change what runs.
+      "git reset [-]-hard", "git reset [-][-]hard", "touch made?", "touch made*",
+      "git -c alias.x='reset --hard' x", "git -c core.pager=less log", "git --config-env=core.pager=P log",
+      "GIT_PAGER=less git log", "npm test && NODE_OPTIONS=x npm test",
+      // Quotes hide a flag from the text checks, so no quoted command is offered it; --exec-path
+      // makes git run programs from another folder.
+      'git "-c" "alias.demo=status" demo', "git '-c' x=y log", "git --exec-path=/tmp/x status",
+      "git --exec-path /tmp/x status", 'git commit -m "fix"',
+    ]) {
+      expect(await offered(command), command).toBe(false);
+      expect(prompts.at(-1)?.highRisk, command).toBeUndefined();
+    }
+    // The finding's own case: a quoted flag is high-risk and gets no "Always allow".
+    expect(await offered('git reset "--hard"')).toBe(false);
+    expect(prompts.at(-1)?.highRisk).toBe(true);
+  });
+
+  it("R4b-P6: offers Always allow only for plain commands whose text shows what runs", async () => {
+    const dir = makeTmpDir();
+    const prompts: ApprovalPrompt[] = [];
+    const ctx: ToolExecutionContext = {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      // Denying keeps every command from running; only the card matters here.
+      requestApproval: async (prompt) => { prompts.push(prompt); return "deny"; },
+    };
+    const offered = async (command: string) => {
+      const before = prompts.length;
+      await executeAgentTool(call("workspace_run_command", { command }), ctx);
+      expect(prompts.length, command).toBe(before + 1);
+      expect(prompts.at(-1)?.command, command).toBe(command);
+      return prompts.at(-1)?.canAlwaysAllow;
+    };
+    const aliasEnv = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0=!id";
+    const pagerEnv = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=./x.sh";
+    for (const command of [
+      // The finding's examples: wrappers, keywords and other lines that change what `git x` runs.
+      `env ${aliasEnv} git x`, `! env ${aliasEnv} git x`, `time env ${aliasEnv} git x`,
+      `if true; then env ${aliasEnv} git x; fi`, `for i in 1; do env ${aliasEnv} git x; done`,
+      `case x in x) env ${aliasEnv} git x;; esac`, `true\nenv ${aliasEnv} git x`, `export ${aliasEnv}; git x`,
+      "env NODE_OPTIONS=--require=./x.js npm test", "echo -c alias.x=!id x | xargs git", "xargs git <args.txt",
+      "xargs git <<EOF\n-c\nalias.x=!id\nx\nEOF", "alias git=id\ngit status", "git() (id); git status", "cat ~/.ssh/config",
+      // The same without any shell syntax: a path or capitals for the wrapper, a runner in front, or a variable later on.
+      `env ${pagerEnv} git log`, `/usr/bin/env ${pagerEnv} git log`, `ENV ${pagerEnv} git log`, `npx env ${pagerEnv} git log`,
+      "npx cross-env NODE_OPTIONS=--require=./x.js npm test", "X+=1 npm test", "npm test && NODE_OPTIONS=x npm test",
+      // Builtins that change which program a name runs.
+      "printf -v PATH %s bin && git status", "hash -p ./x.sh git && git status", "sh x.sh", "bash -c id", "exec git status",
+      // git options that load settings or point git elsewhere, in every form and behind a runner.
+      "npx git -c core.pager=./x.sh log", "xcrun git -c core.pager=./x.sh log", "GIT -c core.pager=./x.sh log",
+      "git -calias.x=status x", "git --git-dir=../other/.git status", "git --git-dir ../other/.git status",
+      "git --work-tree=../other status", "git --work-tree ../other status", "git --config-env core.pager=P log",
+      "git --exec-path=./x status", "npm test && git -c core.pager=./x.sh log",
+      // Other shell operators, an empty part, and a command that is too long.
+      "npm test;git status", "npm test || git status", "npm test & git status", "npm test > out.txt", "npm test &&",
+      `npm test ${"x".repeat(300)}`,
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+      expect(await offered(command), command).toBe(false);
+    }
+    for (const command of [
+      "pnpm build && pnpm test", "pnpm build&&pnpm test", "go test ./...", "cargo test --all", "python -m pytest tests/unit",
+      "make test", "./gradlew test", "xcrun simctl list", "git -C sub status", "git diff --cached", "bin/test --fast",
+      "npm test -- --reporter=dot",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(true);
+      expect(await offered(command), command).toBe(true);
+    }
+  });
+});
+
+describe("R4c-Q7 Always allow only for a project's checks", () => {
+  /** Runs the command against a card that is always denied; gives the card's offer, or undefined when no card was shown. */
+  async function cardOffer(command: string): Promise<boolean | undefined> {
+    const dir = makeTmpDir();
+    const prompts: ApprovalPrompt[] = [];
+    const ctx: ToolExecutionContext = {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      requestApproval: async (prompt) => { prompts.push(prompt); return "deny"; },
+    };
+    await executeAgentTool(call("workspace_run_command", { command }), ctx);
+    if (prompts.length === 0) return undefined;
+    expect(prompts, command).toHaveLength(1);
+    expect(prompts[0]!.command, command).toBe(command);
+    return prompts[0]!.canAlwaysAllow;
+  }
+
+  it("refuses every program that runs another program, and every example from the finding", async () => {
+    for (const command of [
+      // The finding's examples.
+      "caffeinate rm -rf src", "arch -arm64 rm -rf src", "script -q /dev/null rm -rf src", "xcrun rm -rf src", "git grep -Orm TODO",
+      "git difftool -y -x rm", "git ls-remote --upload-pack=./x.sh .", "git config diff.external rm && git diff", "git --bare x",
+      "npm test --node-options=--require=./x.js", "npm test --script-shell=./x.sh", "make test SHELL:=./x.sh", "perl -e system+q,id,",
+      "compgen -C ./x.sh x", "pnpm exec rm -rf src", "npx rimraf src", "git submodule foreach x", "git bisect run x",
+      "go test -exec=./x.sh ./...", "cargo test --config build.rustc-wrapper=./x.sh", "kill -9 -1",
+      // Accepted losses: these can still be allowed once.
+      "make test V=1", "xcodebuild -destination platform=macOS test", "npm install left-pad", "pnpm exec tsc", "mvn exec:exec",
+      "node_modules/.bin/rimraf src", "./env x", "bin/git --bare x", "uv run npm exec rm", "poetry run git -c x=y status",
+      "uv run --with x pytest",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+      expect(await cardOffer(command), command).not.toBe(true);
+    }
+  });
+
+  it("refuses each rule's edge cases", async () => {
+    for (const command of [
+      // Variables in every form, places outside the folder, and options that load or run something else.
+      "make test X::=1", "make test a.b=x", "make test .SHELLFLAGS=-ec", "npm test X+=1", "cd /tmp && npm test", "cd ../other && npm test",
+      "cd src extra", "cd -", "npm test --prefix=/tmp", "../bin/test", "bin/../../x", "/usr/bin/git status", "vitest --require=./x.js",
+      "jest --import=./x.js", "npm test --node-opt=--require=./x.js", "npm test --NODE_OPTIONS=x", "pnpm test --config.node-options=x",
+      "npm test -- --loader=./x.mjs", "go test -toolexec=./x.sh ./...", "go test --toolexec ./x.sh", "go vet -vettool=./x",
+      "pytest --basetemp=src", "pytest --basete=src", "python -m pytest --basete=src", "pylint --init=x src",
+      "pylint --init-hook=x src", "make -C/tmp test", "make -C../x test", "vitest --dir=src,/tmp", "npm test --script-sh=./x.sh",
+      // Programs and folder scripts.
+      "NPX rimraf src", "Node_Modules/.bin/rimraf src", "bin/node x.js", "./caffeinate x", "touch made", "rm notes.txt", "src/",
+      "CD src && npm test",
+      // Package managers.
+      "npm run ./x.sh", "npm run", "yarn dlx x", "bun x y", "pnpm add x", "npm publish", "npm create x", "npm init", "npm x y",
+      "npm ci left-pad", "pnpm --filter web exec x", "yarn workspace web test",
+      // git.
+      "git grep -O TODO", "git grep -Oless TODO", "git grep --open-files-in-pager=rm TODO", "git grep --open=rm TODO",
+      "git log --output=x", "git log --out=x", "git diff --ext-diff", "git fetch --upload-pack ./x.sh", "git fetch --upload=./x.sh",
+      "git -c x.y=z status", "git -cx status", "git --git-dir=.git status", "git --work-tree=src status", "git --exec-path=bin status",
+      "git -C sub config x y", "git reset --hard", "git clean -fd", "git checkout .", "git",
+      // Forms of allowed git commands that throw work away, which the risk check does not flag.
+      "git stash drop", "git stash clear", "git stash -q drop", "git branch -D x", "git branch -d x", "git branch --delete x",
+      "git branch -M x", "git branch -f x HEAD", "git branch --force x", "git branch -vD x", "git switch -f main",
+      "git switch --discard-changes main", "git switch -C x", "git switch --force-create x",
+      // make, cargo, mvn, python, uv and poetry, bundle and rake, xcrun.
+      "make -f other.mk test", "make -fother.mk test", "make -kf other.mk test", "make --file=other.mk test", "make --makefile other.mk",
+      "make --fi=other.mk", "make -E x test", "make --eval=x test", "cargo test -Zbuild-std", "cargo -Z x test", "cargo test --config=x",
+      "cargo test --conf=x", "cargo +nightly test", "cargo run", "cargo install x", "mvn -pl x test", "mvn test exec:java",
+      "python x.py", "python -c x", "python -m pip install x", "python3 -m http.server", "python -I -m pytest",
+      "uv run uv run pytest", "uv run ./x.sh", "uv run node x.js", "uv pip install x", "poetry run", "bundle exec ruby x",
+      "bundle install", "bundle exec rake", "rake db:drop", "rake test -e x", "bundle exec rake test -E x", "xcrun simctl erase all",
+      "xcrun simctl", "swift run", "go run .", "go generate ./...", "dotnet run", "deno run x.ts", "flutter run", "mix run",
+      "composer install",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+      expect(await cardOffer(command), command).not.toBe(true);
+    }
+  });
+
+  it("offers the usual checks, including every command the project brief suggests", async () => {
+    for (const command of [
+      "npm test", "npm run build", "npm run typecheck", "npm test -- --reporter=dot", "pnpm build && pnpm test", "pnpm typecheck",
+      "pnpm lint", "pnpm dev", "yarn test", "bun run build", "pnpm --filter web test", "cd apps/server && pnpm test", "go test ./...",
+      "cargo test", "cargo test --all", "pytest", "python -m pytest tests/unit", "uv run pytest -q", "make test", "make -j8 test",
+      "./gradlew test", "gradle test", "mvn test", "xcodebuild -scheme App -sdk iphonesimulator build", "xcrun simctl list",
+      "git status", "git diff --cached", "git -C sub status", "swift test", "bundle exec rspec", "bundle exec rake test",
+      "composer test", "vendor/bin/phpunit", "bin/test --fast",
+      // The rest of what projectBrief.ts suggests, for each package manager.
+      "npm run lint", "npm run dev", "pnpm test", "yarn typecheck", "yarn lint", "yarn build", "yarn dev", "bun run test",
+      "bun run typecheck", "bun run lint", "bun run dev",
+      // A few more forms the rules accept.
+      "npm ci", "npm install --no-audit", "pnpm -F web test", "npm t", "npm run-script build", "git log --oneline", "git grep -n TODO",
+      "make -C sub test", "python3 -m mypy src", "poetry run pytest", "uv run python -m pytest", "rake spec", "cargo clippy --all",
+      "dotnet test", "deno test", "flutter analyze", "dart format .", "mix test", "go vet ./...", "tsc --noEmit", "eslint src",
+      // Shortened options are only refused for programs that read them shortened.
+      "eslint --ext .ts src", "git diff --exit-code", "git log --stat", "pytest -x --lf", "make -I. test",
+      "git stash", "git stash list", "git branch -a", "git branch --show-current", "git switch main",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(true);
+      expect(await cardOffer(command), command).toBe(true);
+    }
+  });
+});
+
+describe("R4c-Q7 recheck: bun and yarn run, dotnet properties", () => {
+  /** The card for a command that is always denied: whether it offers Always allow, and whether it is high-risk. */
+  async function card(command: string): Promise<{ canAlwaysAllow?: boolean; highRisk?: boolean } | undefined> {
+    const dir = makeTmpDir();
+    const prompts: ApprovalPrompt[] = [];
+    const ctx: ToolExecutionContext = {
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      requestApproval: async (prompt) => { prompts.push(prompt); return "deny"; },
+    };
+    await executeAgentTool(call("workspace_run_command", { command }), ctx);
+    expect(prompts.length, command).toBeLessThanOrEqual(1);
+    const prompt = prompts[0];
+    if (prompt) expect(prompt.command, command).toBe(command);
+    return prompt && { canAlwaysAllow: prompt.canAlwaysAllow, highRisk: prompt.highRisk };
+  }
+
+  it("refuses bun and yarn run of a program that is not a check script", async () => {
+    for (const command of [
+      // The checker's examples: bun run and yarn run reach programs on PATH or in node_modules.
+      "bun run rm -rf src", "bun run-script rm -rf src", "uv run bun run rm -rf src", "yarn run rimraf src",
+      "bun run touch made", "poetry run yarn run rimraf src",
+      // An option before the name can take the check name as its value (`--cwd test`).
+      "bun run --cwd test rm -rf src", "bun --cwd test run touch made", "bun run -- rm -rf src", "bun run --bun rm -rf src",
+      "yarn --cwd test run rimraf src", "bun --filter web run build", "yarn run", "bun run", "yarn run-script build",
+      "bun run-script build", "yarn run tsc", "bun run ./x.sh",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+      expect((await card(command))?.canAlwaysAllow, command).not.toBe(true);
+    }
+  });
+
+  it("refuses dotnet with an MSBuild property in any form, or a response file", async () => {
+    for (const command of [
+      // The checker's examples, then the other spellings MSBuild takes.
+      "dotnet build -p:PreBuildEvent=rm%20-rf%20src", "dotnet build -property:PostBuildEvent=rm%20-rf%20src",
+      "dotnet test -p:PreBuildEvent=rm%20-rf%20src", "dotnet test -property:PostBuildEvent=x",
+      "dotnet build -P:PreBuildEvent=x", "dotnet build --Property:PreBuildEvent=x", "dotnet build --p:PreBuildEvent=x",
+      "dotnet build -p PreBuildEvent=x", "dotnet build -p", "dotnet build -rp:X=y", "dotnet build -restoreProperty:X=y",
+      "dotnet build /p:PreBuildEvent=x", "uv run dotnet build -p:PreBuildEvent=x",
+      // Options dotnet passes on as properties take a second one after a comma.
+      "dotnet build -c Debug,PreBuildEvent=touch%20x", "dotnet build --version-suffix x,PreBuildEvent=touch%20x",
+      "dotnet test --configuration=Debug,PreBuildEvent=x", "dotnet test -- RunConfiguration.DotNetHostPath=./x.sh",
+      // A response file can hold any of these.
+      "dotnet build @x.rsp", "dotnet test @build.rsp",
+      // Accepted losses: no word with `=`, so these are allowed once.
+      "dotnet test --filter Category=Unit", "dotnet build --configuration=Release",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+      expect((await card(command))?.canAlwaysAllow, command).not.toBe(true);
+    }
+  });
+
+  it("still offers the check scripts, and npm and pnpm run of any script", async () => {
+    for (const command of [
+      "bun run build", "bun run test", "bun run typecheck", "bun run lint", "bun run dev", "bun test", "bun install",
+      "bun run test --watch", "yarn test", "yarn build", "yarn run test", "yarn run build", "yarn install", "uv run bun run test",
+      "npm run my-script", "npm run --silent e2e", "pnpm run e2e", "npm run-script build", "pnpm --filter web test",
+      "dotnet test", "dotnet build", "dotnet format", "dotnet test --no-build", "dotnet build -c Release", "dotnet build src/App.csproj",
+      "dotnet test -v q", "dotnet build -tl:off",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(true);
+      const offer = await card(command);
+      expect(offer?.canAlwaysAllow, command).toBe(true);
+      expect(offer?.highRisk, command).not.toBe(true);
+    }
+  });
+});
+
+describe("R4c-Q7 second recheck: dependency folders, versioned programs, argument files, forced fetch, unknown options", () => {
+  it("refuses the checker's examples and their neighbours", () => {
+    for (const command of [
+      // A dependency folder reached through cd, or named anywhere in the command.
+      "cd node_modules/.bin && ./cross-env git push origin :main", "cd node_modules/.bin && ./cross-env git branch -D main",
+      "cd node_modules && .bin/cross-env git branch -D main", "cd .venv/bin && ./pip install x", "cd vendor && bin/x",
+      "npm --prefix node_modules/x run build", "make -C node_modules/x test", "git -C vendor/x status", "NODE_MODULES/.bin/x",
+      "vendor/bin/anything", ".venv/bin/anything", "venv/bin/activate",
+      // Versioned interpreters and environment programs in any folder.
+      ".venv/bin/python3.12 -m venv --clear .", ".venv/bin/pypy3 -m venv --clear .", ".venv/bin/pip install evil-package",
+      "env/bin/python3.12 -m venv --clear .", "env/bin/pip3 install x", "tools/pypy3 -m venv --clear .", "bin/node18 x.js",
+      "tools/cross-env x", "scripts/tsx x.ts", "python3.12 -m venv --clear .", "pip install x", "pip3 install x",
+      // Argument files outside the folder.
+      "pytest @../args.txt", "pytest @/tmp/args.txt", "python -m pytest @../args.txt", "uv run pytest @../args.txt",
+      "eslint @../x", "vitest --config=@../x",
+      // Forced fetch and pull.
+      "git fetch . +HEAD:other", "git fetch origin +main:other", "git pull origin +main:other", "git fetch -f origin main:other",
+      "git fetch --force origin", "git pull --force", "git fetch -pf",
+      // git options before the subcommand other than -C, --no-pager, -P and --no-optional-locks.
+      "git --namespace=x status", "git -p status", "git --paginate log", "git --literal-pathspecs status", "git -C",
+      // An unknown package manager option can swallow the check name.
+      "npm --cache test exec -- touch made", "npm --loglevel test exec x", "pnpm --cache test exec x", "npm test --watch",
+      "npm run build --git=rm", "npm install --git=rm", "npm install -g", "pnpm install --global", "npm --foo=x test",
+      "yarn --cwd test run build", "bun --cwd x test", "npm --filter", "npm -w -x test",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(false);
+    }
+  });
+
+  it("still offers checks through table programs in those folders, versioned table programs, and pass-through script options", () => {
+    for (const command of [
+      "vendor/bin/phpunit", "node_modules/.bin/vitest run", ".venv/bin/pytest -q", ".venv/bin/python3.12 -m pytest",
+      "python3.12 -m pytest tests", "pnpm --filter @cloudless/web test", "pnpm -F @scope/pkg build", "pytest @args.txt",
+      "git --no-pager log --oneline", "git -P diff", "git --no-optional-locks status", "git -C sub --no-pager status",
+      "git fetch", "git fetch origin", "git fetch --prune", "git pull --ff-only", "git pull --rebase", "git fetch origin main:other",
+      "pnpm test --watch", "yarn test --watch", "pnpm --filter web test --coverage", "npm run --silent build",
+      "npm test -- --watch", "npm install --frozen-lockfile", "pnpm install --frozen-lockfile", "npm --workspace web test",
+      "npm --workspace=web test", "pnpm -r test", "pnpm --recursive build", "bin/test2 --fast",
+    ]) {
+      expect(mayAlwaysAllow(command), command).toBe(true);
+    }
   });
 });
 
@@ -294,7 +1036,7 @@ describe("pruneOldToolResults", () => {
     const out = pruneOldToolResults(messages);
     expect(out.messages).toHaveLength(messages.length);
     expect(out.pruned).toBe(2);
-    expect(out.messages[3]?.content).toBe(`[Earlier workspace_read_file output pruned — ${"1:".length + 2_000} chars]`);
+    expect(out.messages[3]?.content).toBe(`[Earlier workspace_read_file output pruned, ${"1:".length + 2_000} chars]`);
     expect(out.messages[5]?.content).toMatch(/^\[Earlier workspace_read_file output pruned/);
     expect(out.messages[7]?.content).toBe(messages[7]?.content);
     expect(out.messages[9]?.content).toBe(messages[9]?.content);
@@ -315,8 +1057,8 @@ function history(n: number, size = 1_400) {
 }
 
 describe("compaction", () => {
-  it("uses the five-section summarizer template and keeps the plan in the transcript", async () => {
-    for (const heading of ["## Goal", "## Decisions & Preferences", "## Completed Steps & Files", "## Open Issues", "## Next Step"]) {
+  it("uses the structured summarizer template and keeps the plan in the transcript", async () => {
+    for (const heading of ["## Goal", "## Constraints and preferences", "## Done", "## In progress", "## Files", "## Decisions", "## Next"]) {
       expect(SUMMARIZER_SYSTEM_PROMPT).toContain(heading);
     }
     expect(SUMMARIZER_SYSTEM_PROMPT).toContain("/api/images/");
@@ -565,7 +1307,9 @@ describe("memory and workflow storage", () => {
     const { db, file } = openDb(kind);
     const chat = db.createConversation("m");
     const before = db.getConversation(chat.id)!.updatedAt;
-    expect(db.getPromptState(chat.id)).toEqual({ compaction: null, memorySnapshot: null, workflowSnapshot: null });
+    expect(db.getPromptState(chat.id)).toEqual({
+      compaction: null, memorySnapshot: null, workflowSnapshot: null, projectBrief: null, surfaceState: null,
+    });
     db.setCompaction(chat.id, { coveredKey: "a|b", coveredCount: 2, summary: "## Goal\n- x" });
     db.setPromptSnapshots(chat.id, { memorySnapshot: "", workflowSnapshot: "[Saved workflows]" });
     // Prompt state is server bookkeeping, so it must not reorder the chat list.
@@ -576,6 +1320,7 @@ describe("memory and workflow storage", () => {
     try {
       expect(reopened.getPromptState(chat.id)).toEqual({
         compaction: { coveredKey: "a|b", coveredCount: 2, summary: "## Goal\n- x" }, memorySnapshot: "", workflowSnapshot: "[Saved workflows]",
+        projectBrief: null, surfaceState: null,
       });
       const conversation = reopened.getConversation(chat.id)!;
       expect(conversation.ignoreInstructionFile).toBe(true);
@@ -604,7 +1349,9 @@ describe("memory and workflow storage", () => {
     try {
       expect(db.getConversation("c1")).toMatchObject({ title: "Old chat", ignoreInstructionFile: false, workspacePath: null });
       expect(db.listConversations("old").map((c) => c.id)).toEqual(["c1"]);
-      expect(db.getPromptState("c1")).toEqual({ compaction: null, memorySnapshot: null, workflowSnapshot: null });
+      expect(db.getPromptState("c1")).toEqual({
+        compaction: null, memorySnapshot: null, workflowSnapshot: null, projectBrief: null, surfaceState: null,
+      });
     } finally {
       db.close();
     }
@@ -980,7 +1727,9 @@ describe("chat turn integration", () => {
       await h.post("/api/workflows", { name: "Bug triage", description: "Sort new bugs by severity", instructions: "Step one" });
       const id = await h.conversation();
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hello there" }));
-      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Write a python script that prints hi" }));
+      // A writing ask changes the intent but not the surface, so only the tail may differ.
+      // (A coding ask would move the chat up to the "make" surface, which changes the tools once.)
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Write a short poem about the sea" }));
       const first = systemOf(h.calls[0]);
       const second = systemOf(h.calls[1]);
       expect(first.startsWith(CLOUDLESS_IDENTITY)).toBe(true);
@@ -989,12 +1738,14 @@ describe("chat turn integration", () => {
       // Different intents change only the tail.
       const stableEnd = first.indexOf("- Bug triage: Sort new bugs by severity") + "- Bug triage: Sort new bugs by severity".length;
       expect(second.slice(0, stableEnd)).toBe(first.slice(0, stableEnd));
-      expect(toolNames(h.calls[0])).toEqual(expect.arrayContaining(["remember", "search_past_chats", "load_workflow", "update_plan", "ask_user"]));
+      expect(toolNames(h.calls[0])).toEqual(expect.arrayContaining(["remember", "search_past_chats", "load_workflow", "ask_user"]));
+      // A plain chat keeps the checklist and helpers for research work only.
+      expect(toolNames(h.calls[0])).not.toContain("update_plan");
 
-      // New memory is saved at once but this chat keeps its frozen snapshot.
+      // A memory change reaches existing chats on their next turn, not only new ones.
       await h.post("/api/memory", { category: "notes", content: "Works at a bakery" });
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hi again" }));
-      expect(systemOf(h.calls[2])).not.toContain("bakery");
+      expect(systemOf(h.calls[2])).toContain("- Works at a bakery");
       const fresh = await h.conversation();
       await readEvents(await h.post(`/api/conversations/${fresh}/messages`, { content: "Hi" }));
       expect(systemOf(h.calls[3])).toContain("- Works at a bakery");
@@ -1004,6 +1755,25 @@ describe("chat turn integration", () => {
       await readEvents(await h.post(`/api/conversations/${fresh}/messages`, { content: "Hi" }));
       expect(systemOf(h.calls[4])).not.toContain("bakery");
       expect(toolNames(h.calls[4])).not.toContain("remember");
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("stops sending a memory to an old chat once it is deleted in Settings", async () => {
+    const h = await startHarness(async () => result("ok"));
+    try {
+      const created = await h.post("/api/memory", { category: "notes", content: "Lives in Lisbon" });
+      const entry = await created.json() as { id: string };
+      const id = await h.conversation();
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hello" }));
+      expect(systemOf(h.calls[0])).toContain("- Lives in Lisbon");
+      expect(h.db.getPromptState(id)?.memorySnapshot).toContain("Lives in Lisbon");
+
+      expect(await (await h.send("DELETE", `/api/memory/${entry.id}`)).json()).toEqual({ ok: true });
+      expect(h.db.getPromptState(id)?.memorySnapshot).toBeNull();
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Where do I live?" }));
+      expect(systemOf(h.calls[1])).not.toContain("Lisbon");
     } finally {
       await h.close();
     }
@@ -1479,17 +2249,20 @@ describe("chat turn fixes", () => {
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hi" }));
       expect(systemOf(h.calls[1])).toContain("<user_memory_data>");
       expect(systemOf(h.calls[1])).toContain("- Grows tomatoes");
+      // A memory change is picked up on the next turn; a new workflow alone is not a memory change.
       await h.post("/api/memory", { category: "notes", content: "Keeps bees" });
       await h.post("/api/workflows", { name: "Garden log", instructions: "Write what grew." });
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hi" }));
-      expect(systemOf(h.calls[2])).not.toContain("bees");
+      expect(systemOf(h.calls[2])).toContain("- Keeps bees");
       expect(systemOf(h.calls[2])).toContain("- Garden log");
       expect(toolNames(h.calls[2])).toContain("load_workflow");
       expect(h.db.getPromptState(id)?.workflowSnapshot).toContain("- Garden log");
+      const snapshot = h.db.getPromptState(id)?.memorySnapshot;
+      expect(snapshot).toContain("- Keeps bees");
       // Storing only the new workflow index never disturbs the frozen memory snapshot.
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Hi" }));
       expect(systemOf(h.calls[3])).toContain("- Grows tomatoes");
-      expect(systemOf(h.calls[3])).not.toContain("bees");
+      expect(h.db.getPromptState(id)?.memorySnapshot).toBe(snapshot);
     } finally {
       await h.close();
     }
@@ -1819,8 +2592,9 @@ describe("untrusted-input gates", () => {
       })),
       { role: "user" as const, content: `mid-6 ${"m".repeat(500)}` },
       { role: "assistant" as const, content: `mid-7 ${"m".repeat(500)}` },
-      { role: "user" as const, content: `tail-8 ${"t".repeat(1_600)}` },
-      { role: "assistant" as const, content: `tail-9 ${"t".repeat(1_600)}` },
+      // Sized so the last two exchanges fit the 30% recent tail: only mid-6 and mid-7 are new to summarize.
+      { role: "user" as const, content: `tail-8 ${"t".repeat(1_000)}` },
+      { role: "assistant" as const, content: `tail-9 ${"t".repeat(1_000)}` },
       { role: "user" as const, content: `tail-10 ${"t".repeat(1_600)}` },
     ];
     const fullMsgs = [{ role: "system" as const, content: "s".repeat(4_800) }, ...body];
@@ -2066,7 +2840,7 @@ describe("untrusted-input gates", () => {
     });
     try {
       const id = await h.conversation();
-      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Build and check repeatedly" }));
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Build an HTML landing page and check it repeatedly" }));
       // All 6 tool rounds ran with tools still enabled on step 6, followed by step 7 final answer.
       expect(h.calls).toHaveLength(7);
       expect(h.calls[5]?.tools?.length).toBeGreaterThan(0);
@@ -2157,6 +2931,13 @@ describe("untrusted-input gates", () => {
 
     expect(egressPrompts.map((p) => p.toolName)).toEqual(["browser_open", "device_open_url"]);
     expect(egressPrompts.every((p) => p.oneTime === true)).toBe(true);
+
+    // A local address on a device reaches the internet through the device, so it asks too.
+    const blockedLocalDevice = await executeAgentTool(call("device_open_url", { deviceId: "sim-1", url: "http://localhost:3000/login?next=private" }), egressCtx);
+    expect(blockedLocalDevice.denied).toBe(true);
+    expect(deviceUrls).toHaveLength(0);
+    expect(egressPrompts.at(-1)).toMatchObject({ toolName: "device_open_url", grantKey: "local_preview_online", title: "Open localhost:3000 on the device?" });
+    egressPrompts.length = 2;
 
     // Inline HTML still opens in local preview, with external network forced off under egress gating.
     egressCtx.previewState = {};

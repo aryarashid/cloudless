@@ -352,15 +352,18 @@ async function useJsonFallback() {
 }
 
 // General chat and attachment turns receive only clean prose guidance (never chart/code/CSS prompts).
-const defaultCapabilities = buildCapabilityGuidance({
+const defaultCaps = {
   imageAvailable: false, webAccessEnabled: true, workspacePath: null, subagentsAvailable: true,
   memoryAvailable: true, pastChatsAvailable: true, workflowsAvailable: false, planAvailable: true, clarifyAvailable: true,
-});
+};
+/** Guidance for the surface a turn gets: a coding ask makes the chat a "make" surface, anything else stays "chat". */
+const guidanceFor = (surface: "chat" | "make") => buildCapabilityGuidance(defaultCaps, { surface, groups: [] });
 // Stable layer (identity, tools, custom instructions) first, the per-turn routing hint last.
 const systemPromptFor = (intent: keyof typeof SYSTEM_GUIDANCE, customInstructions = "") => ({
   role: "system",
   content: buildLayeredSystemPrompt({
-    capabilityGuidance: defaultCapabilities, customInstructions, routingHint: routingHintFrom(SYSTEM_GUIDANCE[intent]),
+    capabilityGuidance: guidanceFor(intent === "coding" ? "make" : "chat"), customInstructions,
+    routingHint: routingHintFrom(SYSTEM_GUIDANCE[intent]),
   }),
 });
 const guidance = systemPromptFor("chat");
@@ -852,12 +855,12 @@ describe("v3 HTTP contracts", () => {
       [{ content: "blue horizon", mode: "image" }, "blue horizon"],
     ] as const) {
       const events = await readChat(await request(route + "/messages", "POST", body));
-      expect(events.map(event => event.type)).toEqual(["user_message", "image_status", "image_generated", "done"]);
+      expect(events.map(event => event.type)).toEqual(["user_message", "run_started", "image_status", "image_generated", "run_finished", "done"]);
       const image = events.find(event => event.type === "image_generated")!.image;
       const done = events.find(event => event.type === "done")!.message;
       expect(image).toMatchObject({ prompt, url: "/api/images/" + image.id });
       expect(done).toMatchObject({ role: "assistant", images: [image] });
-      expect(events[1]).toMatchObject({ stage: "generating", modelName: image.modelName, progress: 0.5 });
+      expect(events[2]).toMatchObject({ stage: "generating", modelName: image.modelName, progress: 0.5 });
       const response = await request(image.url);
       expect(response.status).toBe(200);
       expect(response.headers.get("content-type")).toBe("image/png");

@@ -74,7 +74,7 @@ function CodeBlock({
         </span>
         <span className="flex-1" />
         {offerWorkbench && (
-          <HeaderAction label="Workbench" onClick={() => openInWorkbench(code)}>
+          <HeaderAction label="Open in panel" onClick={() => openInWorkbench(code)}>
             <PanelRightOpenIcon aria-hidden="true" />
           </HeaderAction>
         )}

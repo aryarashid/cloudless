@@ -770,13 +770,15 @@ describe("agent HTTP contracts", () => {
       expect(deviceCalls.at(-1)).toBeInstanceOf(AbortSignal);
 
       const id = await h.conversation();
-      const events = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "click go" }));
+      // The Browser tab is open in this chat, so the client sends the "browser" hint.
+      const events = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "click go", surfaceHints: ["browser"] }));
       expect(clicked).toEqual(["#go"]);
       expect(clickOptions.at(-1)).toMatchObject({ expectedSessionId: "s", allowExternalNetwork: true, policyRevision: 2 });
       expect((clickOptions.at(-1) as { signal?: unknown }).signal).toBeInstanceOf(AbortSignal);
       expect(events.some((e) => e.type === "preview_updated")).toBe(true);
       expect(h.calls[0]?.tools?.some((t) => t.function.name === "browser_click")).toBe(true);
-      expect(h.calls[0]?.tools?.some((t) => t.function.name === "run_agent_swarm")).toBe(true);
+      // Helpers in parallel are for research work; a click in a plain chat does not offer them.
+      expect(h.calls[0]?.tools?.some((t) => t.function.name === "run_agent_swarm")).toBe(false);
     } finally {
       await h.close();
     }

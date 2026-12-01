@@ -230,11 +230,128 @@ export interface ToolApprovalRequest {
   workspacePath?: string;
   /** Complete proposed file content or diff so the user can inspect the full change before deciding. */
   fullContent?: string;
+  /** What `fullContent` holds: the whole new file, or a unified diff of the change. Absent means "file". */
+  contentKind?: "file" | "diff";
+  /** The decision in plain words, e.g. "Run the tests?" or "Change 3 lines in app.ts?". Falls back to `label`. */
+  title?: string;
+  /** Why the assistant wants to do this, in its own short words. */
+  purpose?: string;
+  /** Offer "Always allow in this folder": this exact command is then allowed without asking in this folder. */
+  canAlwaysAllow?: boolean;
+  /** The session grant "Allow for this chat" would store. Sent only when the server accepts that answer. */
+  grantKey?: string;
   /** True for destructive shell patterns (e.g. rm -rf, git reset --hard, curl | sh); never inherits session grants. */
   highRisk?: boolean;
   /** Plain-language explanation of why this action is high risk. */
   highRiskReason?: string;
   risk: "write" | "command";
+}
+
+/** How the user answered an approval. "allow_always" stores a grant for that exact command in that folder. */
+export type ToolApprovalDecision = "allow" | "allow_session" | "allow_always" | "deny";
+
+/**
+ * Which set of tools, guidance and chrome a conversation has. Decided from thread state, not per
+ * message, and it only moves "up" (chat -> make, anything -> project) so the tool prefix stays stable.
+ */
+export type AgentSurface = "chat" | "make" | "project";
+
+/** Optional tool groups added to a surface by a clear trigger. Once added they stay for the thread. */
+export type ToolGroup = "browser" | "device" | "research";
+
+export interface SurfaceState {
+  surface: AgentSurface;
+  groups: ToolGroup[];
+}
+
+/** How a command ended. Only "exit_ok" means the command itself reported success. */
+export type CommandOutcome = "exit_ok" | "exit_error" | "timed_out" | "stopped" | "output_limit" | "spawn_error";
+
+/** What kind of check a command looks like, so the UI can say "Tests pass" only for a real test run. */
+export type CheckKind = "test" | "build" | "lint" | "typecheck" | "other";
+
+export interface RunCheck {
+  /** The command as run (secrets redacted). */
+  command: string;
+  kind: CheckKind;
+  outcome: CommandOutcome;
+  exitCode: number | null;
+  durationMs: number;
+  /** The last lines of output (redacted, at most 1,500 characters). */
+  tail: string;
+  at: number;
+}
+
+export interface RunFileChange {
+  path: string;
+  action: "created" | "edited";
+  /** Undo handle from the workspace edit, while the server still holds it. */
+  undoToken?: string;
+}
+
+export interface RunToolEvent {
+  id: string;
+  name: string;
+  /** Plain-language line, e.g. "Reading app.ts". */
+  label: string;
+  detail?: string;
+  /** Unset while the tool is still running. */
+  ok?: boolean;
+  summary?: string;
+  startedAt: number;
+  endedAt?: number;
+}
+
+/**
+ * running: in progress. done: finished normally. paused: stopped at the step budget with work left.
+ * stopped: the user pressed Stop. interrupted: the window closed, the connection dropped, or the
+ * app quit while it ran. failed: ended with an error.
+ */
+export type RunStatus = "running" | "done" | "paused" | "stopped" | "interrupted" | "failed";
+
+export interface RunMemoryEvent {
+  action: "add" | "patch" | "remove";
+  entry: MemoryEntry;
+  previousContent?: string;
+}
+
+/** The durable record of one assistant turn: what it did, so it survives reload and restart. */
+export interface RunRecord {
+  id: string;
+  conversationId: string;
+  /** The user message this turn answered. */
+  userMessageId: string;
+  /** The saved assistant reply, once there is one. */
+  messageId: string | null;
+  status: RunStatus;
+  surface: AgentSurface;
+  /** "image" for a turn that only painted a picture. Absent for every other turn, and on older records. */
+  kind?: "image";
+  startedAt: number;
+  updatedAt: number;
+  /** Model rounds used. */
+  rounds: number;
+  /** The turn stopped at its step budget with tool calls still wanted. */
+  budgetReached?: boolean;
+  /** Error text when status is "failed" (one plain sentence). */
+  error?: string | null;
+  /** Most recent tool activity, oldest first, at most 80 entries. */
+  tools: RunToolEvent[];
+  /** Total tool calls in the turn, including any dropped from `tools`. */
+  toolCount: number;
+  plan: PlanStep[];
+  subagents: SubagentUpdate[];
+  compaction: { summarizedMessages: number; summaryPreview: string } | null;
+  memoryEvents: RunMemoryEvent[];
+  /** Each file change the turn made, in order, at most 100. A file edited twice is listed twice. */
+  files: RunFileChange[];
+  /** The last command the turn ran, with its real outcome. */
+  lastCheck: RunCheck | null;
+}
+
+export interface ConversationActivity {
+  /** Runs for messages still in the conversation, oldest first, at most 50. */
+  runs: RunRecord[];
 }
 
 export type MemoryCategory = "preferences" | "notes";
@@ -469,7 +586,12 @@ export type ChatStreamEvent =
   | { type: "tool_call"; id: string; name: string; label: string; detail?: string }
   | { type: "tool_result"; id: string; name: string; label: string; ok: boolean; summary?: string }
   | { type: "approval_required"; approval: ToolApprovalRequest }
-  | { type: "approval_resolved"; approvalId: string; decision: "allow" | "allow_session" | "deny" }
+  | { type: "approval_resolved"; approvalId: string; decision: ToolApprovalDecision }
+  | { type: "run_started"; runId: string; surface: AgentSurface }
+  /** Sent right before `done` (or `error`) with the turn's final record. `run.messageId` matches `done.message.id`. */
+  | { type: "run_finished"; run: RunRecord }
+  /** A long command is still running. Sent about every 15 seconds so the reply never looks frozen. */
+  | { type: "tool_progress"; id: string; elapsedMs: number; tail?: string }
   | { type: "subagent_update"; subagent: SubagentUpdate }
   | { type: "preview_updated"; snapshot: BrowserPreviewSnapshot }
   | { type: "context_compacted"; summarizedMessages: number; summaryPreview: string }
@@ -510,6 +632,8 @@ export interface DesktopBridge {
   installUpdate?: () => Promise<void>;
   onUpdateState?: (listener: (state: UpdateState) => void) => () => void;
   onMenuAction?: (listener: (action: DesktopMenuAction) => void) => () => void;
+  /** Keeps the computer from sleeping while a reply is working. Pass false when it finishes. */
+  setKeepAwake?: (active: boolean) => Promise<void>;
 }
 
 export function formatBytes(bytes: number): string {

@@ -59,11 +59,16 @@ const approval = (patch: Partial<ToolApprovalRequest> = {}): ToolApprovalRequest
 const card = (request: ToolApprovalRequest) =>
   renderToStaticMarkup(createElement(ApprovalCard, { approval: request, onDecide: noAnswer }));
 
-it("shows 'Allow for this chat' on an ordinary file write and nowhere else", () => {
-  const write = card(approval());
-  expect(write).toContain("Allow once");
-  expect(write).toContain("Allow for this chat");
-  expect(write).toContain("Deny");
+/** The card's buttons, in order. */
+const buttons = (html: string) =>
+  [...html.matchAll(/<button[^>]*>(?:<svg[\s\S]*?<\/svg>)?([^<]*)<\/button>/g)].map((match) =>
+    match[1]?.replaceAll("&#x27;", "'").trim(),
+  );
+
+it("shows 'Allow for this chat' on an ordinary file change and nowhere else", () => {
+  expect(buttons(card(approval()))).toEqual(expect.arrayContaining(["Allow", "Allow for this chat", "Don't allow"]));
+  // Editing shares the same grant as writing.
+  expect(card(approval({ toolName: "workspace_edit_file" }))).toContain("Allow for this chat");
 
   const others = [
     approval({ highRisk: true, highRiskReason: "Overwrites your keys." }),
@@ -75,10 +80,71 @@ it("shows 'Allow for this chat' on an ordinary file write and nowhere else", () 
   ];
   for (const request of others) {
     const html = card(request);
-    expect(html).toContain("Allow once");
-    expect(html).toContain("Deny");
+    expect(html).toContain(">Allow</button>");
+    expect(html).toContain("Don&#x27;t allow");
     expect(html).not.toContain("Allow for this chat");
+    expect(html).not.toContain("Always allow in this folder");
   }
+});
+
+const command = (patch: Partial<ToolApprovalRequest> = {}) =>
+  approval({
+    toolName: "workspace_run_command", label: "Run a command", detail: "pnpm test --run", risk: "command",
+    title: "Run the tests?", purpose: "Check the fix works", canAlwaysAllow: true, ...patch,
+  });
+
+it("asks in plain words, and shows the exact command before anyone allows it", () => {
+  const html = card(command());
+  expect(html).toContain("Run the tests?");
+  expect(html).toContain("Check the fix works");
+  // The title is written from the assistant's own words, so it can't stand in for the command.
+  // "Always allow in this folder" keeps this exact text, so the text is on show from the start.
+  expect(html).toContain("pnpm test --run");
+  expect(html).toContain('aria-expanded="true"');
+  expect(html).toContain("Hide command");
+  // Allow first, then keep it for this folder, then say no.
+  const order = buttons(html).filter((label) => label && label !== "Hide command");
+  expect(order).toEqual(["Allow", "Always allow in this folder", "Don't allow"]);
+  // A one-time command with a title shows its text too.
+  expect(card(command({ canAlwaysAllow: false }))).toContain("pnpm test --run");
+  // Without its own title the request keeps its label.
+  expect(card(command({ title: undefined }))).toContain("Run a command");
+});
+
+it("keeps a risky or unexplained command on show, and never offers to keep a risky one", () => {
+  const risky = card(command({ detail: "rm -rf build", highRisk: true, highRiskReason: "Deletes files for good." }));
+  expect(risky).toContain("Deletes files for good.");
+  expect(risky).toContain("rm -rf build");
+  expect(risky).not.toContain("Always allow in this folder");
+  // An older server sends no title or purpose: the command is the only explanation, so it shows.
+  expect(card(command({ title: undefined, purpose: undefined }))).toContain("pnpm test --run");
+  // The purpose is the assistant's own words, so on its own it never hides what would run.
+  expect(card(command({ title: undefined }))).toContain("pnpm test --run");
+});
+
+it("shows a proposed edit as a diff behind 'Show changes'", () => {
+  const diff = "--- a/app.ts\n+++ b/app.ts\n@@ -1,2 +1,2 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n";
+  const titled = card(approval({ toolName: "workspace_edit_file", title: "Change 1 line in app.ts?", fullContent: diff, contentKind: "diff" }));
+  expect(titled).toContain("Change 1 line in app.ts?");
+  expect(titled).toContain("Show changes");
+  expect(titled).not.toContain("const b = 3;");
+  // A risky change starts open, and reads as a diff rather than raw text.
+  const open = card(
+    approval({
+      toolName: "workspace_edit_file", fullContent: diff, contentKind: "diff",
+      highRisk: true, highRiskReason: "Changes a file outside the project.",
+    }),
+  );
+  expect(open).toContain("Hide changes");
+  expect(open).toContain("bg-diff-add-surface");
+  expect(open).not.toContain("+++ b/app.ts");
+});
+
+it("keeps a file write's short summary on show and the whole file one click away", () => {
+  const html = card(approval({ fullContent: "the whole new file" }));
+  expect(html).toContain("notes.md (12 bytes, 1 line)");
+  expect(html).toContain("Show changes");
+  expect(html).not.toContain("the whole new file");
 });
 
 it("describes saving to memory and searching past chats in their own words", () => {

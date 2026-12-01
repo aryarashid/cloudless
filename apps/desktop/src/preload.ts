@@ -25,6 +25,7 @@ const bridge: DesktopBridge = {
   showItemInFolder: (path) => ipcRenderer.invoke("cloudless:show-in-folder", path),
   getModelsDir: () => ipcRenderer.invoke("cloudless:get-models-dir"),
   pickFolder: () => ipcRenderer.invoke("cloudless:pick-folder"),
+  setKeepAwake: (active) => ipcRenderer.invoke("cloudless:set-keep-awake", active === true),
   checkForUpdates: () => ipcRenderer.invoke("cloudless:check-updates"),
   installUpdate: () => ipcRenderer.invoke("cloudless:install-update"),
   onUpdateState: (listener) => {
