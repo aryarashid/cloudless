@@ -1363,10 +1363,16 @@ export function createApiServer({
         : editIndex !== -1
           ? history.slice(0, editIndex)
           : history;
-      // A turn cut off before it wrote anything can still save an empty reply. It says nothing
-      // about the chat, so follow-ups are routed by the reply before it.
-      const priorAssistant = priorHistory.findLast((message) =>
-        message.role === "assistant" && !(message.aborted && !message.content.trim()));
+      // A turn cut off before it wrote anything can still save an empty reply, and a turn that
+      // failed saves the few words it got to. Neither says what the chat is about, so follow-ups
+      // are routed by the reply before it. Code already written counts, and so does a reply the
+      // person stopped: that is what the chat last turned to.
+      let failedReplies: Set<string | null> | undefined;
+      const endedInFailure = (message: ChatMessage) =>
+        (failedReplies ??= new Set(db.listRuns(id, 200).filter((run) => run.status === "failed").map((run) => run.messageId)))
+          .has(message.id);
+      const priorAssistant = priorHistory.findLast((message) => message.role === "assistant" &&
+        !(message.aborted && (!message.content.trim() || (!message.content.includes("```") && endedInFailure(message)))));
       const priorContent = priorAssistant?.content ?? "";
       const previousAssistantHadChart = /```(?:cloudless-chart|cloudless_chart|chart)\b/i.test(priorContent) ||
         /```json\b[^`]*?"type"\s*:\s*"(?:line|area|bar|donut|pie|comparison|kpi)"[^`]*?"(?:series|metrics|items|values|labels)"\s*:/i.test(priorContent) ||

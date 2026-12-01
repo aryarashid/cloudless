@@ -823,6 +823,75 @@ describe("v2.3 run budget and endings", () => {
     expect(typeof system?.content === "string" ? system.content : "").toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
   });
 
+  it("routes a code follow-up by the last code reply when a failed turn in between wrote a few words first", async () => {
+    const game = "Here it is.\n\n```python\nimport pygame\n\ndef main():\n    pass\n```";
+    let failing = false;
+    const engine = await startTwoModelApi((options, emit) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      const text = typeof asked === "string" ? asked : "";
+      if (text.startsWith("Write a snake game")) {
+        emit({ type: "content", delta: game });
+        return answer(game);
+      }
+      if (failing) {
+        emit({ type: "content", delta: "Let me look at the game first." });
+        throw new Error("The engine fell over.");
+      }
+      emit({ type: "content", delta: "Added a pause button." });
+      return answer("Added a pause button.");
+    });
+    const chat = db.createConversation("auto");
+    await streamChat(await send(chat.id, "Write a snake game in python"));
+    expect(engine.stream.mock.calls[0]![0].modelId).toBe("fixture-smart");
+
+    // The follow-up starts in prose, then fails. What it wrote is saved, and says nothing about the chat.
+    failing = true;
+    await streamChat(await send(chat.id, "add a pause button"));
+    expect(db.listMessages(chat.id).at(-1)).toMatchObject({ role: "assistant", content: "Let me look at the game first.", aborted: true });
+
+    failing = false;
+    engine.stream.mockClear();
+    await streamChat(await send(chat.id, "add a pause button"));
+    const next = engine.stream.mock.calls[0]![0];
+    expect(next.modelId).toBe("fixture-smart");
+    const system = next.messages[0];
+    expect(typeof system?.content === "string" ? system.content : "").toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
+  });
+
+  it("still routes by a prose reply the person stopped, which is what the chat last turned to", async () => {
+    const game = "Here it is.\n\n```python\nimport pygame\n\ndef main():\n    pass\n```";
+    const engine = await startTwoModelApi(async (options, emit) => {
+      const asked = options.messages.findLast((message) => message.role === "user")?.content;
+      const text = typeof asked === "string" ? asked : "";
+      if (text.startsWith("Write a snake game")) {
+        emit({ type: "content", delta: game });
+        return answer(game);
+      }
+      if (text.startsWith("Tell me about whales")) {
+        emit({ type: "content", delta: "Whales are large sea mammals." });
+        await new Promise<void>((resolve) => {
+          if (options.signal?.aborted) resolve();
+          else options.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return { ...answer("Whales are large sea mammals."), aborted: true };
+      }
+      emit({ type: "content", delta: "Whales are big." });
+      return answer("Whales are big.");
+    });
+    const chat = db.createConversation("auto");
+    await streamChat(await send(chat.id, "Write a snake game in python"));
+    await streamChat(await send(chat.id, "Tell me about whales in a few lines"), async (event) => {
+      if (event.type === "content_delta") await json(`/api/conversations/${chat.id}/stop`, "POST");
+    });
+    expect(db.listMessages(chat.id).at(-1)).toMatchObject({ role: "assistant", content: "Whales are large sea mammals.", aborted: true });
+
+    engine.stream.mockClear();
+    await streamChat(await send(chat.id, "make it shorter"));
+    const next = engine.stream.mock.calls[0]![0];
+    const system = next.messages[0];
+    expect(typeof system?.content === "string" ? system.content : "").not.toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
+  });
+
   it("titles a chat from its first question when the first reply was cut off", async () => {
     await startApi(async (options, emit) => {
       const asked = options.messages.findLast((message) => message.role === "user")?.content;
