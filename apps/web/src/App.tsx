@@ -656,9 +656,12 @@ export function App() {
   });
 
   // Native menu items (Settings…, New Chat, Toggle Sidebar, Export Chat…) arrive from the desktop app.
+  // It holds them until someone listens, so listening starts as soon as the setup status is known.
+  // A press during setup is then dropped by runAction, not kept to fire by itself when setup ends.
+  const setupKnown = Boolean(setup);
   useEffect(() => {
-    if (ready) return desktopBridge()?.onMenuAction?.((action) => runAction(action, "menu"));
-  }, [ready, runAction]);
+    if (setupKnown) return desktopBridge()?.onMenuAction?.((action) => runAction(action, "menu"));
+  }, [setupKnown, runAction]);
 
   /** ⌘K opens the palette and closes it again. It stays out of the way of any other open dialog. */
   const togglePalette = useStableCallback(() => {
