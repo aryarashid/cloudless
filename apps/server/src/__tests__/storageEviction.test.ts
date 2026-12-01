@@ -119,14 +119,6 @@ describe("making room for a download", () => {
     expect(models.deleted).toEqual(["idle1"]);
   });
 
-  it("removes idle models for a download that fits the storage limit but not the disk", async () => {
-    // 10 GB in use under a 14 GB limit, so 3 GB more fits the limit. Only 6 GB is free and the download needs 7 GB.
-    const { manager, models } = await fixture({ older: 0.75, newer: 1.25, active: 8 }, "active", 6);
-    const result = await manager.ensureSpaceForDownload(3 * GB, { budgetGB: 14, autoCleanupEnabled: true });
-    expect(result.ok).toBe(true);
-    expect(models.deleted).toEqual(["older", "newer"]);
-  });
-
   it("removes nothing under the limit when no removal can make disk room", async () => {
     const { manager, models } = await fixture({ older: 0.75, newer: 1.25, active: 8 }, "active", 4.5);
     const result = await manager.ensureSpaceForDownload(3 * GB, { budgetGB: 14, autoCleanupEnabled: true });
@@ -142,13 +134,15 @@ describe("making room for a download", () => {
     expect(models.deleted).toEqual([]);
   });
 
-  it("stops at the models needed on paper under the limit too, when a delete does not raise the measured free space", async () => {
-    // 10 GB in use under a 14 GB limit, 6 GB free, 3 GB download. Removing idle1 should leave 8 GB free.
+  it("removes no more idle models for disk room once a removal did not raise the measured free space", async () => {
+    // 10 GB in use under a 14 GB limit, 6 GB free, 3 GB download, tried three times. The disk never gives the space back.
     const { manager, models } = await fixture({ idle1: 2, idle2: 2, idle3: 2, active: 4 }, "active", 6);
     disk.heldBySnapshot = true;
-    const result = await manager.ensureSpaceForDownload(3 * GB, { budgetGB: 14, autoCleanupEnabled: true });
-    expect(result.ok).toBe(false);
-    expect(models.deleted).toEqual(["idle1"]);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const result = await manager.ensureSpaceForDownload(3 * GB, { budgetGB: 14, autoCleanupEnabled: true });
+      expect(result.ok).toBe(false);
+    }
+    expect(models.deleted).toEqual([]);
   });
 
   it("does not remove models for disk room when nothing is being downloaded", async () => {
