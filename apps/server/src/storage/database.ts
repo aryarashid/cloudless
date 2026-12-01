@@ -199,6 +199,14 @@ const deleteOrphanRunsSql = `DELETE FROM runs WHERE conversation_id = ? AND (
   OR (message_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM messages m WHERE m.id = runs.message_id AND m.conversationId = runs.conversation_id)))`;
 
+/**
+ * A failed run keeps its changed files, their undo and its work so far when its reply is removed
+ * for a retry. It then points at no reply, so the orphan delete leaves it alone.
+ */
+const detachFailedRunsSql = `UPDATE runs SET message_id = NULL WHERE conversation_id = ? AND status = 'failed'
+  AND message_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM messages m WHERE m.id = runs.message_id AND m.conversationId = runs.conversation_id)`;
+
 const conversationSelect = `
   SELECT c.id, c.title, c.modelId, c.createdAt, c.updatedAt, c.pinned, c.workspace_path, c.ignore_instruction_file,
     (SELECT count(*) FROM messages WHERE conversationId = c.id) AS messageCount,
@@ -1193,6 +1201,7 @@ export class CloudlessDatabase {
           // The summary may cover deleted turns, so it goes in the same transaction.
           this.sqlite!.prepare(`UPDATE conversations SET updatedAt = ?, ${clearCompactionSql} WHERE id = ?`).run(now, conversationId);
         }
+        this.sqlite!.prepare(detachFailedRunsSql).run(conversationId);
         this.sqlite!.prepare(deleteOrphanRunsSql).run(conversationId);
       });
     } else {
@@ -1200,11 +1209,16 @@ export class CloudlessDatabase {
       if (index < 0) return;
       const messages = this.jsonMessagesThrough(conversationId, index);
       if (messages.length === this.state.messages.length) return;
+      // As in SQLite: a failed run whose reply goes stays, pointing at no reply.
+      const kept = new Set(messages.map((message) => message.id));
+      const runs = this.state.runs.map((run) =>
+        run.conversationId === conversationId && run.status === "failed" && run.messageId !== null && !kept.has(run.messageId)
+          ? { ...run, messageId: null } : run);
       this.writeJson({
         ...this.state, messages,
         conversations: this.state.conversations.map((item) =>
           item.id === conversationId ? { ...item, updatedAt: now, compaction: null } : item),
-        runs: this.runsWithMessages(this.state.runs, messages, conversationId),
+        runs: this.runsWithMessages(runs, messages, conversationId),
       });
     }
   }

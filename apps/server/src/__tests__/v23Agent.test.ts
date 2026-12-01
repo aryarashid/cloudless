@@ -204,6 +204,13 @@ async function activity(conversationId: string): Promise<RunRecord[]> {
 
 const toolNames = (options: StreamOptions | undefined) => (options?.tools ?? []).map((tool) => tool.function.name).sort();
 
+/** Reopens the store on its JSON fallback. Call it before `startApi`, which keeps the store it was given. */
+async function useJsonStore() {
+  db.close();
+  await writeFile(`${paths.dbPath}.json`, JSON.stringify({ messages: [], conversations: [], settings: {} }));
+  db = new CloudlessDatabase(paths.dbPath);
+}
+
 async function linkedProject(conversationId: string) {
   const repo = join(dataDir, "project");
   await mkdir(join(repo, "src"), { recursive: true });
@@ -358,6 +365,49 @@ describe("v2.3 run budget and endings", () => {
     });
     expect(events.some((event) => event.type === "done")).toBe(false);
     expect(events.at(-1)?.type).toBe("error");
+  });
+
+  it.each([
+    ["sqlite", "Half done"], ["sqlite", ""], ["json", "Half done"], ["json", ""],
+  ])("Try again after a failed project turn keeps the failed run, its changed files and the work so far (%s, partial text %j)", async (backend, partialText) => {
+    if (backend === "json") await useJsonStore();
+    let retrying = false;
+    const engine = await startApi((_options, emit, index) => {
+      if (retrying) {
+        emit({ type: "content", delta: "Tidied up." });
+        return answer("Tidied up.");
+      }
+      if (index === 0) return callTool("workspace_write_file", { path: "notes.txt", content: "hello\n" }, "call_write");
+      if (partialText) emit({ type: "content", delta: partialText });
+      throw new Error("The engine fell over.");
+    }, "v23-failed-retry");
+    const chat = db.createConversation(modelId);
+    const root = await linkedProject(chat.id);
+    await streamChat(await send(chat.id, "Write notes, then tidy up"), async (event) => {
+      if (event.type !== "approval_required") return;
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "allow" });
+    });
+    const saved = db.listMessages(chat.id).filter((message) => message.role === "assistant");
+    expect(saved).toEqual([expect.objectContaining({ content: partialText, aborted: true })]);
+    const [failed] = await activity(chat.id);
+    expect(failed).toMatchObject({ status: "failed", messageId: saved[0]!.id });
+
+    retrying = true;
+    engine.stream.mockClear();
+    const events = await streamChat(await send(chat.id, "", { regenerate: true }));
+    expect(events.find((event) => event.type === "done")).toMatchObject({ message: expect.objectContaining({ content: "Tidied up." }) });
+
+    // The retry replaces the failed reply. The failed run stays, with no reply to point at.
+    const runs = await activity(chat.id);
+    expect(runs.map((run) => run.status)).toEqual(["failed", "done"]);
+    expect(runs[0]).toMatchObject({
+      id: failed!.id, messageId: null, error: expect.stringContaining("fell over"),
+      files: [expect.objectContaining({ path: "notes.txt", undoToken: expect.any(String) })],
+    });
+    await expect(readFile(join(root, "notes.txt"), "utf8")).resolves.toBe("hello\n");
+    const system = engine.stream.mock.calls[0]![0].messages[0];
+    expect(typeof system?.content === "string" ? system.content : "")
+      .toMatch(/\[Work so far\][\s\S]*ended with an error[\s\S]*fell over[\s\S]*notes\.txt/);
   });
 
   it("keeps the text of a plain reply that failed part way", async () => {
