@@ -55,6 +55,7 @@ function setupTheme() {
 
   window.addEventListener("storage", event => {
     if (event.key === themeKey && (event.newValue === "twilight" || event.newValue === "daylight")) {
+      window.cloudlessSky?.show(event.newValue);
       apply(event.newValue);
     }
   });

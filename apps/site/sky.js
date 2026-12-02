@@ -429,7 +429,7 @@ void main() {
     }
     if (moving) {
       request();
-    } else if (gl && !reduce.matches && palette(state.sky).stars > 0.01) {
+    } else if (live && !reduce.matches && palette(state.sky).stars > 0.01) {
       // Only the stars move now, so twinkle at about 12 frames a second.
       timer = setTimeout(request, 80);
     }
@@ -457,6 +457,17 @@ void main() {
     state.sky = skyAt(m.to);
     const side = themeAt(m.to);
     if (m.flip && side !== root.dataset.theme) theme.apply(side);
+  }
+
+  // A change from outside this page, such as another tab. It ends any move, so the move cannot undo it.
+  function show(value) {
+    state.move = null;
+    state.heading = null;
+    if (state.drag) return;
+    endIntro();
+    state.sun = rest(value);
+    state.sky = restSky(value);
+    request();
   }
 
   function go(value) {
@@ -615,9 +626,9 @@ void main() {
     event.preventDefault();
     live = false;
     sky.classList.remove("is-live");
-    if (raf) cancelAnimationFrame(raf);
-    raf = 0;
     clearTimeout(timer);
+    // The still sky takes over. Keep stepping, so a move under way still ends where it was heading.
+    request();
   });
   canvas.addEventListener("webglcontextrestored", () => {
     if (setupGL()) {
@@ -647,6 +658,6 @@ void main() {
   label();
   if (hint) hint.hidden = false;
   control.hidden = false;
-  window.cloudlessSky = { go, heading: () => state.heading };
+  window.cloudlessSky = { go, show, heading: () => state.heading };
   request();
 })();
