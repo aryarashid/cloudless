@@ -481,10 +481,13 @@ async function probeLlamaBinary(binary: string, backend: GpuBackend): Promise<{ 
 interface EngineMarker {
   /** The candidate ladder this install was chosen from. */
   ladder: string[];
-  /** Suffix that passed, or "kept" when the ladder failed and an older binary was kept. */
+  /** Suffix that passed verification and the startup probe. */
   installed: string;
   backend: GpuBackend;
   tag: string;
+  asset?: string;
+  /** Direct child of runtimeDir containing this complete build. */
+  directory?: string;
 }
 
 const MARKER_FILE = ".cloudless-engine.json";
@@ -662,6 +665,8 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   private source: RuntimeSource = "missing";
   private progress = 0;
   private ensurePromise: Promise<string> | null = null;
+  /** A failed upgrade is retried on the next app start, not every setup refresh. */
+  private managedUpgradeAttempted = false;
 
   private server: ServerProcess | null = null;
   private activeModelId: string | null = null;
@@ -693,6 +698,10 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   }
 
   async detectRuntime(): Promise<{ path: string | null; source: RuntimeSource }> {
+    if (this.server && !this.server.exited && this.binaryPath) {
+      return { path: this.binaryPath, source: this.source };
+    }
+    if (this.source === "downloading") return { path: null, source: "downloading" };
     const name = this.binaryName;
     const candidates: Array<{ path: string; source: RuntimeSource }> = [];
 
@@ -705,7 +714,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         { path: path.join(resourcesPath, "runtime", name), source: "bundled" },
       );
     }
-    candidates.push({ path: path.join(this.paths.runtimeDir, name), source: "managed" });
+    candidates.push({ path: await this.managedBinaryPath(), source: "managed" });
     if (process.platform !== "win32") {
       candidates.push(
         { path: "/opt/homebrew/bin/llama-server", source: "system" },
@@ -715,9 +724,15 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
 
     for (const candidate of candidates) {
       if (!(await isExecutable(candidate.path))) continue;
-      // A managed engine picked from an older (or different) ladder, such as a
-      // CPU build on a machine that has since gained a GPU, gets one more climb.
-      if (candidate.source === "managed" && !(await this.managedMatchesLadder())) continue;
+      // Only our managed install follows the pin. Bundled and system engines
+      // retain their own update policy. A failed upgrade stays usable this run.
+      if (candidate.source === "managed" && !this.managedUpgradeAttempted && !(await this.managedMatchesPin())) {
+        this.binaryPath = null;
+        this.source = "missing";
+        this.progress = 0;
+        this.emitRuntime();
+        return { path: null, source: "missing" };
+      }
       return this.setRuntime(candidate.path, candidate.source);
     }
 
@@ -730,7 +745,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       // not on PATH
     }
 
-    if (this.source !== "downloading") {
+    if (this.getRuntimeInfo().source !== "downloading") {
       this.binaryPath = null;
       this.source = "missing";
       this.progress = 0;
@@ -796,22 +811,52 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   }
 
   private async writeMarker(marker: EngineMarker): Promise<void> {
-    await writeFile(this.markerPath, JSON.stringify(marker, null, 2)).catch(() => undefined);
+    const temporary = `${this.markerPath}.${randomBytes(8).toString("hex")}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify(marker, null, 2));
+      await rename(temporary, this.markerPath);
+    } finally {
+      await rm(temporary, { force: true }).catch(() => undefined);
+    }
   }
 
-  /**
-   * True when the managed engine was installed for this machine's current
-   * ladder. A single-entry ladder (macOS, CPU-only) has nothing to climb, so
-   * older installs without a marker stay valid there.
-   */
-  private async managedMatchesLadder(): Promise<boolean> {
-    const ladder = this.ladder;
+  private async managedBinaryPath(): Promise<string> {
     const marker = await this.readMarker();
-    if (marker) {
-      if (marker.backend) this.installedBackend = marker.backend;
-      return marker.ladder.join("|") === ladder.join("|");
+    // Never allow marker content to select or delete files outside runtimeDir.
+    const directory = marker?.directory;
+    return path.join(this.paths.runtimeDir, typeof directory === "string" && /^\.build-[a-f0-9]+$/.test(directory) ? directory : "", this.binaryName);
+  }
+
+  private async managedMatchesPin(): Promise<boolean> {
+    const marker = await this.readMarker();
+    if (!marker) return false;
+    if (marker.backend) this.installedBackend = marker.backend;
+    const plans = planReleaseAssets(this.ladder, null);
+    return marker.ladder.join("|") === this.ladder.join("|") && plans.some((plan) =>
+      marker.tag === plan.tag && marker.installed === plan.suffix &&
+      (marker.asset === undefined || marker.asset === plan.main.name),
+    );
+  }
+
+  private async removeOldManagedBuild(oldBinary: string, newBinary: string): Promise<void> {
+    if (oldBinary === newBinary || (this.server && !this.server.exited)) return;
+    const oldDir = path.dirname(oldBinary);
+    if (oldDir !== this.paths.runtimeDir) {
+      if (path.dirname(oldDir) === this.paths.runtimeDir && /^\.build-[a-f0-9]+$/.test(path.basename(oldDir))) {
+        await rm(oldDir, { recursive: true, force: true });
+      }
+      return;
     }
-    return ladder.length <= 1;
+    // Legacy installs shared runtimeDir with MLX, speech and image engines.
+    // Remove only llama.cpp binaries/libraries, never those engines' folders.
+    for (const entry of await readdir(this.paths.runtimeDir, { withFileTypes: true })) {
+      const isLlamaFile = /^(?:(?:llama|ggml)(?:-[\w-]+)?(?:\.exe)?|ggml-metal\.(?:metal|metallib)|(?:lib)?(?:llama[^.]*|ggml[^.]*|mtmd|cudart[^.]*|cublas[^.]*|nvrtc[^.]*)(?:\.\d+)*\.(?:dll|dylib|so(?:\.\d+)*))$/.test(entry.name);
+      const isLlamaLicense = entry.isFile() && entry.name === "LICENSE" &&
+        /ggml|Georgi Gerganov|llama\.cpp/i.test(await readFile(path.join(this.paths.runtimeDir, entry.name), "utf8"));
+      if ((entry.isFile() || entry.isSymbolicLink()) && (isLlamaFile || isLlamaLicense)) {
+        await rm(path.join(this.paths.runtimeDir, entry.name), { force: true });
+      }
+    }
   }
 
   private async doEnsureRuntime(
@@ -827,7 +872,8 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     };
 
     const ladder = this.ladder;
-    const existingManaged = path.join(this.paths.runtimeDir, this.binaryName);
+    const existingManaged = await this.managedBinaryPath();
+    this.managedUpgradeAttempted = true;
     this.source = "downloading";
     report(0, "Finding the AI engine");
     try {
@@ -845,10 +891,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         try {
           const binary = await this.installPlan(plan, (fraction, detail) => report(fraction, `${detail}${label}`));
           this.installedBackend = plan.backend;
-          await this.writeMarker({ ladder, installed: plan.suffix, backend: plan.backend, tag: plan.tag });
           this.features.delete(binary);
           report(1, "AI engine ready");
-          return this.setRuntime(binary, "managed").path;
+          const selected = this.setRuntime(binary, "managed").path;
+          await this.removeOldManagedBuild(existingManaged, binary).catch(() => undefined);
+          return selected;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           failures.push(message);
@@ -856,19 +903,13 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           if (index < plans.length - 1) report(0, "Trying another AI engine build");
         }
       }
-      // Every build failed. An older managed engine still works better than none.
-      if (await isExecutable(existingManaged)) {
-        const old = await this.readMarker();
-        await this.writeMarker({
-          ladder,
-          installed: "kept",
-          backend: old?.backend ?? "cpu",
-          tag: old?.tag ?? "",
-        });
-        return this.setRuntime(existingManaged, "managed").path;
-      }
       throw new Error(failures[failures.length - 1] ?? "The engine couldn't start.");
     } catch (error) {
+      // Preserve the old marker too, so the next app start retries the pin.
+      if (await isExecutable(existingManaged)) {
+        this.installedBackend = (await this.readMarker())?.backend ?? null;
+        return this.setRuntime(existingManaged, "managed").path;
+      }
       this.binaryPath = null;
       this.source = "missing";
       this.progress = 0;
@@ -887,7 +928,9 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     plan: ReleaseAssetPlan,
     report: (progress: number, detail: string) => void,
   ): Promise<string> {
-    const stamp = `${Date.now()}-${process.pid}`;
+    const stamp = randomBytes(12).toString("hex");
+    const buildDir = path.join(this.paths.runtimeDir, `.build-${stamp}`);
+    let committed = false;
     const archivePath = path.join(this.paths.runtimeDir, `.download-${stamp}-${plan.main.name}`);
     const cudartArchive = plan.cudart
       ? path.join(this.paths.runtimeDir, `.download-${stamp}-${plan.cudart.name}`)
@@ -895,6 +938,9 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     const stagingDir = path.join(this.paths.runtimeDir, `.staging-${stamp}`);
     const share = plan.cudart ? 0.75 : 0.9;
     try {
+      if (!plan.main.sha256 || (plan.cudart && !plan.cudart.sha256)) {
+        throw new Error("No SHA-256 digest is available for this AI engine build.");
+      }
       await this.downloadFile(plan.main.url, archivePath, (fraction) =>
         report(fraction * share, "Downloading the AI engine"),
         plan.main.sha256,
@@ -933,19 +979,25 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       const probe = await probeLlamaBinary(extracted, plan.backend);
       if (!probe.ok) throw new Error(probe.detail);
 
-      // Move everything beside the binary (shared libraries included) into runtimeDir.
-      for (const entry of await readdir(sourceDir)) {
-        const target = path.join(this.paths.runtimeDir, entry);
-        await rm(target, { recursive: true, force: true });
-        await rename(path.join(sourceDir, entry), target);
-      }
-      const binary = path.join(this.paths.runtimeDir, this.binaryName);
-      if (process.platform !== "win32") await chmod(binary, 0o755);
+      // Publish the complete verified build with one rename. Until the marker
+      // switches atomically, detection still selects the complete old build.
+      await rename(sourceDir, buildDir);
+      const binary = path.join(buildDir, this.binaryName);
+      await this.writeMarker({
+        ladder: this.ladder,
+        installed: plan.suffix,
+        backend: plan.backend,
+        tag: plan.tag,
+        asset: plan.main.name,
+        directory: path.basename(buildDir),
+      });
+      committed = true;
       return binary;
     } finally {
-      await rm(archivePath, { force: true });
-      if (cudartArchive) await rm(cudartArchive, { force: true });
-      await rm(stagingDir, { recursive: true, force: true });
+      if (!committed) await rm(buildDir, { recursive: true, force: true });
+      await rm(archivePath, { force: true }).catch(() => undefined);
+      if (cudartArchive) await rm(cudartArchive, { force: true }).catch(() => undefined);
+      await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     }
   }
 
