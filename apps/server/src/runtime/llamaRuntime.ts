@@ -488,6 +488,19 @@ interface EngineMarker {
   asset?: string;
   /** Direct child of runtimeDir containing this complete build. */
   directory?: string;
+  /**
+   * The pin (see {@link pinKey}) whose builds all downloaded but would not start here. That pin is not
+   * fetched again; a new pin or a new ladder tries once more.
+   */
+  declinedPin?: string;
+}
+
+/** A build that downloaded and checked out but cannot run on this computer. Fetching it again won't help. */
+class EngineRejected extends Error {}
+
+/** Names the pinned builds for a ladder, so a change to either is seen. */
+function pinKey(ladder: readonly string[], plans: readonly ReleaseAssetPlan[]): string {
+  return `${ladder.join("|")}@${plans.map((plan) => `${plan.tag}:${plan.main.name}`).join(",")}`;
 }
 
 const MARKER_FILE = ".cloudless-engine.json";
@@ -832,7 +845,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     if (!marker) return false;
     if (marker.backend) this.installedBackend = marker.backend;
     const plans = planReleaseAssets(this.ladder, null);
-    return marker.ladder.join("|") === this.ladder.join("|") && plans.some((plan) =>
+    if (marker.ladder.join("|") !== this.ladder.join("|")) return false;
+    // No pinned build for this ladder: a managed engine came from a fetched release, so keep it.
+    if (plans.length === 0) return true;
+    if (marker.declinedPin === pinKey(this.ladder, plans)) return true;
+    return plans.some((plan) =>
       marker.tag === plan.tag && marker.installed === plan.suffix &&
       (marker.asset === undefined || marker.asset === plan.main.name),
     );
@@ -874,6 +891,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     const ladder = this.ladder;
     const existingManaged = await this.managedBinaryPath();
     this.managedUpgradeAttempted = true;
+    let declined: string | null = null;
     this.source = "downloading";
     report(0, "Finding the AI engine");
     try {
@@ -886,6 +904,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       await mkdir(this.paths.runtimeDir, { recursive: true });
 
       const failures: string[] = [];
+      let rejected = 0;
       for (const [index, plan] of plans.entries()) {
         const label = plans.length > 1 ? ` (${describeBackend(plan.backend)})` : "";
         try {
@@ -899,15 +918,27 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           failures.push(message);
+          if (error instanceof EngineRejected) rejected += 1;
           this.writeLog(`[${new Date().toISOString()}] engine ${plan.main.name} failed: ${message}\n`);
           if (index < plans.length - 1) report(0, "Trying another AI engine build");
         }
       }
+      // Every pinned build downloaded but none would start here: stop fetching this pin on each launch.
+      if (pinnedPlans.length > 0 && rejected === plans.length) declined = pinKey(ladder, pinnedPlans);
       throw new Error(failures[failures.length - 1] ?? "The engine couldn't start.");
     } catch (error) {
-      // Preserve the old marker too, so the next app start retries the pin.
+      // Keep the old engine. A network or checksum failure leaves the marker as it was, so the next
+      // app start tries the pin again.
       if (await isExecutable(existingManaged)) {
-        this.installedBackend = (await this.readMarker())?.backend ?? null;
+        const old = await this.readMarker();
+        this.installedBackend = old?.backend ?? null;
+        if (declined) {
+          await this.writeMarker({
+            ...(old ?? { installed: "kept", backend: "cpu", tag: "" }),
+            ladder,
+            declinedPin: declined,
+          }).catch(() => undefined);
+        }
         return this.setRuntime(existingManaged, "managed").path;
       }
       this.binaryPath = null;
@@ -957,7 +988,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       // bsdtar (macOS, Windows 10+) and GNU tar both read .tar.gz; bsdtar also reads .zip.
       await execFileAsync("tar", ["-xf", archivePath, "-C", mainDir], { timeout: 120_000, windowsHide: true });
       const extracted = await findFileRecursive(mainDir, this.binaryName);
-      if (!extracted) throw new Error("The engine download did not contain llama-server.");
+      if (!extracted) throw new EngineRejected("The engine download did not contain llama-server.");
       const sourceDir = path.dirname(extracted);
 
       if (cudartArchive) {
@@ -977,7 +1008,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
 
       report(0.96, "Checking the AI engine");
       const probe = await probeLlamaBinary(extracted, plan.backend);
-      if (!probe.ok) throw new Error(probe.detail);
+      if (!probe.ok) throw new EngineRejected(probe.detail);
 
       // Publish the complete verified build with one rename. Until the marker
       // switches atomically, detection still selects the complete old build.

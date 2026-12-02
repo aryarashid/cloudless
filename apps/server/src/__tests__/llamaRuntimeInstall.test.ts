@@ -162,6 +162,37 @@ describe.skipIf(process.platform === "win32" || !plan)("managed llama.cpp update
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
+  it("stops fetching a pin whose build will not start here, keeping the old engine", async () => {
+    const old = await executable(path.join(paths.runtimeDir, ".build-abc123", "llama-server"));
+    await writeFile(markerPath(), JSON.stringify({ ...marker(), tag: "old-build", directory: ".build-abc123" }));
+    const broken = path.join(dir, "broken");
+    await mkdir(broken);
+    await writeFile(path.join(broken, "llama-server"), "#!/bin/sh\nexit 1\n");
+    await chmod(path.join(broken, "llama-server"), 0o755);
+    const brokenArchive = path.join(dir, "broken.tar.gz");
+    await execFileAsync("tar", ["-czf", brokenArchive, "-C", broken, "."]);
+
+    const instance = runtime();
+    const download = vi.spyOn(internals(instance), "downloadFile").mockImplementation(async (_url, destination, report) => {
+      await copyFile(brokenArchive, destination);
+      report(1);
+    });
+    expect(await instance.ensureRuntime()).toBe(old);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(await readFile(markerPath(), "utf8"))).toMatchObject({
+      tag: "old-build",
+      directory: ".build-abc123",
+      declinedPin: expect.stringContaining(plan.main.name),
+    });
+
+    // The next app start uses the old engine and fetches nothing.
+    const next = runtime();
+    const retry = vi.spyOn(internals(next), "downloadFile");
+    expect(await next.detectRuntime()).toEqual({ path: old, source: "managed" });
+    expect(await next.ensureRuntime()).toBe(old);
+    expect(retry).not.toHaveBeenCalled();
+  });
+
   it("rejects a corrupt download without publishing a marker or removing the old engine", async () => {
     const old = await executable(path.join(paths.runtimeDir, "llama-server"));
     const fetchMock = vi.fn().mockResolvedValue(new Response("corrupt archive"));
