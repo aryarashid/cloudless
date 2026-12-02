@@ -1,5 +1,7 @@
 import {
+  isConnectionToolName,
   LOOK_AT_PICTURE_STEP,
+  USE_CONNECTION_TOOL,
   USE_WORKFLOW_STEP,
   type RunCheck,
   type RunFileChange,
@@ -69,6 +71,11 @@ const GROUPS: readonly Group[] = [
   { matches: (name) => name === "verify_html", say: () => "checked the page" },
   { matches: (name) => name === "search_past_chats", say: () => "looked through past chats" },
   { matches: (name) => name === "load_workflow", say: () => "used a workflow" },
+  // Turning a connection on and each call to it count as one thing, and no tool name is said.
+  {
+    matches: (name) => name === USE_CONNECTION_TOOL || isConnectionToolName(name),
+    say: () => "used a connection",
+  },
 ];
 
 /** What the model's own look at a workflow says, and what a workflow line says when its name is not known. */

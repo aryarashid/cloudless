@@ -6,6 +6,7 @@ import {
   FolderIcon,
   GlobeIcon,
   ListChecksIcon,
+  PlugIcon,
   SearchIcon,
   TerminalIcon,
   TriangleAlertIcon,
@@ -17,11 +18,13 @@ import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { DiffView } from "~/components/workbench/DiffView";
 import { approvalDecisions, foundWorkflowNote, highRiskNote, type ApprovalDecision } from "~/lib/chatStore";
+import { CONNECTION_WORDS, connectionCardWords } from "~/lib/connections";
 import { parseUnifiedDiff } from "~/lib/diff";
 import { cn, errorMessage } from "~/lib/utils";
 
 const RISK_NOTE: Record<ToolApprovalRequest["risk"], string> = {
   command: "This runs on your computer.",
+  connection: CONNECTION_WORDS.cardNote,
   write: "This changes a file in your folder.",
 };
 
@@ -55,6 +58,10 @@ const KIND_BY_TOOL: Record<string, ApprovalKind> = {
 function approvalKind(approval: ToolApprovalRequest): ApprovalKind {
   const known = Object.hasOwn(KIND_BY_TOOL, approval.toolName) ? KIND_BY_TOOL[approval.toolName] : undefined;
   if (known) return known;
+  // A connection is a program another app set up. Its card says so in lines of its own.
+  if (approval.risk === "connection") {
+    return { Icon: PlugIcon, whole: "full details", note: RISK_NOTE.connection, layout: "detail" };
+  }
   return approval.risk === "command"
     ? { Icon: TerminalIcon, whole: "command", note: RISK_NOTE.command, layout: "command" }
     : { Icon: FilePenLineIcon, whole: "changes", note: RISK_NOTE.write, layout: "change" };
@@ -101,6 +108,8 @@ export function ApprovalCard({
   const warning = highRiskNote(approval);
   // Said when a workflow found on this computer is in use, so the request is read with that in mind.
   const workflowNote = foundWorkflowNote(approval);
+  // A connection's card is written here from a few plain facts: who set it up, what it runs, whether a yes is kept.
+  const connection = connectionCardWords(approval);
   // Allowing for the chat or for the folder is offered only where it is safe; the rest is asked each time.
   const offered = approvalDecisions(approval);
 
@@ -123,7 +132,14 @@ export function ApprovalCard({
   // this exact text. The person can still fold it away.
   const [open, setOpen] = useState(() => Boolean(warning) || layout === "command");
   // The short look above the disclosure: a memory or search, or a file write's summary line.
-  const summary = layout === "command" ? "" : detail && !(layout === "detail" && open && hasHidden) ? approval.detail : "";
+  // A connection's card says the rest in its own lines, so only what one call would send is shown here.
+  const summary = connection
+    ? connection.sends
+    : layout === "command"
+      ? ""
+      : detail && !(layout === "detail" && open && hasHidden)
+        ? approval.detail
+        : "";
 
   const decide = (decision: ApprovalDecision) => {
     if (sending) return;
@@ -180,6 +196,14 @@ export function ApprovalCard({
             {warning}
           </span>
         </p>
+      )}
+
+      {connection && (
+        <div className="mx-3.5 mt-2 space-y-1 text-[0.8125rem] leading-[1.4]" role="note">
+          <p className="select-text text-pretty text-foreground [overflow-wrap:anywhere]">{connection.about}</p>
+          <p className="select-text text-pretty text-secondary-label">{connection.program}</p>
+          <p className="select-text text-pretty text-secondary-label">{connection.kept}</p>
+        </div>
       )}
 
       {workflowNote && (

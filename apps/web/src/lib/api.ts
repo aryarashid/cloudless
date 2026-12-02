@@ -4,6 +4,7 @@ import type {
   BrowserPreviewSnapshot,
   ChatAttachment,
   ChatStreamEvent,
+  ConnectionsResponse,
   Conversation,
   ConversationActivity,
   ConversationWithMessages,
@@ -31,6 +32,7 @@ import type {
   WorkspaceInfo,
 } from "@cloudless/shared";
 
+import { readConnections } from "./connections";
 import { readFoundWorkflows, readWorkflowStep } from "./foundWorkflows";
 import { isWorkflowLine, stepTotal } from "./runActivity";
 import { desktopBridge } from "./utils";
@@ -949,6 +951,21 @@ export const api = {
       throw error;
     }
   },
+  /**
+   * The connections other AI apps set up on this computer. Resolves to null when the server will
+   * not share the list with this session (or is too old to have one), so Settings leaves the section out.
+   */
+  listConnections: async (signal?: AbortSignal): Promise<ConnectionsResponse | null> => {
+    try {
+      return readConnections(await request<unknown>("/api/connections", { signal }));
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+      throw error;
+    }
+  },
+  /** Forgets that a connection was allowed, so Cloudless asks again. Resolves to the list as it is afterwards. */
+  forgetConnection: async (connectionId: string): Promise<ConnectionsResponse | null> =>
+    readConnections(await request<unknown>(`/api/connections/${id(connectionId)}/grant`, { method: "DELETE" })),
 
   // Settings
   getSettings: (signal?: AbortSignal) => request<AppSettings>("/api/settings", { signal }),
