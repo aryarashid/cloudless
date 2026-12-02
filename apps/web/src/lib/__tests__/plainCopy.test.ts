@@ -12,6 +12,7 @@ import {
   MemoryTab,
   ModelsTab,
   speedSummary,
+  VoiceModel,
 } from "../../components/settings/SettingsModal";
 import { SetupView } from "../../components/setup/SetupView";
 import { footerLine } from "../../components/sidebar/Sidebar";
@@ -180,6 +181,31 @@ it("lists picture models with their licence as a link and the line the licence a
   expect(page).toContain("Stability AI Community License");
   expect(page).toContain("Powered by Stability AI");
   expect(page).not.toMatch(JARGON);
+});
+
+it("names the voice model and links its licence, and says when a better one is on its way", () => {
+  const speech = (upgrading: boolean, modelReady = true) =>
+    renderToStaticMarkup(
+      createElement(VoiceModel, {
+        speech: {
+          available: true,
+          canInstall: false,
+          engine: "whisper-cli",
+          modelReady,
+          installing: false,
+          detail: "",
+          upgrading,
+          model: { id: "whisper-base", displayName: "Whisper Base", license: { name: "MIT", url: "https://example.com/mit" } },
+        },
+      }),
+    );
+  expect(speech(false)).toContain("Whisper Base");
+  expect(speech(false)).toContain('href="https://example.com/mit"');
+  expect(speech(false)).toContain("On this computer");
+  expect(speech(true)).toContain("A more accurate model is downloading. Dictation works meanwhile.");
+  expect(speech(false, false)).toContain("Downloads the first time you dictate");
+  expect(speech(true)).not.toMatch(JARGON);
+  expect(renderToStaticMarkup(createElement(VoiceModel, { speech: null }))).toBe("");
 });
 
 it("offers the automatic picture model first and only the ones that fit this computer", () => {

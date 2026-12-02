@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { MODEL_CATALOG } from "../models/catalog.js";
 import { IMAGE_MODEL_CATALOG } from "../runtime/imageRuntime.js";
+import { WHISPER_MODEL_CATALOG } from "../runtime/speechRuntime.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const read = (file: string) => readFile(path.join(repoRoot, file), "utf8");
@@ -19,9 +20,9 @@ describe("model licences", () => {
   const pictureParts = IMAGE_MODEL_CATALOG.flatMap((model) =>
     model.files.filter((file) => file.license).map((file) => ({ id: `${model.id}/${file.role}`, license: file.license })),
   );
-  const everyLicensed = [...everyModel, ...pictureParts];
+  const everyLicensed = [...everyModel, ...pictureParts, ...WHISPER_MODEL_CATALOG];
 
-  it("gives every chat and picture model a licence name and an https link", () => {
+  it("gives every chat, picture and speech model a licence name and an https link", () => {
     for (const model of everyLicensed) {
       expect(model.license?.name, model.id).toMatch(/\S/);
       expect(model.license?.url, model.id).toMatch(/^https:\/\/[^\s<>"']+$/);
@@ -29,8 +30,13 @@ describe("model licences", () => {
   });
 
   it("links to the publisher's statement, not to a re-pack of the model", () => {
-    for (const model of [...MODEL_CATALOG, ...IMAGE_MODEL_CATALOG.filter((m) => m.files[0]!.role !== "checkpoint"), ...pictureParts]) {
-      expect(model.license!.url, model.id).not.toMatch(/huggingface\.co\/(unsloth|bartowski|mlx-community|leejet|Comfy-Org)\//);
+    for (const model of [
+      ...MODEL_CATALOG,
+      ...IMAGE_MODEL_CATALOG.filter((m) => m.files[0]!.role !== "checkpoint"),
+      ...pictureParts,
+      ...WHISPER_MODEL_CATALOG,
+    ]) {
+      expect(model.license!.url, model.id).not.toMatch(/huggingface\.co\/(unsloth|bartowski|mlx-community|leejet|Comfy-Org|ggerganov)\//);
     }
   });
 

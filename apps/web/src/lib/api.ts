@@ -844,7 +844,7 @@ export const api = {
     wavBytes: Uint8Array,
     language?: string,
     signal?: AbortSignal,
-  ): Promise<{ text: string; engine: string; durationMs: number }> => {
+  ): Promise<{ text: string; engine: string; durationMs: number; model?: string }> => {
     const query = language ? `?language=${encodeURIComponent(language)}` : "";
     const copy = new Uint8Array(wavBytes.byteLength);
     copy.set(wavBytes);
@@ -862,7 +862,7 @@ export const api = {
       throw new ApiError(UNREACHABLE_MESSAGE, 0);
     }
     try {
-      return JSON.parse(text) as { text: string; engine: string; durationMs: number };
+      return JSON.parse(text) as { text: string; engine: string; durationMs: number; model?: string };
     } catch {
       throw new ApiError("Cloudless sent an unreadable response. Please try again.", response.status);
     }

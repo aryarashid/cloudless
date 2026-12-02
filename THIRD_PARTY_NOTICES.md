@@ -84,6 +84,17 @@ organisations with less than US$1,000,000 in yearly revenue, who must register
 with Stability AI at https://stability.ai/community-license. If you use these
 two models for commercial work, that condition applies to you.
 
+## Speech models
+
+| Model | Publisher | Licence | Stated at |
+| --- | --- | --- | --- |
+| Whisper Base, Small, Large v3 Turbo | OpenAI | MIT | https://github.com/openai/whisper/blob/86098128c0b4f24f0e2aa2994de830614b474227/README.md |
+
+OpenAI states that "Whisper's code and model weights are released under the MIT
+License". Cloudless downloads the whisper.cpp conversions of these models from
+`ggerganov/whisper.cpp` on Hugging Face. A conversion carries the licence of the
+model it was made from. Cloudless picks one by the computer's memory.
+
 ## Engines
 
 Cloudless runs models with these programs. Some builds of the app include one;

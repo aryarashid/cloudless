@@ -165,6 +165,9 @@ async function main(): Promise<void> {
     }(hardware, modelManager, runtime, () => {
       if (!stopping) db.updateSettings({ autoSetupCompleted: true });
     }, () => new Set(db.getSettings().dismissedModelIds ?? []), runtimeScheduler);
+    // Pausing background downloads also holds back a bigger speech model.
+    const setupForSpeech = setup;
+    speechRuntime.setDownloadsPaused(() => setupForSpeech.getStatus().backgroundDownloadsPaused === true);
     await setup.refresh();
     if (stopping) return;
 
