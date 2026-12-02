@@ -26,6 +26,7 @@ import {
   messageTokenCost,
   planSwarm,
   runAgentSwarm,
+  runSubagent,
   SUMMARY_HEADER,
   trimMessagesToContext,
   type OrchestratorDeps,
@@ -300,6 +301,37 @@ describe("local multi-agent orchestrator", () => {
     const updates = events.filter((e) => e.type === "subagent_update");
     expect(updates).toHaveLength(8);
     expect(updates.filter((e) => e.type === "subagent_update" && e.subagent.status === "done")).toHaveLength(4);
+    // Each helper's record says which size its call asked for.
+    const asked = new Map(updates.flatMap((e) => e.type === "subagent_update" ? [[e.subagent.role, e.subagent.asked]] : []));
+    expect(Object.fromEntries(asked)).toEqual({ a: "balanced", b: "fast", c: "smart", d: "fast" });
+  });
+
+  it("keeps each helper's own size when two sizes share one model, whichever comes first", async () => {
+    // A set where the Balanced seat is empty: balanced and smart both run on the Smart-seat model.
+    const shared = (tier: "balanced" | "smart"): ResolvedSubagentModel => ({ ...MODELS.smart!, tier });
+    for (const order of [["balanced", "smart"], ["smart", "balanced"]] as const) {
+      const thinking = new Map<string, boolean | undefined>();
+      const { deps, events, loads } = swarmDeps((opts) => {
+        thinking.set(String(opts.messages.find((m) => m.role === "user")?.content), opts.enableThinking);
+        return result("ok");
+      }, { resolveModel: (tier) => (tier === "fast" ? MODELS.fast! : shared(tier === "smart" ? "smart" : "balanced")) });
+      const results = await runAgentSwarm(order.map((tier) => ({ role: tier, task: `task ${tier}`, tier, readOnly: true })), deps);
+      expect(loads).toEqual(["m-smart", "m-smart"]);
+      expect(results.map((r) => r.tier)).toEqual([...order]);
+      const shown = new Map(events.flatMap((e) => e.type === "subagent_update" ? [[e.subagent.role, e.subagent.tier]] : []));
+      expect(Object.fromEntries(shown)).toEqual({ balanced: "balanced", smart: "smart" });
+      // Only the smart helper keeps the model's own thinking default.
+      expect(thinking.get("task balanced")).toBe(false);
+      expect(thinking.get("task smart")).toBeUndefined();
+    }
+  });
+
+  it("leaves the asked-for size out of a helper's record when its call named none", async () => {
+    const { deps, events } = swarmDeps(() => result("done"));
+    await runSubagent({ role: "plain", task: "T", readOnly: true }, deps);
+    const updates = events.flatMap((e) => e.type === "subagent_update" ? [e.subagent] : []);
+    expect(updates.length).toBeGreaterThan(0);
+    expect(updates.every((u) => !("asked" in u))).toBe(true);
   });
 
   it("enforces read-only tools at dispatch, caps summaries, and refuses nested delegation", async () => {

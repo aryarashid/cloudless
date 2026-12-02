@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  ChatStreamEvent, CommandOutcome, FoundWorkflowSource, MemoryEntry, ModelRole, PlanStep, RunRecord, RunStatus, SavedWorkflow,
+  ChatStreamEvent, CommandOutcome, FoundWorkflowSource, MemoryEntry, ModelRole, ModelState, PlanStep, RunRecord, RunStatus, SavedWorkflow,
   SubagentUpdate, SurfaceState, UseWorkflowStep, WorkflowKind,
 } from "@cloudless/shared";
 import type {
@@ -1325,6 +1325,30 @@ export interface ResolvedSubagentModel {
   tier: ModelRole;
 }
 
+/** The seat a model fills on this computer: the size it is recommended as here, else its catalog role. */
+function seatOf(model: Pick<ModelState, "definition" | "recommendedRole">): ModelRole {
+  return model.recommendedRole ?? model.definition.role;
+}
+
+/**
+ * Picks the installed model for a helper and names the seat it runs in. A seat can differ from the
+ * model's catalog role: on a small computer the Smart seat is a model the catalog calls balanced.
+ * The seat is what the chat shows and what decides whether the helper thinks before answering.
+ * With no size asked for, or nothing installed for it, the helper runs on the caller's own model.
+ */
+export function pickHelperModel<T extends Pick<ModelState, "definition" | "recommendedRole">>(
+  tier: ModelRole | undefined,
+  installed: readonly T[],
+  parent: T,
+): { model: T; tier: ModelRole } {
+  const match = tier
+    ? installed.find((m) => m.recommendedRole === tier)
+      ?? installed.find((m) => m.definition.role === tier && !m.definition.specialty)
+      ?? installed.find((m) => m.definition.role === tier)
+    : undefined;
+  return match && tier ? { model: match, tier } : { model: parent, tier: seatOf(parent) };
+}
+
 export interface OrchestratorDeps {
   runtime: Pick<ILlamaRuntime, "streamChatCompletion">;
   /** The shared single-model runtime queue. Acquired per model round, never held across tools. */
@@ -1451,7 +1475,10 @@ export async function runSubagent(
   const update = (status: SubagentUpdate["status"], extra: Partial<SubagentUpdate> = {}) =>
     deps.emit({
       type: "subagent_update",
-      subagent: { id, role: task.role, task: task.task.slice(0, 200), modelName: model.modelName, tier: model.tier, status, ...extra },
+      subagent: {
+        id, role: task.role, task: task.task.slice(0, 200), modelName: model.modelName, tier: model.tier,
+        ...(task.tier ? { asked: task.tier } : {}), status, ...extra,
+      },
     });
   update("running");
 
@@ -1523,7 +1550,8 @@ export async function runSubagent(
 
 export interface SwarmGroup {
   model: ResolvedSubagentModel;
-  items: Array<{ index: number; task: SubagentTask }>;
+  /** Each task keeps its own resolved model: two sizes can share one model and still differ in seat. */
+  items: Array<{ index: number; task: SubagentTask; model: ResolvedSubagentModel }>;
 }
 
 /**
@@ -1536,7 +1564,7 @@ export function planSwarm(tasks: readonly SubagentTask[], deps: Pick<Orchestrato
   tasks.forEach((task, index) => {
     const model = deps.resolveModel(task.tier);
     const group = groups.get(model.modelId) ?? { model, items: [] };
-    group.items.push({ index, task });
+    group.items.push({ index, task, model });
     groups.set(model.modelId, group);
   });
   const active = deps.activeModelId();
@@ -1554,8 +1582,8 @@ export async function runAgentSwarm(tasks: readonly SubagentTask[], deps: Orches
   const summaryBytes = Math.min(MAX_SUBAGENT_SUMMARY_BYTES, Math.floor(14 * 1024 / tasks.length));
   const results: SubagentResult[] = new Array(tasks.length);
   for (const group of planSwarm(tasks, deps)) {
-    for (const { index, task } of group.items) {
-      results[index] = await runSubagent(task, deps, { model: group.model, summaryBytes });
+    for (const { index, task, model } of group.items) {
+      results[index] = await runSubagent(task, deps, { model, summaryBytes });
     }
   }
   return results;

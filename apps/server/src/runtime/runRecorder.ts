@@ -138,6 +138,7 @@ function cleanSubagent(value: Loose, redact: boolean): SubagentUpdate {
     tier: TIERS.has(value.tier as SubagentUpdate["tier"]) ? value.tier as SubagentUpdate["tier"] : "balanced",
     status: SUBAGENT_STATUSES.has(value.status as SubagentUpdate["status"]) ? value.status as SubagentUpdate["status"] : "error",
   };
+  if (TIERS.has(value.asked as SubagentUpdate["tier"])) subagent.asked = value.asked as SubagentUpdate["tier"];
   const summary = optionalText(value.summary, RUN_LIMITS.text, redact);
   if (summary !== undefined) subagent.summary = summary;
   if (typeof value.durationMs === "number" && Number.isFinite(value.durationMs)) subagent.durationMs = value.durationMs;

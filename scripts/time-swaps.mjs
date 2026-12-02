@@ -192,6 +192,7 @@ async function turn(id, modelId, content, smartModelName) {
     loadingGapMs: loadingMs === null ? null : firstMs - loadingMs,
     tokensPerSecond: message.tokensPerSecond, delegateCalls: delegateCalls.size,
     helperCount: helpers.size, smartDone: smartHelpers.some(helper => helper.status === "done"),
+    asked: [...helpers.values()].map(helper => helper.asked ?? "none").join(",") || "n/a",
     changes: await changedFiles(),
   };
 }
@@ -229,7 +230,7 @@ async function reports(models, catalog) {
     "Each prompt starts from the same fixture files. Smart alone starts after activating balanced; then balanced alone, its smart handover, and delegation run in that order. No other warm-up is used.",
     "TTFW is request to first non-whitespace content, including tool narration if present. Total is request to done. Handover workflow time adds the preceding balanced turn. The win rule compares median workflow time. Generation speed is the last reported parent generation rate, not whole-workflow throughput.",
     "Loading gap is the first loading event before content to first content. n/a means no such event was sent; it is not zero. Helper loading is not separately exposed. Medians omit n/a values and show their sample count. No separate load or prefill estimate is made.",
-    "Delegation is requested, never forced. Calls counts delegate_subagent calls and helpers counts helpers started; done requires the selected smart-seat model in the stream or run record. A delegation sample follows the protocol only with exactly one call and one helper that finishes. Catalog role and recommended seat can differ. Tool arguments are not exposed by the stream, so the requested tier itself cannot be verified. A missing, failed or repeated helper is not a successful delegation sample.", "",
+    "Delegation is requested, never forced. Calls counts delegate_subagent calls and helpers counts helpers started; done requires the selected smart-seat model in the stream or run record. A delegation sample follows the protocol only with exactly one call and one helper that finishes. Catalog role and recommended seat can differ. Asked is the size each helper call asked for, as the helper's own record reports it; none means the call named no size. A missing, failed or repeated helper is not a successful delegation sample.", "",
     "| Way | Samples | Median TTFW ms | Median total ms | Median workflow ms | Median loading gap ms (n) | Median tokens/s |",
     "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
@@ -237,12 +238,12 @@ async function reports(models, catalog) {
     const group = rows.filter(row => row.way === way);
     table.push(`| ${label} | ${group.length} | ${number(median(group.map(row => row.firstMs)))} | ${number(median(group.map(row => row.totalMs)))} | ${number(median(group.map(row => row.workflowMs)))} | ${number(median(group.map(row => row.loadingGapMs)))} (${group.filter(row => row.loadingGapMs !== null).length}) | ${number(median(group.map(row => row.tokensPerSecond)))} |`);
   }
-  table.push("", "Each cell lists TTFW / total / workflow / loading gap in ms; tokens/s; delegate calls / helpers / smart done.", "",
+  table.push("", "Each cell lists TTFW / total / workflow / loading gap in ms; tokens/s; delegate calls / helpers / smart done / asked.", "",
     `| Prompt | ${Object.values(ways).join(" | ")} |`, "| --- | --- | --- | --- | --- |");
   for (let p = 0; p < limit; p++) {
     const cells = Object.keys(ways).map(way => {
       const row = rows.find(item => item.prompt === p && item.way === way);
-      return `${number(row.firstMs)} / ${number(row.totalMs)} / ${number(row.workflowMs)} / ${number(row.loadingGapMs)}; ${number(row.tokensPerSecond)}; ${row.delegateCalls} / ${row.helperCount} / ${row.smartDone}`;
+      return `${number(row.firstMs)} / ${number(row.totalMs)} / ${number(row.workflowMs)} / ${number(row.loadingGapMs)}; ${number(row.tokensPerSecond)}; ${row.delegateCalls} / ${row.helperCount} / ${row.smartDone} / ${row.asked}`;
     });
     table.push(`| ${p + 1} | ${cells.join(" | ")} |`);
   }
