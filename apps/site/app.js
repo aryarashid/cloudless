@@ -2,8 +2,8 @@
 
 // Cloudless site script. It runs the theme toggle and the product stills that follow it, closes the narrow-width
 // menu after a choice, fills the download links from the latest GitHub release, and adds small touches: the top
-// bar's rule on scroll, stills that fade in as they arrive, and Copy buttons on the commands. The page works
-// without it.
+// bar's rule on scroll, the reading sun on that rule, stills that fade in as they arrive, and Copy buttons on the
+// commands. The sky at the top is sky.js. The page works without either.
 
 const root = document.documentElement;
 const themeKey = "cloudless-site-theme";
@@ -16,14 +16,27 @@ function syncStills(night) {
   }
 }
 
-// Two toggles share one state: the one in the top bar, and the one in the menu at narrow widths.
+// Two toggles share one state: the one in the top bar, and the one in the menu at narrow widths. The sun in the
+// sky is a third (sky.js). Every change goes through apply(), and sky.js gets the same functions through
+// window.cloudlessTheme. When the sky is on screen, a toggle hands the change to it, so the sun crosses the
+// horizon and the theme flips as it does.
 function setupTheme() {
   const buttons = Array.from(document.querySelectorAll("[data-theme-toggle]"));
   const metas = document.querySelectorAll('meta[name="theme-color"]');
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let fadeTimer = 0;
 
-  function apply(value) {
+  // Every change after the first fades the page's colours over 300 ms (see .theme-fade in styles.css), unless the
+  // visitor asks for less motion.
+  function apply(value, first = false) {
     const night = value === "twilight";
-    root.dataset.theme = night ? "twilight" : "daylight";
+    const next = night ? "twilight" : "daylight";
+    if (!first && !reduce.matches && root.dataset.theme !== next) {
+      root.classList.add("theme-fade");
+      clearTimeout(fadeTimer);
+      fadeTimer = setTimeout(() => root.classList.remove("theme-fade"), 400);
+    }
+    root.dataset.theme = next;
     for (const meta of metas) meta.content = night ? "#111113" : "#FFFFFF";
     syncStills(night);
     for (const button of buttons) {
@@ -35,22 +48,32 @@ function setupTheme() {
   let saved = null;
   try { saved = localStorage.getItem(themeKey); } catch { /* ignore storage restrictions */ }
   if (saved === "twilight" || saved === "daylight") {
-    apply(saved);
+    apply(saved, true);
   } else {
-    apply(window.matchMedia("(prefers-color-scheme: dark)").matches ? "twilight" : "daylight");
+    apply(window.matchMedia("(prefers-color-scheme: dark)").matches ? "twilight" : "daylight", true);
   }
 
   window.addEventListener("storage", event => {
     if (event.key === themeKey && (event.newValue === "twilight" || event.newValue === "daylight")) {
+      window.cloudlessSky?.show(event.newValue);
       apply(event.newValue);
     }
   });
 
+  function save(value) {
+    try { localStorage.setItem(themeKey, value); } catch { /* theme still applies for this visit */ }
+  }
+
+  window.cloudlessTheme = { apply, save };
+
   for (const button of buttons) {
     button.addEventListener("click", () => {
-      const value = root.dataset.theme === "daylight" ? "twilight" : "daylight";
+      const sky = window.cloudlessSky;
+      const now = sky?.heading() || root.dataset.theme;
+      const value = now === "daylight" ? "twilight" : "daylight";
+      save(value);
+      if (sky?.go(value)) return;
       apply(value);
-      try { localStorage.setItem(themeKey, value); } catch { /* theme still applies for this visit */ }
     });
     button.hidden = false;
   }
@@ -210,6 +233,8 @@ function setupNavAction() {
     masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 0);
   }, { rootMargin: "-72px 0px 0px 0px" });
   for (const target of targets) observer.observe(target);
+  // Narrow screens hide the top bar's Download until this has run, so the first screen shows one.
+  root.classList.add("nav-watch");
 }
 
 // The top bar gains its rule once the page scrolls under it.
@@ -226,6 +251,28 @@ function setupMasthead() {
     queued = true;
     requestAnimationFrame(update);
   }, { passive: true });
+  update();
+}
+
+// The reading sun on the top bar's rule. CSS moves it where scroll-driven animation is supported. Elsewhere this
+// sets its place from a passive scroll listener, once per frame at most.
+function setupProgress() {
+  const bar = document.querySelector(".progress");
+  if (!bar || window.CSS?.supports?.("animation-timeline: scroll()")) return;
+  let queued = false;
+  function update() {
+    queued = false;
+    const max = document.documentElement.scrollHeight - window.innerHeight;
+    const share = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+    bar.style.setProperty("--progress", share.toFixed(4));
+  }
+  const queue = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(update);
+  };
+  window.addEventListener("scroll", queue, { passive: true });
+  window.addEventListener("resize", queue, { passive: true });
   update();
 }
 
@@ -284,5 +331,6 @@ setupMenu();
 setupDownload();
 setupNavAction();
 setupMasthead();
+setupProgress();
 setupStills();
 setupCopy();
