@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
+import { SunriseMark } from "~/components/brand/SunriseMark";
 import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { IconButton } from "~/components/ui/icon-button";
@@ -639,7 +640,7 @@ export function StreamingBubble({
       )}
       {waiting !== null && (
         <p className="flex h-[1.65em] items-center gap-2.5 text-[0.9375rem] text-muted-foreground">
-          <span aria-hidden="true" className="caret-dot" />
+          <SunriseMark mode="wait" size={24} />
           {waiting}
         </p>
       )}

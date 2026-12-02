@@ -1,17 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <!-- Machined brass sun disc -->
-    <path
-        android:fillColor="#DF9E3C"
-        android:pathData="M54,32a11,11 0 1,0 0,22a11,11 0 1,0 0,-22z" />
-    <!-- Crisp chalk horizon rule -->
-    <path
-        android:strokeColor="#F4F6F8"
-        android:strokeWidth="5.2"
-        android:strokeLineCap="round"
-        android:pathData="M30,68 L78,68" />
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M54,27a16,16 0 1,0 0,32a16,16 0 1,0 0,-32z">
+        <aapt:attr name="android:fillColor"><gradient android:type="radial" android:centerX="54" android:centerY="43" android:gradientRadius="16"><item android:offset="0.4" android:color="#38F2CA7A"/><item android:offset="1" android:color="#00F2CA7A"/></gradient></aapt:attr>
+    </path>
+    <path android:pathData="M54,32a11,11 0 1,0 0,22a11,11 0 1,0 0,-22z">
+        <aapt:attr name="android:fillColor"><gradient android:type="radial" android:centerX="52.24" android:centerY="40.36" android:gradientRadius="14.3"><item android:offset="0" android:color="#F2CA7A"/><item android:offset="1" android:color="#EEC06A"/></gradient></aapt:attr>
+    </path>
+    <path android:strokeColor="#F4F6F8" android:strokeWidth="5.2"
+        android:strokeLineCap="round" android:pathData="M30,68 L78,68"/>
 </vector>

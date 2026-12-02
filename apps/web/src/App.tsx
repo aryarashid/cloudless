@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { CloudlessMark } from "~/components/brand/CloudlessMark";
+import { CloudlessWordmark } from "~/components/brand/CloudlessMark";
 import { ChatView } from "~/components/chat/ChatView";
 import type { ComposerHandle, SendOptions as ComposerSendOptions } from "~/components/chat/Composer";
 import { ModelSelector } from "~/components/chat/ModelSelector";
@@ -130,10 +130,11 @@ function ConnectingView() {
     <div className="relative flex h-full flex-col items-center justify-center gap-5 bg-background px-6">
       <div aria-hidden="true" className="horizon-glow" />
       <WindowDragStrip />
-      <CloudlessMark className="relative rounded-[15px] shadow-elevated" size={64} title="Cloudless" />
+      {/* One sun on this screen: the o of the name, which comes up as the app starts. */}
+      <CloudlessWordmark className="relative" height={44} rise />
       <div className="relative flex flex-col items-center gap-2 text-center">
-        <p className="flex items-center gap-2 text-muted-foreground text-sm" role="status">
-          <Spinner size="sm" />
+        {/* The sun in the name is the sign of work here, so there is no spinner beside it. */}
+        <p className="text-muted-foreground text-sm" role="status">
           Starting Cloudless
         </p>
         {/* Always laid out, so nothing jumps when it appears. Hidden from screen readers until it
