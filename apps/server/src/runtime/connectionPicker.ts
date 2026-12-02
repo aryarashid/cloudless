@@ -292,7 +292,8 @@ function keyWords(text: string): Set<string> {
  * The tools of one connection that join a turn. Tools are ranked by how many of the message's
  * words their name and description share, and added until `budgetTokens` is used. A tool that
  * does not fit as it is may fit without its descriptions. `wanted` names tools the model asked
- * for outright: they go first. `taken` is every tool name already in the turn.
+ * for outright, oldest first: they go first, the newest before the older ones, so a tool asked for
+ * now gets room even when the earlier ones filled it. `taken` is every tool name already in the turn.
  */
 export function chooseConnectionTools(input: {
   connectionName: string;
@@ -310,9 +311,10 @@ export function chooseConnectionTools(input: {
     return { tool, name, index };
   });
   const asked = keyWords(input.message);
-  const wanted = new Set((input.wanted ?? []).map((name) => name.toLowerCase()));
+  const wanted = (input.wanted ?? []).map((name) => name.toLowerCase());
   const score = (entry: { tool: McpTool; name: string }): number => {
-    if (wanted.has(entry.tool.name.toLowerCase()) || wanted.has(entry.name.toLowerCase())) return Number.MAX_SAFE_INTEGER;
+    const askedAt = Math.max(wanted.lastIndexOf(entry.tool.name.toLowerCase()), wanted.lastIndexOf(entry.name.toLowerCase()));
+    if (askedAt >= 0) return Number.MAX_SAFE_INTEGER - (wanted.length - 1 - askedAt);
     let points = 0;
     for (const word of keyWords(entry.tool.name)) if (asked.has(word)) points += 3;
     for (const word of keyWords(entry.tool.description)) if (asked.has(word)) points += 1;

@@ -199,7 +199,11 @@ export class ConnectionTurn implements ConnectionToolHost {
     }
     const wantedTool = typeof args.tool === "string" ? args.tool.trim() : "";
     const current: InUse = entry ?? { connection: snapshot, tools, chosen: [], leftOut: [], wanted: [] };
-    if (wantedTool && !current.wanted.includes(wantedTool)) current.wanted.push(wantedTool);
+    if (wantedTool) {
+      // Asked for again, it counts as the newest, which is the one that gets room first.
+      current.wanted = current.wanted.filter((name) => name !== wantedTool);
+      current.wanted.push(wantedTool);
+    }
     this.choose(current);
     this.inUse.set(snapshot.id, current);
     this.reindex();

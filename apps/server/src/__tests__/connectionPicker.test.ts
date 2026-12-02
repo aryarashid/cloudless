@@ -186,6 +186,19 @@ describe("which tools fit", () => {
     expect(choice.chosen.map((item) => item.tool.name)).toEqual(["delete_everything"]);
   });
 
+  it("gives the tool named last the room when the named tools do not all fit", () => {
+    const names = tools.map((item) => item.name);
+    const [first, second] = [names[0]!, names[names.length - 1]!];
+    const alone = (name: string) => chooseConnectionTools({ connectionName: "notes", tools, message: "", budgetTokens: 10_000, taken: new Set(), wanted: [name] })
+      .chosen.find((item) => item.tool.name === name)!.cost;
+    // Room for either one, not for both.
+    const budget = Math.max(alone(first), alone(second));
+    const pick = (wanted: string[]) => chooseConnectionTools({ connectionName: "notes", tools, message: "", budgetTokens: budget, taken: new Set(), wanted })
+      .chosen.map((item) => item.tool.name);
+    expect(pick([first, second])).toContain(second);
+    expect(pick([second, first])).toContain(first);
+  });
+
   it("fits a tool without its descriptions when it does not fit with them", () => {
     const wordy = tool("wordy", "A long description. ".repeat(30), 6);
     const full = chooseConnectionTools({ connectionName: "notes", tools: [wordy], message: "", budgetTokens: 10_000, taken: new Set() }).chosen[0]!;
