@@ -388,12 +388,16 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       });
     }
     for (const model of this.imageRuntime?.getModels() ?? []) {
-      if (model.status !== "installed" || !model.localPath) continue;
+      const installed = model.status === "installed" && model.localPath;
+      // Installed means every part is on disk at its pinned size. A model that stopped part way
+      // keeps its finished parts, which still take room and can be removed.
+      const bytes = installed ? model.definition.sizeBytes : await this.finishedImageBytes(model);
+      if (!bytes) continue;
       items.push({
         id: model.definition.id,
-        label: model.definition.displayName,
+        label: installed ? model.definition.displayName : `${model.definition.displayName} (partly downloaded)`,
         kind: "image_model",
-        bytes: sizeByPath.get(path.resolve(model.localPath)) ?? (await sizeOf(model.localPath)),
+        bytes,
         lastUsedAt: this.getLastUsedAt(model.definition.id) ?? model.lastUsedAt ?? null,
         deletable: true,
       });
@@ -495,7 +499,9 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     }
     for (const model of this.imageRuntime?.getModels() ?? []) {
       if (ACTIVE_DOWNLOAD.has(model.status)) {
-        active.add(path.resolve(this.paths.imageModelsDir, `${model.definition.hfFile}.part`));
+        for (const file of model.definition.files) {
+          active.add(path.resolve(this.paths.imageModelsDir, `${file.localName}.part`));
+        }
       }
     }
     return active;
@@ -773,18 +779,34 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     if (chatCandidates.length >= chat.length) chatCandidates.pop();
 
     const image = (this.imageRuntime?.getModels() ?? []).filter(
-      (model: ImageModelState) =>
-        model.status === "installed" && model.localPath && !isProtected(model.definition.id),
+      (model: ImageModelState) => !ACTIVE_DOWNLOAD.has(model.status) && !isProtected(model.definition.id),
     );
-    const imageCandidates = await Promise.all(
-      image.map(async (model) => ({
-        id: model.definition.id,
-        kind: "image_model" as const,
-        bytes: await sizeOf(model.localPath!),
-        lastUsed: await lastUsed(model.definition.id, model.localPath!),
-      })),
-    );
+    const imageCandidates = (
+      await Promise.all(
+        image.map(async (model) =>
+          model.status === "installed" && model.localPath
+            ? {
+                id: model.definition.id,
+                kind: "image_model" as const,
+                bytes: model.definition.sizeBytes,
+                lastUsed: await lastUsed(model.definition.id, model.localPath),
+              }
+            : // Finished parts of a model that stopped part way go first: nothing can use them yet.
+              { id: model.definition.id, kind: "image_model" as const, bytes: await this.finishedImageBytes(model), lastUsed: 0 },
+        ),
+      )
+    ).filter((candidate) => candidate.bytes > 0);
     return [...chatCandidates, ...imageCandidates].sort((a, b) => a.lastUsed - b.lastUsed);
+  }
+
+  /** Bytes of a picture model's parts that finished downloading, for a model that is not installed. */
+  private async finishedImageBytes(model: ImageModelState): Promise<number> {
+    let bytes = 0;
+    for (const file of model.definition.files ?? []) {
+      const size = await sizeOf(path.join(this.paths.imageModelsDir, file.localName));
+      if (size === file.sizeBytes) bytes += size;
+    }
+    return bytes;
   }
 
   /* ------------------------------ downloads ------------------------------ */

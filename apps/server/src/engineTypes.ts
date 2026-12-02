@@ -186,6 +186,10 @@ export interface IImageRuntime extends EventEmitter {
    * the message is stored (or the turn has ended without one) to hand it back to normal cleanup.
    */
   releaseImageHolds?(imageIds: readonly string[]): void;
+  /** True when this computer has the memory the picture model needs. */
+  fitsThisComputer?(modelId: string): boolean;
+  /** Uses this picture model from now on; null goes back to the automatic pick. False when it does not fit. */
+  setChosenModel?(modelId: string | null): boolean;
   stop(): Promise<void>;
 }
 

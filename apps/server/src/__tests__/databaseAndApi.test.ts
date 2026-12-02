@@ -895,7 +895,7 @@ describe("v3 HTTP contracts", () => {
   it("lists image models and removes a downloaded model through the API", async () => {
     const runtime = new ImageRuntime(paths, hardware);
     const model = runtime.getModels()[0]!.definition;
-    const file = join(paths.imageModelsDir, model.hfFile);
+    const file = join(paths.imageModelsDir, model.files[0]!.localName);
     const header = Buffer.from('{"__metadata__":{}}');
     const size = Buffer.alloc(8);
     size.writeBigUInt64LE(BigInt(header.length));
@@ -904,12 +904,30 @@ describe("v3 HTTP contracts", () => {
     await runtime.initialize();
     await startApi(fakeEngine(dataDir), { imageRuntime: runtime });
     const models = () => json("/api/image-models");
-    expect(await models()).toMatchObject([{ definition: { id: model.id }, status: "installed" },
+    expect((await models()).slice(0, 2)).toMatchObject([{ definition: { id: model.id }, status: "installed" },
       { definition: { id: "sdxl-turbo" } }]);
     expect(await json("/api/image-models/" + model.id, "DELETE")).toEqual({ ok: true });
     expect((await models())[0]).toMatchObject({ definition: { id: model.id }, status: "not_installed" });
     await expect(stat(file)).rejects.toMatchObject({ code: "ENOENT" });
     expect((await request("/api/image-models/missing", "DELETE")).status).toBe(404);
+  });
+
+  it("saves a chosen picture model only when it fits this computer", async () => {
+    const runtime = new ImageRuntime(paths, { ...hardware, totalMemoryBytes: 16 * 1024 ** 3, totalMemoryGB: 16 });
+    await startApi(fakeEngine(dataDir), { imageRuntime: runtime });
+    expect(await json("/api/settings")).toMatchObject({ imageModelId: null });
+    expect(runtime.getActiveModel().id).toBe("z-image-turbo");
+    expect(await json("/api/settings", "PATCH", { imageModelId: "sdxl-turbo" })).toMatchObject({ imageModelId: "sdxl-turbo" });
+    expect(runtime.getActiveModel().id).toBe("sdxl-turbo");
+    const fits = (await json("/api/image-models")) as { definition: { id: string }; fitsThisComputer: boolean }[];
+    expect(fits.find((model) => model.definition.id === "sdxl-turbo")?.fitsThisComputer).toBe(true);
+    expect(fits.find((model) => model.definition.id === "qwen-image-plus")?.fitsThisComputer).toBe(false);
+    for (const imageModelId of ["qwen-image-plus", "no-such-model", 7, ""]) {
+      expect((await request("/api/settings", "PATCH", { imageModelId })).status).toBe(400);
+    }
+    expect(runtime.getActiveModel().id).toBe("sdxl-turbo");
+    expect(await json("/api/settings", "PATCH", { imageModelId: "auto" })).toMatchObject({ imageModelId: null });
+    expect(runtime.getActiveModel().id).toBe("z-image-turbo");
   });
 
   it("validates storage settings atomically and reports actual cleanup", async () => {

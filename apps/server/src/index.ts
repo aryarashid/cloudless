@@ -64,6 +64,8 @@ async function main(): Promise<void> {
     },
   });
   imageRuntime.setStorageManager(storageManager);
+  // A saved choice that no longer fits this computer falls back to the automatic pick.
+  imageRuntime.setChosenModel(db.getSettings().imageModelId ?? null);
   runtime.mlx.setStorageManager?.(storageManager);
   modelManager.setUsageSource(storageManager);
   modelManager.setStorageManager(storageManager);

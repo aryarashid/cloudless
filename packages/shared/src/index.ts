@@ -161,20 +161,44 @@ export interface SpeechStatus {
   detail: string;
 }
 
+/**
+ * What a picture model file is to the image engine. `checkpoint` holds everything in one file;
+ * the others are the three parts of a newer model.
+ */
+export type ImageModelFileRole = "checkpoint" | "diffusion" | "text_encoder" | "vae";
+
+/** One pinned file of a picture model. */
+export interface ImageModelFile {
+  role: ImageModelFileRole;
+  hfRepo: string;
+  hfRevision: string;
+  /** Path of the file inside the repository. */
+  hfFile: string;
+  /** Name in the picture models folder. Unique across the catalog, so no two models share a file. */
+  localName: string;
+  sizeBytes: number;
+  sha256: string;
+  downloadUrl: string;
+  /** The licence of the work this file holds, when it is not the model's own. */
+  license?: ModelLicense;
+}
+
 export interface ImageModelDefinition {
   id: string;
   displayName: string;
   shortName: string;
   tagline: string;
+  /** Smallest computer memory this model runs well on, with the chat model put away. */
   minRamGB: number;
+  /** All files together. */
   sizeBytes: number;
-  hfRepo: string;
-  hfFile: string;
-  hfRevision?: string;
-  sha256?: string;
-  downloadUrl: string;
+  files: ImageModelFile[];
   steps: number;
   cfgScale: number;
+  /** sd-cli sampling method. Absent means the engine's own choice for older models (`euler_a`). */
+  sampler?: "euler" | "euler_a";
+  /** Flow shift for models that need one set by hand. */
+  flowShift?: number;
   defaultWidth: number;
   defaultHeight: number;
   /** The publisher's licence for the model. Every catalog model has one; a test checks it. */
@@ -193,6 +217,8 @@ export interface ImageModelState {
   error: string | null;
   localPath: string | null;
   lastUsedAt?: number | null;
+  /** This computer has the memory the model needs, so Settings can offer it. */
+  fitsThisComputer?: boolean;
 }
 
 export interface GeneratedImage {
@@ -930,6 +956,8 @@ export interface AppSettings {
    * Only a privileged session can change it.
    */
   hiddenConnectionIds?: string[];
+  /** The picture model the person chose in Settings. Absent or null: Cloudless picks one for this computer. */
+  imageModelId?: string | null;
 }
 
 export type ServerEvent =
