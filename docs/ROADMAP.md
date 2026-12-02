@@ -78,7 +78,10 @@ These need the v2.3 run record first.
 ## Deliberately not planned
 
 - A terminal, file tree or git panel by default. They work against "minimal technical knowledge".
-- MCP servers and tool marketplaces. Every external tool costs context a small model does not have.
+- Tool marketplaces, and a form for adding MCP servers by hand. Every external tool costs context a
+  small model does not have. Cloudless does use the connections (MCP servers) other AI apps on the
+  computer already set up: local programs only, tools only. A connection's tools join a turn only
+  when the turn picks it, under a fixed share of the context window, and the first use asks once.
 - Model-driven skill merging, micro-compaction and context-pressure warnings from Hermes. They cost
   many model calls, break the prompt cache, or make small models give up early.
 - Worktrees and multi-agent workflows from T3. One local inference slot runs one task at a time.
