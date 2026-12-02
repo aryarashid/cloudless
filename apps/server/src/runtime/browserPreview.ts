@@ -63,9 +63,15 @@ export async function savePanelScreenshot(dir: string, kind: "preview" | "device
     })));
     dated.sort((a, b) => a.time === b.time ? b.name.localeCompare(a.name) : a.time > b.time ? -1 : 1);
     const filename = path.join(dir, id + ".png");
+    // Captures are told apart by time, and a file system may stamp several writes with the same
+    // time. Each capture is stamped at least a millisecond after the newest one already here.
+    const stamp = new Date(Math.max(Date.now(), Math.ceil(Number(dated[0]?.time ?? 0n) / 1e6) + 1));
     const file = await open(filename, "wx", 0o600);
     try {
-      try { await file.writeFile(png); } finally { await file.close(); }
+      try {
+        await file.writeFile(png);
+        await file.utimes(stamp, stamp).catch(() => {});
+      } finally { await file.close(); }
       await Promise.all(dated.slice(23).map(e => unlink(path.join(dir, e.name))));
     } catch (error) {
       await unlink(filename);
