@@ -967,6 +967,12 @@ pre code {
   line-height: 1.4;
 }
 
+.table-note {
+  margin-top: 12px;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
 /* Each bar is drawn to scale against the largest set, 27.80 GiB, and split by model. */
 .bar {
   display: flex;

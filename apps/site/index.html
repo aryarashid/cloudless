@@ -87,7 +87,7 @@
     <section class="hero" aria-labelledby="hero-title">
       <div class="wrap hero-copy">
         <h1 id="hero-title">AI that runs on your own computer</h1>
-        <p class="hero-sub">A free desktop app for macOS, Windows, and Linux. It picks <span class="nowrap">open-weight</span> models to fit your hardware, with no account and no telemetry.</p>
+        <p class="hero-sub">A free desktop app for macOS, Windows, and Linux. It picks <span class="nowrap">open-weight</span> models to fit your computer, with no account and no telemetry.</p>
         <div class="actions">
           <a class="btn btn--primary" id="download" data-download href="https://github.com/aryarashid/cloudless/releases/latest">
             <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-download"/></svg>
@@ -200,9 +200,9 @@
             <h2 id="projects-title">Link a folder and it works on your code</h2>
           </div>
           <div class="split-body">
-            <p class="lead">A chat with a linked folder is a project. Cloudless can list and search the files, read part of a file, change exact lines, write a file, and run a command. The Changes tab shows every edit.</p>
+            <p class="lead">A chat with a linked folder is a project. Cloudless can list and search the files, read part of a file, change exact lines, write a file, and run a command. In a folder that uses Git, the Changes tab lists what changed.</p>
             <ul class="facts">
-              <li>A command can run for up to 10 minutes. Cloudless says how it ended: Finished, Failed, Timed out, or Stopped.</li>
+              <li>A command can run for up to 10 minutes. Cloudless says how it ended, for example Finished, Failed, Timed out or Stopped.</li>
               <li>Undo these changes reverses a turn's file changes, during the current session.</li>
               <li>Work stops when the window closes. Open the app again and Continue restarts the turn from its record.</li>
             </ul>
@@ -215,9 +215,9 @@
       <div class="wrap side">
         <div class="side-copy">
           <h2 id="approvals-title">See the change before it happens</h2>
-          <p class="lead">Before Cloudless changes a file, a card shows the exact lines and waits for you. Before it runs a command, the card shows the whole command. Cards do not time out.</p>
+          <p class="lead">Before Cloudless changes a file, a card shows the exact lines and waits for you. Before it runs anything but a simple <span class="nowrap">read-only</span> command, a card shows the whole command and waits. Cards do not time out.</p>
           <ul class="facts">
-            <li>On macOS and Linux a plain <code>ls</code>, <code>cat</code>, <code>head</code>, <code>tail</code>, <code>wc</code>, <code>grep</code>, or <code>pwd</code> inside the folder runs without asking. On Windows every command asks.</li>
+            <li>On Mac and Linux, nine <span class="nowrap">read-only</span> commands, such as <code>ls</code>, <code>cat</code> and <code>grep</code>, run without asking when they stay inside the folder. On Windows every command asks.</li>
             <li>Always allow in this folder remembers one exact command for one folder.</li>
             <li>Some commands never run, even with approval: <code>sudo</code>, <code>rm -rf /</code>, <code>mkfs</code>, <code>dd if=</code>, <code>shutdown</code>, <code>reboot</code>, <code>halt</code>, and <code>diskutil erase</code>.</li>
           </ul>
@@ -264,7 +264,7 @@
           <div class="split-body">
             <p class="lead">Cloudless keeps two short lists: how you like things done, and notes about your projects and work. When it saves something, the chat says so and puts Undo beside it.</p>
             <ul class="facts">
-              <li><span class="nowrap">Settings &gt; Memory</span> shows both lists. Remember between chats turns memory off.</li>
+              <li><span class="nowrap">Settings &gt; Memory</span> shows both lists. Turn off Remember between chats to stop it.</li>
               <li>In a chat with a linked folder, an attachment, or web content, saving a memory asks first.</li>
             </ul>
           </div>
@@ -294,7 +294,7 @@
           </div>
           <div>
             <dt>Pictures</dt>
-            <dd>Ask for a picture and Cloudless makes it on your machine. The first request downloads the engine and about 5 to 7 GB of model files. It does not work on Intel Macs.</dd>
+            <dd>Ask for a picture and Cloudless makes it on your computer. The first request downloads the engine and about 5 to 7 GB of model files. It does not work on Intel Macs.</dd>
           </div>
           <div>
             <dt>Dictation</dt>
@@ -319,7 +319,7 @@
             <h2 id="models-title">Three models, picked for your computer</h2>
           </div>
           <div class="split-body">
-            <p class="lead">The first launch reads your memory, graphics hardware, and free disk space. It then downloads up to three of the 21 models in the catalog: Fast, Balanced, and Smart. Chat opens when the first one is ready.</p>
+            <p class="lead">The first launch reads your memory, graphics chip, and free disk space. It then downloads up to three of the 21 models in the catalog: Fast, Balanced, and Smart. Chat opens when the first one is ready.</p>
             <p>With the picker on Auto, plain pattern rules send each message to one of the three, with no extra model call. A model you pick by hand is always used.</p>
           </div>
         </div>
@@ -366,6 +366,7 @@
             </tr>
           </tbody>
         </table>
+        <p class="table-note">Sizes are in GiB. Totals leave out vision files and optional MLX copies.</p>
 
         <div class="split split--notes">
           <div class="split-head">
@@ -373,9 +374,7 @@
           </div>
           <div class="split-body">
             <ul class="facts">
-              <li>A 4 GB machine gets one model, Qwen 3.5 Mini, a 0.50 GiB download. A 6 GB machine gets two.</li>
-              <li>Download totals leave out vision files and optional MLX copies.</li>
-              <li>From 45 GB of memory, the Balanced and Smart models in the set do not read photos. Add one that does in <span class="nowrap">Settings &gt; Models</span>.</li>
+              <li>A 4 GB computer gets one model and a 6 GB computer two. The 24 GB and 45 GB sets need about 80 GiB of free disk under the Automatic storage limit. With less, you get the 14 GB set.</li>
               <li>Every newly downloaded GGUF weight is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash; Apple MLX weights are pinned to immutable <span class="nowrap">40-character</span> commits.</li>
             </ul>
 
@@ -417,7 +416,7 @@
                   </tbody>
                 </table>
               </div>
-              <p class="aside">Every model is a <span class="nowrap">4-bit</span> GGUF file. Needs is the least memory a model runs on. The models have their own licences, set by their makers.</p>
+              <p class="aside">Every model is a <span class="nowrap">4-bit</span> GGUF file. Needs is the least memory a model runs on. From 45 GB of memory, the Balanced and Smart models in the set do not read photos. Add one that does in <span class="nowrap">Settings &gt; Models</span>. The models have their own licenses, set by their makers.</p>
             </details>
           </div>
         </div>
@@ -482,7 +481,7 @@
         </div>
 
         <table class="table table--stack table--leaves">
-          <caption class="sr-only">Every request Cloudless makes to another computer</caption>
+          <caption class="sr-only">Requests Cloudless's own code makes to another computer</caption>
           <thead>
             <tr>
               <th scope="col">What</th>
@@ -531,11 +530,11 @@
 
         <div class="split split--notes">
           <div class="split-head">
-            <p class="takeaway">With Web search &amp; page reader off and your models downloaded, the only request left is the update check.</p>
+            <p class="takeaway">With Web search &amp; page reader off and your models and their <span class="nowrap">first-use</span> files downloaded, the update check is the only request left in Cloudless's own code.</p>
           </div>
           <div class="split-body">
             <ul class="facts">
-              <li>Prompts, chats, files, and pictures are processed on your machine. The exception is text the model itself puts into a search query or a page address.</li>
+              <li>Prompts, chats, files, and pictures are processed on your computer. The exception is text the model itself puts into a search query or a page address.</li>
               <li>DuckDuckGo and the sites Cloudless reads see your IP address, as with any browser.</li>
             </ul>
           </div>
@@ -640,7 +639,6 @@
           </div>
           <div class="band-ground">
             <h2 id="band-title">Download Cloudless</h2>
-            <p>Free and open source under the MIT licence. No account.</p>
             <div class="actions">
               <a class="btn btn--primary" data-download href="https://github.com/aryarashid/cloudless/releases/latest">
                 <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-download"/></svg>
@@ -673,7 +671,7 @@
         <ul>
           <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
           <li><a href="https://github.com/aryarashid/cloudless/releases">All releases</a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">Licence</a></li>
+          <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License</a></li>
         </ul>
       </nav>
     </div>
