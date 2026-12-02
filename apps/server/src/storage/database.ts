@@ -31,6 +31,7 @@ const defaultSettings: StoredSettings = {
   storageBudgetGB: 0,
   autoCleanupEnabled: true,
   inferenceEngine: "auto",
+  imageModelId: null,
   foundWorkflowsEnabled: true,
   hiddenWorkflowIds: [],
   connectionsEnabled: true,
@@ -161,6 +162,7 @@ function normalizeSettings(settings?: Partial<AppSettings>): StoredSettings {
   const workflowFolders = uniqueStrings(storedFolders, isAbsolute).slice(0, MAX_WORKFLOW_FOLDERS);
   return {
     ...defaultSettings, ...rest, inferenceEngine, dismissedModelIds: Array.isArray(ids) ? [...ids] : [],
+    imageModelId: typeof settings?.imageModelId === "string" && settings.imageModelId ? settings.imageModelId : null,
     foundWorkflowsEnabled: settings?.foundWorkflowsEnabled !== false,
     hiddenWorkflowIds: uniqueStrings(settings?.hiddenWorkflowIds, isWorkflowId).slice(0, MAX_HIDDEN_WORKFLOW_IDS),
     connectionsEnabled: settings?.connectionsEnabled !== false,

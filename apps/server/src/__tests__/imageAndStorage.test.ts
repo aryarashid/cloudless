@@ -155,20 +155,21 @@ describe("verifySafetensorsHeader", () => {
 
 describe("ImageRuntime", () => {
   it("lists the catalog with exact sizes and pinned HF commits + SHA-256 digests", () => {
-    expect(IMAGE_MODEL_CATALOG.map((m) => [m.id, m.sizeBytes])).toEqual([
-      ["sd-turbo", 5214561328],
-      ["sdxl-turbo", 6938081905],
-    ]);
+    const sizes = new Map(IMAGE_MODEL_CATALOG.map((m) => [m.id, m.sizeBytes]));
+    expect(sizes.get("sd-turbo")).toBe(5214561328);
+    expect(sizes.get("sdxl-turbo")).toBe(6938081905);
     for (const model of IMAGE_MODEL_CATALOG) {
-      expect(model.hfRevision).toMatch(/^[a-f0-9]{40}$/);
-      expect(model.sha256).toMatch(/^[a-f0-9]{64}$/);
-      expect(model.downloadUrl).toContain(`/resolve/${model.hfRevision}/`);
+      for (const file of model.files) {
+        expect(file.hfRevision).toMatch(/^[a-f0-9]{40}$/);
+        expect(file.sha256).toMatch(/^[a-f0-9]{64}$/);
+        expect(file.downloadUrl).toContain(`/resolve/${file.hfRevision}/`);
+      }
     }
   });
 
-  it("recommends Clear Studio with 14 GB+ and room, Swift otherwise", async () => {
+  it("recommends the newer studio with 16 GB+ and room, Swift otherwise", async () => {
     const paths = await tempPaths();
-    expect(new ImageRuntime(paths, hardware(16)).getRecommendedModel().id).toBe("sdxl-turbo");
+    expect(new ImageRuntime(paths, hardware(16)).getRecommendedModel().id).toBe("z-image-turbo");
     expect(new ImageRuntime(paths, hardware(8)).getRecommendedModel().id).toBe("sd-turbo");
     expect(new ImageRuntime(paths, hardware(32, 10)).getRecommendedModel().id).toBe("sd-turbo");
   });
@@ -756,7 +757,7 @@ describe("StorageManager", () => {
     storage.setSettingsProvider(() => ({ budgetGB: 15, autoCleanupEnabled: false }));
     const runtime = new ImageRuntime(paths, hardware(16, 500), { storageManager: storage });
     const model = IMAGE_MODEL_CATALOG[0]!; // sd-turbo (~4.86 GiB)
-    const partPath = join(paths.imageModelsDir, `${model.hfFile}.part`);
+    const partPath = join(paths.imageModelsDir, `${model.files[0]!.localName}.part`);
 
     // Seed a 3 GiB sparse partial file with a valid safetensors header (>2 byte header length + '{') so initialize() retains it.
     const { open } = await import("node:fs/promises");

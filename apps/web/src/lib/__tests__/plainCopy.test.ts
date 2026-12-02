@@ -182,6 +182,25 @@ it("lists picture models with their licence as a link and the line the licence a
   expect(page).not.toMatch(JARGON);
 });
 
+it("offers the automatic picture model first and only the ones that fit this computer", () => {
+  const studio = (id: string, displayName: string, fits: boolean, recommended = false) =>
+    ({
+      ...SWIFT,
+      definition: { ...SWIFT.definition, id, displayName, tagline: "Lifelike photos and clear lettering" },
+      status: "not_installed",
+      recommended,
+      fitsThisComputer: fits,
+    }) as unknown as ImageModelState;
+  const page = models(ENGINE, [SWIFT, studio("z-image-turbo", "Z-Image Studio", true, true), studio("qwen-image-plus", "Qwen Image Studio Plus", false)]);
+  expect(page).toContain("Automatic");
+  expect(page).toContain("Cloudless uses Z-Image Studio, the best fit for this computer");
+  expect(page).not.toContain("Qwen Image Studio Plus");
+  expect(page).toContain("need more memory than this computer has");
+  expect(page.match(/role="radio"/g)).toHaveLength(3);
+  const words = page.replace(/<[^>]*>/g, " ");
+  expect(words).not.toMatch(/\bQ\d|quant|safetensors|--[a-z]|diffusion|text encoder|\bvae\b/i);
+});
+
 it("says where the work runs in the sidebar, without naming engines", () => {
   const info = (patch: Partial<AccelerationInfo>) => ({ ...patch }) as AccelerationInfo;
   expect(footerLine(null)).toBe("Running on this computer");

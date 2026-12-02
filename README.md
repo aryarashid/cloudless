@@ -23,7 +23,7 @@ A notebook never asked for your email address. Your AI should feel just as perso
 
 - **Invisible prompt routing.** No manual thinking toggles or model guesswork. Leave the picker on **Auto** and Cloudless routes quick questions to Fast, writing and charts to Balanced, and hard math or debugging to Smart with step-by-step reasoning enabled automatically.
 - **Interactive charts inside chat.** Ask for a chart or data comparison and Cloudless renders a clean, interactive chart right in the thread with hover tooltips, a Data table view, SVG export, and fullscreen expand.
-- **On-demand local image generation.** Ask Cloudless to draw or generate an image (or click **Image**) and it automatically provisions `stable-diffusion.cpp` plus a checkpoint sized for your RAM (`sd-turbo` or `sdxl-turbo`). It works on Apple Silicon Macs and on x86_64 Windows and Linux, and is not available on Intel Macs.
+- **On-demand local image generation.** Ask Cloudless to draw or generate an image (or click **Image**) and it automatically provisions `stable-diffusion.cpp` plus a picture model sized for your computer: Z-Image Turbo on Apple Silicon Macs with 16 GB or more, SD-Turbo everywhere else. A model you already have keeps making pictures while a newer one downloads. Settings > Models lets you pick another model that fits, such as FLUX.2 Klein, ERNIE-Image or Qwen-Image. It works on Apple Silicon Macs and on x86_64 Windows and Linux, and is not available on Intel Macs.
 - **Morphing coding workbench.** Stay in a clean chat by default. When you write code or link a local folder, a **Workbench** drawer opens beside the conversation with multi-file **Code**, live **Preview**, **Changes** (revision or `git diff`), and safe folder browsing with Apply and Undo.
 - **Smart acceleration.** Uses **Apple MLX** on Apple Silicon when installed, with automatic fallback to the bundled native **Apple Metal `llama-server`** (Flash Attention enabled). On Windows and Linux, detects **CUDA**, **ROCm**, or **Vulkan** builds automatically.
 - **Self-cleaning storage.** Tracks disk usage across models, images, and cache, cleans stale downloads and orphaned files, lets you remove older model files in one click, and respects your storage budget.
@@ -90,6 +90,6 @@ pnpm dist:mac                                 # Build an Apple Silicon .dmg
 
 MIT License. Built on a distilled open-source [pingdotgg/t3code](https://github.com/pingdotgg/t3code) foundation (original license preserved in [LICENSE.t3code](LICENSE.t3code)).
 
-Models keep their publishers' licences. Most are Apache 2.0 or MIT. The two picture models come under the Stability AI Community License, which has a revenue limit for commercial use. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists every model and engine with its licence, and the app shows each model's licence in Settings.
+Models keep their publishers' licences. Most are Apache 2.0 or MIT. The two Stability picture models (SD-Turbo and SDXL-Turbo) come under the Stability AI Community License, which has a revenue limit for commercial use. The newer picture models and their parts are Apache 2.0. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists every model and engine with its licence, and the app shows each model's licence in Settings.
 
 Powered by Stability AI.

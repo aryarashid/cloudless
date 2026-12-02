@@ -50,6 +50,29 @@ notice to travel with the model. NVIDIA's copy is in
 | --- | --- | --- | --- |
 | SD-Turbo (Swift Studio) | Stability AI | Stability AI Community License | https://huggingface.co/stabilityai/sd-turbo/blob/b261bac6fd2cf515557d5d0707481eafa0485ec2/LICENSE.md |
 | SDXL-Turbo (Clear Studio) | Stability AI | Stability AI Community License | https://huggingface.co/stabilityai/sdxl-turbo/blob/71153311d3dbb46851df1931d3ca6e939de83304/LICENSE.md |
+| Z-Image-Turbo (Z-Image Studio and Z-Image Studio Plus) | Alibaba Tongyi-MAI | Apache 2.0 | https://github.com/Tongyi-MAI/Z-Image/blob/26f23eda626ffadda020b04ff79488e1d72004cd/LICENSE |
+| FLUX.2 [klein] 4B (FLUX.2 Klein Studio) | Black Forest Labs | Apache 2.0 | https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/e7b7dc27f91deacad38e78976d1f2b499d76a294/LICENSE.md |
+| ERNIE-Image-Turbo (ERNIE Image Studio) | Baidu | Apache 2.0 | https://huggingface.co/baidu/ERNIE-Image-Turbo/blob/bc68c81e2a1730a394d5fc9fae70713dee940140/LICENSE |
+| Qwen-Image-2512 (Qwen Image Studio and Qwen Image Studio Plus) | Alibaba Qwen | Apache 2.0 | https://github.com/QwenLM/Qwen-Image/blob/6b5e1f5cec987d404be5ac6657db3b9aacb56a89/LICENSE |
+
+The newer picture models come in parts: the model itself, a text model that
+reads the prompt, and an autoencoder that turns the result into pixels. Each
+part is a separate work with its own licence.
+
+| Part | Used by | Publisher | Licence | Stated at |
+| --- | --- | --- | --- | --- |
+| Qwen3-4B-Instruct-2507 | Z-Image Studio, Z-Image Studio Plus | Alibaba Qwen | Apache 2.0 | https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/blob/cdbee75f17c01a7cc42f958dc650907174af0554/LICENSE |
+| FLUX.1 autoencoder | Z-Image Studio, Z-Image Studio Plus | Black Forest Labs | Apache 2.0 | https://github.com/black-forest-labs/flux/blob/802fb4713906133fcbd0d8dc5351620ca4773036/README.md |
+| Qwen3-4B | FLUX.2 Klein Studio | Alibaba Qwen | Apache 2.0 | https://huggingface.co/Qwen/Qwen3-4B/blob/1cfa9a7208912126459214e8b04321603b3df60c/LICENSE |
+| FLUX.2 autoencoder | FLUX.2 Klein Studio, ERNIE Image Studio | Black Forest Labs | Apache 2.0 | https://github.com/black-forest-labs/flux2/blob/50fe5162777813d869182b139e83b10743caef15/README.md |
+| Ministral 3 3B Instruct 2512 | ERNIE Image Studio | Mistral AI | Apache 2.0 | https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512/blob/d07744a1b69c36ce86636d90ac03c7ca710d40d4/README.md |
+| Qwen2.5-VL-7B-Instruct | Qwen Image Studio, Qwen Image Studio Plus | Alibaba Qwen | Apache 2.0 | https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/blob/cc594898137f460bfe9f0759e9844b3ce807cfb5/README.md |
+| Qwen-Image autoencoder | Qwen Image Studio, Qwen Image Studio Plus | Alibaba Qwen | Apache 2.0 | https://huggingface.co/Qwen/Qwen-Image/blob/75e0b4be04f60ec59a75f475837eced720f823b6/LICENSE |
+
+Black Forest Labs states the FLUX.1 and FLUX.2 autoencoders under Apache 2.0
+apart from the models they came with. Cloudless downloads these parts as GGUF
+files re-packed by `leejet` and `unsloth`, and as single files split out by
+`Comfy-Org`. A re-pack carries the licence of the work it was made from.
 
 This Stability AI Model is licensed under the Stability AI Community License, Copyright © Stability AI Ltd. All Rights Reserved
 

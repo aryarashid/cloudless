@@ -26,6 +26,11 @@ if [ "$1" = "--help" ]; then
   echo "  --cfg-scale <float>       guidance"
   echo "  -s, --seed                RNG seed (default: 42)"
   echo "  --sampling-method         one of [euler, euler_a, heun]"
+  if [ -n "$FAKE_SD_NEW" ]; then
+    echo "  --diffusion-model <string>"
+    echo "  --vae <string>"
+    echo "  --llm <string>"
+  fi
   exit 0
 fi
 out=""; prev=""
@@ -92,13 +97,14 @@ beforeEach(async () => {
   process.env.CLOUDLESS_SD_CLI_PATH = script;
   process.env.FAKE_SD_DIR = fakeDir;
   delete process.env.FAKE_SD_MODE;
+  delete process.env.FAKE_SD_NEW;
 
   // A sparse "installed" model: valid header, exact catalog size.
   const swift = IMAGE_MODEL_CATALOG.find((model) => model.id === "sd-turbo")!;
   const header = Buffer.from('{"__metadata__":{}}');
   const length = Buffer.alloc(8);
   length.writeBigUInt64LE(BigInt(header.length));
-  const modelPath = join(paths.imageModelsDir, swift.hfFile);
+  const modelPath = join(paths.imageModelsDir, swift.files[0]!.localName);
   await writeFile(modelPath, Buffer.concat([length, header]));
   await truncate(modelPath, swift.sizeBytes);
 });
@@ -332,6 +338,87 @@ describe("ImageRuntime.generateImage", () => {
     const runtime = new ImageRuntime(paths, hardware(32), { llamaRuntime: llama as unknown as ILlamaRuntime });
     await runtime.generateImage({ prompt: "a fox", modelId: "sd-turbo" });
     expect(llama.stops).toBe(0);
+  });
+
+  it("keeps a chat model loaded only when both fit, counting one still loading", async () => {
+    const chat = (active: string | null, loading: string | null = null) =>
+      Object.assign(new FakeLlama(), { getActiveModelId: () => active, getLoadingModelId: () => loading });
+    for (const [llama, stops] of [
+      [chat("qwen3.5-2b"), 0],
+      [chat(null, "qwen3.5-2b"), 0],
+      [chat("a-model-this-runtime-cannot-size"), 1],
+      [chat(null, "a-model-this-runtime-cannot-size"), 1],
+    ] as const) {
+      const runtime = new ImageRuntime(paths, hardware(32), { llamaRuntime: llama as unknown as ILlamaRuntime });
+      await runtime.generateImage({ prompt: "a fox", modelId: "sd-turbo" });
+      expect(llama.stops).toBe(stops);
+    }
+  });
+
+  it("falls back to an installed model when the automatic pick cannot be fetched or run", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("gone", { status: 404 })));
+    // The stand-in engine is too old for the newer models.
+    const old = new ImageRuntime(paths, hardware(16));
+    expect(old.getActiveModel().id).toBe("z-image-turbo");
+    expect(await old.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
+
+    // A new enough engine, but the download fails. The picture does not wait to find that out.
+    process.env.FAKE_SD_NEW = "1";
+    const runtime = new ImageRuntime(paths, hardware(16), { storageManager: fakeStorage().storage });
+    expect(await runtime.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
+    await waitFor(async () => runtime.getModel("z-image-turbo")?.status === "error");
+
+    // An older engine gets the single-file model, even when a newer model it cannot run is installed.
+    await rm(join(paths.imageModelsDir, IMAGE_MODEL_CATALOG[0]!.files[0]!.localName));
+    for (const file of IMAGE_MODEL_CATALOG.find((model) => model.id === "flux2-klein")!.files) {
+      const target = join(paths.imageModelsDir, file.localName);
+      const header = Buffer.alloc(16);
+      if (file.localName.endsWith(".gguf")) {
+        header.write("GGUF", 0, "ascii");
+        header.writeUInt32LE(3, 4);
+      } else {
+        header.writeBigUInt64LE(4n, 0);
+        header.write("{}  ", 8, "utf8");
+      }
+      await writeFile(target, header);
+      await truncate(target, file.sizeBytes);
+    }
+    delete process.env.FAKE_SD_NEW;
+    const bare = new ImageRuntime(paths, hardware(16), { storageManager: fakeStorage().storage });
+    await bare.initialize();
+    expect(bare.getModel("flux2-klein")?.status).toBe("installed");
+    const ensure = vi.spyOn(bare, "ensureImageModel").mockResolvedValue(join(paths.imageModelsDir, "sd_turbo.safetensors"));
+    expect(await bare.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
+    expect(ensure).toHaveBeenCalledWith("sd-turbo", expect.any(Function), undefined);
+    process.env.FAKE_SD_NEW = "1";
+
+    // A model the owner chose is not swapped for another, even one that is installed.
+    expect(runtime.setChosenModel("z-image-turbo")).toBe(true);
+    await expect(runtime.generateImage({ prompt: "a fox" })).rejects.toThrow(/404/);
+  });
+
+  it("makes the picture with a model already here while the newer pick downloads behind it", async () => {
+    process.env.FAKE_SD_NEW = "1";
+    const runtime = new ImageRuntime(paths, hardware(16), { storageManager: fakeStorage().storage });
+    // A download that never ends: the picture must not wait for it.
+    const ensure = vi.spyOn(runtime, "ensureImageModel").mockReturnValue(new Promise<string>(() => undefined));
+    expect(runtime.getActiveModel().id).toBe("z-image-turbo");
+    expect(await runtime.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
+    expect(ensure).toHaveBeenCalledTimes(1);
+    expect(ensure).toHaveBeenCalledWith("z-image-turbo");
+
+    // A model the owner chose waits for its own download. Nothing stands in for it.
+    ensure.mockRejectedValue(new Error("offline"));
+    expect(runtime.setChosenModel("z-image-turbo")).toBe(true);
+    await expect(runtime.generateImage({ prompt: "a fox" })).rejects.toThrow(/offline/);
+  });
+
+  it("starts no download behind a picture when the engine here cannot run the newer pick", async () => {
+    // The stand-in engine is too old for the newer models.
+    const runtime = new ImageRuntime(paths, hardware(16), { storageManager: fakeStorage().storage });
+    const ensure = vi.spyOn(runtime, "ensureImageModel");
+    expect(await runtime.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
+    expect(ensure).not.toHaveBeenCalled();
   });
 
   it("explains an out-of-memory failure and leaves no partial image", async () => {

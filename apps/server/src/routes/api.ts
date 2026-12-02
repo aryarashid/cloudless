@@ -3401,6 +3401,18 @@ export function createApiServer({
           selectedModel(id);
           patch.defaultModelId = id;
         }
+        // The picture model: null or "auto" leaves it to Cloudless, an id must exist and fit this computer.
+        if (body.imageModelId === null || body.imageModelId === "auto") patch.imageModelId = null;
+        else if (body.imageModelId !== undefined) {
+          const id = optionalString(body, "imageModelId")!;
+          if (!imageRuntime?.getModels().some((model) => model.definition.id === id)) {
+            throw new HttpError(400, "That picture model isn't available.");
+          }
+          if (imageRuntime.fitsThisComputer && !imageRuntime.fitsThisComputer(id)) {
+            throw new HttpError(400, "That picture model needs more memory than this computer has.");
+          }
+          patch.imageModelId = id;
+        }
         const prompt = optionalString(body, "systemPrompt");
         if (prompt !== undefined) patch.systemPrompt = prompt;
         const autoSetupCompleted = optionalBoolean(body, "autoSetupCompleted");
@@ -3485,6 +3497,7 @@ export function createApiServer({
         // engine requests leave the saved and live engine the same.
         const { inferenceEngine: enginePatch, ...rest } = patch;
         let updated = db.updateSettings(rest);
+        if (patch.imageModelId !== undefined) imageRuntime?.setChosenModel?.(patch.imageModelId);
         if (pickedFolders) workflowFolderMessage = pickedFolders.message;
         // Looked at again now, so the next message already has the new list. Switched off, the list is forgotten.
         if (patch.workflowFolders !== undefined || patch.foundWorkflowsEnabled !== undefined) await foundWorkflows?.fresh();

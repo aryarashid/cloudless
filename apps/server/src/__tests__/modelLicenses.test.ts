@@ -15,23 +15,36 @@ const flat = (text: string) => text.replace(/\s+/g, " ");
 
 describe("model licences", () => {
   const everyModel = [...MODEL_CATALOG, ...IMAGE_MODEL_CATALOG];
+  /** Text encoders and autoencoders are separate works with their own licences. */
+  const pictureParts = IMAGE_MODEL_CATALOG.flatMap((model) =>
+    model.files.filter((file) => file.license).map((file) => ({ id: `${model.id}/${file.role}`, license: file.license })),
+  );
+  const everyLicensed = [...everyModel, ...pictureParts];
 
   it("gives every chat and picture model a licence name and an https link", () => {
-    for (const model of everyModel) {
+    for (const model of everyLicensed) {
       expect(model.license?.name, model.id).toMatch(/\S/);
       expect(model.license?.url, model.id).toMatch(/^https:\/\/[^\s<>"']+$/);
     }
   });
 
   it("links to the publisher's statement, not to a re-pack of the model", () => {
-    for (const model of MODEL_CATALOG) {
-      expect(model.license!.url, model.id).not.toMatch(/huggingface\.co\/(unsloth|bartowski|mlx-community)\//);
+    for (const model of [...MODEL_CATALOG, ...IMAGE_MODEL_CATALOG.filter((m) => m.files[0]!.role !== "checkpoint"), ...pictureParts]) {
+      expect(model.license!.url, model.id).not.toMatch(/huggingface\.co\/(unsloth|bartowski|mlx-community|leejet|Comfy-Org)\//);
+    }
+  });
+
+  it("names a licence for each part a newer picture model needs besides its own weights", () => {
+    for (const model of IMAGE_MODEL_CATALOG) {
+      for (const file of model.files) {
+        if (file.role === "text_encoder" || file.role === "vae") expect(file.license, `${model.id}/${file.role}`).toBeDefined();
+      }
     }
   });
 
   it("lists every licence name and link in the notices file", async () => {
     const notices = flat(await read("THIRD_PARTY_NOTICES.md"));
-    for (const model of everyModel) {
+    for (const model of everyLicensed) {
       const { name, url } = model.license!;
       expect(notices, `${model.id}: ${name}`).toContain(name);
       // The Qwen 3.5 family shares one row that links to the publisher's page.
@@ -45,12 +58,12 @@ describe("model licences", () => {
     expect(notices).toContain(
       "This Stability AI Model is licensed under the Stability AI Community License, Copyright © Stability AI Ltd. All Rights Reserved",
     );
-    const stability = IMAGE_MODEL_CATALOG.filter((model) => model.hfRepo.startsWith("stabilityai/"));
+    const stability = IMAGE_MODEL_CATALOG.filter((model) => model.files[0]!.hfRepo.startsWith("stabilityai/"));
     expect(stability.length).toBeGreaterThan(0);
     for (const model of stability) {
       expect(model.license?.notice, model.id).toBe("Powered by Stability AI");
       // The link names the same revision the download is pinned to.
-      expect(model.license!.url, model.id).toContain(`/${model.hfRepo}/blob/${model.hfRevision}/`);
+      expect(model.license!.url, model.id).toContain(`/${model.files[0]!.hfRepo}/blob/${model.files[0]!.hfRevision}/`);
     }
     for (const file of ["README.md", "apps/site/index.html", "THIRD_PARTY_NOTICES.md"]) {
       expect(flat(await read(file)), file).toContain("Powered by Stability AI");
@@ -70,7 +83,7 @@ describe("model licences", () => {
 describe("model taglines", () => {
   it("says what a model is good for in plain words, with no sizes or architecture terms", () => {
     const jargon = /\bMoE\b|parameter|transformer|mamba|agentic|open-weight|\bdense\b|\bsparse\b|\b\d+(\.\d+)?\s?(B|GB|K)\b/i;
-    for (const model of MODEL_CATALOG) {
+    for (const model of [...MODEL_CATALOG, ...IMAGE_MODEL_CATALOG]) {
       expect(model.tagline, model.id).not.toMatch(jargon);
       expect(model.tagline.length, model.id).toBeLessThanOrEqual(64);
     }

@@ -23,7 +23,10 @@ import type {
   GeneratedImage,
   HardwareProfile,
   ImageModelDefinition,
+  ImageModelFile,
+  ImageModelFileRole,
   ImageModelState,
+  ModelLicense,
 } from "@cloudless/shared";
 import { formatBytes } from "@cloudless/shared";
 import type {
@@ -34,6 +37,7 @@ import type {
   IStorageManager,
 } from "../engineTypes.js";
 import { getFreeDiskBytes, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
+import { MODEL_CATALOG } from "../models/catalog.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -80,6 +84,8 @@ const DISK_SAFETY_BYTES = 512 * 1024 ** 2;
 const LOG_ROTATE_BYTES = 5 * 1024 ** 2;
 /** RAM below this: unload the chat model before generating so the two never compete. */
 const SHARED_RAM_LIMIT_GB = 24;
+/** Room a loaded chat model takes beyond its file: its context and working memory. */
+const CHAT_MODEL_OVERHEAD_GB = 2;
 const IMAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 /* ------------------------------------------------------------------------ */
@@ -87,8 +93,8 @@ const IMAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 /* ------------------------------------------------------------------------ */
 
 /**
- * Both picture models come under the Stability AI Community License (the `LICENSE.md` in each
- * repository at the pinned revision, checked 2026-12-02). It asks for a copy of the agreement,
+ * Both Stability picture models come under the Stability AI Community License (the `LICENSE.md` in
+ * each repository at the pinned revision, checked 2026-12-02). It asks for a copy of the agreement,
  * a notice file and a visible "Powered by Stability AI"; `THIRD_PARTY_NOTICES.md` and
  * `licenses/` carry the first two and the app shows the third.
  */
@@ -99,47 +105,395 @@ const STABILITY_COMMUNITY_LICENSE = (repo: string, revision: string) =>
     notice: "Powered by Stability AI",
   });
 
-/** Single-file public checkpoints (UNet + VAE + text encoders in one file). Sizes verified live. */
+/**
+ * Apache 2.0 statements, each at the publisher's own repository and pinned to a commit
+ * (checked 2026-12-02). The GGUF and ComfyUI re-packs Cloudless downloads carry the licence of
+ * the work they were made from.
+ */
+const APACHE = (url: string) => Object.freeze({ name: "Apache 2.0", url });
+const LICENSES = {
+  zImage: APACHE("https://github.com/Tongyi-MAI/Z-Image/blob/26f23eda626ffadda020b04ff79488e1d72004cd/LICENSE"),
+  flux2Klein: APACHE(
+    "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/e7b7dc27f91deacad38e78976d1f2b499d76a294/LICENSE.md",
+  ),
+  ernieImage: APACHE("https://huggingface.co/baidu/ERNIE-Image-Turbo/blob/bc68c81e2a1730a394d5fc9fae70713dee940140/LICENSE"),
+  qwenImage: APACHE("https://github.com/QwenLM/Qwen-Image/blob/6b5e1f5cec987d404be5ac6657db3b9aacb56a89/LICENSE"),
+  qwen3Instruct2507: APACHE(
+    "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507/blob/cdbee75f17c01a7cc42f958dc650907174af0554/LICENSE",
+  ),
+  qwen3: APACHE("https://huggingface.co/Qwen/Qwen3-4B/blob/1cfa9a7208912126459214e8b04321603b3df60c/LICENSE"),
+  ministral3: APACHE(
+    "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512/blob/d07744a1b69c36ce86636d90ac03c7ca710d40d4/README.md",
+  ),
+  qwen25Vl: APACHE(
+    "https://huggingface.co/Qwen/Qwen2.5-VL-7B-Instruct/blob/cc594898137f460bfe9f0759e9844b3ce807cfb5/README.md",
+  ),
+  /** Black Forest Labs: "The weights of the autoencoder are also released under apache-2.0". */
+  flux1Autoencoder: APACHE(
+    "https://github.com/black-forest-labs/flux/blob/802fb4713906133fcbd0d8dc5351620ca4773036/README.md",
+  ),
+  /** Black Forest Labs: "The autoencoder is released under Apache 2.0". */
+  flux2Autoencoder: APACHE(
+    "https://github.com/black-forest-labs/flux2/blob/50fe5162777813d869182b139e83b10743caef15/README.md",
+  ),
+  qwenImageVae: APACHE("https://huggingface.co/Qwen/Qwen-Image/blob/75e0b4be04f60ec59a75f475837eced720f823b6/LICENSE"),
+};
+
+function hfFile(
+  role: ImageModelFileRole,
+  hfRepo: string,
+  hfRevision: string,
+  file: string,
+  localName: string,
+  sizeBytes: number,
+  sha256: string,
+  license?: ModelLicense,
+): ImageModelFile {
+  return Object.freeze({
+    role,
+    hfRepo,
+    hfRevision,
+    hfFile: file,
+    localName,
+    sizeBytes,
+    sha256,
+    downloadUrl: `https://huggingface.co/${hfRepo}/resolve/${hfRevision}/${file}`,
+    ...(license ? { license } : {}),
+  });
+}
+
+/** Freezes a catalog entry and sets its total size from its files. */
+function pictureModel(definition: Omit<ImageModelDefinition, "sizeBytes">): ImageModelDefinition {
+  const files = Object.freeze([...definition.files]) as ImageModelFile[];
+  return Object.freeze({ ...definition, files, sizeBytes: files.reduce((sum, file) => sum + file.sizeBytes, 0) });
+}
+
+/** The Z-Image text encoder and autoencoder, stored under each Z-Image model's own name. */
+const zImageParts = (id: string) => [
+  hfFile(
+    "text_encoder",
+    "unsloth/Qwen3-4B-Instruct-2507-GGUF",
+    "a06e946bb6b655725eafa393f4a9745d460374c9",
+    "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    `${id}--Qwen3-4B-Instruct-2507-Q4_K_M.gguf`,
+    2_497_281_120,
+    "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+    LICENSES.qwen3Instruct2507,
+  ),
+  hfFile(
+    "vae",
+    "Comfy-Org/z_image_turbo",
+    "6fc90a3b1b653e935a0d175e260736de25b84df5",
+    "split_files/vae/ae.safetensors",
+    `${id}--ae.safetensors`,
+    335_304_388,
+    "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38",
+    LICENSES.flux1Autoencoder,
+  ),
+];
+
+/** The Qwen-Image text encoder and autoencoder, stored under each Qwen-Image model's own name. */
+const qwenImageParts = (id: string) => [
+  hfFile(
+    "text_encoder",
+    "unsloth/Qwen2.5-VL-7B-Instruct-GGUF",
+    "68bb8bc4b7df5289c143aaec0ab477a7d4051aab",
+    "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf",
+    `${id}--Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf`,
+    4_683_072_384,
+    "d16776dcd9a28d42758c2958ed3a752aabf20a305252cd64ff2be72b4a78c503",
+    LICENSES.qwen25Vl,
+  ),
+  hfFile(
+    "vae",
+    "Comfy-Org/Qwen-Image_ComfyUI",
+    "1f12b17be14c89b026c51a91d67c32f84bb047bc",
+    "split_files/vae/qwen_image_vae.safetensors",
+    `${id}--qwen_image_vae.safetensors`,
+    253_806_246,
+    "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f",
+    LICENSES.qwenImageVae,
+  ),
+];
+
+/**
+ * Every picture model Cloudless can download. The two Stability models are single files; the
+ * newer ones are a diffusion model, a text encoder and an autoencoder. Sizes and SHA-256 digests
+ * were checked against the downloaded files, and each newer model made a picture on the pinned
+ * stable-diffusion.cpp build with the arguments {@link buildSdArgs} gives it.
+ */
 export const IMAGE_MODEL_CATALOG: readonly ImageModelDefinition[] = Object.freeze([
-  Object.freeze({
+  pictureModel({
     id: "sd-turbo",
     license: STABILITY_COMMUNITY_LICENSE("stabilityai/sd-turbo", "b261bac6fd2cf515557d5d0707481eafa0485ec2"),
     displayName: "Swift Studio",
     shortName: "Swift",
     tagline: "Fast local illustrations & concepts",
     minRamGB: 8,
-    sizeBytes: 5_214_561_328,
-    hfRepo: "stabilityai/sd-turbo",
-    hfFile: "sd_turbo.safetensors",
-    hfRevision: "b261bac6fd2cf515557d5d0707481eafa0485ec2",
-    sha256: "3f067a1b943cf162f2b8f8588f6cf5824bd5b4c7d1d88d87164b9ca123616549",
-    downloadUrl:
-      "https://huggingface.co/stabilityai/sd-turbo/resolve/b261bac6fd2cf515557d5d0707481eafa0485ec2/sd_turbo.safetensors",
+    files: [
+      hfFile(
+        "checkpoint",
+        "stabilityai/sd-turbo",
+        "b261bac6fd2cf515557d5d0707481eafa0485ec2",
+        "sd_turbo.safetensors",
+        "sd_turbo.safetensors",
+        5_214_561_328,
+        "3f067a1b943cf162f2b8f8588f6cf5824bd5b4c7d1d88d87164b9ca123616549",
+      ),
+    ],
     steps: 4,
     cfgScale: 1.0,
     defaultWidth: 512,
     defaultHeight: 512,
   }),
-  Object.freeze({
+  pictureModel({
     id: "sdxl-turbo",
     license: STABILITY_COMMUNITY_LICENSE("stabilityai/sdxl-turbo", "71153311d3dbb46851df1931d3ca6e939de83304"),
     displayName: "Clear Studio",
     shortName: "Clear",
     tagline: "Crisp, detailed local images in seconds",
     minRamGB: 14,
-    sizeBytes: 6_938_081_905,
-    hfRepo: "stabilityai/sdxl-turbo",
-    hfFile: "sd_xl_turbo_1.0_fp16.safetensors",
-    hfRevision: "71153311d3dbb46851df1931d3ca6e939de83304",
-    sha256: "e869ac7d6942cb327d68d5ed83a40447aadf20e0c3358d98b2cc9e270db0da26",
-    downloadUrl:
-      "https://huggingface.co/stabilityai/sdxl-turbo/resolve/71153311d3dbb46851df1931d3ca6e939de83304/sd_xl_turbo_1.0_fp16.safetensors",
+    files: [
+      hfFile(
+        "checkpoint",
+        "stabilityai/sdxl-turbo",
+        "71153311d3dbb46851df1931d3ca6e939de83304",
+        "sd_xl_turbo_1.0_fp16.safetensors",
+        "sd_xl_turbo_1.0_fp16.safetensors",
+        6_938_081_905,
+        "e869ac7d6942cb327d68d5ed83a40447aadf20e0c3358d98b2cc9e270db0da26",
+      ),
+    ],
     steps: 4,
     cfgScale: 1.0,
     defaultWidth: 768,
     defaultHeight: 768,
   }),
+  pictureModel({
+    id: "z-image-turbo",
+    license: LICENSES.zImage,
+    displayName: "Z-Image Studio",
+    shortName: "Z-Image",
+    tagline: "Lifelike photos and clear lettering",
+    minRamGB: 16,
+    files: [
+      hfFile(
+        "diffusion",
+        "leejet/Z-Image-Turbo-GGUF",
+        "c61c0e422dc8b541b7548cf33a4ef8302b0f8085",
+        "z_image_turbo-Q4_K.gguf",
+        "z-image-turbo--z_image_turbo-Q4_K.gguf",
+        3_864_250_304,
+        "14b375ab4f226bc5378f68f37e899ef3c2242b8541e61e2bc1aff40976086fbd",
+      ),
+      ...zImageParts("z-image-turbo"),
+    ],
+    steps: 8,
+    cfgScale: 1.0,
+    sampler: "euler",
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+  }),
+  pictureModel({
+    id: "z-image-turbo-plus",
+    license: LICENSES.zImage,
+    displayName: "Z-Image Studio Plus",
+    shortName: "Z-Image Plus",
+    tagline: "Lifelike photos with finer detail",
+    minRamGB: 24,
+    files: [
+      hfFile(
+        "diffusion",
+        "leejet/Z-Image-Turbo-GGUF",
+        "c61c0e422dc8b541b7548cf33a4ef8302b0f8085",
+        "z_image_turbo-Q8_0.gguf",
+        "z-image-turbo-plus--z_image_turbo-Q8_0.gguf",
+        6_577_440_704,
+        "df1c5baa86d1398c979495a6072dbcee79444fdb884a2445582ba0769c44e9a1",
+      ),
+      ...zImageParts("z-image-turbo-plus"),
+    ],
+    steps: 8,
+    cfgScale: 1.0,
+    sampler: "euler",
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+  }),
+  pictureModel({
+    id: "flux2-klein",
+    license: LICENSES.flux2Klein,
+    displayName: "FLUX.2 Klein Studio",
+    shortName: "Klein",
+    tagline: "Quick, clean pictures in a few steps",
+    minRamGB: 16,
+    files: [
+      hfFile(
+        "diffusion",
+        "leejet/FLUX.2-klein-4B-GGUF",
+        "3b1f5a9dc3abb32238b053aeb3d823c30afdacbd",
+        "flux-2-klein-4b-Q8_0.gguf",
+        "flux2-klein--flux-2-klein-4b-Q8_0.gguf",
+        4_300_629_440,
+        "0bba6951258ec8f92d51114a8fa13e66828297bfff58a738f52729b3ef66fa28",
+      ),
+      hfFile(
+        "text_encoder",
+        "unsloth/Qwen3-4B-GGUF",
+        "22c9fc8a8c7700b76a1789366280a6a5a1ad1120",
+        "Qwen3-4B-Q4_K_M.gguf",
+        "flux2-klein--Qwen3-4B-Q4_K_M.gguf",
+        2_497_281_312,
+        "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a",
+        LICENSES.qwen3,
+      ),
+      hfFile(
+        "vae",
+        "Comfy-Org/flux2-klein-4B",
+        "5b3abca5c0dc1ecd4eaf3340868d09063fc1c965",
+        "split_files/vae/flux2-vae.safetensors",
+        "flux2-klein--flux2-vae.safetensors",
+        336_211_292,
+        "868fe7b343cc8f3a19dbcfcafbc3d5f888802be3f89bd81b65b3621a066ce8f3",
+        LICENSES.flux2Autoencoder,
+      ),
+    ],
+    steps: 4,
+    cfgScale: 1.0,
+    sampler: "euler",
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+  }),
+  pictureModel({
+    id: "ernie-image-turbo",
+    license: LICENSES.ernieImage,
+    displayName: "ERNIE Image Studio",
+    shortName: "ERNIE Image",
+    tagline: "Posters and scenes with words in them",
+    minRamGB: 24,
+    files: [
+      hfFile(
+        "diffusion",
+        "unsloth/ERNIE-Image-Turbo-GGUF",
+        "a38270280633a5d318a9f51c18ef95eefb07c423",
+        "ernie-image-turbo-Q8_0.gguf",
+        "ernie-image-turbo--ernie-image-turbo-Q8_0.gguf",
+        8_694_907_584,
+        "c90af9c9a2cf6f7d0404c3fb17e84391c59b240362284f702168f8d71cfeba5d",
+      ),
+      hfFile(
+        "text_encoder",
+        "unsloth/Ministral-3-3B-Instruct-2512-GGUF",
+        "7564922f37fa5bbb62b87f09a55c12f1f91d7a6a",
+        "Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+        "ernie-image-turbo--Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
+        2_146_497_824,
+        "fd46fc371ff0509bfa8657ac956b7de8534d7d9baaa4947975c0648c3aa397f4",
+        LICENSES.ministral3,
+      ),
+      hfFile(
+        "vae",
+        "Comfy-Org/ERNIE-Image",
+        "50509a88bc4fb9e89583a98605f4c81dc221eb8c",
+        "vae/flux2-vae.safetensors",
+        "ernie-image-turbo--flux2-vae.safetensors",
+        336_213_556,
+        "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5",
+        LICENSES.flux2Autoencoder,
+      ),
+    ],
+    steps: 8,
+    cfgScale: 1.0,
+    sampler: "euler",
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+  }),
+  pictureModel({
+    id: "qwen-image",
+    license: LICENSES.qwenImage,
+    displayName: "Qwen Image Studio",
+    shortName: "Qwen Image",
+    tagline: "Rich scenes and long lettering, takes longer",
+    minRamGB: 32,
+    files: [
+      hfFile(
+        "diffusion",
+        "unsloth/Qwen-Image-2512-GGUF",
+        "899597deea5b6e8593a021684b4571e06b59ebea",
+        "qwen-image-2512-Q4_K_M.gguf",
+        "qwen-image--qwen-image-2512-Q4_K_M.gguf",
+        13_299_575_328,
+        "134aa66a4cb27b46e7528486a37d87736a03e48cea6ba88e5de2068543ec6bcc",
+      ),
+      ...qwenImageParts("qwen-image"),
+    ],
+    steps: 20,
+    cfgScale: 2.5,
+    sampler: "euler",
+    flowShift: 3,
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+  }),
+  pictureModel({
+    id: "qwen-image-plus",
+    license: LICENSES.qwenImage,
+    displayName: "Qwen Image Studio Plus",
+    shortName: "Qwen Image Plus",
+    tagline: "Rich scenes and long lettering, finest detail",
+    minRamGB: 48,
+    files: [
+      hfFile(
+        "diffusion",
+        "unsloth/Qwen-Image-2512-GGUF",
+        "899597deea5b6e8593a021684b4571e06b59ebea",
+        "qwen-image-2512-Q8_0.gguf",
+        "qwen-image-plus--qwen-image-2512-Q8_0.gguf",
+        22_354_590_240,
+        "be8144b3c6983dec6c6c3fe8c383d41ce92ed0bf40f288ebb8fd403d02cdab76",
+      ),
+      ...qwenImageParts("qwen-image-plus"),
+    ],
+    steps: 20,
+    cfgScale: 2.5,
+    sampler: "euler",
+    flowShift: 3,
+    defaultWidth: 1024,
+    defaultHeight: 1024,
+  }),
 ]);
+
+/**
+ * The models Cloudless picks by itself, best first. It takes the first one this computer has the
+ * memory for and the disk room to download. Swift Studio is the floor. The others are there to
+ * choose in Settings.
+ *
+ * The newer ones are picked on Apple silicon only. There the graphics chip shares the computer's
+ * memory, so that one number says what fits. A separate graphics card has its own, smaller memory,
+ * which this pick does not know, so those computers keep Swift Studio unless the owner chooses.
+ */
+const AUTO_PICK_ORDER = ["z-image-turbo-plus", "z-image-turbo", "sd-turbo"] as const;
+/** Room left on the disk after a picture model download. */
+const PICK_DISK_HEADROOM_BYTES = 8 * GB;
+
+/**
+ * The model to use when nobody chose one. `bytesPresent` holds each model's own bytes already on
+ * disk, which count as room for that model only, so the pick does not flip once its download
+ * finishes. Exported for tests.
+ */
+export function recommendImageModel(
+  catalog: readonly ImageModelDefinition[],
+  hardware: Pick<HardwareProfile, "totalMemoryGB" | "freeDiskBytes" | "isAppleSilicon">,
+  bytesPresent: ReadonlyMap<string, number> = new Map(),
+  installedIds: ReadonlySet<string> = new Set(),
+): ImageModelDefinition {
+  for (const id of AUTO_PICK_ORDER) {
+    const model = catalog.find((entry) => entry.id === id);
+    if (!model || hardware.totalMemoryGB < model.minRamGB) continue;
+    if (!hardware.isAppleSilicon && !model.files.some((file) => file.role === "checkpoint")) continue;
+    const room = hardware.freeDiskBytes + (bytesPresent.get(id) ?? 0);
+    if (installedIds.has(id) || room >= model.sizeBytes + PICK_DISK_HEADROOM_BYTES) return model;
+  }
+  return catalog.find((entry) => entry.id === "sd-turbo") ?? catalog[0]!;
+}
 
 /* ------------------------------------------------------------------------ */
 /* Intent detection                                                         */
@@ -361,6 +715,37 @@ async function looksLikeSafetensorsPrefix(filePath: string): Promise<boolean> {
   return headerLength > 2n && headerLength < BigInt(MAX_SAFETENSORS_HEADER) && head.bytes[8] === 0x7b;
 }
 
+const GGUF_MAGIC = Buffer.from("GGUF", "ascii");
+
+/** True for a file that starts like a GGUF model: the magic, then a version this engine reads. */
+export async function verifyGgufHeader(filePath: string): Promise<boolean> {
+  const head = await readHead(filePath, 8);
+  if (!head || head.size < 32 || head.bytes.length < 8) return false;
+  if (!head.bytes.subarray(0, 4).equals(GGUF_MAGIC)) return false;
+  const version = head.bytes.readUInt32LE(4);
+  return version >= 2 && version <= 3;
+}
+
+/** Looser check for a `.part` file, which may hold only the first few bytes. */
+async function looksLikeGgufPrefix(filePath: string): Promise<boolean> {
+  const head = await readHead(filePath, 4);
+  if (!head) return false;
+  if (head.bytes.length < 4) return GGUF_MAGIC.subarray(0, head.bytes.length).equals(head.bytes);
+  return head.bytes.equals(GGUF_MAGIC);
+}
+
+const isGguf = (name: string) => /\.gguf$/i.test(name);
+
+/** The format check that fits a complete model file. */
+function verifyModelFile(filePath: string, name: string): Promise<boolean> {
+  return isGguf(name) ? verifyGgufHeader(filePath) : verifySafetensorsHeader(filePath);
+}
+
+/** The format check that fits a partial download of a model file. */
+function looksLikeModelPrefix(filePath: string, name: string): Promise<boolean> {
+  return isGguf(name) ? looksLikeGgufPrefix(filePath) : looksLikeSafetensorsPrefix(filePath);
+}
+
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 async function isPng(filePath: string): Promise<boolean> {
@@ -422,6 +807,17 @@ function parseContentRange(header: string | null): { start: number | null; total
 
 class FatalDownloadError extends Error {}
 
+/** The model could not be downloaded, or this engine cannot run it. Nothing was generated. */
+class ModelUnavailableError extends Error {
+  constructor(
+    readonly original: unknown,
+    /** The engine lacks what the model needs, so only a single-file model can run on it. */
+    readonly engineTooOld = false,
+  ) {
+    super(original instanceof Error ? original.message : String(original));
+  }
+}
+
 /** Waits for shared work, but lets this caller go as soon as its own signal aborts. */
 function waitUnlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return work;
@@ -479,15 +875,18 @@ function lastLines(text: string, count = 3): string {
 /* sd-cli discovery                                                         */
 /* ------------------------------------------------------------------------ */
 
-interface SdFeatures {
+export interface SdFeatures {
   samplingMethod: boolean;
   eulerA: boolean;
   seed: boolean;
   stepsFlag: string;
+  /** Takes a model in parts: `--diffusion-model`, `--llm` and `--vae`. */
+  diffusionModel: boolean;
+  llm: boolean;
 }
 
 /** Runs `--help` once. Null when the binary is not stable-diffusion.cpp or cannot start. */
-async function probeSdBinary(binary: string): Promise<SdFeatures | null> {
+export async function probeSdBinary(binary: string): Promise<SdFeatures | null> {
   let text = "";
   try {
     const { stdout, stderr } = await execFileAsync(binary, ["--help"], {
@@ -512,6 +911,8 @@ async function probeSdBinary(binary: string): Promise<SdFeatures | null> {
     eulerA: /euler_a/.test(text),
     seed: has("--seed") || has("-s"),
     stepsFlag: has("--steps") ? "--steps" : has("--sample-steps") ? "--sample-steps" : "--steps",
+    diffusionModel: has("--diffusion-model") && has("--vae"),
+    llm: has("--llm"),
   };
 }
 
@@ -692,6 +1093,7 @@ interface ActiveGeneration {
  * - `sd_runtime_update` `{ ready, path, progress }`
  */
 export class ImageRuntime extends EventEmitter implements IImageRuntime {
+  private readonly catalog: readonly ImageModelDefinition[];
   private readonly states = new Map<string, ImageModelState>();
   private readonly downloads = new Map<string, ActiveDownload>();
   private readonly generations = new Set<ActiveGeneration>();
@@ -714,16 +1116,19 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
   private emitTimer: NodeJS.Timeout | null = null;
   private exitHookInstalled = false;
   private logStream: WriteStream | null = null;
+  /** The model chosen in Settings. Null: the automatic pick. */
+  private chosenModelId: string | null = null;
 
   constructor(
     private readonly paths: CloudlessPaths,
     private readonly hardware: HardwareProfile,
-    deps?: { llamaRuntime?: ILlamaRuntime; storageManager?: IStorageManager },
+    deps?: { llamaRuntime?: ILlamaRuntime; storageManager?: IStorageManager; catalog?: readonly ImageModelDefinition[] },
   ) {
     super();
+    this.catalog = deps?.catalog ?? IMAGE_MODEL_CATALOG;
     this.llamaRuntime = deps?.llamaRuntime ?? null;
     this.storageManager = deps?.storageManager ?? null;
-    for (const definition of IMAGE_MODEL_CATALOG) {
+    for (const definition of this.catalog) {
       this.states.set(definition.id, {
         definition,
         recommended: false,
@@ -738,7 +1143,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         lastUsedAt: null,
       });
     }
-    this.markRecommended(0);
+    this.markRecommended();
   }
 
   /** StorageManager also takes this runtime, so one side is wired after construction. */
@@ -746,12 +1151,37 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     this.storageManager = storageManager;
   }
 
-  private finalPath(definition: ImageModelDefinition): string {
-    return path.join(this.paths.imageModelsDir, definition.hfFile);
+  private filePath(file: ImageModelFile): string {
+    return path.join(this.paths.imageModelsDir, file.localName);
   }
 
-  private partPath(definition: ImageModelDefinition): string {
-    return `${this.finalPath(definition)}.part`;
+  private partPath(file: ImageModelFile): string {
+    return `${this.filePath(file)}.part`;
+  }
+
+  /** The file that stands for the model on disk: its checkpoint or its diffusion model. */
+  private mainFile(definition: ImageModelDefinition): ImageModelFile {
+    return definition.files.find((file) => file.role === "checkpoint" || file.role === "diffusion") ?? definition.files[0]!;
+  }
+
+  /** A complete file: the pinned size and a header that fits its format. */
+  private async fileInPlace(file: ImageModelFile): Promise<boolean> {
+    const finalPath = this.filePath(file);
+    return (await fileSize(finalPath)) === file.sizeBytes && (await verifyModelFile(finalPath, file.localName));
+  }
+
+  /** Bytes of the model already on disk: complete files plus partial downloads. */
+  private async bytesPresent(definition: ImageModelDefinition): Promise<number> {
+    let bytes = 0;
+    for (const file of definition.files) {
+      bytes += (await this.fileInPlace(file)) ? file.sizeBytes : Math.min(await fileSize(this.partPath(file)), file.sizeBytes);
+    }
+    return bytes;
+  }
+
+  /** Bytes the model still has to download, across all its files. */
+  private async remainingBytes(definition: ImageModelDefinition): Promise<number> {
+    return Math.max(0, definition.sizeBytes - (await this.bytesPresent(definition)));
   }
 
   /* ------------------------------- models -------------------------------- */
@@ -773,80 +1203,108 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       entries = [];
     }
     const present = new Set(entries);
-    let bytesOnDisk = 0;
     for (const state of this.states.values()) {
       const { definition } = state;
       if (this.downloads.has(definition.id)) {
-        bytesOnDisk += state.downloadedBytes;
         continue;
       }
-      const finalPath = this.finalPath(definition);
-      const partPath = this.partPath(definition);
-      const finalBytes = present.has(definition.hfFile) ? await fileSize(finalPath) : 0;
-      let partBytes = present.has(`${definition.hfFile}.part`) ? await fileSize(partPath) : 0;
-
-      if (finalBytes === definition.sizeBytes && (await verifySafetensorsHeader(finalPath))) {
-        bytesOnDisk += finalBytes;
+      let modelBytes = 0;
+      let complete = true;
+      for (const file of definition.files) {
+        const finalPath = this.filePath(file);
+        const partPath = this.partPath(file);
+        const finalBytes = present.has(file.localName) ? await fileSize(finalPath) : 0;
+        let partBytes = present.has(`${file.localName}.part`) ? await fileSize(partPath) : 0;
+        if (finalBytes === file.sizeBytes && (await verifyModelFile(finalPath, file.localName))) {
+          modelBytes += finalBytes;
+          continue;
+        }
+        complete = false;
+        if (finalBytes > 0) await rm(finalPath, { force: true });
+        if (partBytes > 0 && (partBytes > file.sizeBytes || !(await looksLikeModelPrefix(partPath, file.localName)))) {
+          await rm(partPath, { force: true });
+          partBytes = 0;
+        }
+        modelBytes += partBytes;
+      }
+      if (complete) {
         Object.assign(state, {
           status: "installed",
-          downloadedBytes: finalBytes,
-          totalBytes: finalBytes,
+          downloadedBytes: definition.sizeBytes,
+          totalBytes: definition.sizeBytes,
           progress: 1,
           speedBytesPerSec: 0,
           etaSeconds: null,
           error: null,
-          localPath: finalPath,
+          localPath: this.filePath(this.mainFile(definition)),
         } satisfies Partial<ImageModelState>);
         continue;
       }
-      if (finalBytes > 0) await rm(finalPath, { force: true });
-      if (partBytes > 0 && (partBytes > definition.sizeBytes || !(await looksLikeSafetensorsPrefix(partPath)))) {
-        await rm(partPath, { force: true });
-        partBytes = 0;
-      }
-      bytesOnDisk += partBytes;
       Object.assign(state, {
         status: "not_installed",
-        downloadedBytes: partBytes,
+        downloadedBytes: modelBytes,
         totalBytes: definition.sizeBytes,
-        progress: partialProgress(partBytes, definition.sizeBytes),
+        progress: partialProgress(modelBytes, definition.sizeBytes),
         speedBytesPerSec: 0,
         etaSeconds: null,
         error: null,
         localPath: null,
       } satisfies Partial<ImageModelState>);
     }
-    this.markRecommended(bytesOnDisk);
+    this.markRecommended();
     this.initialized = true;
     this.emitModels(true);
   }
 
-  private markRecommended(bytesOnDisk: number): void {
-    const pick = this.pickRecommended(bytesOnDisk);
+  private markRecommended(): void {
+    const pick = this.pickRecommended();
     for (const state of this.states.values()) state.recommended = state.definition.id === pick.id;
   }
 
-  private pickRecommended(bytesOnDisk: number): ImageModelDefinition {
-    const [swift, clear] = [this.definition("sd-turbo"), this.definition("sdxl-turbo")];
-    const clearState = this.states.get(clear.id);
-    if (this.hardware.totalMemoryGB >= clear.minRamGB) {
-      if (clearState?.status === "installed") return clear;
-      // Count what's already on disk as available, so the pick doesn't flip after a download.
-      const effectiveFree = this.hardware.freeDiskBytes + bytesOnDisk;
-      if (effectiveFree >= clear.sizeBytes + 8 * GB) return clear;
-    }
-    return swift;
+  private pickRecommended(): ImageModelDefinition {
+    const installed = new Set(
+      [...this.states.values()].filter((state) => state.status === "installed").map((state) => state.definition.id),
+    );
+    const bytesPresent = new Map([...this.states.values()].map((state) => [state.definition.id, state.downloadedBytes]));
+    return recommendImageModel(this.catalog, this.hardware, bytesPresent, installed);
   }
 
   private definition(modelId: string): ImageModelDefinition {
-    const found = IMAGE_MODEL_CATALOG.find((model) => model.id === modelId);
+    const found = this.catalog.find((model) => model.id === modelId);
     if (!found) throw new Error(`Unknown image model: ${modelId}`);
     return found;
   }
 
+  /** The model Cloudless picks for this computer when nobody chose one. */
   getRecommendedModel(): ImageModelDefinition {
     const recommended = [...this.states.values()].find((state) => state.recommended);
-    return recommended?.definition ?? this.pickRecommended(0);
+    return recommended?.definition ?? this.pickRecommended();
+  }
+
+  /** True when this computer has the memory the model needs. */
+  fitsThisComputer(modelId: string): boolean {
+    const definition = this.catalog.find((model) => model.id === modelId);
+    return !!definition && this.hardware.totalMemoryGB >= definition.minRamGB;
+  }
+
+  /**
+   * Uses the model chosen in Settings for pictures from now on; null goes back to the automatic
+   * pick. Returns false, and changes nothing, for a model that does not exist or does not fit.
+   */
+  setChosenModel(modelId: string | null): boolean {
+    if (modelId === null) {
+      this.chosenModelId = null;
+      return true;
+    }
+    if (!this.fitsThisComputer(modelId)) return false;
+    this.chosenModelId = modelId;
+    return true;
+  }
+
+  /** The model a picture uses when the request names none: the chosen one, else the automatic pick. */
+  getActiveModel(): ImageModelDefinition {
+    const chosen = this.chosenModelId ? this.catalog.find((model) => model.id === this.chosenModelId) : undefined;
+    return chosen ?? this.getRecommendedModel();
   }
 
   getModels(): ImageModelState[] {
@@ -860,7 +1318,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
 
   private snapshot(state: ImageModelState): ImageModelState {
     const lastUsedAt = this.storageManager?.getLastUsedAt(state.definition.id) ?? state.lastUsedAt ?? null;
-    return { ...state, lastUsedAt };
+    return { ...state, lastUsedAt, fitsThisComputer: this.fitsThisComputer(state.definition.id) };
   }
 
   /** Image ids whose PNG is being written right now. Storage hygiene must leave them alone. */
@@ -883,16 +1341,16 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
   }
 
   /**
-   * Resolves with the installed model path, downloading (or resuming from the
-   * `.part` file) first. Concurrent callers share one download. Aborting
-   * `signal` detaches this caller; the transfer stops (keeping the `.part`)
-   * once no caller is waiting.
+   * Resolves with the path of the model's main file once every file is in place, downloading
+   * (or resuming from `.part` files) first. Concurrent callers share one download. Aborting
+   * `signal` detaches this caller; the transfer stops (keeping the `.part` files) once no caller
+   * is waiting.
    */
   async ensureImageModel(modelId: string, onProgress?: ProgressFn, signal?: AbortSignal): Promise<string> {
     const state = this.states.get(modelId);
     if (!state) throw new Error(`Unknown image model: ${modelId}`);
     if (!this.initialized) await this.initialize();
-    if (state.status === "installed" && state.localPath && (await fileSize(state.localPath)) === state.definition.sizeBytes) {
+    if (state.status === "installed" && state.localPath && (await this.allFilesPresent(state.definition))) {
       return state.localPath;
     }
     if (signal?.aborted) throw abortError();
@@ -935,10 +1393,17 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     }
   }
 
+  /** Every file of the model is on disk at its pinned size. */
+  private async allFilesPresent(definition: ImageModelDefinition): Promise<boolean> {
+    for (const file of definition.files) {
+      if ((await fileSize(this.filePath(file))) !== file.sizeBytes) return false;
+    }
+    return true;
+  }
+
   private async runDownload(state: ImageModelState, download: ActiveDownload): Promise<string> {
     const { definition } = state;
     const { signal } = download.controller;
-    const partPath = this.partPath(definition);
     const report = (progress: number, detail: string) => {
       for (const listener of download.listeners) {
         try {
@@ -953,7 +1418,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     const reservationId = `image:${definition.id}`;
     try {
       await mkdir(this.paths.imageModelsDir, { recursive: true });
-      const remaining = Math.max(0, definition.sizeBytes - (await fileSize(partPath)));
+      const remaining = await this.remainingBytes(definition);
       if (this.storageManager) {
         const space = await this.storageManager.ensureSpaceForDownload(remaining, {
           protectedModelIds: new Set([definition.id]),
@@ -966,40 +1431,46 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         }
       }
 
-      let attempt = 0;
-      let lastPartBytes = await fileSize(partPath);
-      for (;;) {
-        if (signal.aborted) throw abortError("Download stopped");
-        try {
-          const finalPath = await this.downloadOnce(state, signal, report);
-          this.update(state, {
-            status: "installed",
-            localPath: finalPath,
-            downloadedBytes: definition.sizeBytes,
-            totalBytes: definition.sizeBytes,
-            progress: 1,
-            speedBytesPerSec: 0,
-            etaSeconds: null,
-            error: null,
-          });
-          report(1, `${definition.displayName} is ready`);
-          return finalPath;
-        } catch (error) {
-          if (signal.aborted || isAbortError(error)) throw abortError("Download stopped");
-          const partBytes = await fileSize(partPath);
-          if (partBytes > lastPartBytes) attempt = 0;
-          lastPartBytes = partBytes;
-          attempt += 1;
-          const diskFull = (error as { code?: string } | null)?.code === "ENOSPC";
-          if (error instanceof FatalDownloadError || diskFull || attempt > MAX_NETWORK_RETRIES) {
-            throw diskFull ? new FatalDownloadError("ENOSPC") : error;
+      for (const file of definition.files) {
+        if (await this.fileInPlace(file)) continue;
+        const partPath = this.partPath(file);
+        let attempt = 0;
+        let lastPartBytes = await fileSize(partPath);
+        for (;;) {
+          if (signal.aborted) throw abortError("Download stopped");
+          try {
+            await this.downloadOnce(state, file, signal, report);
+            break;
+          } catch (error) {
+            if (signal.aborted || isAbortError(error)) throw abortError("Download stopped");
+            const partBytes = await fileSize(partPath);
+            if (partBytes > lastPartBytes) attempt = 0;
+            lastPartBytes = partBytes;
+            attempt += 1;
+            const diskFull = (error as { code?: string } | null)?.code === "ENOSPC";
+            if (error instanceof FatalDownloadError || diskFull || attempt > MAX_NETWORK_RETRIES) {
+              throw diskFull ? new FatalDownloadError("ENOSPC") : error;
+            }
+            this.update(state, { speedBytesPerSec: 0, etaSeconds: null });
+            await waitMs(Math.min(1000 * 2 ** (attempt - 1), 15_000), signal).catch(() => undefined);
           }
-          this.update(state, { speedBytesPerSec: 0, etaSeconds: null });
-          await waitMs(Math.min(1000 * 2 ** (attempt - 1), 15_000), signal).catch(() => undefined);
         }
       }
+      const finalPath = this.filePath(this.mainFile(definition));
+      this.update(state, {
+        status: "installed",
+        localPath: finalPath,
+        downloadedBytes: definition.sizeBytes,
+        totalBytes: definition.sizeBytes,
+        progress: 1,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        error: null,
+      });
+      report(1, `${definition.displayName} is ready`);
+      return finalPath;
     } catch (error) {
-      const bytes = await fileSize(partPath);
+      const bytes = await this.bytesPresent(definition);
       if (isAbortError(error)) {
         this.update(state, {
           status: "not_installed",
@@ -1027,11 +1498,15 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     }
   }
 
-  /** One HTTP attempt with Range resume. Resolves with the installed path. */
-  private async downloadOnce(state: ImageModelState, signal: AbortSignal, report: ProgressFn): Promise<string> {
+  /** One HTTP attempt for one file, with Range resume. Resolves once the file is in place. */
+  private async downloadOnce(
+    state: ImageModelState,
+    file: ImageModelFile,
+    signal: AbortSignal,
+    report: ProgressFn,
+  ): Promise<void> {
     const { definition } = state;
-    const partPath = this.partPath(definition);
-    const finalPath = this.finalPath(definition);
+    const partPath = this.partPath(file);
     const attempt = new AbortController();
     const attemptSignal = AbortSignal.any([signal, attempt.signal]);
     let stallTimer: NodeJS.Timeout | undefined;
@@ -1039,41 +1514,45 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       clearTimeout(stallTimer);
       stallTimer = setTimeout(() => attempt.abort(), STALL_TIMEOUT_MS);
     };
+    // Bytes of the model's other files, so progress covers the whole model.
+    const otherBytes = (await this.bytesPresent(definition)) - Math.min(await fileSize(partPath), file.sizeBytes);
 
     let totalBytes: number;
     try {
-      const reserveFullForRestart = async () => {
+      const reserveForRestart = async () => {
         if (!this.storageManager) return;
-        const space = await this.storageManager.ensureSpaceForDownload(definition.sizeBytes, {
+        const needed = await this.remainingBytes(definition);
+        const space = await this.storageManager.ensureSpaceForDownload(needed, {
           protectedModelIds: new Set([definition.id]),
           reservationId: `image:${definition.id}`,
         });
         if (!space.ok) {
           throw new FatalDownloadError(
-            space.message ?? `Not enough disk space for ${definition.displayName} (${formatBytes(definition.sizeBytes)}).`,
+            space.message ?? `Not enough disk space for ${definition.displayName} (${formatBytes(needed)}).`,
           );
         }
       };
 
       armStall();
       let offset = await fileSize(partPath);
-      if (offset > definition.sizeBytes) {
+      if (offset > file.sizeBytes) {
         await rm(partPath, { force: true });
         offset = 0;
-        await reserveFullForRestart();
+        await reserveForRestart();
       }
-      if (offset === definition.sizeBytes) {
+      if (offset === file.sizeBytes) {
         clearTimeout(stallTimer);
-        return await this.finalize(state, partPath, finalPath, signal);
+        await this.finalize(state, file, otherBytes, signal);
+        return;
       }
       const headers: Record<string, string> = { "User-Agent": USER_AGENT };
       if (offset > 0) headers.Range = `bytes=${offset}-`;
-      const response = await fetch(definition.downloadUrl, { headers, redirect: "follow", signal: attemptSignal });
+      const response = await fetch(file.downloadUrl, { headers, redirect: "follow", signal: attemptSignal });
 
       if (response.status === 416) {
         await response.body?.cancel().catch(() => undefined);
         await rm(partPath, { force: true });
-        await reserveFullForRestart();
+        await reserveForRestart();
         throw new Error("Download restarted after a mismatch");
       }
       if (response.status !== 200 && response.status !== 206) {
@@ -1092,7 +1571,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         if (range.start !== null && range.start !== offset) {
           await response.body.cancel().catch(() => undefined);
           await rm(partPath, { force: true });
-          await reserveFullForRestart();
+          await reserveForRestart();
           throw new Error("Download restarted after a range mismatch");
         }
         totalBytes = range.total ?? offset + Number(response.headers.get("content-length") ?? 0);
@@ -1103,22 +1582,23 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         totalBytes = Number(response.headers.get("content-length") ?? 0);
         if (hadPartial) {
           try {
-            await reserveFullForRestart();
+            await reserveForRestart();
           } catch (error) {
             await response.body.cancel().catch(() => undefined);
             throw error;
           }
         }
       }
-      if (totalBytes !== definition.sizeBytes) {
+      if (totalBytes !== file.sizeBytes) {
         await response.body.cancel().catch(() => undefined);
         throw new FatalDownloadError(
           `The download server offered a file of an unexpected size (${formatBytes(totalBytes)}).`,
         );
       }
 
+      // This file and the ones after it must fit, not only this one.
       const freeBytes = await getFreeDiskBytes(this.paths.imageModelsDir);
-      const remaining = totalBytes - offset;
+      const remaining = await this.remainingBytes(definition);
       if (freeBytes > 0 && freeBytes < remaining + DISK_SAFETY_BYTES) {
         await response.body.cancel().catch(() => undefined);
         throw new FatalDownloadError(
@@ -1130,12 +1610,13 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       let windowStart = Date.now();
       let windowBytes = 0;
       let speed = 0;
-      const total = totalBytes;
+      const total = definition.sizeBytes;
+      const modelBytes = () => otherBytes + downloaded;
       this.update(state, {
         status: "downloading",
-        downloadedBytes: downloaded,
+        downloadedBytes: modelBytes(),
         totalBytes: total,
-        progress: partialProgress(downloaded, total),
+        progress: partialProgress(modelBytes(), total),
         error: null,
       });
       let lastReport = 0;
@@ -1151,22 +1632,22 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
             speed = speed === 0 ? instant : speed * 0.7 + instant * 0.3;
             windowStart = now;
             windowBytes = 0;
-            this.storageManager?.reserveDownloadBytes?.(`image:${definition.id}`, Math.max(0, total - downloaded));
+            this.storageManager?.reserveDownloadBytes?.(`image:${definition.id}`, Math.max(0, total - modelBytes()));
           }
-          const progress = partialProgress(downloaded, total);
+          const progress = partialProgress(modelBytes(), total);
           this.update(
             state,
             {
-              downloadedBytes: downloaded,
+              downloadedBytes: modelBytes(),
               progress,
               speedBytesPerSec: Math.round(speed),
-              etaSeconds: speed > 0 ? Math.max(0, Math.round((total - downloaded) / speed)) : null,
+              etaSeconds: speed > 0 ? Math.max(0, Math.round((total - modelBytes()) / speed)) : null,
             },
             true,
           );
           if (now - lastReport >= PROGRESS_THROTTLE_MS) {
             lastReport = now;
-            report(progress, `Downloading ${definition.displayName} (${formatBytes(downloaded)} of ${formatBytes(total)})`);
+            report(progress, `Downloading ${definition.displayName} (${formatBytes(modelBytes())} of ${formatBytes(total)})`);
           }
           callback(null, chunk);
         },
@@ -1189,31 +1670,31 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     if (written < totalBytes) {
       throw new Error(`Connection dropped at ${formatBytes(written)} of ${formatBytes(totalBytes)}`);
     }
-    return this.finalize(state, partPath, finalPath, signal);
+    await this.finalize(state, file, otherBytes, signal);
   }
 
-  private async finalize(
-    state: ImageModelState,
-    partPath: string,
-    finalPath: string,
-    signal: AbortSignal,
-  ): Promise<string> {
+  /** Checks a finished `.part` file's size, format and SHA-256, then moves it into place. */
+  private async finalize(state: ImageModelState, file: ImageModelFile, otherBytes: number, signal: AbortSignal): Promise<void> {
+    const partPath = this.partPath(file);
     const size = await fileSize(partPath);
-    this.update(state, { status: "verifying", downloadedBytes: size, progress: 1, speedBytesPerSec: 0, etaSeconds: null });
-    if (size !== state.definition.sizeBytes || !(await verifySafetensorsHeader(partPath))) {
+    this.update(state, {
+      status: "verifying",
+      downloadedBytes: otherBytes + size,
+      progress: partialProgress(otherBytes + size, state.definition.sizeBytes),
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+    });
+    if (size !== file.sizeBytes || !(await verifyModelFile(partPath, file.localName))) {
       await rm(partPath, { force: true });
       throw new FatalDownloadError("The downloaded file isn't a valid image model. Please try again.");
     }
-    if (state.definition.sha256) {
-      const actual = await sha256File(partPath, signal);
-      if (actual !== state.definition.sha256.toLowerCase()) {
-        await rm(partPath, { force: true });
-        throw new FatalDownloadError("The downloaded image model failed its integrity check (SHA-256 mismatch). Please try again.");
-      }
+    const actual = await sha256File(partPath, signal);
+    if (actual !== file.sha256.toLowerCase()) {
+      await rm(partPath, { force: true });
+      throw new FatalDownloadError("The downloaded image model failed its integrity check (SHA-256 mismatch). Please try again.");
     }
     if (signal.aborted) throw abortError("Download stopped");
-    await rename(partPath, finalPath);
-    return finalPath;
+    await rename(partPath, this.filePath(file));
   }
 
   async deleteModel(modelId: string): Promise<void> {
@@ -1227,8 +1708,10 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       await download.promise.catch(() => undefined);
     }
     const dir = path.resolve(this.paths.imageModelsDir) + path.sep;
-    for (const target of [this.finalPath(state.definition), this.partPath(state.definition)]) {
-      if (path.resolve(target).startsWith(dir)) await rm(target, { force: true });
+    for (const file of state.definition.files) {
+      for (const target of [this.filePath(file), this.partPath(file)]) {
+        if (path.resolve(target).startsWith(dir)) await rm(target, { force: true });
+      }
     }
     this.update(state, {
       status: "not_installed",
@@ -1484,13 +1967,29 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     return run;
   }
 
+  /** A model named in the request, else the one chosen in Settings, else the automatic pick. */
   private pickModelId(requested?: string): string {
     if (requested && this.states.has(requested)) return requested;
-    const recommended = this.getRecommendedModel();
-    if (this.states.get(recommended.id)?.status === "installed") return recommended.id;
-    // Prefer any installed model over a multi-gigabyte download.
-    const installed = [...this.states.values()].find((state) => state.status === "installed");
-    return installed?.definition.id ?? recommended.id;
+    return this.getActiveModel().id;
+  }
+
+  /**
+   * True when the loaded chat model and this picture model fit in memory together. Below
+   * SHARED_RAM_LIMIT_GB the chat model always makes room. A chat model this runtime cannot size
+   * counts as filling the computer.
+   */
+  private chatCanStayLoaded(definition: ImageModelDefinition): boolean {
+    if (this.hardware.totalMemoryGB < SHARED_RAM_LIMIT_GB) return false;
+    const runtime = this.llamaRuntime as Partial<Pick<ILlamaRuntime, "getActiveModelId" | "getLoadingModelId">> | null;
+    // A chat model still loading counts as loaded.
+    const chatId =
+      (typeof runtime?.getActiveModelId === "function" ? runtime.getActiveModelId() : null) ??
+      (typeof runtime?.getLoadingModelId === "function" ? runtime.getLoadingModelId() : null);
+    if (!chatId) return true;
+    const chat = MODEL_CATALOG.find((model) => model.id === chatId);
+    if (!chat) return false;
+    const chatGB = (chat.sizeBytes + (chat.mmproj?.sizeBytes ?? 0)) / GB + CHAT_MODEL_OVERHEAD_GB;
+    return chatGB + definition.minRamGB <= this.hardware.totalMemoryGB;
   }
 
   private async runGeneration(options: ImageGenerationOptions): Promise<GeneratedImage> {
@@ -1500,7 +1999,46 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     if (!prompt) throw new Error("Describe the image you'd like to create.");
     if (!this.initialized) await this.initialize();
 
-    const modelId = this.pickModelId(options.modelId);
+    const picked = this.pickModelId(options.modelId);
+    const automatic = picked !== options.modelId && picked !== this.chosenModelId;
+    // The automatic pick may still need a download of several gigabytes. A model already on this
+    // computer makes this picture now, and the pick is fetched behind it for the next one.
+    const ready = automatic && this.states.get(picked)?.status !== "installed" ? this.installedFallback(picked) : null;
+    const modelId = ready ?? picked;
+    try {
+      const picture = await this.generateOn(modelId, prompt, options);
+      if (ready) this.fetchForLater(picked);
+      return picture;
+    } catch (error) {
+      if (!(error instanceof ModelUnavailableError)) throw error;
+      // The automatic pick could not be fetched or run here. A model already on this computer
+      // still makes the picture, so an existing install keeps working offline.
+      // An engine found on this computer may be older than the one Cloudless installs. Then only a
+      // single-file model can run, so use one, even if it has to download first.
+      const fallback = !automatic || signal?.aborted
+        ? null
+        : error.engineTooOld
+          ? (this.installedFallback(modelId, true) ?? this.singleFileFallback())
+          : this.installedFallback(modelId);
+      if (!fallback) throw error.original;
+      return await this.generateOn(fallback, prompt, options);
+    }
+  }
+
+  /** Starts fetching a model with nobody waiting on it, when the engine here can run it. */
+  private fetchForLater(modelId: string): void {
+    const features = this.sdFeatures;
+    if (!features || this.downloads.has(modelId)) return;
+    try {
+      assertEngineSupports(this.definition(modelId), features);
+    } catch {
+      return;
+    }
+    // A failure shows in the model's state, and the next picture tries again from the partial files.
+    void this.ensureImageModel(modelId).catch(() => undefined);
+  }
+
+  private async generateOn(modelId: string, prompt: string, options: ImageGenerationOptions): Promise<GeneratedImage> {
     this.busyModelIds.set(modelId, (this.busyModelIds.get(modelId) ?? 0) + 1);
     try {
       return await this.generateWithModel(modelId, prompt, options);
@@ -1509,6 +2047,28 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       if (left > 0) this.busyModelIds.set(modelId, left);
       else this.busyModelIds.delete(modelId);
     }
+  }
+
+  /** True for a model stored as one checkpoint file, which any supported engine can run. */
+  private isSingleFile(id: string): boolean {
+    return this.catalog.find((model) => model.id === id)?.files.some((file) => file.role === "checkpoint") === true;
+  }
+
+  /** The best single-file model that fits this computer, installed or not. */
+  private singleFileFallback(): string | null {
+    const order = [...AUTO_PICK_ORDER, ...this.catalog.map((model) => model.id)];
+    return order.find((id) => this.isSingleFile(id) && this.fitsThisComputer(id)) ?? null;
+  }
+
+  /** The best installed model that fits this computer, other than `skip`. */
+  private installedFallback(skip: string, singleFileOnly = false): string | null {
+    const order = [...AUTO_PICK_ORDER, ...this.catalog.map((model) => model.id)];
+    for (const id of order) {
+      if (id === skip || this.states.get(id)?.status !== "installed" || !this.fitsThisComputer(id)) continue;
+      if (singleFileOnly && !this.isSingleFile(id)) continue;
+      return id;
+    }
+    return null;
   }
 
   private async generateWithModel(
@@ -1535,20 +2095,31 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     );
     const features = this.sdFeatures ?? (await probeSdBinary(binary));
     if (!features) throw new Error("The image engine couldn't start.");
+    // Before any download, so an old engine does not cost the owner gigabytes for nothing.
+    try {
+      assertEngineSupports(definition, features);
+    } catch (error) {
+      throw new ModelUnavailableError(error, true);
+    }
     if (signal?.aborted) throw abortError();
 
     let modelPath = this.states.get(modelId)?.status === "installed" ? this.states.get(modelId)?.localPath ?? null : null;
     if (!modelPath) {
       status("downloading_model", `Downloading ${modelName} (one time, ${formatBytes(definition.sizeBytes)})`, 0);
-      modelPath = await this.ensureImageModel(
-        modelId,
-        (progress, detail) => status("downloading_model", detail, progress),
-        signal,
-      );
+      try {
+        modelPath = await this.ensureImageModel(
+          modelId,
+          (progress, detail) => status("downloading_model", detail, progress),
+          signal,
+        );
+      } catch (error) {
+        if (isAbortError(error) || signal?.aborted) throw error;
+        throw new ModelUnavailableError(error);
+      }
     }
     if (signal?.aborted) throw abortError();
 
-    if (this.llamaRuntime && this.hardware.totalMemoryGB < SHARED_RAM_LIMIT_GB) {
+    if (this.llamaRuntime && !this.chatCanStayLoaded(definition)) {
       status("preparing_engine", "Making room in memory", 1);
       await this.llamaRuntime.stop().catch(() => undefined);
       if (signal?.aborted) throw abortError();
@@ -1561,18 +2132,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     await mkdir(this.paths.imagesDir, { recursive: true });
     if (signal?.aborted) throw abortError();
 
-    const args = [
-      "-m", modelPath,
-      "-p", prompt,
-      "-o", outputPath,
-      "-W", String(width),
-      "-H", String(height),
-      features.stepsFlag, String(definition.steps),
-      "--cfg-scale", String(definition.cfgScale),
-    ];
-    if (features.samplingMethod && features.eulerA) args.push("--sampling-method", "euler_a");
-    // sd-cli defaults to seed 42, which would give the same picture for the same prompt.
-    if (features.seed) args.push("-s", "-1");
+    const args = buildSdArgs(definition, this.paths.imageModelsDir, features, { prompt, outputPath, width, height });
 
     status("generating", "Starting to paint", 0);
     const startedAt = Date.now();
@@ -1802,6 +2362,55 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
 }
 
 /** sd.cpp wants multiples of 64; keep sizes in a range turbo models handle well. */
+/** Throws when the engine lacks a flag the model needs. */
+function assertEngineSupports(definition: ImageModelDefinition, features: SdFeatures): void {
+  const roles = new Set(definition.files.map((file) => file.role));
+  if (roles.has("checkpoint")) return;
+  if (!features.diffusionModel || (roles.has("text_encoder") && !features.llm)) {
+    throw new Error(`This image engine is too old for ${definition.displayName}.`);
+  }
+}
+
+/** The sd-cli argument list for one picture. An argv array, never a shell string. */
+export function buildSdArgs(
+  definition: ImageModelDefinition,
+  modelsDir: string,
+  features: SdFeatures,
+  run: { prompt: string; outputPath: string; width: number; height: number },
+): string[] {
+  assertEngineSupports(definition, features);
+  const fileFor = (role: ImageModelFileRole) => {
+    const file = definition.files.find((candidate) => candidate.role === role);
+    return file ? path.join(modelsDir, file.localName) : null;
+  };
+  const args: string[] = [];
+  const checkpoint = fileFor("checkpoint");
+  if (checkpoint) {
+    args.push("-m", checkpoint);
+  } else {
+    args.push("--diffusion-model", fileFor("diffusion")!);
+    const textEncoder = fileFor("text_encoder");
+    if (textEncoder) args.push("--llm", textEncoder);
+    const vae = fileFor("vae");
+    if (vae) args.push("--vae", vae);
+  }
+  args.push(
+    "-p", run.prompt,
+    "-o", run.outputPath,
+    "-W", String(run.width),
+    "-H", String(run.height),
+    features.stepsFlag, String(definition.steps),
+    "--cfg-scale", String(definition.cfgScale),
+  );
+  // The engine's own default sampler differs by model family, so name it.
+  const sampler = definition.sampler ?? (features.eulerA ? "euler_a" : null);
+  if (features.samplingMethod && sampler) args.push("--sampling-method", sampler);
+  if (definition.flowShift !== undefined) args.push("--flow-shift", String(definition.flowShift));
+  // sd-cli defaults to seed 42, which would give the same picture for the same prompt.
+  if (features.seed) args.push("-s", "-1");
+  return args;
+}
+
 function clampDimension(value: number): number {
   const n = Number.isFinite(value) ? value : 512;
   return Math.min(1024, Math.max(256, Math.round(n / 64) * 64));

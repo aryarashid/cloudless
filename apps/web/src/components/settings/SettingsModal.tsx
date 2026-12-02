@@ -256,9 +256,69 @@ function ModelRow({
   );
 }
 
-/** The models that make pictures, with the licence each comes under and any line that licence asks for. */
-function PictureModels({ imageModels }: { imageModels: ImageModelState[] }) {
+/**
+ * The models that make pictures, with the licence each comes under and any line that licence asks for.
+ * Cloudless picks one by itself; the owner can choose another that fits this computer.
+ */
+function PictureModels({
+  imageModels,
+  chosenId,
+  onChoose,
+}: {
+  imageModels: ImageModelState[];
+  chosenId: string | null;
+  onChoose?: (modelId: string | null) => Promise<boolean | void> | void;
+}) {
   const notices = licenseNotices(imageModels.map((model) => model.definition));
+  // An older server leaves out the fit, so count those models as fitting.
+  const fitting = imageModels.filter((model) => model.fitsThisComputer !== false);
+  const automatic = imageModels.find((model) => model.recommended);
+  const selected = fitting.some((model) => model.definition.id === chosenId) ? chosenId : null;
+  const [saving, setSaving] = useState<string | null>(null);
+  const choose = async (modelId: string | null) => {
+    if (!onChoose || modelId === selected) return;
+    setSaving(modelId ?? "auto");
+    try {
+      await onChoose(modelId);
+    } finally {
+      setSaving(null);
+    }
+  };
+  // The details line holds a link, so it sits beside the button, not inside it.
+  const option = (key: string, active: boolean, onClick: () => void, children: ReactNode, icon: ReactNode, details?: ReactNode) => (
+    <li key={key}>
+      <button
+        aria-checked={active}
+        className={cn(
+          "flex w-full items-center gap-3 px-3.5 py-3 text-left outline-none transition-colors duration-150 focus-visible:bg-foreground/5 narrow:gap-2.5",
+          onChoose ? "hover:bg-foreground/3" : "cursor-default",
+        )}
+        disabled={!onChoose || saving !== null}
+        onClick={onClick}
+        role="radio"
+        type="button"
+      >
+        {icon}
+        <div className="min-w-0 flex-1">{children}</div>
+        {saving === key ? (
+          <Spinner className="size-3.5" />
+        ) : (
+          active && <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" strokeWidth={2.5} />
+        )}
+      </button>
+      {details && <div className="-mt-2 pr-3.5 pb-3 pl-[3.625rem] narrow:pl-[3.5rem]">{details}</div>}
+    </li>
+  );
+  const glyph = (installed: boolean) => (
+    <span
+      className={cn(
+        "flex size-8 shrink-0 items-center justify-center rounded-full",
+        installed ? "bg-highlight-soft text-highlight-foreground" : "bg-foreground/5 text-muted-foreground",
+      )}
+    >
+      <ImageIcon aria-hidden="true" className="size-4" />
+    </span>
+  );
   return (
     <section>
       <SectionHeading
@@ -266,32 +326,45 @@ function PictureModels({ imageModels }: { imageModels: ImageModelState[] }) {
         title="Pictures"
       />
       <Card>
-        <ul className="divide-y">
-          {imageModels.map((model) => (
-            <li className="flex items-center gap-3 px-3.5 py-3 narrow:gap-2.5" key={model.definition.id}>
-              <span
-                className={cn(
-                  "flex size-8 shrink-0 items-center justify-center rounded-full",
-                  model.status === "installed"
-                    ? "bg-highlight-soft text-highlight-foreground"
-                    : "bg-foreground/5 text-muted-foreground",
-                )}
-              >
-                <ImageIcon aria-hidden="true" className="size-4" />
-              </span>
-              <div className="min-w-0 flex-1">
+        <ul aria-label="Picture model" className="divide-y" role="radiogroup">
+          {option(
+            "auto",
+            selected === null,
+            () => void choose(null),
+            <>
+              <p className="font-medium text-foreground text-sm">Automatic</p>
+              <p className="truncate text-muted-foreground text-xs leading-4.5">
+                {automatic
+                  ? `Cloudless uses ${automatic.definition.displayName}, the best fit for this computer`
+                  : "Cloudless picks the best fit for this computer"}
+              </p>
+            </>,
+            glyph(automatic?.status === "installed"),
+          )}
+          {fitting.map((model) =>
+            option(
+              model.definition.id,
+              selected === model.definition.id,
+              () => void choose(model.definition.id),
+              <>
                 <p className="font-medium text-foreground text-sm">{model.definition.displayName}</p>
                 <p className="truncate text-muted-foreground text-xs leading-4.5">{model.definition.tagline}</p>
-                <p className="mt-0.5 inline-flex flex-wrap items-center gap-x-2.5 text-secondary-label text-xs tabular-nums">
-                  <span className="font-mono">{formatBytes(model.totalBytes || model.definition.sizeBytes)}</span>
-                  {model.status === "installed" && <span>On this computer</span>}
-                  <LicenseLink definition={model.definition} />
-                </p>
-              </div>
-            </li>
-          ))}
+              </>,
+              glyph(model.status === "installed"),
+              <p className="inline-flex flex-wrap items-center gap-x-2.5 text-secondary-label text-xs tabular-nums">
+                <span className="font-mono">{formatBytes(model.totalBytes || model.definition.sizeBytes)}</span>
+                {model.status === "installed" && <span>On this computer</span>}
+                <LicenseLink definition={model.definition} />
+              </p>,
+            ),
+          )}
         </ul>
       </Card>
+      {fitting.length < imageModels.length && (
+        <p className="mt-2 text-muted-foreground text-xs">
+          Larger picture models need more memory than this computer has, so they are not listed.
+        </p>
+      )}
       {notices.map((notice) => (
         <p className="mt-2 text-muted-foreground text-xs" key={notice}>
           {notice}
@@ -386,10 +459,15 @@ export function ModelsTab({
   onResumeDownloads,
   onOpenStorage,
   onOpenComputer,
+  imageModelId = null,
+  onChooseImageModel,
 }: {
   setup: SetupStatus;
   models: ModelState[];
   imageModels: ImageModelState[];
+  /** The picture model chosen in Settings; null means Cloudless picks. */
+  imageModelId?: string | null;
+  onChooseImageModel?: (modelId: string | null) => Promise<boolean | void> | void;
   acceleration: AccelerationInfo | null;
   onDownload: (modelId: string) => void;
   onCancel: (modelId: string) => void;
@@ -465,7 +543,9 @@ export function ModelsTab({
         </section>
       )}
 
-      {imageModels.length > 0 && <PictureModels imageModels={imageModels} />}
+      {imageModels.length > 0 && (
+        <PictureModels chosenId={imageModelId} imageModels={imageModels} onChoose={onChooseImageModel} />
+      )}
 
       <section>
         <SectionHeading title="Setup and storage" />
@@ -1644,9 +1724,11 @@ export function SettingsModal({
                   <Tabs.Panel className="outline-none" value="models">
                     <ModelsTab
                       acceleration={acceleration}
+                      imageModelId={settings.imageModelId ?? null}
                       imageModels={imageModels}
                       models={models}
                       onCancel={onCancelDownload}
+                      onChooseImageModel={(imageModelId) => onUpdateSettings({ imageModelId })}
                       onDelete={onDeleteModel}
                       onDownload={onDownloadModel}
                       onOpenComputer={() => onTabChange("computer")}
