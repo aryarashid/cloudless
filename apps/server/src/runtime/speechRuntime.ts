@@ -177,6 +177,15 @@ export function transcribeTimeoutMs(
 const DOWNLOAD_STALL_MS = 60_000;
 /** A background download that failed is not tried again for this long. */
 const UPGRADE_RETRY_MS = 30 * 60 * 1000;
+/** How often a background download checks whether the user paused background downloads. */
+const PAUSE_CHECK_MS = 1_000;
+
+/** A background download stopped because the user paused background downloads. */
+class DownloadPaused extends Error {
+  constructor() {
+    super("Background downloads are paused.");
+  }
+}
 
 const PINNED_FASTER_WHISPER_SPEC = "faster-whisper==1.1.1";
 const USER_AGENT = "Cloudless/2.2 (local speech runtime)";
@@ -505,6 +514,8 @@ export class SpeechRuntime implements ISpeechRuntime {
     this.downloadOnce(model, true).then(
       () => this.upgradeFailedAt.delete(model.id),
       (error: unknown) => {
+        // A pause is not a failure: the next dictation after a resume starts the download again.
+        if (error instanceof DownloadPaused) return;
         this.upgradeFailedAt.set(model.id, Date.now());
         console.warn(
           `Cloudless could not download ${model.displayName} for voice dictation:`,
@@ -535,12 +546,19 @@ export class SpeechRuntime implements ISpeechRuntime {
     // Stop only when the connection goes quiet, so a big file on a slow but steady link still lands.
     const stalled = new AbortController();
     const stallTimer = setTimeout(() => stalled.abort(), DOWNLOAD_STALL_MS);
+    // A background download also stops when the user pauses background downloads.
+    const paused = new AbortController();
+    const pauseTimer = background
+      ? setInterval(() => {
+          if (this.downloadsPaused()) paused.abort(new DownloadPaused());
+        }, PAUSE_CHECK_MS)
+      : undefined;
     try {
       await mkdir(this.whisperModelDir, { recursive: true });
       const response = await fetch(model.downloadUrl, {
         headers: { "User-Agent": USER_AGENT },
         redirect: "follow",
-        signal: stalled.signal,
+        signal: AbortSignal.any([stalled.signal, paused.signal]),
       });
       if (!response.ok || !response.body) {
         throw new Error(`Could not download the local voice model (${response.status}).`);
@@ -551,7 +569,7 @@ export class SpeechRuntime implements ISpeechRuntime {
         hash.update(chunk);
         stallTimer.refresh();
       });
-      await pipeline(body, createWriteStream(partPath));
+      await pipeline(body, createWriteStream(partPath), { signal: paused.signal });
       const actualSha = hash.digest("hex");
       if (actualSha !== model.sha256) {
         await rm(partPath, { force: true }).catch(() => undefined);
@@ -559,8 +577,12 @@ export class SpeechRuntime implements ISpeechRuntime {
       }
       await rename(partPath, finalPath);
       return finalPath;
+    } catch (error) {
+      if (paused.signal.aborted) throw new DownloadPaused();
+      throw error;
     } finally {
       clearTimeout(stallTimer);
+      clearInterval(pauseTimer);
       if (!background) this.installing = false;
       await rm(partPath, { force: true }).catch(() => undefined);
     }

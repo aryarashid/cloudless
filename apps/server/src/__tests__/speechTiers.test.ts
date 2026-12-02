@@ -266,6 +266,31 @@ describe("bigger model behind a download", () => {
     expect((await runtime.transcribeWav(wav(3_200))).model).toBe("big");
   });
 
+  it("stops a running bigger download when downloads are paused, and starts it again after a resume", async () => {
+    const { paths, whisperBin, modelDir } = await setup();
+    await writeFile(path.join(modelDir, FLOOR.fileName), FLOOR_BYTES);
+    const { release, calls } = serveModels();
+    const runtime = new SpeechRuntime(paths, MAC, { whisperBin, uvBin: null, catalog: [FLOOR, BIG] });
+    let paused = false;
+    runtime.setDownloadsPaused(() => paused);
+
+    expect((await runtime.transcribeWav(wav(3_200))).model).toBe("floor");
+    await until(async () => calls(BIG) === 1);
+    expect(await runtime.getStatus()).toMatchObject({ upgrading: true });
+
+    paused = true;
+    await until(async () => (await runtime.getStatus()).upgrading === false, 4_000);
+    expect(await onDisk(modelDir)).toEqual([FLOOR.fileName]);
+
+    // A pause is not a failure, so a resume does not wait out the retry delay.
+    paused = false;
+    release();
+    expect((await runtime.transcribeWav(wav(3_200))).model).toBe("floor");
+    await until(async () => (await onDisk(modelDir)).includes(BIG.fileName));
+    expect(calls(BIG)).toBe(2);
+    expect((await runtime.transcribeWav(wav(3_200))).model).toBe("big");
+  });
+
   it("downloads the floor model first when nothing is on disk, then starts the bigger one", async () => {
     const { paths, whisperBin, modelDir } = await setup();
     const { release, calls } = serveModels();
