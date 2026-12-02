@@ -465,6 +465,10 @@ export const IMAGE_MODEL_CATALOG: readonly ImageModelDefinition[] = Object.freez
  * The models Cloudless picks by itself, best first. It takes the first one this computer has the
  * memory for and the disk room to download. Swift Studio is the floor. The others are there to
  * choose in Settings.
+ *
+ * The newer ones are picked on Apple silicon only. There the graphics chip shares the computer's
+ * memory, so that one number says what fits. A separate graphics card has its own, smaller memory,
+ * which this pick does not know, so those computers keep Swift Studio unless the owner chooses.
  */
 const AUTO_PICK_ORDER = ["z-image-turbo-plus", "z-image-turbo", "sd-turbo"] as const;
 /** Room left on the disk after a picture model download. */
@@ -477,13 +481,14 @@ const PICK_DISK_HEADROOM_BYTES = 8 * GB;
  */
 export function recommendImageModel(
   catalog: readonly ImageModelDefinition[],
-  hardware: Pick<HardwareProfile, "totalMemoryGB" | "freeDiskBytes">,
+  hardware: Pick<HardwareProfile, "totalMemoryGB" | "freeDiskBytes" | "isAppleSilicon">,
   bytesPresent: ReadonlyMap<string, number> = new Map(),
   installedIds: ReadonlySet<string> = new Set(),
 ): ImageModelDefinition {
   for (const id of AUTO_PICK_ORDER) {
     const model = catalog.find((entry) => entry.id === id);
     if (!model || hardware.totalMemoryGB < model.minRamGB) continue;
+    if (!hardware.isAppleSilicon && !model.files.some((file) => file.role === "checkpoint")) continue;
     const room = hardware.freeDiskBytes + (bytesPresent.get(id) ?? 0);
     if (installedIds.has(id) || room >= model.sizeBytes + PICK_DISK_HEADROOM_BYTES) return model;
   }
@@ -1994,10 +1999,16 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     if (!prompt) throw new Error("Describe the image you'd like to create.");
     if (!this.initialized) await this.initialize();
 
-    const modelId = this.pickModelId(options.modelId);
-    const automatic = modelId !== options.modelId && modelId !== this.chosenModelId;
+    const picked = this.pickModelId(options.modelId);
+    const automatic = picked !== options.modelId && picked !== this.chosenModelId;
+    // The automatic pick may still need a download of several gigabytes. A model already on this
+    // computer makes this picture now, and the pick is fetched behind it for the next one.
+    const ready = automatic && this.states.get(picked)?.status !== "installed" ? this.installedFallback(picked) : null;
+    const modelId = ready ?? picked;
     try {
-      return await this.generateOn(modelId, prompt, options);
+      const picture = await this.generateOn(modelId, prompt, options);
+      if (ready) this.fetchForLater(picked);
+      return picture;
     } catch (error) {
       if (!(error instanceof ModelUnavailableError)) throw error;
       // The automatic pick could not be fetched or run here. A model already on this computer
@@ -2012,6 +2023,19 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       if (!fallback) throw error.original;
       return await this.generateOn(fallback, prompt, options);
     }
+  }
+
+  /** Starts fetching a model with nobody waiting on it, when the engine here can run it. */
+  private fetchForLater(modelId: string): void {
+    const features = this.sdFeatures;
+    if (!features || this.downloads.has(modelId)) return;
+    try {
+      assertEngineSupports(this.definition(modelId), features);
+    } catch {
+      return;
+    }
+    // A failure shows in the model's state, and the next picture tries again from the partial files.
+    void this.ensureImageModel(modelId).catch(() => undefined);
   }
 
   private async generateOn(modelId: string, prompt: string, options: ImageGenerationOptions): Promise<GeneratedImage> {

@@ -313,6 +313,13 @@ describe("picture model pick by memory", () => {
     expect(pick(64)).toBe("z-image-turbo-plus");
   });
 
+  it("keeps the single-file model where a separate graphics card holds the picture", () => {
+    // That card's memory is not the computer's, and the pick only knows the computer's.
+    for (const memoryGB of [16, 24, 64]) {
+      expect(recommendImageModel(IMAGE_MODEL_CATALOG, { ...hardware(memoryGB), isAppleSilicon: false }).id).toBe("sd-turbo");
+    }
+  });
+
   it("steps down when the disk is too full for the better model", () => {
     const plus = IMAGE_MODEL_CATALOG.find((model) => model.id === "z-image-turbo-plus")!;
     const z = IMAGE_MODEL_CATALOG.find((model) => model.id === "z-image-turbo")!;

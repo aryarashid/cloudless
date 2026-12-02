@@ -362,11 +362,11 @@ describe("ImageRuntime.generateImage", () => {
     expect(old.getActiveModel().id).toBe("z-image-turbo");
     expect(await old.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
 
-    // A new enough engine, but the download fails.
+    // A new enough engine, but the download fails. The picture does not wait to find that out.
     process.env.FAKE_SD_NEW = "1";
     const runtime = new ImageRuntime(paths, hardware(16), { storageManager: fakeStorage().storage });
     expect(await runtime.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
-    expect(runtime.getModel("z-image-turbo")?.status).toBe("error");
+    await waitFor(async () => runtime.getModel("z-image-turbo")?.status === "error");
 
     // An older engine gets the single-file model, even when a newer model it cannot run is installed.
     await rm(join(paths.imageModelsDir, IMAGE_MODEL_CATALOG[0]!.files[0]!.localName));
@@ -395,6 +395,30 @@ describe("ImageRuntime.generateImage", () => {
     // A model the owner chose is not swapped for another, even one that is installed.
     expect(runtime.setChosenModel("z-image-turbo")).toBe(true);
     await expect(runtime.generateImage({ prompt: "a fox" })).rejects.toThrow(/404/);
+  });
+
+  it("makes the picture with a model already here while the newer pick downloads behind it", async () => {
+    process.env.FAKE_SD_NEW = "1";
+    const runtime = new ImageRuntime(paths, hardware(16), { storageManager: fakeStorage().storage });
+    // A download that never ends: the picture must not wait for it.
+    const ensure = vi.spyOn(runtime, "ensureImageModel").mockReturnValue(new Promise<string>(() => undefined));
+    expect(runtime.getActiveModel().id).toBe("z-image-turbo");
+    expect(await runtime.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
+    expect(ensure).toHaveBeenCalledTimes(1);
+    expect(ensure).toHaveBeenCalledWith("z-image-turbo");
+
+    // A model the owner chose waits for its own download. Nothing stands in for it.
+    ensure.mockRejectedValue(new Error("offline"));
+    expect(runtime.setChosenModel("z-image-turbo")).toBe(true);
+    await expect(runtime.generateImage({ prompt: "a fox" })).rejects.toThrow(/offline/);
+  });
+
+  it("starts no download behind a picture when the engine here cannot run the newer pick", async () => {
+    // The stand-in engine is too old for the newer models.
+    const runtime = new ImageRuntime(paths, hardware(16), { storageManager: fakeStorage().storage });
+    const ensure = vi.spyOn(runtime, "ensureImageModel");
+    expect(await runtime.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
+    expect(ensure).not.toHaveBeenCalled();
   });
 
   it("explains an out-of-memory failure and leaves no partial image", async () => {
