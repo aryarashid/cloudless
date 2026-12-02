@@ -23,10 +23,20 @@ function syncStills(night) {
 function setupTheme() {
   const buttons = Array.from(document.querySelectorAll("[data-theme-toggle]"));
   const metas = document.querySelectorAll('meta[name="theme-color"]');
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let fadeTimer = 0;
 
-  function apply(value) {
+  // Every change after the first fades the page's colours over 300 ms (see .theme-fade in styles.css), unless the
+  // visitor asks for less motion.
+  function apply(value, first = false) {
     const night = value === "twilight";
-    root.dataset.theme = night ? "twilight" : "daylight";
+    const next = night ? "twilight" : "daylight";
+    if (!first && !reduce.matches && root.dataset.theme !== next) {
+      root.classList.add("theme-fade");
+      clearTimeout(fadeTimer);
+      fadeTimer = setTimeout(() => root.classList.remove("theme-fade"), 400);
+    }
+    root.dataset.theme = next;
     for (const meta of metas) meta.content = night ? "#111113" : "#FFFFFF";
     syncStills(night);
     for (const button of buttons) {
@@ -38,9 +48,9 @@ function setupTheme() {
   let saved = null;
   try { saved = localStorage.getItem(themeKey); } catch { /* ignore storage restrictions */ }
   if (saved === "twilight" || saved === "daylight") {
-    apply(saved);
+    apply(saved, true);
   } else {
-    apply(window.matchMedia("(prefers-color-scheme: dark)").matches ? "twilight" : "daylight");
+    apply(window.matchMedia("(prefers-color-scheme: dark)").matches ? "twilight" : "daylight", true);
   }
 
   window.addEventListener("storage", event => {
@@ -222,6 +232,8 @@ function setupNavAction() {
     masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 0);
   }, { rootMargin: "-72px 0px 0px 0px" });
   for (const target of targets) observer.observe(target);
+  // Narrow screens hide the top bar's Download until this has run, so the first screen shows one.
+  root.classList.add("nav-watch");
 }
 
 // The top bar gains its rule once the page scrolls under it.

@@ -9,6 +9,11 @@
   font-display: swap;
 }
 
+/* The first stage's sky stops. Registered, so the gradient can fade when the theme changes. */
+@property --stage-sky-a { syntax: "<color>"; inherits: true; initial-value: #DCE5F2; }
+@property --stage-sky-b { syntax: "<color>"; inherits: true; initial-value: #E8EDF5; }
+@property --stage-sky-c { syntax: "<color>"; inherits: true; initial-value: #F5F5F7; }
+
 /* Tokens: Daylight */
 :root {
   color-scheme: light;
@@ -36,6 +41,9 @@
   --lift: 0 1px 1px rgba(17, 18, 20, 0.04), 0 8px 20px -6px rgba(17, 18, 20, 0.05), 0 32px 72px -20px rgba(17, 18, 20, 0.06);
   /* Sky: the morning above the first window and the last band. Text never sits on it. */
   --sky: linear-gradient(180deg, #DCE5F2 0%, #E8EDF5 46%, #F5F5F7 100%);
+  --stage-sky-a: #DCE5F2;
+  --stage-sky-b: #E8EDF5;
+  --stage-sky-c: #F5F5F7;
   --glow: radial-gradient(70% 42% at 50% 100%, rgba(198, 129, 30, 0.07), rgba(198, 129, 30, 0) 100%);
   /* Feature stages: light from above, so the floor sits a little deeper. */
   --overhead: linear-gradient(180deg, rgba(17, 18, 20, 0) 45%, rgba(17, 18, 20, 0.025) 100%);
@@ -46,11 +54,19 @@
   --bar-smart: #184687;
   --sun: 0;
   --moon: 1;
-  /* The live sky's still: a morning sky with the sun risen above the horizon. sky.js draws the same sky. */
+  /* The closing band's sky: a morning sky with the sun risen above the horizon. */
   --sky-sun-u: 2.3;
   /* Stops sampled from the shader at rest, so the canvas fades in over a still that already matches it. */
   --sky-still: linear-gradient(180deg, #6FA8E8 0%, #7DAFE9 20%, #95BEED 40%, #A7C9EF 60%, #BFD7F2 75%, #D8E5F2 90%, #E3EBF3 100%);
-  --sky-glow: radial-gradient(circle at 50% calc(100% - 2.3 * var(--sun-r)), rgba(248, 227, 189, 0.45) calc(var(--sun-r) * 0.9), rgba(248, 227, 189, 0.16) calc(var(--sun-r) * 1.4), rgba(248, 227, 189, 0.05) calc(var(--sun-r) * 2.1), rgba(248, 227, 189, 0) calc(var(--sun-r) * 3.2));
+  /* The first screen's sun rests this many sun radii above the horizon. sky.js uses the same two numbers. */
+  --hero-sun-u: 1.4;
+  --sky-glow: radial-gradient(circle at 50% calc(100% - var(--hero-sun-u) * var(--sun-r)), rgba(248, 227, 189, 0.3) calc(var(--sun-r) * 1.05), rgba(248, 227, 189, 0.1) calc(var(--sun-r) * 1.6), rgba(248, 227, 189, 0) calc(var(--sun-r) * 3));
+  /* The load moment starts from this sky and fades to the one above: dawn in Daylight. */
+  --sky-from: radial-gradient(60% 45% at 50% 100%, rgba(242, 166, 90, 0.55), rgba(242, 166, 90, 0)), linear-gradient(180deg, #5A73B0 0%, #7179B4 40%, #B38FA6 75%, #F2A65A 100%);
+  /* The horizon rule, at one weight in both themes. */
+  --horizon: rgba(17, 18, 20, 0.5);
+  /* The sky caption: quieter than the headline, and 4.5:1 or more on the warm band near the horizon. */
+  --sky-note: #2E3138;
 
   --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
@@ -58,7 +74,8 @@
   --brand: "Jost", var(--display);
 
   /* Type scale. Display sizes step by about 1.5, text sizes by about 1.125. */
-  --t-hero: clamp(2.75rem, 1.6rem + 4.6vw, 5.5rem);
+  /* Sized to the width, so the headline holds one line from about 560 px up and two balanced lines below. */
+  --t-hero: clamp(2.25rem, 6vw, 5.5rem);
   --t-h2: clamp(1.875rem, 1.35rem + 1.9vw, 2.75rem);
   --t-h3: clamp(1.375rem, 1.2rem + 0.6vw, 1.625rem);
   --t-lead: clamp(1.125rem, 1.06rem + 0.25vw, 1.25rem);
@@ -82,15 +99,15 @@
 
   /* The first screen: the top bar, the sky down to the horizon, and the size of the sun. */
   --mast-h: 64px;
-  --sky-h: clamp(460px, 70vh, 1000px);
-  --sun-r: clamp(28px, 1.2rem + 2.4vw, 60px);
+  --sky-h: clamp(400px, 48vh, 820px);
+  --sun-r: clamp(32px, 0.75rem + 3.4vw, 66px);
   /* The sunrise curve, for brand moments only. */
   --sunrise: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @supports (height: 1svh) {
   :root {
-    --sky-h: clamp(460px, 70svh, 1000px);
+    --sky-h: clamp(400px, 48svh, 820px);
   }
 }
 
@@ -130,7 +147,14 @@
     --moon: 0;
     --sky-sun-u: -1.3;
     --sky-still: linear-gradient(180deg, #0A1029 0%, #101534 25%, #1C1E42 50%, #2C2649 65%, #44344F 75%, #5F4454 85%, #805A59 95%, #987D7B 100%);
+    --hero-sun-u: -0.5;
     --sky-glow: radial-gradient(55% 32% at 50% 100%, rgba(242, 166, 90, 0.3), rgba(242, 166, 90, 0));
+    --sky-from: radial-gradient(60% 45% at 50% 100%, rgba(242, 166, 90, 0.5), rgba(242, 166, 90, 0)), linear-gradient(180deg, #1E2C60 0%, #3C3F7E 40%, #8A6474 75%, #C98660 100%);
+    --horizon: rgba(242, 242, 244, 0.34);
+    --sky-note: #F2F2F4;
+    --stage-sky-a: #151A25;
+    --stage-sky-b: #11141B;
+    --stage-sky-c: #0E0E10;
   }
 }
 
@@ -166,7 +190,14 @@
   --moon: 0;
   --sky-sun-u: -1.3;
   --sky-still: linear-gradient(180deg, #0A1029 0%, #101534 25%, #1C1E42 50%, #2C2649 65%, #44344F 75%, #5F4454 85%, #805A59 95%, #987D7B 100%);
+  --hero-sun-u: -0.5;
   --sky-glow: radial-gradient(55% 32% at 50% 100%, rgba(242, 166, 90, 0.3), rgba(242, 166, 90, 0));
+  --sky-from: radial-gradient(60% 45% at 50% 100%, rgba(242, 166, 90, 0.5), rgba(242, 166, 90, 0)), linear-gradient(180deg, #1E2C60 0%, #3C3F7E 40%, #8A6474 75%, #C98660 100%);
+  --horizon: rgba(242, 242, 244, 0.34);
+  --sky-note: #F2F2F4;
+  --stage-sky-a: #151A25;
+  --stage-sky-b: #11141B;
+  --stage-sky-c: #0E0E10;
 }
 
 /* Base */
@@ -394,6 +425,27 @@ pre code {
   color: var(--ink);
 }
 
+/* Without scripts nothing can tell when the page has scrolled, so the bar stays clear and scrolls away with the
+   sky instead of sitting frosted over it. */
+html:not(.js) .masthead {
+  position: relative;
+  border-bottom-color: transparent;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+html:not(.js) .masthead .nav a {
+  color: var(--ink);
+}
+
+/* Over the sky the bar's controls take a thin, see-through fill, so they sit in the sky and not on it. */
+.js .masthead:not(.is-scrolled) .btn--quiet,
+html:not(.js) .masthead .btn--quiet {
+  background: color-mix(in srgb, var(--bg) 30%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent);
+}
+
 .masthead-inner {
   display: flex;
   align-items: center;
@@ -440,8 +492,12 @@ pre code {
   translate: calc(var(--progress, 0) * (100cqw - 8px)) 0;
 }
 
-.js .masthead:not(.is-scrolled) .progress {
+.progress {
   opacity: 0;
+}
+
+.js .masthead.is-scrolled .progress {
+  opacity: 1;
 }
 
 @supports (animation-timeline: scroll()) {
@@ -682,12 +738,16 @@ pre code {
 
 .sky {
   position: sticky;
-  top: 0;
+  /* sky.js sets this so the sky scrolls with the ground until the app window reaches the horizon. */
+  top: var(--sky-top, 0px);
   z-index: 0;
   height: var(--sky-h);
   overflow: hidden;
+  /* Clip, not scroll: the sun's control reaches under the horizon in Twilight, and focusing it must not scroll
+     the sky's contents up. */
+  overflow: clip;
   /* The sun's height above the horizon, in sun radii. sky.js moves it; the theme sets where it rests. */
-  --sun-u: var(--sky-sun-u);
+  --sun-u: var(--hero-sun-u);
 }
 
 .sky-still,
@@ -700,6 +760,15 @@ pre code {
 
 .sky-still {
   background: var(--sky-glow), var(--sky-still);
+}
+
+/* The sky the load moment starts from. It fades out as the sun moves, so the still changes with it. */
+.sky-still::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--sky-from);
+  opacity: 0;
 }
 
 /* The canvas fades in over the still once its first frame is drawn, so nothing flashes. */
@@ -722,8 +791,19 @@ pre code {
   translate: 0 calc(var(--sun-u) * var(--sun-r) * -1);
 }
 
-/* The sun is the theme switch. sky.js places this over it and shows it. In Twilight the sun sits under the
-   horizon, so at least 44 px of the control always stays above it. */
+/* With the sun down, only its crown shows, and a halo would only blur it. */
+:root[data-theme="twilight"] .sky-sun-halo {
+  opacity: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="daylight"]) .sky-sun-halo {
+    opacity: 0;
+  }
+}
+
+/* The sun is the theme switch. sky.js places this over it and shows it. In Twilight the sun rests with its
+   crown above the horizon, and at least 44 px of the control always stays above it. */
 .sun {
   position: absolute;
   top: 0;
@@ -733,7 +813,8 @@ pre code {
   margin-left: calc(var(--sun-r) * -1 - 12px);
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  /* Square, so the strip of it above the rule in Twilight is a full 44 px tall target across its width. */
+  border-radius: 0;
   background: none;
   cursor: grab;
   touch-action: none;
@@ -744,10 +825,60 @@ pre code {
   cursor: grabbing;
 }
 
-.sun:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -6px;
+/* The focus ring is a circle round the sun, drawn inside the square target. */
+.sun::before {
+  content: "";
+  position: absolute;
+  inset: 6px;
   border-radius: 50%;
+}
+
+.sun:focus-visible {
+  outline: none;
+}
+
+.sun:focus-visible::before {
+  outline: 2px solid var(--focus);
+}
+
+/* The label tied to the sun. sky.js keeps --sun-cy (its centre, held above the rule) and --sun-top (its top
+   edge) up to date. Wide screens hang it beside the sun; narrow ones above it. */
+.sky-hint {
+  position: absolute;
+  top: var(--sun-cy, 50%);
+  left: calc(50% + var(--sun-r) + 16px);
+  z-index: 1;
+  max-width: min(22rem, calc(50% - var(--sun-r) - 16px - var(--gutter)));
+  margin: 0;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent);
+  color: var(--ink);
+  font-size: var(--t-label);
+  line-height: 1.4;
+  translate: 0 -50%;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.sun:focus-visible + .sky-hint {
+  opacity: 1;
+  visibility: visible;
+}
+
+@media (hover: hover) {
+  .sun:hover + .sky-hint {
+    opacity: 1;
+    visibility: visible;
+  }
+}
+
+.sky.is-hint-done .sky-hint,
+.sun.is-dragging + .sky-hint {
+  opacity: 0;
+  visibility: hidden;
 }
 
 .hero-head {
@@ -757,17 +888,38 @@ pre code {
   align-items: center;
   height: var(--sky-h);
   margin-top: calc(-1 * var(--sky-h));
-  padding: var(--mast-h) 0 calc(var(--sun-r) * 3.9);
+  /* The headline centres in the sky between the top bar and the top of the resting sun. */
+  padding: var(--mast-h) 0 calc(var(--sun-r) * 2.4 + 24px);
   text-align: center;
   pointer-events: none;
 }
 
+.hero-head > .wrap {
+  position: static;
+}
+
 .hero h1 {
+  margin: 0;
   font-family: var(--brand);
   font-size: var(--t-hero);
   font-weight: 500;
   line-height: 1.04;
   letter-spacing: -0.02em;
+  text-wrap: balance;
+  pointer-events: auto;
+}
+
+/* A quiet caption low in the sky, at the left edge of the page column. */
+.sky-note {
+  position: absolute;
+  left: max(var(--gutter), (100% - 1312px) / 2);
+  bottom: 20px;
+  width: min(19rem, 50% - var(--sun-r) - var(--gutter) - 24px);
+  margin: 0;
+  color: var(--sky-note);
+  font-size: var(--t-label);
+  line-height: 1.45;
+  text-align: left;
   pointer-events: auto;
 }
 
@@ -786,8 +938,8 @@ pre code {
   top: -1px;
   left: 0;
   right: 0;
-  height: 2px;
-  background: var(--ink);
+  height: 1px;
+  background: var(--horizon);
 }
 
 .hero-copy {
@@ -798,14 +950,14 @@ pre code {
 .hero-sub {
   max-width: 40rem;
   margin: 0 auto;
-  padding-top: clamp(22px, 2.4vw, 34px);
+  padding-top: clamp(20px, 2vw, 28px);
   color: var(--ink-2);
   font-size: var(--t-lead);
   line-height: 1.5;
 }
 
 .hero .actions {
-  margin-top: clamp(18px, 1.8vw, 26px);
+  margin-top: clamp(16px, 1.6vw, 22px);
 }
 
 /* Room for two lines of small print on narrow screens, so a late answer from GitHub moves nothing. */
@@ -818,40 +970,6 @@ pre code {
   font-size: 0.875rem;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
-}
-
-/* Two small captions for the sky. Wide screens hang them under the rule at each edge, like a plate caption. */
-.sky-note,
-.sky-hint {
-  max-width: 34rem;
-  margin: 8px auto 0;
-  color: var(--ink-2);
-  font-size: 0.8125rem;
-  line-height: 1.5;
-}
-
-.sky-note {
-  margin-top: 24px;
-}
-
-@media (min-width: 1151px) {
-  .sky-note,
-  .sky-hint {
-    position: absolute;
-    top: 14px;
-    width: calc((100% - 40rem) / 2 - 32px);
-    margin: 0;
-  }
-
-  .sky-note {
-    left: 0;
-    text-align: left;
-  }
-
-  .sky-hint {
-    right: 0;
-    text-align: right;
-  }
 }
 
 .stage-note {
@@ -893,9 +1011,9 @@ pre code {
 
 /* The first stage is a clear sky with a little sun low on the horizon. A narrow band of sky above the window. */
 .stage--sky {
-  margin-top: clamp(28px, 2.2vw, 32px);
+  margin-top: clamp(24px, 2vw, 28px);
   padding-top: clamp(24px, 2.2vw, 32px);
-  background: var(--glow), var(--sky);
+  background: var(--glow), linear-gradient(180deg, var(--stage-sky-a) 0%, var(--stage-sky-b) 46%, var(--stage-sky-c) 100%);
 }
 
 
@@ -1949,6 +2067,16 @@ pre code {
     background: var(--btn-bg-hover);
   }
 
+  /* Over the sky, hover fills stay see-through too. */
+  .js .masthead:not(.is-scrolled) .nav a:hover,
+  .js .masthead:not(.is-scrolled) .theme:hover {
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+  }
+
+  .js .masthead:not(.is-scrolled) .btn--quiet:hover {
+    background: color-mix(in srgb, var(--bg) 50%, transparent);
+  }
+
   .dl:hover .icon,
   .copy:hover {
     color: var(--ink);
@@ -1991,14 +2119,74 @@ pre code {
     transition: opacity 400ms ease-out;
   }
 
-  /* The sunrise, once, in Daylight: the horizon draws from the centre out, then the sun rises from behind it
-     and settles. sky.js follows this same clock on the canvas. */
+  /* The load moment, once, in 1.1 s from first paint. The horizon draws from the centre out, the sun comes up from behind it
+     as the sky turns from dawn to day, and the headline arrives as the sun settles. In Twilight the same beat is
+     dusk settling: the sun sinks to its crown and the warm sky fades. sky.js follows the sun's clock. */
   .sky-intro .ground::before {
-    animation: horizon-draw 900ms var(--sunrise) both;
+    animation: horizon-draw 600ms var(--sunrise) both;
   }
 
   .sky-intro .sky-sun {
-    animation: sun-rise 1400ms var(--sunrise) 650ms both;
+    animation: sky-rise 1100ms var(--sunrise) both;
+  }
+
+  .sky-intro .sky-still::before {
+    animation: sky-from 1100ms var(--sunrise) both;
+  }
+
+  .sky-intro .hero h1,
+  .sky-intro .sky-note {
+    animation: head-in 800ms var(--sunrise) 200ms both;
+  }
+
+  :root.sky-intro[data-theme="twilight"] .sky-sun {
+    animation-name: sky-settle;
+  }
+
+  .sky-hint {
+    transition: opacity 150ms ease-out, visibility 150ms;
+  }
+
+  .nav-watch .masthead .btn--quiet {
+    transition: background-color 150ms ease-out, color 150ms ease-out, transform 150ms ease-out, opacity 200ms ease-out, visibility 200ms;
+  }
+
+  /* As the sun crosses the horizon the page's colours fade over 300 ms instead of cutting. app.js sets the class
+     for the length of the fade. Text colour fades where it is set, never on an ancestor as well. */
+  .theme-fade body,
+  .theme-fade .ground,
+  .theme-fade .masthead,
+  .theme-fade .menu-panel {
+    transition: background-color 300ms ease-out, border-color 300ms ease-out;
+  }
+
+  .theme-fade .stage--sky {
+    transition: --stage-sky-a 300ms ease-out, --stage-sky-b 300ms ease-out, --stage-sky-c 300ms ease-out;
+  }
+
+  .theme-fade .ground::before {
+    transition: background-color 300ms ease-out;
+  }
+
+  .theme-fade .hero h1,
+  .theme-fade .sky-note,
+  .theme-fade .hero-sub,
+  .theme-fade .hero-note,
+  .theme-fade .stage-note,
+  .theme-fade .quiet,
+  .theme-fade .brand,
+  .theme-fade .menu-button {
+    transition: color 300ms ease-out;
+  }
+
+  .theme-fade .nav a,
+  .theme-fade .theme {
+    transition: color 300ms ease-out, background-color 300ms ease-out;
+  }
+
+  .theme-fade .btn,
+  .theme-fade .sky-hint {
+    transition: color 300ms ease-out, background-color 300ms ease-out, box-shadow 300ms ease-out, opacity 150ms ease-out;
   }
 
   .nav a,
@@ -2033,8 +2221,22 @@ pre code {
   from { transform: scaleX(0); }
 }
 
-@keyframes sun-rise {
-  from { transform: translateY(calc(var(--sun-r) * 3.6)); }
+/* The sun starts at -1 radius (Daylight, from 1.4) and at the horizon (Twilight, from -0.5). */
+@keyframes sky-rise {
+  from { transform: translateY(calc(var(--sun-r) * 2.4)); }
+}
+
+@keyframes sky-settle {
+  from { transform: translateY(calc(var(--sun-r) * -0.5)); }
+}
+
+@keyframes sky-from {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes head-in {
+  from { opacity: 0; transform: translateY(10px); }
 }
 
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
@@ -2136,6 +2338,12 @@ pre code {
   .nav,
   .js .theme-slot {
     display: none;
+  }
+
+  /* One Download on the first screen: the top bar's waits until the hero's has scrolled away. */
+  .nav-watch .masthead:not(.is-past-action) .btn--quiet {
+    visibility: hidden;
+    opacity: 0;
   }
 
   .menu {
@@ -2399,13 +2607,30 @@ pre code {
 
   :root {
     --mast-h: 56px;
-    --sky-h: clamp(420px, 62vh, 760px);
+    --sky-h: clamp(340px, 46vh, 560px);
   }
 
   @supports (height: 1svh) {
     :root {
-      --sky-h: clamp(420px, 62svh, 760px);
+      --sky-h: clamp(340px, 46svh, 560px);
     }
+  }
+
+  /* The caption moves under the headline, where there is room beside nothing. */
+  .sky-note {
+    position: static;
+    width: auto;
+    max-width: 20rem;
+    margin: 12px auto 0;
+    text-align: center;
+  }
+
+  .sky-hint {
+    left: 50%;
+    top: var(--sun-top, 50%);
+    max-width: calc(100% - 2 * var(--gutter));
+    width: max-content;
+    translate: -50% calc(-100% - 10px);
   }
 
   .masthead-end {

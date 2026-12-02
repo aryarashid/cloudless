@@ -35,9 +35,9 @@
       root.classList.add("js");
       var metas = document.querySelectorAll('meta[name="theme-color"]');
       for (var i = 0; i < metas.length; i++) metas[i].content = night ? "#111113" : "#FFFFFF";
-      // The sunrise plays once, in Daylight, unless the visitor asks for less motion. CSS runs it on the still
-      // sky, so it needs nothing else to load. sky.js joins the same clock.
-      if (!night && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("sky-intro");
+      // The load moment plays once, unless the visitor asks for less motion: a sunrise in Daylight, dusk settling
+      // in Twilight. CSS runs it on the still sky, so it needs nothing else to load. sky.js joins the same clock.
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("sky-intro");
 
       // One table of targets. A "jump" target has no single file to offer, so its button goes to the downloads
       // list with an arrow, and the link beside it goes somewhere else. app.js reads the same table.
@@ -171,28 +171,25 @@
           <svg class="sky-sun" viewBox="-4 -4 8 8" focusable="false">
             <defs>
               <radialGradient id="sky-sun-halo">
-                <stop offset="0" stop-color="#F8E3BD" stop-opacity="0.9"/>
-                <stop offset="0.25" stop-color="#F8E3BD" stop-opacity="0.6"/>
-                <stop offset="0.36" stop-color="#F8E3BD" stop-opacity="0.2"/>
-                <stop offset="0.52" stop-color="#F8E3BD" stop-opacity="0.06"/>
-                <stop offset="0.8" stop-color="#F8E3BD" stop-opacity="0"/>
-              </radialGradient>
-              <radialGradient id="sky-sun-disc">
-                <stop offset="0" stop-color="#EEC06F"/>
-                <stop offset="1" stop-color="#E0A03E"/>
+                <stop offset="0.2" stop-color="#F8E3BD" stop-opacity="0.5"/>
+                <stop offset="0.34" stop-color="#F8E3BD" stop-opacity="0.16"/>
+                <stop offset="0.6" stop-color="#F8E3BD" stop-opacity="0"/>
               </radialGradient>
             </defs>
-            <circle r="4" fill="url(#sky-sun-halo)"/>
-            <circle r="1" fill="url(#sky-sun-disc)"/>
+            <circle class="sky-sun-halo" r="4" fill="url(#sky-sun-halo)"/>
+            <circle r="1" fill="#E2A444"/>
           </svg>
         </div>
         <canvas class="sky-canvas" aria-hidden="true"></canvas>
         <button class="sun" type="button" role="switch" aria-checked="false" aria-label="Dark theme" aria-describedby="sky-hint" hidden></button>
+        <!-- A small label tied to the sun. It shows on hover and keyboard focus until the theme first changes. -->
+        <p class="sky-hint" id="sky-hint" hidden></p>
       </div>
 
       <div class="hero-head">
         <div class="wrap">
           <h1 id="hero-title">AI that runs on your own computer</h1>
+          <p class="sky-note">This sky is drawn by your computer. So is everything Cloudless does.</p>
         </div>
       </div>
 
@@ -208,8 +205,6 @@
           </div>
           <p class="hero-note" id="download-note">The latest release on GitHub. MIT licensed.</p>
           <script>window.cloudlessDownload.decorate();</script>
-          <p class="sky-note">This sky is drawn by your computer. So is everything Cloudless does.</p>
-          <p class="sky-hint" id="sky-hint" hidden></p>
         </div>
 
         <div class="wrap">

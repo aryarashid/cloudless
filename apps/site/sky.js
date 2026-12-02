@@ -16,47 +16,76 @@
   const stillSun = sky.querySelector(".sky-sun");
   const head = document.querySelector(".hero-head");
   const title = document.querySelector("#hero-title");
+  const note = document.querySelector(".sky-note");
   const hint = document.querySelector("#sky-hint");
   const masthead = document.querySelector(".masthead");
+  const ground = document.querySelector(".hero .ground");
+  const stage = document.querySelector(".stage--sky");
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
   if (!canvas || !control || !stillSun || !head || !title) return;
 
-  // Where the sun rests, in sun radii above the horizon. The CSS still uses the same two numbers.
-  const DAY = 2.3;
-  const NIGHT = -1.3;
+  // Where the sun rests, in sun radii above the horizon. CSS --hero-sun-u uses the same two numbers. In Twilight
+  // its crown shows above the rule, so there is always a sun to grab.
+  const DAY = 1.4;
+  const NIGHT = -0.5;
+  // The time of day the sky shows at each rest, as keys in the ramp below. The headline's contrast is set there.
+  const SKY_DAY = 2.3;
+  const SKY_NIGHT = -1.3;
   const rest = value => (value === "twilight" ? NIGHT : DAY);
   const themeAt = u => (u >= 0 ? "daylight" : "twilight");
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const smooth = (a, b, v) => {
+    const t = clamp((v - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
 
-  // The sunrise curve from the brand spec, cubic-bezier(0.22, 1, 0.36, 1), solved for x.
-  function sunrise(x) {
-    if (x <= 0) return 0;
-    if (x >= 1) return 1;
-    const ax = 3 * 0.22 - 3 * 0.36 + 1, bx = 3 * 0.36 - 6 * 0.22, cx = 3 * 0.22;
-    const ay = 3 * 1 - 3 * 1 + 1, by = 3 * 1 - 6 * 1, cy = 3 * 1;
-    let t = x;
-    for (let i = 0; i < 8; i++) {
-      const f = ((ax * t + bx) * t + cx) * t - x;
-      const d = (3 * ax * t + 2 * bx) * t + cx;
-      if (Math.abs(f) < 1e-5 || d === 0) break;
-      t = clamp(t - f / d, 0, 1);
-    }
-    return ((ay * t + by) * t + cy) * t;
+  // The sky's time of day for a height of the sun. It scales each side so the rests land on their keys, and
+  // blends the two scales near the horizon so the colours never jump there.
+  function skyAt(u) {
+    const night = SKY_NIGHT / NIGHT, day = SKY_DAY / DAY;
+    return u * (night + (day - night) * smooth(-0.6, 0.6, u));
   }
 
-  // The sky for each height of the sun, from the ramp in the brand spec. Between two keys the colours mix in
-  // linear light. The resting keys, 2.3 and -1.3, keep the headline far past 4.5:1 in its theme's ink. Near the
-  // horizon the upper sky stays light enough for ink on the Daylight side and dark enough for chalk on the
-  // Twilight side. It steps from one to the other as the sun crosses, in the same frame the page theme flips.
+  // A cubic-bezier easing, solved for x.
+  function bezier(x1, y1, x2, y2) {
+    const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+    const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+    return x => {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      let t = x;
+      for (let i = 0; i < 8; i++) {
+        const f = ((ax * t + bx) * t + cx) * t - x;
+        const d = (3 * ax * t + 2 * bx) * t + cx;
+        if (Math.abs(f) < 1e-5 || d === 0) break;
+        t = clamp(t - f / d, 0, 1);
+      }
+      return ((ay * t + by) * t + cy) * t;
+    };
+  }
+  // The sunrise curve from the brand spec, for the load moment and for settling after a drag.
+  const sunrise = bezier(0.22, 1, 0.36, 1);
+  // The theme change eases in and out, so the sun crosses the horizon near the middle of the move (at about 41%
+  // going up and 59% going down) instead of in its first tenth.
+  const crossing = bezier(0.65, 0, 0.35, 1);
+  const CHANGE_MS = 1300;
+  // The load moment, on the same clock as the CSS still: it starts at first paint and lasts 1100 ms.
+  const INTRO_DELAY = 0;
+  const INTRO_MS = 1100;
+  // How far the sun lifts on hover or focus, in sun radii.
+  const LIFT = 0.22;
+
+  // The sky for each time of day, from the ramp in the brand spec. Between two keys the colours mix in linear
+  // light. The resting keys, 2.3 and -1.3, keep the headline past 4.5:1 in its theme's ink. The ramp is smooth
+  // through the horizon. The page's colours fade over the same moment, so neither side cuts.
   const KEYS = [
     { u: -3.0, zen: "#070B1A", belt: "#0B1128", hor: "#141C3A", glow: "#F2A65A", glowAmt: 0, halo: "#F2A65A", haloAmt: 0, stars: 1 },
-    { u: -1.3, zen: "#0A1029", belt: "#1A1F48", hor: "#4A3858", glow: "#F2A65A", glowAmt: 0.5, halo: "#F2A65A", haloAmt: 0.28, stars: 0.6 },
-    { u: -0.6, zen: "#1B2A5C", belt: "#3E4180", hor: "#B87A60", glow: "#F2A65A", glowAmt: 0.8, halo: "#F7C987", haloAmt: 0.45, stars: 0.12 },
-    { u: -0.001, zen: "#50629F", belt: "#625E9C", hor: "#F2A65A", glow: "#F2A65A", glowAmt: 0.85, halo: "#F7C987", haloAmt: 0.5, stars: 0 },
-    { u: 0, zen: "#6584C0", belt: "#A99FC8", hor: "#F2A65A", glow: "#F7C987", glowAmt: 0.85, halo: "#F7C987", haloAmt: 0.55, stars: 0 },
-    { u: 1.0, zen: "#5A8DD4", belt: "#A9B9DF", hor: "#F7C987", glow: "#F7C987", glowAmt: 0.55, halo: "#F8E3BD", haloAmt: 0.5, stars: 0 },
-    { u: 2.3, zen: "#6FA8E8", belt: "#A9CBF0", hor: "#DCE9F7", glow: "#F8E3BD", glowAmt: 0.3, halo: "#F8E3BD", haloAmt: 0.45, stars: 0 },
-    { u: 5.0, zen: "#4B8FE2", belt: "#93BEEE", hor: "#CFE3F7", glow: "#F8E3BD", glowAmt: 0.12, halo: "#FFF4DE", haloAmt: 0.4, stars: 0 }
+    { u: -1.3, zen: "#0A1029", belt: "#1A1F48", hor: "#4A3858", glow: "#F2A65A", glowAmt: 0.42, halo: "#F2A65A", haloAmt: 0.12, stars: 0.6 },
+    { u: -0.6, zen: "#1B2A5C", belt: "#3E4180", hor: "#B87A60", glow: "#F2A65A", glowAmt: 0.8, halo: "#F7C987", haloAmt: 0.3, stars: 0.12 },
+    { u: 0, zen: "#5A73B0", belt: "#857CB2", hor: "#F2A65A", glow: "#F4AE6E", glowAmt: 0.85, halo: "#F7C987", haloAmt: 0.4, stars: 0 },
+    { u: 1.0, zen: "#5A8DD4", belt: "#A9B9DF", hor: "#F7C987", glow: "#F7C987", glowAmt: 0.55, halo: "#F8E3BD", haloAmt: 0.35, stars: 0 },
+    { u: 2.3, zen: "#6FA8E8", belt: "#A9CBF0", hor: "#DCE9F7", glow: "#F8E3BD", glowAmt: 0.3, halo: "#F8E3BD", haloAmt: 0.24, stars: 0 },
+    { u: 5.0, zen: "#4B8FE2", belt: "#93BEEE", hor: "#CFE3F7", glow: "#F8E3BD", glowAmt: 0.12, halo: "#FFF4DE", haloAmt: 0.2, stars: 0 }
   ];
   const linear = hex => [1, 3, 5].map(i => {
     const c = parseInt(hex.slice(i, i + 2), 16) / 255;
@@ -64,12 +93,11 @@
   });
   const COLOUR_FIELDS = ["zen", "belt", "hor", "glow", "halo"];
   for (const key of KEYS) for (const field of COLOUR_FIELDS) key[field] = linear(key[field]);
-  const DISC_CORE = linear("#F2CA7A");
-  const DISC_EDGE = linear("#E0A03E");
+  // The brand mark is a flat brass disc, so the sun is one colour with only a faint darker rim.
+  const DISC_CORE = linear("#E4A747");
+  const DISC_EDGE = linear("#D8963A");
 
   function palette(u) {
-    // Any height under the horizon takes the Twilight side of the step, however close to it.
-    if (u < 0) u = Math.min(u, -0.001);
     let i = 0;
     while (i < KEYS.length - 2 && u > KEYS[i + 1].u) i++;
     const a = KEYS[i], b = KEYS[i + 1];
@@ -103,6 +131,7 @@ uniform vec3 uDisc0;
 uniform vec3 uDisc1;
 uniform vec3 uAmt;
 uniform vec4 uQuiet;
+uniform vec4 uQuiet2;
 uniform float uTop;
 uniform float uTime;
 
@@ -136,9 +165,9 @@ void main() {
 
   // Light round the sun: a close halo and a wide, soft glow.
   float d = length(px - uSun.xy) / uSun.z;
-  col += uHalo * uAmt.y * (0.6 * exp(-max(d - 1.0, 0.0) * 2.4) + 0.2 * exp(-d * 0.5));
+  col += uHalo * uAmt.y * (0.5 * exp(-max(d - 1.0, 0.0) * 3.2) + 0.2 * exp(-d * 0.6));
 
-  // Stars: one chance in each 28 px cell, kept clear of the headline and the top bar.
+  // Stars: one chance in each 28 px cell, kept clear of the headline, the caption and the top bar.
   if (uAmt.z > 0.001) {
     vec2 cp = px / uScale;
     vec2 cell = floor(cp / 28.0);
@@ -149,6 +178,7 @@ void main() {
       float twinkle = 0.72 + 0.28 * sin(uTime * (0.4 + 0.8 * r) + r * 60.0);
       float lit = (1.0 - smoothstep(0.0, size, length(cp - at))) * (0.35 + 0.65 * hash(cell + 9.2)) * twinkle;
       float quiet = step(uQuiet.x, px.x) * step(px.x, uQuiet.z) * step(uQuiet.y, px.y) * step(px.y, uQuiet.w);
+      quiet = max(quiet, step(uQuiet2.x, px.x) * step(px.x, uQuiet2.z) * step(uQuiet2.y, px.y) * step(px.y, uQuiet2.w));
       lit *= smoothstep(0.1, 0.4, h) * (1.0 - quiet) * step(px.y, uTop);
       col = mix(col, vec3(0.888, 0.888, 0.905), clamp(lit * uAmt.z, 0.0, 1.0));
     }
@@ -156,18 +186,20 @@ void main() {
 
   // The sun: a flat brass disc with a crisp edge.
   float edge = clamp((uSun.z - length(px - uSun.xy)) / uScale + 0.5, 0.0, 1.0);
-  col = mix(col, mix(uDisc0, uDisc1, 0.25 + 0.75 * smoothstep(0.0, 0.95, d)), edge);
+  col = mix(col, mix(uDisc0, uDisc1, smoothstep(0.9, 1.0, d)), edge);
 
   // Triangular dither of about one 8-bit step, so the gradient never bands.
   vec3 outc = encode(col) + (hash(px) + hash(px + 17.31) - 1.0) / 255.0;
   gl_FragColor = vec4(outc, 1.0);
 }`;
 
+  const restSky = value => (value === "twilight" ? SKY_NIGHT : SKY_DAY);
   const state = {
     sun: rest(root.dataset.theme), // the sun's height, in radii above the horizon
-    sky: rest(root.dataset.theme), // the time of day the colours show
-    stars: 1, // the Twilight load moment fades the stars in
-    starsFrom: 0,
+    sky: restSky(root.dataset.theme), // the time of day the colours show
+    lift: 0, // the hover and focus lift, drawn only
+    lifted: { hover: false, focus: false },
+    last: 0,
     heading: null, // the theme a running move is going to
     move: null,
     drag: null
@@ -181,20 +213,29 @@ void main() {
   let dpr = 1;
   let sunR = 40;
   let quiet = [0, 0, 0, 0];
+  let quiet2 = [0, 0, 0, 0];
   let suppressClick = false;
   let intro = null;
 
-  // The CSS sunrise on the still is the one clock for the load moment. The canvas reads its time.
+  // The sun's animation on the CSS still is the one clock for the load moment. The canvas reads its time.
   if (root.classList.contains("sky-intro") && stillSun.getAnimations) {
-    intro = stillSun.getAnimations().find(a => a.animationName === "sun-rise") || null;
+    intro = stillSun.getAnimations().find(a => a.animationName === "sky-rise" || a.animationName === "sky-settle") || null;
   }
-  if (root.dataset.theme === "twilight" && !reduce.matches) state.stars = 0;
+  if (!intro) root.classList.remove("sky-intro");
 
   function endIntro() {
     if (!intro && !root.classList.contains("sky-intro")) return;
     intro = null;
     root.classList.remove("sky-intro");
     state.sun = rest(root.dataset.theme);
+    state.sky = restSky(root.dataset.theme);
+  }
+
+  // Where the load moment is at a time on its clock: Daylight rises from dawn, Twilight settles from dusk.
+  function introAt(time) {
+    const p = sunrise((time - INTRO_DELAY) / INTRO_MS);
+    if (root.dataset.theme === "twilight") return { sun: NIGHT * p, sky: -0.35 + (SKY_NIGHT + 0.35) * p };
+    return { sun: DAY - 2.4 * (1 - p), sky: SKY_DAY * p };
   }
 
   function compile(type, source) {
@@ -221,7 +262,7 @@ void main() {
     gl.enableVertexAttribArray(at);
     gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
     uni = {};
-    for (const name of ["uRes", "uScale", "uSun", "uZen", "uBelt", "uHor", "uGlow", "uHalo", "uDisc0", "uDisc1", "uAmt", "uQuiet", "uTop", "uTime"]) {
+    for (const name of ["uRes", "uScale", "uSun", "uZen", "uBelt", "uHor", "uGlow", "uHalo", "uDisc0", "uDisc1", "uAmt", "uQuiet", "uQuiet2", "uTop", "uTime"]) {
       uni[name] = gl.getUniformLocation(program, name);
     }
     return true;
@@ -249,9 +290,9 @@ void main() {
         canvas.height = h;
       }
       gl.viewport(0, 0, w, h);
-      // Measured as if the page were at the top, where the headline sits over the sky.
-      // The text's own line boxes reach past the h1's box, so take the larger of the two.
-      const top = rect.top + window.scrollY;
+      // Measured as if the page were at the top, where the headline sits over the sky. The headline block starts
+      // where the sky would be unscrolled. The text's own line boxes reach past the h1's box, so take the larger.
+      const top = head.getBoundingClientRect().top + window.scrollY;
       const range = document.createRange();
       range.selectNodeContents(title);
       let box = title.getBoundingClientRect();
@@ -266,12 +307,24 @@ void main() {
       const y0 = box.top + window.scrollY - top;
       const y1 = box.bottom + window.scrollY - top;
       const pad = 12;
-      quiet = [
-        (box.left - rect.left - pad) * dpr,
+      // In GL pixels, with y up from the horizon.
+      const zone = (b, y0, y1) => [
+        (b.left - rect.left - pad) * dpr,
         (rect.height - y1 - pad) * dpr,
-        (box.right - rect.left + pad) * dpr,
+        (b.right - rect.left + pad) * dpr,
         (rect.height - y0 + pad) * dpr
       ];
+      quiet = zone(box, y0, y1);
+      if (note) {
+        const n = note.getBoundingClientRect();
+        quiet2 = zone(n, n.top + window.scrollY - top, n.bottom + window.scrollY - top);
+      }
+    }
+    // The sky scrolls with the ground until the top of the app window reaches the horizon. From there the sky
+    // holds still and the window rises over the sun, so the plain ground never covers it first.
+    if (ground && stage) {
+      const reach = Math.max(0, stage.getBoundingClientRect().top - ground.getBoundingClientRect().top);
+      sky.style.setProperty("--sky-top", `${(-reach).toFixed(1)}px`);
     }
   }
 
@@ -280,14 +333,17 @@ void main() {
     return Math.max(DAY, (sky.clientHeight - top - sunR - 8) / sunR);
   }
 
-  // Place the still sun and the control. The control keeps 44 px above the horizon when the sun is down.
+  // Place the still sun, the control and its label. The control keeps 44 px above the horizon when the sun is down.
   function place() {
+    const u = state.sun + state.lift;
     // During the load moment CSS moves the still sun itself, so it keeps its resting value here.
-    sky.style.setProperty("--sun-u", (intro ? DAY : state.sun).toFixed(4));
+    sky.style.setProperty("--sun-u", (intro ? rest(root.dataset.theme) : u).toFixed(4));
     const height = sky.clientHeight;
     const half = sunR + 12;
-    const centre = Math.min(height - state.sun * sunR, height - 44 + half);
+    const centre = Math.min(height - u * sunR, height - 44 + half);
     control.style.translate = `0 ${(centre - half).toFixed(2)}px`;
+    sky.style.setProperty("--sun-cy", `${Math.min(height - u * sunR, height - 22).toFixed(1)}px`);
+    sky.style.setProperty("--sun-top", `${(height - (u + 1) * sunR).toFixed(1)}px`);
   }
 
   function paint(now) {
@@ -297,7 +353,7 @@ void main() {
     const r = sunR * dpr;
     gl.uniform2f(uni.uRes, canvas.width, canvas.height);
     gl.uniform1f(uni.uScale, dpr);
-    gl.uniform3f(uni.uSun, canvas.width / 2, state.sun * r, r);
+    gl.uniform3f(uni.uSun, canvas.width / 2, (state.sun + state.lift) * r, r);
     gl.uniform3fv(uni.uZen, p.zen);
     gl.uniform3fv(uni.uBelt, p.belt);
     gl.uniform3fv(uni.uHor, p.hor);
@@ -305,14 +361,14 @@ void main() {
     gl.uniform3fv(uni.uHalo, p.halo);
     gl.uniform3fv(uni.uDisc0, DISC_CORE);
     gl.uniform3fv(uni.uDisc1, DISC_EDGE);
-    gl.uniform3f(uni.uAmt, p.glowAmt, p.haloAmt, p.stars * state.stars);
+    gl.uniform3f(uni.uAmt, p.glowAmt, p.haloAmt, p.stars);
     gl.uniform4fv(uni.uQuiet, quiet);
+    gl.uniform4fv(uni.uQuiet2, quiet2);
     gl.uniform1f(uni.uTop, canvas.height - (masthead ? masthead.offsetHeight : 64) * dpr);
     gl.uniform1f(uni.uTime, reduce.matches ? 0 : now / 1000);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     if (!live) {
       live = true;
-      if (root.dataset.theme === "twilight" && state.stars < 1) state.starsFrom = now;
       sky.classList.add("is-live");
     }
   }
@@ -320,21 +376,35 @@ void main() {
   // Advance whatever is moving. Returns true while something still is.
   function step(now) {
     let moving = false;
+    const dt = state.last ? Math.min(100, now - state.last) : 16;
+    state.last = now;
     if (intro) {
       const time = typeof intro.currentTime === "number" ? intro.currentTime : 0;
-      if (intro.playState === "finished" || time >= 650 + 1400) {
-        intro = null;
-        state.sun = DAY;
+      if (intro.playState === "finished" || time >= INTRO_DELAY + INTRO_MS) {
+        endIntro();
       } else {
-        state.sun = DAY - 3.6 * (1 - sunrise((time - 650) / 1400));
+        const at = introAt(time);
+        state.sun = at.sun;
+        state.sky = at.sky;
         moving = true;
       }
+    }
+    // The lift eases toward its target in about 150 ms, and never during a drag or a move.
+    const want = (state.lifted.hover || state.lifted.focus) && !state.drag && !state.move && !intro ? LIFT : 0;
+    if (reduce.matches) {
+      state.lift = want;
+    } else if (Math.abs(want - state.lift) > 0.002) {
+      state.lift += (want - state.lift) * (1 - Math.exp(-dt / 50));
+      moving = true;
+    } else {
+      state.lift = want;
     }
     if (state.move) {
       const m = state.move;
       const t = m.duration > 0 ? clamp((now - m.start) / m.duration, 0, 1) : 1;
-      const u = m.from + (m.to - m.from) * sunrise(t);
-      state.sun = state.sky = u;
+      const u = m.from + (m.to - m.from) * m.ease(t);
+      state.sun = u;
+      state.sky = skyAt(u);
       // The page's theme flips as the sun crosses the horizon.
       const side = themeAt(u);
       if (m.flip && side !== root.dataset.theme) theme.apply(side);
@@ -345,10 +415,6 @@ void main() {
         moving = true;
       }
     }
-    if (state.stars < 1 && live) {
-      state.stars = sunrise(clamp((now - state.starsFrom) / 1800, 0, 1));
-      if (state.stars < 1) moving = true;
-    }
     return moving || !!state.drag;
   }
 
@@ -357,10 +423,13 @@ void main() {
     clearTimeout(timer);
     const moving = step(now);
     paint(now);
-    if (!visible || document.hidden) return;
+    if (!visible || document.hidden) {
+      state.last = 0;
+      return;
+    }
     if (moving) {
       request();
-    } else if (gl && !reduce.matches && palette(state.sky).stars * state.stars > 0.01) {
+    } else if (gl && !reduce.matches && palette(state.sky).stars > 0.01) {
       // Only the stars move now, so twinkle at about 12 frames a second.
       timer = setTimeout(request, 80);
     }
@@ -370,8 +439,8 @@ void main() {
     if (!raf) raf = requestAnimationFrame(frame);
   }
 
-  function moveTo(target, duration, flip) {
-    state.move = { from: state.sun, to: target, start: performance.now(), duration: reduce.matches ? 0 : duration, flip };
+  function moveTo(target, duration, flip, ease) {
+    state.move = { from: state.sun, to: target, start: performance.now(), duration: reduce.matches ? 0 : duration, flip, ease };
     request();
   }
 
@@ -381,7 +450,7 @@ void main() {
     if (reduce.matches || !visible || document.hidden) return false;
     endIntro();
     state.heading = value;
-    moveTo(rest(value), 1600, true);
+    moveTo(rest(value), CHANGE_MS, true, crossing);
     return true;
   }
 
@@ -395,14 +464,25 @@ void main() {
     }
   }
 
+  // The label by the sun stops showing once the theme has changed by any route.
+  const HINT_KEY = "cloudless-sky-hint";
+  function hintDone() {
+    sky.classList.add("is-hint-done");
+    try { localStorage.setItem(HINT_KEY, "done"); } catch { /* the label still hides for this visit */ }
+  }
+  try {
+    if (localStorage.getItem(HINT_KEY) === "done") sky.classList.add("is-hint-done");
+  } catch { /* ignore storage restrictions */ }
+
   // Any other change of theme, such as another tab or a toggle while the sky is out of sight, puts the sun at
   // its resting place at once.
   new MutationObserver(() => {
     label();
+    hintDone();
     if (!state.move && !state.drag) {
       endIntro();
-      state.sun = state.sky = rest(root.dataset.theme);
-      state.stars = 1;
+      state.sun = rest(root.dataset.theme);
+      state.sky = restSky(root.dataset.theme);
       request();
     }
   }).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
@@ -420,6 +500,8 @@ void main() {
     endIntro();
     state.move = null;
     state.heading = null;
+    // The lift is drawn only. Drop it, so the grab point is the sun's real height.
+    state.lift = 0;
     if (themeAt(state.sun) !== root.dataset.theme) theme.apply(themeAt(state.sun));
     const bottom = sky.getBoundingClientRect().bottom;
     state.drag = { id: event.pointerId, y0: event.clientY, grab: event.clientY - (bottom - state.sun * sunR), moved: false };
@@ -434,7 +516,8 @@ void main() {
     drag.moved = true;
     const bottom = sky.getBoundingClientRect().bottom;
     const u = clamp((bottom - (event.clientY - drag.grab)) / sunR, -1.6, maxSun());
-    state.sun = state.sky = u;
+    state.sun = u;
+    state.sky = skyAt(u);
     const side = themeAt(u);
     if (side !== root.dataset.theme) {
       theme.apply(side);
@@ -450,7 +533,7 @@ void main() {
     control.classList.remove("is-dragging");
     if (drag.moved) suppressClick = event.type === "pointerup";
     // Back to the resting place on this side of the horizon, so the page only ever rests in two states.
-    moveTo(rest(root.dataset.theme), 900, false);
+    moveTo(rest(root.dataset.theme), 900, false, sunrise);
   }
   control.addEventListener("pointerup", release);
   control.addEventListener("pointercancel", release);
@@ -470,8 +553,28 @@ void main() {
     if ((state.heading || root.dataset.theme) !== want) toggle();
   });
 
-  // The ground covers the sun once the page scrolls, so bring the sky back into view if focus lands on it.
+  // A small lift on hover and focus says the sun can be moved.
+  control.addEventListener("pointerenter", event => {
+    if (event.pointerType === "mouse") {
+      state.lifted.hover = true;
+      request();
+    }
+  });
+  control.addEventListener("pointerleave", () => {
+    state.lifted.hover = false;
+    request();
+  });
+  control.addEventListener("blur", () => {
+    state.lifted.focus = false;
+    request();
+  });
+
+  // The window covers the sun once the page scrolls, so bring the sky back into view if focus lands on it.
   control.addEventListener("focus", () => {
+    // Where overflow: clip is missing, focus can scroll the sky's own box. Put it back.
+    sky.scrollTop = 0;
+    state.lifted.focus = true;
+    request();
     if (!visible) window.scrollTo({ top: 0, behavior: reduce.matches ? "auto" : "smooth" });
   });
 
@@ -506,10 +609,12 @@ void main() {
   startGL();
   measure();
   if ("ResizeObserver" in window) {
-    new ResizeObserver(() => {
+    const observer = new ResizeObserver(() => {
       measure();
       request();
-    }).observe(sky);
+    });
+    observer.observe(sky);
+    if (ground) observer.observe(ground);
   }
   // The headline's box moves once Jost has loaded.
   document.fonts?.ready.then(() => {
