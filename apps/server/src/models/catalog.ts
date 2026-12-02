@@ -1,5 +1,12 @@
 import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
-import type { HardwareProfile, HardwareTier, ModelDefinition, ModelMmprojDefinition, ModelRole } from "@cloudless/shared";
+import type {
+  HardwareProfile,
+  HardwareTier,
+  ModelDefinition,
+  ModelLicense,
+  ModelMmprojDefinition,
+  ModelRole,
+} from "@cloudless/shared";
 import { smartBudgetGB } from "../storage/storageBudget.js";
 
 const ROLE_LABELS: Record<ModelRole, string> = {
@@ -7,6 +14,24 @@ const ROLE_LABELS: Record<ModelRole, string> = {
   balanced: "Balanced",
   smart: "Smart",
 };
+
+/**
+ * Licences as each publisher states them on its own Hugging Face repository (checked 2026-12-02).
+ * The link goes to the publisher's statement, not to a re-pack. This is a reading of those pages,
+ * not legal advice. `THIRD_PARTY_NOTICES.md` carries the same list, and a test keeps the two in step.
+ */
+const apache = (publisherRepo: string): ModelLicense =>
+  Object.freeze({ name: "Apache 2.0", url: `https://huggingface.co/${publisherRepo}` });
+const mit = (publisherRepo: string): ModelLicense =>
+  Object.freeze({ name: "MIT", url: `https://huggingface.co/${publisherRepo}` });
+/** Google publishes Gemma 4 under Apache 2.0 and keeps its own page for it. */
+const GEMMA_4_LICENSE: ModelLicense = Object.freeze({
+  name: "Apache 2.0",
+  url: "https://ai.google.dev/gemma/docs/gemma_4_license",
+  notice: "Gemma is a model family from Google.",
+});
+/** The Linux Foundation's Open Model, Data and Weights licence. It asks for a copy of its text to travel with the model. */
+const OPENMDW_1_1: ModelLicense = Object.freeze({ name: "OpenMDW 1.1", url: "https://openmdw.ai/license/1-1/" });
 
 type MmprojSeed = Omit<ModelMmprojDefinition, "downloadUrl">;
 
@@ -58,6 +83,7 @@ export function getMmprojLocalFileName(model: Pick<ModelDefinition, "id" | "mmpr
 export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   define({
     id: "qwen3.5-0.8b",
+    license: apache("Qwen/Qwen3.5-0.8B"),
     displayName: "Qwen 3.5 Mini",
     shortName: "Mini",
     family: "Qwen",
@@ -83,6 +109,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "qwen3.5-2b",
+    license: apache("Qwen/Qwen3.5-2B"),
     displayName: "Qwen 3.5 Swift",
     shortName: "Swift",
     family: "Qwen",
@@ -108,6 +135,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "gemma4-e2b",
+    license: GEMMA_4_LICENSE,
     displayName: "Gemma 4 Light",
     shortName: "Gemma Light",
     family: "Gemma",
@@ -133,6 +161,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "qwen3.5-4b",
+    license: apache("Qwen/Qwen3.5-4B"),
     displayName: "Qwen 3.5 Everyday",
     shortName: "Everyday",
     family: "Qwen",
@@ -158,6 +187,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "gemma4-e4b",
+    license: GEMMA_4_LICENSE,
     displayName: "Gemma 4 Everyday",
     shortName: "Gemma 4",
     family: "Gemma",
@@ -183,12 +213,13 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "deepseek-r1-8b",
+    license: mit("deepseek-ai/DeepSeek-R1-0528-Qwen3-8B"),
     displayName: "DeepSeek R1 8B",
     shortName: "DeepSeek R1",
     family: "DeepSeek",
     role: "smart",
     specialty: "reasoning",
-    tagline: "Dedicated step-by-step math and logic on 12–16 GB laptops.",
+    tagline: "Works through maths and logic step by step.",
     description:
       "DeepSeek's R1-0528 reasoning model distilled into a compact 8B footprint. Optional specialist: once installed on 12–16 GB machines, Auto routes math, proofs, and multi-step logic here.",
     supportsReasoning: true,
@@ -204,6 +235,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "qwen3.5-9b",
+    license: apache("Qwen/Qwen3.5-9B"),
     displayName: "Qwen 3.5 Plus",
     shortName: "Plus",
     family: "Qwen",
@@ -229,11 +261,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "gemma4-12b",
+    license: GEMMA_4_LICENSE,
     displayName: "Gemma 4 12B",
     shortName: "Gemma 12B",
     family: "Gemma",
     role: "balanced",
-    tagline: "High-craft writing and analysis for 16 GB machines.",
+    tagline: "Careful writing and analysis.",
     description:
       "Google's 12B Gemma 4 sits right in the 16 GB laptop sweet spot. Stronger nuance, long-document synthesis, and clean structured outputs.",
     supportsReasoning: true,
@@ -254,11 +287,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "hermes-4-14b",
+    license: apache("NousResearch/Hermes-4-14B"),
     displayName: "Nous Hermes 4 14B",
     shortName: "Hermes 4",
     family: "Hermes",
     role: "balanced",
-    tagline: "Sharp tool use, instruction following, and agentic workflows.",
+    tagline: "Follows detailed instructions through long, multi-step jobs.",
     description:
       "Nous Research's 14B Hermes 4 excels at structured tool calling, following nuanced instructions, and long agentic loops on 16–24 GB machines.",
     supportsReasoning: true,
@@ -274,12 +308,13 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "phi-4-reasoning-plus",
+    license: mit("microsoft/Phi-4-reasoning-plus"),
     displayName: "Microsoft Phi-4 Reasoning+",
     shortName: "Phi-4 Plus",
     family: "Phi",
     role: "smart",
     specialty: "reasoning",
-    tagline: "High-accuracy STEM, math, and structured logic in 14B.",
+    tagline: "Strong at science, maths and structured problems.",
     description:
       "Microsoft's reinforcement-learned Phi-4 reasoning specialist. Punching far above its 14B size on math proofs, algorithms, and scientific analysis.",
     supportsReasoning: true,
@@ -295,11 +330,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "gpt-oss-20b",
+    license: apache("openai/gpt-oss-20b"),
     displayName: "OpenAI gpt-oss 20B",
     shortName: "gpt-oss 20B",
     family: "OpenAI",
     role: "balanced",
-    tagline: "Fast open-weight reasoning with only 3.6B active parameters.",
+    tagline: "Quick, capable reasoning from OpenAI's open model.",
     description:
       "OpenAI's Apache 2.0 mixture-of-experts model. Activates just 3.6B parameters per token so it streams rapidly on 24 GB laptops while reasoning sharply through code and analysis.",
     supportsReasoning: true,
@@ -315,12 +351,13 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "devstral-small-2507",
+    license: apache("mistralai/Devstral-Small-2507"),
     displayName: "Mistral Devstral Small",
     shortName: "Devstral",
     family: "Mistral",
     role: "smart",
     specialty: "coding",
-    tagline: "Dedicated software engineering and repository coding specialist.",
+    tagline: "Built for programming and work across a whole project.",
     description:
       "Mistral's 24B model tuned specifically for codebase editing, refactoring, and debugging. Optional specialist: once installed, Auto routes coding tasks here.",
     supportsReasoning: false,
@@ -336,11 +373,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "mistral-small-3.2-24b",
+    license: apache("mistralai/Mistral-Small-3.2-24B-Instruct-2506"),
     displayName: "Mistral Small 3.2 24B",
     shortName: "Mistral 3.2",
     family: "Mistral",
     role: "smart",
-    tagline: "Crisp general writing, function calling, and vision in 24B.",
+    tagline: "Clear general writing, and it reads pictures.",
     description:
       "Mistral's upgraded 24B workhorse with stronger instruction following, clean prose, reliable tool use, and built-in local image understanding.",
     supportsReasoning: false,
@@ -361,11 +399,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "inkling-2-mini",
+    license: apache("thinkingmachines/Inkling-2-Mini"),
     displayName: "Inkling 2 Mini",
     shortName: "Inkling 2",
     family: "Inkling",
     role: "smart",
-    tagline: "Looped-layer frontier reasoning and coding at laptop speed.",
+    tagline: "Strong reasoning and coding at laptop speed.",
     description:
       "Thinking Machines Lab's Apache 2.0 looped-layer MoE (~4B active, 1M native context). Delivers top-tier software engineering and agentic reasoning on 32–48 GB+ machines.",
     supportsReasoning: true,
@@ -382,6 +421,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "gemma4-26b-a4b",
+    license: GEMMA_4_LICENSE,
     displayName: "Gemma 4 Fast Pro",
     shortName: "Gemma Pro",
     family: "Gemma",
@@ -408,11 +448,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "qwen3.8-27b",
+    license: apache("Qwen/Qwen3.8-27B"),
     displayName: "Qwen 3.8 Pro",
     shortName: "Qwen 3.8",
     family: "Qwen",
     role: "smart",
-    tagline: "Deep dense reasoning for hard code and research.",
+    tagline: "Deep reasoning for hard code and research.",
     description:
       "Qwen's latest 27B hybrid-thinking dense flagship. Careful, thorough reasoning across software engineering, technical writing, and long-context analysis.",
     supportsReasoning: true,
@@ -434,11 +475,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "glm-4.7-flash",
+    license: mit("zai-org/GLM-4.7-Flash"),
     displayName: "GLM 4.7 Flash",
     shortName: "GLM 4.7",
     family: "GLM",
     role: "balanced",
-    tagline: "Ultra-fast 30B sparse MoE built for agentic coding and chat.",
+    tagline: "Very fast for coding and everyday chat.",
     description:
       "Zhipu's 30B-A3B sparse mixture-of-experts model. Activates only 3B parameters per token for rapid responses across coding, tool calling, and daily work.",
     supportsReasoning: true,
@@ -454,12 +496,13 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "qwen3-coder-30b-a3b",
+    license: apache("Qwen/Qwen3-Coder-30B-A3B-Instruct"),
     displayName: "Qwen 3 Coder 30B",
     shortName: "Qwen Coder",
     family: "Qwen",
     role: "smart",
     specialty: "coding",
-    tagline: "Fast repository-scale coding MoE with 3.3B active parameters.",
+    tagline: "Fast coding help across large projects.",
     description:
       "Qwen's dedicated 30B-A3B coding specialist with 256K native context. Optional specialist: once installed, Auto routes multi-file software engineering here at MoE speed.",
     supportsReasoning: false,
@@ -475,11 +518,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "gemma4-31b",
+    license: GEMMA_4_LICENSE,
     displayName: "Gemma 4 Max",
     shortName: "Gemma Max",
     family: "Gemma",
     role: "smart",
-    tagline: "Google's most capable dense open model.",
+    tagline: "Google's most capable open model.",
     description:
       "The largest Gemma 4. Excellent writing, broad knowledge and nuanced, carefully reasoned answers. Needs a powerful computer with plenty of memory.",
     supportsReasoning: true,
@@ -500,11 +544,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "qwen3.5-35b-a3b",
+    license: apache("Qwen/Qwen3.5-35B-A3B"),
     displayName: "Qwen 3.5 Max",
     shortName: "Qwen Max",
     family: "Qwen",
     role: "smart",
-    tagline: "Large sparse MoE for broad knowledge and long context.",
+    tagline: "Broad knowledge and long conversations.",
     description:
       "A 35B mixture-of-experts model that activates only 3B parameters per token, staying quick while drawing on deep multilingual and analytical capacity.",
     supportsReasoning: true,
@@ -525,11 +570,12 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
   }),
   define({
     id: "nemotron-3.5-lightning-30b",
+    license: OPENMDW_1_1,
     displayName: "NVIDIA Nemotron 3.5 Lightning",
     shortName: "Nemotron 3.5",
     family: "NVIDIA",
     role: "smart",
-    tagline: "Hybrid Mamba-Transformer MoE for rapid long-context reasoning.",
+    tagline: "Fast reasoning over very long conversations.",
     description:
       "NVIDIA's 30B-A3B hybrid Mamba-Transformer architecture. High throughput over long conversations, complex tool chains, and deep technical tasks.",
     supportsReasoning: true,

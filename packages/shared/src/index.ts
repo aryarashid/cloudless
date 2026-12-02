@@ -64,6 +64,16 @@ export interface ModelMmprojDefinition {
   downloadUrl: string;
 }
 
+/** The licence a model's publisher gives it under. Shown wherever the model is listed. */
+export interface ModelLicense {
+  /** Short name, for example "Apache 2.0". */
+  name: string;
+  /** Where the publisher states the licence. */
+  url: string;
+  /** A line the licence asks to be shown with the model. */
+  notice?: string;
+}
+
 export interface ModelDefinition {
   id: string;
   displayName: string;
@@ -100,6 +110,8 @@ export interface ModelDefinition {
   quantization: string;
   /** Optional multimodal vision projector GGUF (`--mmproj`) verified at the same pinned revision. */
   mmproj?: ModelMmprojDefinition;
+  /** The publisher's licence for the model. Every catalog model has one; a test checks it. */
+  license?: ModelLicense;
 }
 
 export interface ModelState {
@@ -161,6 +173,8 @@ export interface ImageModelDefinition {
   cfgScale: number;
   defaultWidth: number;
   defaultHeight: number;
+  /** The publisher's licence for the model. Every catalog model has one; a test checks it. */
+  license?: ModelLicense;
 }
 
 export interface ImageModelState {

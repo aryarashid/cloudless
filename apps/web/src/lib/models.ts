@@ -1,5 +1,5 @@
 import { formatBytes, formatEta } from "@cloudless/shared";
-import type { ModelRole, ModelState, SetupStatus } from "@cloudless/shared";
+import type { ModelLicense, ModelRole, ModelState, SetupStatus } from "@cloudless/shared";
 
 export const ROLE_ORDER: readonly ModelRole[] = ["fast", "balanced", "smart"];
 
@@ -18,6 +18,29 @@ export const ROLE_BLURB: Record<ModelRole, string> = {
 /** The role a model plays on this computer: its recommended slot, else its catalogue role. */
 export function modelRole(model: ModelState): ModelRole {
   return model.recommendedRole ?? model.definition.role;
+}
+
+/**
+ * A model's licence, ready to show. Null when the server sent none or sent a link that is not
+ * a plain https address: the name is shown as a link, so the link has to be safe to open.
+ */
+export function modelLicense(definition: { license?: ModelLicense }): ModelLicense | null {
+  const license = definition.license;
+  if (!license || typeof license.name !== "string" || typeof license.url !== "string") return null;
+  const name = license.name.trim();
+  if (!name || !/^https:\/\/[^\s<>"']+$/.test(license.url)) return null;
+  const notice = typeof license.notice === "string" ? license.notice.trim() : "";
+  return notice ? { name, url: license.url, notice } : { name, url: license.url };
+}
+
+/** Lines the picture models' licences ask to be shown, once each, in the order the models are listed. */
+export function licenseNotices(definitions: readonly { license?: ModelLicense }[]): string[] {
+  const seen = new Set<string>();
+  for (const definition of definitions) {
+    const notice = modelLicense(definition)?.notice;
+    if (notice) seen.add(notice);
+  }
+  return [...seen];
 }
 
 /** What people call a model: "Fast", "Balanced" or "Smart" for the trio, its short name otherwise. */

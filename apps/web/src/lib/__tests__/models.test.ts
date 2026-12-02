@@ -1,7 +1,7 @@
 import type { ModelState } from "@cloudless/shared";
 import { describe, expect, it } from "vitest";
 
-import { modelLabel, modelTagline, warmingModel } from "../models";
+import { licenseNotices, modelLabel, modelLicense, modelTagline, warmingModel } from "../models";
 
 function model(id: string, role: "fast" | "balanced" | "smart", status: ModelState["status"]): ModelState {
   return {
@@ -44,5 +44,31 @@ describe("modelTagline", () => {
     const other = { ...model("b", "balanced", "installed"), recommended: false, definition: { id: "b", role: "balanced", shortName: "b", displayName: "b", tagline: jargon } };
     expect(modelLabel(other as unknown as ModelState)).toBe("b");
     expect(modelTagline(other as unknown as ModelState)).toBe(jargon);
+  });
+});
+
+describe("modelLicense", () => {
+  const apache = { name: "Apache 2.0", url: "https://huggingface.co/Qwen/Qwen3.5-2B" };
+
+  it("passes a named licence with an https link through", () => {
+    expect(modelLicense({ license: apache })).toEqual(apache);
+    expect(modelLicense({ license: { ...apache, notice: " Powered by Stability AI " } })?.notice).toBe(
+      "Powered by Stability AI",
+    );
+  });
+
+  it("shows nothing for a model with no licence, or one whose link is not a plain https address", () => {
+    expect(modelLicense({})).toBeNull();
+    expect(modelLicense({ license: { name: " ", url: apache.url } })).toBeNull();
+    for (const url of ["javascript:alert(1)", "http://example.com/licence", "https://example.com/a b", ""]) {
+      expect(modelLicense({ license: { name: "MIT", url } }), url).toBeNull();
+    }
+  });
+
+  it("lists each licence line once, in the order the models are shown", () => {
+    const stability = { name: "Stability AI Community License", url: "https://example.com/l", notice: "Powered by Stability AI" };
+    expect(licenseNotices([{ license: stability }, { license: apache }, { license: stability }, {}])).toEqual([
+      "Powered by Stability AI",
+    ]);
   });
 });

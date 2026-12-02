@@ -1,4 +1,4 @@
-import type { AccelerationInfo, AppSettings, ModelState, SetupStatus } from "@cloudless/shared";
+import type { AccelerationInfo, AppSettings, ImageModelState, ModelState, SetupStatus } from "@cloudless/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
@@ -121,11 +121,23 @@ const computer = (acceleration: AccelerationInfo, settings: Partial<AppSettings>
       onUpdate: noop,
     }),
   );
-const models = (acceleration: AccelerationInfo) =>
+const SWIFT = {
+  definition: {
+    id: "sd-turbo",
+    displayName: "Swift Studio",
+    tagline: "Fast local illustrations & concepts",
+    sizeBytes: 5.2e9,
+    license: { name: "Stability AI Community License", url: "https://example.com/licence", notice: "Powered by Stability AI" },
+  },
+  status: "installed",
+  totalBytes: 5.2e9,
+} as unknown as ImageModelState;
+const models = (acceleration: AccelerationInfo, imageModels: ImageModelState[] = []) =>
   renderToStaticMarkup(
     createElement(ModelsTab, {
       setup: MAC,
       models: [],
+      imageModels,
       acceleration,
       onDownload: noop,
       onCancel: noop,
@@ -158,6 +170,16 @@ it("still offers the faster setup in plain words, and keeps the engine choice un
   const advanced = computer(ENGINE, { localApiEnabled: true });
   expect(advanced).toContain("Apple MLX");
   expect(advanced).toContain("Engine preference");
+});
+
+it("lists picture models with their licence as a link and the line the licence asks for", () => {
+  expect(models(ENGINE)).not.toContain("Pictures");
+  const page = models(ENGINE, [SWIFT]);
+  expect(page).toContain("Swift Studio");
+  expect(page).toContain('href="https://example.com/licence"');
+  expect(page).toContain("Stability AI Community License");
+  expect(page).toContain("Powered by Stability AI");
+  expect(page).not.toMatch(JARGON);
 });
 
 it("says where the work runs in the sidebar, without naming engines", () => {
