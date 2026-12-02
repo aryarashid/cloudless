@@ -1660,7 +1660,7 @@ html:not(.js) .masthead .btn--quiet {
   filter: grayscale(1);
 }
 
-.tiers tbody tr.is-lit > * {
+.tiers tbody tr.is-lit {
   background: var(--spot);
 }
 
