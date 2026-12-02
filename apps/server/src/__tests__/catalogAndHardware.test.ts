@@ -226,6 +226,12 @@ const EXPECTED = [
   ["gemma4-31b", "Gemma", "unsloth/gemma-4-31B-it-GGUF", "gemma-4-31B-it-Q4_K_M.gguf", 18323733440, 36, "smart", "mlx-community/gemma-4-31b-it-4bit"],
   ["qwen3.5-35b-a3b", "Qwen", "unsloth/Qwen3.5-35B-A3B-GGUF", "Qwen3.5-35B-A3B-Q4_K_M.gguf", 22016023168, 32, "smart", "mlx-community/Qwen3.5-35B-A3B-4bit"],
   ["nemotron-3.5-lightning-30b", "NVIDIA", "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF", "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q4_K_M.gguf", 25266255936, 32, "smart", "mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-4bit"],
+  ["laguna-xs-2.1", "Poolside", "poolside/Laguna-XS-2.1-GGUF", "Laguna-XS-2.1-Q4_K_M.gguf", 20274300032, 36, "smart", "mlx-community/Laguna-XS-2.1-4bit"],
+  ["qwen3.6-35b-a3b", "Qwen", "unsloth/Qwen3.6-35B-A3B-GGUF", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", 22134528992, 36, "smart", null],
+  ["minicpm5-2b", "MiniCPM", "openbmb/MiniCPM5-2B-GGUF", "MiniCPM5-2B-Q4_K_M.gguf", 1561318368, 8, "balanced", null],
+  ["ternary-bonsai-2.5-27b", "Bonsai", "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", "Ternary-Bonsai-2.5-27B-Q2_0.gguf", 7673194848, 16, "smart", null],
+  ["mellum2.1-12b", "Mellum", "JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF", "Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf", 8071295264, 16, "smart", null],
+  ["nemotron-3.5-bolt-e4b", "NVIDIA", "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB", "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf", 6180446208, 16, "balanced", null],
 ] as const;
 
 describe("model catalog", () => {
@@ -234,6 +240,14 @@ describe("model catalog", () => {
     for (const [id, family, repo, file, bytes, minRamGB, role, mlx] of EXPECTED) {
       const model = MODEL_CATALOG.find((m) => m.id === id)!;
       expect(model, id).toMatchObject({ family, hfRepo: repo, hfFile: file, sizeBytes: bytes, minRamGB, role });
+      if (mlx === null) {
+        expect(MLX_MODEL_MAP[id]).toBeUndefined();
+        expect(getMlxRepoForModel(id)).toBeNull();
+        expect(getMlxRevisionForModel(id)).toBeNull();
+        expect(getMlxSizeBytesForModel(id)).toBeNull();
+        expect(getMlxFilesForModel(id)).toBeNull();
+        continue;
+      }
       expect(MLX_MODEL_MAP[id]).toBe(mlx);
       expect(getMlxRepoForModel(id)).toBe(mlx);
       expect(MLX_MODEL_REVISIONS[id], id).toMatch(/^[a-f0-9]{40}$/);
@@ -244,10 +258,10 @@ describe("model catalog", () => {
       expect(MLX_MODEL_FILES[id]!.length, id).toBeGreaterThanOrEqual(4);
       expect(getMlxFilesForModel(id), id).toBe(MLX_MODEL_FILES[id]);
     }
-    expect(Object.keys(MLX_MODEL_MAP).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
-    expect(Object.keys(MLX_MODEL_REVISIONS).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
-    expect(Object.keys(MLX_MODEL_BYTES).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
-    expect(Object.keys(MLX_MODEL_FILES).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
+    expect(Object.keys(MLX_MODEL_MAP).sort()).toEqual(EXPECTED.filter((entry) => entry[7] !== null).map(([id]) => id).sort());
+    expect(Object.keys(MLX_MODEL_REVISIONS).sort()).toEqual(EXPECTED.filter((entry) => entry[7] !== null).map(([id]) => id).sort());
+    expect(Object.keys(MLX_MODEL_BYTES).sort()).toEqual(EXPECTED.filter((entry) => entry[7] !== null).map(([id]) => id).sort());
+    expect(Object.keys(MLX_MODEL_FILES).sort()).toEqual(EXPECTED.filter((entry) => entry[7] !== null).map(([id]) => id).sort());
     expect(MODEL_CATALOG.find((m) => m.id === "gemma4-26b-a4b")!.quantization).toBe("UD-Q4_K_M");
     expect(MODEL_CATALOG.find((m) => m.id === "inkling-2-mini")!.quantization).toBe("UD-Q4_K_M");
     expect(new Set(MODEL_CATALOG.map((m) => m.shortName)).size).toBe(MODEL_CATALOG.length);

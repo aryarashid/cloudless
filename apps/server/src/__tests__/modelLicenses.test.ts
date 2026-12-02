@@ -60,6 +60,7 @@ describe("model licences", () => {
   it("keeps a copy of each licence text that asks to travel with its model", async () => {
     expect(await read("licenses/Stability-AI-Community-License.md")).toContain("STABILITY AI COMMUNITY LICENSE AGREEMENT");
     expect(await read("licenses/OpenMDW-1.1-NVIDIA-Nemotron.txt")).toContain("OpenMDW License Agreement, version 1.1");
+    expect(await read("licenses/OpenMDW-1.1-Poolside-Laguna.md")).toContain("OpenMDW License Agreement");
     const builder = await read("apps/desktop/electron-builder.yml");
     expect(builder).toContain("THIRD_PARTY_NOTICES.md");
     expect(builder).toMatch(/from: \.\.\/\.\.\/licenses\s+to: licenses/);
