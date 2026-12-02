@@ -27,7 +27,7 @@ import {
 const REASON_LABELS: Record<FoundWorkflowReason, string> = {
   unreadable: "Could not be read",
   not_allowed: "Asks for things Cloudless does not allow",
-  other_app: "Written for another app",
+  other_app: "Needs features Cloudless does not have",
   needs_helpers: "Needs its own helper files",
   needs_workflow: "Relies on another workflow",
   project_only: "Only in a chat with a connected folder",
@@ -70,6 +70,8 @@ export const FOUND_WORDS = {
   // Said alone, with the button, when nothing was found.
   nothingFound: "Use another AI app? Choose the folder where it keeps its how-to files.",
   lookInFolder: "Look in another folder…",
+  // The same button when nothing was found: there is no first folder yet.
+  chooseFolder: "Choose a folder…",
   pickerTitle: "Choose a folder with workflows",
   pickerFailed: "The folder picker couldn't be opened. Type the folder here.",
   pathLabel: "Folder path",

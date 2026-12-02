@@ -102,7 +102,8 @@ it("draws nothing until the list is read, and nothing when the server will not s
 it("shows one quiet line with the button when nothing is found, and no switch", () => {
   const html = page({ found: listOf([]) }, {});
   expect(words(html)).toContain("Use another AI app? Choose the folder where it keeps its how-to files.");
-  expect(button(html, "Look in another folder…")).toBeDefined();
+  expect(button(html, "Choose a folder…")).toBeDefined();
+  expect(button(html, "Look in another folder…")).toBeUndefined();
   expect(switches(html)).toEqual([]);
   expect(html).not.toContain("<h3");
   expect(html).not.toContain(FOUND_WORDS.copy);
@@ -187,18 +188,23 @@ it("holds the folder buttons still while a folder is being added or removed", ()
   expect(button(page({ found, rows: cast }), "Look in another folder…")).not.toMatch(/disabled=""/);
 });
 
-it("lists each workflow with its title, a switch, and why it is set aside", () => {
-  const html = renderToStaticMarkup(createElement(FoundWorkflowRows, { rows: cast, onToggle: () => undefined }));
-  const lines = html.split("</label>").slice(0, -1).map(words);
-  expect(lines).toEqual([
+it("lists each workflow with its title and why it is set aside, with a switch where the switch decides", () => {
+  const one = (row: FoundWorkflowSummary) => renderToStaticMarkup(createElement(FoundWorkflowRows, { rows: [row], onToggle: () => undefined }));
+  expect(cast.map((row) => words(one(row)))).toEqual([
     "Deslop Deslop",
     "Roasting Roasting",
     `Panel review ${rowNote(cast[2]!)} Panel review`,
     `Renovate ${rowNote(cast[3]!)} Renovate`,
   ]);
   expect(rowNote(cast[2]!)).not.toBe("");
-  // Each row has its own switch, which shows whether that workflow may be used.
-  expect(switches(html)).toEqual([true, true, true, false]);
+  // A ready row and a row the person turned off have a switch. A row set aside for another reason
+  // has none: a switch that is on beside a workflow that is never used would say the wrong thing.
+  expect(cast.map((row) => switches(one(row)))).toEqual([[true], [true], [], [false]]);
+  // Only a row with a switch is a label, so a click on a row without one does nothing.
+  expect(cast.map((row) => /<label/.test(one(row)))).toEqual([true, true, false, true]);
+  // A row that is off for another reason too keeps no switch, whatever its own switch last said.
+  const both = row("old", "Old", { status: "set_aside", reason: "other_app", enabled: false });
+  expect(switches(one(both))).toEqual([]);
 });
 
 it("says workflow, says skill once, and shows no path but the folder the person added", () => {
@@ -244,7 +250,7 @@ it("hands each switch and button to the part that saves", () => {
   // When nothing is found the one button still opens the folder picker.
   calls.length = 0;
   const quiet = parts(FoundWorkflowsView({ section, settings: {} as AppSettings, state: shown({ found: listOf([]) }) }));
-  use(quiet.find((part) => part.type === Button && holds(part, FOUND_WORDS.lookInFolder)), "onClick");
+  use(quiet.find((part) => part.type === Button && holds(part, FOUND_WORDS.chooseFolder)), "onClick");
   expect(calls).toEqual([["look", []]]);
 });
 
@@ -252,8 +258,9 @@ it("passes a row's switch on with the row it belongs to", () => {
   const moved: unknown[][] = [];
   const list = parts(FoundWorkflowRows({ rows: cast, onToggle: (...args) => moved.push(args) }));
   const each = list.filter((part) => part.type === Switch);
-  expect(each).toHaveLength(cast.length);
+  // Three of the four rows: the one set aside for needing helper files has no switch.
+  expect(each).toHaveLength(3);
   use(each[1], "onCheckedChange", false);
-  use(each[3], "onCheckedChange", true);
+  use(each[2], "onCheckedChange", true);
   expect(moved).toEqual([[cast[1], false], [cast[3], true]]);
 });

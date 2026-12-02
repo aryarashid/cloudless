@@ -3161,9 +3161,12 @@ export function createApiServer({
         if (body.hiddenWorkflowIds !== undefined) {
           const ids = body.hiddenWorkflowIds;
           const unique = Array.isArray(ids) ? [...new Set<unknown>(ids)] : null;
-          if (!unique || unique.length > MAX_HIDDEN_WORKFLOW_IDS ||
-            !unique.every((id): id is string => typeof id === "string" && FOUND_WORKFLOW_ID_PATTERN.test(id))) {
-            throw new HttpError(400, `hiddenWorkflowIds must be an array of up to ${MAX_HIDDEN_WORKFLOW_IDS} workflow IDs.`);
+          if (!unique || !unique.every((id): id is string => typeof id === "string" && FOUND_WORKFLOW_ID_PATTERN.test(id))) {
+            throw new HttpError(400, "The list of workflows that are turned off could not be read.");
+          }
+          // Settings stops at the limit before it asks, so this is said only when another window got there first.
+          if (unique.length > MAX_HIDDEN_WORKFLOW_IDS) {
+            throw new HttpError(400, "Too many workflows are turned off. Turn one back on first.");
           }
           patch.hiddenWorkflowIds = unique;
         }

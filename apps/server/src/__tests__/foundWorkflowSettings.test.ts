@@ -269,7 +269,15 @@ describe("found workflow settings", () => {
     const many = Array.from({ length: 500 }, (_, index) => `id-${index}`);
     expect((await json<AppSettings>("/api/settings", "PATCH", { hiddenWorkflowIds: many })).hiddenWorkflowIds).toEqual(many);
     for (const bad of [[...many, "one-more"], "f0a1", [7], [""], ["has space"], ["../up"], ["x".repeat(129)]]) {
-      expect((await request("/api/settings", "PATCH", { hiddenWorkflowIds: bad })).status, JSON.stringify(bad).slice(0, 40)).toBe(400);
+      const refused = await request("/api/settings", "PATCH", { hiddenWorkflowIds: bad });
+      expect(refused.status, JSON.stringify(bad).slice(0, 40)).toBe(400);
+      // What a person may read says what to do, and names no field.
+      const said = (await refused.json() as { error: string }).error;
+      expect(said, JSON.stringify(bad).slice(0, 40)).toBe(
+        Array.isArray(bad) && bad.length > 500
+          ? "Too many workflows are turned off. Turn one back on first."
+          : "The list of workflows that are turned off could not be read.",
+      );
     }
     expect((await json<AppSettings>("/api/settings")).hiddenWorkflowIds).toEqual(many);
     expect((await json<AppSettings>("/api/settings", "PATCH", { hiddenWorkflowIds: [] })).hiddenWorkflowIds).toEqual([]);
@@ -389,7 +397,7 @@ describe("found workflow settings", () => {
       alreadyLooksThere: "Cloudless already looks there", noneFound: "No workflows found in that folder",
     });
     expect(shared.FOUND_WORKFLOW_SOURCE_LABELS).toEqual({
-      shared: "From your shared folder", app: "From another AI app's folder", chosen: "From a folder you chose",
+      shared: "From a folder your AI apps share", app: "From another AI app's folder", chosen: "From a folder you chose",
     });
     expect(Object.keys(shared.FOUND_WORKFLOW_SOURCE_LABELS)).toEqual([...shared.FOUND_WORKFLOW_SOURCES]);
     expect(new Set(shared.FOUND_WORKFLOW_REASONS).size).toBe(shared.FOUND_WORKFLOW_REASONS.length);

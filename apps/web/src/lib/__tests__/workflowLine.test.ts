@@ -142,7 +142,7 @@ it("reads the workflow line from a saved record after a reload", async () => {
   expect(notes?.toolCount).toBe(2);
   expect(notes?.tools?.[0]?.workflow).toEqual(roasting.workflow);
   expect(closedLine()).toBe("Used steps from this computer: Roasting, read 2 files");
-  expect(stepNote(notes!.tools![0]!)).toBe("From your shared folder. Shortened to fit this computer.");
+  expect(stepNote(notes!.tools![0]!)).toBe("From a folder your AI apps share. Shortened to fit this computer.");
 });
 
 it("rebuilds a record's count from its list without the workflow line", () => {

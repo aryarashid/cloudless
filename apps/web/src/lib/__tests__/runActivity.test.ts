@@ -186,7 +186,7 @@ it("opens the workflow step to where it came from, and never to a path", () => {
   expect(liveToolText(following(weekly))).toBe("Following your saved steps: Weekly update");
   expect(liveToolText(following())).toBe("Following a workflow");
 
-  expect(stepNote(following(roasting))).toBe("From your shared folder");
+  expect(stepNote(following(roasting))).toBe("From a folder your AI apps share");
   expect(stepNote(following({ ...roasting, source: "app" }))).toBe("From another AI app's folder");
   expect(stepNote(following({ ...roasting, source: "chosen", shortened: true })))
     .toBe("From a folder you chose. Shortened to fit this computer.");
@@ -194,7 +194,7 @@ it("opens the workflow step to where it came from, and never to a path", () => {
   expect(stepNote(following(weekly))).toBe("");
   // Whatever else the step carries, the note is built from the source alone.
   const loud = following(roasting, "", { detail: "/home/sam/steps/roasting/SKILL.md", summary: "/home/sam/steps/roasting" });
-  expect(stepNote(loud)).toBe("From your shared folder");
+  expect(stepNote(loud)).toBe("From a folder your AI apps share");
   expect(stepNote(following(undefined, "", { summary: "/home/sam/steps" }))).toBe("");
   // Every other step keeps its own note.
   expect(stepNote({ ...tool("web_search", "beans"), summary: " 3 results " })).toBe("3 results");

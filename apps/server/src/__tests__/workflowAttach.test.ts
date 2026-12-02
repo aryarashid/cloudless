@@ -580,7 +580,7 @@ describe("a workflow found on this computer", () => {
     expect(steps).toHaveLength(1);
     expect(steps[0]!.call.label).toBe(ROASTING_LABEL);
     expect(steps[0]!.call.workflow).toEqual({ title: "Roasting", kind: "found", source: "shared" });
-    expect(steps[0]!.result).toMatchObject({ name: USE_WORKFLOW_STEP, label: ROASTING_LABEL, ok: true, summary: "From your shared folder" });
+    expect(steps[0]!.result).toMatchObject({ name: USE_WORKFLOW_STEP, label: ROASTING_LABEL, ok: true, summary: "From a folder your AI apps share" });
 
     const conversation = (await json<{ conversation: { foundWorkflowUsed?: boolean } }>(`/api/conversations/${chat.id}`)).conversation;
     expect(conversation.foundWorkflowUsed).toBe(true);
@@ -588,7 +588,7 @@ describe("a workflow found on this computer", () => {
     expect(run).toMatchObject({ status: "done", toolCount: 0 });
     expect(run!.tools).toHaveLength(1);
     expect(run!.tools[0]).toMatchObject({
-      name: USE_WORKFLOW_STEP, label: ROASTING_LABEL, summary: "From your shared folder",
+      name: USE_WORKFLOW_STEP, label: ROASTING_LABEL, summary: "From a folder your AI apps share",
       workflow: { title: "Roasting", kind: "found", source: "shared" },
     });
     // The saved run holds the label and where the workflow came from, and none of its text.
@@ -1367,7 +1367,7 @@ describe("the room a workflow may take", () => {
     const steps = workflowSteps(events);
     expect(steps).toHaveLength(1);
     expect(steps[0]!.call.workflow).toEqual({ title: "Roasting", kind: "found", source: "shared", shortened: true });
-    expect(steps[0]!.result?.summary).toBe("From your shared folder. Shortened to fit this computer.");
+    expect(steps[0]!.result?.summary).toBe("From a folder your AI apps share. Shortened to fit this computer.");
     expect(db.getAttachedWorkflowState(chat.id).attached).toMatchObject({ shortened: true });
 
     expect(sentTokens(sent)).toBeLessThanOrEqual(summaryLine(sent));
@@ -1735,7 +1735,7 @@ describe("finding, picking and using a workflow", () => {
 /* Writing where other chats load workflows from                            */
 /* ------------------------------------------------------------------------ */
 
-const WORKFLOW_WRITE_LINE = "Other chats may load this file as a workflow";
+const WORKFLOW_WRITE_LINE = "Other chats may load this file as a workflow.";
 const WORKFLOW_COMMAND_LINE = "This command names a folder that other chats load workflows from.";
 
 type Step = [name: string, args: Record<string, unknown>];

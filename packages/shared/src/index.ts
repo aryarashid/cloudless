@@ -404,7 +404,7 @@ export type FoundWorkflowSource = (typeof FOUND_WORKFLOW_SOURCES)[number];
 
 /** The line a person reads for each source, in Settings and in the note under a workflow step. */
 export const FOUND_WORKFLOW_SOURCE_LABELS: Record<FoundWorkflowSource, string> = {
-  shared: "From your shared folder",
+  shared: "From a folder your AI apps share",
   app: "From another AI app's folder",
   chosen: "From a folder you chose",
 };

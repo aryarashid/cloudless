@@ -143,7 +143,7 @@ export function FoundWorkflowsView({
             {FOUND_WORDS.nothingFound}
           </p>
           <Button disabled={busy} onClick={() => void section.look(saved)} size="xs" variant="outline">
-            {FOUND_WORDS.lookInFolder}
+            {FOUND_WORDS.chooseFolder}
           </Button>
         </div>
         {(folders.length > 0 || typing) && (
@@ -208,7 +208,11 @@ export function FoundWorkflowsView({
   );
 }
 
-/** The list behind "See the list": each workflow's title, why it is set aside, and its own switch. */
+/**
+ * The list behind "See the list": each workflow's title and why it is set aside. A row has a switch
+ * when the switch decides whether it is used: a ready row, or one the person turned off. A row set
+ * aside for another reason has none, because turning it on would change nothing.
+ */
 export function FoundWorkflowRows({
   rows,
   onToggle,
@@ -220,17 +224,27 @@ export function FoundWorkflowRows({
     <Card className="mt-2 divide-y">
       {rows.map((row) => {
         const note = rowNote(row);
+        const words = (
+          <span className="min-w-0 flex-1">
+            <span
+              className={cn("block truncate text-sm", row.status === "ready" ? "text-foreground" : "text-muted-foreground")}
+              title={row.title}
+            >
+              {row.title}
+            </span>
+            {note && <span className="block text-pretty text-muted-foreground text-xs leading-relaxed">{note}</span>}
+          </span>
+        );
+        if (row.status !== "ready" && row.reason !== "turned_off") {
+          return (
+            <div className="flex items-center gap-3 px-3.5 py-2" key={row.id}>
+              {words}
+            </div>
+          );
+        }
         return (
           <label className="flex cursor-pointer items-center gap-3 px-3.5 py-2" key={row.id}>
-            <span className="min-w-0 flex-1">
-              <span
-                className={cn("block truncate text-sm", row.status === "ready" ? "text-foreground" : "text-muted-foreground")}
-                title={row.title}
-              >
-                {row.title}
-              </span>
-              {note && <span className="block text-pretty text-muted-foreground text-xs leading-relaxed">{note}</span>}
-            </span>
+            {words}
             <Switch checked={row.enabled} onCheckedChange={(checked) => onToggle(row, checked)} size="sm" />
           </label>
         );

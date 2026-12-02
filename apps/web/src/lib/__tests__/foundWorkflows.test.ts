@@ -58,7 +58,7 @@ it("has a plain label for every reason a workflow is held back", () => {
 
 it("says where a workflow came from without a path", () => {
   expect(FOUND_WORKFLOW_SOURCES.map((source) => sourceLabel(source))).toEqual([
-    "From your shared folder",
+    "From a folder your AI apps share",
     "From another AI app's folder",
     "From a folder you chose",
   ]);
@@ -158,6 +158,8 @@ it("uses one word for these, and says skill once", () => {
   expect(FOUND_WORDS.switchLabel).toBe("Use workflows found on this computer");
   expect(FOUND_WORDS.nothingFound).toBe("Use another AI app? Choose the folder where it keeps its how-to files.");
   expect(FOUND_WORDS.lookInFolder).toBe("Look in another folder…");
+  // With nothing found there is no first folder, so the button does not say "another".
+  expect(FOUND_WORDS.chooseFolder).toBe("Choose a folder…");
   for (const text of words) {
     expect(text).not.toMatch(/[_/\\\u2014`]|mcp|index|frontmatter|token/i);
     expect(text.trim()).toBe(text);
@@ -239,7 +241,7 @@ it("says one thing about a row: why it is set aside, or where it is used", () =>
   expect(rowNote(row("Roasting"))).toBe("");
   expect(rowNote(row("Fixing merge conflicts", { reason: "project_only" }))).toBe("Only in a chat with a connected folder");
   expect(rowNote(row("Deslop", { reason: "name_only" }))).toBe("Only when you ask for it by name");
-  expect(rowNote(aside("Panel review"))).toBe("Written for another app");
+  expect(rowNote(aside("Panel review"))).toBe("Needs features Cloudless does not have");
   expect(rowNote(aside("Db", "turned_off", { enabled: false }))).toBe("Turned off by you");
   // Set aside for a reason this version has no words for.
   expect(rowNote(row("Odd", { status: "set_aside" }))).toBe("Set aside");
