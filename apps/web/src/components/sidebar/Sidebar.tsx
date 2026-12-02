@@ -538,7 +538,7 @@ export function Sidebar({
           className="app-drag flex h-12 shrink-0 items-center justify-between gap-1 pe-2.5"
           style={{ paddingInlineStart: isMacDesktop ? TRAFFIC_LIGHT_INSET : 14 }}
         >
-          {isMacDesktop ? <span /> : <CloudlessWordmark size={20} />}
+          {isMacDesktop ? <span /> : <CloudlessWordmark height={18} />}
           <div className="app-no-drag flex items-center gap-0.5">
             <IconButton label="Hide sidebar" onClick={onToggle} shortcut={shortcutLabel("B")}>
               <PanelLeftIcon />

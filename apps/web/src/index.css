@@ -305,13 +305,16 @@
 
   /* The slower, softer curve for things that arrive: it starts quickly and settles gently. */
   --ease-organic: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-sunrise: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-sunrise: 1400ms;
+  --duration-sunrise-wait: 2400ms;
   --animate-message: message-in 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-card: card-in 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-drawer: drawer-in 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
   --animate-drawer-out: drawer-out 200ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
-/* Each of these runs once and ends. Nothing in the app animates without stopping. */
+/* These entrance animations run once and end. */
 @keyframes message-in {
   from {
     opacity: 0;
@@ -924,4 +927,51 @@ body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
   .hljs-section {
     font-weight: 600;
   }
+}
+
+/* The horizon masks the rising sun without moving the mark's reserved box. */
+.sunrise-horizon { transform-origin: 16px 23px; }
+.sunrise-disc, .sunrise-halo { transform-origin: 16px 11.5px; }
+.sunrise-halo { opacity: 0; }
+.sunrise-mark[data-mode="rise"] .sunrise-horizon {
+  animation: sunrise-horizon var(--duration-sunrise) var(--ease-sunrise) both;
+}
+.sunrise-mark[data-mode="rise"] .sunrise-sun {
+  animation: sunrise-sun var(--duration-sunrise) var(--ease-sunrise) both;
+}
+.sunrise-mark[data-mode="wait"] .sunrise-sun { transform: translateY(6.5px); }
+.sunrise-mark[data-mode="wait"] .sunrise-disc {
+  animation: sunrise-breathe var(--duration-sunrise-wait) ease-in-out infinite;
+}
+.sunrise-mark[data-mode="wait"] .sunrise-halo {
+  animation: sunrise-halo var(--duration-sunrise-wait) ease-in-out infinite;
+}
+.sunrise-wordmark { animation: fade-in 200ms var(--ease-sunrise) var(--duration-sunrise) both; }
+@keyframes sunrise-horizon {
+  0% { transform: scaleX(0); }
+  28%, 100% { transform: scaleX(1); }
+}
+@keyframes sunrise-sun {
+  0%, 28% { transform: translateY(17px); }
+  100% { transform: translateY(0); }
+}
+@keyframes sunrise-breathe {
+  0%, 100% { transform: scale(0.94); }
+  50% { transform: scale(1); }
+}
+@keyframes sunrise-halo {
+  0%, 100% { transform: scale(0.94); opacity: 0.35; }
+  50% { transform: scale(1); opacity: 0.8; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sunrise-mark .sunrise-horizon,
+  .sunrise-mark .sunrise-sun,
+  .sunrise-mark .sunrise-disc,
+  .sunrise-mark .sunrise-halo,
+  .sunrise-wordmark {
+    animation: none !important;
+    transform: none !important;
+  }
+  .sunrise-wordmark { opacity: 1; }
+  .sunrise-mark .sunrise-halo { opacity: 0; }
 }

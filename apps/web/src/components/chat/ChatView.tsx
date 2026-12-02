@@ -15,6 +15,7 @@ import {
   type Ref,
 } from "react";
 
+import { SunriseMark } from "~/components/brand/SunriseMark";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
@@ -104,6 +105,7 @@ export function EmptyState({
   return (
     <div className="relative mx-auto flex w-full max-w-[38rem] flex-1 flex-col justify-center px-6 py-10 narrow:px-4">
       <div className="flex w-full flex-col">
+        <SunriseMark className="mb-6" mode="rise" size={96} />
         <h1 className="text-display text-[1.375rem] text-foreground leading-[1.2]">
           New conversation
         </h1>

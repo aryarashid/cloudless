@@ -37,11 +37,20 @@ Every surface should feel calm, native, intentional, and unmistakably human-craf
 ## Brand Mark (Sun & Horizon)
 A single warm brass sun disc floating in clear sky above one crisp horizon rule. No frame, no spinner ring, no hill silhouette. In macOS Dock icons (`icon.icns`), it sits on a deep anodized obsidian Apple HIG 824px squircle with true RGBA transparency outside the squircle and hand-tuned native 16px, 32px, and 64px masters.
 
+## Word-mark
+The drawn Cloudless word-mark uses Jost Medium outlines (SIL Open Font License 1.1), with the letter o replaced by a brass sun disc. Letters follow the ink colour; the sun follows the light or dark brass token. Never set it in live text. Minimum height is 14 px; below that use the glyph mark alone.
+
+## Motion
+- **Sunrise:** The horizon draws from the centre outwards, then the sun rises from behind it and settles without a bounce. Brand moments use `cubic-bezier(0.22, 1, 0.36, 1)` over 900 to 1600 ms.
+- **Waiting:** The sun rests on the horizon and breathes from scale 0.94 to 1 with a soft halo, on a 2.4 s cycle.
+- **Placement:** One orchestrated moment per screen. Keep brand motion to connecting, new chat and the wait before a reply starts. Ordinary controls keep 150 to 250 ms ease-out; no fade-and-slide on every block.
+- **Reduced motion:** Show the final state at once, with no movement. Reserve the mark's box and animate only transform and opacity.
+
 ## Surface & Interaction Craft
 - **Concentric radii:** `outerRadius = innerRadius + padding` (e.g. composer `20px` outer, `8px` pad, `12px` inner controls).
 - **Shadows for elevation, borders for structure:** Subtle layered `box-shadow` on elevated light-mode surfaces; crisp `1px` translucent rings in dark mode.
 - **Image outlines:** `1px` inset pure black `oklch(0 0 0 / 0.1)` in light mode, pure white `oklch(1 0 0 / 0.1)` in dark mode.
-- **Motion restraint:** Exact transition properties (never `transition: all`), interruptible CSS transitions, `prefers-reduced-motion` respected.
+- **Motion restraint:** Purposeful brand motion at the moments above; exact transition properties (never `transition: all`), interruptible CSS transitions, and `prefers-reduced-motion` respected.
 
 ## Never List (AI Design & Copy Tells to Eliminate)
 1. Never italicize or accent-color the final phrase of a headline.

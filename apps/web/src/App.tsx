@@ -19,7 +19,8 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { CloudlessMark } from "~/components/brand/CloudlessMark";
+import { CloudlessWordmark } from "~/components/brand/CloudlessMark";
+import { SunriseMark } from "~/components/brand/SunriseMark";
 import { ChatView } from "~/components/chat/ChatView";
 import type { ComposerHandle, SendOptions as ComposerSendOptions } from "~/components/chat/Composer";
 import { ModelSelector } from "~/components/chat/ModelSelector";
@@ -130,7 +131,10 @@ function ConnectingView() {
     <div className="relative flex h-full flex-col items-center justify-center gap-5 bg-background px-6">
       <div aria-hidden="true" className="horizon-glow" />
       <WindowDragStrip />
-      <CloudlessMark className="relative rounded-[15px] shadow-elevated" size={64} title="Cloudless" />
+      <div className="relative flex flex-col items-center gap-4">
+        <SunriseMark mode="rise" size={80} />
+        <CloudlessWordmark className="sunrise-wordmark" height={24} />
+      </div>
       <div className="relative flex flex-col items-center gap-2 text-center">
         <p className="flex items-center gap-2 text-muted-foreground text-sm" role="status">
           <Spinner size="sm" />
