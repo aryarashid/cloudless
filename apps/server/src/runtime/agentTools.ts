@@ -1747,7 +1747,7 @@ const COMMAND_KILL_GRACE_MS = 2_000;
  * runners and servers the shell launched all stop. On Windows, taskkill /t walks the tree;
  * the returned promise settles when taskkill exits.
  */
-function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): Promise<void> {
+export function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): Promise<void> {
   const pid = child.pid;
   if (pid === undefined) return Promise.resolve();
   if (process.platform === "win32") {
@@ -1770,7 +1770,7 @@ function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): Promise<v
 }
 
 /** True while any process in the command's group still exists. */
-function processGroupAlive(pid: number): boolean {
+export function processGroupAlive(pid: number): boolean {
   try {
     process.kill(-pid, 0);
     return true;
@@ -1932,7 +1932,7 @@ const PRIVATE_ENV_NAMES: ReadonlySet<string> = new Set([
  * until its time ran out. Everything else, the PATH included, is passed through unchanged. Read
  * for each command, since it can change.
  */
-function commandEnvironment(): NodeJS.ProcessEnv {
+export function commandEnvironment(): NodeJS.ProcessEnv {
   return {
     ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !PRIVATE_ENV_NAMES.has(name.toUpperCase()))),
     GIT_EDITOR: "true",
@@ -4043,7 +4043,7 @@ function renderForReading(content: string): string {
  * Moves a result over about 6 KB to the output store when the model can read it back: the model
  * gets the start, the end and an id for `read_output`. Results are already redacted.
  */
-function spillLongResult(name: string, content: string, ctx: ToolExecutionContext): string {
+export function spillLongResult(name: string, content: string, ctx: ToolExecutionContext): string {
   const bytes = Buffer.byteLength(content, "utf8");
   if (bytes <= SPILL_THRESHOLD_BYTES || NO_SPILL_TOOL_NAMES.has(name) || !canReadOutput(ctx)) return content;
   let ok = true;
