@@ -449,8 +449,9 @@ pre code {
   border-radius: var(--r-control);
 }
 
+/* Wide enough for the longest label the script can set, so a new label never moves its neighbours. */
 .btn--primary {
-  min-width: 13.5rem;
+  min-width: min(100%, 16.5rem);
 }
 
 /* The top bar repeats the action quietly, so the first screen has one filled button. */
@@ -460,6 +461,12 @@ pre code {
   background: var(--surface);
   color: var(--ink);
   font-size: 0.875rem;
+}
+
+/* Once the page's own download buttons have scrolled away, the top bar's action takes the fill. */
+.is-past-action .btn--quiet {
+  background: var(--btn-bg);
+  color: var(--btn-ink);
 }
 
 .quiet {
@@ -478,12 +485,6 @@ pre code {
   align-items: center;
   justify-content: center;
   gap: 12px 28px;
-}
-
-/* The label names the visitor's platform. It is set once, before it is shown, so nothing visible changes width. */
-.js:not(.target-ready) .actions,
-.js:not(.release-ready) .hero-note {
-  visibility: hidden;
 }
 
 /* Hero */
@@ -514,22 +515,16 @@ pre code {
   margin-top: clamp(28px, 2.8vw, 40px);
 }
 
+/* Room for two lines of small print on narrow screens, so a late answer from GitHub moves nothing. */
 .hero-note {
+  max-width: 34rem;
   min-height: 1.5em;
+  margin-inline: auto;
   margin-top: 16px;
   color: var(--ink-2);
   font-size: 0.875rem;
   line-height: 1.5;
   font-variant-numeric: tabular-nums;
-}
-
-/* A hairline between the parts of the small print. */
-.sep {
-  display: inline-block;
-  height: 0.9em;
-  margin-inline: 0.7em;
-  border-left: 1px solid var(--line-strong);
-  vertical-align: -0.08em;
 }
 
 .stage-note {
@@ -1448,6 +1443,10 @@ pre code {
     background: var(--surface-hover);
   }
 
+  .is-past-action .btn--quiet:hover {
+    background: var(--btn-bg-hover);
+  }
+
   .dl:hover .icon,
   .copy:hover {
     color: var(--ink);
@@ -1473,7 +1472,7 @@ pre code {
 
   .btn,
   .dl {
-    transition: background-color 150ms ease-out, transform 150ms ease-out;
+    transition: background-color 150ms ease-out, color 150ms ease-out, transform 150ms ease-out;
   }
 
   .btn:active,
@@ -1944,6 +1943,10 @@ pre code {
 }
 
 @media (max-width: 560px) {
+  .hero-note {
+    min-height: 3em;
+  }
+
   /* The role column gives way so the catalog fits without a sideways scroll. */
   .table--catalog th:nth-child(2),
   .table--catalog td:nth-child(2) {
@@ -2002,15 +2005,4 @@ pre code {
     width: 100%;
   }
 
-  .hero-note {
-    min-height: 3em;
-  }
-
-  .hero-note .note-tail {
-    display: block;
-  }
-
-  .hero-note .sep--tail {
-    display: none;
-  }
 }

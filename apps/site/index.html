@@ -33,11 +33,9 @@
       root.classList.add("js");
       var metas = document.querySelectorAll('meta[name="theme-color"]');
       for (var i = 0; i < metas.length; i++) metas[i].content = night ? "#111113" : "#FFFFFF";
-      // If app.js never runs, show the download label and note anyway.
-      setTimeout(function () { root.classList.add("target-ready", "release-ready"); }, 4000);
     })();
   </script>
-  <script src="./app.js" defer></script>
+  <script src="./app.js" defer onerror="document.documentElement.classList.remove('js')"></script>
 </head>
 <body id="top">
   <a class="skip" href="#main">Skip to content</a>
@@ -95,7 +93,7 @@
           </a>
           <a class="quiet" href="#releases">All downloads <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
         </div>
-        <p class="hero-note"><span id="download-version">Latest release</span><span class="sep" aria-hidden="true"></span><span id="download-platform">macOS, Windows, and Linux</span><span class="sep sep--tail" aria-hidden="true"></span><span class="note-tail">Free and open source</span></p>
+        <p class="hero-note" id="download-note">The latest release on GitHub. MIT licensed.</p>
       </div>
 
       <div class="wrap">

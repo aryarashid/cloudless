@@ -53,16 +53,19 @@ function setupTheme() {
   button.hidden = false;
 }
 
+// Installer sizes in decimal units, as the visitor's own file manager shows them on macOS and Linux.
 function formatSize(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  const mb = bytes / (1024 * 1024);
-  return mb >= 1000 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
+  const mb = bytes / 1e6;
+  return mb >= 1000 ? `${(mb / 1000).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
+// Every download control works from first paint: the buttons read "Download Cloudless" and open the latest
+// release page. This only makes them more specific. The note under the hero button keeps a fixed height, so an
+// answer from GitHub can fill it whenever it arrives without moving anything.
 function setupDownload() {
   const buttons = Array.from(document.querySelectorAll("[data-download]"));
-  const versionEl = document.querySelector("#download-version");
-  const platformEl = document.querySelector("#download-platform");
+  const noteEl = document.querySelector("#download-note");
   const releasesPage = "https://github.com/aryarashid/cloudless/releases/latest";
   const releaseApi = "https://api.github.com/repos/aryarashid/cloudless/releases/latest";
   const platform = navigator.userAgentData?.platform || navigator.platform || "";
@@ -77,14 +80,6 @@ function setupDownload() {
     android: { pattern: /-android-arm64\.apk$/i, cta: "Download .apk" }
   };
 
-  // The label and the small print are written while hidden, then shown once. After that the small print is
-  // left alone, so a slow answer from GitHub cannot move anything on the page.
-  let noteShown = false;
-  function showLabel() { root.classList.add("target-ready"); }
-  function showNote() {
-    noteShown = true;
-    root.classList.add("release-ready");
-  }
   function setLabel(text) {
     for (const button of buttons) {
       const label = button.querySelector(".label");
@@ -93,6 +88,9 @@ function setupDownload() {
   }
   function setHref(href) {
     for (const button of buttons) button.href = href;
+  }
+  function setNote(text) {
+    if (noteEl) noteEl.textContent = text;
   }
 
   async function architecture() {
@@ -104,30 +102,32 @@ function setupDownload() {
     return "unknown";
   }
 
+  // `detail` names the build in the note once the release is known. `note` is a fixed note that does not
+  // depend on the release.
   async function detectTarget() {
     if (/Android/i.test(navigator.userAgent)) {
-      return { kind: "android", label: "Download for Android", detail: "Android (ARM64)" };
+      return { kind: "android", label: "Download for Android", note: "The Android app is separate and smaller. It does chat and charts only." };
     }
     // No iOS build ships on GitHub Releases, so send iPhone and iPad visitors to the downloads table.
     if (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1)) {
-      return { kind: "ios", label: "See iPhone & iPad options", detail: "Build from source" };
+      return { kind: "ios", label: "See iPhone & iPad options", note: "No iPhone or iPad build is published. MIT licensed." };
     }
-    if (mobile) return { kind: "other", label: "Get Cloudless", detail: "Desktop and Android" };
+    if (mobile) return { kind: "other", label: "Get Cloudless" };
     if (/Mac/i.test(platform)) {
       const arch = await architecture();
-      if (arch === "x64") return { kind: "mac-x64", label: "Download for Mac (Intel)", detail: "Intel Mac" };
+      if (arch === "x64") return { kind: "mac-x64", label: "Download for Mac (Intel)", detail: "Intel Macs" };
       if (arch === "arm64") return { kind: "mac-arm64", label: "Download for Mac", detail: "Apple Silicon" };
-      return { kind: "mac-unknown", label: "Download for Mac", detail: "Apple Silicon or Intel" };
+      return { kind: "mac-unknown", label: "Download for Mac", detail: "Apple Silicon and Intel Macs" };
     }
     if (/Win/i.test(platform)) return { kind: "win", label: "Download for Windows", detail: "Windows (64-bit)" };
     if (/Linux/i.test(platform)) {
       const arch = await architecture();
       if (arch === "arm64" || /aarch64|arm64/i.test(navigator.userAgent)) {
-        return { kind: "linux-arm", label: "View Linux releases", detail: "Linux ARM64, build from source" };
+        return { kind: "linux-arm", label: "View Linux releases", note: "No Linux ARM64 build is published. MIT licensed." };
       }
       return { kind: "linux", label: "Download for Linux", detail: "Linux (x86_64)" };
     }
-    return { kind: "other", label: "Get Cloudless for desktop", detail: "Desktop app" };
+    return { kind: "other", label: "Get Cloudless for desktop" };
   }
 
   const allowedDownloadPrefix = "https://github.com/aryarashid/cloudless/releases/download/";
@@ -145,18 +145,16 @@ function setupDownload() {
     const jumpToPlatforms = target.kind === "mac-unknown" || target.kind === "linux-arm" || target.kind === "ios";
     setHref(jumpToPlatforms ? "#releases" : releasesPage);
     setLabel(target.label);
-    if (platformEl) platformEl.textContent = target.detail;
-    showLabel();
-    const patience = setTimeout(showNote, 1500);
+    if (target.note) setNote(target.note);
 
     try {
       const response = await fetch(releaseApi, { headers: { Accept: "application/vnd.github+json" } });
       if (!response.ok) return;
       const release = await response.json();
       const assets = Array.isArray(release.assets) ? release.assets : [];
-      const tag = typeof release.tag_name === "string" ? release.tag_name : "";
+      const tag = typeof release.tag_name === "string" ? release.tag_name.slice(0, 24) : "";
       const releaseUrl = safeReleaseUrl(release.html_url);
-      if (tag && versionEl && !noteShown) versionEl.textContent = tag;
+      let note = tag ? (target.detail ? `${tag} for ${target.detail}. MIT licensed.` : `${tag}, the latest release. MIT licensed.`) : "";
 
       if (!jumpToPlatforms) {
         const primary = findAsset(assets, target.kind);
@@ -164,12 +162,13 @@ function setupDownload() {
         if (primaryUrl) {
           setHref(primaryUrl);
           const size = formatSize(primary?.size);
-          if (size && platformEl && !noteShown) platformEl.textContent = `${target.detail}, ${size}`;
+          if (tag && size && target.detail) note = `${tag} for ${target.detail}, ${size}. MIT licensed.`;
         } else if (releaseUrl) {
           setHref(releaseUrl);
-          if (target.kind !== "other") setLabel(`View ${target.detail} release`);
+          if (target.kind !== "other") setLabel("View the latest release");
         }
       }
+      if (note && !target.note) setNote(note);
 
       for (const anchor of document.querySelectorAll(".platform-link[data-platform]")) {
         const kind = anchor.dataset.platform;
@@ -187,14 +186,25 @@ function setupDownload() {
       }
     } catch {
       /* Offline or rate-limited: every link keeps its fallback, the latest release page. */
-    } finally {
-      clearTimeout(patience);
-      showNote();
     }
-  }).catch(() => {
-    showLabel();
-    showNote();
-  });
+  }).catch(() => { /* The controls keep their fallbacks. */ });
+}
+
+// Once the page's own download buttons are out of view, the top bar's Download fills in, so the main action
+// is never the faintest control on the screen.
+function setupNavAction() {
+  const masthead = document.querySelector(".masthead");
+  const targets = document.querySelectorAll("[data-download]");
+  if (!masthead || !targets.length || !("IntersectionObserver" in window)) return;
+  const inView = new Set();
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) inView.add(entry.target);
+      else inView.delete(entry.target);
+    }
+    masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 0);
+  }, { rootMargin: "-72px 0px 0px 0px" });
+  for (const target of targets) observer.observe(target);
 }
 
 // The top bar gains its rule once the page scrolls under it.
@@ -266,6 +276,7 @@ function setupCopy() {
 
 setupTheme();
 setupDownload();
+setupNavAction();
 setupMasthead();
 setupStills();
 setupCopy();
