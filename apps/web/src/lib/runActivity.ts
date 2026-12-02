@@ -1,6 +1,13 @@
-import { USE_WORKFLOW_STEP, type RunCheck, type RunFileChange, type UseWorkflowStep } from "@cloudless/shared";
+import {
+  LOOK_AT_PICTURE_STEP,
+  USE_WORKFLOW_STEP,
+  type RunCheck,
+  type RunFileChange,
+  type UseWorkflowStep,
+} from "@cloudless/shared";
 
 import { notUsedLine, SHORTENED_NOTE, sourceLabel } from "./foundWorkflows";
+import { helperLine, type HelperState } from "./helperLabels";
 
 /**
  * Plain words for what a reply did: the one line that updates while it works, the summary left
@@ -67,7 +74,7 @@ const GROUPS: readonly Group[] = [
 /** What the model's own look at a workflow says, and what a workflow line says when its name is not known. */
 const WORKFLOW_GROUP = GROUPS.find((entry) => entry.matches("load_workflow"))!;
 
-const failed = (step: ActivityStep) => step.ok === false || step.status === "error";
+const failed = (step: Pick<ActivityStep, "ok" | "status">) => step.ok === false || step.status === "error";
 
 /**
  * The line that says a workflow is in use. The app adds it to a reply's steps. The model did not
@@ -82,9 +89,35 @@ export const isWorkflowLine = (step: Pick<ActivityStep, "name">) => step.name ==
 export const usedFoundWorkflow = (step: Pick<ActivityStep, "name" | "workflow">): boolean =>
   isWorkflowLine(step) && step.workflow?.kind === "found" && !step.workflow.notUsed;
 
-/** How many steps a list holds, without the line that says a workflow is in use. */
+/** The lines the app adds to a reply's steps itself. The server keeps the same list. */
+const HOST_LINES: ReadonlySet<string> = new Set([USE_WORKFLOW_STEP, LOOK_AT_PICTURE_STEP]);
+
+/**
+ * A line the app added to a reply's steps: a workflow in use, or a picture looked at before the
+ * reply was written. The model did not ask for it, so it is never counted as a step. The one rule
+ * every count goes through.
+ */
+export const isHostLine = (step: Pick<ActivityStep, "name">) => HOST_LINES.has(step.name);
+
+/** How many steps a list holds, without the lines the app added itself. */
 export function countSteps(steps: readonly Pick<ActivityStep, "name">[]): number {
-  return steps.reduce((count, step) => (isWorkflowLine(step) ? count : count + 1), 0);
+  return steps.reduce((count, step) => (isHostLine(step) ? count : count + 1), 0);
+}
+
+/** How a line the app added is going. One with no outcome yet is still under way. */
+function helperState(step: Pick<ActivityStep, "ok" | "status">): HelperState {
+  if (failed(step)) return "failed";
+  return step.ok === true || step.status === "done" ? "done" : "live";
+}
+
+/**
+ * A line the app added, for the closed summary, in its own words and never the server's. Null for
+ * one that never finished: it neither looked nor failed, so the summary says nothing of it.
+ */
+function hostPart(step: Pick<ActivityStep, "name" | "ok" | "status">): string | null {
+  const state = helperState(step);
+  const line = state === "live" ? null : helperLine(step.name, state);
+  return line ? line.charAt(0).toLowerCase() + line.slice(1) : null;
 }
 
 /**
@@ -121,6 +154,12 @@ export function toolSummary(steps: readonly ActivityStep[], total: number = coun
       if (part) counts.set(part, 1);
       else counts.set(WORKFLOW_GROUP, 1);
       if (part && !step.workflow?.notUsed) namedWorkflow = true;
+      continue;
+    }
+    // Any other line the app added says how it went itself, so it is no step and no failed step.
+    if (isHostLine(step)) {
+      const part = hostPart(step);
+      if (part) counts.set(part, 1);
       continue;
     }
     if (failed(step)) failures += 1;
@@ -166,8 +205,13 @@ function workflowLineText(step: Pick<ActivityStep, "label" | "workflow">): strin
 }
 
 /** The step under way, the way a person would say it: "Reading app.ts", "Running pnpm test". */
-export function liveToolText(step: Pick<ActivityStep, "name" | "label" | "detail" | "workflow">): string {
+export function liveToolText(
+  step: Pick<ActivityStep, "name" | "label" | "detail" | "workflow" | "ok" | "status">,
+): string {
   if (isWorkflowLine(step)) return workflowLineText(step);
+  // A line the app added reads in its own words, whatever label came with it.
+  const line = isHostLine(step) ? helperLine(step.name, helperState(step)) : null;
+  if (line) return line;
   const detail = step.detail?.trim() ?? "";
   switch (step.name) {
     case "workspace_read_file":
@@ -194,7 +238,8 @@ export function liveToolText(step: Pick<ActivityStep, "name" | "label" | "detail
  * whether it was cut, built from those two facts alone, so a path can never show up there.
  */
 export function stepNote(step: Pick<ActivityStep, "name" | "workflow"> & { summary?: string }): string {
-  if (!isWorkflowLine(step)) return step.summary?.trim() ?? "";
+  // A line the app added never shows the summary sent with it, which is not written for the screen.
+  if (!isHostLine(step)) return step.summary?.trim() ?? "";
   const { workflow } = step;
   if (!workflow || workflow.notUsed) return "";
   const parts = [sourceLabel(workflow.source), workflow.shortened ? SHORTENED_NOTE : ""].filter(Boolean);
