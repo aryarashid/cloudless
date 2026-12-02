@@ -1,5 +1,5 @@
 import { createServer, request, type RequestListener } from "node:http";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { connect, createServer as createTcpServer, type Socket, type AddressInfo } from "node:net";
@@ -135,6 +135,20 @@ describe("browser preview", () => {
     }
     expect((await readdir(dir)).length).toBe(49);
     await expect(savePanelScreenshot(dir, "preview", Buffer.from("error"))).rejects.toThrow("PNG");
+  });
+
+  it("tells captures apart by time even when the clock does not move between them", async () => {
+    const dir = await directory();
+    // A clock that stands still, as a coarse file-system clock does for writes made close together.
+    const frozen = Date.UTC(2031, 0, 1);
+    vi.spyOn(Date, "now").mockReturnValue(frozen);
+    const captures: string[] = [];
+    for (let i = 0; i < 30; i++) captures.push(await savePanelScreenshot(dir, "preview", png));
+    const kept = captures.slice(-24).map(c => path.basename(c) + ".png");
+    expect((await readdir(dir)).sort()).toEqual([...kept].sort());
+    const times = await Promise.all(kept.map(async name => Number((await stat(path.join(dir, name), { bigint: true })).mtimeNs) / 1e6));
+    expect(times[0]).toBeGreaterThanOrEqual(frozen);
+    for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!).toBeGreaterThanOrEqual(0.99);
   });
 });
 
