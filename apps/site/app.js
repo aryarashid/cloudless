@@ -290,6 +290,45 @@ function setupStills() {
   root.classList.add("fade");
 }
 
+// The memory picker above the models table. It is a group of plain radios, so arrow keys, Tab, clicks and taps all
+// work as they do in any form. Nothing is chosen at first, so every row reads the same until the visitor picks one.
+// The chosen row is lit and its bar fills from empty on the sunrise curve. Nothing animates when motion is reduced.
+function setupModels() {
+  const pick = document.querySelector("[data-pick]");
+  const rows = Array.from(document.querySelectorAll(".tiers tbody tr"));
+  if (!pick || !rows.length) return;
+  const table = rows[0].closest("table");
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let fill = null;
+
+  function choose(input, animate) {
+    const row = rows[Number(input.value)];
+    const stop = input.closest(".pick-stop");
+    if (!row || !stop) return;
+    pick.style.setProperty("--sun-at", stop.style.getPropertyValue("--at"));
+    pick.style.setProperty("--sun-even", stop.style.getPropertyValue("--even"));
+    pick.classList.add("is-set");
+    table.classList.add("has-pick");
+    for (const other of rows) other.classList.toggle("is-lit", other === row);
+
+    // A quick second choice cancels the first fill, so every bar ends full.
+    fill?.cancel();
+    fill = null;
+    const bar = row.querySelector(".bar-fill");
+    if (animate && bar?.animate && !reduce.matches) {
+      fill = bar.animate(
+        [{ clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0 0 0)" }],
+        { duration: 900, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+      );
+    }
+  }
+
+  pick.addEventListener("change", event => choose(event.target, true));
+  // A browser that restores the form on reload or Back keeps the choice, so the page shows it.
+  const restored = pick.querySelector("input:checked");
+  if (restored) choose(restored, false);
+}
+
 // A Copy button on each command. It shows only where the browser lets the page write to the clipboard.
 function setupCopy() {
   if (!navigator.clipboard?.writeText) return;
@@ -333,4 +372,5 @@ setupNavAction();
 setupMasthead();
 setupProgress();
 setupStills();
+setupModels();
 setupCopy();
