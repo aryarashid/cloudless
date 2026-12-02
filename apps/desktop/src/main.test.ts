@@ -273,6 +273,25 @@ it("stops asking when the window loads a new page or its page crashes, until the
   expect(electron.dialog.showMessageBox).not.toHaveBeenCalled();
 });
 
+it("defers the second quit until Electron has finished cancelling the first", async () => {
+  vi.useFakeTimers({ toFake: ["setImmediate"] });
+  try {
+    const beforeQuit = electron.module.app.on.mock.calls.find(([name]) => name === "before-quit")![1];
+    const event = { preventDefault: vi.fn() };
+    beforeQuit(event);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    await settle();
+    expect(electron.module.app.quit).not.toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    expect(electron.module.app.quit).toHaveBeenCalledOnce();
+    const second = { preventDefault: vi.fn() };
+    beforeQuit(second);
+    expect(second.preventDefault).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // Keep this one last: it closes the only window, and nothing can be sent from a closed window.
 it("stops asking when the window closes", async () => {
   await call("cloudless:set-confirm-external-links", fromApp(), true);
