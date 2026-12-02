@@ -115,3 +115,37 @@ it("preserves cancellation while reading an error response body", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status: 500 })));
   await expect(api.getConversation("chat")).rejects.toBe(error);
 });
+
+it("reads the workflows found on this computer, and hides them when the server will not share the list", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(Response.json({
+      enabled: true,
+      counts: { ready: 1, setAside: 0, folders: 1 },
+      folders: [],
+      workflows: [
+        { id: "roasting", title: "Roasting", description: "Pick a plan apart.", source: "shared", status: "ready", enabled: true, path: "/home/sam/steps/roasting" },
+      ],
+    }))
+    // Refused for a session with no token, and missing on a server from before this was built.
+    .mockResolvedValueOnce(Response.json({ error: "Not available here." }, { status: 403 }))
+    .mockResolvedValueOnce(Response.json({ error: "Not found" }, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ error: "The list could not be read." }, { status: 500 }))
+    .mockResolvedValueOnce(Response.json(["not", "a", "list"]));
+  vi.stubGlobal("fetch", fetchMock);
+
+  const found = await api.listFoundWorkflows();
+  expect(String(fetchMock.mock.calls[0]?.[0])).toMatch(/\/api\/found-workflows$/);
+  expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ method: "GET" });
+  expect(found?.workflows).toEqual([
+    { id: "roasting", title: "Roasting", description: "Pick a plan apart.", source: "shared", status: "ready", enabled: true },
+  ]);
+  expect(found?.counts).toEqual({ ready: 1, setAside: 0, folders: 1 });
+
+  // A refusal is an answer, not a failure: the section is left out.
+  await expect(api.listFoundWorkflows()).resolves.toBeNull();
+  await expect(api.listFoundWorkflows()).resolves.toBeNull();
+  // Anything else that goes wrong is still a failure.
+  await expect(api.listFoundWorkflows()).rejects.toThrow("The list could not be read.");
+  await expect(api.listFoundWorkflows()).resolves.toBeNull();
+  expect(fetchMock).toHaveBeenCalledTimes(5);
+});

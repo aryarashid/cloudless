@@ -5,6 +5,7 @@ import {
   FilePenLineIcon,
   FolderIcon,
   GlobeIcon,
+  ListChecksIcon,
   SearchIcon,
   TerminalIcon,
   TriangleAlertIcon,
@@ -15,7 +16,7 @@ import { useId, useMemo, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { DiffView } from "~/components/workbench/DiffView";
-import { approvalDecisions, highRiskNote, type ApprovalDecision } from "~/lib/chatStore";
+import { approvalDecisions, foundWorkflowNote, highRiskNote, type ApprovalDecision } from "~/lib/chatStore";
 import { parseUnifiedDiff } from "~/lib/diff";
 import { cn, errorMessage } from "~/lib/utils";
 
@@ -98,6 +99,8 @@ export function ApprovalCard({
   const fullText = approval.fullContent ?? "";
   // Something that could do lasting damage says so, and is never offered for keeps.
   const warning = highRiskNote(approval);
+  // Said when a workflow found on this computer is in use, so the request is read with that in mind.
+  const workflowNote = foundWorkflowNote(approval);
   // Allowing for the chat or for the folder is offered only where it is safe; the rest is asked each time.
   const offered = approvalDecisions(approval);
 
@@ -175,6 +178,15 @@ export function ApprovalCard({
           <span className="min-w-0 select-text text-pretty [overflow-wrap:anywhere]">
             <span className="sr-only">Take care: </span>
             {warning}
+          </span>
+        </p>
+      )}
+
+      {workflowNote && (
+        <p className="mx-3.5 mt-2 flex min-w-0 items-start gap-1.5 text-xs leading-[1.125rem]" role="note">
+          <ListChecksIcon aria-hidden="true" className="mt-[0.1875rem] size-3 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 select-text text-pretty text-secondary-label [overflow-wrap:anywhere]">
+            {workflowNote}
           </span>
         </p>
       )}

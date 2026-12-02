@@ -16,13 +16,15 @@ import type {
   ToolApprovalDecision,
   ToolApprovalRequest,
   ToolGroup,
+  UseWorkflowStep,
 } from "@cloudless/shared";
 import { useSyncExternalStore } from "react";
 
 import { api, ApiError, isAbortError, readActivity } from "./api";
 import { mergeAttachments, mergeProblems } from "./attachments";
+import { readWorkflowStep } from "./foundWorkflows";
 import { rememberPreview } from "./preview";
-import { undoTokensNewestFirst } from "./runActivity";
+import { countSteps, isWorkflowLine, stepTotal, undoTokensNewestFirst, usedFoundWorkflow } from "./runActivity";
 import { errorMessage } from "./utils";
 
 /** What the assistant is doing right now, in the order it usually happens. */
@@ -41,6 +43,8 @@ export interface ToolActivityItem {
   elapsedMs?: number;
   /** The last lines a long command printed, as the server last reported them. */
   tail?: string;
+  /** Only on the line that says a workflow is in use: which one, and where it came from. */
+  workflow?: UseWorkflowStep;
 }
 
 /** Where a picture is in its making. */
@@ -215,6 +219,11 @@ export interface ChatSession {
    * question with a way to ask again.
    */
   orphanRun: RunRecord | null;
+  /**
+   * A workflow found on this computer has been used in this chat. Links in it ask before they
+   * open. Once set it stays set.
+   */
+  foundWorkflowUsed: boolean;
 }
 
 export interface SendHooks {
@@ -238,6 +247,7 @@ const EMPTY_SESSION: ChatSession = {
   turnNotes: {},
   strandedMemory: [],
   orphanRun: null,
+  foundWorkflowUsed: false,
 };
 
 const LOCAL_PREFIX = "local-";
@@ -351,7 +361,7 @@ export async function loadConversation(conversationId: string, force = false): P
   // Read alongside the history, and laid beside it only once the messages are in.
   const activity = startActivityLoad(conversationId, { orphans: true });
   try {
-    const { messages } = await api.getConversation(conversationId, controller.signal);
+    const { conversation, messages } = await api.getConversation(conversationId, controller.signal);
     // A newer turn owns the history even if it has already finished streaming.
     if (historyLoads.get(conversationId) !== controller) {
       activity.cancel();
@@ -363,6 +373,8 @@ export async function loadConversation(conversationId: string, force = false): P
       loaded: true,
       loading: false,
       failedRunGuard: guardAfterReload(getSession(conversationId), visible),
+      // An older server sends no chat details. A mark already here is kept either way.
+      foundWorkflowUsed: getSession(conversationId).foundWorkflowUsed || conversation?.foundWorkflowUsed === true,
     });
     activity.ready();
   } catch (error) {
@@ -543,19 +555,21 @@ function savedStep(item: ToolActivityItem): RunToolEvent {
     ...(item.status === "running" ? {} : { ok: item.status === "done" }),
     ...(item.summary ? { summary: item.summary } : {}),
     startedAt: item.startedAt ?? 0,
+    ...(item.workflow ? { workflow: item.workflow } : {}),
   };
 }
 
 /** Lays a run's record over notes built live. What the reply showed live stays as it was. */
 function withRun(notes: TurnNotes, run: RunRecord): TurnNotes {
+  // Live steps carry what this side saw; the record may hold more, so the longer list wins.
+  const tools = run.tools.length >= (notes.tools?.length ?? 0) ? run.tools : notes.tools;
   return {
     ...notes,
     subagents: notes.subagents.length > 0 ? notes.subagents : settledHelpers(run.subagents),
     compaction: notes.compaction ?? run.compaction,
     planSteps: notes.planSteps.length > 0 ? notes.planSteps : readPlanSteps(run.plan),
-    // Live steps carry what this side saw; the record may hold more, so the longer list wins.
-    tools: run.tools.length >= (notes.tools?.length ?? 0) ? run.tools : notes.tools,
-    toolCount: Math.max(run.toolCount, notes.toolCount ?? 0),
+    tools,
+    toolCount: stepTotal(tools ?? [], Math.max(run.toolCount, notes.toolCount ?? 0)),
     files: run.files,
     lastCheck: run.lastCheck,
     status: run.status,
@@ -677,7 +691,8 @@ function partialReply(conversationId: string, stream: StreamState): ChatMessage 
     tokensPerSecond: null,
     // A finished picture is a whole reply, even if the stream closed before saying so. Only a
     // chat turn reports steps, so a picture that came with one is a chat turn cut off before its text.
-    aborted: stream.images.length === 0 || Boolean(stream.content.trim()) || stream.toolEvents.length > 0,
+    // The line that says a workflow is in use is not a step.
+    aborted: stream.images.length === 0 || Boolean(stream.content.trim()) || countSteps(stream.toolEvents) > 0,
   };
 }
 
@@ -863,6 +878,11 @@ async function deliver(
         break;
       case "tool_call": {
         flushText(conversationId);
+        const workflow = isWorkflowLine(event) ? readWorkflowStep(event.workflow) : undefined;
+        // The chat is not read again mid-reply, so its links start asking from this line on.
+        if (usedFoundWorkflow({ name: event.name, workflow }) && !getSession(conversationId).foundWorkflowUsed) {
+          setSession(conversationId, { foundWorkflowUsed: true });
+        }
         const current = getSession(conversationId).stream;
         if (current) {
           const item: ToolActivityItem = {
@@ -872,6 +892,7 @@ async function deliver(
             detail: event.detail,
             status: "running",
             startedAt: Date.now(),
+            ...(workflow ? { workflow } : {}),
           };
           patchStream(conversationId, {
             phase: "tooling",
@@ -1171,7 +1192,7 @@ function turnNotesOf(stream: StreamState): TurnNotes | null {
     planSteps: stream.planSteps,
     memoryEvents: stream.memoryEvents,
     // Without a record from the server, the steps seen live still leave their summary behind.
-    ...(tools.length > 0 ? { tools, toolCount: tools.length } : {}),
+    ...(tools.length > 0 ? { tools, toolCount: countSteps(tools) } : {}),
   };
   const notes = stream.run ? withRun(live, stream.run) : live;
   return worthNoting(notes) ? notes : null;
@@ -1329,6 +1350,16 @@ export function approvalDecisions(approval: ApprovalPolicyInput): ApprovalDecisi
 export function highRiskNote(approval: Pick<ToolApprovalRequest, "highRisk" | "highRiskReason">): string | null {
   if (approval.highRisk !== true) return null;
   return approval.highRiskReason?.trim() || "High-risk command";
+}
+
+/**
+ * The line a request carries while a workflow found on this computer is in use in its chat, as one
+ * short line for the card. Null for every other request.
+ */
+export function foundWorkflowNote(approval: Pick<ToolApprovalRequest, "foundWorkflowNote">): string | null {
+  const note = approval.foundWorkflowNote;
+  if (typeof note !== "string") return null;
+  return note.replace(/\s+/g, " ").trim().slice(0, 200) || null;
 }
 
 function dropApproval(conversationId: string, approvalId: string): void {
@@ -1490,8 +1521,14 @@ export async function undoMemoryUpdate(conversationId: string, eventId: string):
 async function reconcile(conversationId: string): Promise<void> {
   const current = getSession(conversationId);
   try {
-    const { messages } = await api.getConversation(conversationId);
-    if (getSession(conversationId) !== current) return;
+    const { conversation, messages } = await api.getConversation(conversationId);
+    const unchanged = getSession(conversationId) === current;
+    // A reply cut short may have used a found workflow before its line arrived here, so the mark
+    // is read whether or not the saved messages are adopted. A chat closed meanwhile stays closed.
+    if (conversation?.foundWorkflowUsed === true && sessions.has(conversationId) && !getSession(conversationId).foundWorkflowUsed) {
+      setSession(conversationId, { foundWorkflowUsed: true });
+    }
+    if (!unchanged) return;
     const saved = messages.filter((message) => message.role !== "system");
     const localOnly = current.messages.some(isLocalMessage);
     if (saved.length >= current.messages.length || !localOnly) {

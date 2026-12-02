@@ -1,3 +1,4 @@
+import { FOUND_WORKFLOW_IN_USE_NOTE } from "@cloudless/shared";
 import type { ClarifyQuestionRequest, MemoryEntry, ToolApprovalRequest } from "@cloudless/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -109,6 +110,26 @@ it("asks in plain words, and shows the exact command before anyone allows it", (
   expect(card(command({ canAlwaysAllow: false }))).toContain("pnpm test --run");
   // Without its own title the request keeps its label.
   expect(card(command({ title: undefined }))).toContain("Run a command");
+});
+
+it("says on the card when a workflow found on this computer is in use, and only then", () => {
+  const plain = card(command());
+  const noted = card(command({ foundWorkflowNote: FOUND_WORKFLOW_IN_USE_NOTE }));
+  expect(noted).toContain(`${FOUND_WORKFLOW_IN_USE_NOTE}</span></p>`);
+  // The line is read before the command it is about.
+  expect(noted.indexOf(FOUND_WORKFLOW_IN_USE_NOTE)).toBeLessThan(noted.indexOf("pnpm test --run"));
+  // It is a note, not a new question: the answers on offer stay the same.
+  expect(buttons(noted)).toEqual(buttons(plain));
+
+  // No line from the server, or one that says nothing, adds nothing to the card.
+  for (const html of [plain, card(command({ foundWorkflowNote: "   " }))]) {
+    expect(html).not.toContain('role="note"');
+    expect(html).not.toContain("workflow");
+  }
+  // A risky request keeps its warning and gains the line beside it.
+  const risky = card(command({ highRisk: true, highRiskReason: "Deletes files for good.", foundWorkflowNote: FOUND_WORKFLOW_IN_USE_NOTE }));
+  expect(risky).toContain("Deletes files for good.");
+  expect(risky).toContain(FOUND_WORKFLOW_IN_USE_NOTE);
 });
 
 it("keeps a risky or unexplained command on show, and never offers to keep a risky one", () => {

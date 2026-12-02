@@ -8,6 +8,7 @@ import { createApiServer, createRuntimeScheduler } from "./routes/api.js";
 import { stopActiveCommands } from "./runtime/agentTools.js";
 import { BrowserPreviewService } from "./runtime/browserPreview.js";
 import { DeviceBridgeService } from "./runtime/deviceBridge.js";
+import { FoundWorkflowStore } from "./runtime/foundWorkflows.js";
 import { ImageRuntime } from "./runtime/imageRuntime.js";
 import { AdaptiveInferenceRouter } from "./runtime/backendRouter.js";
 import { SetupOrchestrator } from "./runtime/setupOrchestrator.js";
@@ -159,9 +160,15 @@ async function main(): Promise<void> {
     await setup.refresh();
     if (stopping) return;
 
+    // The workflows other AI apps keep on this computer. Only the desktop app's own session looks for
+    // them, and only while the switch in Settings is on.
+    const foundWorkflows = new FoundWorkflowStore({
+      enabled: () => Boolean(process.env.CLOUDLESS_API_TOKEN) && db.getSettings().foundWorkflowsEnabled !== false,
+      folders: () => db.getSettings().workflowFolders ?? [],
+    });
     server = createApiServer({
       db, hardware, modelManager, runtime, setup, paths, imageRuntime, storageManager,
-      browserPreview, deviceBridge, speechRuntime, runtimeScheduler,
+      browserPreview, deviceBridge, speechRuntime, runtimeScheduler, foundWorkflows,
       webDistDir: process.env.CLOUDLESS_WEB_DIST,
     });
     server.listen(port, host);
@@ -187,6 +194,8 @@ async function main(): Promise<void> {
       void shutdown(1);
     });
     console.log(`CLOUDLESS_SERVER_READY:http://${host}:${address.port}`);
+    // The first look runs in the background, so the first message does not wait for it.
+    foundWorkflows.start();
 
     runHygiene();
     hygieneTimer = setInterval(runHygiene, hygieneIntervalMs);

@@ -1,6 +1,8 @@
-import type {
-  AgentSurface, ChatStreamEvent, CheckKind, CommandOutcome, MemoryEntry, PlanStep, RunCheck, RunFileChange, RunMemoryEvent,
-  RunRecord, RunStatus, RunToolEvent, SubagentUpdate,
+import {
+  FOUND_WORKFLOW_REASONS, FOUND_WORKFLOW_SOURCES, USE_WORKFLOW_STEP,
+  type AgentSurface, type ChatStreamEvent, type CheckKind, type CommandOutcome, type FoundWorkflowReason, type FoundWorkflowSource,
+  type MemoryEntry, type PlanStep, type RunCheck, type RunFileChange, type RunMemoryEvent, type RunRecord, type RunStatus,
+  type RunToolEvent, type SubagentUpdate, type UseWorkflowStep,
 } from "@cloudless/shared";
 import { redactSecrets } from "./secretRedactor.js";
 
@@ -77,6 +79,24 @@ function cleanTail(value: unknown, redact: boolean): string {
   return text.length > RUN_LIMITS.tail ? `…${text.slice(-(RUN_LIMITS.tail - 1))}` : text;
 }
 
+/**
+ * The details of a workflow step, rebuilt field by field, so a stored run holds the workflow's title
+ * and where it came from and never its text or a path. Anything of the wrong shape is left out.
+ */
+function cleanWorkflowStep(value: unknown, redact: boolean): UseWorkflowStep | undefined {
+  if (!isObject(value) || (value.kind !== "saved" && value.kind !== "found")) return undefined;
+  const title = cleanText(value.title, RUN_LIMITS.text, redact);
+  if (!title.trim()) return undefined;
+  const step: UseWorkflowStep = { title, kind: value.kind };
+  // Only a found workflow has a source.
+  if (step.kind === "found" && FOUND_WORKFLOW_SOURCES.includes(value.source as FoundWorkflowSource)) {
+    step.source = value.source as FoundWorkflowSource;
+  }
+  if (value.shortened === true) step.shortened = true;
+  if (FOUND_WORKFLOW_REASONS.includes(value.notUsed as FoundWorkflowReason)) step.notUsed = value.notUsed as FoundWorkflowReason;
+  return step;
+}
+
 function cleanTool(value: Loose, redact: boolean): RunToolEvent {
   const tool: RunToolEvent = {
     id: clip(String(value.id ?? ""), RUN_LIMITS.id),
@@ -90,6 +110,10 @@ function cleanTool(value: Loose, redact: boolean): RunToolEvent {
   const summary = optionalText(value.summary, RUN_LIMITS.text, redact);
   if (summary !== undefined) tool.summary = summary;
   if (typeof value.endedAt === "number" && Number.isFinite(value.endedAt)) tool.endedAt = value.endedAt;
+  if (tool.name === USE_WORKFLOW_STEP) {
+    const workflow = cleanWorkflowStep(value.workflow, redact);
+    if (workflow) tool.workflow = workflow;
+  }
   return tool;
 }
 
@@ -200,7 +224,8 @@ export function sanitizeRunRecord(input: RunRecord, options: { redact?: boolean 
     budgetReached: value.budgetReached === true,
     error: typeof value.error === "string" ? cleanText(value.error, RUN_LIMITS.text, redact) : null,
     tools: rawTools.slice(-RUN_LIMITS.tools).map((tool) => cleanTool(tool, redact)),
-    toolCount: Math.max(count(value.toolCount), rawTools.length),
+    // The step that says a workflow is in use is listed, and is not a tool call.
+    toolCount: Math.max(count(value.toolCount), rawTools.filter((tool) => tool.name !== USE_WORKFLOW_STEP).length),
     plan: objects(value.plan).slice(0, RUN_LIMITS.plan).map((step) => cleanPlanStep(step, redact)),
     subagents: objects(value.subagents).slice(-RUN_LIMITS.subagents).map((item) => cleanSubagent(item, redact)),
     compaction,
@@ -369,9 +394,12 @@ export class RunRecorder {
       case "tool_call": {
         const tool: RunToolEvent = { id: String(event.id), name: String(event.name), label: String(event.label ?? ""), startedAt: Date.now() };
         if (typeof event.detail === "string") tool.detail = event.detail;
+        // Only the step the server sends for a workflow carries these details.
+        if (tool.name === USE_WORKFLOW_STEP && event.workflow) tool.workflow = { ...event.workflow };
         record.tools.push(tool);
         if (record.tools.length > RUN_LIMITS.tools) record.tools.splice(0, record.tools.length - RUN_LIMITS.tools);
-        record.toolCount += 1;
+        // That step is the server's own line, so it never counts as work the turn did.
+        if (tool.name !== USE_WORKFLOW_STEP) record.toolCount += 1;
         return true;
       }
       case "tool_result": {

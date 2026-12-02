@@ -20,11 +20,22 @@ const bridge: DesktopBridge = {
   isDesktop: true,
   version: process.argv.find((arg) => arg.startsWith("--cloudless-version="))?.slice("--cloudless-version=".length) ?? "1.0.0",
   getServerUrl: () => ipcRenderer.invoke("cloudless:get-server-url"),
-  openExternal: (url) => ipcRenderer.invoke("cloudless:open-external", url),
+  // Without the flag the call is the one it always was.
+  openExternal: (url, options) => options?.confirmFirst === true
+    ? ipcRenderer.invoke("cloudless:open-external", url, { confirmFirst: true })
+    : ipcRenderer.invoke("cloudless:open-external", url),
+  setConfirmExternalLinks: (active) => ipcRenderer.invoke("cloudless:set-confirm-external-links", active === true),
   setTheme: (theme) => ipcRenderer.invoke("cloudless:set-theme", theme),
   showItemInFolder: (path) => ipcRenderer.invoke("cloudless:show-in-folder", path),
   getModelsDir: () => ipcRenderer.invoke("cloudless:get-models-dir"),
-  pickFolder: () => ipcRenderer.invoke("cloudless:pick-folder"),
+  // Only the known options are sent, as plain data: anything else could not cross to the main process.
+  pickFolder: (options) => options === undefined
+    ? ipcRenderer.invoke("cloudless:pick-folder")
+    : ipcRenderer.invoke("cloudless:pick-folder", {
+      startAtHome: options?.startAtHome === true,
+      showHidden: options?.showHidden === true,
+      ...(typeof options?.title === "string" ? { title: options.title } : {}),
+    }),
   setKeepAwake: (active) => ipcRenderer.invoke("cloudless:set-keep-awake", active === true),
   checkForUpdates: () => ipcRenderer.invoke("cloudless:check-updates"),
   installUpdate: () => ipcRenderer.invoke("cloudless:install-update"),

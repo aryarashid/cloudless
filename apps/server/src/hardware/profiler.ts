@@ -16,8 +16,23 @@ const CONTEXT_CAP_BY_TIER: Record<HardwareTier, number> = {
   workstation: 32768,
 };
 
-export function effectiveContextLength(contextLength: number, tier: HardwareTier): number {
-  return Math.max(2048, Math.min(contextLength, CONTEXT_CAP_BY_TIER[tier]));
+/**
+ * A development-only cap in tokens, from CLOUDLESS_DEV_CONTEXT_CAP, so a large computer can stand in
+ * for a small one. Only a whole number above zero counts. The desktop app sets CLOUDLESS_PACKAGED=1
+ * on the server of a packaged build, and that server ignores the cap.
+ */
+function devContextCap(env: NodeJS.ProcessEnv): number {
+  if (env.CLOUDLESS_PACKAGED === "1") return Infinity;
+  const value = env.CLOUDLESS_DEV_CONTEXT_CAP?.trim() ?? "";
+  return /^\d+$/.test(value) && Number(value) > 0 ? Number(value) : Infinity;
+}
+
+/**
+ * The context window a model gets on this computer: its own length, capped by the tier and, in
+ * development, by CLOUDLESS_DEV_CONTEXT_CAP. The cap can only lower the result, never below 2048.
+ */
+export function effectiveContextLength(contextLength: number, tier: HardwareTier, env: NodeJS.ProcessEnv = process.env): number {
+  return Math.max(2048, Math.min(contextLength, CONTEXT_CAP_BY_TIER[tier], devContextCap(env)));
 }
 
 const TIER_LABELS: Record<HardwareTier, string> = {

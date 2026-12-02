@@ -26,11 +26,14 @@ import {
   failedLine,
   formatElapsed,
   interruptedLine,
+  isWorkflowLine,
   KEEP_GOING_PROMPT,
   liveToolText,
   pausedLine,
+  stepNote,
   toolSummary,
   undoReport,
+  workflowNotUsed,
 } from "~/lib/runActivity";
 import { showError, showToast } from "~/lib/toast";
 import { cn, errorMessage, isDesktop } from "~/lib/utils";
@@ -69,7 +72,7 @@ export function ActivityLine({
 }) {
   const [open, setOpen] = useState(false);
   const running = live ? steps.findLast((step) => stepState(step, true) === "running") : undefined;
-  const text = running ? liveToolText(running) : toolSummary(steps, total ?? steps.length);
+  const text = running ? liveToolText(running) : toolSummary(steps, total);
   if (!text) return null;
   const elapsed =
     running && typeof running.elapsedMs === "number" && running.elapsedMs >= ELAPSED_FROM_MS
@@ -95,18 +98,31 @@ export function ActivityLine({
           <ol aria-label="Steps" className="ms-[0.3125rem] mt-1 flex flex-col gap-1 border-s ps-3.5 pt-0.5 pb-1">
             {steps.map((step) => {
               const state = stepState(step, live);
-              const note = step.summary?.trim();
+              const note = stepNote(step);
+              const stepText = liveToolText(step);
+              // A workflow that was not used is neither done nor failed. Its reason is the whole
+              // point of the line, so it wraps where another step would be cut short.
+              const notUsed = workflowNotUsed(step);
               return (
-                <li className="flex min-w-0 items-center gap-2 text-xs leading-5" key={step.id}>
-                  {state === "running" ? (
+                <li
+                  className={cn("flex min-w-0 gap-2 text-xs leading-5", notUsed ? "items-start" : "items-center")}
+                  key={step.id}
+                >
+                  {notUsed ? (
+                    <MinusIcon aria-label="Not used" className="mt-[0.1875rem] size-3.5 shrink-0 text-muted-foreground" />
+                  ) : state === "running" ? (
                     <Spinner className="shrink-0 text-muted-foreground" size="xs" />
                   ) : state === "error" ? (
                     <AlertCircleIcon aria-label="Didn't work" className="size-3.5 shrink-0 text-warning-foreground" />
                   ) : (
                     <CheckIcon aria-label="Done" className="size-3.5 shrink-0 text-success-foreground" strokeWidth={2.25} />
                   )}
-                  <span className="min-w-0 shrink truncate text-foreground/85" title={step.detail}>
-                    {liveToolText(step)}
+                  <span
+                    className={cn("min-w-0 text-foreground/85", notUsed ? "[overflow-wrap:anywhere]" : "shrink truncate")}
+                    // A workflow's line never shows the step's own detail, which is not written for the screen.
+                    title={isWorkflowLine(step) ? stepText : step.detail}
+                  >
+                    {stepText}
                   </span>
                   {note && (
                     <span className="min-w-0 flex-1 truncate text-secondary-label" title={note}>

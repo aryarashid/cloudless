@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { constants, createReadStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdir, open, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -6,22 +6,29 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
-import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
+import {
+  FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_IN_USE_NOTE, FOUND_WORKFLOW_MESSAGES, FOUND_WORKFLOW_NOT_USED_BECAUSE, FOUND_WORKFLOW_USED_EARLIER_NOTE,
+  FOUND_WORKFLOW_SOURCE_LABELS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS, UNLIMITED_STORAGE_BUDGET_GB, USE_WORKFLOW_STEP,
+} from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import { ModelBusyError } from "../models/manager.js";
 import type {
-  AccelerationInfo, AppSettings, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, Conversation, ConversationActivity, GeneratedImage, HardwareProfile,
-  ClarifyOption, ClarifyQuestionRequest, ImageModelState, ModelRole, ModelState, PlanStep, RunRecord, RunStatus, ServerEvent, SpeechStatus,
-  StorageCleanupResult, StorageSummary, SurfaceState, ToolApprovalRequest, WorkspaceInfo,
+  AccelerationInfo, AppSettings, AttachedWorkflow, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, Conversation, ConversationActivity, GeneratedImage, HardwareProfile,
+  ClarifyOption, ClarifyQuestionRequest, FoundWorkflowReason, FoundWorkflowsResponse, ImageModelState, ModelRole, ModelState, PlanStep, RunRecord, RunStatus, SavedWorkflow, ServerEvent, SpeechStatus,
+  StorageCleanupResult, StorageSummary, SurfaceState, ToolApprovalRequest, UseWorkflowStep, WorkspaceInfo,
 } from "@cloudless/shared";
 import type {
   ChatCompletionInputMessage, ChatContentPart, CloudlessPaths, IBrowserPreviewController, IDeviceBridgeController, IImageRuntime,
   ILlamaRuntime, IModelManager, ISetupOrchestrator, ISpeechRuntime, IStorageManager, StreamCompletionResult,
 } from "../engineTypes.js";
 import {
+  attachedWorkflowCardCap,
+  attachedWorkflowCharLimit,
+  attachedWorkflowFits,
   buildLayeredSystemPrompt,
   compactHistoryIfNeeded,
   createThrashState,
+  describeAttachedWorkflow,
   executeOrchestratorTool,
   buildOrchestratorToolDefinitions,
   messageBudget,
@@ -29,6 +36,7 @@ import {
   ORCHESTRATOR_TOOL_NAMES,
   prefixBlockCharLimit,
   pruneOldToolResults,
+  renderAttachedWorkflow,
   renderMemorySnapshot,
   renderPlan,
   renderProjectInstructions,
@@ -38,6 +46,7 @@ import {
   SUMMARIZER_SYSTEM_PROMPT,
   estimateTokens,
   trimMessagesToContext,
+  type AttachedWorkflowRoom,
   type CompactionThrashState,
   type OrchestratorDeps,
   type ResolvedSubagentModel,
@@ -70,12 +79,17 @@ import {
   MAX_DOCUMENT_BYTES,
 } from "../runtime/documentExtractor.js";
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
+import {
+  eligible, folderLimitHolds, folderLimitOf, summarizeFoundWorkflows, WORKFLOW_FOLDER_REFUSALS, type FoundWorkflow, type FoundWorkflowStore,
+} from "../runtime/foundWorkflows.js";
 import { InferenceStallError } from "../runtime/llamaRuntime.js";
 import { OutputStore } from "../runtime/outputStore.js";
 import { buildProjectBrief } from "../runtime/projectBrief.js";
 import { isBareContinuation, routePrompt } from "../runtime/promptRouter.js";
 import { RunRecorder, runHoldsWork } from "../runtime/runRecorder.js";
 import { decideSurfaceState, toolNamesForSurface } from "../runtime/surfaces.js";
+import { WORKFLOW_FOLLOW_UP_MAX_TURNS, isShortFollowUp } from "../runtime/workflowFollowUp.js";
+import { pickWorkflow, turnsDownWorkflow } from "../runtime/workflowPicker.js";
 import { MAX_SPEECH_WAV_BYTES } from "../runtime/speechRuntime.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
 import { StoreValidationError, type CloudlessDatabase } from "../storage/database.js";
@@ -104,6 +118,12 @@ interface ApiDeps {
    * background warm load can never unload a model a chat or image generation is using.
    */
   runtimeScheduler?: RuntimeScheduler;
+  /**
+   * The workflows other AI apps keep on this computer. Without it none is ever used. The server
+   * entry passes the real one. A test passes one built on a folder of its own, so no test reads
+   * the home folder of the person running it.
+   */
+  foundWorkflows?: FoundWorkflowStore;
 }
 
 /** Runs model work one job at a time, in order. */
@@ -200,6 +220,34 @@ const maxExtractJsonBytes = Math.ceil(MAX_DOCUMENT_BYTES * 4 / 3) + 64 * 1024;
 const maxImageAttachmentBytes = 2 * 1024 * 1024;
 const maxTotalImageAttachmentBytes = 8 * 1024 * 1024;
 const imageDataUrlPattern = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+/** A run in one of these states has work left to do. One the person stopped, or that failed, is over. */
+const UNFINISHED_RUN: ReadonlySet<RunStatus> = new Set<RunStatus>(["running", "paused", "interrupted"]);
+/** Said beside a workflow step whose steps were cut. */
+const WORKFLOW_SHORTENED_NOTE = "Shortened to fit this computer";
+
+/** Why a card stays for another turn: its run has work left, the message asks for it again, or the message is a short follow-up. */
+type WorkflowKeptFor = "unfinished" | "asked" | "follow_up";
+
+/** What a turn does about workflows. Decided in code, from the message, before the prompt is built. */
+type WorkflowChoice =
+  | { use: "none" }
+  /** The card from an earlier turn stays, with the text it was stored with. */
+  | { use: "kept"; attached: AttachedWorkflow; why: WorkflowKeptFor }
+  | { use: "saved"; workflow: SavedWorkflow }
+  | { use: "found"; workflow: FoundWorkflow }
+  /** The message asked outright for a workflow that is held back. One step says why. */
+  | { use: "not_used"; workflow: FoundWorkflow; reason: FoundWorkflowReason };
+
+/** A saved workflow's text as one short value, so a later turn can tell that it was edited. */
+const savedWorkflowHash = (workflow: SavedWorkflow): string =>
+  createHash("sha256").update(`${workflow.name}\n${workflow.instructions}`).digest("hex");
+
+/** The quiet words beside a workflow step: where it came from, and whether it was cut. Never its text or a path. */
+function workflowStepNote(step: UseWorkflowStep): string {
+  const parts = [step.source ? FOUND_WORKFLOW_SOURCE_LABELS[step.source] : "", step.shortened ? WORKFLOW_SHORTENED_NOTE : ""].filter(Boolean);
+  return parts.length > 1 ? `${parts.join(". ")}.` : parts[0] ?? "";
+}
+
 /** Model rounds per turn by surface. A project turn that uses them all pauses with "Keep going". */
 const ROUND_BUDGET: Record<SurfaceState["surface"], number> = { chat: 10, make: 16, project: 30 };
 /** An SSE comment while a turn runs, so a long silent command never looks like a dead connection. */
@@ -505,6 +553,46 @@ function optionalBoolean(body: JsonObject, key: string): boolean | undefined {
   return value;
 }
 
+/**
+ * The `workflowFolders` list to store, and what to say about a picked folder that adds no row.
+ * `stored` is the list as saved. A folder on it is kept as it is, since every scan checks it
+ * again and its row is the person's to remove. A new folder is checked and resolved by the
+ * scanner, so what is stored is the real path of a folder Cloudless may read. A folder that may
+ * not be added refuses the whole request with one plain line that names no path.
+ */
+async function workflowFoldersFrom(
+  value: unknown, stored: readonly string[], found: FoundWorkflowStore | undefined,
+): Promise<{ folders: string[]; message?: string }> {
+  // Counted before any folder is looked at, so a long list costs no disk reads.
+  if (Array.isArray(value) && value.length > MAX_WORKFLOW_FOLDERS) {
+    throw new HttpError(400, `You can add up to ${MAX_WORKFLOW_FOLDERS} folders.`);
+  }
+  if (!Array.isArray(value) || !value.every((item): item is string => typeof item === "string" && isAbsolute(item))) {
+    throw new HttpError(400, WORKFLOW_FOLDER_REFUSALS.missing);
+  }
+  const kept = new Set(value.filter((item) => stored.includes(item)));
+  const folders: string[] = [];
+  let message: string | undefined;
+  for (const item of value) {
+    if (kept.has(item)) {
+      if (!folders.includes(item)) folders.push(item);
+      continue;
+    }
+    // A server that does not look for workflows finds none in any folder.
+    const checked = found ? await found.checkFolder(item, folders) : { ok: false as const, refused: false, message: FOUND_WORKFLOW_MESSAGES.noneFound };
+    if (checked.ok) {
+      // Another way to a folder that is on the list adds no second row.
+      if (kept.has(checked.path) || folders.includes(checked.path)) message ??= FOUND_WORKFLOW_MESSAGES.alreadyLooksThere;
+      else folders.push(checked.path);
+    } else if (checked.refused) {
+      throw new HttpError(400, checked.message);
+    } else {
+      message ??= checked.message;
+    }
+  }
+  return { folders, ...(message ? { message } : {}) };
+}
+
 function applyCors(req: IncomingMessage, res: ServerResponse, allowDevOrigins: boolean): void {
   res.setHeader("X-Content-Type-Options", "nosniff");
   const host = req.headers.host;
@@ -597,7 +685,7 @@ function sameSurface(a: SurfaceState | null, b: SurfaceState): boolean {
 
 export function createApiServer({
   db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, apiToken, browserPreview, deviceBridge,
-  speechRuntime, runtimeScheduler,
+  speechRuntime, runtimeScheduler, foundWorkflows,
 }: ApiDeps): Server & {
   closeAll: () => Promise<void>;
   runStorageHygiene: (aggressive?: boolean) => Promise<StorageCleanupResult>;
@@ -638,6 +726,17 @@ export function createApiServer({
   const workspacePins = new Map<string, WorkspaceIdentity>();
   /** Privileged host capabilities (workspace, devices, preview, approvals) need an authenticated session. */
   const privileged = Boolean(requiredApiToken);
+  /**
+   * What Cloudless says about a folder the person picked that added no row. Set by the last change
+   * to the added folders and kept until the next one, so a second read of the list still has it.
+   */
+  let workflowFolderMessage: string | undefined;
+  /** Settings as this session may read them. Added folders are full paths, so only a privileged session gets them. */
+  const settingsForSession = (settings: AppSettings): AppSettings => {
+    if (privileged) return settings;
+    const { workflowFolders: _folders, ...rest } = settings;
+    return rest;
+  };
   const attachmentsDir = join(paths.imagesDir, "attachments");
   /** Anti-thrash state per conversation. The compaction summary itself is persisted in the database. */
   const compactionThrash = new Map<string, CompactionThrashState>();
@@ -680,7 +779,12 @@ export function createApiServer({
     // A session grant never covers a one-time approval: each one is shown and approved on its own.
     if (!oneTime && sessionApprovals.get(conversationId)?.get(scope)?.has(grantName)) return Promise.resolve("allow_session");
     const command = prompt.command?.trim();
-    const canAlwaysAllow = Boolean(prompt.canAlwaysAllow && !highRisk && command && prompt.workspace);
+    // Read as the card is raised: a found workflow's steps are in this chat's prompt, or were.
+    const foundInUse = db.getAttachedWorkflowState(conversationId).attached?.kind === "found";
+    const foundNote = foundInUse ? FOUND_WORKFLOW_IN_USE_NOTE
+      : db.getConversation(conversationId)?.foundWorkflowUsed ? FOUND_WORKFLOW_USED_EARLIER_NOTE : null;
+    // While a found workflow is in use a command is never allowed for good, and one that was still asks.
+    const canAlwaysAllow = Boolean(prompt.canAlwaysAllow && !highRisk && command && prompt.workspace && !foundInUse);
     // A command the user chose to always allow in this exact folder runs without a card.
     if (canAlwaysAllow && db.hasCommandGrant(prompt.workspace!.key, command!)) return Promise.resolve("allow");
     if (signal.aborted || closing) return Promise.resolve("deny");
@@ -700,6 +804,7 @@ export function createApiServer({
       // The web offers "Allow for this chat" by grant key, so only send one the server will accept.
       ...(!oneTime && prompt.grantKey ? { grantKey: prompt.grantKey } : {}),
       ...(highRisk ? { highRisk: true, ...(prompt.highRiskReason ? { highRiskReason: prompt.highRiskReason } : {}) } : {}),
+      ...(foundNote ? { foundWorkflowNote: foundNote } : {}),
     };
     return new Promise<ApprovalDecision>((resolve) => {
       const settle = (decision: ApprovalDecision) => {
@@ -1041,6 +1146,35 @@ export function createApiServer({
     return controller;
   }
 
+  /**
+   * The answer of GET /api/found-workflows. Each part is built by name, so nothing of a file's
+   * text and no path but an added folder's can ride along. Nothing is logged here.
+   */
+  async function foundWorkflowList(): Promise<FoundWorkflowsResponse> {
+    const settings = db.getSettings();
+    const enabled = settings.foundWorkflowsEnabled !== false;
+    // Switched off, nothing is looked at.
+    const scan = enabled && foundWorkflows ? await foundWorkflows.fresh() : undefined;
+    const model = selectedModel();
+    const workflows = summarizeFoundWorkflows(scan?.workflows ?? [], {
+      hiddenIds: settings.hiddenWorkflowIds ?? [],
+      // With no model installed nothing can be said to be too long for this computer.
+      ...(model ? { cardCap: attachedWorkflowCardCap(effectiveContextLength(model.definition.contextLength, hardware.tier)) } : {}),
+    });
+    const ready = workflows.filter((row) => row.status === "ready").length;
+    return {
+      enabled,
+      counts: { ready, setAside: workflows.length - ready, folders: scan?.folderCount ?? 0 },
+      folders: (settings.workflowFolders ?? []).map((folder) => ({
+        path: folder, count: scan?.folders.find((known) => known.path === folder)?.count ?? 0,
+      })),
+      workflows: workflows.map(({ id, title, description, source, status, reason, enabled: on }) => ({
+        id, title, description, source, status, ...(reason ? { reason } : {}), enabled: on,
+      })),
+      ...(workflowFolderMessage ? { message: workflowFolderMessage } : {}),
+    };
+  }
+
   function selectedModel(id?: string): ModelState | undefined {
     if (id !== undefined) {
       const model = modelManager.getModel(id);
@@ -1271,6 +1405,8 @@ export function createApiServer({
     let keepAlive: NodeJS.Timeout | undefined;
     let partialContent = "";
     let partialReasoning = "";
+    /** True when a workflow attached on this turn, not one kept from an earlier turn. */
+    let workflowAttachedThisTurn = false;
     let reasoningStart: number | undefined;
     let reasoningEnd: number | undefined;
     // Image files written for this turn that no saved message references yet.
@@ -1451,6 +1587,14 @@ export function createApiServer({
         );
         uncommittedFiles = [];
       }
+      // An edit or a new answer at or before the message a workflow attached on starts the chat again
+      // from there, so its steps go. The message is then read afresh, like any other.
+      const earlierWorkflow = db.getAttachedWorkflowState(id).attached;
+      if (earlierWorkflow) {
+        const attachIndex = history.findIndex((message) => message.id === earlierWorkflow.messageId);
+        const redoIndex = anchor ? anchorIndex : editIndex;
+        if (attachIndex === -1 || (redoIndex !== -1 && redoIndex <= attachIndex)) db.clearAttachedWorkflow(id);
+      }
       const conversationModelId = selectedModelId === "auto" ? "auto" : modelId;
       if (model && conversationModelId && conversation.modelId !== conversationModelId) {
         db.updateConversation(id, { modelId: conversationModelId });
@@ -1549,6 +1693,17 @@ export function createApiServer({
           workspaceContext = lines.join("\n");
         } catch { /* The workspace tools report the problem when used. */ }
       }
+      /**
+       * True when the conversation holds untrusted content: a linked folder or its instruction file,
+       * attachments, or fetched web or browser data. Such content could be steering the model.
+       * A folder that was linked during any turn still counts after it is unlinked (the taint latch above).
+       * The one place this is worked out: the workflow picker and every approval rule read it.
+       */
+      const hasUntrustedContext = () =>
+        projectInstructionsLoaded ||
+        Boolean(db.getConversation(id)?.workspacePath) ||
+        savedMessages.some((message) => Boolean(message.attachments?.length)) ||
+        db.getConversationTaint(id).untrustedContext;
       const memoryEnabled = settings.memoryEnabled !== false;
       // Memory is frozen on the first turn it is on, so the prompt prefix stays stable. While memory
       // is off nothing is captured, so turning it on later never resurrects an old snapshot.
@@ -1623,7 +1778,7 @@ export function createApiServer({
         .map((message, index) => ({ role: message.role, content: promptContent(message, vision && index === latestUserIndex) }));
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);
       // Stable layer, then context, then the volatile routing hint. The summary and plan follow.
-      const systemPrompt = buildLayeredSystemPrompt({
+      const promptParts = {
         capabilityGuidance: buildCapabilityGuidance(caps, surfaceState),
         customInstructions: settings.systemPrompt,
         memorySnapshot: memoryEnabled ? memorySnapshot ?? "" : "",
@@ -1632,7 +1787,9 @@ export function createApiServer({
         ...(projectBrief ? { projectBrief } : {}),
         routingHint: routingHintFrom(routed.systemGuidance),
         ...(workSoFar ? { workSoFar } : {}),
-      });
+      };
+      // Built without a workflow's card. A card goes in further down, once the room for it is known.
+      const systemPrompt = buildLayeredSystemPrompt(promptParts);
       rawMessages.unshift({ role: "system", content: systemPrompt });
       // Every user turn starts with an empty plan: a checklist from an earlier (stopped or finished)
       // turn never carries into a new request. Within this turn it survives tool rounds and pruning.
@@ -1644,6 +1801,77 @@ export function createApiServer({
       // Tool schemas are sent beside the messages, so leave room for them when tools are included.
       // Compaction, cache reuse and trimming all use this same reserve.
       const toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
+      // Which workflow this turn uses, if any. Code decides it from the message. The model never does.
+      const foundWorkflowsOn = privileged && Boolean(foundWorkflows) && settings.foundWorkflowsEnabled !== false;
+      const hiddenWorkflowIds = settings.hiddenWorkflowIds ?? [];
+      // The stop signal goes along, so a look at a folder on a drive that went silent ends with the turn.
+      const foundTurn = { workspacePath: verifiedWorkspace?.path ?? null, cardCap: attachedWorkflowCardCap(contextLength), hiddenIds: hiddenWorkflowIds, signal };
+      const foundNow = foundWorkflowsOn && foundWorkflows
+        ? await eligible(foundWorkflows.current().workflows, foundTurn)
+        : { usable: [], held: [] };
+      const workflowState = db.getAttachedWorkflowState(id);
+      let keptWorkflow = workflowState.attached;
+      // A card from an earlier turn goes when its workflow may no longer be used here, or was edited.
+      if (keptWorkflow) {
+        const kept = keptWorkflow;
+        const saved = kept.kind === "saved" ? workflows.find((workflow) => workflow.id === kept.workflowId) : undefined;
+        // The folder limit is kept with the card: a file that left the list cannot be asked about it.
+        const gone = kept.kind === "found"
+          ? !foundWorkflowsOn || hiddenWorkflowIds.includes(kept.workflowId) || foundNow.held.some((item) => item.workflow.id === kept.workflowId) ||
+            !(await folderLimitHolds(kept.needs, foundTurn.workspacePath, { signal }))
+          : !saved || savedWorkflowHash(saved) !== kept.contentHash;
+        if (gone) {
+          db.clearAttachedWorkflow(id);
+          keptWorkflow = null;
+        }
+      }
+      // Read once, here, so a found workflow is picked by the same rule the approvals use.
+      const chatIsMarked = hasUntrustedContext();
+      const pickFrom = (saved: readonly SavedWorkflow[], found: readonly FoundWorkflow[], held: Awaited<ReturnType<typeof eligible>>["held"] = []) =>
+        pickWorkflow({ text: promptInput, marked: chatIsMarked, saved, found, held });
+      let { pick: workflowPick, notUsed: workflowNotUsed } = pickFrom(workflows, foundNow.usable, foundNow.held);
+      if (workflowPick?.kind === "found" && foundWorkflows) {
+        // The list is up to a minute old. Look at this one file now, and check it again if it changed.
+        // The look has a short time limit and ends with the turn, so a drive that stopped answering cannot hold the chat.
+        const scanned = workflowPick.workflow;
+        const fresh = await foundWorkflows.recheck(scanned.id, signal);
+        if (!fresh) {
+          workflowPick = null;
+        } else if (fresh !== scanned) {
+          const again = await eligible([fresh], foundTurn);
+          ({ pick: workflowPick, notUsed: workflowNotUsed } = pickFrom(workflows, again.usable, again.held));
+        }
+      }
+      // A workflow the person stopped in this chat is not used here again.
+      if (workflowPick && workflowState.removedIds.includes(workflowPick.workflow.id)) workflowPick = null;
+      /**
+       * Why a card stays, or null when it goes: the work it started is unfinished, the message asks
+       * for it again, or the message is a short follow-up and the last few turns were not all that.
+       * A message that turns the workflow down by name ends it whatever else holds.
+       */
+      const workflowStays = (attached: AttachedWorkflow): WorkflowKeptFor | null => {
+        if (turnsDownWorkflow(promptInput, attached.name, chatIsMarked)) return null;
+        const lastRun = attached.runId ? db.getRun(attached.runId) : undefined;
+        if (lastRun && lastRun.conversationId === id && UNFINISHED_RUN.has(lastRun.status)) return "unfinished";
+        const saved = attached.kind === "saved" ? workflows.find((workflow) => workflow.id === attached.workflowId) : undefined;
+        const found = attached.kind === "found" ? foundNow.usable.find((workflow) => workflow.id === attached.workflowId) : undefined;
+        if ((saved && pickFrom([saved], []).pick) || (found && pickFrom([], [found]).pick)) return "asked";
+        return (attached.followUps ?? 0) < WORKFLOW_FOLLOW_UP_MAX_TURNS && isShortFollowUp(promptInput) ? "follow_up" : null;
+      };
+      let workflowChoice: WorkflowChoice = { use: "none" };
+      if (workflowNotUsed) {
+        workflowChoice = { use: "not_used", workflow: workflowNotUsed.workflow, reason: workflowNotUsed.reason };
+      } else if (workflowPick) {
+        const hash = workflowPick.kind === "found" ? workflowPick.workflow.contentHash : savedWorkflowHash(workflowPick.workflow);
+        workflowChoice = keptWorkflow && keptWorkflow.workflowId === workflowPick.workflow.id && keptWorkflow.contentHash === hash
+          ? { use: "kept", attached: keptWorkflow, why: "asked" }
+          : workflowPick.kind === "found" ? { use: "found", workflow: workflowPick.workflow } : { use: "saved", workflow: workflowPick.workflow };
+      } else if (keptWorkflow) {
+        const why = workflowStays(keptWorkflow);
+        if (why) workflowChoice = { use: "kept", attached: keptWorkflow, why };
+      }
+      // Anything but keeping the card drops it: another workflow was asked for, or the chat moved on.
+      if (keptWorkflow && workflowChoice.use !== "kept") db.clearAttachedWorkflow(id);
       // The durable record of this turn. Every streamed event also goes to it from here on.
       // It comes after workSoFar, which reads the previous run, and before compaction, so the run records it.
       const run = db.createRun({ conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface });
@@ -1668,6 +1896,96 @@ export function createApiServer({
         // A failed summary falls back to plain trimming; the turn still runs.
         if (signal.aborted) throw new Error("Stopped.");
       }
+      /** The workflow whose card is in this turn's prompt, as stored. */
+      let workflowInPrompt: AttachedWorkflow | null = null;
+      const workflowStepId = `workflow_${run.id}`;
+      if (signal.aborted) {
+        // Stopped before the model ran: nothing is attached and nothing stored changes.
+      } else if (workflowChoice.use === "not_used") {
+        const { workflow, reason } = workflowChoice;
+        const label = `${workflow.title} was not used: ${FOUND_WORKFLOW_NOT_USED_BECAUSE[reason]}`;
+        send({
+          type: "tool_call", id: workflowStepId, name: USE_WORKFLOW_STEP, label,
+          workflow: { title: workflow.title, kind: "found", source: workflow.source, notUsed: reason },
+        });
+        send({ type: "tool_result", id: workflowStepId, name: USE_WORKFLOW_STEP, label, ok: true });
+      } else if (workflowChoice.use !== "none") {
+        // The room is measured after any summary, on what this turn really sends, so a card never
+        // starts a summary and never pushes out a message.
+        const first = rawMessages[0];
+        const head = first?.role === "system" && typeof first.content === "string" && first.content.startsWith(systemPrompt)
+          ? first.content : null;
+        const room: AttachedWorkflowRoom = {
+          summaryLine: messageBudget(contextLength, toolReserve),
+          promptTokens: first ? messageTokenCost(first) : 0,
+          historyTokens: rawMessages.slice(1).reduce((sum, message) => sum + messageTokenCost(message), 0),
+        };
+        let attaching: AttachedWorkflow | null = null;
+        if (head === null) {
+          // The prompt is not in the shape a card goes into. Attach nothing.
+        } else if (workflowChoice.use === "kept") {
+          // The same text as before, for as long as it fits. This turn's run now carries it.
+          if (attachedWorkflowFits(workflowChoice.attached.card, room)) {
+            const { followUps = 0, ...card } = workflowChoice.attached;
+            // Only a run of short follow-ups is counted. Unfinished work leaves the count alone, and asking again clears it.
+            const counted = workflowChoice.why === "follow_up" ? followUps + 1 : workflowChoice.why === "asked" ? 0 : followUps;
+            attaching = { ...card, runId: run.id, ...(counted > 0 ? { followUps: counted } : {}) };
+          }
+        } else {
+          const limit = attachedWorkflowCharLimit({ ...room, contextLength });
+          const rendered = workflowChoice.use === "found"
+            ? renderAttachedWorkflow({ kind: "found", name: workflowChoice.workflow.name, body: workflowChoice.workflow.body }, limit)
+            : renderAttachedWorkflow({ kind: "saved", name: workflowChoice.workflow.name, instructions: workflowChoice.workflow.instructions }, limit);
+          if (rendered) {
+            attaching = {
+              workflowId: workflowChoice.workflow.id,
+              kind: workflowChoice.use,
+              name: workflowChoice.workflow.name,
+              title: rendered.title,
+              ...(workflowChoice.use === "found" ? { source: workflowChoice.workflow.source } : {}),
+              ...(workflowChoice.use === "found" && folderLimitOf(workflowChoice.workflow) ? { needs: folderLimitOf(workflowChoice.workflow) } : {}),
+              card: rendered.card,
+              contentHash: workflowChoice.use === "found" ? workflowChoice.workflow.contentHash : savedWorkflowHash(workflowChoice.workflow),
+              shortened: rendered.shortened,
+              messageId: userMessage.id,
+              runId: run.id,
+              attachedAt: Date.now(),
+            };
+          }
+        }
+        if (attaching) {
+          try {
+            db.setAttachedWorkflow(id, attaching);
+            // What goes in the prompt is what storage holds, so later turns send the very same text.
+            const stored = db.getAttachedWorkflowState(id).attached;
+            if (stored?.workflowId === attaching.workflowId && stored.runId === run.id) workflowInPrompt = stored;
+          } catch {
+            // A workflow that cannot be stored is not attached.
+          }
+        }
+        if (workflowInPrompt && head !== null) {
+          // A found workflow is untrusted text. The chat is marked before the model reads a word of it.
+          if (workflowInPrompt.kind === "found") db.markConversationTaint(id, { untrustedContext: true });
+          workflowAttachedThisTurn = workflowChoice.use !== "kept";
+          // What the person allowed for this chat was allowed before these steps were in it. A found
+          // workflow that has just come in starts with nothing allowed, so each kind of action asks once more.
+          if (workflowAttachedThisTurn && workflowInPrompt.kind === "found") sessionApprovals.delete(id);
+          const withCard = buildLayeredSystemPrompt({ ...promptParts, attachedWorkflow: workflowInPrompt.card });
+          rawMessages = [{ role: "system", content: withCard + head.slice(systemPrompt.length) }, ...rawMessages.slice(1)];
+          // The step is the server's own line. It is streamed and recorded, and never sent to the model.
+          const { label, step } = describeAttachedWorkflow({
+            title: workflowInPrompt.title, kind: workflowInPrompt.kind,
+            ...(workflowInPrompt.source ? { source: workflowInPrompt.source } : {}),
+            shortened: workflowInPrompt.shortened,
+          });
+          const note = workflowStepNote(step);
+          send({ type: "tool_call", id: workflowStepId, name: USE_WORKFLOW_STEP, label, workflow: step });
+          send({ type: "tool_result", id: workflowStepId, name: USE_WORKFLOW_STEP, label, ok: true, ...(note ? { summary: note } : {}) });
+        } else if (workflowChoice.use === "kept") {
+          // A card that is not in the prompt is not kept for later.
+          db.clearAttachedWorkflow(id);
+        }
+      }
       const planState: { steps: PlanStep[] } = { steps: [] };
       const systemWithSummary = typeof rawMessages[0]?.content === "string" ? rawMessages[0].content : systemPrompt;
       let renderedPlan = "";
@@ -1684,20 +2002,12 @@ export function createApiServer({
       const generatedImages: GeneratedImage[] = [];
       turnImages = generatedImages;
       const clarifications: ClarificationRecord[] = [];
-      /**
-       * True when the conversation holds untrusted content: a linked folder or its instruction file,
-       * attachments, or fetched web or browser data. Such content could be steering the model.
-       * A folder that was linked during any turn still counts after it is unlinked (the taint latch above).
-       */
-      const hasUntrustedContext = () =>
-        projectInstructionsLoaded ||
-        Boolean(db.getConversation(id)?.workspacePath) ||
-        savedMessages.some((message) => Boolean(message.attachments?.length)) ||
-        db.getConversationTaint(id).untrustedContext;
       /** The tool call running now, so command progress reaches the right activity line. */
       let activeToolCallId = "";
       const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {
         imageRuntime,
+        workflowScanRoots: async () => (await foundWorkflows?.scanRoots()) ?? [],
+        ...(foundWorkflows ? { workflowRealPaths: (targets: readonly string[]) => foundWorkflows.realPaths(targets) } : {}),
         conversationId: id,
         outputStore,
         onFileChanged: (change) => turnRecorder.recordFile(change),
@@ -1706,8 +2016,9 @@ export function createApiServer({
           if (activeToolCallId) send({ type: "tool_progress", id: activeToolCallId, ...progress });
         },
         // In an ordinary chat, remember saves at once and the chip offers Undo. With untrusted
-        // content in the conversation, each memory change still needs the user's OK.
-        memoryWritesNeedApproval: hasUntrustedContext,
+        // content in the conversation, each memory change still needs the user's OK. So does a chat
+        // that has read past chats: what it read there could be what asks for the change.
+        memoryWritesNeedApproval: () => hasUntrustedContext() || db.getConversationTaint(id).pastChatsAccessed,
         ...(linkedWorkspace
           ? { listRecentChatsHere: (limit: number) => db.listConversationsInFolder(linkedWorkspace, id, limit) }
           : {}),
@@ -1755,6 +2066,8 @@ export function createApiServer({
         findWorkflow: (name) => db.findWorkflowByName(name),
         listWorkflowNames: () => db.listWorkflows().map((workflow) => workflow.name),
         listWorkflows: () => db.listWorkflows(),
+        // Only when the whole of a saved workflow is in the prompt. A cut one is still read on with load_workflow.
+        ...(workflowInPrompt?.kind === "saved" && !workflowInPrompt.shortened ? { attachedSavedWorkflow: workflowInPrompt.name } : {}),
         planState,
         onPlanUpdated: (steps) => {
           activePlans.set(id, steps);
@@ -1912,6 +2225,14 @@ export function createApiServer({
               aborted = true;
               break;
             }
+            // Only the server sends the step that says a workflow is in use. A call by that name gets
+            // an answer and no step, so the model can never show a workflow that is not in use.
+            if (call.name === USE_WORKFLOW_STEP) {
+              const content = JSON.stringify({ ok: false, error: `${USE_WORKFLOW_STEP} is not a tool.` });
+              roundParts.push(`${call.name}:${call.arguments.trim()}=>err:${content}`);
+              rawLoopMessages.push({ role: "tool", tool_call_id: call.id, name: call.name, content });
+              continue;
+            }
             const desc = describeToolCall(call, { workspacePath: linkedWorkspace });
             send({
               type: "tool_call",
@@ -2044,6 +2365,13 @@ export function createApiServer({
       clearInterval(keepAlive);
       // A turn that left by any other path (the user message was deleted mid-turn) still ends its record.
       if (!runFinished) finishRun(signal.aborted ? abortStatus() : "stopped", { messageId: null });
+      // Stop pressed before the reply wrote a word, on the turn a workflow attached: the person did
+      // not want it, so it is not used in this chat again.
+      if (workflowAttachedThisTurn && signal.aborted && signal.reason === "user" && !partialContent.trim()) {
+        try {
+          db.clearAttachedWorkflow(id, { removeForChat: true });
+        } catch { /* The chat is gone, and its workflow state with it. */ }
+      }
       // Saved images are now referenced by their message; unsaved ones are ordinary orphans.
       if (turnImages.length) imageRuntime?.releaseImageHolds?.(turnImages.map((image) => image.id));
       try {
@@ -2402,7 +2730,7 @@ export function createApiServer({
       }
     }
     const privilegedRoute = route === "/api/devices" || route.startsWith("/api/devices/") ||
-      route === "/api/preview" || route.startsWith("/api/preview/") ||
+      route === "/api/preview" || route.startsWith("/api/preview/") || route === "/api/found-workflows" ||
       /^\/api\/conversations\/[^/]+\/workspace(?:\/|$)/.test(route);
     if (privilegedRoute && !privileged) throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
     if (route === "/api/visual-frame" && method === "POST") {
@@ -2449,7 +2777,8 @@ export function createApiServer({
       }
       // The approval stays pending, so the user can still allow it once or deny it.
       if (decision === "allow_session" && pending.oneTime) {
-        throw new HttpError(400, pending.highRisk
+        // A high-risk write is not a command, so it gets the plain line.
+        throw new HttpError(400, pending.highRisk && pending.toolName === "workspace_run_command"
           ? "High-risk commands must be approved one at a time."
           : "This action must be approved one at a time.");
       }
@@ -2782,8 +3111,9 @@ export function createApiServer({
         return json(res, { ok: true });
       }
     }
+    if (route === "/api/found-workflows" && method === "GET") return json(res, await foundWorkflowList());
     if (route === "/api/settings") {
-      if (method === "GET") return json(res, db.getSettings());
+      if (method === "GET") return json(res, settingsForSession(db.getSettings()));
       if (method === "PATCH") {
         const body = await readBody(req);
         const patch: Partial<AppSettings> = {};
@@ -2831,6 +3161,28 @@ export function createApiServer({
         }
         const autoCleanupEnabled = optionalBoolean(body, "autoCleanupEnabled");
         if (autoCleanupEnabled !== undefined) patch.autoCleanupEnabled = autoCleanupEnabled;
+        const foundWorkflowsEnabled = optionalBoolean(body, "foundWorkflowsEnabled");
+        if (foundWorkflowsEnabled !== undefined) patch.foundWorkflowsEnabled = foundWorkflowsEnabled;
+        if (body.hiddenWorkflowIds !== undefined) {
+          const ids = body.hiddenWorkflowIds;
+          const unique = Array.isArray(ids) ? [...new Set<unknown>(ids)] : null;
+          if (!unique || !unique.every((id): id is string => typeof id === "string" && FOUND_WORKFLOW_ID_PATTERN.test(id))) {
+            throw new HttpError(400, "The list of workflows that are turned off could not be read.");
+          }
+          // Settings stops at the limit before it asks, so this is said only when another window got there first.
+          if (unique.length > MAX_HIDDEN_WORKFLOW_IDS) {
+            throw new HttpError(400, "Too many workflows are turned off. Turn one back on first.");
+          }
+          patch.hiddenWorkflowIds = unique;
+        }
+        // Set only when the list passed: a key left undefined here would wipe the stored folders.
+        let pickedFolders: { message?: string } | undefined;
+        if (body.workflowFolders !== undefined) {
+          if (!privileged) throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
+          const picked = await workflowFoldersFrom(body.workflowFolders, db.getSettings().workflowFolders ?? [], foundWorkflows);
+          patch.workflowFolders = picked.folders;
+          pickedFolders = picked;
+        }
         const inferenceEngine = optionalString(body, "inferenceEngine");
         if (inferenceEngine !== undefined) {
           if (inferenceEngine !== "auto" && inferenceEngine !== "mlx" && inferenceEngine !== "llama") {
@@ -2842,6 +3194,9 @@ export function createApiServer({
         // engine requests leave the saved and live engine the same.
         const { inferenceEngine: enginePatch, ...rest } = patch;
         let updated = db.updateSettings(rest);
+        if (pickedFolders) workflowFolderMessage = pickedFolders.message;
+        // Looked at again now, so the next message already has the new list. Switched off, the list is forgotten.
+        if (patch.workflowFolders !== undefined || patch.foundWorkflowsEnabled !== undefined) await foundWorkflows?.fresh();
         if (enginePatch !== undefined) {
           const router = runtime as Partial<Pick<AdaptiveInferenceRouter, "setPreference">>;
           updated = await useRuntime(async () => {
@@ -2871,7 +3226,7 @@ export function createApiServer({
           void setup.refresh().catch(() => undefined);
         }
         if (patch.storageBudgetGB !== undefined || patch.autoCleanupEnabled !== undefined) publishStorageUsage();
-        return json(res, updated);
+        return json(res, settingsForSession(updated));
       }
     }
     if (route === "/v1" || route.startsWith("/v1/")) {

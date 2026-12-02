@@ -31,12 +31,15 @@ import {
   undoRunChanges,
 } from "~/lib/chatStore";
 import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
+import { answerPendingLink, ConfirmLinksContext, confirmWindowLinks } from "~/lib/externalLinks";
 import { findModel, isAutoModel, modelLabel } from "~/lib/models";
+import { stepTotal } from "~/lib/runActivity";
 import { showToast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
 
 import { ClarifyCard } from "./ClarifyCard";
 import { Composer, type ComposerHandle, type SendOptions } from "./Composer";
+import { LinkConfirmDialog } from "./LinkConfirmDialog";
 import { MessageBubble, StreamingBubble } from "./MessageBubble";
 import { MemoryChips, RunStatusLine } from "./TurnActivity";
 
@@ -409,6 +412,18 @@ export function ChatView({
     else if (before.streaming) setSpokenStatus(failed ? "" : "Reply ready");
   }, [conversationId, streaming, failed]);
 
+  // A chat that has used a workflow found on this computer asks before it opens a link. The desktop
+  // window is told as well, so a link it would open by itself asks too, and told again on the way out.
+  const asksFirst = session.foundWorkflowUsed;
+  useEffect(() => {
+    confirmWindowLinks(asksFirst);
+    return () => {
+      if (asksFirst) confirmWindowLinks(false);
+    };
+  }, [asksFirst]);
+  // A question about a link belongs to the chat it was asked in.
+  useEffect(() => () => answerPendingLink(false), [conversationId]);
+
   const nameFor = (message: ChatMessage): string | null => {
     const model = findModel(models, message.modelId);
     return model ? modelLabel(model) : null;
@@ -539,6 +554,7 @@ export function ChatView({
                 </div>
               )}
 
+              <ConfirmLinksContext value={asksFirst}>
               <ol className="flex flex-col gap-6">
                 {messages.map((message) => (
                   <li
@@ -587,7 +603,7 @@ export function ChatView({
                           ? session.orphanRun.status
                           : "interrupted"
                       }
-                      steps={session.orphanRun.toolCount}
+                      steps={stepTotal(session.orphanRun.tools, session.orphanRun.toolCount)}
                     />
                   </li>
                 )}
@@ -612,6 +628,7 @@ export function ChatView({
                   </li>
                 )}
               </ol>
+              </ConfirmLinksContext>
 
               {/* What a stopped, failed or replaced reply remembered is still saved, so it can still be undone. */}
               {session.strandedMemory.length > 0 && (
@@ -666,6 +683,8 @@ export function ChatView({
       <p aria-live="polite" className="sr-only">
         {spokenStatus}
       </p>
+
+      <LinkConfirmDialog />
 
       <div className={cn("mx-auto w-full max-w-[46rem] shrink-0 px-6 pb-4 narrow:px-3", !empty && "pt-2")}>
         <Composer

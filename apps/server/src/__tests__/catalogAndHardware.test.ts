@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { UNLIMITED_STORAGE_BUDGET_GB, type HardwareProfile } from "@cloudless/shared";
 import type { CloudlessPaths, IModelManager } from "../engineTypes.js";
-import { classifyHardwareTier } from "../hardware/profiler.js";
+import { classifyHardwareTier, effectiveContextLength } from "../hardware/profiler.js";
 import {
   ENGINE_MARGIN_BYTES,
   getMlxFilesForModel,
@@ -168,6 +168,38 @@ describe("hardware recommendations", () => {
   it("leaves the pick alone for a caller that does not say what is installed", () => {
     const picks = recommendModelsForHardware(machine("Apple M2 Pro", 32, 40));
     expect(picks.map(({ model }) => model.id)).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
+  });
+
+  it("lowers the context window to CLOUDLESS_DEV_CONTEXT_CAP in development, and never in a packaged app", () => {
+    const cap = (value: string, more: NodeJS.ProcessEnv = {}) => ({ CLOUDLESS_DEV_CONTEXT_CAP: value, ...more });
+    expect(effectiveContextLength(32_768, "workstation", {})).toBe(32_768);
+    // A large computer standing in for a small one.
+    expect(effectiveContextLength(32_768, "workstation", cap("8192"))).toBe(8192);
+    expect(effectiveContextLength(32_768, "workstation", cap(" 4096 "))).toBe(4096);
+    // An upper bound only: it never raises the tier's cap or a model's own length.
+    expect(effectiveContextLength(32_768, "standard", cap("16384"))).toBe(8192);
+    expect(effectiveContextLength(4096, "workstation", cap("8192"))).toBe(4096);
+    // The floor every model gets still holds.
+    expect(effectiveContextLength(32_768, "workstation", cap("1000"))).toBe(2048);
+    for (const junk of ["", " ", "0", "-8192", "8k", "8192.5", "1e4", "0x2000", "Infinity"]) {
+      expect(effectiveContextLength(32_768, "workstation", cap(junk)), JSON.stringify(junk)).toBe(32_768);
+    }
+    expect(effectiveContextLength(32_768, "workstation", cap("8192", { CLOUDLESS_PACKAGED: "1" }))).toBe(32_768);
+    // With no env given it reads the server's own.
+    const before = process.env.CLOUDLESS_DEV_CONTEXT_CAP;
+    const packaged = process.env.CLOUDLESS_PACKAGED;
+    try {
+      delete process.env.CLOUDLESS_PACKAGED;
+      process.env.CLOUDLESS_DEV_CONTEXT_CAP = "8192";
+      expect(effectiveContextLength(32_768, "workstation")).toBe(8192);
+      process.env.CLOUDLESS_PACKAGED = "1";
+      expect(effectiveContextLength(32_768, "workstation")).toBe(32_768);
+    } finally {
+      if (before === undefined) delete process.env.CLOUDLESS_DEV_CONTEXT_CAP;
+      else process.env.CLOUDLESS_DEV_CONTEXT_CAP = before;
+      if (packaged === undefined) delete process.env.CLOUDLESS_PACKAGED;
+      else process.env.CLOUDLESS_PACKAGED = packaged;
+    }
   });
 });
 

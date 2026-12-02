@@ -17,7 +17,7 @@ import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
 import { attachmentPictureSrc, formatFileSize } from "~/lib/attachments";
 import type { ApprovalDecision, MemoryEvent, RunUndoResult, StreamState, TurnNotes } from "~/lib/chatStore";
-import { failedLine } from "~/lib/runActivity";
+import { failedLine, stepTotal } from "~/lib/runActivity";
 import { cn, copyText, isMac } from "~/lib/utils";
 
 import { ApprovalCard } from "./ApprovalCard";
@@ -390,7 +390,7 @@ function AssistantMessage({
     message.aborted && !failed ? "Stopped" : null,
   ].filter(Boolean);
   const steps = notes?.tools ?? [];
-  const stepCount = Math.max(notes?.toolCount ?? 0, steps.length);
+  const stepCount = stepTotal(steps, notes?.toolCount);
   const files = notes?.files ?? [];
   const lastCheck = notes?.lastCheck ?? null;
   // A failed turn is not carried on from, even one that had also reached its step budget.

@@ -8,6 +8,7 @@ import type {
   ConversationActivity,
   ConversationWithMessages,
   EnginePreference,
+  FoundWorkflowsResponse,
   HardwareProfile,
   ImageModelState,
   MemoryCategory,
@@ -30,6 +31,8 @@ import type {
   WorkspaceInfo,
 } from "@cloudless/shared";
 
+import { readFoundWorkflows, readWorkflowStep } from "./foundWorkflows";
+import { isWorkflowLine, stepTotal } from "./runActivity";
 import { desktopBridge } from "./utils";
 
 /** A failed request, carrying a message that is safe to show to the person. */
@@ -410,8 +413,10 @@ function readRun(value: unknown): RunRecord | null {
       label: typeof tool.label === "string" ? tool.label : "",
       detail: typeof tool.detail === "string" ? tool.detail : undefined,
       startedAt: finite(tool.startedAt),
+      // Only the line that says a workflow is in use carries these, and only the known ones are kept.
+      workflow: isWorkflowLine(tool as { name: string }) ? readWorkflowStep(tool.workflow) : undefined,
     })),
-    toolCount: Math.max(finite(record.toolCount, tools.length), tools.length),
+    toolCount: stepTotal(tools as { name: string }[], finite(record.toolCount)),
     plan: objects(record.plan) as unknown as RunRecord["plan"],
     subagents: objects(record.subagents).filter((entry) => typeof entry.id === "string") as unknown as RunRecord["subagents"],
     compaction:
@@ -931,6 +936,18 @@ export const api = {
     readWorkflow(await request<unknown>(`/api/workflows/${id(workflowId)}`, { method: "PATCH", body: patch })),
   deleteWorkflow: async (workflowId: string): Promise<void> => {
     await request<unknown>(`/api/workflows/${id(workflowId)}`, { method: "DELETE" });
+  },
+  /**
+   * The workflows other AI apps keep on this computer. Resolves to null when the server will not
+   * share the list with this session (or is too old to have one), so Settings leaves the section out.
+   */
+  listFoundWorkflows: async (signal?: AbortSignal): Promise<FoundWorkflowsResponse | null> => {
+    try {
+      return readFoundWorkflows(await request<unknown>("/api/found-workflows", { signal }));
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) return null;
+      throw error;
+    }
   },
 
   // Settings
