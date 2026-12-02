@@ -48,7 +48,10 @@ type Completion = Awaited<ReturnType<ILlamaRuntime["streamChatCompletion"]>>;
 type Round = (options: StreamOptions, emit: Emit, index: number) => Promise<Completion> | Completion;
 
 function answer(text: string): Completion {
-  return { content: text, reasoning: null, reasoningDurationMs: null, tokensPerSecond: 20, aborted: false };
+  return {
+    engine: "llama", loadMs: null, promptTokensPerSecond: null,
+    content: text, reasoning: null, reasoningDurationMs: null, tokensPerSecond: 20, aborted: false,
+  };
 }
 
 /** Streams a reply the way an engine does, then ends the round. */

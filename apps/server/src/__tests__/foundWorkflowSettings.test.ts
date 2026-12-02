@@ -52,7 +52,10 @@ function fakeEngine(dataDir: string) {
     detectRuntime: async () => runtimeInfo, ensureRuntime: async () => runtimePath,
     getRuntimeInfo: () => runtimeInfo, getActiveModelId: () => modelId, getLoadingModelId: () => null,
     ensureModelLoaded: async () => {},
-    streamChatCompletion: async () => ({ content: "", reasoning: null, reasoningDurationMs: null, tokensPerSecond: 0, aborted: false }),
+    streamChatCompletion: async () => ({
+      engine: "llama" as const, loadMs: null, promptTokensPerSecond: null,
+      content: "", reasoning: null, reasoningDurationMs: null, tokensPerSecond: 0, aborted: false,
+    }),
     generateQuickTitle: async () => null, stop: async () => {},
   });
   const status: SetupStatus = {
