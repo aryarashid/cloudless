@@ -446,8 +446,24 @@ void main() {
 
   // The toggles call this. It returns false when the sky is out of sight or motion is reduced, and the change
   // then happens at once.
+  // Finish an unfinished move at once. A move that waits while the sky is out of sight would otherwise carry
+  // on later and undo a choice made in the meantime.
+  function settle() {
+    const m = state.move;
+    if (!m) return;
+    state.move = null;
+    state.heading = null;
+    state.sun = m.to;
+    state.sky = skyAt(m.to);
+    const side = themeAt(m.to);
+    if (m.flip && side !== root.dataset.theme) theme.apply(side);
+  }
+
   function go(value) {
-    if (reduce.matches || !visible || document.hidden) return false;
+    if (reduce.matches || !visible || document.hidden) {
+      settle();
+      return false;
+    }
     endIntro();
     state.heading = value;
     moveTo(rest(value), CHANGE_MS, true, crossing);
@@ -583,10 +599,12 @@ void main() {
     new IntersectionObserver(entries => {
       visible = entries[entries.length - 1].isIntersecting;
       if (visible) request();
+      else settle();
     }).observe(head);
   }
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) request();
+    if (document.hidden) settle();
+    else request();
   });
 
   canvas.addEventListener("webglcontextlost", event => {
