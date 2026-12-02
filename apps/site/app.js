@@ -16,6 +16,41 @@ function syncStills(night) {
   }
 }
 
+// The app picture under the hero crossfades when the theme changes. A copy of the still on screen, already
+// loaded, lies over it while the other theme's file loads, then fades out. Nothing loads early, and the copy sits
+// inside the window's own box, so nothing moves. Only the picture in view does this.
+function holdHeroStill() {
+  const img = Array.from(document.querySelectorAll("#interface img.still")).find(el => el.getClientRects().length);
+  const frame = img?.closest(".window");
+  if (!img || !frame || !img.complete || !img.currentSrc) return;
+  const box = img.getBoundingClientRect();
+  if (box.bottom <= 0 || box.top >= window.innerHeight) return;
+  frame.querySelector(".still-ghost")?.remove();
+
+  const ghost = new Image();
+  ghost.className = "still-ghost";
+  ghost.alt = "";
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.src = img.currentSrc;
+  ghost.style.left = `${img.offsetLeft}px`;
+  ghost.style.top = `${img.offsetTop}px`;
+  ghost.style.width = `${img.offsetWidth}px`;
+  ghost.style.height = `${img.offsetHeight}px`;
+  frame.append(ghost);
+
+  let done = false;
+  const release = () => {
+    if (done) return;
+    done = true;
+    ghost.classList.add("is-out");
+    ghost.addEventListener("transitionend", () => ghost.remove(), { once: true });
+    setTimeout(() => ghost.remove(), 600);
+  };
+  img.addEventListener("load", release, { once: true });
+  img.addEventListener("error", release, { once: true });
+  setTimeout(release, 2000);
+}
+
 // Two toggles share one state: the one in the top bar, and the one in the menu at narrow widths. The sun in the
 // sky is a third (sky.js). Every change goes through apply(), and sky.js gets the same functions through
 // window.cloudlessTheme. When the sky is on screen, a toggle hands the change to it, so the sun crosses the
@@ -35,6 +70,7 @@ function setupTheme() {
       root.classList.add("theme-fade");
       clearTimeout(fadeTimer);
       fadeTimer = setTimeout(() => root.classList.remove("theme-fade"), 400);
+      holdHeroStill();
     }
     root.dataset.theme = next;
     for (const meta of metas) meta.content = night ? "#111113" : "#FFFFFF";
@@ -290,6 +326,45 @@ function setupStills() {
   root.classList.add("fade");
 }
 
+// The memory picker above the models table. It is a group of plain radios, so arrow keys, Tab, clicks and taps all
+// work as they do in any form. Nothing is chosen at first, so every row reads the same until the visitor picks one.
+// The chosen row is lit and its bar fills from empty on the sunrise curve. Nothing animates when motion is reduced.
+function setupModels() {
+  const pick = document.querySelector("[data-pick]");
+  const rows = Array.from(document.querySelectorAll(".tiers tbody tr"));
+  if (!pick || !rows.length) return;
+  const table = rows[0].closest("table");
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let fill = null;
+
+  function choose(input, animate) {
+    const row = rows[Number(input.value)];
+    const stop = input.closest(".pick-stop");
+    if (!row || !stop) return;
+    pick.style.setProperty("--sun-at", stop.style.getPropertyValue("--at"));
+    pick.style.setProperty("--sun-even", stop.style.getPropertyValue("--even"));
+    pick.classList.add("is-set");
+    table.classList.add("has-pick");
+    for (const other of rows) other.classList.toggle("is-lit", other === row);
+
+    // A quick second choice cancels the first fill, so every bar ends full.
+    fill?.cancel();
+    fill = null;
+    const bar = row.querySelector(".bar-fill");
+    if (animate && bar?.animate && !reduce.matches) {
+      fill = bar.animate(
+        [{ clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0 0 0)" }],
+        { duration: 900, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+      );
+    }
+  }
+
+  pick.addEventListener("change", event => choose(event.target, true));
+  // A browser that restores the form on reload or Back keeps the choice, so the page shows it.
+  const restored = pick.querySelector("input:checked");
+  if (restored) choose(restored, false);
+}
+
 // A Copy button on each command. It shows only where the browser lets the page write to the clipboard.
 function setupCopy() {
   if (!navigator.clipboard?.writeText) return;
@@ -333,4 +408,5 @@ setupNavAction();
 setupMasthead();
 setupProgress();
 setupStills();
+setupModels();
 setupCopy();

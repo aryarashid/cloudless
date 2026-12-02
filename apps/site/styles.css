@@ -52,6 +52,8 @@
   --bar-fast: #647FA8;
   --bar-balanced: #3F6399;
   --bar-smart: #184687;
+  /* The row lit by the memory picker. Secondary text keeps 4.5:1 or more on it. */
+  --spot: #F3F4F7;
   --sun: 0;
   --moon: 1;
   /* The closing band's sky: a morning sky with the sun risen above the horizon. */
@@ -143,6 +145,7 @@
     --bar-fast: #5A79A6;
     --bar-balanced: #4F84D0;
     --bar-smart: #5E9CF0;
+    --spot: #1F1F23;
     --sun: 1;
     --moon: 0;
     --sky-sun-u: -1.3;
@@ -186,6 +189,7 @@
   --bar-fast: #5A79A6;
   --bar-balanced: #4F84D0;
   --bar-smart: #5E9CF0;
+  --spot: #1F1F23;
   --sun: 1;
   --moon: 0;
   --sky-sun-u: -1.3;
@@ -1370,6 +1374,138 @@ html:not(.js) .masthead .btn--quiet {
   line-height: 1.6;
 }
 
+/* The memory picker: a horizon with one stop per row of the table. The sun waits at dawn on the left end until a
+   stop is chosen, then rises and rests over it, as the mark's sun rests over its rule. Without scripts it is not shown. */
+.pick {
+  display: none;
+  min-width: 0;
+  margin: clamp(48px, 5vw, 72px) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.js .pick {
+  display: block;
+}
+
+.pick-track {
+  --r: clamp(9px, 0.35rem + 0.5vw, 12px);
+  --sky: calc(var(--r) * 4.5);
+  /* Room on the left for the waiting sun, and on the right for the last stop's name. */
+  --in-l: calc(var(--r) * 1.6);
+  --in-r: 1.75rem;
+  position: relative;
+  height: calc(var(--sky) + 48px);
+  container-type: inline-size;
+}
+
+/* The horizon, at the weight of the closing band's. */
+.pick-track::before {
+  content: "";
+  position: absolute;
+  top: calc(var(--sky) - 1px);
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--ink);
+}
+
+/* The sky above the rule clips the waiting sun, so only its crown shows. */
+.pick-sky {
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(var(--sky) - 1px);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.pick-sun {
+  position: absolute;
+  top: calc(var(--sky) - 1px - var(--r));
+  left: calc(var(--in-l) - var(--r));
+  width: calc(var(--r) * 2);
+  height: calc(var(--r) * 2);
+  border-radius: 50%;
+  background: var(--brass);
+  /* A faint halo, as the sun in the sky above has. */
+  box-shadow: 0 0 0 calc(var(--r) * 0.55) color-mix(in srgb, var(--brass) 14%, transparent);
+  translate: calc((100cqw - var(--in-l) - var(--in-r)) * var(--sun-at, 0)) var(--sun-y, 0);
+}
+
+/* Once a stop is chosen the sun clears the rule by one radius. */
+.pick.is-set .pick-sun {
+  --sun-y: calc(var(--r) * -2);
+}
+
+/* Each stop is its whole column of the track: the mark on the rule and the name under it, 44 px wide or more. */
+.pick-stop {
+  position: absolute;
+  top: calc(var(--sky) - 16px);
+  left: calc(var(--in-l) + (100% - var(--in-l) - var(--in-r)) * var(--at));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 48px;
+  padding: 0 4px;
+  translate: -50% 0;
+  color: var(--ink-2);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The mark on the rule: an open ring that fills in when chosen. */
+.pick-stop::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  margin: 10.5px 0 9px;
+  border: 2px solid var(--ink);
+  border-radius: 50%;
+  background: var(--bg);
+}
+
+.pick-stop:has(input:checked)::before {
+  background: var(--ink);
+}
+
+.pick-stop input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.pick-name {
+  padding: 1px 6px 3px;
+  border-radius: var(--r-chip);
+  font-size: var(--t-small);
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.pick-stop:has(input:checked) {
+  color: var(--ink);
+}
+
+.pick-stop:has(input:checked) .pick-name {
+  font-weight: 600;
+}
+
+.pick-stop input:focus-visible + .pick-name {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+@media (hover: hover) {
+  .pick-stop:hover {
+    color: var(--ink);
+  }
+}
+
 /* Models: one row per amount of memory. */
 .tiers {
   width: 100%;
@@ -1508,6 +1644,33 @@ html:not(.js) .masthead .btn--quiet {
 .bar i:nth-child(1) { background: var(--bar-fast); }
 .bar i:nth-child(2) { background: var(--bar-balanced); }
 .bar i:nth-child(3) { background: var(--bar-smart); }
+
+/* With a stop chosen, its row is lit and the others step back to the quiet ink, which keeps 4.5:1 or more. Their
+   bars lose their colour but keep their length. The tint reaches past the text edge, so nothing moves. */
+.js .pick ~ .tiers {
+  margin-top: 24px;
+}
+
+.tiers.has-pick tbody tr:not(.is-lit) :is(.mem, .model, .total-num) {
+  color: var(--ink-2);
+}
+
+.tiers.has-pick tbody tr:not(.is-lit) .bar-fill {
+  opacity: 0.4;
+  filter: grayscale(1);
+}
+
+.tiers tbody tr.is-lit {
+  background: var(--spot);
+}
+
+.tiers tbody tr.is-lit > :first-child {
+  box-shadow: -16px 0 0 var(--spot);
+}
+
+.tiers tbody tr.is-lit > :last-child {
+  box-shadow: 16px 0 0 var(--spot);
+}
 
 /* Reference tables: the first column ends on the page axis, so the second starts where the right column does. */
 .table {
@@ -2034,6 +2197,17 @@ html:not(.js) .masthead .btn--quiet {
 }
 
 /* Product stills that load late fade in once, when app.js has seen them arrive. */
+/* The copy of the app picture that lies over it while the theme changes (see holdHeroStill in app.js). */
+.still-ghost {
+  position: absolute;
+  max-width: none;
+  pointer-events: none;
+}
+
+.still-ghost.is-out {
+  opacity: 0;
+}
+
 .fade .still[loading="lazy"]:not(.is-in) {
   opacity: 0;
 }
@@ -2215,6 +2389,60 @@ html:not(.js) .masthead .btn--quiet {
   .fade .still[loading="lazy"] {
     transition: opacity 600ms cubic-bezier(0.2, 0, 0, 1);
   }
+
+  .still-ghost {
+    transition: opacity 300ms ease-out;
+  }
+
+  /* The picker's sun moves on the sunrise curve. The table follows at the speed of the theme fade. */
+  .pick-sun {
+    transition: translate 900ms var(--sunrise);
+  }
+
+  .pick-stop,
+  .pick-stop::before {
+    transition: color 200ms ease-out, background-color 200ms ease-out;
+  }
+
+  .tiers :is(.mem, .model, .total-num) {
+    transition: color 300ms ease-out;
+  }
+
+  .tiers tbody tr,
+  .tiers tbody tr > * {
+    transition: background-color 300ms ease-out, box-shadow 300ms ease-out;
+  }
+
+  .tiers .bar-fill {
+    transition: opacity 300ms ease-out, filter 300ms ease-out;
+  }
+}
+
+/* In Daylight the closing band's sun rises from the horizon as the band comes up the screen, and its glow comes
+   with it. It is tied to scrolling, so it stops when the reader does. Only where the browser supports it, and only
+   with scripts on, so the page without them reads as before. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    /* Clip, not hidden, so the band is not a scroll box of its own and the timeline follows the page. */
+    :root[data-theme="daylight"] .band-inner {
+      overflow: clip;
+    }
+
+    :root[data-theme="daylight"] .band-sky {
+      view-timeline-name: --band;
+    }
+
+    :root[data-theme="daylight"] .band-sun,
+    :root[data-theme="daylight"] .band-sky::before {
+      animation: band-rise linear both;
+      animation-timeline: --band;
+      animation-range: entry 10% cover 45%;
+    }
+  }
+}
+
+@keyframes band-rise {
+  from { translate: 0 calc(var(--sky-sun-u) * var(--band-r)); }
 }
 
 @keyframes horizon-draw {
@@ -2464,6 +2692,19 @@ html:not(.js) .masthead .btn--quiet {
     border-bottom: 0;
   }
 
+  /* Here the row is one block, so the row carries the tint. */
+  .tiers tbody tr.is-lit {
+    background: var(--spot);
+    box-shadow: -12px 0 0 var(--spot), 12px 0 0 var(--spot);
+  }
+
+  .tiers tbody tr.is-lit > *,
+  .tiers tbody tr.is-lit > :first-child,
+  .tiers tbody tr.is-lit > :last-child {
+    background: none;
+    box-shadow: none;
+  }
+
   .tiers tbody th {
     display: flex;
     align-items: baseline;
@@ -2699,6 +2940,15 @@ html:not(.js) .masthead .btn--quiet {
     max-width: 34em;
     margin: 16px 0 0;
     text-align: left;
+  }
+
+  /* The stops sit evenly here, so each keeps a wide enough place to tap. */
+  .pick-stop {
+    left: calc(var(--in-l) + (100% - var(--in-l) - var(--in-r)) * var(--even));
+  }
+
+  .pick-sun {
+    --sun-at: var(--sun-even, 0);
   }
 
   .band .wrap {

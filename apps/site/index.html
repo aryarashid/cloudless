@@ -398,6 +398,20 @@
           </div>
         </div>
 
+        <!-- A horizon with one stop per row of the table below. Choosing a stop raises the sun over it and lights
+             that row. Shown only with scripts on, since app.js does the lighting. The stops sit at their share of
+             45 GB on wide screens and evenly on narrow ones. -->
+        <fieldset class="pick" data-pick>
+          <legend class="sr-only">Memory</legend>
+          <div class="pick-track">
+            <span class="pick-sky" aria-hidden="true"><span class="pick-sun"></span></span>
+            <label class="pick-stop" style="--at: 0.1778; --even: 0.25"><input type="radio" name="memory" value="0"><span class="pick-name">8 GB</span></label>
+            <label class="pick-stop" style="--at: 0.3111; --even: 0.5"><input type="radio" name="memory" value="1"><span class="pick-name">14 GB</span></label>
+            <label class="pick-stop" style="--at: 0.5333; --even: 0.75"><input type="radio" name="memory" value="2"><span class="pick-name">24 GB</span></label>
+            <label class="pick-stop" style="--at: 1; --even: 1"><input type="radio" name="memory" value="3"><span class="pick-name">45 GB</span></label>
+          </div>
+        </fieldset>
+
         <table class="tiers">
           <caption class="sr-only">The three models set up for each amount of memory, with each download size</caption>
           <thead>
