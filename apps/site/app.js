@@ -16,6 +16,41 @@ function syncStills(night) {
   }
 }
 
+// The app picture under the hero crossfades when the theme changes. A copy of the still on screen, already
+// loaded, lies over it while the other theme's file loads, then fades out. Nothing loads early, and the copy sits
+// inside the window's own box, so nothing moves. Only the picture in view does this.
+function holdHeroStill() {
+  const img = Array.from(document.querySelectorAll("#interface img.still")).find(el => el.getClientRects().length);
+  const frame = img?.closest(".window");
+  if (!img || !frame || !img.complete || !img.currentSrc) return;
+  const box = img.getBoundingClientRect();
+  if (box.bottom <= 0 || box.top >= window.innerHeight) return;
+  frame.querySelector(".still-ghost")?.remove();
+
+  const ghost = new Image();
+  ghost.className = "still-ghost";
+  ghost.alt = "";
+  ghost.setAttribute("aria-hidden", "true");
+  ghost.src = img.currentSrc;
+  ghost.style.left = `${img.offsetLeft}px`;
+  ghost.style.top = `${img.offsetTop}px`;
+  ghost.style.width = `${img.offsetWidth}px`;
+  ghost.style.height = `${img.offsetHeight}px`;
+  frame.append(ghost);
+
+  let done = false;
+  const release = () => {
+    if (done) return;
+    done = true;
+    ghost.classList.add("is-out");
+    ghost.addEventListener("transitionend", () => ghost.remove(), { once: true });
+    setTimeout(() => ghost.remove(), 600);
+  };
+  img.addEventListener("load", release, { once: true });
+  img.addEventListener("error", release, { once: true });
+  setTimeout(release, 2000);
+}
+
 // Two toggles share one state: the one in the top bar, and the one in the menu at narrow widths. The sun in the
 // sky is a third (sky.js). Every change goes through apply(), and sky.js gets the same functions through
 // window.cloudlessTheme. When the sky is on screen, a toggle hands the change to it, so the sun crosses the
@@ -35,6 +70,7 @@ function setupTheme() {
       root.classList.add("theme-fade");
       clearTimeout(fadeTimer);
       fadeTimer = setTimeout(() => root.classList.remove("theme-fade"), 400);
+      holdHeroStill();
     }
     root.dataset.theme = next;
     for (const meta of metas) meta.content = night ? "#111113" : "#FFFFFF";

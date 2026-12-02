@@ -2197,6 +2197,17 @@ html:not(.js) .masthead .btn--quiet {
 }
 
 /* Product stills that load late fade in once, when app.js has seen them arrive. */
+/* The copy of the app picture that lies over it while the theme changes (see holdHeroStill in app.js). */
+.still-ghost {
+  position: absolute;
+  max-width: none;
+  pointer-events: none;
+}
+
+.still-ghost.is-out {
+  opacity: 0;
+}
+
 .fade .still[loading="lazy"]:not(.is-in) {
   opacity: 0;
 }
@@ -2377,6 +2388,10 @@ html:not(.js) .masthead .btn--quiet {
 
   .fade .still[loading="lazy"] {
     transition: opacity 600ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .still-ghost {
+    transition: opacity 300ms ease-out;
   }
 
   /* The picker's sun moves on the sunrise curve. The table follows at the speed of the theme fade. */
