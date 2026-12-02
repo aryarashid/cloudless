@@ -233,7 +233,7 @@ export const SAVED_STEPS_TAG = "saved_steps";
  */
 export const HARNESS_TAGS: readonly string[] = Object.freeze([
   FOUND_WORKFLOW_TAG, SAVED_STEPS_TAG, "project_instructions", "project_brief", "user_memory_data", "command_output", "user_messages",
-  "attached_file",
+  "attached_file", "picture_text",
 ]);
 
 /** How the header line of a found workflow's card starts. The checked name and "]" follow. */

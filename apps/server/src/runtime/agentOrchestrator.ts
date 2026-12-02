@@ -55,11 +55,13 @@ export function messageTokenCost(message: ChatCompletionInputMessage): number {
   return Math.ceil(chars / CHARS_PER_TOKEN) + 8 + images * IMAGE_TOKEN_ESTIMATE;
 }
 
+/** What a message cut to fit the context ends with. */
+export const TRUNCATION_NOTICE = "\n\n[Truncated to fit the local model context window]";
+
 function clampText(text: string, maxTokens: number): string {
   const maxChars = Math.max(256, Math.floor(Math.max(1, maxTokens - 8) * CHARS_PER_TOKEN));
   if (text.length <= maxChars) return text;
-  const notice = "\n\n[Truncated to fit the local model context window]";
-  return `${text.slice(0, Math.max(0, maxChars - notice.length)).trimEnd()}${notice}`;
+  return `${text.slice(0, Math.max(0, maxChars - TRUNCATION_NOTICE.length)).trimEnd()}${TRUNCATION_NOTICE}`;
 }
 
 /** Shrinks one message to roughly `maxTokens`, keeping tool results valid JSON and images intact. */

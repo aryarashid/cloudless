@@ -8,13 +8,13 @@ import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import {
   FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_IN_USE_NOTE, FOUND_WORKFLOW_MESSAGES, FOUND_WORKFLOW_NOT_USED_BECAUSE, FOUND_WORKFLOW_USED_EARLIER_NOTE,
-  FOUND_WORKFLOW_SOURCE_LABELS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS, UNLIMITED_STORAGE_BUDGET_GB, USE_WORKFLOW_STEP,
+  FOUND_WORKFLOW_SOURCE_LABELS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS, UNLIMITED_STORAGE_BUDGET_GB, USE_WORKFLOW_STEP, LOOK_AT_PICTURE_STEP,
 } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import { ModelBusyError } from "../models/manager.js";
 import type {
   AccelerationInfo, AppSettings, AttachedWorkflow, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, Conversation, ConversationActivity, GeneratedImage, HardwareProfile,
-  ClarifyOption, ClarifyQuestionRequest, FoundWorkflowReason, FoundWorkflowsResponse, ImageModelState, ModelRole, ModelState, PlanStep, RunRecord, RunStatus, SavedWorkflow, ServerEvent, SpeechStatus,
+  ClarifyOption, ClarifyQuestionRequest, FoundWorkflowReason, FoundWorkflowsResponse, ImageModelState, ModelRole, ModelState, ModelUse, PlanStep, RunRecord, RunStatus, SavedWorkflow, ServerEvent, SpeechStatus,
   StorageCleanupResult, StorageSummary, SurfaceState, ToolApprovalRequest, UseWorkflowStep, WorkspaceInfo,
 } from "@cloudless/shared";
 import type {
@@ -46,6 +46,7 @@ import {
   SUMMARIZER_SYSTEM_PROMPT,
   estimateTokens,
   trimMessagesToContext,
+  TRUNCATION_NOTICE,
   type AttachedWorkflowRoom,
   type CompactionThrashState,
   type OrchestratorDeps,
@@ -80,8 +81,9 @@ import {
 } from "../runtime/documentExtractor.js";
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
 import {
-  eligible, folderLimitHolds, folderLimitOf, summarizeFoundWorkflows, WORKFLOW_FOLDER_REFUSALS, type FoundWorkflow, type FoundWorkflowStore,
+  defangHarnessTags, eligible, folderLimitHolds, folderLimitOf, summarizeFoundWorkflows, WORKFLOW_FOLDER_REFUSALS, type FoundWorkflow, type FoundWorkflowStore,
 } from "../runtime/foundWorkflows.js";
+import { call as lookAtPicture, has as hasCapability, PICTURE_FAILED, PICTURE_OFFLINE, runtimeScope } from "../runtime/capabilityBroker.js";
 import { InferenceStallError } from "../runtime/llamaRuntime.js";
 import { OutputStore } from "../runtime/outputStore.js";
 import { buildProjectBrief } from "../runtime/projectBrief.js";
@@ -470,17 +472,62 @@ function readAttachments(body: JsonObject, reusableImageUrls: ReadonlySet<string
   });
 }
 
-/** Drops image data URLs from SSE echoes and reloads so no response carries megabytes of base64. */
+/** Keeps image bytes and the server-only picture description out of responses. */
 function withoutImageData(message: ChatMessage): ChatMessage {
-  if (!message.attachments?.some((file) => file.dataUrl)) return message;
-  return { ...message, attachments: message.attachments.map(({ dataUrl: _dataUrl, ...file }) => file) };
+  if (!message.attachments?.some((file) => file.dataUrl || file.seenText !== undefined)) return message;
+  return { ...message, attachments: message.attachments.map(({ dataUrl: _dataUrl, seenText: _seenText, ...file }) => file) };
 }
 
 function escapeText(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function promptText({ content, attachments, images, clarifications }: ChatMessage, includeImages: boolean): string {
+/** The fence itself counts toward both the byte and context limits. */
+function pictureText(text: string, contextLength: number): string {
+  const open = '<picture_text untrusted="true">\n';
+  const close = '\n</picture_text>';
+  const charLimit = Math.floor(contextLength * 3.5 / 4) - open.length - close.length;
+  const byteLimit = 4096 - Buffer.byteLength(open + close);
+  let body = "";
+  let bytes = 0;
+  // Escaped like an attached file, so no chat-template marker in a picture reaches the model as one.
+  for (const character of escapeText(defangHarnessTags(text))) {
+    const size = Buffer.byteLength(character);
+    if (body.length + character.length > charLimit || bytes + size > byteLimit) break;
+    body += character;
+    bytes += size;
+  }
+  return `${open}${body}${close}`;
+}
+
+const PICTURE_FENCE = /<picture_text untrusted="true">\n[^<]*\n<\/picture_text>/g;
+
+/** Every whole picture block in these messages, as written before any trimming. */
+export function pictureFences(messages: readonly ChatCompletionInputMessage[]): string[] {
+  return messages.flatMap((message) => typeof message.content === "string" ? message.content.match(PICTURE_FENCE) ?? [] : []);
+}
+
+/**
+ * Trimming may cut through the last picture block. Close it without growing the prompt. Only a
+ * block this app wrote is closed: what is left of it must be the start of one of `fences`, so a
+ * message that merely quotes the opening tag is left as it is.
+ */
+export function closePictureFence(message: ChatCompletionInputMessage, fences: readonly string[]): ChatCompletionInputMessage {
+  if (typeof message.content !== "string" || fences.length === 0) return message;
+  const open = '<picture_text untrusted="true">';
+  const close = "\n</picture_text>";
+  const start = message.content.lastIndexOf(open);
+  if (start === -1 || message.content.includes("</picture_text>", start)) return message;
+  const notice = message.content.endsWith(TRUNCATION_NOTICE) ? TRUNCATION_NOTICE : "";
+  const cut = message.content.slice(start, message.content.length - notice.length);
+  if (!fences.some((fence) => fence.startsWith(cut))) return message;
+  const keep = cut.slice(0, Math.max(0, cut.length - close.length)).replace(/[\uD800-\uDBFF]$/, "");
+  const head = message.content.slice(0, start);
+  const content = keep.length < open.length ? `${head.trimEnd()}${notice}` : `${head}${keep}${close}${notice}`;
+  return { ...message, content };
+}
+
+function promptText({ content, attachments, images, clarifications }: ChatMessage, includeImages: boolean, seenContext?: number): string {
   const parts: string[] = [];
   if (clarifications?.length) {
     parts.push(
@@ -500,6 +547,10 @@ function promptText({ content, attachments, images, clarifications }: ChatMessag
   for (const file of attachments ?? []) {
     const name = escapeText(file.name).replaceAll('"', "&quot;");
     if (file.kind === "image") {
+      if (seenContext !== undefined && file.seenText) {
+        parts.push(pictureText(file.seenText, seenContext));
+        continue;
+      }
       // Images go to the model as image parts on the latest turn; earlier ones are noted by name.
       parts.push(includeImages ? `[Attached image: ${name}]` : `[Earlier image attachment: ${name}]`);
       if (file.content.trim()) parts.push(file.content.trim());
@@ -511,8 +562,8 @@ function promptText({ content, attachments, images, clarifications }: ChatMessag
 }
 
 /** Plain text, or text plus image parts when this turn carries vision attachments. */
-function promptContent(message: ChatMessage, includeImages = false): string | ChatContentPart[] {
-  const text = promptText(message, includeImages);
+function promptContent(message: ChatMessage, includeImages = false, seenContext?: number): string | ChatContentPart[] {
+  const text = promptText(message, includeImages, seenContext);
   const images = includeImages ? (message.attachments ?? []).filter((file) => file.kind === "image" && file.dataUrl) : [];
   if (!images.length) return text;
   return [
@@ -1122,7 +1173,7 @@ export function createApiServer({
       if (onAbort) signal?.removeEventListener("abort", onAbort);
       signal?.throwIfAborted();
       if (closing) throw new HttpError(503, "Cloudless is shutting down.");
-      return run();
+      return runtimeScope.run({ slot: true, depth: runtimeScope.getStore()?.depth ?? 0 }, run);
     });
     if (!signal) return job;
     // Cancel queued work immediately. Once running, let the runtime return its partial output.
@@ -1390,11 +1441,13 @@ export function createApiServer({
     };
     let recorder: RunRecorder | null = null;
     let runFinished = false;
+    let pictureUse: ModelUse | undefined;
     /** Ends this turn's run record once, with its real outcome. Never throws into the turn. */
     const finishRun = (status: RunStatus, patch: { messageId?: string | null; budgetReached?: boolean; error?: string | null } = {}): RunRecord | null => {
       if (!recorder || runFinished) return null;
       runFinished = true;
       try {
+        if (pictureUse) recorder.recordModelUse(pictureUse);
         return recorder.finish(status, patch);
       } catch {
         return null;
@@ -1477,7 +1530,7 @@ export function createApiServer({
           startSse(res);
           trackStream(res);
           send({ type: "user_message", message: withoutImageData(replay) });
-          send({ type: "done", message: existingReply ?? replay });
+          send({ type: "done", message: withoutImageData(existingReply ?? replay) });
           return;
         }
       }
@@ -1520,7 +1573,7 @@ export function createApiServer({
       const selectedModelId = requestedModel ?? (conversation.modelId || "auto");
       const installedModels = modelManager.getInstalledModels();
       const promptHasImages = Boolean(promptAttachments?.some((file) => file.kind === "image"));
-      const routed = routePrompt({
+      const routeInput = {
         content: promptInput, hasAttachments: Boolean(promptAttachments?.length),
         hasImages: promptHasImages,
         hasWorkspace: Boolean(conversation.workspacePath),
@@ -1529,7 +1582,13 @@ export function createApiServer({
         // "Continue" follows it there: any other follow-up belongs with the last reply.
         previousModelId: (isBareContinuation(promptInput) ? priorHistory.at(-1)?.modelId : null) ?? priorAssistant?.modelId ?? null,
         mode, installedModels, selectedModelId,
-      });
+      } satisfies Parameters<typeof routePrompt>[0];
+      const offlineVision = promptHasImages && db.getSettings().webAccessEnabled === false
+        ? installedModels.filter((candidate) => candidate.definition.mmproj && modelManager.getMmprojPath?.(candidate.definition.id))
+        : null;
+      const manualModel = installedModels.some((candidate) => candidate.definition.id === selectedModelId);
+      const routed = routePrompt({ ...routeInput,
+        installedModels: !manualModel && offlineVision?.length ? offlineVision : installedModels });
       const imagePrompt = imageRuntime && mode !== "chat" && (routed.intent === "image" || retryImage)
         ? (routed.imagePrompt ?? retryImage?.prompt ?? promptInput).trim() : undefined;
       if (imagePrompt === "") throw new HttpError(400, "An image prompt is required.");
@@ -1542,17 +1601,11 @@ export function createApiServer({
           ? requireInstalled(selectedModel(requestedModel))
           : requireInstalled(routedModel ?? conversationModel ?? selectedModel(undefined))
         : undefined;
-      if (
-        promptHasImages &&
-        model &&
-        !model.definition.mmproj &&
-        installedModels.some((candidate) => Boolean(candidate.definition.mmproj))
-      ) {
-        throw new HttpError(
-          422,
-          `${model.definition.displayName} is text-only. Switch to Auto or a Vision model to attach pictures.`,
-        );
-      }
+      // No 422 here: Try again on an old picture turn still answers as text when the engine cannot see.
+      const relay = Boolean(vision && promptHasImages && model && !model.definition.mmproj && hasCapability("see", installedModels));
+      const lookerId = relay ? routePrompt({ ...routeInput, selectedModelId: "auto",
+        installedModels: offlineVision?.length ? offlineVision : installedModels }).resolvedModelId : null;
+      const looker = installedModels.find((candidate) => candidate.definition.id === lookerId);
       const modelId = model?.definition.id ?? null;
       // Image bytes go to disk; SQLite keeps only a local /api/images URL.
       const turnImageData = new Map<string, string>();
@@ -1564,7 +1617,7 @@ export function createApiServer({
         if (signal.aborted) throw new HttpError(409, "The message was stopped before it was saved.");
         attachments = stored;
       }
-      let userMessage;
+      let userMessage: ChatMessage;
       if (anchor) {
         userMessage = anchor;
         if (regenerate) {
@@ -1574,8 +1627,9 @@ export function createApiServer({
         }
       } else if (editMessageId !== undefined) {
         // The edit is a new question, so it also takes the model it runs on.
-        userMessage = db.replaceMessageAndTruncateAfter(id, editMessageId, input, attachments, modelId);
-        if (!userMessage) throw new HttpError(404, "User message not found in this conversation.");
+        const edited = db.replaceMessageAndTruncateAfter(id, editMessageId, input, attachments, modelId);
+        if (!edited) throw new HttpError(404, "User message not found in this conversation.");
+        userMessage = edited;
         uncommittedFiles = [];
         // Remove stored images the edit dropped, along with those of the truncated turns. Files
         // the edited message still references are kept by the reference check.
@@ -1768,14 +1822,80 @@ export function createApiServer({
       // interrupted or failed turns never hide the work before them, however many there are; a
       // finished plain exchange still ends the carry-over.
       const workSoFar = renderWorkSoFar(db.latestRunWithWork(id) ?? null);
+      // Start before the look, and before any history compaction can load the author.
+      const run = db.createRun({ conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface });
+      const turnRecorder = new RunRecorder(db, run);
+      recorder = turnRecorder;
+      observeEvent = (event) => turnRecorder.onEvent(event);
+      send({ type: "run_started", runId: run.id, surface: surfaceState.surface });
+      const getProjector = async (target: ModelState) => {
+        signal.throwIfAborted();
+        const onDisk = modelManager.getMmprojPath?.(target.definition.id);
+        if (onDisk) return { path: onDisk, fetched: false };
+        if (db.getSettings().webAccessEnabled === false) throw new Error(PICTURE_OFFLINE);
+        // Older runtime adapters can own their projector without a manager download hook.
+        if (!modelManager.ensureMmproj) return { path: null, fetched: false };
+        send({ type: "model_loading", modelId: target.definition.id, modelName: `${target.definition.displayName} (vision)` });
+        const path = await modelManager.ensureMmproj?.(target.definition.id, signal);
+        if (!path) throw new Error(PICTURE_FAILED);
+        return { path, fetched: true };
+      };
+      let mmprojPath: string | null = null;
+      if (relay && looker) {
+        const stepId = `picture_${run.id}`;
+        // A retry discards the previous look, including when this attempt is stopped or fails.
+        const freshAttachments = userMessage.attachments?.map(({ seenText: _seenText, ...file }) => file);
+        if (!db.updateMessageAttachments(id, userMessage.id, freshAttachments ?? [], userMessage.attachments ?? null)) return;
+        userMessage = { ...userMessage, attachments: freshAttachments };
+        // The line opens only now, so a turn that leaves above never shows a look that did not start.
+        send({ type: "tool_call", id: stepId, name: LOOK_AT_PICTURE_STEP, label: "Looking at your picture" });
+        const current = await withImageData(userMessage, new Map());
+        const pictures = current.attachments?.filter((file) => file.kind === "image") ?? [];
+        const looked = await lookAtPicture({
+          model: looker, contextLength: effectiveContextLength(looker.definition.contextLength, hardware.tier),
+          content: promptInput, images: pictures.every((file) => file.dataUrl) ? pictures.map((file) => file.dataUrl!) : [],
+          surface: surfaceState.surface, signal, useRuntime,
+          getProjector: async () => {
+            const projector = await getProjector(looker);
+            if (!projector.path) throw new Error(PICTURE_FAILED);
+            return { ...projector, path: projector.path };
+          },
+          stream: runtime.streamChatCompletion.bind(runtime),
+          onModelLoading: () => send({ type: "model_loading", modelId: looker.definition.id, modelName: looker.definition.displayName }),
+          onModelReady: () => send({ type: "model_ready", modelId: looker.definition.id }),
+        });
+        pictureUse = looked.use;
+        if (signal.aborted) {
+          // Stop is not a failed look, so no failed outcome is sent. The run ends as any stopped turn does.
+          const finished = finishRun(abortStatus(), { messageId: null });
+          if (finished) send({ type: "run_finished", run: finished });
+          return;
+        }
+        send({ type: "tool_result", id: stepId, name: LOOK_AT_PICTURE_STEP, label: "Looked at your picture", ok: looked.text !== null });
+        if (looked.text === null) throw new Error(looked.error ?? PICTURE_FAILED);
+        let saved = false;
+        const described = freshAttachments?.map((file) => {
+          if (file.kind !== "image" || saved) return file;
+          saved = true;
+          return { ...file, seenText: looked.text! };
+        }) ?? [];
+        if (!db.updateMessageAttachments(id, userMessage.id, described, freshAttachments ?? null)) return;
+        const at = savedMessages.findIndex((message) => message.id === userMessage.id);
+        savedMessages[at] = { ...userMessage, attachments: described };
+        db.markConversationTaint(id, { untrustedContext: true });
+      } else if (vision && promptHasImages && model.definition.mmproj) {
+        mmprojPath = (await getProjector(model)).path;
+      }
       const historyMessages = savedMessages
         .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length) || Boolean(message.clarifications?.length));
       const latestUserIndex = historyMessages.findLastIndex((message) => message.role === "user");
-      if (vision && latestUserIndex !== -1) {
+      if (vision && !relay && latestUserIndex !== -1) {
         historyMessages[latestUserIndex] = await withImageData(historyMessages[latestUserIndex]!, turnImageData);
       }
       let rawMessages: ChatCompletionInputMessage[] = historyMessages
-        .map((message, index) => ({ role: message.role, content: promptContent(message, vision && index === latestUserIndex) }));
+        .map((message, index) => ({ role: message.role, content: promptContent(message, vision && !relay && index === latestUserIndex, model.definition.mmproj ? undefined : contextLength) }));
+      // Taken before any trimming, so a block cut later can be told from a message that quotes the tag.
+      const fences = pictureFences(rawMessages);
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);
       // Stable layer, then context, then the volatile routing hint. The summary and plan follow.
       const promptParts = {
@@ -1872,13 +1992,6 @@ export function createApiServer({
       }
       // Anything but keeping the card drops it: another workflow was asked for, or the chat moved on.
       if (keptWorkflow && workflowChoice.use !== "kept") db.clearAttachedWorkflow(id);
-      // The durable record of this turn. Every streamed event also goes to it from here on.
-      // It comes after workSoFar, which reads the previous run, and before compaction, so the run records it.
-      const run = db.createRun({ conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface });
-      const turnRecorder = new RunRecorder(db, run);
-      recorder = turnRecorder;
-      observeEvent = (event) => turnRecorder.onEvent(event);
-      send({ type: "run_started", runId: run.id, surface: surfaceState.surface });
       try {
         const compaction = await compactHistoryIfNeeded({
           messages: rawMessages,
@@ -2105,15 +2218,6 @@ export function createApiServer({
       /** Why the turn failed, when it failed with something worth keeping. Its partial reply is still saved. */
       let failure: string | null = null;
 
-      let mmprojPath: string | null = null;
-      if (messagesHaveImages(rawLoopMessages) && model.definition.mmproj) {
-        mmprojPath = modelManager.getMmprojPath?.(modelId) ?? null;
-        if (!mmprojPath && modelManager.ensureMmproj) {
-          send({ type: "model_loading", modelId, modelName: `${model.definition.displayName} (vision)` });
-          mmprojPath = await modelManager.ensureMmproj(modelId, signal);
-        }
-      }
-
       try {
         for (let round = 0; round < roundBudget; round++) {
           if (signal.aborted) {
@@ -2134,7 +2238,7 @@ export function createApiServer({
           const runRound = (messages: ChatCompletionInputMessage[]) => runtime.streamChatCompletion({
             modelId, modelPath: model.localPath, contextLength,
             ...(mmprojPath ? { mmprojPath } : {}),
-            messages,
+            messages: messages.map((message) => closePictureFence(message, fences)),
             ...(roundTools ? { tools: roundTools } : {}),
             temperature: settings.temperature, enableThinking, signal,
             onModelLoading: () => send({ type: "model_loading", modelId, modelName: model.definition.displayName }),
@@ -2190,6 +2294,10 @@ export function createApiServer({
             }
           }, signal);
 
+          if (pictureUse && round === 0) {
+            pictureUse.authorEngine = roundResult.engine;
+            pictureUse.authorLoadMs = roundResult.loadMs;
+          }
           if (roundResult.tokensPerSecond !== null) lastTps = roundResult.tokensPerSecond;
           if (roundResult.reasoningDurationMs !== null) {
             totalReasoningMs = (totalReasoningMs ?? 0) + roundResult.reasoningDurationMs;
@@ -2227,8 +2335,8 @@ export function createApiServer({
             }
             // Only the server sends the step that says a workflow is in use. A call by that name gets
             // an answer and no step, so the model can never show a workflow that is not in use.
-            if (call.name === USE_WORKFLOW_STEP) {
-              const content = JSON.stringify({ ok: false, error: `${USE_WORKFLOW_STEP} is not a tool.` });
+            if (call.name === USE_WORKFLOW_STEP || call.name === LOOK_AT_PICTURE_STEP) {
+              const content = JSON.stringify({ ok: false, error: `${call.name} is not a tool.` });
               roundParts.push(`${call.name}:${call.arguments.trim()}=>err:${content}`);
               rawLoopMessages.push({ role: "tool", tool_call_id: call.id, name: call.name, content });
               continue;
