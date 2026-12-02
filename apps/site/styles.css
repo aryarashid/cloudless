@@ -1,49 +1,144 @@
+/* Cloudless site. System fonts only, no imports, no outside requests. */
+
+/* Tokens: Daylight */
 :root {
   color-scheme: light;
-  --bg: #ffffff;
-  --surface: #f5f5f7;
-  --surface-strong: #ebecf0;
+  --bg: #FFFFFF;
+  /* Recessed Chrome from the brief. Stages, the closing band, code and the quiet buttons use it. */
+  --surface: #F5F5F7;
+  --surface-hover: #EBEBEE;
   --ink: #111214;
   --ink-2: #555961;
-  --ink-3: #686d76;
-  --accent: #184687;
-  --accent-hover: #13396f;
-  --accent-ink: #ffffff;
-  --brass: #c6811e;
-  --rule: rgba(17, 18, 20, 0.09);
-  --rule-strong: rgba(17, 18, 20, 0.16);
-  --img-outline: oklch(0 0 0 / 0.1);
-  --shadow-window:
-    0 0 0 1px oklch(0 0 0 / 0.08),
-    0 20px 56px -20px oklch(0 0 0 / 0.18),
-    0 4px 12px -2px oklch(0 0 0 / 0.05);
-  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", Roboto, system-ui, sans-serif;
+  --line: rgba(17, 18, 20, 0.09);
+  --line-strong: rgba(17, 18, 20, 0.18);
+  --link: #184687;
+  --focus: #184687;
+  --select: rgba(24, 70, 135, 0.18);
+  --brass: #C6811E;
+  --sage: #247254;
+  /* Clear Sky Blue, the app's own Allow button. Used for the download action only. */
+  --btn-bg: #184687;
+  --btn-bg-hover: #10356A;
+  --btn-ink: #FFFFFF;
+  --btn-edge: none;
+  /* Image outline from the brief, drawn over the edge of every window. */
+  --ring: rgba(0, 0, 0, 0.1);
+  --edge: rgba(255, 255, 255, 0);
+  --lift: 0 1px 1px rgba(17, 18, 20, 0.04), 0 8px 20px -6px rgba(17, 18, 20, 0.05), 0 32px 72px -20px rgba(17, 18, 20, 0.06);
+  /* Sky: the morning above the first window and the last band. Text never sits on it. */
+  --sky: linear-gradient(180deg, #DCE5F2 0%, #E8EDF5 46%, #F5F5F7 100%);
+  --glow: radial-gradient(70% 42% at 50% 100%, rgba(198, 129, 30, 0.07), rgba(198, 129, 30, 0) 100%);
+  /* Feature stages: light from above, so the floor sits a little deeper. */
+  --overhead: linear-gradient(180deg, rgba(17, 18, 20, 0) 45%, rgba(17, 18, 20, 0.025) 100%);
+  /* Model bars: each fill keeps 3:1 or more against the track it sits in. */
+  --track: #ECEEF2;
+  --bar-fast: #647FA8;
+  --bar-balanced: #3F6399;
+  --bar-smart: #184687;
+  --sun: 0;
+  --moon: 1;
+
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, monospace;
-  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Type scale. Display sizes step by about 1.5, text sizes by about 1.125. */
+  --t-hero: clamp(2.5rem, 1.45rem + 3.9vw, 4rem);
+  --t-h2: clamp(1.875rem, 1.35rem + 1.9vw, 2.75rem);
+  --t-h3: clamp(1.375rem, 1.2rem + 0.6vw, 1.625rem);
+  --t-lead: clamp(1.125rem, 1.06rem + 0.25vw, 1.25rem);
+  --t-body: clamp(1rem, 0.96rem + 0.15vw, 1.0625rem);
+  --t-small: 0.9375rem;
+  --t-label: 0.8125rem;
+
+  --gutter: clamp(20px, 4.5vw, 64px);
+  --stage-pad: clamp(20px, 4.5vw, 64px);
+  --col-gap: clamp(24px, 4.5vw, 64px);
+  --sec-gap: clamp(64px, 6.7vw, 96px);
+  --head-gap: clamp(64px, 8.9vw, 128px);
+  --measure: 31em;
+  /* How far the stage floor rises over the foot of a window that runs off it. */
+  --fade: clamp(40px, 4.5vw, 64px);
+
+  --r-stage: 28px;
+  --r-window: 14px;
+  --r-control: 10px;
+  --r-chip: 6px;
 }
 
-[data-theme="twilight"] {
+/* Tokens: Twilight. Used when the system prefers dark and no theme is set, and when the toggle sets it. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="daylight"]) {
+    color-scheme: dark;
+    --bg: #141416;
+    --surface: #0E0E10;
+    --surface-hover: #26262A;
+    --ink: #F2F2F4;
+    --ink-2: #9A9EA8;
+    --line: rgba(255, 255, 255, 0.09);
+    --line-strong: rgba(255, 255, 255, 0.18);
+    --link: #5E9CF0;
+    --focus: #5E9CF0;
+    --select: rgba(94, 156, 240, 0.32);
+    --brass: #E0A347;
+    --sage: #52A885;
+    /* A deep steel button with Chalk ink (7.5:1), so the action is clear without being the brightest thing here. */
+    --btn-bg: #1E4D8F;
+    --btn-bg-hover: #275CA6;
+    --btn-ink: #F2F2F4;
+    --btn-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    /* In the dark a window stands out by its crisp ring, a lit top edge, and a floor darker than itself. */
+    --ring: rgba(255, 255, 255, 0.12);
+    --edge: rgba(255, 255, 255, 0.16);
+    --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 56px -16px rgba(0, 0, 0, 0.06);
+    --sky: linear-gradient(180deg, #151A25 0%, #11141B 50%, #0E0E10 100%);
+    --glow: radial-gradient(70% 42% at 50% 100%, rgba(224, 163, 71, 0.09), rgba(224, 163, 71, 0) 100%);
+    --overhead: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 55%);
+    --track: #232328;
+    --bar-fast: #5A79A6;
+    --bar-balanced: #4F84D0;
+    --bar-smart: #5E9CF0;
+    --sun: 1;
+    --moon: 0;
+  }
+}
+
+:root[data-theme="twilight"] {
   color-scheme: dark;
-  --bg: #111113;
-  --surface: #1a1a1d;
-  --surface-strong: #242429;
-  --ink: #f2f2f4;
-  --ink-2: #9a9ea8;
-  --ink-3: #8a8f99;
-  --accent: #5e9cf0;
-  --accent-hover: #7bb0f4;
-  --accent-ink: #0d1117;
-  --brass: #e0a347;
-  --rule: rgba(255, 255, 255, 0.09);
-  --rule-strong: rgba(255, 255, 255, 0.16);
-  --img-outline: oklch(1 0 0 / 0.1);
-  --shadow-window:
-    0 0 0 1px oklch(1 0 0 / 0.1),
-    0 28px 72px -20px rgba(0, 0, 0, 0.72);
+  --bg: #141416;
+  --surface: #0E0E10;
+  --surface-hover: #26262A;
+  --ink: #F2F2F4;
+  --ink-2: #9A9EA8;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-strong: rgba(255, 255, 255, 0.18);
+  --link: #5E9CF0;
+  --focus: #5E9CF0;
+  --select: rgba(94, 156, 240, 0.32);
+  --brass: #E0A347;
+  --sage: #52A885;
+  --btn-bg: #1E4D8F;
+  --btn-bg-hover: #275CA6;
+  --btn-ink: #F2F2F4;
+  --btn-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --ring: rgba(255, 255, 255, 0.12);
+  --edge: rgba(255, 255, 255, 0.16);
+  --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 56px -16px rgba(0, 0, 0, 0.06);
+  --sky: linear-gradient(180deg, #151A25 0%, #11141B 50%, #0E0E10 100%);
+  --glow: radial-gradient(70% 42% at 50% 100%, rgba(224, 163, 71, 0.09), rgba(224, 163, 71, 0) 100%);
+  --overhead: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 55%);
+  --track: #232328;
+  --bar-fast: #5A79A6;
+  --bar-balanced: #4F84D0;
+  --bar-smart: #5E9CF0;
+  --sun: 1;
+  --moon: 0;
 }
 
-*, *::before, *::after {
+/* Base */
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
@@ -53,23 +148,73 @@
 }
 
 html {
-  background: var(--bg);
-  color: var(--ink);
-  font-family: var(--sans);
-  font-size: 16px;
-  line-height: 1.55;
-  scroll-behavior: smooth;
-  /* In-page links land below the sticky masthead (3.5rem tall) with a little air. */
-  scroll-padding-top: 4.5rem;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
+  scroll-padding-top: 88px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
+  font-family: var(--sans);
+  font-size: var(--t-body);
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-wrap: break-word;
+}
+
+h1,
+h2,
+h3,
+p,
+ul,
+dl,
+dd,
+figure,
+pre,
+table {
+  margin: 0;
+}
+
+ul {
+  padding: 0;
+  list-style: none;
+}
+
+/* Display sizes are set at 500, so large type stays calm. Headings at text size go to 600. */
+h1,
+h2,
+h3 {
+  font-family: var(--display);
+  font-weight: 500;
+  text-wrap: balance;
+}
+
+h2 {
+  font-size: var(--t-h2);
+  line-height: 1.08;
+  letter-spacing: -0.024em;
+}
+
+h3 {
+  font-size: var(--t-h3);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.012em;
+}
+
+p,
+li,
+dd {
+  text-wrap: pretty;
+}
+
+a {
+  color: var(--link);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
 }
 
 img {
@@ -78,13 +223,48 @@ img {
   height: auto;
 }
 
-a {
-  color: inherit;
+code,
+pre {
+  font-family: var(--mono);
+}
+
+/* A chip with an edge, so a command reads as one on white, on the grey band, and in the dark. */
+code {
+  padding: 0.12em 0.4em;
+  border: 1px solid var(--line);
+  border-radius: var(--r-chip);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+
+pre {
+  padding: 16px;
+  border-radius: var(--r-control);
+  background: var(--surface);
+  font-size: var(--t-label);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+pre code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  white-space: inherit;
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
+  border-radius: var(--r-chip);
+}
+
+::selection {
+  background: var(--select);
 }
 
 .symbols {
@@ -94,34 +274,8 @@ a {
   overflow: hidden;
 }
 
-.skip {
-  position: absolute;
-  left: 1rem;
-  top: -4rem;
-  z-index: 50;
-  padding: 0.5rem 0.85rem;
-  border-radius: 6px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 0.875rem;
-  font-weight: 500;
-  text-decoration: none;
-  transition: top 140ms var(--ease);
-}
-
-.skip:focus {
-  top: 1rem;
-}
-
-.wrap {
-  width: min(100% - 2.5rem, 64rem);
-  margin-inline: auto;
-}
-
 .icon {
-  width: 1rem;
-  height: 1rem;
-  flex-shrink: 0;
+  flex: none;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.75;
@@ -129,598 +283,1994 @@ a {
   stroke-linejoin: round;
 }
 
-.brand-mark {
-  display: block;
-  flex-shrink: 0;
-  fill: none;
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
-/* ── Masthead ── */
+.narrow-only {
+  display: none;
+}
 
+.nowrap {
+  white-space: nowrap;
+}
+
+.wrap {
+  width: min(100% - 2 * var(--gutter), 1312px);
+  margin-inline: auto;
+}
+
+.skip {
+  position: absolute;
+  left: 16px;
+  top: -64px;
+  z-index: 20;
+  padding: 8px 16px;
+  border-radius: var(--r-control);
+  background: var(--btn-bg);
+  color: var(--btn-ink);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.skip:focus {
+  top: 12px;
+}
+
+/* Masthead. With scripts on, its rule appears once the page has scrolled under it. */
 .masthead {
   position: sticky;
   top: 0;
-  z-index: 20;
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--rule);
+  z-index: 10;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.js .masthead:not(.is-scrolled) {
+  border-bottom-color: transparent;
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  .masthead {
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    -webkit-backdrop-filter: saturate(1.6) blur(16px);
+    backdrop-filter: saturate(1.6) blur(16px);
+  }
 }
 
 .masthead-inner {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1.25rem;
-  height: 3.5rem;
+  gap: 24px;
+  height: 64px;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 0.55rem;
-  text-decoration: none;
-  font-family: var(--display);
-  font-weight: 600;
-  font-size: 0.9375rem;
-  letter-spacing: -0.018em;
-}
-
-.masthead nav {
-  display: flex;
-  align-items: center;
-  gap: 1.5rem;
-}
-
-.masthead nav a {
-  text-decoration: none;
-  font-size: 0.875rem;
-  color: var(--ink-2);
-  transition: color 140ms var(--ease);
-}
-
-.masthead nav a:hover {
+  gap: 8px;
+  margin-left: -4px;
+  padding: 4px;
   color: var(--ink);
+  font-family: var(--display);
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  text-decoration: none;
 }
 
-.nav-end {
+.brand-mark {
+  flex: none;
+}
+
+.nav {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 4px;
+  margin-left: 16px;
 }
 
-.icon-btn {
+.nav a {
+  padding: 8px 12px;
+  border-radius: var(--r-control);
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  text-decoration: none;
+}
+
+.masthead-end {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+
+/* A fixed slot, so showing the theme button moves nothing. */
+.theme-slot {
+  display: none;
+  width: 40px;
+  height: 40px;
+}
+
+.js .theme-slot {
+  display: block;
+}
+
+.theme {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.theme .icon {
+  position: absolute;
+  stroke-width: 1.5;
+}
+
+.icon-sun {
+  opacity: var(--sun);
+  transform: scale(calc(0.25 + 0.75 * var(--sun)));
+  filter: blur(calc(4px * var(--moon)));
+}
+
+.icon-moon {
+  opacity: var(--moon);
+  transform: scale(calc(0.25 + 0.75 * var(--moon)));
+  filter: blur(calc(4px * var(--sun)));
+}
+
+/* Buttons and links. One filled button style, used for the download action only. */
+.btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2rem;
-  height: 2rem;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-2);
-  cursor: pointer;
-  transition: background-color 140ms var(--ease), color 140ms var(--ease), transform 140ms var(--ease);
-}
-
-.icon-btn:hover {
-  background: var(--surface);
-  color: var(--ink);
-}
-
-.icon-btn:active {
-  transform: scale(0.96);
-}
-
-.theme .night {
-  display: none;
-}
-
-[data-theme="twilight"] .theme .day {
-  display: none;
-}
-
-[data-theme="twilight"] .theme .night {
-  display: block;
-}
-
-.git-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  height: 2rem;
-  padding: 0 0.65rem;
-  border-radius: 6px;
-  text-decoration: none;
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--ink-2);
-  transition: background-color 140ms var(--ease), color 140ms var(--ease);
-}
-
-.git-link:hover {
-  background: var(--surface);
-  color: var(--ink);
-}
-
-/* ── Hero ── */
-
-.hero {
-  padding-top: clamp(3rem, 7vw, 5.25rem);
-  padding-bottom: clamp(2.5rem, 6vw, 4.5rem);
-}
-
-.hero h1 {
-  margin: 0;
-  max-width: 19ch;
-  font-family: var(--display);
-  font-size: clamp(2.25rem, 4.6vw, 3.35rem);
-  font-weight: 600;
-  line-height: 1.07;
-  letter-spacing: -0.032em;
-  text-wrap: balance;
-}
-
-.lead {
-  margin: 1.15rem 0 0;
-  max-width: 54ch;
-  font-size: 1.125rem;
-  line-height: 1.55;
-  color: var(--ink-2);
-  text-wrap: pretty;
-}
-
-.hero-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.75rem 1.25rem;
-  margin-top: 1.75rem;
-}
-
-.cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  height: 2.625rem;
-  padding: 0 1.15rem;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  font-size: 0.9375rem;
-  font-weight: 500;
-  text-decoration: none;
-  transition: background-color 140ms var(--ease), transform 140ms var(--ease);
-}
-
-.cta:hover {
-  background: var(--accent-hover);
-}
-
-.cta:active {
-  transform: scale(0.97);
-}
-
-.secondary-link {
-  font-size: 0.9375rem;
-  font-weight: 500;
-  color: var(--ink-2);
-  text-decoration: none;
-  transition: color 140ms var(--ease);
-}
-
-.secondary-link:hover {
-  color: var(--ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.download-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.45rem;
-  margin: 0.85rem 0 0;
-  font-size: 0.8125rem;
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
-}
-
-/* ── Window Showcase ── */
-
-.showcase {
-  margin-top: clamp(2.25rem, 5vw, 3.25rem);
-}
-
-.showcase-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 0.85rem;
-}
-
-.tour-tabs {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.2rem;
-  border-radius: 8px;
-  background: var(--surface);
-  border: 1px solid var(--rule);
-}
-
-.tour-tabs button {
-  height: 1.875rem;
-  padding: 0 0.75rem;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-2);
-  font-family: var(--sans);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms var(--ease), color 140ms var(--ease);
-}
-
-.tour-tabs button:hover {
-  color: var(--ink);
-}
-
-.tour-tabs button[aria-selected="true"] {
-  background: var(--bg);
-  color: var(--ink);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
-}
-
-.slide {
-  margin: 0;
-}
-
-.artboard {
-  overflow: hidden;
-  border-radius: 10px;
-  background: var(--surface);
-  box-shadow: var(--shadow-window);
-  outline: 1px solid var(--img-outline);
-  outline-offset: -1px;
-}
-
-.capture {
-  width: 100%;
-  height: auto;
-  display: block;
-}
-
-.slide figcaption {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.35rem 0.9rem;
-  margin-top: 0.85rem;
-  font-size: 0.875rem;
-  color: var(--ink-2);
-}
-
-.slide figcaption strong {
-  color: var(--ink);
-  font-weight: 600;
-}
-
-/* ── Sections ── */
-
-.section {
-  padding-top: clamp(3rem, 6vw, 4.5rem);
-  padding-bottom: clamp(1rem, 2.5vw, 2rem);
-  border-top: 1px solid var(--rule);
-}
-
-.section h2 {
-  margin: 0;
-  font-family: var(--display);
-  font-size: clamp(1.45rem, 2.5vw, 1.85rem);
-  font-weight: 600;
-  line-height: 1.2;
-  letter-spacing: -0.024em;
-}
-
-.section-lead {
-  margin: 0.55rem 0 0;
-  max-width: 58ch;
-  font-size: 0.9375rem;
-  color: var(--ink-2);
-}
-
-.prose-block {
-  max-width: 62ch;
-}
-
-.prose-block p {
-  margin: 1rem 0 0;
+  gap: 8px;
+  height: 48px;
+  padding: 0 24px 0 18px;
+  border-radius: var(--r-control);
+  background: var(--btn-bg);
+  box-shadow: var(--btn-edge);
+  color: var(--btn-ink);
   font-size: 1rem;
-  line-height: 1.65;
-  color: var(--ink-2);
-  text-wrap: pretty;
-}
-
-/* ── Tables ── */
-
-.table-wrap {
-  margin-top: 1.5rem;
-  overflow-x: auto;
-  border: 1px solid var(--rule);
-  border-radius: 10px;
-  background: var(--bg);
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.875rem;
-  font-variant-numeric: tabular-nums;
-}
-
-th, td {
-  padding: 0.75rem 1rem;
-  text-align: left;
-  border-bottom: 1px solid var(--rule);
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  text-decoration: none;
   white-space: nowrap;
 }
 
-tbody tr:last-child td {
-  border-bottom: 0;
+.btn:focus-visible {
+  border-radius: var(--r-control);
 }
 
-thead th {
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--ink-3);
+/* Wide enough for the longest label the script can set, so a new label never moves its neighbours. */
+.btn--primary {
+  min-width: min(100%, 16.5rem);
+}
+
+/* The top bar repeats the action quietly, so the first screen has one filled button. */
+.btn--quiet {
+  height: 40px;
+  padding: 0 16px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+  color: var(--ink);
+  font-size: 0.875rem;
+}
+
+/* Once the page's own download buttons have scrolled away, the top bar's action takes the fill. */
+.is-past-action .btn--quiet {
+  background: var(--btn-bg);
+  box-shadow: var(--btn-edge);
+  color: var(--btn-ink);
+}
+
+/* The menu that holds the links at 900 px and narrower. A <details>, so it works with scripts off. */
+.menu {
+  display: none;
+}
+
+.menu-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-control);
+  color: var(--ink);
+  cursor: pointer;
+  list-style: none;
+}
+
+.menu-button::-webkit-details-marker {
+  display: none;
+}
+
+.menu[open] .menu-button {
   background: var(--surface);
 }
 
-.num {
-  text-align: right;
+/* The panel hangs from the bottom of the top bar and spans it. */
+.menu-panel {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  display: grid;
+  padding: 8px var(--gutter) 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  box-shadow: 0 24px 32px -24px rgba(0, 0, 0, 0.06);
 }
 
-.muted-cell {
-  margin-left: 0.35rem;
-  color: var(--ink-3);
-  font-size: 0.8125rem;
-}
-
-.table-note {
-  margin: 1rem 0 0;
-  max-width: 68ch;
-  font-size: 0.875rem;
-  line-height: 1.55;
-  color: var(--ink-2);
-}
-
-.table-note strong {
-  color: var(--ink);
-  font-weight: 500;
-}
-
-.dl-link {
-  display: inline-flex;
+.menu-panel a,
+.menu-theme {
+  display: flex;
   align-items: center;
-  gap: 0.35rem;
+  justify-content: space-between;
+  min-height: 52px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 1.0625rem;
   font-weight: 500;
-  color: var(--accent);
   text-decoration: none;
 }
 
-.dl-link:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-/* The Requirements text wraps so the download links never slide out of view. */
-.download-table td:nth-child(2) {
-  min-width: 13rem;
-  white-space: normal;
-}
-
-/* ── First-launch disclosure ── */
-
-.first-launch {
-  margin-top: 1.25rem;
-  max-width: 62ch;
-  border: 1px solid var(--rule);
-  border-radius: 8px;
-  background: var(--surface);
-  padding: 0.75rem 1rem;
-  font-size: 0.875rem;
-  color: var(--ink-2);
-}
-
-.first-launch summary {
+.menu-theme {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
   cursor: pointer;
-  font-weight: 500;
-  color: var(--ink);
 }
 
-.first-launch p {
-  margin: 0.75rem 0 0;
-  line-height: 1.55;
+/* A small switch: off in Daylight, on in Twilight. */
+.switch {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--line-strong);
 }
 
-.first-launch code,
-.first-launch pre {
-  font-family: var(--mono);
-  font-size: 0.8125rem;
-}
-
-.first-launch pre {
-  margin: 0.65rem 0 0;
-  padding: 0.65rem 0.8rem;
-  overflow-x: auto;
-  border-radius: 6px;
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
   background: var(--bg);
-  border: 1px solid var(--rule);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.menu-theme[aria-pressed="true"] .switch {
+  background: var(--link);
+}
+
+.menu-theme[aria-pressed="true"] .switch::after {
+  left: 19px;
+  background: var(--ink);
+}
+
+.quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
   color: var(--ink);
+  font-weight: 500;
+  text-decoration: none;
 }
 
-/* ── Footer ── */
-
-.site-footer {
-  margin-top: clamp(3rem, 6vw, 4.5rem);
-  border-top: 1px solid var(--rule);
-}
-
-.footer-inner {
+.actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem 1.5rem;
-  padding: 1.5rem 0 2.5rem;
-  font-size: 0.8125rem;
-  color: var(--ink-3);
+  justify-content: center;
+  gap: 12px 28px;
 }
 
-.footer-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
+/* Hero. Kept tight, so at 1440 by 900 the first screen reaches the app's figures and the top of its chart. */
+.hero {
+  padding-top: clamp(28px, 2.2vw, 32px);
+  padding-bottom: var(--sec-gap);
+}
+
+.hero-copy {
+  text-align: center;
+}
+
+.hero h1 {
+  font-size: var(--t-hero);
+  line-height: 1.02;
+  letter-spacing: -0.028em;
+}
+
+.hero-sub {
+  max-width: 40rem;
+  margin: clamp(14px, 1.25vw, 18px) auto 0;
+  color: var(--ink-2);
+  font-size: var(--t-lead);
+  line-height: 1.5;
+}
+
+.hero .actions {
+  margin-top: clamp(20px, 1.95vw, 28px);
+}
+
+/* Room for two lines of small print on narrow screens, so a late answer from GitHub moves nothing. */
+.hero-note {
+  max-width: 34rem;
+  min-height: 1.5em;
+  margin-inline: auto;
+  margin-top: 10px;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-note {
+  max-width: 44rem;
+  margin: 24px auto 0;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* Stage: the real app on a quiet ground */
+.stage {
+  position: relative;
+  overflow: hidden;
+  padding: var(--stage-pad) var(--stage-pad) 0;
+  border-radius: var(--r-stage);
+  background: var(--overhead), var(--surface);
+}
+
+/* Where a window runs off the stage, the stage's own ground rises over its foot, so the window fades into the
+   floor instead of stopping on a hard line. The layer repeats the stage's background exactly, sky and glow
+   included, and a mask shows only its lowest strip. Its ring and shadow fade with it. */
+.stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: inherit;
+  -webkit-mask-image: linear-gradient(180deg, transparent calc(100% - var(--fade)), #000);
+  mask-image: linear-gradient(180deg, transparent calc(100% - var(--fade)), #000);
+  pointer-events: none;
+}
+
+/* These stages hold cards that stand clear of the floor, so there is nothing to fade. */
+.stage--cards::after,
+.stage--strip::after {
+  content: none;
+}
+
+/* The first stage is a clear sky with a little sun low on the horizon. A narrow band of sky above the window. */
+.stage--sky {
+  margin-top: clamp(28px, 2.2vw, 32px);
+  padding-top: clamp(24px, 2.2vw, 32px);
+  background: var(--glow), var(--sky);
+}
+
+
+.window,
+.panel {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg);
+  box-shadow: var(--lift);
+}
+
+/* The outline sits over the picture's edge, with a lit top edge in Twilight. */
+.window::after,
+.panel:not(.panel--card)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px var(--ring), inset 0 1px 0 var(--edge);
+  pointer-events: none;
+}
+
+/* A window stands on the stage floor and runs off it. */
+.window {
+  margin-bottom: -1px;
+  border-radius: var(--r-window) var(--r-window) 0 0;
+}
+
+.still {
+  width: 100%;
+}
+
+.still--hero { aspect-ratio: 2880 / 1640; }
+.still--page,
+.still--project { aspect-ratio: 2880 / 1540; }
+.still--approve-edit { aspect-ratio: 1084 / 830; }
+.still--memory-chat { aspect-ratio: 780 / 968; }
+.still--composer { aspect-ratio: 1472 / 276; }
+.still--hero-narrow { aspect-ratio: 780 / 1150; }
+.still--page-narrow { aspect-ratio: 780 / 1280; }
+.still--project-narrow { aspect-ratio: 780 / 1340; }
+.still--approve-narrow { aspect-ratio: 780 / 1180; }
+
+/* Each wide still has a narrow twin with its own words. The one not in use points at a blank pixel, so it costs
+   no download. */
+.at-narrow {
+  display: none;
+}
+
+/* Below 1,000 px a full window would shrink its text too far. The window then leaves out the app's sidebar,
+   which ends 18.67% of the way across each still, and shows everything to the right of it. The cut falls on
+   the sidebar's own edge, so no word is cut in half. */
+@media (min-width: 721px) and (max-width: 999px) {
+  .window .still--hero,
+  .window .still--page,
+  .window .still--project {
+    width: calc(100% / 0.8133);
+    max-width: none;
+    margin-left: calc(100% / 0.8133 * -0.1867);
+  }
+}
+
+.panel {
+  border-radius: var(--r-window);
+}
+
+/* An approval card is cut out along its own corners, so it needs no ground of its own. */
+.panel--card {
+  border-radius: var(--r-control);
+  background: none;
+  box-shadow: 0 0 0 1px var(--ring), var(--lift);
+}
+
+/* A chat in a narrow window, at its real size of 390 px. It stands on the stage floor, as the windows do. */
+.stage--chat {
+  display: grid;
+  justify-items: center;
+}
+
+.stage--chat .panel {
+  width: 100%;
+  max-width: 390px;
+  margin-bottom: -1px;
+  border-radius: var(--r-window) var(--r-window) 0 0;
+}
+
+/* The message box, as a strip under its heading. */
+.stage--strip {
+  margin-top: 32px;
+  padding: 32px;
+}
+
+/* The file-change card. At 1440 and wider it is 542 px, its real size. */
+.stage--cards {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 24px;
+  padding-bottom: var(--stage-pad);
+}
+
+.stage--cards .panel {
+  width: 100%;
+  max-width: 542px;
+}
+
+/* Sections. A chapter of facts opens with a rule across the page. */
+.section {
+  padding-bottom: var(--sec-gap);
+}
+
+.section > .wrap {
+  padding-top: var(--head-gap);
+  border-top: 1px solid var(--line);
+}
+
+/* A feature opens with its heading and words, then its stage. */
+.feature {
+  padding-top: clamp(24px, 2.3vw, 32px);
+  padding-bottom: var(--sec-gap);
+}
+
+.split + .stage {
+  margin-top: clamp(32px, 3.4vw, 48px);
+}
+
+/* The page's one axis: the right column starts at the middle of the container. */
+.split,
+.side,
+.grid-list {
+  display: grid;
+  grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
+  column-gap: var(--col-gap);
+  align-items: start;
+}
+
+.split {
+  row-gap: 24px;
+}
+
+/* The two product features set their heading in a narrower column and give the words more room, so the page
+   does not run on one 50/50 stamp from top to bottom. */
+@media (min-width: 901px) {
+  .feature .split {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+  }
+}
+
+.split-head h2,
+.side-copy h2 {
+  max-width: 13em;
+}
+
+.split-head h3 {
+  max-width: 16em;
+}
+
+.split-body > p {
+  max-width: var(--measure);
   color: var(--ink-2);
 }
 
-.footer-sep {
-  color: var(--ink-3);
+.split-body > p:first-child {
+  color: var(--ink);
 }
 
-.footer-links {
+.split-body > p + p {
+  margin-top: 16px;
+}
+
+.lead,
+.split-body > .lead {
+  color: var(--ink);
+  font-size: var(--t-lead);
+  line-height: 1.5;
+}
+
+.aside {
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+/* Two paragraphs of equal weight, one each side of the axis. */
+.pair {
+  display: grid;
+  grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
+  column-gap: var(--col-gap);
+  row-gap: 16px;
+  margin-top: 32px;
+}
+
+.pair p {
+  max-width: var(--measure);
+  color: var(--ink-2);
+}
+
+.split--notes {
+  margin-top: clamp(32px, 3.4vw, 48px);
+}
+
+/* The one sentence a section leaves you with, under a short brass rule. */
+.takeaway {
+  max-width: 19em;
+  color: var(--ink);
+  font-family: var(--display);
+  font-size: var(--t-lead);
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+
+.takeaway::before {
+  content: "";
+  display: block;
+  width: 32px;
+  height: 2px;
+  margin-bottom: 16px;
+  background: var(--brass);
+}
+
+/* Hairline lists. The rules run the width of the column. The text keeps to a reading measure. */
+.facts {
+  margin-top: 24px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.55;
+}
+
+.facts li {
+  padding: 12px max(0px, 100% - 33em) 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.split--notes .facts {
+  margin-top: 0;
+  border-bottom: 0;
+}
+
+.split--notes .facts li:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+/* One chat, three states: a line the chat climbs along, left to right. */
+.ladder {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  margin-top: clamp(48px, 5vw, 72px);
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line);
+}
+
+.rung {
+  position: relative;
+  padding: 36px 0 40px;
+}
+
+/* Three equal markers on the line. The state names lead; nothing else is large. */
+.rung-dot {
+  position: absolute;
+  top: -6.5px;
+  left: 0;
+  color: var(--ink-2);
+}
+
+.rung h3 {
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.rung-text {
+  max-width: 24em;
+  margin-top: 12px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.55;
+}
+
+/* The step limit, as a quiet line of small print. */
+.limit {
+  margin-top: 12px;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.ladder-note {
+  max-width: 44em;
+  margin-top: 16px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+/* Approvals and memory: the words beside the picture, centred on it. */
+.side {
+  align-items: center;
+}
+
+.side-copy .lead {
+  max-width: var(--measure);
+  margin-top: 24px;
+}
+
+.side-copy .lead + p {
+  max-width: var(--measure);
+  margin-top: 12px;
+  color: var(--ink-2);
+}
+
+.side-copy .facts {
+  margin-top: 32px;
+}
+
+/* Also in the app: short entries in three columns, as the three states are. */
+.grid-list {
+  margin-top: clamp(40px, 4.45vw, 64px);
+}
+
+.grid-list--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.more .grid-list {
+  margin-top: 0;
+}
+
+.more .grid-list > div {
+  padding: 4px 0 32px;
+  border-top: 0;
+}
+
+.grid-list > div {
+  padding: 28px 0 40px;
+  border-top: 1px solid var(--line);
+}
+
+.grid-list dt {
+  font-family: var(--display);
+  font-size: var(--t-lead);
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.012em;
+}
+
+.grid-list dd {
+  max-width: 30em;
+  margin-top: 8px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.6;
+}
+
+/* Models: one row per amount of memory. */
+.tiers {
+  width: 100%;
+  margin-top: clamp(48px, 5vw, 72px);
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+
+.tiers th,
+.tiers td {
+  padding: 28px 24px 28px 0;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+  font-weight: 400;
+}
+
+.tiers tr > :last-child {
+  padding-right: 0;
+}
+
+.tiers thead th {
+  padding-block: 0 16px;
+  border-top: 0;
+  vertical-align: top;
+}
+
+.tiers tbody tr:first-child > * {
+  border-top-color: var(--line-strong);
+}
+
+.tiers tbody tr:last-child > * {
+  border-bottom: 1px solid var(--line);
+}
+
+.tiers-mem {
+  width: 16%;
+}
+
+.tiers-total {
+  width: 24%;
+}
+
+.role {
   display: flex;
   align-items: center;
-  gap: 1.25rem;
+  gap: 8px;
+  font-size: var(--t-small);
+  font-weight: 600;
 }
 
-.footer-links a {
+.key {
+  flex: none;
+}
+
+.key--fast { color: var(--bar-fast); }
+.key--balanced { color: var(--bar-balanced); }
+.key--smart { color: var(--bar-smart); }
+
+.role-for,
+.tiers-mem,
+.tiers-total {
+  color: var(--ink-2);
+  font-size: var(--t-label);
+  font-weight: 500;
+}
+
+.role-for {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
+}
+
+.mem {
+  display: inline-block;
+  font-family: var(--display);
+  font-size: clamp(1.625rem, 1.4rem + 0.8vw, 2.125rem);
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+}
+
+.mem-up {
+  display: inline-block;
+  margin-left: 8px;
+  color: var(--ink-2);
+  font-size: var(--t-label);
+}
+
+.model {
+  display: block;
+  line-height: 1.4;
+}
+
+.size {
+  display: block;
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: var(--t-label);
+}
+
+.total-num {
+  display: block;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.table-note {
+  margin-top: 12px;
+  color: var(--ink-2);
+  font-size: 0.875rem;
+}
+
+/* Each bar runs in a full-width track, drawn to scale against the largest set, 27.80 GiB, and split by model. */
+.bar {
+  display: block;
+  height: 8px;
+  margin-top: 10px;
+  overflow: hidden;
+  background: var(--track);
+}
+
+.bar-fill {
+  display: flex;
+  gap: 2px;
+  width: var(--share);
+  height: 100%;
+}
+
+.bar i {
+  flex: var(--part) 1 0%;
+  min-width: 2px;
+}
+
+.bar i:nth-child(1) { background: var(--bar-fast); }
+.bar i:nth-child(2) { background: var(--bar-balanced); }
+.bar i:nth-child(3) { background: var(--bar-smart); }
+
+/* Reference tables: the first column ends on the page axis, so the second starts where the right column does. */
+.table {
+  width: 100%;
+  margin-top: clamp(32px, 3.4vw, 48px);
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.table th,
+.table td {
+  padding: 16px 24px 16px 0;
+  border-top: 1px solid var(--line);
+  vertical-align: top;
+  font-weight: 400;
+}
+
+.table tr > :last-child {
+  padding-right: 0;
+}
+
+.table thead th {
+  padding-block: 0 12px;
+  border-top: 0;
+  color: var(--ink-2);
+  font-size: var(--t-label);
+  font-weight: 500;
+}
+
+.table tbody th {
+  font-weight: 500;
+}
+
+.table tbody tr:last-child > * {
+  border-bottom: 1px solid var(--line);
+}
+
+.table tbody tr:first-child > * {
+  border-top-color: var(--line-strong);
+}
+
+.table th:first-child {
+  width: 50%;
+}
+
+/* What runs where: the computer, the engine, then the widest column for acceleration. */
+.table--engines th:first-child {
+  width: 28%;
+}
+
+.table--engines thead th:nth-child(2) {
+  width: 32%;
+}
+
+.table td {
+  color: var(--ink-2);
+  text-wrap: pretty;
+}
+
+.table .num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Outside requests: sized to their words, so no column ends in a wide empty gap. */
+.table--leaves th:first-child {
+  width: 28%;
+}
+
+.table--leaves thead th:nth-child(2) {
+  width: 32%;
+}
+
+.host {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.875em;
+}
+
+/* All 21 models, and what runs where: closed by default, full width once open. */
+.more {
+  border-bottom: 1px solid var(--line);
+}
+
+.more-group {
+  margin-top: clamp(32px, 3.4vw, 48px);
+}
+
+.more + .more summary {
+  border-top: 0;
+}
+
+.more-intro {
+  max-width: 33em;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+.more .table--engines {
+  margin-top: 16px;
+}
+
+/* The disclosure's own rule closes a table inside it. */
+.more .table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+/* The chevron sits beside its words, not at the far end of the rule. */
+.more summary {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  min-height: 48px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+  font-weight: 500;
+  cursor: pointer;
+  list-style: none;
+}
+
+.more summary::-webkit-details-marker {
+  display: none;
+}
+
+.more summary::after {
+  content: "";
+  flex: none;
+  width: 9px;
+  height: 9px;
+  margin-right: 4px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.more[open] summary::after {
+  transform: translateY(2px) rotate(-135deg);
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+.table--catalog {
+  max-width: 60rem;
+  margin-top: 4px;
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.table--catalog th,
+.table--catalog td {
+  padding: 8px 16px 8px 0;
+}
+
+.table--catalog thead th {
+  padding-block: 8px;
+}
+
+.table--catalog th:first-child {
+  width: 36%;
+}
+
+/* On phones each model's role sits under its name, in place of the Role column. */
+.cat-role {
+  display: none;
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
+.table--catalog .num {
+  width: 5.5rem;
+}
+
+.table--catalog th:last-child,
+.table--catalog td:last-child {
+  width: 4.5rem;
+  padding-left: 16px;
+}
+
+.more .aside {
+  max-width: 34em;
+  padding: 16px 0;
+  font-size: 0.875rem;
+}
+
+/* Downloads: what each file needs, how it is signed, and the file itself. */
+.downloads {
+  width: 100%;
+  margin-top: clamp(40px, 4.45vw, 64px);
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: left;
+}
+
+.downloads th,
+.downloads td {
+  padding: 14px 24px 14px 0;
+  border-top: 1px solid var(--line);
+  vertical-align: middle;
+  font-weight: 400;
+}
+
+.downloads tr > :last-child {
+  padding-right: 0;
+}
+
+.downloads thead th {
+  padding-block: 0 12px;
+  border-top: 0;
+  color: var(--ink-2);
+  font-size: var(--t-label);
+  font-weight: 500;
+}
+
+.downloads thead th:nth-child(1) { width: 20%; }
+.downloads thead th:nth-child(3) { width: 15rem; }
+.downloads thead th:nth-child(4) { width: 17.5rem; }
+
+
+.downloads tbody tr:first-child > * {
+  border-top-color: var(--line-strong);
+}
+
+.downloads tbody tr:last-child > * {
+  border-bottom: 1px solid var(--line);
+}
+
+.downloads tbody th {
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.arch {
+  display: block;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  font-weight: 400;
+}
+
+.req {
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.5;
+}
+
+.sign {
+  font-size: var(--t-small);
+  line-height: 1.5;
+}
+
+.sign-dot {
+  display: inline-block;
+  margin-right: 10px;
+  color: var(--ink-2);
+  vertical-align: 0;
+}
+
+.sign-dot--yes {
+  color: var(--sage);
+}
+
+.downloads .file {
+  text-align: right;
+}
+
+/* A file button: sized to its words and set right, with an edge, so it reads as a button and not a field. */
+.dl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 12rem;
+  min-height: 44px;
+  padding: 0 16px 0 14px;
+  border-radius: var(--r-control);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line-strong), 0 1px 2px rgba(17, 18, 20, 0.05);
+  color: var(--ink);
+  font-size: var(--t-small);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.dl .icon {
+  color: var(--ink-2);
+}
+
+/* Verification, in a disclosure as before, laid out as three steps once open. */
+.verify {
+  margin-top: 16px;
+}
+
+.verify-body {
+  padding: 8px 0 40px;
+}
+
+.verify-intro p {
+  max-width: 33em;
+  color: var(--ink-2);
+}
+
+.verify-intro p + p {
+  margin-top: 12px;
+}
+
+.verify-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: var(--col-gap);
+  margin-top: 32px;
+}
+
+/* Each step keeps its command at the foot, so the three commands line up across the row. */
+.step {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.step p {
+  max-width: 33em;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.55;
+}
+
+/* The command and its Copy button, which appears once app.js knows the clipboard is there. The command only
+   breaks at spaces, and Copy stays beside it. */
+.cmd {
+  display: flex;
+  align-items: center;
+  gap: 0 8px;
+  margin-top: 16px;
+  padding: 6px;
+  border-radius: var(--r-control);
+  background: var(--surface);
+}
+
+.cmd pre {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 10px;
+  background: none;
+}
+
+.cmd .copy {
+  margin-left: auto;
+}
+
+.copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 14px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-control);
+  background: var(--bg);
+  color: var(--ink-2);
+  font: 500 0.875rem / 1 var(--sans);
+  cursor: pointer;
+}
+
+.copy .icon {
+  stroke-width: 1.6;
+}
+
+.copy .icon-done,
+.copy.is-done .icon-copy {
+  display: none;
+}
+
+.copy.is-done .icon-done {
+  display: block;
+  color: var(--sage);
+}
+
+/* Closing band: a quiet ground, the mark at its own small size, then the action and every file. */
+.band-inner {
+  overflow: hidden;
+  border-radius: var(--r-stage);
+  background: var(--surface);
+}
+
+.band-ground {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: var(--col-gap);
+  padding: clamp(48px, 5.6vw, 80px) var(--stage-pad) clamp(40px, 4.45vw, 64px);
+}
+
+.band-mark {
+  display: block;
+  margin-bottom: 20px;
+  color: var(--ink);
+}
+
+.band-ground > .actions {
+  grid-column: 2;
+  grid-row: 1 / span 3;
+
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 12px;
+  min-width: 16.5rem;
+}
+
+.band h2 {
+  font-size: clamp(2rem, 1.4rem + 2.3vw, 3.25rem);
+  line-height: 1.05;
+  letter-spacing: -0.032em;
+}
+
+.band-ground > p {
+  margin-top: 24px;
+  color: var(--ink-2);
+  line-height: 1.5;
+}
+
+.band .actions {
+  margin-top: 0;
+}
+
+/* Every file, on the same ground as the button above it. */
+.band-table {
+  padding: 0 var(--stage-pad) clamp(24px, 2.8vw, 40px);
+  text-align: left;
+}
+
+.band-table .downloads {
+  margin-top: 0;
+}
+
+.band-inner .dl,
+.band-inner .cmd,
+.band-inner code {
+  background: var(--bg);
+}
+
+.band-inner pre code {
+  background: none;
+}
+
+.phones {
+  max-width: 34em;
+  margin-top: 16px;
+}
+
+/* Footer */
+.footer {
+  padding: var(--sec-gap) 0 64px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+.footer-inner {
+  display: grid;
+  grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
+  column-gap: var(--col-gap);
+  row-gap: 48px;
+}
+
+/* Two groups of links: the page's own sections, then the project on GitHub. They share a row where it fits. */
+.footer-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  column-gap: var(--col-gap);
+}
+
+.footer-nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 24px;
+}
+
+.footer-nav a {
+  display: inline-block;
+  padding: 8px 0;
   color: var(--ink-2);
   text-decoration: none;
 }
 
-.footer-links a:hover {
-  color: var(--ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
+/* Product stills that load late fade in once, when app.js has seen them arrive. */
+.fade .still[loading="lazy"]:not(.is-in) {
+  opacity: 0;
 }
 
-/* ── Lightbox ── */
-
-.lightbox {
-  width: min(94vw, 82rem);
-  max-width: none;
-  padding: 0;
-  border: 1px solid var(--rule-strong);
-  border-radius: 10px;
-  background: var(--bg);
-  color: var(--ink);
-  box-shadow: 0 32px 96px -24px rgba(0, 0, 0, 0.55);
-}
-
-.lightbox::backdrop {
-  background: rgba(10, 11, 14, 0.72);
-}
-
-.lightbox-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0.75rem 1rem;
-  border-bottom: 1px solid var(--rule);
-}
-
-.lightbox-bar h2 {
-  margin: 0;
-  font-size: 0.9375rem;
-  font-weight: 600;
-}
-
-#zoom-content {
-  padding: 1rem;
-}
-
-#zoom-content .artboard {
-  box-shadow: none;
-}
-
-/* On a tall window the expanded screenshot fits in full: 9rem covers the dialog's margin, title bar and padding.
-   Below 912px that would make it smaller than the one on the page, so the dialog scrolls instead. */
-@media (min-height: 912px) {
-  #zoom-content .artboard {
-    width: fit-content;
-    margin-inline: auto;
+/* Hover, only where a pointer can hover */
+@media (hover: hover) {
+  .nav a:hover,
+  .footer-nav a:hover {
+    color: var(--ink);
   }
 
-  #zoom-content .capture {
-    width: auto;
-    max-width: 100%;
-    max-height: calc(100vh - 9rem);
-    max-height: calc(100dvh - 9rem);
+  .nav a:hover,
+  .theme:hover {
+    background: var(--surface);
+  }
+
+  .theme:hover {
+    color: var(--ink);
+  }
+
+  .btn:hover {
+    background: var(--btn-bg-hover);
+  }
+
+  .btn--quiet:hover,
+  .dl:hover {
+    background: var(--surface-hover);
+  }
+
+  .is-past-action .btn--quiet:hover {
+    background: var(--btn-bg-hover);
+  }
+
+  .dl:hover .icon,
+  .copy:hover {
+    color: var(--ink);
+  }
+
+  .copy:hover {
+    border-color: var(--line-strong);
+  }
+
+  .quiet:hover,
+  .more summary:hover {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.25em;
   }
 }
 
-/* Up to 1150px wide the dialog (94vw less its border, padding and a scrollbar) is narrower than the
-   screenshot on the page, so the expanded one would be smaller. */
-@media (max-width: 1150px) {
-  .expand {
-    display: none;
-  }
-}
-
-@media (max-width: 680px) {
-  .wrap {
-    width: calc(100% - 1.5rem);
-  }
-
-  .masthead nav {
-    display: none;
-  }
-
-  .tour-tabs {
-    min-width: 0;
-    flex: 1;
-    justify-content: space-between;
-  }
-
-  .tour-tabs button {
-    padding: 0 0.45rem;
-    font-size: 0.75rem;
-  }
-
-  .download-table th:nth-child(2),
-  .download-table td:nth-child(2) {
-    display: none;
-  }
-
-  .download-table td.num {
-    white-space: normal;
-  }
-}
-
-/* The four tabs are a little wider than a small phone. Tighter spacing keeps them in their bar. */
-@media (max-width: 400px) {
-  .tour-tabs {
-    gap: 0;
-    /* On the narrowest screens the last tab is reached by scrolling the bar, never by spilling out of it. */
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-
-  .tour-tabs button {
-    padding: 0 0.3rem;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
+/* Motion, only when the visitor has not asked for less */
+@media (prefers-reduced-motion: no-preference) {
   html {
-    scroll-behavior: auto;
+    scroll-behavior: smooth;
   }
-  *, *::before, *::after {
-    transition-duration: 0.01ms !important;
+
+  .btn,
+  .dl {
+    transition: background-color 150ms ease-out, color 150ms ease-out, transform 150ms ease-out;
   }
+
+  .btn:active,
+  .dl:active,
+  .copy:active {
+    transform: scale(0.97);
+  }
+
+  .masthead {
+    transition: border-color 200ms ease-out;
+  }
+
+  .nav a,
+  .theme,
+  .footer-nav a {
+    transition: background-color 150ms ease-out, color 150ms ease-out;
+  }
+
+  .copy {
+    transition: color 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
+  }
+
+  .dl .icon {
+    transition: color 150ms ease-out;
+  }
+
+  .theme .icon {
+    transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1), filter 200ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .quiet .icon,
+  .more summary::after {
+    transition: transform 150ms ease-out;
+  }
+
+  .fade .still[loading="lazy"] {
+    transition: opacity 600ms cubic-bezier(0.2, 0, 0, 1);
+  }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .quiet:hover .icon {
+    transform: translateX(2px);
+  }
+}
+
+/* Medium widths: table columns stop following the axis so every cell keeps room, and downloads become rows. */
+@media (max-width: 1150px) {
+  .table th:first-child {
+    width: 34%;
+  }
+
+  .verify-steps {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 24px;
+    max-width: 42rem;
+  }
+
+
+  .tiers-mem {
+    width: 14%;
+  }
+
+  .tiers-total {
+    width: 20%;
+  }
+
+  .downloads,
+  .downloads tbody,
+  .downloads tr,
+  .downloads th,
+  .downloads td {
+    display: block;
+  }
+
+  .downloads thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .downloads tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 24px;
+    row-gap: 4px;
+    align-items: center;
+    padding: 18px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .downloads tbody tr:first-child {
+    border-top-color: var(--line-strong);
+  }
+
+  .downloads tbody tr:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .downloads tbody tr > *,
+  .downloads tbody tr:first-child > *,
+  .downloads tbody tr:last-child > * {
+    padding: 0;
+    border: 0;
+  }
+
+  .downloads tbody th,
+  .downloads .req,
+  .downloads .sign {
+    grid-column: 1;
+  }
+
+  .downloads .arch {
+    display: inline;
+    margin-left: 4px;
+  }
+
+  .downloads .file {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+  }
+
+}
+
+/* One column. Tables become stacked rows. */
+/* The memory column is too narrow here to hold "and up" beside its number, so it always sits under it. */
+@media (min-width: 901px) and (max-width: 1150px) {
+  .tiers .mem-up {
+    display: block;
+    margin: 2px 0 0;
+  }
+}
+
+@media (max-width: 900px) {
+  .nav,
+  .js .theme-slot {
+    display: none;
+  }
+
+  .menu {
+    display: block;
+  }
+
+  .split,
+  .side,
+  .grid-list,
+  .footer-inner,
+  .band-ground {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .band-ground > .actions {
+    grid-column: 1;
+    grid-row: auto;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px 28px;
+    min-width: 0;
+    margin-top: 28px;
+  }
+
+  .split-head h2,
+  .split-head h3,
+  .side-copy h2 {
+    max-width: 18em;
+  }
+
+  .ladder {
+    grid-template-columns: minmax(0, 1fr);
+    border-top: 0;
+  }
+
+  .rung:last-child {
+    padding-bottom: 24px;
+  }
+
+  .rung {
+    padding: 28px 0 32px 28px;
+    border-top: 1px solid var(--line-strong);
+  }
+
+  .rung-dot {
+    top: 32px;
+  }
+
+  .rung h3 {
+    line-height: 1.1;
+  }
+
+  /* The cards come first, as every other stage does on a narrow page. */
+  .side {
+    row-gap: 32px;
+  }
+
+  .side .stage {
+    order: -1;
+  }
+
+  .side-copy {
+    padding-top: 0;
+  }
+
+  .grid-list > div:last-child {
+    padding-bottom: 8px;
+  }
+
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .verify-steps {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 24px;
+    margin-top: 8px;
+  }
+
+  /* Models: one block per amount of memory, each model on its own line. */
+  .tiers,
+  .tiers tbody,
+  .tiers tr,
+  .tiers th,
+  .tiers td {
+    display: block;
+  }
+
+  .tiers thead,
+  .table--stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .tiers tbody tr {
+    padding: 24px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .tiers tbody tr:first-child {
+    border-top-color: var(--line-strong);
+  }
+
+  .tiers tbody tr:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .tiers tbody tr > * {
+    padding: 0;
+    border: 0;
+  }
+
+  .tiers tbody tr:last-child > * {
+    border-bottom: 0;
+  }
+
+  .tiers tbody th {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+
+  .tiers .mem-up {
+    margin-top: 0;
+  }
+
+  .tiers td[data-label] {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 10px;
+    padding: 5px 0 5px 6.5rem;
+  }
+
+  .tiers td[data-label]::before {
+    content: attr(data-label);
+    position: absolute;
+    left: 0;
+    color: var(--ink-2);
+    font-size: var(--t-small);
+  }
+
+  .tiers .model {
+    display: inline;
+  }
+
+  .tiers .size {
+    display: inline;
+    margin-top: 0;
+  }
+
+  /* Each label keeps its colour key, since the column heads are hidden at this width. */
+  .tiers td[data-label]::before {
+    padding-left: 16px;
+    background: radial-gradient(circle at 4.5px 50%, var(--key) 4.5px, transparent 5px) no-repeat;
+  }
+
+  .tiers td:nth-of-type(1) { --key: var(--bar-fast); }
+  .tiers td:nth-of-type(2) { --key: var(--bar-balanced); }
+  .tiers td:nth-of-type(3) { --key: var(--bar-smart); }
+  .tiers td:nth-of-type(4) { --key: transparent; }
+
+  .tiers td.total {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 16px;
+    margin-top: 8px;
+  }
+
+  .tiers .bar {
+    flex: 1 1 auto;
+    max-width: 18rem;
+    margin-top: 0;
+  }
+
+  .tiers .total-num {
+    flex: none;
+    color: var(--ink-2);
+    font-size: var(--t-small);
+  }
+
+  .table--stack,
+  .table--stack tbody,
+  .table--stack tr,
+  .table--stack th,
+  .table--stack td {
+    display: block;
+  }
+
+  .table--stack th:first-child,
+  .table--stack th:nth-child(n) {
+    width: auto;
+  }
+
+  .table--stack tbody tr {
+    padding: 16px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .table--stack tbody tr:first-child {
+    border-top-color: var(--line-strong);
+  }
+
+  .table--stack tbody tr:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  /* The row carries the rule and the space. Its cells carry neither, in the first and last rows too. */
+  .table--stack tbody tr > *,
+  .table--stack tbody tr:first-child > *,
+  .table--stack tbody tr:last-child > * {
+    border: 0;
+  }
+
+  .table--stack tbody th {
+    margin-bottom: 8px;
+    padding: 0;
+  }
+
+  /* Each cell names its column in a 7rem gutter on its left. */
+  .table--stack tbody td,
+  .table--stack tbody td.num {
+    position: relative;
+    padding: 4px 0 4px calc(7rem + 16px);
+    color: var(--ink);
+    text-align: left;
+  }
+
+  .table--stack tbody td::before {
+    content: attr(data-label);
+    position: absolute;
+    left: 0;
+    color: var(--ink-2);
+  }
+}
+
+/* Small screens: a narrow-window still, edge to edge */
+@media (max-width: 720px) {
+  html {
+    scroll-padding-top: 72px;
+  }
+
+  .narrow-only {
+    display: inline;
+  }
+
+  .wide-only,
+  .stage.wide-only {
+    display: none;
+  }
+
+  .at-narrow {
+    display: block;
+  }
+
+  .masthead-inner {
+    height: 56px;
+  }
+
+  .masthead-end {
+    gap: 8px;
+  }
+
+  .btn--quiet,
+  .theme-slot,
+  .theme {
+    height: 44px;
+  }
+
+  .theme-slot,
+  .theme {
+    width: 44px;
+  }
+
+  .stage,
+  .stage--chat,
+  .stage--cards {
+    display: block;
+    margin-inline: calc(var(--gutter) * -1);
+    padding: 24px var(--gutter) 0;
+    border-radius: 0;
+  }
+
+  .stage--sky {
+    padding-top: 32px;
+  }
+
+  .stage--chat .panel,
+  .stage--cards .panel {
+    max-width: none;
+    margin-bottom: -1px;
+    border-radius: var(--r-window) var(--r-window) 0 0;
+    background: var(--bg);
+    box-shadow: var(--lift);
+  }
+
+  /* The command card stands clear of the floor with all four corners, and one edge only. */
+  .stage--cards,
+  .stage--strip {
+    padding-bottom: 24px;
+  }
+
+  /* The narrow page picture ends just under its last card, so only a thin strip of it fades. */
+  #pages .stage {
+    --fade: 12px;
+  }
+
+  .stage--cards .panel {
+    margin-bottom: 0;
+    border-radius: var(--r-window);
+  }
+
+  .stage--cards .panel::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px var(--ring), inset 0 1px 0 var(--edge);
+    pointer-events: none;
+  }
+
+  .stage-note {
+    max-width: 34em;
+    margin: 16px 0 0;
+    text-align: left;
+  }
+
+  .band .wrap {
+    width: 100%;
+  }
+
+  .band-inner {
+    border-radius: 0;
+  }
+
+  .band-ground,
+  .band-table {
+    padding-inline: var(--gutter);
+  }
+
+}
+
+@media (max-width: 560px) {
+  .hero-note {
+    min-height: 3em;
+  }
+
+  /* The role column gives way so the catalog fits without a sideways scroll. Each role moves under its model. */
+  .table--catalog th:nth-child(2),
+  .table--catalog td:nth-child(2) {
+    display: none;
+  }
+
+  .cat-role {
+    display: block;
+  }
+
+  .table--catalog th:first-child {
+    width: 46%;
+  }
+
+  .table--catalog th,
+  .table--catalog td {
+    padding-right: 8px;
+  }
+
+  .table--catalog .num {
+    width: 4.75rem;
+  }
+
+  .table--catalog th:last-child,
+  .table--catalog td:last-child {
+    width: 3.75rem;
+    padding-left: 8px;
+    padding-right: 0;
+  }
+
+  /* Each download button moves under its platform, so every one stays in view. */
+  .downloads tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .downloads .file {
+    grid-column: 1;
+    grid-row: auto;
+    margin-top: 10px;
+    text-align: left;
+  }
+
+  .downloads .dl {
+    width: auto;
+  }
+
+  .tiers td[data-label],
+  .tiers .total {
+    padding-left: 5.75rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .actions,
+  .band-ground > .actions {
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .btn--primary {
+    width: 100%;
+  }
+
 }

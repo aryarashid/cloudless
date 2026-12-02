@@ -1,57 +1,98 @@
 "use strict";
 
+// Cloudless site script. It runs the theme toggle and the product stills that follow it, closes the narrow-width
+// menu after a choice, fills the download links from the latest GitHub release, and adds small touches: the top
+// bar's rule on scroll, stills that fade in as they arrive, and Copy buttons on the commands. The page works
+// without it.
+
+const root = document.documentElement;
+const themeKey = "cloudless-site-theme";
+
+// Each <picture> lists its Twilight files behind a prefers-color-scheme query, so they work with scripts off.
+// The toggle can disagree with the system, so point those sources at the chosen theme instead.
+function syncStills(night) {
+  for (const source of document.querySelectorAll("source[data-dark]")) {
+    source.media = night ? source.dataset.dark : "not all";
+  }
+}
+
+// Two toggles share one state: the one in the top bar, and the one in the menu at narrow widths.
 function setupTheme() {
-  const button = document.querySelector(".theme");
-  const themeColor = document.querySelector('meta[name="theme-color"]');
-  const key = "cloudless-site-theme";
+  const buttons = Array.from(document.querySelectorAll("[data-theme-toggle]"));
+  const metas = document.querySelectorAll('meta[name="theme-color"]');
 
   function apply(value) {
     const night = value === "twilight";
-    document.documentElement.dataset.theme = night ? "twilight" : "daylight";
-    if (themeColor) themeColor.content = night ? "#111113" : "#FFFFFF";
-    button.setAttribute("aria-pressed", String(night));
-    button.title = night ? "Switch to light theme" : "Switch to dark theme";
+    root.dataset.theme = night ? "twilight" : "daylight";
+    for (const meta of metas) meta.content = night ? "#111113" : "#FFFFFF";
+    syncStills(night);
+    for (const button of buttons) {
+      button.setAttribute("aria-pressed", String(night));
+      if (button.classList.contains("theme")) button.title = night ? "Switch to light theme" : "Switch to dark theme";
+    }
   }
 
   let saved = null;
-  try { saved = localStorage.getItem(key); } catch { /* ignore storage restrictions */ }
+  try { saved = localStorage.getItem(themeKey); } catch { /* ignore storage restrictions */ }
   if (saved === "twilight" || saved === "daylight") {
     apply(saved);
   } else {
     apply(window.matchMedia("(prefers-color-scheme: dark)").matches ? "twilight" : "daylight");
   }
 
-  button.addEventListener("click", () => {
-    const value = document.documentElement.dataset.theme === "daylight" ? "twilight" : "daylight";
-    apply(value);
-    try { localStorage.setItem(key, value); } catch { /* theme still applies for this visit */ }
-  });
-
   window.addEventListener("storage", event => {
-    if (event.key === key && (event.newValue === "twilight" || event.newValue === "daylight")) {
+    if (event.key === themeKey && (event.newValue === "twilight" || event.newValue === "daylight")) {
       apply(event.newValue);
     }
   });
-  button.hidden = false;
+
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      const value = root.dataset.theme === "daylight" ? "twilight" : "daylight";
+      apply(value);
+      try { localStorage.setItem(themeKey, value); } catch { /* theme still applies for this visit */ }
+    });
+    button.hidden = false;
+  }
 }
 
+// The narrow-width menu is a plain <details>, so it opens and closes with scripts off. This adds what a menu is
+// expected to do: close after a link is chosen, on Escape, and on a click anywhere else.
+function setupMenu() {
+  const menu = document.querySelector(".menu");
+  if (!menu) return;
+  const summary = menu.querySelector("summary");
+  for (const link of menu.querySelectorAll("a")) {
+    link.addEventListener("click", () => { menu.open = false; });
+  }
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && menu.open) {
+      menu.open = false;
+      summary?.focus();
+    }
+  });
+  document.addEventListener("click", event => {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+}
+
+// Installer sizes in decimal units, as the visitor's own file manager shows them on macOS and Linux.
 function formatSize(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  const mb = bytes / (1024 * 1024);
-  // A non-breaking space keeps the number and its unit on one line when a narrow table wraps the label.
-  return mb >= 1000 ? `${(mb / 1024).toFixed(2)} GB` : `${Math.round(mb)} MB`;
+  const mb = bytes / 1e6;
+  return mb >= 1000 ? `${(mb / 1000).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
+// Every download control works from first paint. With scripts off the buttons read "Download Cloudless" and
+// open the latest release page. With scripts on, the head script has already chosen the button's words and icon
+// for this system before anything painted (see `cloudlessDownload` in index.html). This only points the links at
+// the right files and fills in the release line, which keeps a fixed height, so nothing moves when GitHub answers.
 function setupDownload() {
-  const link = document.querySelector("#download");
-  const labelEl = link.querySelector("span");
-  const versionEl = document.querySelector("#download-version");
-  const platformEl = document.querySelector("#download-platform");
-  const releasesPage = "https://github.com/aryarashid/cloudless/releases/latest";
+  const shared = window.cloudlessDownload;
+  if (!shared) return;
+  const buttons = Array.from(document.querySelectorAll("[data-download]"));
+  const noteEl = document.querySelector("#download-note");
   const releaseApi = "https://api.github.com/repos/aryarashid/cloudless/releases/latest";
-  const platform = navigator.userAgentData?.platform || navigator.platform || "";
-  const mobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
-    || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1);
 
   const assetMatchers = {
     "mac-arm64": { pattern: /-mac-arm64\.dmg$/i, cta: "Download .dmg" },
@@ -61,40 +102,42 @@ function setupDownload() {
     android: { pattern: /-android-arm64\.apk$/i, cta: "Download .apk" }
   };
 
-  async function detectTarget() {
-    if (/Android/i.test(navigator.userAgent)) {
-      return { kind: "android", label: "Download for Android", detail: "Android (ARM64)" };
+  function setHref(href) {
+    for (const button of buttons) button.href = href;
+  }
+  function setNote(text) {
+    if (noteEl) noteEl.textContent = text;
+  }
+
+  async function architecture() {
+    try {
+      const data = await navigator.userAgentData?.getHighEntropyValues?.(["architecture"]);
+      if (data?.architecture === "arm") return "arm64";
+      if (data?.architecture === "x86") return "x64";
+    } catch { /* Safari and Firefox do not report the CPU architecture */ }
+    return "unknown";
+  }
+
+  // The words were settled before paint. What is left is which file the button opens, and the detail the
+  // release line names. Only Chromium reports the CPU, and only after paint.
+  async function resolve() {
+    let kind = root.dataset.target;
+    let target = shared.targets[kind] || shared.targets.desktop;
+    if (kind === "mac") {
+      const arch = await architecture();
+      if (arch === "arm64") return { target, asset: "mac-arm64", detail: "Apple Silicon" };
+      if (arch === "x64") return { target, asset: "mac-x64", detail: "Intel Macs" };
+      return { target, detail: "Apple Silicon and Intel Macs" };
     }
-    // No iOS build ships on GitHub Releases, so send iPhone and iPad visitors to the platform table.
-    if (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1)) {
-      return { kind: "ios", label: "See iPhone & iPad options", detail: "iPhone & iPad (build from source)" };
+    // The one case that changes after paint: Chromium on Linux ARM reports x86_64 in its user agent, and only its
+    // CPU hint says otherwise. There is no ARM64 Linux build, so the button turns into a link to the list.
+    if (kind === "linux" && await architecture() === "arm64") {
+      kind = "linux-arm";
+      root.dataset.target = kind;
+      shared.decorate();
+      target = shared.targets[kind];
     }
-    if (mobile) return { kind: "other", label: "Get Cloudless", detail: "Desktop, iOS & Android" };
-    if (/Mac/i.test(platform)) {
-      let arch = "unknown";
-      try {
-        const data = await navigator.userAgentData?.getHighEntropyValues?.(["architecture"]);
-        if (data?.architecture === "arm") arch = "arm64";
-        else if (data?.architecture === "x86") arch = "x64";
-      } catch { /* Safari and Firefox omit CPU architecture */ }
-      if (arch === "x64") return { kind: "mac-x64", label: "Download for Mac (Intel)", detail: "Intel Mac" };
-      if (arch === "arm64") return { kind: "mac-arm64", label: "Download for Mac", detail: "Apple Silicon" };
-      return { kind: "mac-unknown", label: "Download for Mac", detail: "Apple Silicon or Intel" };
-    }
-    if (/Win/i.test(platform)) return { kind: "win", label: "Download for Windows", detail: "Windows (64-bit)" };
-    if (/Linux/i.test(platform)) {
-      let arch = "unknown";
-      try {
-        const data = await navigator.userAgentData?.getHighEntropyValues?.(["architecture"]);
-        if (data?.architecture === "arm") arch = "arm64";
-        else if (data?.architecture === "x86") arch = "x64";
-      } catch { /* Firefox omits userAgentData */ }
-      if (arch === "arm64" || /aarch64|arm64/i.test(navigator.userAgent)) {
-        return { kind: "linux-arm", label: "View Linux releases", detail: "Linux ARM64 (build from source)" };
-      }
-      return { kind: "linux", label: "Download for Linux", detail: "Linux (x86_64)" };
-    }
-    return { kind: "other", label: "Get Cloudless for desktop", detail: "Desktop app" };
+    return { target, asset: target.asset, detail: target.detail };
   }
 
   const allowedDownloadPrefix = "https://github.com/aryarashid/cloudless/releases/download/";
@@ -108,115 +151,138 @@ function setupDownload() {
     return assets.find(asset => matcher.pattern.test(asset.name || "") && safeDownloadUrl(asset.browser_download_url)) || null;
   }
 
-  detectTarget().then(async target => {
-    const jumpToPlatforms = target.kind === "mac-unknown" || target.kind === "linux-arm" || target.kind === "ios";
-    link.href = jumpToPlatforms ? "#releases" : releasesPage;
-    labelEl.textContent = target.label;
-    platformEl.textContent = target.detail;
-
+  resolve().then(async ({ target, asset, detail }) => {
     try {
       const response = await fetch(releaseApi, { headers: { Accept: "application/vnd.github+json" } });
       if (!response.ok) return;
       const release = await response.json();
       const assets = Array.isArray(release.assets) ? release.assets : [];
-      const tag = typeof release.tag_name === "string" ? release.tag_name : "";
+      const tag = typeof release.tag_name === "string" ? release.tag_name.slice(0, 24) : "";
       const releaseUrl = safeReleaseUrl(release.html_url);
-      if (tag) versionEl.textContent = tag;
+      let note = tag ? (detail ? `${tag} for ${detail}. MIT licensed.` : `${tag}, the latest release. MIT licensed.`) : "";
 
-      if (!jumpToPlatforms) {
-        const primary = findAsset(assets, target.kind);
+      // A jump button already goes to the list of files, so only a direct button takes a file's address.
+      if (!target.jump) {
+        const primary = findAsset(assets, asset);
         const primaryUrl = safeDownloadUrl(primary?.browser_download_url);
         if (primaryUrl) {
-          link.href = primaryUrl;
+          setHref(primaryUrl);
           const size = formatSize(primary?.size);
-          if (size) platformEl.textContent = `${target.detail} (${size})`;
+          if (tag && size && detail) note = `${tag} for ${detail}, ${size}. MIT licensed.`;
         } else if (releaseUrl) {
-          link.href = releaseUrl;
-          if (target.kind !== "other") labelEl.textContent = `View ${target.detail} release`;
+          setHref(releaseUrl);
         }
       }
+      if (note && !target.note) setNote(note);
 
       for (const anchor of document.querySelectorAll(".platform-link[data-platform]")) {
         const kind = anchor.dataset.platform;
-        const asset = findAsset(assets, kind);
-        const assetUrl = safeDownloadUrl(asset?.browser_download_url);
-        if (assetUrl) {
-          anchor.href = assetUrl;
-          const size = formatSize(asset?.size);
-          anchor.querySelector("span").textContent = size ? `${assetMatchers[kind].cta} (${size})` : assetMatchers[kind].cta;
+        const label = anchor.querySelector(".dl-label");
+        const file = findAsset(assets, kind);
+        const fileUrl = safeDownloadUrl(file?.browser_download_url);
+        if (fileUrl) {
+          anchor.href = fileUrl;
+          const size = formatSize(file?.size);
+          if (label && assetMatchers[kind]) label.textContent = size ? `${assetMatchers[kind].cta} (${size})` : assetMatchers[kind].cta;
         } else if (releaseUrl) {
           anchor.href = releaseUrl;
-          anchor.querySelector("span").textContent = "View release";
+          if (label) label.textContent = "View release";
         }
       }
-    } catch { /* Offline or rate-limited: fallback links remain /releases/latest */ }
-  });
+    } catch {
+      /* Offline or rate-limited: every link keeps its fallback, the latest release page. */
+    }
+  }).catch(() => { /* The controls keep their fallbacks. */ });
 }
 
-function setupTour() {
-  const tablist = document.querySelector(".tour-tabs");
-  const tabs = Array.from(tablist.querySelectorAll("button"));
-  const slides = tabs.map(tab => document.getElementById(tab.getAttribute("aria-controls")));
-  const dialog = document.querySelector("dialog");
-  const expanded = document.querySelector("#zoom-content");
-  const expand = document.querySelector(".expand");
-  let current = 0;
+// Once the page's own download buttons are out of view, the top bar's Download fills in, so the main action
+// is never the faintest control on the screen.
+function setupNavAction() {
+  const masthead = document.querySelector(".masthead");
+  const targets = document.querySelectorAll("[data-download]");
+  if (!masthead || !targets.length || !("IntersectionObserver" in window)) return;
+  const inView = new Set();
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (entry.isIntersecting) inView.add(entry.target);
+      else inView.delete(entry.target);
+    }
+    masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 0);
+  }, { rootMargin: "-72px 0px 0px 0px" });
+  for (const target of targets) observer.observe(target);
+}
 
-  function select(index, focus = false) {
-    current = index;
-    tabs.forEach((tab, i) => {
-      tab.setAttribute("aria-selected", String(index === i));
-      tab.tabIndex = index === i ? 0 : -1;
-      slides[i].hidden = index !== i;
-    });
-    if (focus) tabs[index].focus();
+// The top bar gains its rule once the page scrolls under it.
+function setupMasthead() {
+  const masthead = document.querySelector(".masthead");
+  if (!masthead) return;
+  let queued = false;
+  function update() {
+    queued = false;
+    masthead.classList.toggle("is-scrolled", window.scrollY > 4);
   }
+  window.addEventListener("scroll", () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(update);
+  }, { passive: true });
+  update();
+}
 
-  slides.forEach(slide => {
-    slide.setAttribute("role", "tabpanel");
-    slide.tabIndex = 0;
-  });
-
-  tabs.forEach((tab, i) => tab.addEventListener("click", () => select(i)));
-  tablist.addEventListener("keydown", event => {
-    const next = {
-      ArrowRight: (current + 1) % tabs.length,
-      ArrowLeft: (current + tabs.length - 1) % tabs.length,
-      Home: 0,
-      End: tabs.length - 1
-    };
-    if (Object.hasOwn(next, event.key)) {
-      event.preventDefault();
-      select(next[event.key], true);
+// Stills further down the page fade in once they have loaded. Any still that is already there stays as it is.
+function setupStills() {
+  for (const img of document.querySelectorAll('img.still[loading="lazy"]')) {
+    const show = () => img.classList.add("is-in");
+    if (img.complete && (img.naturalWidth > 0 || img.currentSrc)) {
+      show();
+      continue;
     }
-  });
-  select(0);
-  tablist.hidden = false;
+    img.addEventListener("load", show, { once: true });
+    img.addEventListener("error", show, { once: true });
+  }
+  root.classList.add("fade");
+}
 
-  if (typeof dialog.showModal !== "function") return;
-  expand.hidden = false;
-  expand.addEventListener("click", () => {
-    const board = slides[current].querySelector(".artboard").cloneNode(true);
-    const image = board.querySelector(".capture");
-    image.loading = "eager";
-    document.querySelector("#zoom-title").textContent = slides[current].querySelector("strong").textContent;
-    expanded.replaceChildren(board);
-    dialog.showModal();
-    dialog.querySelector("button").focus();
-  });
-  dialog.querySelector(".close").addEventListener("click", () => dialog.close());
-  dialog.addEventListener("click", event => {
-    if (event.target === dialog) {
-      const rect = dialog.getBoundingClientRect();
-      if (event.clientX < rect.left || event.clientX > rect.right ||
-          event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
-    }
-  });
-  dialog.addEventListener("close", () => {
-    if (!dialog.open) expanded.replaceChildren();
-  });
+// A Copy button on each command. It shows only where the browser lets the page write to the clipboard.
+function setupCopy() {
+  if (!navigator.clipboard?.writeText) return;
+  const status = document.querySelector("#copy-status");
+  for (const button of document.querySelectorAll(".cmd .copy")) {
+    const code = button.closest(".cmd")?.querySelector("code");
+    const label = button.querySelector(".copy-label");
+    if (!code || !label) continue;
+    const text = code.textContent.trim();
+    let timer = 0;
+    button.setAttribute("aria-label", `Copy ${text}`);
+    button.addEventListener("click", async () => {
+      clearTimeout(timer);
+      try {
+        await navigator.clipboard.writeText(text);
+        button.classList.add("is-done");
+        label.textContent = "Copied";
+        if (status) status.textContent = "Copied the command.";
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(code);
+        const selection = window.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+        if (status) status.textContent = "Could not copy. The command is selected, so copy it with the keyboard.";
+      }
+      timer = setTimeout(() => {
+        button.classList.remove("is-done");
+        label.textContent = "Copy";
+        if (status) status.textContent = "";
+      }, 2000);
+    });
+    button.hidden = false;
+  }
 }
 
 setupTheme();
+setupMenu();
 setupDownload();
-setupTour();
+setupNavAction();
+setupMasthead();
+setupStills();
+setupCopy();
