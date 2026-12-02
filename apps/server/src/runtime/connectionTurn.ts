@@ -51,8 +51,8 @@ export interface ConnectionTurnOptions {
   isMarked: () => boolean;
   requestApproval: (prompt: ApprovalPrompt) => Promise<ApprovalDecision>;
   contextLength: number;
-  /** Tokens the turn's other tools take. */
-  baseToolReserve: number;
+  /** Tokens the turn's other tools take. Read when a connection is turned on. */
+  baseToolReserve: () => number;
   /** The person's message, for ranking tools. */
   message: string;
   signal: AbortSignal;
@@ -302,7 +302,7 @@ export class ConnectionTurn implements ConnectionToolHost {
 
   /** Picks this connection's tools again within what the other connections left of the budget. */
   private choose(entry: InUse): void {
-    const budget = connectionToolBudget(this.options.contextLength, this.options.baseToolReserve);
+    const budget = connectionToolBudget(this.options.contextLength, this.options.baseToolReserve());
     let used = 0;
     const taken = new Set<string>();
     for (const other of this.inUse.values()) {

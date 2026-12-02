@@ -11,7 +11,7 @@ import {
 import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer } from "../routes/api.js";
-import { ConnectionManager } from "../runtime/connectionRuntime.js";
+import { ConnectionManager, type ConnectionManagerOptions } from "../runtime/connectionRuntime.js";
 import { ConnectionStore } from "../runtime/connections.js";
 import { CloudlessDatabase } from "../storage/database.js";
 
@@ -160,7 +160,7 @@ function fake(...args: string[]) {
 }
 
 /** Starts the API as a signed-in desktop session, with connections read from the test's home folder. */
-async function startApi(round: Round, options: { apiToken?: string | null; hardware?: HardwareProfile; timeouts?: ConstructorParameters<typeof ConnectionManager>[0]["timeouts"] } = {}) {
+async function startApi(round: Round, options: { apiToken?: string | null; hardware?: HardwareProfile; timeouts?: ConnectionManagerOptions["timeouts"] } = {}) {
   const hardware = options.hardware ?? standard;
   const engine = fakeEngine(dataDir, hardware, round);
   const apiToken = options.apiToken === null ? undefined : options.apiToken ?? TOKEN;

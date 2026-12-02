@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { homedir } from "node:os";
 import type { SetupStatus } from "@cloudless/shared";
 import type { ISetupOrchestrator } from "./engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
@@ -7,6 +8,8 @@ import { ModelManager } from "./models/manager.js";
 import { createApiServer, createRuntimeScheduler } from "./routes/api.js";
 import { stopActiveCommands } from "./runtime/agentTools.js";
 import { BrowserPreviewService } from "./runtime/browserPreview.js";
+import { ConnectionManager } from "./runtime/connectionRuntime.js";
+import { ConnectionStore } from "./runtime/connections.js";
 import { DeviceBridgeService } from "./runtime/deviceBridge.js";
 import { FoundWorkflowStore } from "./runtime/foundWorkflows.js";
 import { ImageRuntime } from "./runtime/imageRuntime.js";
@@ -65,6 +68,7 @@ async function main(): Promise<void> {
   modelManager.setUsageSource(storageManager);
   modelManager.setStorageManager(storageManager);
   let server: ReturnType<typeof createApiServer> | undefined;
+  let connectionManager: ConnectionManager | undefined;
   let setup: ISetupOrchestrator | undefined;
   let hygieneTimer: NodeJS.Timeout | undefined;
   let hygiene: Promise<void> | undefined;
@@ -101,6 +105,8 @@ async function main(): Promise<void> {
         requestsClosed, browserPreview.close(), runtime.stop(), imageRuntime.stop(), listenerClosed, hygiene,
         // No workspace command (or anything it started) may outlive Cloudless.
         stopActiveCommands(),
+        // Nor may a connection: every program one started goes with the app.
+        connectionManager?.stopAll(),
         // Nor may an engine probe (`--help`, the MLX check) that startup did not wait for.
         runtime.stopProbes(),
       ]);
@@ -166,9 +172,21 @@ async function main(): Promise<void> {
       enabled: () => Boolean(process.env.CLOUDLESS_API_TOKEN) && db.getSettings().foundWorkflowsEnabled !== false,
       folders: () => db.getSettings().workflowFolders ?? [],
     });
+    // The connections other AI apps set up on this computer (they call them MCP servers). As with
+    // found workflows, only the desktop app's own session looks for them, and only while the switch
+    // in Settings is on. CLOUDLESS_CONNECTIONS_HOME points the search at another folder, for a run
+    // of the app that must not see this computer's own connections. Then the environment is not
+    // read either, since it too can say where an app keeps its list.
+    const connectionsHome = process.env.CLOUDLESS_CONNECTIONS_HOME?.trim();
+    const connections = new ConnectionStore({
+      home: connectionsHome || homedir(),
+      ...(connectionsHome ? { env: {} } : {}),
+      enabled: () => Boolean(process.env.CLOUDLESS_API_TOKEN) && db.getSettings().connectionsEnabled !== false,
+    });
+    connectionManager = new ConnectionManager();
     server = createApiServer({
       db, hardware, modelManager, runtime, setup, paths, imageRuntime, storageManager,
-      browserPreview, deviceBridge, speechRuntime, runtimeScheduler, foundWorkflows,
+      browserPreview, deviceBridge, speechRuntime, runtimeScheduler, foundWorkflows, connections, connectionManager,
       webDistDir: process.env.CLOUDLESS_WEB_DIST,
     });
     server.listen(port, host);
@@ -196,6 +214,7 @@ async function main(): Promise<void> {
     console.log(`CLOUDLESS_SERVER_READY:http://${host}:${address.port}`);
     // The first look runs in the background, so the first message does not wait for it.
     foundWorkflows.start();
+    connections.start();
 
     runHygiene();
     hygieneTimer = setInterval(runHygiene, hygieneIntervalMs);
