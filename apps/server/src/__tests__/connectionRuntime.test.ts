@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mergeConnections, type ConnectionLaunch, type FoundConnection } from "../runtime/connectionConfigs.js";
@@ -302,6 +302,9 @@ describe("npm's launchers on Windows", () => {
   async function nodeFolder(parts: { node?: boolean; cli?: boolean } = {}): Promise<string> {
     const folder = join(scratch, "nodejs");
     await mkdir(join(folder, "node_modules", "npm", "bin"), { recursive: true });
+    // Node's folder on Windows holds all three of these, and only the last two matter to its own shell.
+    await writeFile(join(folder, "npx"), "#!/usr/bin/env bash");
+    await writeFile(join(folder, "npx.ps1"), "");
     await writeFile(join(folder, "npx.cmd"), "@echo off");
     if (parts.node !== false) await writeFile(join(folder, "node.exe"), "");
     if (parts.cli !== false) await writeFile(join(folder, "node_modules", "npm", "bin", "npx-cli.js"), "");
@@ -328,6 +331,25 @@ describe("npm's launchers on Windows", () => {
 
   it("leaves a real executable as it is", () => {
     expect(resolveProgram(process.execPath, {}, scratch, "darwin")).toEqual({ program: process.execPath, args: [] });
+  });
+
+  it("reads the PATH in order: a real executable first, then npm's launcher, folder by folder", async () => {
+    const folder = await nodeFolder();
+    const other = join(scratch, "other");
+    await mkdir(other, { recursive: true });
+    await writeFile(join(other, "npx.exe"), "");
+    expect(resolveProgram("npx", { Path: `${other}${delimiter}${folder}` }, scratch, "win32")).toEqual({ program: join(other, "npx.exe"), args: [] });
+    expect(resolveProgram("npx", { Path: `${folder}${delimiter}${other}` }, scratch, "win32")?.program).toBe(join(folder, "node.exe"));
+    // Written out with its folder, the launcher is the same file.
+    expect(resolveProgram(join(folder, "npx.cmd"), {}, scratch, "win32")?.args).toEqual([join(folder, "node_modules", "npm", "bin", "npx-cli.js")]);
+  });
+
+  it("never starts a script that has no ending, which Windows cannot run", async () => {
+    const folder = await nodeFolder({ cli: false });
+    expect(findProgram("npx", { Path: folder }, scratch, "win32")).toBeNull();
+    await writeFile(join(folder, "tool.exe"), "");
+    expect(findProgram("tool", { Path: folder }, scratch, "win32")).toBe(join(folder, "tool.exe"));
+    expect(findProgram("tool.exe", { Path: folder }, scratch, "win32")).toBe(join(folder, "tool.exe"));
   });
 });
 

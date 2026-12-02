@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { commandEnvironment, killProcessTree, processGroupAlive } from "./agentTools.js";
 import { expandLaunch, hideValues, launchValues, type ConnectionLaunch, type FoundConnection } from "./connectionConfigs.js";
 import { McpClient, McpError, type McpFailure, type McpTool } from "./mcpClient.js";
@@ -108,26 +108,38 @@ function isProgram(path: string, windows: boolean): boolean {
 }
 
 /**
+ * The file that would be started for a path with no ending chosen yet, or null.
+ *
+ * Without a shell Windows starts only real executables. Node's own folder there also holds `npx`
+ * with no ending (a script for another shell) and `npx.cmd`, and neither can be started.
+ */
+function programAt(base: string, windows: boolean): string | null {
+  if (!windows) return isProgram(base, false) ? base : null;
+  if (/\.(cmd|bat)$/i.test(base)) return null;
+  if (/\.(exe|com)$/i.test(base)) return isProgram(base, true) ? base : null;
+  for (const ending of [".exe", ".com"]) if (isProgram(base + ending, true)) return base + ending;
+  return null;
+}
+
+/** The folders of the PATH a program will get. Entries that are not absolute are skipped. */
+function searchFolders(env: NodeJS.ProcessEnv): string[] {
+  const pathName = Object.keys(env).find((name) => name.toUpperCase() === "PATH");
+  return (pathName ? env[pathName] ?? "" : "").split(delimiter).filter((folder) => folder && isAbsolute(folder));
+}
+
+const hasFolder = (command: string, windows: boolean) => command.includes("/") || (windows && command.includes("\\"));
+
+/**
  * Where a command is on disk. A bare name is looked up on the PATH the program will get, which is
  * the PATH workspace commands run with. Entries of the PATH that are not absolute are skipped, so
  * a program is never picked up from whatever folder happens to be current. Null when it is not found.
  */
 export function findProgram(command: string, env: NodeJS.ProcessEnv, cwd: string, platform: NodeJS.Platform = process.platform): string | null {
   const windows = platform === "win32";
-  // On Windows a program without a shell must be a real executable. A .cmd or .bat file is not one: see `resolveProgram`.
-  const endings = windows ? ["", ".exe", ".com"] : [""];
-  const firstOf = (base: string) => {
-    // A name written out as "npx.cmd" is such a file too, and starting it would fail.
-    if (windows && /\.(cmd|bat)$/i.test(base)) return null;
-    for (const ending of endings) if (isProgram(base + ending, windows)) return base + ending;
-    return null;
-  };
   if (!command) return null;
-  if (command.includes("/") || (windows && command.includes("\\"))) return firstOf(isAbsolute(command) ? command : resolve(cwd, command));
-  const pathName = Object.keys(env).find((name) => name.toUpperCase() === "PATH");
-  for (const folder of (pathName ? env[pathName] ?? "" : "").split(delimiter)) {
-    if (!folder || !isAbsolute(folder)) continue;
-    const found = firstOf(join(folder, command));
+  if (hasFolder(command, windows)) return programAt(isAbsolute(command) ? command : resolve(cwd, command), windows);
+  for (const folder of searchFolders(env)) {
+    const found = programAt(join(folder, command), windows);
     if (found) return found;
   }
   return null;
@@ -136,29 +148,44 @@ export function findProgram(command: string, env: NodeJS.ProcessEnv, cwd: string
 /** npm's own launchers, and the script of npm's each one runs. */
 const NPM_LAUNCHERS: Readonly<Record<string, string>> = { npx: "npx-cli.js", npm: "npm-cli.js" };
 
+interface Start { program: string; args: string[] }
+
+/**
+ * What stands in for npm's .cmd launcher at a path: undefined when there is none there, null when
+ * there is one but the folder is not laid out the way npm's is, so nothing is guessed at.
+ */
+function npmLauncherAt(base: string): Start | null | undefined {
+  const name = basename(base).toLowerCase().replace(/\.cmd$/, "");
+  const script = NPM_LAUNCHERS[name];
+  const folder = dirname(base);
+  if (!script || !isProgram(join(folder, `${name}.cmd`), true)) return undefined;
+  const node = join(folder, "node.exe");
+  const cli = join(folder, "node_modules", "npm", "bin", script);
+  return isProgram(node, true) && isProgram(cli, true) ? { program: node, args: [cli] } : null;
+}
+
 /**
  * What to start for a command: the program, and any arguments that go before the entry's own.
  *
  * On Windows `npx` and `npm` are .cmd files, which cannot be started without a shell, and a shell
  * would read the entry's arguments as commands. Each of those files only runs a script of npm's
- * with the node.exe beside it, so that is started directly. Any other .cmd or .bat file is not started.
+ * with the node.exe beside it, so that is started directly. Any other .cmd or .bat file is not
+ * started. The PATH is read in order, as a shell reads it: in each folder a real executable comes
+ * first, then npm's launcher.
  */
 export function resolveProgram(
   command: string, env: NodeJS.ProcessEnv, cwd: string, platform: NodeJS.Platform = process.platform,
-): { program: string; args: string[] } | null {
-  const found = findProgram(command, env, cwd, platform);
-  if (found) return { program: found, args: [] };
-  if (platform !== "win32" || /[\\/]/.test(command)) return null;
-  const name = command.toLowerCase().replace(/\.cmd$/, "");
-  const script = NPM_LAUNCHERS[name];
-  if (!script) return null;
-  const pathName = Object.keys(env).find((key) => key.toUpperCase() === "PATH");
-  for (const folder of (pathName ? env[pathName] ?? "" : "").split(delimiter)) {
-    if (!folder || !isAbsolute(folder) || !isProgram(join(folder, `${name}.cmd`), true)) continue;
-    // The first one on the PATH is the one a shell would run. A layout that is not npm's is not guessed at.
-    const node = join(folder, "node.exe");
-    const cli = join(folder, "node_modules", "npm", "bin", script);
-    return isProgram(node, true) && isProgram(cli, true) ? { program: node, args: [cli] } : null;
+): Start | null {
+  const windows = platform === "win32";
+  if (!command) return null;
+  const bases = hasFolder(command, windows)
+    ? [isAbsolute(command) ? command : resolve(cwd, command)]
+    : searchFolders(env).map((folder) => join(folder, command));
+  for (const base of bases) {
+    const program = programAt(base, windows);
+    if (program) return { program, args: [] };
+    const launcher = windows ? npmLauncherAt(base) : undefined;
+    if (launcher !== undefined) return launcher;
   }
   return null;
 }
