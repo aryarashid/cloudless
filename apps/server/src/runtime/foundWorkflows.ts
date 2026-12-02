@@ -646,7 +646,7 @@ const sameCase = (text: string): string => (process.platform === "darwin" || pro
 
 /** True when `child` is `parent` or below it. */
 function atOrInside(parent: string, child: string): boolean {
-  return parent === child || isInside(parent, child);
+  return path.relative(parent, child) === "" || isInside(parent, child);
 }
 
 /**
