@@ -28,6 +28,8 @@ export const FOUND_WORKFLOW_LIMITS = Object.freeze({
   entriesPerRoot: 600,
   /** Longest one scan may take, in milliseconds. It then returns what it has. */
   scanMs: 5_000,
+  /** Longest a turn waits for the look at one picked file, in milliseconds. It then goes on without the workflow. */
+  recheckMs: 2_000,
   /** Longest description kept for choosing. The list in Settings shows less. */
   descriptionChars: 1_024,
   /** Longest description a list row shows. */
@@ -472,10 +474,17 @@ interface FileStamp {
   ino: bigint;
   /** How many names the file has. A second name changes neither its size nor its time. */
   nlink: bigint;
+  /** Anyone on this computer may write to the file. Such a file is never read. Always false on Windows. */
+  everyoneWrites: boolean;
 }
 
-const stampFrom = (info: BigIntStats): FileStamp =>
-  ({ plainFile: info.isFile(), size: info.size, mtimeNs: info.mtimeNs, dev: info.dev, ino: info.ino, nlink: info.nlink });
+/** The bit that lets every account write. Windows does not report who may write through these bits. */
+const everyoneWrites = (mode: bigint | number): boolean => process.platform !== "win32" && (BigInt(mode) & 0o002n) !== 0n;
+
+const stampFrom = (info: BigIntStats): FileStamp => ({
+  plainFile: info.isFile(), size: info.size, mtimeNs: info.mtimeNs, dev: info.dev, ino: info.ino, nlink: info.nlink,
+  everyoneWrites: everyoneWrites(info.mode),
+});
 
 async function stampOf(file: string): Promise<FileStamp | null> {
   try {
@@ -486,7 +495,8 @@ async function stampOf(file: string): Promise<FileStamp | null> {
 }
 
 const sameStamp = (a: FileStamp, b: FileStamp): boolean =>
-  a.plainFile === b.plainFile && a.size === b.size && a.mtimeNs === b.mtimeNs && a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink;
+  a.plainFile === b.plainFile && a.size === b.size && a.mtimeNs === b.mtimeNs && a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink &&
+  a.everyoneWrites === b.everyoneWrites;
 
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -494,7 +504,8 @@ const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
  * Reads a workflow file as text, or gives `text: null` when it is not a plain text file of at most
  * `maxBytes`. The checks are the ones the reader for a linked folder's instruction file makes in
  * routes/workspace.ts: a regular file with one name, opened without following a link and without
- * waiting on a pipe, and still the same file once open. That reader is synchronous and forgiving
+ * waiting on a pipe, and still the same file once open. A file anyone on this computer may write
+ * to is not read either. That reader is synchronous and forgiving
  * (it cuts a long file and drops bad bytes). This one is async and strict: a file that is too
  * large, holds a zero byte or is not valid UTF-8 is not read at all. `stamp` is null when nothing
  * is there.
@@ -508,7 +519,7 @@ async function readWorkflowFile(file: string, maxBytes: number): Promise<{ text:
     return unreadable(null);
   }
   const stamp = stampFrom(before);
-  if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(maxBytes)) return unreadable(stamp);
+  if (!before.isFile() || before.nlink !== 1n || stamp.everyoneWrites || before.size > BigInt(maxBytes)) return unreadable(stamp);
   let handle: FileHandle;
   try {
     handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -517,7 +528,9 @@ async function readWorkflowFile(file: string, maxBytes: number): Promise<{ text:
   }
   try {
     const info = await handle.stat({ bigint: true });
-    if (!info.isFile() || info.nlink !== 1n || info.dev !== before.dev || info.ino !== before.ino) return unreadable(stamp);
+    if (!info.isFile() || info.nlink !== 1n || info.dev !== before.dev || info.ino !== before.ino || everyoneWrites(info.mode)) {
+      return unreadable({ ...stamp, everyoneWrites: everyoneWrites(info.mode) });
+    }
     // One byte more than allowed tells a file that grew after it was measured.
     const bytes = Buffer.alloc(maxBytes + 1);
     let size = 0;
@@ -778,6 +791,8 @@ interface FileRecord {
   folderName: string;
   source: FoundWorkflowSource;
   stamp: FileStamp | null;
+  /** The home folder the scan read under, for checking again who may write to the file's folder. */
+  home: string;
 }
 
 /** Paths stay here and not on the scan, so a scan can be turned into JSON without one. */
@@ -803,6 +818,8 @@ function timeUp(clock: ScanClock): boolean {
 }
 
 interface Collected {
+  /** The real path of the home folder, or null when there is none to read under. */
+  home: string | null;
   folders: string[];
   roots: ScanRoot[];
   candidates: Candidate[];
@@ -854,8 +871,8 @@ async function workflowFolder(entry: string, rootDirs: readonly string[]): Promi
 /** Finds every workflow file without reading one: the folders to read, then two levels under each. */
 async function collect(options: FoundWorkflowScanOptions, clock: ScanClock): Promise<Collected> {
   const folders = (options.extraFolders ?? []).filter((folder): folder is string => typeof folder === "string").slice(0, MAX_WORKFLOW_FOLDERS);
-  const collected: Collected = { folders, roots: [], candidates: [], addedRepeats: 0, addedKnown: false, signature: "" };
   const home = await realFolder(options.home ?? os.homedir());
+  const collected: Collected = { home, folders, roots: [], candidates: [], addedRepeats: 0, addedKnown: false, signature: "" };
   if (home) {
     for (const [index, parts] of HOME_ROOTS.entries()) {
       const dir = await realFolder(path.join(home, ...parts));
@@ -881,6 +898,8 @@ async function collect(options: FoundWorkflowScanOptions, clock: ScanClock): Pro
       const file = path.join(dir, WORKFLOW_FILE);
       const stamp = await stampOf(file);
       if (!stamp) return false;
+      // Someone else on this computer could have written the file, or could swap it: it is not taken and not listed.
+      if (stamp.everyoneWrites || !home || (await openToEveryone(dir, home))) return true;
       if (seen.has(dir)) {
         if (ofLastAdded(collected, root)) collected.addedRepeats += 1;
       } else if (!clock.stopped) {
@@ -938,7 +957,7 @@ async function build(collected: Collected, clock: ScanClock, into: { scan: Found
     const scan = into.scan;
     const files = new Map<string, FileRecord>();
     scan.workflows = kept.map(({ id, candidate, hash, checked, stamp }) => {
-      files.set(id, { file: candidate.file, folderName: candidate.folderName, source: candidate.root.source, stamp });
+      files.set(id, { file: candidate.file, folderName: candidate.folderName, source: candidate.root.source, stamp, home: collected.home ?? "" });
       return keptWorkflow(id, candidate.root.source, hash, checked, names);
     });
     scan.folders = collected.folders.map((folder, index) => ({
@@ -958,6 +977,8 @@ async function build(collected: Collected, clock: ScanClock, into: { scan: Found
     }
     const read = await readWorkflowFile(candidate.file, clock.limits.fileBytes);
     if (clock.stopped) break;
+    // Opened to everyone since it was found a moment ago.
+    if (read.stamp?.everyoneWrites) continue;
     const checked = checkWorkflowText(read.text, candidate.folderName);
     if ((read.hash && hashes.has(read.hash)) || names.has(checked.name)) {
       if (ofLastAdded(collected, candidate.root)) collected.addedRepeats += 1;
@@ -1164,22 +1185,72 @@ export function summarizeFoundWorkflows(
 /* Checking one picked file again                                           */
 /* ------------------------------------------------------------------------ */
 
+type Rechecked = { workflow: FoundWorkflow | null; changed: boolean };
+
+/**
+ * The looks that are running now, one per file. A file on a drive that stopped answering holds a
+ * thread until the drive answers, so a second turn waits for the same look and starts no other.
+ */
+const RECHECKS = new WeakMap<FoundWorkflowScan, Map<string, Promise<Rechecked>>>();
+
 /**
  * Looks at the file of one workflow from a scan, just before it is used. When its size or time is
  * as the scan saw it, the same workflow comes back. When they changed, that one file is read and
  * checked again, here and now, and the scan's list is updated, so an edit made a moment ago is
- * used at once. A file that is gone, or whose folder became a link, gives null and leaves the list.
+ * used at once. A file that is gone, whose folder became a link, or that anyone on this computer
+ * may now write to, gives null and leaves the list.
+ *
+ * A turn never waits long for it. When the file has not answered within `limits.recheckMs`, for
+ * example on a network drive whose server went away, or when `signal` says the turn was stopped,
+ * the answer is null and the list stays as it was. The look goes on by itself and updates the
+ * list when the drive answers. Never rejects.
  */
 export async function recheckFoundWorkflow(
-  scan: FoundWorkflowScan, id: string, options: Pick<FoundWorkflowScanOptions, "limits"> = {},
-): Promise<{ workflow: FoundWorkflow | null; changed: boolean }> {
+  scan: FoundWorkflowScan, id: string, options: Pick<FoundWorkflowScanOptions, "limits"> & { signal?: AbortSignal } = {},
+): Promise<Rechecked> {
+  const notNow: Rechecked = { workflow: null, changed: false };
+  const { signal } = options;
+  if (signal?.aborted || !SCAN_FILES.get(scan)?.has(id) || !scan.workflows.some((workflow) => workflow.id === id)) return notNow;
+  let running = RECHECKS.get(scan);
+  if (!running) RECHECKS.set(scan, running = new Map());
+  const looks = running;
+  let look = looks.get(id);
+  if (!look) {
+    const fileBytes = options.limits?.fileBytes ?? FOUND_WORKFLOW_LIMITS.fileBytes;
+    look = (async () => {
+      try {
+        return await lookAgain(scan, id, fileBytes);
+      } catch {
+        return notNow;
+      } finally {
+        looks.delete(id);
+      }
+    })();
+    looks.set(id, look);
+  }
+  const answered = look;
+  return new Promise<Rechecked>((resolve) => {
+    const done = (result: Rechecked) => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", giveUp);
+      resolve(result);
+    };
+    const giveUp = () => done(notNow);
+    const timer = setTimeout(giveUp, Math.max(0, options.limits?.recheckMs ?? FOUND_WORKFLOW_LIMITS.recheckMs));
+    timer.unref();
+    signal?.addEventListener("abort", giveUp, { once: true });
+    void answered.then(done);
+  });
+}
+
+/** The look itself. It may answer long after the turn that asked stopped waiting, so it finds the workflow by id each time. */
+async function lookAgain(scan: FoundWorkflowScan, id: string, fileBytes: number): Promise<Rechecked> {
   const files = SCAN_FILES.get(scan);
   const record = files?.get(id);
-  const index = scan.workflows.findIndex((workflow) => workflow.id === id);
-  if (!files || !record || index < 0) return { workflow: null, changed: false };
+  if (!files || !record) return { workflow: null, changed: false };
   // The list is replaced, not edited, so a turn that is reading the old one still sees it whole.
   const gone = (): { workflow: null; changed: true } => {
-    scan.workflows = scan.workflows.filter((_, at) => at !== index);
+    scan.workflows = scan.workflows.filter((workflow) => workflow.id !== id);
     files.delete(id);
     return { workflow: null, changed: true };
   };
@@ -1187,14 +1258,18 @@ export async function recheckFoundWorkflow(
   // behind it is another file, perhaps outside every folder Cloudless reads. The next scan decides.
   const folder = path.dirname(record.file);
   if ((await realFolder(folder)) !== folder) return gone();
+  // Who may write can change without the file changing, so it is looked at every time.
+  if (!record.home || (await openToEveryone(folder, record.home))) return gone();
   const stamp = await stampOf(record.file);
-  if (!stamp) return gone();
-  if (record.stamp && sameStamp(stamp, record.stamp)) return { workflow: scan.workflows[index]!, changed: false };
-  const read = await readWorkflowFile(record.file, options.limits?.fileBytes ?? FOUND_WORKFLOW_LIMITS.fileBytes);
-  if (!read.stamp) return gone();
-  const otherNames = new Set(scan.workflows.filter((_, at) => at !== index).map((workflow) => workflow.name));
+  if (!stamp || stamp.everyoneWrites) return gone();
+  if (record.stamp && sameStamp(stamp, record.stamp)) {
+    return { workflow: scan.workflows.find((workflow) => workflow.id === id) ?? null, changed: false };
+  }
+  const read = await readWorkflowFile(record.file, fileBytes);
+  if (!read.stamp || read.stamp.everyoneWrites) return gone();
+  const otherNames = new Set(scan.workflows.filter((workflow) => workflow.id !== id).map((workflow) => workflow.name));
   const workflow = keptWorkflow(id, record.source, read.hash, checkWorkflowText(read.text, record.folderName), otherNames);
-  scan.workflows = scan.workflows.map((kept, at) => (at === index ? workflow : kept));
+  scan.workflows = scan.workflows.map((kept) => (kept.id === id ? workflow : kept));
   files.set(id, { ...record, stamp: read.stamp });
   return { workflow, changed: true };
 }
@@ -1228,6 +1303,8 @@ export class FoundWorkflowStore {
   private scan = emptyScan();
   private checkedAt: number | null = null;
   private running: Promise<void> | null = null;
+  /** True while a check that ran out of time is still waiting on a drive. */
+  private waitingOnDrive = false;
 
   constructor(private readonly options: FoundWorkflowStoreOptions) {}
 
@@ -1256,11 +1333,12 @@ export class FoundWorkflowStore {
   /**
    * Checks one picked workflow's file again just before its card is built. Gives the workflow to
    * use (the same one when the file has not changed, a newly read and checked one when it has),
-   * or null when the file is gone, the id is unknown or found workflows are off.
+   * or null when the file is gone, the id is unknown or found workflows are off. Also null when
+   * the file did not answer in time or `signal` says the turn was stopped: see `recheckFoundWorkflow`.
    */
-  async recheck(id: string): Promise<FoundWorkflow | null> {
+  async recheck(id: string, signal?: AbortSignal): Promise<FoundWorkflow | null> {
     if (!this.on()) return null;
-    return (await recheckFoundWorkflow(this.scan, id, { limits: this.options.limits })).workflow;
+    return (await recheckFoundWorkflow(this.scan, id, { limits: this.options.limits, signal })).workflow;
   }
 
   /**
@@ -1319,6 +1397,9 @@ export class FoundWorkflowStore {
 
   private check(): Promise<void> {
     if (this.running) return this.running;
+    // A check that ran out of time still holds a thread until its drive answers. Starting another
+    // one every minute would use them all up, so wait for that one to finish first.
+    if (this.waitingOnDrive) return Promise.resolve();
     this.checkedAt = this.now();
     const work: Promise<void> = (async () => {
       this.stats.checks += 1;
@@ -1328,14 +1409,21 @@ export class FoundWorkflowStore {
       const clock = scanClock(options);
       const into = { scan: emptyScan() };
       let read = false;
+      let answered = false;
       await withinTime(clock, async () => {
-        const collected = await collect(options, clock);
-        // Nothing was added, removed or changed: keep the list as it is.
-        if (collected.signature === this.scan.signature) return;
-        read = true;
-        this.stats.scans += 1;
-        await build(collected, clock, into);
+        try {
+          const collected = await collect(options, clock);
+          // Nothing was added, removed or changed: keep the list as it is.
+          if (collected.signature === this.scan.signature) return;
+          read = true;
+          this.stats.scans += 1;
+          await build(collected, clock, into);
+        } finally {
+          answered = true;
+          this.waitingOnDrive = false;
+        }
       });
+      if (!answered) this.waitingOnDrive = true;
       into.scan.complete = clock.complete;
       // A check that ran out of time, for example on waking from sleep, found only part of the list. Keep the list from before.
       const cutShort = clock.stopped && this.scan.signature !== "";

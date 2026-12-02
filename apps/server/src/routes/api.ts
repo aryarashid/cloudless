@@ -1831,8 +1831,9 @@ export function createApiServer({
       let { pick: workflowPick, notUsed: workflowNotUsed } = pickFrom(workflows, foundNow.usable, foundNow.held);
       if (workflowPick?.kind === "found" && foundWorkflows) {
         // The list is up to a minute old. Look at this one file now, and check it again if it changed.
+        // The look has a short time limit and ends with the turn, so a drive that stopped answering cannot hold the chat.
         const scanned = workflowPick.workflow;
-        const fresh = await foundWorkflows.recheck(scanned.id);
+        const fresh = await foundWorkflows.recheck(scanned.id, signal);
         if (!fresh) {
           workflowPick = null;
         } else if (fresh !== scanned) {

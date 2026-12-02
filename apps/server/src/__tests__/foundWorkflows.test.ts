@@ -538,6 +538,29 @@ describe("finding workflow files in the home folder", () => {
     expect(scan.folderCount).toBe(process.platform === "win32" ? 3 : 2);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "never reads a workflow folder or file everyone can write to, or one under such a folder",
+    async () => {
+      const { home } = tempHome();
+      put(shared(home, "roasting"), ROASTING);
+      // The folder that holds the file.
+      put(shared(home, "db"), DB);
+      chmodSync(shared(home, "db"), 0o777);
+      // The file itself, in a folder only its owner can change.
+      chmodSync(put(shared(home, "deslop"), DESLOP), 0o666);
+      // A folder between the one Cloudless reads and the one that holds the file.
+      put(shared(home, "pack", "renovate"), RENOVATE);
+      chmodSync(shared(home, "pack"), 0o777);
+      // A link under an app's folder to a folder everyone can write to.
+      mkdirSync(path.join(home, ".claude", "skills"), { recursive: true });
+      symlinkSync(shared(home, "db"), path.join(home, ".claude", "skills", "db"));
+      const scan = await scanFoundWorkflows({ home });
+      expect(names(scan)).toEqual(["roasting"]);
+      // Not listed as set aside either: nothing of such a file is read.
+      expect(scan.workflows).toHaveLength(1);
+    },
+  );
+
   it("sets aside a workflow file that is a link, has a second name, is a pipe, is binary or is not valid text", async () => {
     const { base, home } = tempHome();
     const marker = "MARKER-private-note-text";
@@ -1161,6 +1184,26 @@ describe("checking one picked file again", () => {
     symlinkSync(note, other);
     expect((await recheckFoundWorkflow(scan, db)).workflow).toMatchObject({ id: db, status: "set_aside", reason: "unreadable", body: "" });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "drops a workflow whose folder or file everyone can write to since the scan, though the file is as it was",
+    async () => {
+      const { home } = tempHome();
+      const file = put(shared(home, "roasting"), ROASTING);
+      put(shared(home, "db"), DB);
+      put(shared(home, "pack", "renovate"), RENOVATE);
+      const scan = await scanFoundWorkflows({ home });
+      expect(names(scan)).toEqual(["db", "renovate", "roasting"]);
+      // Changing who may write moves neither the size nor the time of the file.
+      chmodSync(file, 0o666);
+      expect(await recheckFoundWorkflow(scan, named(scan, "roasting").id)).toEqual({ workflow: null, changed: true });
+      chmodSync(shared(home, "db"), 0o777);
+      expect(await recheckFoundWorkflow(scan, named(scan, "db").id)).toEqual({ workflow: null, changed: true });
+      chmodSync(shared(home, "pack"), 0o777);
+      expect(await recheckFoundWorkflow(scan, named(scan, "renovate").id)).toEqual({ workflow: null, changed: true });
+      expect(names(scan)).toEqual([]);
+    },
+  );
 
   it("drops a workflow whose folder became a link to somewhere Cloudless does not read", async () => {
     const { base, home } = tempHome();

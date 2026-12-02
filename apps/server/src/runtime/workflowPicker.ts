@@ -668,9 +668,69 @@ function leader<Found>(scored: Scored<Found>[]): Scored<Found> | null {
 const ASKING_WORDS = new Set(["workflow", "skill"]);
 const CALLED = new Set(["called", "named"]);
 
+/** Words that turn down what follows: "do not use the", "skip the", "without the". */
+const DECLINING = new Set([
+  "not", "dont", "never", "no", "without", "skip", "skipping", "ignore", "avoid", "stop",
+  "cant", "cannot", "wont", "wouldnt", "shouldnt", "doesnt", "didnt",
+]);
+/** After one of these a no is a way of asking: "don't forget to use". */
+const STILL_ASKING = new Set(["forget", "hesitate"]);
+/** A no that opens a question is a way of asking too: "can't you use", "shouldn't we use". */
+const QUESTION_OPENERS = new Set(["dont", "cant", "wont", "wouldnt", "shouldnt", "doesnt", "didnt"]);
+const ASKED_OF = new Set(["you", "we"]);
+/** A new clause starts at one of these, so a no on one side does not reach the other: "do not guess and use the". */
+const CLAUSE_STARTS = new Set(["and", "but", "then", "so"]);
+/**
+ * A no after the name counts only behind one of these: "is not needed", "should never run".
+ * "do" is left out: "use the db skill do not drop the table" says how to do the work.
+ */
+const LINKING = new Set(["is", "was", "are", "does", "did", "will", "would", "should", "can", "must"]);
+const DECLINED_AFTER = new Set(["isnt", "wasnt", "arent", "doesnt", "didnt", "wont", "wouldnt", "shouldnt", "cant", "cannot"]);
+/** How many words before a name a no still reaches it, and how many after. */
+const DECLINE_REACH = Object.freeze({ before: 5, after: 3 });
+
+/**
+ * The words around a mention turn it down: a no shortly before it in the same clause ("do not use
+ * the", "skip the"), or right after it ("is not needed", "isn't right"). `from` and `to` are the
+ * first and the last word of the mention. Punctuation between two words ends the clause.
+ */
+function turnedDownAt(tokens: readonly Token[], from: number, to: number): boolean {
+  for (let at = from - 1; at >= 0 && at >= from - DECLINE_REACH.before; at -= 1) {
+    if (tokens[at + 1]?.brk) break;
+    const word = rawAt(tokens, at);
+    if (CLAUSE_STARTS.has(word)) break;
+    if (!DECLINING.has(word)) continue;
+    const next = rawAt(tokens, at + 1);
+    if (STILL_ASKING.has(next) || (QUESTION_OPENERS.has(word) && ASKED_OF.has(next))) return false;
+    // "why not use" asks, and two of them undo each other: "don't skip".
+    const before = tokens[at]?.brk ? "" : rawAt(tokens, at - 1);
+    return before !== "why" && !DECLINING.has(before);
+  }
+  for (let at = to + 1; at < tokens.length && at <= to + DECLINE_REACH.after; at += 1) {
+    if (tokens[at]?.brk) break;
+    const word = rawAt(tokens, at);
+    if (CLAUSE_STARTS.has(word)) break;
+    if (DECLINED_AFTER.has(word)) return true;
+    if ((word === "not" || word === "never") && LINKING.has(rawAt(tokens, at - 1))) return true;
+  }
+  return false;
+}
+
+/** The message says the name and turns it down, with or without the word workflow or skill after it. */
+function turnedDown(message: Message, stems: readonly string[]): boolean {
+  const { tokens } = message;
+  return tokens.some((_, at) => {
+    if (!runAt(tokens, at, stems)) return false;
+    const last = at + stems.length - 1;
+    const asking = tokens[last + 1];
+    return turnedDownAt(tokens, at, asking && !asking.brk && ASKING_WORDS.has(asking.raw) ? last + 1 : last);
+  });
+}
+
 /**
  * The longest name that stands right before the word workflow or skill, or right after it:
  * "use the desk research skill", "the workflow called db". The first one wins among equals.
+ * A mention the message turns down is not an ask: "do not use the desk research skill".
  */
 function askedByName<Entry>(message: Message, byName: ReadonlyMap<string, Entry>, longest: number): Entry | null {
   const { tokens } = message;
@@ -692,8 +752,10 @@ function askedByName<Entry>(message: Message, byName: ReadonlyMap<string, Entry>
       const before = token.brk ? null : together(at - length, length);
       const after = at + 1 + (CALLED.has(rawAt(tokens, at + 1)) ? 1 : 0);
       const follows = tokens[after]?.brk || tokens[at + 1]?.brk ? null : together(after, length);
-      const entry = (before !== null ? byName.get(before) : undefined) ?? (follows !== null ? byName.get(follows) : undefined);
+      const named = before !== null ? byName.get(before) : undefined;
+      const entry = named ?? (follows !== null ? byName.get(follows) : undefined);
       if (entry !== undefined) {
+        if (named !== undefined ? turnedDownAt(tokens, at - length, at) : turnedDownAt(tokens, at, after + length - 1)) continue;
         best = entry;
         bestLength = length;
         break;
@@ -786,7 +848,9 @@ export function pickWorkflow<Saved extends PickableSavedWorkflow, Found extends 
   }
 
   // Named in the message, or its trigger opens it. These come before any counting of words.
-  const weighed = candidates.map((candidate) => ({ candidate, weight: weigh(candidate, message) }));
+  // One the message turns down by name is left out, so no weaker sign brings it back.
+  const weighed = candidates.filter((candidate) => !turnedDown(message, candidate.stems))
+    .map((candidate) => ({ candidate, weight: weigh(candidate, message) }));
   const strong: Scored<Found>[] = [];
   for (const { candidate, weight } of weighed) {
     const sign = strongSign(candidate, message, weight, input.marked);

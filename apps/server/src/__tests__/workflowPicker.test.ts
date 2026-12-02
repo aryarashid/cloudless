@@ -826,6 +826,80 @@ describe("a workflow that is held back (D15)", () => {
   });
 });
 
+describe("a workflow the message turns down by name", () => {
+  const TURNED_DOWN = [
+    "Do not use the desk research skill. Just answer normally.",
+    "Don't use the desk-research skill for this",
+    "Please skip the desk research workflow this time",
+    "Answer without the desk research skill",
+    "Never run the skill called desk-research",
+    "No desk research skill for this one, thanks",
+    "The desk research skill is not needed here",
+    "The desk-research skill isn't right for this question",
+    "Do not use or load the desk research skill",
+    "I wouldn't use the desk research skill here",
+  ];
+
+  it("is not attached, in either kind of chat", () => {
+    for (const text of TURNED_DOWN) {
+      expect(plain(text, { found: [DESK, ROASTING] }), text).toBe("nothing");
+      expect(linked(text, { found: [DESK, ROASTING] }), text).toBe("nothing");
+    }
+  });
+
+  it("is not reported as held back either: the person did not ask for it", () => {
+    for (const text of TURNED_DOWN) {
+      expect(plain(text, { found: [ROASTING], held: [heldBack(DESK, "other_app")] }), text).toBe("nothing");
+    }
+  });
+
+  it("stays out when the words workflow and skill are missing, so no other sign brings it back", () => {
+    for (const text of [
+      "Do not use desk research for this, compare the two libraries from memory",
+      "Skip the desk research and just tell me which library is smaller",
+    ]) {
+      expect(plain(text, { found: [DESK, ROASTING] }), text).toBe("nothing");
+      expect(linked(text, { found: [DESK, ROASTING] }), text).toBe("nothing");
+    }
+    expect(plain("Don't deslop this, it reads fine", { found: [DESLOP] })).toBe("nothing");
+  });
+
+  it("still attaches when the no belongs to something else, or is a way of asking", () => {
+    for (const text of [
+      "Use the desk research skill",
+      "I do not know where to start, use the desk research skill",
+      "This is not working. Use the desk research skill.",
+      "Don't forget to use the desk research skill",
+      "Don't skip the desk research skill",
+      "Why not use the desk research skill?",
+      "Do not guess and use the desk research skill",
+      "Use the desk research skill, not the roasting one",
+      "Use the desk research skill not the roasting one",
+      // What follows the name says how to do the work, not whether to use the workflow.
+      "Use the desk research skill and do not stop until you have three sources",
+      "Use the desk research skill but do not cite blogs",
+      "Use the desk research skill do not cite blogs",
+      // A question that starts with a no is a way of asking.
+      "Can't you use the desk research skill for this?",
+      "Shouldn't we use the desk research skill here?",
+    ]) {
+      const result = pickIn(false, text, { found: [DESK, ROASTING] });
+      expect(outcome(result), text).toBe("found:desk-research");
+      expect(result.pick?.sign, text).toBe("asked");
+    }
+  });
+
+  it("a name after / or $ is a command, whatever follows it", () => {
+    expect(plain("/desk-research do not use the old sources", { found: [DESK] })).toBe("found:desk-research");
+    expect(plain("$desk-research isn't this slow?", { found: [DESK] })).toBe("found:desk-research");
+  });
+
+  it("a later ask in the same message wins over an earlier no", () => {
+    expect(plain("I didn't use the desk research skill before but please use the desk research skill now", { found: [DESK] }))
+      .toBe("found:desk-research");
+  });
+});
+
 describe("one answer whatever else is installed", () => {
   const crowd = Array.from({ length: 30 }, (_, index) => {
     const number = String(index + 1).padStart(2, "0");

@@ -9,11 +9,12 @@ import {
   type ChatStreamEvent, type HardwareProfile, type ModelState, type RunRecord, type SavedWorkflow, type SetupStatus,
   type ToolApprovalRequest,
 } from "@cloudless/shared";
-import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engineTypes.js";
+import type { ILlamaRuntime, IModelManager, ISetupOrchestrator, StreamCompletionOptions, StreamCompletionResult } from "../engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer } from "../routes/api.js";
 import {
-  estimateTokens, messageBudget, messageTokenCost, renderWorkSoFar, SUMMARIZER_SYSTEM_PROMPT, SUMMARY_HEADER,
+  estimateTokens, messageBudget, messageTokenCost, renderWorkSoFar, runSubagent, SUMMARIZER_SYSTEM_PROMPT, SUMMARY_HEADER,
+  type OrchestratorDeps,
 } from "../runtime/agentOrchestrator.js";
 import { classifyCommandRisk, executeAgentTool, type ToolExecutionContext } from "../runtime/agentTools.js";
 import { FoundWorkflowStore, workflowScanRoots } from "../runtime/foundWorkflows.js";
@@ -385,6 +386,41 @@ describe("load_workflow for a saved workflow that is already in the prompt", () 
   it("loads the steps as before when nothing is attached", async () => {
     const outcome = await load(context(), { name: "Weekly update" });
     expect(JSON.parse(outcome.content)).toEqual({ ok: true, name: "Weekly update", description: "The Friday note", instructions: WEEKLY_STEPS });
+  });
+
+  it("gives a helper the steps in full: its own prompt starts fresh and holds no card", async () => {
+    const sent: StreamCompletionOptions[] = [];
+    const ctx = context("Weekly update");
+    const deps: OrchestratorDeps = {
+      runtime: {
+        streamChatCompletion: async (options: StreamCompletionOptions): Promise<StreamCompletionResult> => {
+          sent.push(options);
+          const base = {
+            engine: "llama" as const, loadMs: null, promptTokensPerSecond: null, reasoning: null, reasoningDurationMs: null,
+            tokensPerSecond: 1, aborted: false, finishReason: "stop" as const,
+          };
+          if (sent.length > 1) return { ...base, content: "Report." };
+          return { ...base, content: "", toolCalls: [{ id: "call_1", name: "load_workflow", arguments: JSON.stringify({ name: "Weekly update" }) }] };
+        },
+      },
+      useRuntime: (run) => run(),
+      resolveModel: () => ({ modelId: "m", modelPath: "/m", contextLength: 8192, modelName: "M", tier: "balanced" }),
+      activeModelId: () => "m",
+      parentModelId: "m",
+      caps: ctx.caps,
+      toolContext: ctx,
+      emit: () => {},
+    };
+    const outcome = await runSubagent({ role: "writer", task: "Write this week's update with the Weekly update workflow." }, deps);
+    expect(outcome).toMatchObject({ ok: true, toolCalls: 1 });
+    // The helper's prompt holds no card for the note to point at.
+    expect(JSON.stringify(sent[0]?.messages)).not.toContain("Your saved steps");
+    const loaded = sent[1]?.messages.find((message) => message.role === "tool");
+    expect(JSON.parse(String(loaded?.content))).toEqual({
+      ok: true, name: "Weekly update", description: "The Friday note", instructions: WEEKLY_STEPS,
+    });
+    // The parent chat's own calls still get the note.
+    expect((await load(ctx, { name: "Weekly update" })).content).toContain("already loaded above");
   });
 });
 

@@ -1463,6 +1463,9 @@ export async function runSubagent(
     { role: "system", content: subagentSystemPrompt(task, caps, [...allowedTools], deps.surface) },
     { role: "user", content: task.task },
   ];
+  // The prompt above starts fresh and holds none of the chat's workflow cards. A saved workflow the
+  // subagent loads must come in full, not as a note that points at a card it cannot see.
+  const { attachedSavedWorkflow: _notInThisPrompt, ...toolContext } = deps.toolContext;
 
   // Tool schemas share the context window with the messages.
   const toolReserve = estimateTokens(JSON.stringify(tools)) + 256;
@@ -1498,7 +1501,7 @@ export async function runSubagent(
       for (const call of calls) {
         signal.throwIfAborted();
         toolCallCount += 1;
-        const outcome = await executeAgentTool(call, { ...deps.toolContext, caps, allowedTools });
+        const outcome = await executeAgentTool(call, { ...toolContext, caps, allowedTools });
         messages.push({ role: "tool", tool_call_id: call.id, name: call.name, content: outcome.content });
       }
     }
