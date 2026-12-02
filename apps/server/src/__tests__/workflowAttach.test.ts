@@ -945,6 +945,29 @@ describe("a workflow on the turns after it attached", () => {
     }
   });
 
+  it("goes when a short follow-up turns it down by name", async () => {
+    const { engine } = await start();
+    const declined = [
+      "Do not use the roasting skill. Make it shorter.",
+      "Skip the roasting workflow and make it shorter",
+      "Make it shorter, the roasting skill is not needed",
+    ];
+    for (const no of declined) {
+      expect(no.length, no).toBeLessThanOrEqual(60);
+      const chat = db.createConversation(modelId);
+      await turn(chat.id, ROAST_MESSAGE);
+      expect(lastPrompt(engine), no).toContain(FOUND_HEADER);
+      await turn(chat.id, no);
+      expect(lastPrompt(engine), no).not.toContain(FOUND_HEADER);
+      expect(db.getAttachedWorkflowState(chat.id).attached, no).toBeNull();
+    }
+    // A short follow-up that says the name without a no keeps it.
+    const chat = db.createConversation(modelId);
+    await turn(chat.id, ROAST_MESSAGE);
+    await turn(chat.id, "Keep the roasting skill and make it shorter");
+    expect(lastPrompt(engine)).toContain(FOUND_HEADER);
+  });
+
   it("stays for two short follow-ups in a row and no more, and asking for it again starts the count over", async () => {
     const { engine, chat } = await start();
     await turn(chat.id, ROAST_MESSAGE);

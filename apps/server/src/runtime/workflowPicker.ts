@@ -819,6 +819,16 @@ function closingParagraph(text: string): string | null {
   return paragraphs.length > 1 ? paragraphs[paragraphs.length - 1] ?? null : null;
 }
 
+/**
+ * True when the message says this workflow's name and turns it down: "do not use the roasting
+ * skill", "skip the roasting workflow". A card already in the chat goes on such a message, however
+ * short the rest of it is.
+ */
+export function turnsDownWorkflow(text: string, name: string, marked: boolean): boolean {
+  const stems = tokenize(name).map((token) => token.stem);
+  return stems.length > 0 && turnedDown(readMessage(text, marked), stems);
+}
+
 /** Picks the workflow a message asks for, if any. At most one, and never one together with a reason. */
 export function pickWorkflow<Saved extends PickableSavedWorkflow, Found extends PickableFoundWorkflow>(
   input: PickWorkflowInput<Saved, Found>,

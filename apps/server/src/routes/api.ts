@@ -89,7 +89,7 @@ import { isBareContinuation, routePrompt } from "../runtime/promptRouter.js";
 import { RunRecorder, runHoldsWork } from "../runtime/runRecorder.js";
 import { decideSurfaceState, toolNamesForSurface } from "../runtime/surfaces.js";
 import { WORKFLOW_FOLLOW_UP_MAX_TURNS, isShortFollowUp } from "../runtime/workflowFollowUp.js";
-import { pickWorkflow } from "../runtime/workflowPicker.js";
+import { pickWorkflow, turnsDownWorkflow } from "../runtime/workflowPicker.js";
 import { MAX_SPEECH_WAV_BYTES } from "../runtime/speechRuntime.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
 import { StoreValidationError, type CloudlessDatabase } from "../storage/database.js";
@@ -1846,8 +1846,10 @@ export function createApiServer({
       /**
        * Why a card stays, or null when it goes: the work it started is unfinished, the message asks
        * for it again, or the message is a short follow-up and the last few turns were not all that.
+       * A message that turns the workflow down by name ends it whatever else holds.
        */
       const workflowStays = (attached: AttachedWorkflow): WorkflowKeptFor | null => {
+        if (turnsDownWorkflow(promptInput, attached.name, chatIsMarked)) return null;
         const lastRun = attached.runId ? db.getRun(attached.runId) : undefined;
         if (lastRun && lastRun.conversationId === id && UNFINISHED_RUN.has(lastRun.status)) return "unfinished";
         const saved = attached.kind === "saved" ? workflows.find((workflow) => workflow.id === attached.workflowId) : undefined;
