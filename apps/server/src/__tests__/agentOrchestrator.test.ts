@@ -26,6 +26,7 @@ import {
   messageTokenCost,
   planSwarm,
   runAgentSwarm,
+  runSubagent,
   SUMMARY_HEADER,
   trimMessagesToContext,
   type OrchestratorDeps,
@@ -300,6 +301,17 @@ describe("local multi-agent orchestrator", () => {
     const updates = events.filter((e) => e.type === "subagent_update");
     expect(updates).toHaveLength(8);
     expect(updates.filter((e) => e.type === "subagent_update" && e.subagent.status === "done")).toHaveLength(4);
+    // Each helper's record says which size its call asked for.
+    const asked = new Map(updates.flatMap((e) => e.type === "subagent_update" ? [[e.subagent.role, e.subagent.asked]] : []));
+    expect(Object.fromEntries(asked)).toEqual({ a: "balanced", b: "fast", c: "smart", d: "fast" });
+  });
+
+  it("leaves the asked-for size out of a helper's record when its call named none", async () => {
+    const { deps, events } = swarmDeps(() => result("done"));
+    await runSubagent({ role: "plain", task: "T", readOnly: true }, deps);
+    const updates = events.flatMap((e) => e.type === "subagent_update" ? [e.subagent] : []);
+    expect(updates.length).toBeGreaterThan(0);
+    expect(updates.every((u) => !("asked" in u))).toBe(true);
   });
 
   it("enforces read-only tools at dispatch, caps summaries, and refuses nested delegation", async () => {

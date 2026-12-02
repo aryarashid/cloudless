@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { ModelRole, ModelState } from "@cloudless/shared";
+import type { ModelRole, ModelState, RunRecord } from "@cloudless/shared";
 import { getModelDefinition } from "../models/catalog.js";
 import { pickHelperModel } from "../runtime/agentOrchestrator.js";
+import { sanitizeRunRecord } from "../runtime/runRecorder.js";
 
 function installed(id: string, recommendedRole: ModelRole | null): ModelState {
   const definition = getModelDefinition(id);
@@ -50,5 +51,23 @@ describe("the model a helper runs on", () => {
     const loose = installed("qwen3.5-9b", null);
     const picked = pickHelperModel(undefined, [fast, balanced], loose);
     expect(picked.tier).toBe("balanced");
+  });
+});
+
+describe("a stored helper record", () => {
+  const run = (subagents: unknown[]): RunRecord => ({
+    id: "run-1", conversationId: "chat-1", userMessageId: "user-1", messageId: null, status: "done", surface: "chat",
+    startedAt: 1_000, updatedAt: 1_000, rounds: 0, budgetReached: false, error: null, tools: [], toolCount: 0, plan: [],
+    subagents: subagents as RunRecord["subagents"], compaction: null, memoryEvents: [], files: [], lastCheck: null,
+  });
+  const helper = { id: "sub_1", role: "r", task: "t", modelName: "Qwen", tier: "smart", status: "done" };
+
+  it("keeps the size the call asked for", () => {
+    expect(sanitizeRunRecord(run([{ ...helper, asked: "smart" }])).subagents[0]?.asked).toBe("smart");
+  });
+
+  it("drops an asked-for size that is not one of the three, and leaves it out when none was named", () => {
+    expect("asked" in sanitizeRunRecord(run([{ ...helper, asked: "huge" }])).subagents[0]!).toBe(false);
+    expect("asked" in sanitizeRunRecord(run([helper])).subagents[0]!).toBe(false);
   });
 });

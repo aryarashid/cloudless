@@ -668,7 +668,10 @@ export interface SubagentUpdate {
   role: string;
   task: string;
   modelName: string;
+  /** The seat the helper runs in on this computer. */
   tier: ModelRole;
+  /** The size the caller asked for. Absent when it asked for none and the helper ran on the caller's model. */
+  asked?: ModelRole;
   status: "running" | "done" | "error";
   summary?: string;
   durationMs?: number;

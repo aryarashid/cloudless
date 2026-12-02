@@ -1475,7 +1475,10 @@ export async function runSubagent(
   const update = (status: SubagentUpdate["status"], extra: Partial<SubagentUpdate> = {}) =>
     deps.emit({
       type: "subagent_update",
-      subagent: { id, role: task.role, task: task.task.slice(0, 200), modelName: model.modelName, tier: model.tier, status, ...extra },
+      subagent: {
+        id, role: task.role, task: task.task.slice(0, 200), modelName: model.modelName, tier: model.tier,
+        ...(task.tier ? { asked: task.tier } : {}), status, ...extra,
+      },
     });
   update("running");
 
