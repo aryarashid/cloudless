@@ -75,6 +75,8 @@ interface InUse {
   leftOut: string[];
   /** Tools the model asked for by name. They keep their place when the list is chosen again. */
   wanted: string[];
+  /** Tools the model has called in this turn, by their name in the chat. They stay in the turn. */
+  called: Set<string>;
 }
 
 function fail(summary: string, error: string): ToolExecutionOutcome {
@@ -198,13 +200,13 @@ export class ConnectionTurn implements ConnectionToolHost {
       tools = listed.tools;
     }
     const wantedTool = typeof args.tool === "string" ? args.tool.trim() : "";
-    const current: InUse = entry ?? { connection: snapshot, tools, chosen: [], leftOut: [], wanted: [] };
+    const current: InUse = entry ?? { connection: snapshot, tools, chosen: [], leftOut: [], wanted: [], called: new Set() };
     if (wantedTool) {
       // Asked for again, it counts as the newest, which is the one that gets room first.
       current.wanted = current.wanted.filter((name) => name !== wantedTool);
       current.wanted.push(wantedTool);
     }
-    this.choose(current);
+    const putAway = this.choose(current);
     this.inUse.set(snapshot.id, current);
     this.reindex();
     this.options.onToolsChanged();
@@ -229,6 +231,9 @@ export class ConnectionTurn implements ConnectionToolHost {
       summary: `${added.length} tool${added.length === 1 ? "" : "s"} ready`,
       content: JSON.stringify({
         ok: true, connection: name, tools: added, ...(leftOut.length ? { leftOut: leftOut.length, note } : {}),
+        ...(putAway.length ? {
+          putAway: `To make room, ${putAway.length} tool${putAway.length === 1 ? "" : "s"} of other connections left this chat: ${putAway.slice(0, LEFT_OUT_NAMES).join(", ")}${putAway.length > LEFT_OUT_NAMES ? ` and ${putAway.length - LEFT_OUT_NAMES} more` : ""}. To get one back, call ${USE_CONNECTION_TOOL} with its connection's name and "tool".`,
+        } : {}),
         next: "Call one of these tools now.",
       }),
     };
@@ -273,6 +278,7 @@ export class ConnectionTurn implements ConnectionToolHost {
     }
     if (this.options.signal.aborted) return fail("Stopped", "Stopped.");
 
+    entry.called.add(toolName);
     const result = await this.options.manager.call(connection, tool.name, args, this.options.signal);
     this.options.onOutput();
     // What a connection returns is somebody else's text. Anything in it that looks like a key is taken out.
@@ -323,24 +329,68 @@ export class ConnectionTurn implements ConnectionToolHost {
     return decision === "allow" || decision === "allow_always";
   }
 
-  /** Picks this connection's tools again within what the other connections left of the budget. */
-  private choose(entry: InUse): void {
+  /** A tool that stays in the turn whatever else is asked for: one the model has called, or the last one it named. */
+  private stays(entry: InUse, tool: ChosenConnectionTool): boolean {
+    if (entry.called.has(tool.name)) return true;
+    const last = entry.wanted[entry.wanted.length - 1];
+    return last !== undefined && (last === tool.name || last.toLowerCase() === tool.tool.name.toLowerCase());
+  }
+
+  /**
+   * Picks this connection's tools again. Every connection in the turn shares one budget, and the
+   * one asked for now is the one that matters now. So it gets what is free, and at least an even
+   * share, and a tool the model named gets all the room it needs. Whatever that takes comes out of
+   * the other connections' tools, the least fitting first. A tool that `stays` is never taken.
+   * Returns the chat names of the tools that left the turn.
+   */
+  private choose(entry: InUse): string[] {
     const budget = connectionToolBudget(this.options.contextLength, this.options.baseToolReserve());
-    let used = 0;
+    const others = [...this.inUse.values()].filter((other) => other !== entry && other.connection.id !== entry.connection.id);
+    let held = 0;
+    let fixed = 0;
     const taken = new Set<string>();
-    for (const other of this.inUse.values()) {
-      if (other === entry || other.connection.id === entry.connection.id) continue;
+    for (const other of others) {
       for (const tool of other.chosen) {
-        used += tool.cost;
+        held += tool.cost;
+        if (this.stays(other, tool)) fixed += tool.cost;
         taken.add(tool.name);
       }
     }
+    const share = Math.floor(budget / (others.length + 1));
     const choice = chooseConnectionTools({
       connectionName: entry.connection.name, tools: entry.tools, message: this.options.message,
-      budgetTokens: budget - used, taken, wanted: entry.wanted,
+      budgetTokens: Math.min(budget - fixed, Math.max(budget - held, share)), namedBudgetTokens: budget - fixed, taken,
+      // What the model has used stays ahead of what only fits the message, and behind what it names.
+      wanted: [...[...entry.called].filter((name) => !entry.wanted.includes(name)), ...entry.wanted],
     });
     entry.chosen = choice.chosen;
     entry.leftOut = choice.leftOut;
+
+    let over = held + choice.chosen.reduce((sum, tool) => sum + tool.cost, 0) - budget;
+    const putAway: string[] = [];
+    while (over > 0) {
+      // From the connection with the most to give, its tool that fits the message least.
+      let from: InUse | null = null;
+      let most = 0;
+      for (const other of others) {
+        const loose = other.chosen.reduce((sum, tool) => sum + (this.stays(other, tool) ? 0 : tool.cost), 0);
+        if (loose > most) {
+          most = loose;
+          from = other;
+        }
+      }
+      if (!from) break;
+      const source: InUse = from;
+      let at = -1;
+      source.chosen.forEach((tool, index) => {
+        if (!this.stays(source, tool) && (at < 0 || tool.rank > source.chosen[at]!.rank)) at = index;
+      });
+      const [gone] = source.chosen.splice(at, 1);
+      source.leftOut.unshift(gone!.tool.name);
+      over -= gone!.cost;
+      putAway.push(gone!.name);
+    }
+    return putAway;
   }
 
   private reindex(): void {

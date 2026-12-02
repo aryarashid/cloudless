@@ -146,6 +146,19 @@ export function findProgram(command: string, env: NodeJS.ProcessEnv, cwd: string
 }
 
 /** npm's own launchers, and the script of npm's each one runs. */
+/**
+ * The environment a connection's program gets: the app's own, with the connection's settings on
+ * top. Windows reads `Path` and `PATH` as one name, so there a setting takes the place of the
+ * inherited one however either is spelled. Two spellings side by side would leave it to chance
+ * which one the lookup and the program read.
+ */
+export function childEnvironment(base: NodeJS.ProcessEnv, settings: Readonly<Record<string, string>>, windows: boolean): NodeJS.ProcessEnv {
+  if (!windows) return { ...base, ...settings };
+  const set = new Set(Object.keys(settings).map((name) => name.toUpperCase()));
+  const kept = Object.fromEntries(Object.entries(base).filter(([name]) => !set.has(name.toUpperCase())));
+  return { ...kept, ...settings };
+}
+
 const NPM_LAUNCHERS: Readonly<Record<string, string>> = { npx: "npx-cli.js", npm: "npm-cli.js" };
 
 interface Start { program: string; args: string[] }
@@ -395,7 +408,7 @@ export class ConnectionManager {
     const windows = platform === "win32";
     const base = (this.options.env ?? commandEnvironment)();
     const filled = expandLaunch(launch, base);
-    const env = { ...base, ...filled.env };
+    const env = childEnvironment(base, filled.env, windows);
     const home = this.options.cwd ?? homedir();
     const cwd = filled.cwd ? resolve(home, filled.cwd) : home;
     try {

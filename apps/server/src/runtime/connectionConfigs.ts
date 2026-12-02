@@ -43,10 +43,14 @@ export interface ConnectionLaunch {
   expand: ExpandStyle;
 }
 
-/** One entry of one app's list. */
+/**
+ * One entry of one app's list. `name` is cleaned for showing. `written` is the name exactly as the
+ * app's list has it, when cleaning changed it: two entries can clean to one name, and the id must
+ * still tell them apart.
+ */
 export type ParsedConnection =
-  | { name: string; kind: "stdio"; launch: ConnectionLaunch }
-  | { name: string; kind: "remote" };
+  | { name: string; kind: "stdio"; launch: ConnectionLaunch; written?: string }
+  | { name: string; kind: "remote"; written?: string };
 
 export interface FoundConnection {
   /** Matches `CONNECTION_ID_PATTERN`. A hash of the app and the entry's name, so it holds neither. */
@@ -378,8 +382,9 @@ function readEntry(rawName: string, value: unknown, expand: ExpandStyle, urlKeys
   if (!name) return null;
   if (value.disabled === true || value.enabled === false) return null;
   if (rules.skip?.(rawName, value)) return null;
+  const written = rawName === name ? {} : { written: rawName };
   // The app runs this one on another machine. It is listed, and never started here.
-  if (rules.elsewhere?.(value)) return { name, kind: "remote" };
+  if (rules.elsewhere?.(value)) return { name, kind: "remote", ...written };
   const type = typeof value.type === "string" ? value.type.toLowerCase() : "";
   const command = typeof value.command === "string" ? value.command.trim() : "";
   if (command && !REMOTE_TYPES.has(type)) {
@@ -408,9 +413,9 @@ function readEntry(rawName: string, value: unknown, expand: ExpandStyle, urlKeys
     }
     const cwd = typeof value.cwd === "string" && value.cwd.trim() && value.cwd.length <= CONNECTION_LIMITS.argChars && !value.cwd.includes("\0")
       ? value.cwd.trim() : undefined;
-    return { name, kind: "stdio", launch: { command, args, env, ...(cwd ? { cwd } : {}), expand } };
+    return { name, kind: "stdio", launch: { command, args, env, ...(cwd ? { cwd } : {}), expand }, ...written };
   }
-  if (REMOTE_TYPES.has(type) || urlKeys.some((key) => typeof value[key] === "string" && value[key])) return { name, kind: "remote" };
+  if (REMOTE_TYPES.has(type) || urlKeys.some((key) => typeof value[key] === "string" && value[key])) return { name, kind: "remote", ...written };
   return null;
 }
 
@@ -605,11 +610,34 @@ export const CONNECTION_SOURCES: readonly ConnectionSource[] = [
  * settings and the folder, so changing any of them asks again. It leaves the values of the
  * settings out, so a renewed API key does not.
  */
-export function connectionConfigHash(launch: Pick<ConnectionLaunch, "command" | "args" | "env" | "cwd">): string {
+export function connectionConfigHash(launch: Pick<ConnectionLaunch, "command" | "args" | "env" | "cwd"> & { expand?: ExpandStyle }): string {
   const names = Object.keys(launch.env).sort();
+  const reading = launch.expand ? readingStyle({ ...launch, expand: launch.expand }) : "none";
   return createHash("sha256")
-    .update(JSON.stringify(["cloudless-connection-v1", launch.command, launch.args, names, launch.cwd ?? ""]))
+    .update(JSON.stringify(["cloudless-connection-v1", launch.command, launch.args, names, launch.cwd ?? "", ...(reading === "none" ? [] : [reading])]))
     .digest("hex");
+}
+
+/** What each app's "use this environment variable" mark looks like. */
+const EXPAND_MARKS: Readonly<Record<ExpandStyle, RegExp | null>> = {
+  none: null,
+  braces: /\$\{[A-Za-z_][A-Za-z0-9_]*(?::-[^}]*)?\}/,
+  "env-prefix": /\$\{env:[A-Za-z_][A-Za-z0-9_]*\}/,
+  dollar: /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_]/,
+};
+
+/**
+ * How this launch line is read when it starts: the app's own way of filling in variables when the
+ * line holds one of that app's marks, and `none` when it holds none. Two apps can write the same
+ * line and mean different things by it: `${KEY}` is a variable in one app and plain text in
+ * another. A line with no mark means the same everywhere.
+ */
+export function readingStyle(launch: Pick<ConnectionLaunch, "command" | "args" | "env" | "expand">): ExpandStyle {
+  const mark = EXPAND_MARKS[launch.expand];
+  if (!mark) return "none";
+  const everywhere = launch.expand === "braces" || launch.expand === "env-prefix";
+  const texts = [...Object.values(launch.env), ...(everywhere ? [launch.command, ...launch.args] : [])];
+  return texts.some((text) => mark.test(text)) ? launch.expand : "none";
 }
 
 function connectionId(sourceKey: string, name: string): string {
@@ -675,11 +703,12 @@ export function mergeConnections(perSource: ReadonlyArray<{ source: Pick<Connect
     names.add(candidate.toLowerCase());
     return candidate;
   };
+  const ids = new Set<string>();
   for (const { source, entries } of perSource) {
     for (const entry of entries) {
       // Compared in memory only. This key holds the settings' values and is never kept.
       const same = entry.kind === "stdio"
-        ? `stdio\0${JSON.stringify([entry.launch.command, entry.launch.args, Object.entries(entry.launch.env).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), entry.launch.cwd ?? ""])}`
+        ? `stdio\0${JSON.stringify([entry.launch.command, entry.launch.args, Object.entries(entry.launch.env).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0), entry.launch.cwd ?? "", readingStyle(entry.launch)])}`
         : `remote\0${entry.name.toLowerCase()}`;
       const existing = bySame.get(same);
       if (existing) {
@@ -687,8 +716,13 @@ export function mergeConnections(perSource: ReadonlyArray<{ source: Pick<Connect
         continue;
       }
       if (merged.length >= CONNECTION_LIMITS.connections) continue;
+      // The id comes from the name as the app wrote it, since two entries can clean to one name.
+      const written = entry.written ?? entry.name;
+      let id = connectionId(source.key, written);
+      for (let count = 2; ids.has(id); count += 1) id = connectionId(source.key, `${written}\0${count}`);
+      ids.add(id);
       const base = {
-        id: connectionId(source.key, entry.name),
+        id,
         name: uniqueName(entry.name, source.app),
         sources: [source.app],
       };

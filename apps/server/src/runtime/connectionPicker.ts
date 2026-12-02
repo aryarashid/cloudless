@@ -266,6 +266,8 @@ export interface ChosenConnectionTool {
   definition: ToolDefinition;
   /** Tokens its definition takes. */
   cost: number;
+  /** Its place among the connection's tools, 0 for the one that fits the message best. */
+  rank: number;
 }
 
 export interface ConnectionToolChoice {
@@ -293,13 +295,15 @@ function keyWords(text: string): Set<string> {
  * words their name and description share, and added until `budgetTokens` is used. A tool that
  * does not fit as it is may fit without its descriptions. `wanted` names tools the model asked
  * for outright, oldest first: they go first, the newest before the older ones, so a tool asked for
- * now gets room even when the earlier ones filled it. `taken` is every tool name already in the turn.
+ * now gets room even when the earlier ones filled it. `namedBudgetTokens` is a larger budget that
+ * only those tools may use. `taken` is every tool name already in the turn.
  */
 export function chooseConnectionTools(input: {
   connectionName: string;
   tools: readonly McpTool[];
   message: string;
   budgetTokens: number;
+  namedBudgetTokens?: number;
   taken: ReadonlySet<string>;
   wanted?: readonly string[];
 }): ConnectionToolChoice {
@@ -312,36 +316,45 @@ export function chooseConnectionTools(input: {
   });
   const asked = keyWords(input.message);
   const wanted = (input.wanted ?? []).map((name) => name.toLowerCase());
+  const askedAt = (entry: { tool: McpTool; name: string }): number =>
+    Math.max(wanted.lastIndexOf(entry.tool.name.toLowerCase()), wanted.lastIndexOf(entry.name.toLowerCase()));
   const score = (entry: { tool: McpTool; name: string }): number => {
-    const askedAt = Math.max(wanted.lastIndexOf(entry.tool.name.toLowerCase()), wanted.lastIndexOf(entry.name.toLowerCase()));
-    if (askedAt >= 0) return Number.MAX_SAFE_INTEGER - (wanted.length - 1 - askedAt);
+    const at = askedAt(entry);
+    if (at >= 0) return Number.MAX_SAFE_INTEGER - (wanted.length - 1 - at);
     let points = 0;
     for (const word of keyWords(entry.tool.name)) if (asked.has(word)) points += 3;
     for (const word of keyWords(entry.tool.description)) if (asked.has(word)) points += 1;
     return points;
   };
-  const ranked = named.map((entry) => ({ ...entry, points: score(entry) })).sort((a, b) => b.points - a.points || a.index - b.index);
+  const ranked = named
+    .map((entry) => ({ ...entry, points: score(entry), byName: askedAt(entry) >= 0 }))
+    .sort((a, b) => b.points - a.points || a.index - b.index);
 
   const chosen: Array<ChosenConnectionTool & { index: number }> = [];
   const leftOut: string[] = [];
   let left = Math.max(0, Math.floor(input.budgetTokens));
-  for (const entry of ranked) {
+  // What only a tool asked for by name may use on top of that.
+  let more = Math.max(0, Math.floor(input.namedBudgetTokens ?? 0) - left);
+  ranked.forEach((entry, rank) => {
+    const room = left + (entry.byName ? more : 0);
     let fitted: ChosenConnectionTool | null = null;
     for (const slim of [false, true]) {
       const made = definition(entry.name, input.connectionName, entry.tool, slim);
       const cost = estimateTokens(JSON.stringify(made));
-      if (cost <= left) {
-        fitted = { name: entry.name, tool: entry.tool, definition: made, cost };
+      if (cost <= room) {
+        fitted = { name: entry.name, tool: entry.tool, definition: made, cost, rank };
         break;
       }
     }
     if (!fitted) {
       leftOut.push(entry.tool.name);
-      continue;
+      return;
     }
-    left -= fitted.cost;
+    const fromLeft = Math.min(left, fitted.cost);
+    left -= fromLeft;
+    more -= fitted.cost - fromLeft;
     chosen.push({ ...fitted, index: entry.index });
-  }
+  });
   // The tool list is the start of the prompt the engine caches, so its order stays the connection's own.
   chosen.sort((a, b) => a.index - b.index);
   return { chosen: chosen.map(({ index: _index, ...tool }) => tool), leftOut };

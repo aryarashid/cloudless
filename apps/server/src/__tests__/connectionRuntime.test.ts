@@ -4,7 +4,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mergeConnections, type ConnectionLaunch, type FoundConnection } from "../runtime/connectionConfigs.js";
-import { ConnectionManager, findProgram, resolveProgram, type ConnectionManagerOptions } from "../runtime/connectionRuntime.js";
+import { ConnectionManager, childEnvironment, findProgram, resolveProgram, type ConnectionManagerOptions } from "../runtime/connectionRuntime.js";
 
 const FAKE_SERVER = fileURLToPath(new URL("./fixtures/fakeMcpServer.mjs", import.meta.url));
 /** A value no output may ever hold. */
@@ -327,6 +327,19 @@ describe("npm's launchers on Windows", () => {
     expect(resolveProgram("npx", { Path: await nodeFolder({ cli: false }) }, scratch, "win32")).toBeNull();
     await rm(join(scratch, "nodejs"), { recursive: true, force: true });
     expect(resolveProgram("npx", { Path: await nodeFolder({ node: false }) }, scratch, "win32")).toBeNull();
+  });
+
+  it("lets a connection's own search path take the place of the inherited one, however each is spelled", async () => {
+    const inherited = join(scratch, "inherited");
+    const configured = join(scratch, "configured");
+    await mkdir(inherited, { recursive: true });
+    await mkdir(configured, { recursive: true });
+    await writeFile(join(configured, "server.exe"), "");
+    const env = childEnvironment({ Path: inherited, SystemRoot: "C:\\Windows", Temp: "one" }, { PATH: configured, TEMP: "two" }, true);
+    expect(env).toEqual({ SystemRoot: "C:\\Windows", PATH: configured, TEMP: "two" });
+    expect(resolveProgram("server", env, scratch, "win32")).toEqual({ program: join(configured, "server.exe"), args: [] });
+    // Elsewhere the two spellings are two variables, and both stay.
+    expect(childEnvironment({ Path: inherited }, { PATH: configured }, false)).toEqual({ Path: inherited, PATH: configured });
   });
 
   it("leaves a real executable as it is", () => {

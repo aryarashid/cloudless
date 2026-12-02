@@ -241,6 +241,20 @@ describe("reading a list safely", () => {
     expect(cleanConnectionName("///")).toBe("");
   });
 
+  it("gives two entries an id each when their names clean to one name", async () => {
+    await put(join(home, ".cursor", "mcp.json"), {
+      mcpServers: { "team/notes": { command: "notes-a" }, "team:notes": { command: "notes-b" }, plain: { command: "plain-server" } },
+    });
+    const list = await found();
+    expect(list.map((item) => [item.name, item.program])).toEqual([
+      ["plain", "plain-server"], ["team notes", "notes-a"], ["team notes (Cursor)", "notes-b"],
+    ]);
+    expect(new Set(list.map((item) => item.id)).size).toBe(3);
+    for (const item of list) expect(item.id).toMatch(CONNECTION_ID_PATTERN);
+    // Neither spelling of the name is kept anywhere on what is listed.
+    expect(inspect(list, { depth: 6 })).not.toMatch(/team[/:]notes/);
+  });
+
   it("gives every connection an id of the stored shape that does not change with its launch line", async () => {
     await put(join(home, ".cursor", "mcp.json"), { mcpServers: { notes: { command: "notes-server", args: ["a"] } } });
     const [before] = await found();
@@ -312,6 +326,29 @@ describe("one connection in several apps", () => {
     expect(merged[0]!.configHash).toBe(merged[2]!.configHash);
     expect(merged[0]!.configHash).not.toBe(merged[1]!.configHash);
     expect(new Set(merged.map((item) => item.id)).size).toBe(3);
+  });
+
+  it("keeps the same line apart when two apps read it differently", () => {
+    const marked = { env: { KEY: "${API_KEY}" } };
+    const merged = mergeConnections([
+      // Plain text here, a variable there: one of the two gets the real key and the other its name.
+      { source: source("claude-desktop", "Claude"), entries: [stdio("notes", marked)] },
+      { source: source("claude-code", "Claude Code"), entries: [stdio("notes", { ...marked, expand: "braces" })] },
+    ]);
+    expect(merged.map((item) => [item.name, item.sources])).toEqual([["notes", ["Claude"]], ["notes (Claude Code)", ["Claude Code"]]]);
+    // A yes to one reading is no yes to the other.
+    expect(merged[0]!.configHash).not.toBe(merged[1]!.configHash);
+  });
+
+  it("still lists a line once when the mark stands where the second app does not read marks", () => {
+    const inArgs = { args: ["--key", "$API_KEY"], env: { KEY: "one" } };
+    const merged = mergeConnections([
+      { source: source("claude-desktop", "Claude"), entries: [stdio("notes", inArgs)] },
+      { source: source("codex", "Codex"), entries: [stdio("notes", { ...inArgs, expand: "dollar" })] },
+      { source: source("cursor", "Cursor"), entries: [stdio("notes", { ...inArgs, expand: "env-prefix" })] },
+    ]);
+    expect(merged.map((item) => [item.name, item.sources])).toEqual([["notes", ["Claude", "Codex", "Cursor"]]]);
+    expect(merged[0]!.configHash).toBe(connectionConfigHash({ command: "notes-server", ...inArgs }));
   });
 
   it("lists a remote entry once for each name", () => {
