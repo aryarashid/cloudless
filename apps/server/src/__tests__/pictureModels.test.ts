@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HardwareProfile, ImageModelDefinition, ImageModelFile } from "@cloudless/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CloudlessPaths, IStorageManager } from "../engineTypes.js";
+import type { CloudlessPaths, IModelManager, IStorageManager } from "../engineTypes.js";
+import { StorageManager } from "../storage/storageManager.js";
 import {
   buildSdArgs,
   IMAGE_MODEL_CATALOG,
@@ -374,5 +375,36 @@ describe("chosen picture model", () => {
     expect(runtime.getModel("sd-turbo")?.status).toBe("installed");
     expect(runtime.getActiveModel().id).toBe("z-image-turbo");
     expect((await stat(file)).size).toBe(swift.sizeBytes);
+  });
+});
+
+describe("multi-file picture models: storage", () => {
+  const noChatModels = {
+    async initialize() {},
+    getModels: () => [],
+    getModel: () => undefined,
+    getInstalledModels: () => [],
+    getBusyModelIds: () => new Set<string>(),
+    getActivePartPaths: () => [],
+    async deleteModel() {},
+  } as unknown as IModelManager;
+
+  it("lists the finished parts of a stopped download and removes them when space runs short", async () => {
+    const paths = await tempPaths();
+    await writeAll(paths, ["pic-diffusion.gguf"]);
+    const runtime = new ImageRuntime(paths, hardware(16), { catalog: [PIC] });
+    await runtime.initialize();
+    const storage = new StorageManager(paths, hardware(16), { modelManager: noChatModels, imageRuntime: runtime });
+    await storage.initialize();
+
+    const summary = await storage.getSummary();
+    expect(summary.items).toContainEqual(
+      expect.objectContaining({ id: "pic", kind: "image_model", bytes: 4096, label: expect.stringContaining("(partly downloaded)") }),
+    );
+
+    const result = await storage.runHygiene({ aggressive: true, autoCleanupEnabled: true, budgetGB: 1e-9 });
+    expect(result.evictedModelIds).toEqual(["pic"]);
+    expect(await readdir(paths.imageModelsDir)).toEqual([]);
+    expect((await storage.getSummary()).items.some((item) => item.id === "pic")).toBe(false);
   });
 });

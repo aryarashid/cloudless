@@ -804,7 +804,11 @@ class FatalDownloadError extends Error {}
 
 /** The model could not be downloaded, or this engine cannot run it. Nothing was generated. */
 class ModelUnavailableError extends Error {
-  constructor(readonly original: unknown) {
+  constructor(
+    readonly original: unknown,
+    /** The engine lacks what the model needs, so only a single-file model can run on it. */
+    readonly engineTooOld = false,
+  ) {
     super(original instanceof Error ? original.message : String(original));
   }
 }
@@ -1998,7 +2002,12 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       if (!(error instanceof ModelUnavailableError)) throw error;
       // The automatic pick could not be fetched or run here. A model already on this computer
       // still makes the picture, so an existing install keeps working offline.
-      const fallback = automatic && !signal?.aborted ? this.installedFallback(modelId) : null;
+      // An engine found on this computer may be older than the one Cloudless installs. Then the
+      // single-file model still works, even if it has to download first.
+      const fallback =
+        automatic && !signal?.aborted
+          ? (this.installedFallback(modelId) ?? (error.engineTooOld ? this.singleFileFallback() : null))
+          : null;
       if (!fallback) throw error.original;
       return await this.generateOn(fallback, prompt, options);
     }
@@ -2013,6 +2022,16 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       if (left > 0) this.busyModelIds.set(modelId, left);
       else this.busyModelIds.delete(modelId);
     }
+  }
+
+  /** The best single-file model that fits this computer, installed or not. */
+  private singleFileFallback(): string | null {
+    const order = [...AUTO_PICK_ORDER, ...this.catalog.map((model) => model.id)];
+    const id = order.find((candidate) => {
+      const definition = this.catalog.find((model) => model.id === candidate);
+      return definition?.files.some((file) => file.role === "checkpoint") && this.fitsThisComputer(candidate);
+    });
+    return id ?? null;
   }
 
   /** The best installed model that fits this computer, other than `skip`. */
@@ -2053,7 +2072,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     try {
       assertEngineSupports(definition, features);
     } catch (error) {
-      throw new ModelUnavailableError(error);
+      throw new ModelUnavailableError(error, true);
     }
     if (signal?.aborted) throw abortError();
 
