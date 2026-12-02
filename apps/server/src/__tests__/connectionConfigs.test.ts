@@ -194,8 +194,10 @@ describe("each app's list", () => {
 
   it("names where each app's list was checked", () => {
     expect(CONNECTION_SOURCES.map((source) => source.app)).toEqual([
-      "Claude", "Claude Code", "Cursor", "GitHub Copilot", "Windsurf", "Gemini", "Codex", "LM Studio", "Zed",
+      "Claude", "Claude Code", "Cursor", "GitHub Copilot", "VS Code", "Windsurf", "Windsurf", "Windsurf", "Gemini", "Codex", "LM Studio", "Zed",
     ]);
+    // A stored yes and a switch in Settings hang on these keys, so each is used once.
+    expect(new Set(CONNECTION_SOURCES.map((source) => source.key)).size).toBe(CONNECTION_SOURCES.length);
   });
 });
 
@@ -563,5 +565,102 @@ describe("where the app looks when it starts", () => {
     await writeFile(file, JSON.stringify({ mcpServers: { notes: { command: "node", args: ["notes.js"] } } }));
     const store = new ConnectionStore({ ...connectionSearch({ APPDATA: appData }, home), platform: "win32", enabled: () => true });
     expect((await store.fresh()).map((connection) => connection.name)).toEqual(["notes"]);
+  });
+});
+
+describe("the places a second look at each app's own pages added", () => {
+  it("reads the list VS Code keeps in its user folder, and skips an entry that needs an answer only VS Code has", async () => {
+    const config = {
+      inputs: [{ type: "promptString", id: "ask-key", description: "A key", password: true }],
+      servers: {
+        browser: { type: "stdio", command: "npx", args: ["-y", "@example/browser-server"], env: { HOME_DIR: "${env:HOME}" } },
+        asks: { type: "stdio", command: "npx", args: ["-y", "asking-server"], env: { API_KEY: "${input:ask-key}" } },
+        hosted: { type: "http", url: "https://example.com/mcp" },
+      },
+    };
+    await put(join(home, "Library", "Application Support", "Code", "User", "mcp.json"), config);
+    const list = await found();
+    expect(rows(list)).toEqual([
+      ["browser", ["VS Code"], "stdio", "npx (@example/browser-server)"],
+      ["hosted", ["VS Code"], "remote", ""],
+    ]);
+    expect(expandLaunch(list[0]!.launch!, { HOME: "/home/someone" }).env).toEqual({ HOME_DIR: "/home/someone" });
+
+    const appData = join(home, "AppData", "Roaming");
+    await put(join(appData, "Code", "User", "mcp.json"), { servers: { win: { command: "win-server" } } });
+    expect(rows(await found({ platform: "win32", env: { APPDATA: appData } }))).toEqual([["win", ["VS Code"], "stdio", "win-server"]]);
+    await put(join(home, ".config", "Code", "User", "mcp.json"), { servers: { lin: { command: "lin-server" } } });
+    expect(rows(await found({ platform: "linux" }))).toEqual([["lin", ["VS Code"], "stdio", "lin-server"]]);
+  });
+
+  it("reads the file Windsurf's Cascade opens, and the one of Windsurf Next, beside the first", async () => {
+    await put(join(home, ".codeium", "windsurf", "mcp_config.json"), { mcpServers: { one: { command: "one-server" } } });
+    await put(join(home, ".codeium", "windsurf-next", "mcp_config.json"), { mcpServers: { two: { command: "two-server" } } });
+    await put(join(home, ".config", "devin", "mcp_config.json"), { mcpServers: { three: { command: "three-server" }, one: { command: "one-server" } } });
+    expect(rows(await found())).toEqual([
+      ["one", ["Windsurf"], "stdio", "one-server"],
+      ["three", ["Windsurf"], "stdio", "three-server"],
+      ["two", ["Windsurf"], "stdio", "two-server"],
+    ]);
+    const appData = join(home, "AppData", "Roaming");
+    await put(join(appData, "devin", "mcp_config.json"), { mcpServers: { win: { command: "win-server" } } });
+    expect(rows(await found({ platform: "win32", env: { APPDATA: appData } })).map((row) => row[0])).toContain("win");
+    const xdg = join(home, "xdg");
+    await put(join(xdg, "devin", "mcp_config.json"), { mcpServers: { xdg: { command: "xdg-server" } } });
+    expect(rows(await found({ platform: "linux", env: { XDG_CONFIG_HOME: xdg } })).map((row) => row[0])).toContain("xdg");
+  });
+
+  it("reads Zed on Windows, and where XDG_CONFIG_HOME says on Linux", async () => {
+    const appData = join(home, "AppData", "Roaming");
+    await put(join(appData, "Zed", "settings.json"), { context_servers: { win: { command: "win-server" } } });
+    expect(rows(await found({ platform: "win32", env: { APPDATA: appData } }))).toEqual([["win", ["Zed"], "stdio", "win-server"]]);
+    const xdg = join(home, "xdg");
+    await put(join(xdg, "zed", "settings.json"), { context_servers: { xdg: { command: "xdg-server" } } });
+    expect(rows(await found({ platform: "linux", env: { XDG_CONFIG_HOME: xdg } }))).toEqual([["xdg", ["Zed"], "stdio", "xdg-server"]]);
+    // On macOS Zed uses ~/.config whatever that variable says.
+    await put(join(home, ".config", "zed", "settings.json"), { context_servers: { mac: { command: "mac-server" } } });
+    expect(rows(await found({ env: { XDG_CONFIG_HOME: xdg } }))).toEqual([["mac", ["Zed"], "stdio", "mac-server"]]);
+  });
+
+  it("reads LM Studio's list in the older folder some installs kept", async () => {
+    await put(join(home, ".cache", "lm-studio", "mcp.json"), { mcpServers: { old: { command: "old-server" } } });
+    expect(rows(await found())).toEqual([["old", ["LM Studio"], "stdio", "old-server"]]);
+    await put(join(home, ".lmstudio", "mcp.json"), { mcpServers: { current: { command: "current-server" } } });
+    expect(rows(await found())).toEqual([["current", ["LM Studio"], "stdio", "current-server"]]);
+  });
+
+  it("follows the variable each command-line app has for its own folder", async () => {
+    const elsewhere = join(home, "elsewhere");
+    await put(join(elsewhere, ".claude.json"), { mcpServers: { claude: { command: "claude-server" } } });
+    await put(join(elsewhere, "config.toml"), '[mcp_servers.codex]\ncommand = "codex-server"\n');
+    await put(join(elsewhere, ".gemini", "settings.json"), { mcpServers: { gemini: { command: "gemini-server" } } });
+    const list = await found({ env: { CLAUDE_CONFIG_DIR: elsewhere, CODEX_HOME: elsewhere, GEMINI_CLI_HOME: elsewhere } });
+    expect(rows(list)).toEqual([
+      ["claude", ["Claude Code"], "stdio", "claude-server"],
+      ["codex", ["Codex"], "stdio", "codex-server"],
+      ["gemini", ["Gemini"], "stdio", "gemini-server"],
+    ]);
+    expect(connectionSearch({ CLAUDE_CONFIG_DIR: "/a", CODEX_HOME: "/b", GEMINI_CLI_HOME: "/c", OTHER: "no" }, "/home/someone").env)
+      .toEqual({ CLAUDE_CONFIG_DIR: "/a", CODEX_HOME: "/b", GEMINI_CLI_HOME: "/c" });
+  });
+
+  it("never starts on this computer a Codex entry that is set to run somewhere else", async () => {
+    await put(join(home, ".codex", "config.toml"), [
+      '[mcp_servers.far]', 'command = "far-server"', 'environment_id = "build-box"', '',
+      '[mcp_servers.near]', 'command = "near-server"', 'environment_id = "local"', '',
+    ].join("\n"));
+    const list = await found();
+    expect(rows(list)).toEqual([["far", ["Codex"], "remote", ""], ["near", ["Codex"], "stdio", "near-server"]]);
+    expect(list[0]!.launch).toBeUndefined();
+  });
+
+  it("leaves out what Gemini's own settings exclude, and lists a tcp entry as remote", async () => {
+    const servers = { one: { command: "one-server" }, two: { command: "two-server" }, socket: { tcp: "localhost:9000" } };
+    await put(join(home, ".gemini", "settings.json"), { mcp: { excluded: ["two"] }, mcpServers: servers });
+    expect(rows(await found())).toEqual([["one", ["Gemini"], "stdio", "one-server"], ["socket", ["Gemini"], "remote", ""]]);
+    await put(join(home, ".gemini", "settings.json"), { mcp: { allowed: ["two"], excluded: [] }, mcpServers: servers });
+    expect(rows(await found())).toEqual([["two", ["Gemini"], "stdio", "two-server"]]);
+    await put(join(home, ".gemini", "settings.json"), { mcp: { allowed: [] }, mcpServers: servers });
+    expect((await found()).map((item) => item.name)).toEqual(["one", "socket", "two"]);
   });
 });

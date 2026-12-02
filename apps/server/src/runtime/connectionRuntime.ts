@@ -114,9 +114,11 @@ function isProgram(path: string, windows: boolean): boolean {
  */
 export function findProgram(command: string, env: NodeJS.ProcessEnv, cwd: string, platform: NodeJS.Platform = process.platform): string | null {
   const windows = platform === "win32";
-  // On Windows a program without a shell must be a real executable. A .cmd or .bat file is not one.
+  // On Windows a program without a shell must be a real executable. A .cmd or .bat file is not one: see `resolveProgram`.
   const endings = windows ? ["", ".exe", ".com"] : [""];
   const firstOf = (base: string) => {
+    // A name written out as "npx.cmd" is such a file too, and starting it would fail.
+    if (windows && /\.(cmd|bat)$/i.test(base)) return null;
     for (const ending of endings) if (isProgram(base + ending, windows)) return base + ending;
     return null;
   };
@@ -127,6 +129,36 @@ export function findProgram(command: string, env: NodeJS.ProcessEnv, cwd: string
     if (!folder || !isAbsolute(folder)) continue;
     const found = firstOf(join(folder, command));
     if (found) return found;
+  }
+  return null;
+}
+
+/** npm's own launchers, and the script of npm's each one runs. */
+const NPM_LAUNCHERS: Readonly<Record<string, string>> = { npx: "npx-cli.js", npm: "npm-cli.js" };
+
+/**
+ * What to start for a command: the program, and any arguments that go before the entry's own.
+ *
+ * On Windows `npx` and `npm` are .cmd files, which cannot be started without a shell, and a shell
+ * would read the entry's arguments as commands. Each of those files only runs a script of npm's
+ * with the node.exe beside it, so that is started directly. Any other .cmd or .bat file is not started.
+ */
+export function resolveProgram(
+  command: string, env: NodeJS.ProcessEnv, cwd: string, platform: NodeJS.Platform = process.platform,
+): { program: string; args: string[] } | null {
+  const found = findProgram(command, env, cwd, platform);
+  if (found) return { program: found, args: [] };
+  if (platform !== "win32" || /[\\/]/.test(command)) return null;
+  const name = command.toLowerCase().replace(/\.cmd$/, "");
+  const script = NPM_LAUNCHERS[name];
+  if (!script) return null;
+  const pathName = Object.keys(env).find((key) => key.toUpperCase() === "PATH");
+  for (const folder of (pathName ? env[pathName] ?? "" : "").split(delimiter)) {
+    if (!folder || !isAbsolute(folder) || !isProgram(join(folder, `${name}.cmd`), true)) continue;
+    // The first one on the PATH is the one a shell would run. A layout that is not npm's is not guessed at.
+    const node = join(folder, "node.exe");
+    const cli = join(folder, "node_modules", "npm", "bin", script);
+    return isProgram(node, true) && isProgram(cli, true) ? { program: node, args: [cli] } : null;
   }
   return null;
 }
@@ -344,11 +376,11 @@ export class ConnectionManager {
     } catch {
       return "folder";
     }
-    const program = findProgram(filled.command, env, cwd, platform);
-    if (!program) return "missing";
+    const resolved = resolveProgram(filled.command, env, cwd, platform);
+    if (!resolved) return "missing";
     let child: ChildProcess;
     try {
-      child = spawn(program, filled.args, {
+      child = spawn(resolved.program, [...resolved.args, ...filled.args], {
         cwd, env, shell: false, detached: !windows, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
       });
     } catch {

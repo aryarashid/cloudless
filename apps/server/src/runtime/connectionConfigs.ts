@@ -358,17 +358,28 @@ export function cleanConnectionName(raw: string): string {
   return raw.normalize("NFKC").replace(/[^A-Za-z0-9._ -]+/g, " ").replace(/\s+/g, " ").trim().slice(0, CONNECTION_LIMITS.nameChars).trim();
 }
 
+/** What one app's list says beyond the common fields. */
+interface EntryRules {
+  /** True for an entry this app would not run itself, or that cannot run outside it. */
+  skip?: (rawName: string, value: Record<string, unknown>) => boolean;
+  /** True for an entry with a command that the app runs on another machine. */
+  elsewhere?: (value: Record<string, unknown>) => boolean;
+}
+
 const REMOTE_TYPES = new Set(["http", "sse", "streamable-http", "streamablehttp", "streamable_http", "ws", "websocket"]);
 
 /**
  * Reads one entry of a list. Returns null for an entry that is switched off in its own app, that
  * is malformed, or that is too large to be a real launch line.
  */
-function readEntry(rawName: string, value: unknown, expand: ExpandStyle, urlKeys: readonly string[]): ParsedConnection | null {
+function readEntry(rawName: string, value: unknown, expand: ExpandStyle, urlKeys: readonly string[], rules: EntryRules = {}): ParsedConnection | null {
   if (!isRecord(value)) return null;
   const name = cleanConnectionName(rawName);
   if (!name) return null;
   if (value.disabled === true || value.enabled === false) return null;
+  if (rules.skip?.(rawName, value)) return null;
+  // The app runs this one on another machine. It is listed, and never started here.
+  if (rules.elsewhere?.(value)) return { name, kind: "remote" };
   const type = typeof value.type === "string" ? value.type.toLowerCase() : "";
   const command = typeof value.command === "string" ? value.command.trim() : "";
   if (command && !REMOTE_TYPES.has(type)) {
@@ -403,24 +414,34 @@ function readEntry(rawName: string, value: unknown, expand: ExpandStyle, urlKeys
   return null;
 }
 
-function readEntries(servers: unknown, expand: ExpandStyle, urlKeys: readonly string[]): ParsedConnection[] | null {
+function readEntries(servers: unknown, expand: ExpandStyle, urlKeys: readonly string[], rules: EntryRules = {}): ParsedConnection[] | null {
   if (servers === undefined) return [];
   if (!isRecord(servers)) return null;
   const found: ParsedConnection[] = [];
   for (const [name, value] of Object.entries(servers)) {
     if (found.length >= CONNECTION_LIMITS.perFile) break;
-    const entry = readEntry(name, value, expand, urlKeys);
+    const entry = readEntry(name, value, expand, urlKeys, rules);
     if (entry) found.push(entry);
   }
   return found;
 }
 
 /** A parser for the JSON lists: an object of entries under one top-level key. */
-function jsonList(key: string, expand: ExpandStyle, urlKeys: readonly string[] = ["url"]) {
+function jsonList(key: string, expand: ExpandStyle, urlKeys: readonly string[] = ["url"], rules: (parsed: Record<string, unknown>) => EntryRules = () => ({})) {
   return (text: string): ParsedConnection[] | null => {
     const parsed = parseJsonc(text);
-    return isRecord(parsed) ? readEntries(parsed[key], expand, urlKeys) : null;
+    return isRecord(parsed) ? readEntries(parsed[key], expand, urlKeys, rules(parsed)) : null;
   };
+}
+
+/** The folder apps keep their settings in on Linux, and some on macOS too. */
+function configHome(home: string, env: NodeJS.ProcessEnv): string {
+  return env.XDG_CONFIG_HOME || join(home, ".config");
+}
+
+/** An array of names from a settings file, or an empty list. */
+function nameList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 }
 
 /**
@@ -448,7 +469,8 @@ export const CONNECTION_SOURCES: readonly ConnectionSource[] = [
     // The same file holds one list per project under that project's path. Those are not read.
     key: "claude-code",
     app: "Claude Code",
-    files: (home) => [join(home, ".claude.json")],
+    // "If you've set `CLAUDE_CONFIG_DIR`, Claude Code reads `.claude.json` from inside that directory instead."
+    files: (home, _platform, env) => [join(env.CLAUDE_CONFIG_DIR || home, ".claude.json")],
     parse: jsonList("mcpServers", "braces"),
   },
   {
@@ -464,11 +486,26 @@ export const CONNECTION_SOURCES: readonly ConnectionSource[] = [
     // VS Code with Copilot, and the Copilot command line: `$COPILOT_HOME/mcp-config.json`, or
     // `~/.copilot/mcp-config.json`, with `mcpServers` and `${NAME}` / `${NAME:-default}`.
     // https://code.visualstudio.com/docs/agents/reference/mcp-configuration
-    // VS Code's older per-profile mcp.json is not read: that page does not say where it is kept.
     key: "copilot",
     app: "GitHub Copilot",
     files: (home, _platform, env) => [join(env.COPILOT_HOME || join(home, ".copilot"), "mcp-config.json")],
     parse: jsonList("mcpServers", "braces"),
+  },
+  {
+    // VS Code's own list, the one `code --add-mcp` and "MCP: Open User Configuration" write: mcp.json
+    // in the user folder of the default profile, with a top-level `servers` object and `${env:NAME}`.
+    // Format: the "editor-managed configuration" part of the page above. The user folder:
+    // https://code.visualstudio.com/docs/configure/settings (settings file locations).
+    // An entry that uses `${input:...}` needs an answer VS Code asks for and keeps, so it cannot
+    // run from here and is left out. Other profiles and VS Code Insiders are not read.
+    key: "vscode",
+    app: "VS Code",
+    files: (home, platform, env) => {
+      if (platform === "darwin") return [join(home, "Library", "Application Support", "Code", "User", "mcp.json")];
+      if (platform === "win32") return env.APPDATA ? [join(env.APPDATA, "Code", "User", "mcp.json")] : [];
+      return [join(configHome(home, env), "Code", "User", "mcp.json")];
+    },
+    parse: jsonList("servers", "env-prefix", ["url"], () => ({ skip: (_name, value) => JSON.stringify(value).includes("${input:") })),
   },
   {
     // Windsurf: `~/.codeium/windsurf/mcp_config.json`, `mcpServers`, remote entries under
@@ -480,24 +517,56 @@ export const CONNECTION_SOURCES: readonly ConnectionSource[] = [
     parse: jsonList("mcpServers", "env-prefix", ["serverUrl", "url"]),
   },
   {
-    // Gemini CLI: `~/.gemini/settings.json`, `mcpServers` with command, args, env, cwd, and `url`
-    // or `httpUrl` for remote ones. `$VAR` and `${VAR}` in env values.
+    // Windsurf Next keeps its own copy: "`~/.codeium/windsurf-next/mcp_config.json` for Next" (same page).
+    key: "windsurf-next",
+    app: "Windsurf",
+    files: (home) => [join(home, ".codeium", "windsurf-next", "mcp_config.json")],
+    parse: jsonList("mcpServers", "env-prefix", ["serverUrl", "url"]),
+  },
+  {
+    // The file Cascade's "Open MCP config file" opens, same format: "`~/.config/devin/mcp_config.json`,
+    // or `$XDG_CONFIG_HOME/devin/mcp_config.json` when `XDG_CONFIG_HOME` is set", and
+    // "`%AppData%/devin/mcp_config.json`" on Windows (same page).
+    key: "windsurf-cascade",
+    app: "Windsurf",
+    files: (home, platform, env) => {
+      if (platform === "win32") return env.APPDATA ? [join(env.APPDATA, "devin", "mcp_config.json")] : [];
+      return [join(configHome(home, env), "devin", "mcp_config.json")];
+    },
+    parse: jsonList("mcpServers", "env-prefix", ["serverUrl", "url"]),
+  },
+  {
+    // Gemini CLI: `~/.gemini/settings.json`, `mcpServers` with command, args, env, cwd, and `url`,
+    // `httpUrl` or `tcp` for ones that run elsewhere. `$VAR` and `${VAR}` in env values. The same
+    // file can leave servers out: `mcp.excluded` names them, and a `mcp.allowed` that is not empty
+    // names the only ones used.
     // https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md
+    // `GEMINI_CLI_HOME` moves the folder that holds `.gemini`:
+    // https://github.com/google-gemini/gemini-cli/blob/main/docs/reference/configuration.md
     key: "gemini",
     app: "Gemini",
-    files: (home) => [join(home, ".gemini", "settings.json")],
-    parse: jsonList("mcpServers", "dollar", ["url", "httpUrl"]),
+    files: (home, _platform, env) => [join(env.GEMINI_CLI_HOME || home, ".gemini", "settings.json")],
+    parse: jsonList("mcpServers", "dollar", ["url", "httpUrl", "tcp"], (parsed) => {
+      const mcp = isRecord(parsed.mcp) ? parsed.mcp : {};
+      const excluded = new Set(nameList(mcp.excluded));
+      const allowed = new Set(nameList(mcp.allowed));
+      return { skip: (name) => excluded.has(name) || (allowed.size > 0 && !allowed.has(name)) };
+    }),
   },
   {
     // Codex: `~/.codex/config.toml`, one `[mcp_servers.<name>]` table each, with command, args,
-    // env, cwd, url and `enabled`.
+    // env, cwd, url and `enabled`. `CODEX_HOME` moves the folder. An entry whose `environment_id`
+    // is not "local" is one Codex runs on another machine, so it is never started on this one.
     // https://developers.openai.com/codex/mcp (redirected to learn.chatgpt.com/docs/extend/mcp when checked)
+    // and https://learn.chatgpt.com/docs/config-file/config-reference
     key: "codex",
     app: "Codex",
-    files: (home) => [join(home, ".codex", "config.toml")],
+    files: (home, _platform, env) => [join(env.CODEX_HOME || join(home, ".codex"), "config.toml")],
     parse: (text) => {
       const parsed = parseToml(text);
-      return parsed ? readEntries(parsed.mcp_servers, "none", ["url"]) : null;
+      return parsed ? readEntries(parsed.mcp_servers, "none", ["url"], {
+        elsewhere: (value) => typeof value.environment_id === "string" && value.environment_id.trim() !== "" && value.environment_id.trim() !== "local",
+      }) : null;
     },
   },
   {
@@ -506,17 +575,23 @@ export const CONNECTION_SOURCES: readonly ConnectionSource[] = [
     // https://lmstudio.ai/blog/lmstudio-v0.3.17 and https://lmstudio.ai/docs/app/mcp
     key: "lm-studio",
     app: "LM Studio",
-    files: (home) => [join(home, ".lmstudio", "mcp.json")],
+    // Installs that began before LM Studio moved its folder can still keep it in `~/.cache/lm-studio`:
+    // https://github.com/lmstudio-ai/lmstudio-js/blob/main/packages/lms-common-server/src/findLMStudioHome.ts
+    files: (home) => [join(home, ".lmstudio", "mcp.json"), join(home, ".cache", "lm-studio", "mcp.json")],
     parse: jsonList("mcpServers", "none"),
   },
   {
     // Zed: `context_servers` in the settings file, with command, args and env, or `url`.
-    // https://zed.dev/docs/ai/mcp. The settings file is `~/.config/zed/settings.json`
-    // (https://zed.dev/docs/configuring-languages). Its Windows path was not confirmed, so Zed is
-    // read on macOS and Linux only. Entries added by a Zed extension have no command and are skipped.
+    // https://zed.dev/docs/ai/mcp. The settings file: "macOS: `~/.config/zed/settings.json`",
+    // "Linux: `~/.config/zed/settings.json` (or `$XDG_CONFIG_HOME/zed/settings.json`)", "Windows:
+    // `%APPDATA%\\Zed\\settings.json`" (https://github.com/zed-industries/zed/blob/main/docs/src/configuring-zed.md).
+    // Entries added by a Zed extension have no command and are skipped.
     key: "zed",
     app: "Zed",
-    files: (home, platform) => platform === "win32" ? [] : [join(home, ".config", "zed", "settings.json")],
+    files: (home, platform, env) => {
+      if (platform === "win32") return env.APPDATA ? [join(env.APPDATA, "Zed", "settings.json")] : [];
+      return [join(platform === "linux" ? configHome(home, env) : join(home, ".config"), "zed", "settings.json")];
+    },
     parse: jsonList("context_servers", "none"),
   },
 ];

@@ -1,10 +1,10 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mergeConnections, type ConnectionLaunch, type FoundConnection } from "../runtime/connectionConfigs.js";
-import { ConnectionManager, findProgram, type ConnectionManagerOptions } from "../runtime/connectionRuntime.js";
+import { ConnectionManager, findProgram, resolveProgram, type ConnectionManagerOptions } from "../runtime/connectionRuntime.js";
 
 const FAKE_SERVER = fileURLToPath(new URL("./fixtures/fakeMcpServer.mjs", import.meta.url));
 /** A value no output may ever hold. */
@@ -294,6 +294,40 @@ describe("what a program is given", () => {
     expect(findProgram(`./${name}`, {}, folder, "darwin")).toBe(process.execPath);
     expect(findProgram(scratch, {}, scratch, "darwin")).toBeNull();
     expect(findProgram("", { PATH: folder }, scratch, "darwin")).toBeNull();
+  });
+});
+
+describe("npm's launchers on Windows", () => {
+  // There a program started without a shell must be a real executable, and npx is a .cmd file.
+  async function nodeFolder(parts: { node?: boolean; cli?: boolean } = {}): Promise<string> {
+    const folder = join(scratch, "nodejs");
+    await mkdir(join(folder, "node_modules", "npm", "bin"), { recursive: true });
+    await writeFile(join(folder, "npx.cmd"), "@echo off");
+    if (parts.node !== false) await writeFile(join(folder, "node.exe"), "");
+    if (parts.cli !== false) await writeFile(join(folder, "node_modules", "npm", "bin", "npx-cli.js"), "");
+    return folder;
+  }
+
+  it("runs npx as node with npm's own script, which is what the .cmd file does", async () => {
+    const folder = await nodeFolder();
+    expect(resolveProgram("npx", { Path: folder }, scratch, "win32")).toEqual({
+      program: join(folder, "node.exe"), args: [join(folder, "node_modules", "npm", "bin", "npx-cli.js")],
+    });
+    expect(resolveProgram("npx.cmd", { Path: folder }, scratch, "win32")?.program).toBe(join(folder, "node.exe"));
+    // Never on another system, and never for a .cmd file that is not npm's.
+    expect(resolveProgram("npx", { PATH: folder }, scratch, "darwin")).toBeNull();
+    await writeFile(join(folder, "other.cmd"), "@echo off");
+    expect(resolveProgram("other", { Path: folder }, scratch, "win32")).toBeNull();
+  });
+
+  it("finds nothing when node or npm's script is not beside it", async () => {
+    expect(resolveProgram("npx", { Path: await nodeFolder({ cli: false }) }, scratch, "win32")).toBeNull();
+    await rm(join(scratch, "nodejs"), { recursive: true, force: true });
+    expect(resolveProgram("npx", { Path: await nodeFolder({ node: false }) }, scratch, "win32")).toBeNull();
+  });
+
+  it("leaves a real executable as it is", () => {
+    expect(resolveProgram(process.execPath, {}, scratch, "darwin")).toEqual({ program: process.execPath, args: [] });
   });
 });
 

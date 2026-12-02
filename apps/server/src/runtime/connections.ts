@@ -23,7 +23,7 @@ export interface ConnectionStoreOptions {
 }
 
 /** The variables that move an app's list. Nothing else of the environment is read. */
-const SEARCH_VARIABLES = ["APPDATA", "XDG_CONFIG_HOME", "COPILOT_HOME"] as const;
+const SEARCH_VARIABLES = ["APPDATA", "XDG_CONFIG_HOME", "COPILOT_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME"] as const;
 
 /**
  * Where the app looks for the other apps' lists when it starts: this computer's home folder, and
