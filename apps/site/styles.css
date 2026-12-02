@@ -2418,6 +2418,33 @@ html:not(.js) .masthead .btn--quiet {
   }
 }
 
+/* In Daylight the closing band's sun rises from the horizon as the band comes up the screen, and its glow comes
+   with it. It is tied to scrolling, so it stops when the reader does. Only where the browser supports it, and only
+   with scripts on, so the page without them reads as before. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    /* Clip, not hidden, so the band is not a scroll box of its own and the timeline follows the page. */
+    :root[data-theme="daylight"] .band-inner {
+      overflow: clip;
+    }
+
+    :root[data-theme="daylight"] .band-sky {
+      view-timeline-name: --band;
+    }
+
+    :root[data-theme="daylight"] .band-sun,
+    :root[data-theme="daylight"] .band-sky::before {
+      animation: band-rise linear both;
+      animation-timeline: --band;
+      animation-range: entry 10% cover 45%;
+    }
+  }
+}
+
+@keyframes band-rise {
+  from { translate: 0 calc(var(--sky-sun-u) * var(--band-r)); }
+}
+
 @keyframes horizon-draw {
   from { transform: scaleX(0); }
 }
