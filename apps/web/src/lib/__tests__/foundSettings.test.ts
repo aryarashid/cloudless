@@ -11,7 +11,7 @@ import {
 import { Button } from "../../components/ui/button";
 import { Switch } from "../../components/ui/switch";
 import type { FoundSectionState } from "../foundSection";
-import { FOUND_WORDS, rowNote } from "../foundWorkflows";
+import { FOUND_WORDS, rowNote, withRowEnabled } from "../foundWorkflows";
 
 // What Settings > Workflows draws under "Found on this computer", and what each switch and button does.
 
@@ -252,6 +252,17 @@ it("hands each switch and button to the part that saves", () => {
   const quiet = parts(FoundWorkflowsView({ section, settings: {} as AppSettings, state: shown({ found: listOf([]) }) }));
   use(quiet.find((part) => part.type === Button && holds(part, FOUND_WORDS.chooseFolder)), "onClick");
   expect(calls).toEqual([["look", []]]);
+});
+
+it("keeps a row's switch in place while the switch moves, before the server answers", () => {
+  const drawn = (rows: readonly FoundWorkflowSummary[]) =>
+    switches(renderToStaticMarkup(createElement(FoundWorkflowRows, { rows, onToggle: () => undefined })));
+  expect(drawn(cast)).toEqual([true, true, false]);
+  // A ready row turned off, and the turned-off row turned back on: each keeps its switch, in its new place.
+  expect(drawn(withRowEnabled(cast, "roasting", false))).toEqual([true, false, false]);
+  expect(drawn(withRowEnabled(cast, "renovate", true))).toEqual([true, true, true]);
+  // Off and on again leaves the list as it was.
+  expect(drawn(withRowEnabled(withRowEnabled(cast, "roasting", false), "roasting", true))).toEqual([true, true, false]);
 });
 
 it("passes a row's switch on with the row it belongs to", () => {
