@@ -280,6 +280,7 @@
           </div>
           <div class="split-body">
             <p>Attach a photo or screenshot and <span class="nowrap">vision-capable</span> models read it on your machine. With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone button appears in the composer and a local Whisper model transcribes your voice. Link a folder and Cloudless can read files, run commands, and browse the web for you, asking before it changes a file or runs anything beyond a simple <span class="nowrap">read-only</span> command.</p>
+            <p class="aside">On Windows every command asks first, <span class="nowrap">read-only</span> ones included.</p>
           </div>
         </div>
         <dl class="grid-list">
@@ -614,15 +615,15 @@
             <div class="verify-steps">
               <div class="step">
                 <p>To check a download on macOS or Linux, run this in the folder that holds it and SHA256SUMS.txt:</p>
-                <div class="cmd"><pre><code>shasum -a 256 --ignore-missing -c SHA256SUMS.txt</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
+                <div class="cmd"><pre><code>shasum -a 256 <span class="nowrap">--ignore-missing</span> -c SHA256SUMS.txt</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
               </div>
               <div class="step">
                 <p>Windows installers are not <span class="nowrap">code-signed</span> yet. If SmartScreen says "Windows protected your PC", choose More info, then Run anyway. To check the file first, run this in PowerShell in your downloads folder and compare the result with the .exe line in SHA256SUMS.txt. Letter case does not matter.</p>
-                <div class="cmd"><pre><code>Get-FileHash .\Cloudless-*-win-x64.exe -Algorithm SHA256</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
+                <div class="cmd"><pre><code><span class="nowrap">Get-FileHash</span> <span class="nowrap">.\Cloudless-*-win-x64.exe</span> <span class="nowrap">-Algorithm</span> SHA256</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
               </div>
               <div class="step">
                 <p>Linux: make the AppImage executable, then open it.</p>
-                <div class="cmd"><pre><code>chmod +x Cloudless-*.AppImage</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
+                <div class="cmd"><pre><code>chmod +x <span class="nowrap">Cloudless-*.AppImage</span></code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
               </div>
             </div>
           </div>

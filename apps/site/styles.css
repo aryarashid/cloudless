@@ -1249,7 +1249,7 @@ pre code {
 }
 
 .verify-intro p {
-  max-width: 40em;
+  max-width: 35em;
   color: var(--ink-2);
 }
 
@@ -1270,27 +1270,39 @@ pre code {
 }
 
 .step p {
+  max-width: 36em;
   color: var(--ink-2);
   font-size: var(--t-small);
   line-height: 1.55;
 }
 
 /* The command and its Copy button, which appears once app.js knows the clipboard is there. */
+/* The command only breaks at spaces. When it needs more than one line, Copy drops below it. */
 .cmd {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 0 8px;
   margin-top: 16px;
-  padding-right: 6px;
+  padding: 6px;
   border-radius: var(--r-control);
   background: var(--surface);
 }
 
 .cmd pre {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
-  padding: 16px;
+  padding: 10px;
   background: none;
+}
+
+.cmd .copy {
+  margin-left: auto;
+}
+
+/* In three columns every Copy sits under its command, so the row stays even. */
+.verify-steps .cmd pre {
+  flex-basis: 100%;
 }
 
 .copy {
@@ -1506,6 +1518,16 @@ pre code {
 @media (max-width: 1150px) {
   .table th:first-child {
     width: 34%;
+  }
+
+  .verify-steps {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 24px;
+    max-width: 42rem;
+  }
+
+  .verify-steps .cmd pre {
+    flex-basis: auto;
   }
 
   .tiers-mem {
