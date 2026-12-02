@@ -1550,7 +1550,8 @@ export async function runSubagent(
 
 export interface SwarmGroup {
   model: ResolvedSubagentModel;
-  items: Array<{ index: number; task: SubagentTask }>;
+  /** Each task keeps its own resolved model: two sizes can share one model and still differ in seat. */
+  items: Array<{ index: number; task: SubagentTask; model: ResolvedSubagentModel }>;
 }
 
 /**
@@ -1563,7 +1564,7 @@ export function planSwarm(tasks: readonly SubagentTask[], deps: Pick<Orchestrato
   tasks.forEach((task, index) => {
     const model = deps.resolveModel(task.tier);
     const group = groups.get(model.modelId) ?? { model, items: [] };
-    group.items.push({ index, task });
+    group.items.push({ index, task, model });
     groups.set(model.modelId, group);
   });
   const active = deps.activeModelId();
@@ -1581,8 +1582,8 @@ export async function runAgentSwarm(tasks: readonly SubagentTask[], deps: Orches
   const summaryBytes = Math.min(MAX_SUBAGENT_SUMMARY_BYTES, Math.floor(14 * 1024 / tasks.length));
   const results: SubagentResult[] = new Array(tasks.length);
   for (const group of planSwarm(tasks, deps)) {
-    for (const { index, task } of group.items) {
-      results[index] = await runSubagent(task, deps, { model: group.model, summaryBytes });
+    for (const { index, task, model } of group.items) {
+      results[index] = await runSubagent(task, deps, { model, summaryBytes });
     }
   }
   return results;
