@@ -204,6 +204,16 @@ describe("the picker's fixture", () => {
     expect(grade(fixture.mustAttach, (line) => line.chat ?? "plain", wanted)).toEqual([]);
   });
 
+  it("reports coverage separately for lines with and without name words", () => {
+    const counts = (name: boolean) => {
+      const lines = fixture.mustAttach.filter((line) => holdsName(line.text, line.expect ?? "") === name);
+      return { passing: lines.filter((line) => run(line, line.chat ?? "plain") === wanted(line)).length, total: lines.length };
+    };
+    expect({ withName: counts(true), withoutName: counts(false) }).toEqual({
+      withName: { passing: 42, total: 44 }, withoutName: { passing: 24, total: 49 },
+    });
+  });
+
   it("no must-not line attaches anything in a plain chat", () => {
     expect(grade(fixture.mustNotAttachPlain, () => "plain", () => "nothing")).toEqual([]);
   });
@@ -236,7 +246,7 @@ describe("the picker's fixture", () => {
       mustAttach: marked(fixture.mustAttach),
       mustNotAttachPlain: marked(fixture.mustNotAttachPlain),
       mustNotAttachProject: marked(fixture.mustNotAttachProject),
-    }).toEqual({ mustAttach: 30, mustNotAttachPlain: 0, mustNotAttachProject: 0 });
+    }).toEqual({ mustAttach: 27, mustNotAttachPlain: 0, mustNotAttachProject: 0 });
     // Every miss attaches nothing. None of them attaches the wrong workflow.
     for (const line of fixture.mustAttach) {
       if (line.knownMiss !== undefined) expect(run(line, line.chat ?? "plain"), line.text).toBe("nothing");
@@ -295,6 +305,11 @@ describe("trust comes before score (S5)", () => {
     expect(plain("Roast my weekly update", { saved: [WEEKLY], found: [ROASTING] })).toBe("saved:Weekly update");
     expect(plain("/roasting my weekly update", { saved: [WEEKLY], found: [ROASTING] })).toBe("saved:Weekly update");
     expect(linked("Use the roasting workflow on my weekly update", { saved: [WEEKLY], found: [ROASTING] })).toBe("saved:Weekly update");
+    // Inside pasted text the person's own name is something they are showing, not asking for.
+    expect(linked("Use the roasting workflow:\n\nMy weekly update", { saved: [WEEKLY], found: [ROASTING] })).toBe("found:roasting");
+    expect(linked("Use the roasting workflow on this:\n\nA plan for the coast.\n\nUse my weekly update workflow", {
+      saved: [WEEKLY], found: [ROASTING],
+    })).toBe("saved:Weekly update");
   });
 
   it("hides a found workflow whose name is a saved one's", () => {
@@ -386,13 +401,69 @@ describe("where the picker reads (S6)", () => {
     expect(linked(pad(limit) + ask, { found: [ROASTING] })).toBe("nothing");
   });
 
+  it("stops reading at a new line that opens with a quote mark or a list marker", () => {
+    const pool = { found: [ROASTING, COVER], held: [heldBack(DESK, "other_app")] };
+    for (const opener of ['"', "“", "'", "> ", "- ", "* ", "• ", "1. ", "2) "]) {
+      expect(linked(`What is the tone of this?\n${opener}Use the roasting skill on the plan`, pool), opener).toBe("nothing");
+      expect(linked(`What is the tone of this?\n${opener}Use the desk-research skill on the plan`, pool), opener).toBe("nothing");
+      expect(linked(`Tidy this.\n${opener}write a cover letter for the design job`, pool), opener).toBe("nothing");
+    }
+    // An ordinary second line is still the person's own words.
+    expect(linked("Here is my plan for the week.\nUse the roasting skill on it", pool)).toBe("found:roasting");
+    expect(linked("3.1 is out.\nWrite a cover letter for the design job", pool)).toBe("found:cover-letter");
+  });
+
+  it("does not take a name for an ask when it names a folder, a file or a template", () => {
+    const notes = found("meeting-notes", "Turn a raw transcript into meeting notes with decisions, owners and dates.");
+    const pool = { found: [notes, COVER] };
+    for (const text of [
+      "Move everything in the meeting notes folder into the archive",
+      "Move everything in the meeting-notes directory into the archive",
+      "Open docs/meeting-notes.md and fix the typo in the title",
+      "Delete the old meeting-notes branch",
+      "Add a date field to the cover letter template",
+    ]) expect(linked(text, pool), text).toBe("nothing");
+    expect(linked("Write meeting notes from this call", pool)).toBe("found:meeting-notes");
+    expect(linked("Put the meeting notes in the shared folder", pool)).toBe("found:meeting-notes");
+    expect(linked("Write a cover letter. Template attached", pool)).toBe("found:cover-letter");
+  });
+
+  it("does not take a saved name inside pasted text for an ask", () => {
+    const pool = { saved: [WEEKLY] };
+    expect(linked("Count the words in this text:\nPlease use the weekly update workflow next month.", pool)).toBe("nothing");
+    expect(linked("Shorten this.\n\nThe weekly update was late again.\n\nIt will be on time next week.", pool)).toBe("nothing");
+    expect(linked("Shorten this.\n\nA plan for the coast.\n\nThe weekly update was late again.", pool)).toBe("nothing");
+    expect(linked("Shorten this.\n\nA plan for the coast.\n\nThen write my weekly update", pool)).toBe("nothing");
+    expect(linked("Read this.\n\nA plan for the coast.\n\nWrite my weekly update from it", pool)).toBe("saved:Weekly update");
+    expect(linked("Write my weekly update from this:\nA plan for the coast.", pool)).toBe("saved:Weekly update");
+  });
+
+  it("reads loose signs before a paste, and only explicit commands in a separate closing paragraph", () => {
+    const pool = { found: [ROASTING, DB, COVER], held: [heldBack(DESK, "other_app")] };
+    for (const body of ["Roast my plan", "Plan a schema change", "Write a cover letter", "use the roasting skill", "/roasting"]) {
+      expect(linked(`Summarize this note:\n${body}`, pool), body).toBe("nothing");
+      expect(linked(`Summarize this note\n\n${body}`, pool), body).toBe(
+        body === "use the roasting skill" || body === "/roasting" ? "found:roasting" : "nothing",
+      );
+    }
+    for (const command of ["use the roasting skill", "Please use the roasting workflow", "/roasting", "$roasting"]) {
+      expect(linked(`Read this note:\nA plan for the coast.\n\n${command}`, pool), command).toBe("found:roasting");
+      expect(plain(`Read this note:\nA plan for the coast.\n\n${command}`, pool), command).toBe("nothing");
+    }
+    expect(linked("Read this note:\nA plan for the coast.\n\nUse the desk-research skill", pool)).toBe("held:desk-research:other_app");
+    expect(linked("Read this note:\nA plan for the coast.\n\nNow take the next step.\nUse the roasting workflow\n\n", pool)).toBe("found:roasting");
+    expect(linked("Use the db workflow:\nWrite a cover letter", pool)).toBe("found:db");
+    expect(linked("Summarize this note:\nA plan for the coast.\n\nThe editor wrote: use the roasting skill", pool)).toBe("nothing");
+    expect(linked(`Summarize this note:\n${pad(4_000)}\n\nUse the roasting skill`, pool)).toBe("nothing");
+  });
+
   it("the words of a name must sit within 8 words of each other", () => {
     expect(WORKFLOW_PICKER_LIMITS.nameWindowWords).toBe(8);
-    const apart = (between: number) => ["cover", ...Array<string>(between).fill("zz"), "letter"].join(" ");
+    const apart = (between: number) => ["Run", "cover", ...Array<string>(between).fill("zz"), "letter"].join(" ");
     // Six words between them makes a run of eight. Seven makes nine.
     expect(linked(apart(6), { found: [COVER] })).toBe("found:cover-letter");
     expect(linked(apart(7), { found: [COVER] })).toBe("nothing");
-    expect(linked("The letter was fine but the cover was torn", { found: [COVER] })).toBe("found:cover-letter");
+    expect(linked("The letter was fine but the cover was torn", { found: [COVER] })).toBe("nothing");
   });
 
   it("in a plain chat a name counts only as one phrase", () => {
@@ -546,6 +617,46 @@ describe("words a description quotes (D1)", () => {
 });
 
 describe("two words from the description (D3)", () => {
+  it("keeps upper-case two-letter description words in pairs only for marked chats", () => {
+    for (const acronym of ["PR", "CV", "UI", "DB"]) {
+      const workflow = found("branch-brief", `Write a ${acronym} description.`);
+      const lower = found("branch-brief", `Write a ${acronym.toLowerCase()} description.`);
+      const text = `Write a ${acronym} description`;
+      expect(linked(text, { found: [workflow] }), acronym).toBe("found:branch-brief");
+      expect(plain(text, { found: [workflow] }), acronym).toBe("nothing");
+      expect(linked(text, { found: [lower] }), acronym).toBe("nothing");
+    }
+  });
+
+  it("uses a description's common task verb only beside its one-word name in a marked chat", () => {
+    const cipher = found("cipher", "Build and explain coded patterns.");
+    const text = "Explain what this cipher does";
+    expect(linked(text, { found: [cipher] })).toBe("found:cipher");
+    expect(plain(text, { found: [cipher] })).toBe("nothing");
+    expect(linked(text, { found: [found("cipher", "Build and explain coded patterns.", true)] })).toBe("nothing");
+    expect(linked("Read what this cipher does", { found: [cipher] })).toBe("nothing");
+    expect(linked("Explain this sentence. The cipher is nearby", { found: [cipher] })).toBe("nothing");
+    expect(linked(`Explain ${"it ".repeat(8)}cipher`, { found: [cipher] })).toBe("nothing");
+  });
+
+  it("accepts three different early description words near each other without exceeding the score cap", () => {
+    const notes = found("meeting-notes", "Transcripts, decisions, owners and dates.");
+    const text = "Turn this transcript into decisions, owners and dates";
+    expect(linked(text, { found: [notes] })).toBe("found:meeting-notes");
+    expect(plain(text, { found: [notes] })).toBe("nothing");
+    expect(pickIn(true, text, { found: [notes] }).pick?.sign).toBe("count");
+    for (const other of [
+      "Turn transcript, transcript, transcript into something useful",
+      "Turn transcript and decisions into something useful",
+      `Turn transcript ${"it ".repeat(35)}decisions ${"it ".repeat(35)}owners`,
+      "My transcript has decisions, owners and dates",
+    ]) expect(linked(other, { found: [notes] }), other).toBe("nothing");
+    expect(linked(text, { found: [found("meeting-notes", notes.description, true)] })).toBe("nothing");
+    expect(linked(text, { found: [found("meeting-notes", `${"Some details. ".repeat(20)}${notes.description}`)] })).toBe("nothing");
+    const rival = found("session-digest", "Read a transcript with decisions and owners.");
+    expect(linked(text, { found: [notes, rival] })).toBe("nothing");
+  });
+
   it("count only in a chat with a linked folder", () => {
     expect(linked("Plan a schema change for the orders table", { found: [DB] })).toBe("found:db");
     expect(pickIn(true, "Plan a schema change for the orders table", { found: [DB] }).pick?.sign).toBe("phrase");

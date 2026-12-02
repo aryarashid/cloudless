@@ -154,11 +154,14 @@ interface Token {
   glued: boolean;
   /** This word begins a sentence. */
   opens: boolean;
+  /** Two-letter upper-case words in descriptions can be meaningful, such as PR or CV. */
+  acronym: boolean;
 }
 
 function tokenize(text: string): Token[] {
   // Look-alike letters fold to plain ones, and "let's" reads as "lets".
-  const lower = text.normalize("NFKC").toLowerCase().replace(/(?<=[\p{L}\p{N}])['’](?=\p{L})/gu, "");
+  const normalized = text.normalize("NFKC").replace(/(?<=[\p{L}\p{N}])['’](?=\p{L})/gu, "");
+  const lower = normalized.toLowerCase();
   const tokens: Token[] = [];
   let end = 0;
   for (const match of lower.matchAll(WORD)) {
@@ -170,6 +173,7 @@ function tokenize(text: string): Token[] {
       brk: tokens.length > 0 && BREAK.test(gap),
       glued: tokens.length > 0 && GLUE.test(gap),
       opens: tokens.length === 0 || SENTENCE_END.test(gap),
+      acronym: /^[A-Z]{2}$/.test(normalized.slice(at, at + match[0].length)),
     });
     end = at + match[0].length;
   }
@@ -192,33 +196,60 @@ function cutToWords(text: string, limit: number): string {
 }
 
 /**
- * The part of the message the picker reads. In a chat with nothing untrusted in it that is the
- * instruction: what stands before the first ": " or line break, where pasted text usually begins.
+ * Where pasted material starts in a marked chat: after a colon and a line break, after a blank
+ * line, or at a new line that opens with a quote mark, a ">" or a list marker. What follows is
+ * something the person is showing, not what they ask for.
+ */
+const PASTE_STARTS = /:[ \t]*\r?\n|\r?\n[ \t]*\r?\n|\r?\n[ \t]*(?:["'“‘>]|[-*•][ \t]|\d{1,3}[.)][ \t])/;
+
+/**
+ * The instruction read for workflows: before a paste boundary, with a smaller window in plain
+ * chats. Explicit closing commands in marked chats are checked separately.
  */
 function readPart(text: string, marked: boolean): string {
   const trimmed = text.trimStart();
-  if (marked) return cutToWords(trimmed, LIMITS.markedChars);
+  if (marked) {
+    const bounded = cutToWords(trimmed, LIMITS.markedChars);
+    const pasteAt = bounded.search(PASTE_STARTS);
+    return pasteAt < 0 ? bounded : bounded.slice(0, pasteAt);
+  }
   const pasteAt = trimmed.search(/:\s|[\r\n]/);
   return cutToWords(pasteAt < 0 ? trimmed : trimmed.slice(0, pasteAt), LIMITS.instructionChars);
 }
 
+/** Words that turn a name into the name of a place or a thing: "the meeting-notes folder", "the bug report template". */
+const HOLDER_WORDS = new Set([
+  "folder", "folders", "directory", "directories", "dir", "file", "files", "template", "templates", "tab", "channel",
+  "branch", "repo", "section", "column", "field", "label", "tag", "button",
+]);
+
+/** The word at `at` is where something longer goes on: glued on as in "notes.md", or a word like "folder". */
+const goesOn = (tokens: readonly Token[], at: number): boolean => {
+  const next = tokens[at];
+  return next !== undefined && (next.glued || (!next.brk && HOLDER_WORDS.has(next.raw)));
+};
+
 /**
  * Pairs of words that stand together: side by side, or with one small word between, and no
  * punctuation or joining word. "planning a schema change" gives "plan schema" and "schema change".
+ * With `alone`, a pair that is part of a path, a file name or "the ... folder" is left out.
  */
-function pairsOf(tokens: readonly Token[], counts: (token: Token) => boolean, needsEvidence: boolean): string[] {
+function pairsOf(tokens: readonly Token[], counts: (token: Token) => boolean, needsEvidence: boolean, alone = false): string[] {
   const pairs: string[] = [];
   for (let i = 0; i < tokens.length - 1; i += 1) {
     const first = tokens[i];
     if (!first || !counts(first)) continue;
-    let second = tokens[i + 1];
+    let last = i + 1;
+    let second = tokens[last];
     if (!second || second.brk) continue;
     if (!counts(second)) {
       if (!isSmall(second.raw) || JOINING_WORDS.has(second.raw)) continue;
-      second = tokens[i + 2];
+      last = i + 2;
+      second = tokens[last];
       if (!second || second.brk || !counts(second)) continue;
     }
     if (needsEvidence && !isEvidence(first) && !isEvidence(second)) continue;
+    if (alone && (first.glued || goesOn(tokens, last + 1))) continue;
     pairs.push(`${first.stem} ${second.stem}`);
   }
   return pairs;
@@ -252,6 +283,13 @@ const QUESTION_WORDS = new Set([
   "were", "am", "does", "doesnt", "did", "didnt", "has", "have", "had", "should", "shall", "may", "might", "must",
 ]);
 const DO_SUBJECTS = new Set(["i", "we", "you", "they", "people"]);
+const REQUEST_VERBS = new Set([
+  "write", "draft", "make", "create", "prepare", "turn", "run", "use", "apply", "give", "help", "check",
+  "review", "fix", "explain", "build", "generate", "rewrite", "edit", "summarize", "summarise", "convert",
+  "plan", "find", "show", "tell", "read", "open", "update", "bring", "put", "move", "resolve", "do",
+]);
+const OBJECT_WORDS = new Set(["my", "our", "your", "this", "these", "that", "those", "it", "them"]);
+const ARTICLES = new Set(["the", "a", "an"]);
 
 const rawAt = (tokens: readonly Token[], at: number): string => tokens[at]?.raw ?? "";
 
@@ -280,8 +318,8 @@ function opensAsQuestion(tokens: readonly Token[]): boolean {
   return QUESTION_WORDS.has(first);
 }
 
-function readMessage(text: string, marked: boolean): Message {
-  const part = readPart(text, marked);
+function readMessage(text: string, marked: boolean, instructionOnly = true): Message {
+  const part = marked && !instructionOnly ? cutToWords(text.trimStart(), LIMITS.markedChars) : readPart(text, marked);
   const tokens = tokenize(part);
   const places = new Map<string, number[]>();
   tokens.forEach((token, at) => {
@@ -300,7 +338,7 @@ function readMessage(text: string, marked: boolean): Message {
     tokens,
     places,
     raws: new Set(tokens.map((token) => token.raw)),
-    pairs: new Set(pairsOf(tokens, (token) => token.raw.length >= 2 && !isSmall(token.raw), false)),
+    pairs: new Set(pairsOf(tokens, (token) => token.raw.length >= 2 && !isSmall(token.raw), false, true)),
     starts,
     question: opensAsQuestion(tokens),
   };
@@ -319,11 +357,12 @@ const hasRun = (message: Message, stems: readonly string[]): boolean =>
   message.tokens.some((_, at) => runAt(message.tokens, at, stems));
 
 /**
- * The words begin at `at` and are not part of something longer. "porter.json", "docs/cover-letter"
- * and "cover-letter-template" hold a name, but they are a file, a path and another thing.
+ * The words begin at `at` and are not part of something longer. "porter.json", "docs/cover-letter",
+ * "cover-letter-template" and "the cover letter folder" hold a name, but they are a file, a path
+ * and two other things.
  */
 function aloneAt(tokens: readonly Token[], at: number, stems: readonly string[]): boolean {
-  return runAt(tokens, at, stems) && tokens[at]?.glued !== true && tokens[at + stems.length]?.glued !== true;
+  return runAt(tokens, at, stems) && tokens[at]?.glued !== true && !goesOn(tokens, at + stems.length);
 }
 
 const standsAlone = (message: Message, stems: readonly string[]): boolean =>
@@ -331,6 +370,42 @@ const standsAlone = (message: Message, stems: readonly string[]): boolean =>
 
 const beginsWith = (message: Message, stems: readonly string[]): boolean =>
   message.starts.some((at) => aloneAt(message.tokens, at, stems));
+
+/** Plain chats need a request at the start, with a named action taking an object, rather than a name mentioned in a statement. */
+function plainRequest(message: Message, action: readonly string[], description: readonly string[]): boolean {
+  const at = afterOpener(message.tokens, 0);
+  if (aloneAt(message.tokens, at, action)) {
+    const next = message.tokens[at + action.length];
+    if (!next || next.brk || OBJECT_WORDS.has(next.raw)) return true;
+    const object = message.tokens[at + action.length + 1];
+    return ARTICLES.has(next.raw) && object !== undefined && !object.brk && description.includes(object.stem);
+  }
+  if (!REQUEST_VERBS.has(rawAt(message.tokens, at)) || message.question) return false;
+  for (let next = at + 1; next < message.tokens.length; next += 1) {
+    if (aloneAt(message.tokens, next, action)) return true;
+    const token = message.tokens[next];
+    if (!token || token.brk || !isSmall(token.raw) || token.raw === "about") break;
+  }
+  return false;
+}
+
+/** Apart name words need a request or only small linking words between them, not unrelated uses in a sentence. */
+function linkedName(message: Message, stems: readonly string[]): boolean {
+  if (!closeTogether(message, stems, LIMITS.nameWindowWords)) return false;
+  if (REQUEST_VERBS.has(rawAt(message.tokens, afterOpener(message.tokens, 0)))) return true;
+  const wanted = new Set(stems);
+  return message.tokens.some((token, start) => {
+    if (!wanted.has(token.stem)) return false;
+    const seen = new Set<string>();
+    for (const next of message.tokens.slice(start, start + LIMITS.nameWindowWords)) {
+      if (next.brk || ["not", "never", "no"].includes(next.raw)) break;
+      if (wanted.has(next.stem)) seen.add(next.stem);
+      else if (!isSmall(next.raw)) break;
+      if (seen.size === wanted.size) return true;
+    }
+    return false;
+  });
+}
 
 /** Every one of `stems` is in the message, and some place holds them all within `span` words. */
 function closeTogether(message: Message, stems: readonly string[], span: number): boolean {
@@ -411,6 +486,12 @@ interface Candidate<Found> {
   short: string | null;
   /** Words of the description that say something and are not in the name. */
   described: string[];
+  /** Task verbs from the description, used only beside a name in a marked chat. */
+  actions: string[];
+  /** Words that can identify the object of an opening action in a plain chat. */
+  objects: string[];
+  /** Early uncommon description words that can identify a task without a name. */
+  clustered: string[];
   /** Pairs of words that stand together in the description. */
   pairs: string[];
   /** Words the description puts in quotes, as stems. */
@@ -419,7 +500,7 @@ interface Candidate<Found> {
 
 const QUOTED = /(?<![\p{L}\p{N}])['"‘“]([^'"‘’“”\n]{1,80})['"’”](?![\p{L}\p{N}])/gu;
 
-function prepare<Found extends PickableFoundWorkflow>(workflow: Found): Candidate<Found> {
+function prepare<Found extends PickableFoundWorkflow>(workflow: Found, marked: boolean): Candidate<Found> {
   const name = tokenize(workflow.name);
   const stems = name.map((token) => token.stem);
   const counted = name.slice(0, LIMITS.nameWords).filter((token) => !isSmall(token.raw));
@@ -432,7 +513,7 @@ function prepare<Found extends PickableFoundWorkflow>(workflow: Found): Candidat
   // A short name may be one of the two words: "db migration".
   const pairs = unique(pairsOf(
     tokenize(cutToWords(workflow.description, LIMITS.phraseChars)),
-    (token) => token.raw === short || (token.raw.length >= 3 && !isSmall(token.raw)),
+    (token) => token.raw === short || ((token.raw.length >= 3 || (marked && token.acronym)) && !isSmall(token.raw)),
     true,
   ));
   const triggers: string[][] = [];
@@ -453,6 +534,9 @@ function prepare<Found extends PickableFoundWorkflow>(workflow: Found): Candidat
     evidence: unique(counted.filter(isEvidence).map((token) => token.stem)),
     short,
     described,
+    actions: unique(tokenize(read).filter((token) => REQUEST_VERBS.has(token.raw)).map((token) => token.stem)),
+    objects: unique(tokenize(read).filter((token) => !isSmall(token.raw)).map((token) => token.stem)),
+    clustered: unique(tokenize(cutToWords(read, LIMITS.phraseChars)).filter((token) => isEvidence(token) && !inName.has(token.stem)).map((token) => token.stem)),
     pairs,
     triggers,
   };
@@ -483,22 +567,35 @@ function weigh<Found>(candidate: Candidate<Found>, message: Message): Weight {
 
 /** The message says the workflow's name, or opens with words its description quotes. */
 function strongSign<Found>(candidate: Candidate<Found>, message: Message, weight: Weight, marked: boolean): FoundWorkflowSign | null {
+  const request = marked || plainRequest(message, candidate.stems, candidate.objects);
   const oneWord = candidate.stems.length === 1;
   if (oneWord) {
     // A one-word name counts where an ask begins: "Deslop this". Said in passing it could be any
     // sentence ("the porter was rude"), so there it needs a word from the description beside it.
     const telling = candidate.short === null && candidate.evidence.length === 1;
-    if (telling && beginsWith(message, candidate.stems)) return "name";
+    if (telling && request && beginsWith(message, candidate.stems)) return "name";
     if (telling && marked && !candidate.nameOnly && weight.nameHits.length === 1 && weight.describedHits.length > 0) return "name";
+    if (telling && marked && !candidate.nameOnly) {
+      const at = afterOpener(message.tokens, 0);
+      const action = message.tokens[at];
+      // A common task verb counts only when the workflow itself uses it and its name is nearby.
+      if (action && candidate.actions.includes(action.stem)) {
+        for (let next = at + 1; next < Math.min(message.tokens.length, at + LIMITS.nameWindowWords); next += 1) {
+          if (message.tokens[next]?.brk) break;
+          if (aloneAt(message.tokens, next, candidate.stems)) return "name";
+        }
+      }
+    }
   } else {
     const phrase = weight.named;
     if (marked && !candidate.nameOnly) {
       // The whole name as a phrase counts whatever its words. Apart, one of them must be a telling word.
-      if (phrase) return "name";
-      if (candidate.counted.length >= 2 && candidate.evidence.length > 0 && closeTogether(message, candidate.counted, LIMITS.nameWindowWords)) {
+      if (phrase) {
+        if (standsAlone(message, candidate.stems)) return "name";
+      } else if (candidate.counted.length >= 2 && candidate.evidence.length > 0 && linkedName(message, candidate.counted)) {
         return "name";
       }
-    } else if (phrase && candidate.evidence.length > 0 && (marked || (!message.question && standsAlone(message, candidate.stems)))) {
+    } else if (request && phrase && candidate.evidence.length > 0 && (marked || (!message.question && standsAlone(message, candidate.stems)))) {
       // With nothing untrusted in the chat yet, the name must be said for itself and not in a question about it.
       return "name";
     }
@@ -511,7 +608,7 @@ function strongSign<Found>(candidate: Candidate<Found>, message: Message, weight
       // In the middle of a sentence it needs one more word of the workflow's beside it.
       const others = [...weight.nameHits, ...weight.describedHits].filter((hit) => !trigger.includes(hit));
       if (others.length > 0 && hasRun(message, trigger)) return "trigger";
-    } else if (trigger.some((word) => candidate.stems.includes(word)) && beginsWith(message, trigger)) {
+    } else if (trigger.some((word) => candidate.stems.includes(word)) && beginsWith(message, trigger) && plainRequest(message, trigger, candidate.objects)) {
       // With nothing untrusted in the chat yet, a trigger must also hold a word of the name.
       return "trigger";
     }
@@ -534,6 +631,21 @@ function addsUp(message: Message, weight: Weight): boolean {
       (mark.name ? names : others).add(mark.word);
     }
     if (names.size > 0 && names.size + Math.min(LIMITS.descriptionPoints, others.size) >= 3) return true;
+  }
+  return false;
+}
+
+/** An opening request plus three different words from the first 200 description characters, within 30 words, can identify a task. */
+function descriptionCluster<Found>(candidate: Candidate<Found>, message: Message): boolean {
+  if (!REQUEST_VERBS.has(rawAt(message.tokens, afterOpener(message.tokens, 0)))) return false;
+  const hits = new Set(candidate.clustered);
+  for (let start = 0; start < message.tokens.length; start += 1) {
+    if (!hits.has(message.tokens[start]?.stem ?? "")) continue;
+    const seen = new Set<string>();
+    for (const token of message.tokens.slice(start, start + LIMITS.countWindowWords)) {
+      if (hits.has(token.stem)) seen.add(token.stem);
+      if (seen.size >= 3) return true;
+    }
   }
   return false;
 }
@@ -596,22 +708,38 @@ interface Named<Found> {
   held?: HeldBackWorkflow<Found>;
 }
 
+/** The last paragraph of a marked chat's message when a blank line sets it apart: people paste first and ask after. */
+function closingParagraph(text: string): string | null {
+  const paragraphs = cutToWords(text.trimStart(), LIMITS.markedChars).trimEnd().split(/\r?\n[ \t]*\r?\n/);
+  return paragraphs.length > 1 ? paragraphs[paragraphs.length - 1] ?? null : null;
+}
+
 /** Picks the workflow a message asks for, if any. At most one, and never one together with a reason. */
 export function pickWorkflow<Saved extends PickableSavedWorkflow, Found extends PickableFoundWorkflow>(
   input: PickWorkflowInput<Saved, Found>,
 ): PickWorkflowResult<Saved, Found> {
   const message = readMessage(input.text, input.marked);
-  if (message.tokens.length === 0) return { pick: null, notUsed: null };
 
   // The person's own workflows come first. One named in the message beats every found one.
-  const own = pickSaved(input.saved, message);
+  // Their name counts in the instruction and in the paragraph that closes a paste, never inside it.
+  let own = pickSaved(input.saved, message);
+  if (own === null && input.marked && input.saved.length > 0) {
+    // After a paste, a line of the closing paragraph counts when it opens with a request.
+    for (const line of (closingParagraph(input.text) ?? "").split(/\r?\n/)) {
+      const closing = readMessage(line, true, false);
+      if (!REQUEST_VERBS.has(rawAt(closing.tokens, afterOpener(closing.tokens, 0)))) continue;
+      own = pickSaved(input.saved, closing);
+      if (own !== null) break;
+    }
+  }
   if (own === "tie") return { pick: null, notUsed: null };
   if (own) return { pick: { kind: "saved", workflow: own, sign: "saved_name" }, notUsed: null };
+  if (message.tokens.length === 0) return { pick: null, notUsed: null };
 
   // A found workflow with a saved one's name is left out, so it cannot be taken for the person's own.
   const savedNames = new Set(input.saved.map((workflow) => tokenize(workflow.name).map((token) => token.stem).join(" ")));
   const nameKey = (workflow: Found): string => tokenize(workflow.name).map((token) => token.stem).join(" ");
-  const candidates = input.found.filter((workflow) => !savedNames.has(nameKey(workflow))).map(prepare);
+  const candidates = input.found.filter((workflow) => !savedNames.has(nameKey(workflow))).map((workflow) => prepare(workflow, input.marked));
   const held = (input.held ?? []).filter((entry) => !savedNames.has(nameKey(entry.workflow)));
 
   // Asked for outright: "/name", "$name", or the name next to the word workflow or skill.
@@ -643,6 +771,20 @@ export function pickWorkflow<Saved extends PickableSavedWorkflow, Found extends 
   const outright = answer(slash ? byExact.get(slash[1] ?? "") : null, "slash") ?? answer(askedByName(message, byWords, longest), "asked");
   if (outright) return outright;
 
+  // After a paste, only an explicit command in a separate closing paragraph may attach.
+  if (input.marked) {
+    const closingLines = closingParagraph(input.text);
+    if (closingLines !== null) {
+      for (const line of closingLines.split(/\r?\n/)) {
+        const closing = readMessage(line, true);
+        const command = /^[/$]([a-z0-9]+(?:-[a-z0-9]+)*)(?=$|\s|[.,:;!?](?:\s|$))/.exec(closing.text);
+        const named = rawAt(closing.tokens, afterOpener(closing.tokens, 0)) === "use" ? askedByName(closing, byWords, longest) : null;
+        const ending = answer(command ? byExact.get(command[1] ?? "") : null, "slash") ?? answer(named, "asked");
+        if (ending) return ending;
+      }
+    }
+  }
+
   // Named in the message, or its trigger opens it. These come before any counting of words.
   const weighed = candidates.map((candidate) => ({ candidate, weight: weigh(candidate, message) }));
   const strong: Scored<Found>[] = [];
@@ -660,7 +802,7 @@ export function pickWorkflow<Saved extends PickableSavedWorkflow, Found extends 
     for (const { candidate, weight } of weighed) {
       if (candidate.nameOnly) continue;
       if (weight.phrase) loose.push({ candidate, sign: "phrase", points: weight.points });
-      else if (addsUp(message, weight)) loose.push({ candidate, sign: "count", points: weight.points });
+      else if (addsUp(message, weight) || descriptionCluster(candidate, message)) loose.push({ candidate, sign: "count", points: weight.points });
     }
     chosen = leader(loose);
   }
