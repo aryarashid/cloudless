@@ -297,6 +297,7 @@ function keyWords(text: string): Set<string> {
  * for outright, oldest first: they go first, the newest before the older ones, so a tool asked for
  * now gets room even when the earlier ones filled it. `namedBudgetTokens` is a larger budget that
  * only those tools may use. `taken` is every tool name already in the turn.
+ * A name in `given` is kept as it is, so a tool has one name for the whole turn.
  */
 export function chooseConnectionTools(input: {
   connectionName: string;
@@ -305,12 +306,18 @@ export function chooseConnectionTools(input: {
   budgetTokens: number;
   namedBudgetTokens?: number;
   taken: ReadonlySet<string>;
+  /** The chat names this connection's tools already have in the turn, by the tool's own name. They may stand in `taken`. */
+  given?: ReadonlyMap<string, string>;
   wanted?: readonly string[];
 }): ConnectionToolChoice {
   const taken = new Set(input.taken);
+  const keptHere = new Set<string>();
   // Names are given in the order the connection lists its tools, so they do not depend on the message.
   const named = input.tools.map((tool, index) => {
-    const name = connectionToolName(input.connectionName, tool.name, taken);
+    const kept = input.given?.get(tool.name);
+    // A name kept from before stands in `taken` already. Two tools of one name cannot share it.
+    const name = kept !== undefined && !keptHere.has(kept) ? kept : connectionToolName(input.connectionName, tool.name, taken);
+    if (name === kept) keptHere.add(name);
     taken.add(name);
     return { tool, name, index };
   });

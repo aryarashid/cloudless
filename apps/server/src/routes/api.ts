@@ -3372,10 +3372,16 @@ export function createApiServer({
       const found = connectionsAvailable && connectionStore ? await connectionStore.fresh() : [];
       const connection = found.find((item) => item.id === connectionId);
       if (!connection) throw new HttpError(404, "This connection was not found.");
-      db.removeConnectionGrant(connection.configHash);
-      connectionGrantRevisions.set(connection.configHash, (connectionGrantRevisions.get(connection.configHash) ?? 0) + 1);
-      // Its program is stopped whichever launch line it was started from: the entry may have changed since.
-      await connectionManager?.stopConfig(connection.configHash);
+      // The entry may have changed since a chat turned it on, or since Settings showed it. So the
+      // yes is taken back for every launch line it was listed with, and its program is stopped
+      // whichever of them it was started from.
+      const hashes = new Set([connection.configHash, ...(connectionStore?.hashesOf(connection.id) ?? [])]);
+      for (const hash of hashes) {
+        if (!hash) continue;
+        db.removeConnectionGrant(hash);
+        connectionGrantRevisions.set(hash, (connectionGrantRevisions.get(hash) ?? 0) + 1);
+        await connectionManager?.stopConfig(hash);
+      }
       await connectionManager?.stopConnection(connection.id);
       return json(res, await connectionList());
     }

@@ -99,6 +99,12 @@ export class ConnectionTurn implements ConnectionToolHost {
    * in Settings raises the revision, so it takes this yes back as well as the stored one.
    */
   private readonly allowedThisTurn = new Map<string, number>();
+  /**
+   * Every chat name a connection's tool was given in this turn, by connection id and the tool's
+   * own name. A name is never given to another tool, also after its tool left the turn, so a call
+   * under an old name is refused and never reaches a different connection.
+   */
+  private readonly givenNames = new Map<string, Map<string, string>>();
 
   constructor(private readonly options: ConnectionTurnOptions) {}
 
@@ -348,23 +354,25 @@ export class ConnectionTurn implements ConnectionToolHost {
     const others = [...this.inUse.values()].filter((other) => other !== entry && other.connection.id !== entry.connection.id);
     let held = 0;
     let fixed = 0;
-    const taken = new Set<string>();
     for (const other of others) {
       for (const tool of other.chosen) {
         held += tool.cost;
         if (this.stays(other, tool)) fixed += tool.cost;
-        taken.add(tool.name);
       }
     }
+    const given = this.givenNames.get(entry.connection.id) ?? new Map<string, string>();
+    this.givenNames.set(entry.connection.id, given);
+    const taken = new Set([...this.givenNames.values()].flatMap((names) => [...names.values()]));
     const share = Math.floor(budget / (others.length + 1));
     const choice = chooseConnectionTools({
       connectionName: entry.connection.name, tools: entry.tools, message: this.options.message,
-      budgetTokens: Math.min(budget - fixed, Math.max(budget - held, share)), namedBudgetTokens: budget - fixed, taken,
+      budgetTokens: Math.min(budget - fixed, Math.max(budget - held, share)), namedBudgetTokens: budget - fixed, taken, given,
       // What the model has used stays ahead of what only fits the message, and behind what it names.
       wanted: [...[...entry.called].filter((name) => !entry.wanted.includes(name)), ...entry.wanted],
     });
     entry.chosen = choice.chosen;
     entry.leftOut = choice.leftOut;
+    for (const tool of choice.chosen) given.set(tool.tool.name, tool.name);
 
     let over = held + choice.chosen.reduce((sum, tool) => sum + tool.cost, 0) - budget;
     const putAway: string[] = [];

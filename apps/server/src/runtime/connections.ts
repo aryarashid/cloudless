@@ -76,14 +76,43 @@ async function readSmallFile(path: string, maxBytes: number): Promise<string | n
  *
  * Reading a list starts nothing. A connection's program runs only after the person allowed it.
  */
+/** How many launch lines are remembered for one connection, and for how many connections. */
+const LISTED_HASHES = 16;
+const LISTED_CONNECTIONS = 1_024;
+
 export class ConnectionStore {
   /** How many times the lists were read. */
   readonly stats = { checks: 0 };
   private list: FoundConnection[] = [];
   private checkedAt: number | null = null;
   private running: Promise<void> | null = null;
+  /** Every launch line each connection was listed with since the app started, as hashes. */
+  private readonly listedAs = new Map<string, Set<string>>();
 
   constructor(private readonly options: ConnectionStoreOptions) {}
+
+  /**
+   * The hashes of every launch line this connection was listed with since the app started. An
+   * entry can be edited while a chat still runs the line from before, or while Settings still
+   * shows it, so forgetting a connection forgets all of these.
+   */
+  hashesOf(connectionId: string): string[] {
+    return [...this.listedAs.get(connectionId) ?? []];
+  }
+
+  private remember(found: readonly FoundConnection[]): void {
+    for (const connection of found) {
+      if (!connection.configHash) continue;
+      const hashes = this.listedAs.get(connection.id) ?? new Set<string>();
+      // Put last again, so the oldest is the one dropped when there are too many.
+      this.listedAs.delete(connection.id);
+      hashes.delete(connection.configHash);
+      hashes.add(connection.configHash);
+      while (hashes.size > LISTED_HASHES) hashes.delete(hashes.values().next().value!);
+      this.listedAs.set(connection.id, hashes);
+    }
+    while (this.listedAs.size > LISTED_CONNECTIONS) this.listedAs.delete(this.listedAs.keys().next().value!);
+  }
 
   /** Starts the first read in the background and returns at once. */
   start(): void {
@@ -142,7 +171,10 @@ export class ConnectionStore {
       const found = await Promise.race([this.read().catch(() => null), late]);
       clearTimeout(timer);
       // Switched off while it ran, or it ran out of time: keep what `on` left.
-      if (found && this.checkedAt !== null) this.list = found;
+      if (found && this.checkedAt !== null) {
+        this.list = found;
+        this.remember(found);
+      }
     })().finally(() => {
       if (this.running === work) this.running = null;
     });

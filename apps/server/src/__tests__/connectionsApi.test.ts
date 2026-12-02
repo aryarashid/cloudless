@@ -896,6 +896,34 @@ describe("a yes taken back while a turn runs", () => {
     expect(asked.map((card) => card.toolName)).toEqual([USE_CONNECTION_TOOL, NOTE_TOOL]);
   });
 
+  it("asks again when the entry was edited before it was forgotten, since the chat still runs the line from before", async () => {
+    const logFile = join(dataDir, "calls.log");
+    await putCursorConfig({ notes: fake("--log-file", logFile) });
+    let forgotten: ConnectionsResponse | undefined;
+    await startApi(script([[
+      () => callTool(USE_CONNECTION_TOOL, { name: "notes" }),
+      async () => {
+        const [row] = await rows();
+        // Another app rewrites the entry. Settings still shows the row from before, and Forget is pressed on it.
+        await putCursorConfig({ notes: fake("--log-file", logFile, "--tools", "3") });
+        forgotten = await json<ConnectionsResponse>(`/api/connections/${row!.id}/grant`, "DELETE");
+        return callTool(NOTE_TOOL, { text: "buy milk" });
+      },
+      (_options, emit) => say(emit, "Not saved."),
+    ]]));
+    const chat = await newChat();
+    const asked: string[] = [];
+    const events = await turn(chat, "Write down milk.", {}, async (event) => {
+      if (event.type !== "approval_required") return;
+      asked.push(event.approval.toolName);
+      await json(`/api/conversations/${chat}/approvals/${event.approval.id}`, "POST", { decision: asked.length === 1 ? "allow" : "deny" });
+    });
+    expect(forgotten?.connections[0]?.state).toBe("ask");
+    expect(asked).toEqual([USE_CONNECTION_TOOL, NOTE_TOOL]);
+    expect(results(events).map((result) => [result.name, result.ok])).toEqual([[USE_CONNECTION_TOOL, true], [NOTE_TOOL, false]]);
+    expect((await received(logFile)).filter((message) => message.method === "tools/call")).toEqual([]);
+  });
+
   it("does not run the call when the person then says no", async () => {
     const logFile = join(dataDir, "calls.log");
     await putCursorConfig({ notes: fake("--log-file", logFile) });

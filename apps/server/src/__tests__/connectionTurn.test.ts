@@ -125,6 +125,36 @@ describe("several connections in one turn of a small model", () => {
     expect((await made.call(gone, {})).ok).toBe(true);
   });
 
+  it("gives a tool one name for the whole turn, and never hands that name to another connection", async () => {
+    // Both names come out the same in a tool's name, so the second connection's tools get a suffix.
+    const { turn: made, use, calls } = turn(["team.notes", "team_notes"]);
+    const owners = new Map<string, string>();
+    const check = () => {
+      for (const name of made.toolNames()) {
+        const owner = made.describe({ id: "call", name, arguments: "{}" })!.label;
+        expect(owners.get(name) ?? owner).toBe(owner);
+        owners.set(name, owner);
+      }
+    };
+    await use("team.notes");
+    check();
+    const first = made.toolNames();
+    expect(first).toContain("mcp_team_notes__tool_0");
+    // Each step here moves tools in and out of the turn.
+    for (const [name, tool] of [["team_notes"], ["team_notes"], ["team.notes"], ["team_notes", "tool_0"], ["team_notes"], ["team.notes", "tool_30"], ["team_notes"]] as const) {
+      await use(name, tool);
+      check();
+    }
+    expect(new Set(owners.values())).toEqual(new Set(["Using team.notes", "Using team_notes"]));
+    // A name the first connection gave reaches the first connection, or nothing.
+    for (const name of first) {
+      const outcome = await made.call(name, {});
+      if (outcome.ok) expect(calls.at(-1)).toBe(`team.notes.${name.replace("mcp_team_notes__", "")}`);
+      else expect(outcome.content).toContain(USE_CONNECTION_TOOL);
+    }
+    expect(calls.every((call) => call.startsWith("team.notes."))).toBe(true);
+  });
+
   it("settles: asking for each connection again moves nothing more", async () => {
     const { use, of } = turn(["alpha", "beta"]);
     await use("alpha");
