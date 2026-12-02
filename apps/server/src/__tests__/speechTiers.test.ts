@@ -246,6 +246,26 @@ describe("bigger model behind a download", () => {
     expect(calls(BIG)).toBe(0);
   });
 
+  it("starts no bigger download while background downloads are paused, and starts it after a resume", async () => {
+    const { paths, whisperBin, modelDir } = await setup();
+    await writeFile(path.join(modelDir, FLOOR.fileName), FLOOR_BYTES);
+    const { release, calls } = serveModels();
+    const runtime = new SpeechRuntime(paths, MAC, { whisperBin, uvBin: null, catalog: [FLOOR, BIG] });
+    let paused = true;
+    runtime.setDownloadsPaused(() => paused);
+
+    expect((await runtime.transcribeWav(wav(3_200))).model).toBe("floor");
+    expect(await runtime.getStatus()).toMatchObject({ upgrading: false, model: { id: "floor" } });
+    expect(calls(BIG)).toBe(0);
+
+    paused = false;
+    expect((await runtime.transcribeWav(wav(3_200))).model).toBe("floor");
+    await until(async () => calls(BIG) === 1);
+    release();
+    await until(async () => (await onDisk(modelDir)).includes(BIG.fileName));
+    expect((await runtime.transcribeWav(wav(3_200))).model).toBe("big");
+  });
+
   it("downloads the floor model first when nothing is on disk, then starts the bigger one", async () => {
     const { paths, whisperBin, modelDir } = await setup();
     const { release, calls } = serveModels();

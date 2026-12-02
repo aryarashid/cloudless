@@ -295,6 +295,8 @@ export class SpeechRuntime implements ISpeechRuntime {
   private venvInstallPromise: Promise<string> | null = null;
   private transcribeChain: Promise<unknown> = Promise.resolve();
   private readonly catalog: readonly WhisperModelDefinition[];
+  /** True while the user has paused background downloads in Cloudless. */
+  private downloadsPaused: () => boolean = () => false;
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -310,6 +312,11 @@ export class SpeechRuntime implements ISpeechRuntime {
     } = {},
   ) {
     this.catalog = options.catalog && options.catalog.length > 0 ? options.catalog : WHISPER_MODEL_CATALOG;
+  }
+
+  /** Lets the app's pause of background downloads hold back a bigger speech model too. */
+  setDownloadsPaused(paused: () => boolean): void {
+    this.downloadsPaused = paused;
   }
 
   private get floorModel(): WhisperModelDefinition {
@@ -491,6 +498,8 @@ export class SpeechRuntime implements ISpeechRuntime {
   /** Starts a bigger model's download without waiting on it. A failure waits a while before the next try. */
   private startBackgroundDownload(model: WhisperModelDefinition): void {
     if (this.options.allowAutoDownload === false || this.modelDownloads.has(model.id)) return;
+    // Paused downloads hold the upgrade back. The next dictation after a resume starts it.
+    if (this.downloadsPaused()) return;
     const failedAt = this.upgradeFailedAt.get(model.id);
     if (failedAt !== undefined && Date.now() - failedAt < UPGRADE_RETRY_MS) return;
     this.downloadOnce(model, true).then(
