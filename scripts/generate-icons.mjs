@@ -11,10 +11,14 @@ const iconPng = path.join(outDir, "icon.png");
 const iconIcns = path.join(outDir, "icon.icns");
 
 // One palette feeds the SVG masters and Android vector drawables.
-const skyStops = [[0, "#101736"], [0.4, "#24407F"], [0.7, "#5B5A9A"], [0.92, "#F2A65A"], [1, "#F7C987"]];
-const smallSkyStops = [[0.45, "#101736"], [1, "#F2A65A"]];
-const sunStops = [[0, "#F2CA7A"], [1, "#E0A03E"]];
-const groundStops = [[0, "#0E1014"], [1, "#15171C"]];
+// Night, then violet and rose before the orange: without the rose stop the middle of the sky goes grey.
+const skyStops = [[0, "#0E1533"], [0.36, "#213A7C"], [0.62, "#5A4F97"], [0.8, "#B4627F"], [0.93, "#EE9150"], [1, "#F3B066"]];
+// Small sizes end on a deeper orange, so the chalk rule keeps its edge against the sky.
+const smallSkyStops = [[0.4, "#101736"], [0.8, "#7C5290"], [1, "#E5843F"]];
+// Nearly flat, like the sun of the mark and the word-mark.
+const sunStops = [[0, "#F2CA7A"], [1, "#EEC06A"]];
+// Twilight slate, a little lit at the horizon, in place of a black cliff under the orange.
+const groundStops = [[0, "#1D1A28"], [1, "#101116"]];
 const svgStops = (stops) => stops.map(([offset, color]) => `<stop offset="${offset}" stop-color="${color}"/>`).join("");
 
 function skyDefs(top, horizon, bottom, compact = false) {

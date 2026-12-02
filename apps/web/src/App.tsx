@@ -133,8 +133,8 @@ function ConnectingView() {
       {/* One sun on this screen: the o of the name, which comes up as the app starts. */}
       <CloudlessWordmark className="relative" height={44} rise />
       <div className="relative flex flex-col items-center gap-2 text-center">
-        <p className="flex items-center gap-2 text-muted-foreground text-sm" role="status">
-          <Spinner size="sm" />
+        {/* The sun in the name is the sign of work here, so there is no spinner beside it. */}
+        <p className="text-muted-foreground text-sm" role="status">
           Starting Cloudless
         </p>
         {/* Always laid out, so nothing jumps when it appears. Hidden from screen readers until it

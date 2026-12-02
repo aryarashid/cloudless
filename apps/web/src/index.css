@@ -947,11 +947,48 @@ body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
   animation: sunrise-halo var(--duration-sunrise-wait) ease-in-out infinite;
 }
 /* The launch word-mark: the letters appear, then the sun comes up into the o. */
-.wordmark-rise .wordmark-letters { animation: fade-in 500ms var(--ease-sunrise) 120ms both; }
-.wordmark-rise .wordmark-sun { animation: wordmark-sun var(--duration-sunrise) var(--ease-sunrise) 200ms both; }
+.wordmark-rise .wordmark-letters { animation: fade-in 160ms ease-out both; }
+.wordmark-rise .wordmark-sun {
+  animation:
+    wordmark-sun 950ms var(--ease-sunrise) 80ms both,
+    wordmark-breathe var(--duration-sunrise-wait) ease-in-out 1200ms infinite;
+}
 @keyframes wordmark-sun {
-  from { transform: translateY(520px); }
+  from { transform: translateY(500px); }
   to { transform: translateY(0); }
+}
+/* After the rise the sun breathes while the app is still starting. */
+@keyframes wordmark-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.62; }
+}
+/* A clear morning sky at the top of an empty chat. It goes once the chat has a message. */
+.sky-wash {
+  position: absolute;
+  inset: 0 0 auto;
+  height: min(28rem, 64%);
+  pointer-events: none;
+  /* Clear Sky Steel in both themes: the daylight accent is too deep to read as sky when it is this faint. */
+  background: linear-gradient(to bottom, rgb(94 156 240 / 0.17), rgb(94 156 240 / 0.05) 55%, transparent);
+  animation: fade-in 900ms var(--ease-sunrise) both;
+}
+.dark .sky-wash { background: linear-gradient(to bottom, rgb(94 156 240 / 0.11), rgb(94 156 240 / 0.03) 55%, transparent); }
+/* Warm light around the sun of the empty chat's mark. */
+.sun-glow {
+  position: absolute;
+  width: 22rem;
+  height: 22rem;
+  left: -8.5rem;
+  top: -9rem;
+  /* Behind the heading and the list. The wrapper is its own stacking context. */
+  z-index: -1;
+  pointer-events: none;
+  /* Brass over the blue wash turns grey on a light page, so the light theme uses a pale warm light instead. */
+  background: radial-gradient(closest-side, rgb(255 236 204 / 0.8), rgb(255 236 204 / 0.3) 55%, transparent);
+  animation: fade-in var(--duration-sunrise) var(--ease-sunrise) 400ms both;
+}
+.dark .sun-glow {
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--highlight) 13%, transparent), transparent);
 }
 @keyframes sunrise-horizon {
   0% { transform: scaleX(0); }
@@ -975,10 +1012,12 @@ body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
   .sunrise-mark .sunrise-disc,
   .sunrise-mark .sunrise-halo,
   .wordmark-rise .wordmark-letters,
-  .wordmark-rise .wordmark-sun {
+  .wordmark-rise .wordmark-sun,
+  .sky-wash,
+  .sun-glow {
     animation: none !important;
     transform: none !important;
   }
-  .wordmark-rise .wordmark-letters { opacity: 1; }
+  .wordmark-rise .wordmark-letters, .sky-wash, .sun-glow { opacity: 1; }
   .sunrise-mark .sunrise-halo { opacity: 0; }
 }

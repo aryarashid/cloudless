@@ -19,7 +19,7 @@ it("names the outlined word-mark and reserves its requested height", () => {
   expect(html).toContain('aria-label="Cloudless"');
   expect(html).toContain('height="20"');
   expect(html).toContain('<title>Cloudless home</title>');
-  expect(html).toContain('viewBox="38 -780 4203 794"');
+  expect(html).toContain('viewBox="56 -780 4167 794"');
   expect(html).toContain('fill="currentColor"');
   expect(html).toContain('fill="var(--highlight)"');
   expect(html.match(/<path /g)).toHaveLength(1);
@@ -32,13 +32,15 @@ it("uses the glyph below 14 pixels, and outlines at 14 pixels", () => {
   expect(small).toContain('aria-label="Cloudless"');
   expect(small).not.toContain('<span');
   const minimum = renderToStaticMarkup(createElement(CloudlessWordmark, { height: 14 }));
-  expect(minimum).toContain('viewBox="38 -780 4203 794"');
+  expect(minimum).toContain('viewBox="56 -780 4167 794"');
 });
 
 it("raises the sun into the o on the launch word-mark, behind the baseline", () => {
   const html = renderToStaticMarkup(createElement(CloudlessWordmark, { height: 40, rise: true }));
   expect(html).toContain("wordmark-rise");
-  expect(html).toMatch(/<clipPath id="[^"]+"><rect x="38" y="-780" width="4203" height="790"/);
+  // The clip ends at the foot of the sun, two units above the baseline.
+  expect(html).toMatch(/<clipPath id="[^"]+"><rect x="56" y="-780" width="4167" height="778"/);
+  expect(html).toContain('cy="-230" r="228"');
   expect(html).toMatch(/<g clip-path="url\(#[^)]+\)"><circle class="wordmark-sun"/);
   expect(html).toContain('class="wordmark-letters"');
   // The plain word-mark has no clip and no motion classes.
@@ -51,7 +53,7 @@ it("draws the tile as the app icon: a dawn sky over dark ground", async () => {
   const { CloudlessMark } = await import("../CloudlessMark");
   const html = renderToStaticMarkup(createElement(CloudlessMark, { variant: "tile", size: 64, title: "Cloudless" }));
   expect(html).toContain('stop-color="#101736"');
-  expect(html).toContain('stop-color="#F2A65A"');
+  expect(html).toContain('stop-color="#E5843F"');
   expect(html).toContain('fill="#F2CA7A"');
   expect(html).not.toContain('fill="#16181C"');
   const glyph = renderToStaticMarkup(createElement(CloudlessMark, { size: 32 }));

@@ -57,13 +57,13 @@ interface Starter {
 export const STARTERS: readonly Starter[] = [
   {
     label: "Chart quarterly output",
-    detail: "Line chart with supplied Q1–Q4 figures",
+    detail: "A line chart from a year of numbers",
     prompt:
       "Plot these quarterly figures as a line chart with a short title and a one-line takeaway: Solar (GW added): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW added): Q1 24, Q2 29, Q3 31, Q4 38.",
   },
   {
     label: "Build a focus timer",
-    detail: "One HTML file you can try right here",
+    detail: "A small app you can try right here",
     prompt:
       "Build a focus timer app in a single HTML file: a 25 minute countdown with start, pause and reset, a progress ring, and a short break mode. Keep it clean and keyboard friendly.",
   },
@@ -75,7 +75,7 @@ export const STARTERS: readonly Starter[] = [
   },
   {
     label: "Illustrate a coastal lighthouse",
-    detail: "Drawn locally as an SVG vector scene",
+    detail: "A drawing made on this computer",
     // Without an image studio the same idea is drawn as an illustration instead.
     prompt:
       "Draw an SVG illustration of a sunlit coastal lighthouse on a cliff at golden hour, with a calm sea and a clear sky.",
@@ -104,8 +104,9 @@ export function EmptyState({
   void installedCount;
   return (
     <div className="relative mx-auto flex w-full max-w-[38rem] flex-1 flex-col justify-center px-6 py-10 narrow:px-4">
-      <div className="flex w-full flex-col">
-        <SunriseMark className="mb-6" mode="rise" size={96} />
+      <div className="relative isolate flex w-full flex-col">
+        <div aria-hidden="true" className="sun-glow" />
+        <SunriseMark className="relative mb-6" mode="rise" size={96} />
         <h1 className="text-display text-[1.375rem] text-foreground leading-[1.2]">
           New conversation
         </h1>
@@ -123,7 +124,7 @@ export function EmptyState({
             return (
               <li className="min-w-0" key={starter.label}>
                 <button
-                  className="group/row flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 rounded-[5px] px-2 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
+                  className="group/row flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 rounded-[5px] narrow:flex-col narrow:flex-nowrap px-2 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
                   disabled={disabled}
                   onClick={() => {
                     if (starter.image && imageReady) onPick(starter.image.prompt, { mode: "image" });
@@ -522,6 +523,7 @@ export function ChatView({
     <div className="relative flex min-h-0 flex-1 flex-col">
       <DropOverlay visible={dragging} visionAvailable={visionAvailable} />
       <div className="relative min-h-0 flex-1">
+        {empty && <div aria-hidden="true" className="sky-wash" />}
         <div
           className="scroll-quiet scrollbar-gutter-stable relative h-full overflow-y-auto [overflow-anchor:none]"
           onScroll={onScroll}

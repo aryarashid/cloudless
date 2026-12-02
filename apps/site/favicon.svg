@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">
-  <defs><linearGradient id="sky" x1="0" y1="1" x2="0" y2="22.5" gradientUnits="userSpaceOnUse"><stop offset="0.45" stop-color="#101736"/><stop offset="1" stop-color="#F2A65A"/></linearGradient>
-    <linearGradient id="ground" x1="0" y1="22.5" x2="0" y2="31" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0E1014"/><stop offset="1" stop-color="#15171C"/></linearGradient>
-    <radialGradient id="sun" cx="0.42" cy="0.38" r="0.65"><stop offset="0" stop-color="#F2CA7A"/><stop offset="1" stop-color="#E0A03E"/></radialGradient>
+  <defs><linearGradient id="sky" x1="0" y1="1" x2="0" y2="22.5" gradientUnits="userSpaceOnUse"><stop offset="0.4" stop-color="#101736"/><stop offset="0.8" stop-color="#7C5290"/><stop offset="1" stop-color="#E5843F"/></linearGradient>
+    <linearGradient id="ground" x1="0" y1="22.5" x2="0" y2="31" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#1D1A28"/><stop offset="1" stop-color="#101116"/></linearGradient>
+    <radialGradient id="sun" cx="0.42" cy="0.38" r="0.65"><stop offset="0" stop-color="#F2CA7A"/><stop offset="1" stop-color="#EEC06A"/></radialGradient>
     <radialGradient id="halo"><stop offset="0.4" stop-color="#F2CA7A" stop-opacity="0.22"/><stop offset="1" stop-color="#F2CA7A" stop-opacity="0"/></radialGradient>
     <clipPath id="tile"><rect x="1" y="1" width="30" height="30" rx="7"/></clipPath>
   </defs>

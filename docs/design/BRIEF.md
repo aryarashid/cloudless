@@ -42,7 +42,8 @@ The drawn Cloudless word-mark uses Jost Medium outlines (SIL Open Font License 1
 
 ## Motion
 - **Sunrise:** The horizon draws from the centre outwards, then the sun rises from behind it and settles without a bounce. Brand moments use `cubic-bezier(0.22, 1, 0.36, 1)` over 900 to 1600 ms.
-- **Launch:** While the app starts, the word-mark stands alone. Its letters appear, then the sun comes up from under the baseline into the o. One sun on the screen, never the mark and the word-mark together.
+- **Launch:** While the app starts, the word-mark stands alone. Its letters are there at once, and the sun comes up from under the baseline into the o in under a second. If the app is still starting after that, the sun dims and brightens slowly. No spinner beside it, and one sun on the screen: never the mark and the word-mark together.
+- **Empty chat:** A faint wash of Clear Sky at the top of the pane and warm light around the mark's sun. Both go once the chat has a message.
 - **Waiting:** The sun rests on the horizon and breathes from scale 0.94 to 1 with a soft halo, on a 2.4 s cycle.
 - **Placement:** One orchestrated moment per screen. Keep brand motion to connecting, new chat and the wait before a reply starts. Ordinary controls keep 150 to 250 ms ease-out; no fade-and-slide on every block.
 - **Reduced motion:** Show the final state at once, with no movement. Reserve the mark's box and animate only transform and opacity.
