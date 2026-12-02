@@ -153,7 +153,7 @@ async function turn(id, modelId, content, smartModelName) {
   assert.match(response.headers.get("content-type") ?? "", /text\/event-stream/);
   let buffer = "", answer = "", firstMs = null, loadingMs = null, doneMs = null, message, run;
   const helpers = new Map();
-  let delegateCalled = false;
+  const delegateCalls = new Set();
   for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
     buffer += chunk;
     let match;
@@ -170,7 +170,7 @@ async function turn(id, modelId, content, smartModelName) {
         answer += event.delta;
         if (/\S/.test(answer)) firstMs ??= now;
       }
-      if (event.type === "tool_call" && event.name === "delegate_subagent") delegateCalled = true;
+      if (event.type === "tool_call" && event.name === "delegate_subagent") delegateCalls.add(event.id);
       if (event.type === "subagent_update") helpers.set(event.subagent.id, event.subagent);
       if (event.type === "run_finished") run = event.run;
       if (event.type === "approval_required") {
@@ -190,8 +190,8 @@ async function turn(id, modelId, content, smartModelName) {
   return {
     answer: answer.trim(), firstMs, totalMs: doneMs, workflowMs: doneMs,
     loadingGapMs: loadingMs === null ? null : firstMs - loadingMs,
-    tokensPerSecond: message.tokensPerSecond, delegateCalled,
-    helperCount: helpers.size, smartStarted: smartHelpers.length > 0, smartDone: smartHelpers.some(helper => helper.status === "done"),
+    tokensPerSecond: message.tokensPerSecond, delegateCalls: delegateCalls.size,
+    helperCount: helpers.size, smartDone: smartHelpers.some(helper => helper.status === "done"),
     changes: await changedFiles(),
   };
 }
@@ -215,9 +215,11 @@ async function reports(models, catalog) {
   const hardwareCounts = apple && Math.round(memoryGB) === 16;
   const defaults = ["fast", "balanced", "smart"].every(role => catalog.some(model => model.recommendedRole === role && model.status === "installed")) &&
     ["balanced", "smart"].every(role => catalog.find(model => model.recommendedRole === role)?.definition.id === models[role].definition.id);
+  // A delegation sample counts only with one call and one helper, which is the smart seat and finishes.
+  // A second call or a failed helper before a good one is a different workflow.
   const protocolComplete = rows.every(row => row.way === "delegate"
-    ? row.delegateCalled && row.smartDone
-    : !row.delegateCalled && row.helperCount === 0);
+    ? row.delegateCalls === 1 && row.helperCount === 1 && row.smartDone
+    : row.delegateCalls === 0 && row.helperCount === 0);
   const eligible = hardwareCounts && defaults && limit === prompts.length && protocolComplete;
   const identity = `${chipFamily}; ${memoryGB.toFixed(1)} GiB memory. ${eligible ? "This run counts for the ruling after blind judging." : "This run decides nothing."}`;
   const table = ["# Model swap timing", "", identity, "",
@@ -227,7 +229,7 @@ async function reports(models, catalog) {
     "Each prompt starts from the same fixture files. Smart alone starts after activating balanced; then balanced alone, its smart handover, and delegation run in that order. No other warm-up is used.",
     "TTFW is request to first non-whitespace content, including tool narration if present. Total is request to done. Handover workflow time adds the preceding balanced turn. The win rule compares median workflow time. Generation speed is the last reported parent generation rate, not whole-workflow throughput.",
     "Loading gap is the first loading event before content to first content. n/a means no such event was sent; it is not zero. Helper loading is not separately exposed. Medians omit n/a values and show their sample count. No separate load or prefill estimate is made.",
-    "Delegation is requested, never forced. Called records delegate_subagent; started/done require the selected smart-seat model in the stream or run record. Catalog role and recommended seat can differ. Tool arguments are not exposed by the stream, so the requested tier itself cannot be verified. A missing or failed helper is not a successful delegation sample.", "",
+    "Delegation is requested, never forced. Calls counts delegate_subagent calls and helpers counts helpers started; done requires the selected smart-seat model in the stream or run record. A delegation sample follows the protocol only with exactly one call and one helper that finishes. Catalog role and recommended seat can differ. Tool arguments are not exposed by the stream, so the requested tier itself cannot be verified. A missing, failed or repeated helper is not a successful delegation sample.", "",
     "| Way | Samples | Median TTFW ms | Median total ms | Median workflow ms | Median loading gap ms (n) | Median tokens/s |",
     "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
   ];
@@ -235,12 +237,12 @@ async function reports(models, catalog) {
     const group = rows.filter(row => row.way === way);
     table.push(`| ${label} | ${group.length} | ${number(median(group.map(row => row.firstMs)))} | ${number(median(group.map(row => row.totalMs)))} | ${number(median(group.map(row => row.workflowMs)))} | ${number(median(group.map(row => row.loadingGapMs)))} (${group.filter(row => row.loadingGapMs !== null).length}) | ${number(median(group.map(row => row.tokensPerSecond)))} |`);
   }
-  table.push("", "Each cell lists TTFW / total / workflow / loading gap in ms; tokens/s; delegate called / smart started / smart done.", "",
+  table.push("", "Each cell lists TTFW / total / workflow / loading gap in ms; tokens/s; delegate calls / helpers / smart done.", "",
     `| Prompt | ${Object.values(ways).join(" | ")} |`, "| --- | --- | --- | --- | --- |");
   for (let p = 0; p < limit; p++) {
     const cells = Object.keys(ways).map(way => {
       const row = rows.find(item => item.prompt === p && item.way === way);
-      return `${number(row.firstMs)} / ${number(row.totalMs)} / ${number(row.workflowMs)} / ${number(row.loadingGapMs)}; ${number(row.tokensPerSecond)}; ${row.delegateCalled} / ${row.smartStarted} / ${row.smartDone}`;
+      return `${number(row.firstMs)} / ${number(row.totalMs)} / ${number(row.workflowMs)} / ${number(row.loadingGapMs)}; ${number(row.tokensPerSecond)}; ${row.delegateCalls} / ${row.helperCount} / ${row.smartDone}`;
     });
     table.push(`| ${p + 1} | ${cells.join(" | ")} |`);
   }
