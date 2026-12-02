@@ -89,7 +89,11 @@ export interface ModelDefinition {
     | "GLM"
     | "NVIDIA"
     | "Phi"
-    | "Hermes";
+    | "Hermes"
+    | "Poolside"
+    | "MiniCPM"
+    | "Bonsai"
+    | "Mellum";
   role: ModelRole;
   roleLabel: string;
   /** Optional intent specialty: when manually installed, Auto prefers this model for matching turns. */

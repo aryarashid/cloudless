@@ -217,12 +217,12 @@ describe("sdReleaseAssetCandidates", () => {
 /* ------------------------------------------------------------------------ */
 
 describe("MLX_MODEL_MAP", () => {
-  it("has an mlx-community 4-bit build for every catalog model", () => {
-    expect(MODEL_CATALOG).toHaveLength(21);
-    for (const model of MODEL_CATALOG) {
-      expect(getMlxRepoForModel(model.id)).toMatch(/^mlx-community\/.+-(?:4bit|MXFP4-Q4)$/);
+  it("maps only catalog models with a supported MLX build", () => {
+    for (const [id, repo] of Object.entries(MLX_MODEL_MAP)) {
+      expect(MODEL_CATALOG.some((model) => model.id === id), id).toBe(true);
+      expect(repo).toMatch(/^mlx-community\/.+-(?:4bit|MXFP4-Q4)$/);
+      expect(getMlxRepoForModel(id)).toBe(repo);
     }
-    expect(Object.keys(MLX_MODEL_MAP).sort()).toEqual(MODEL_CATALOG.map((m) => m.id).sort());
     expect(getMlxRepoForModel("not-a-model")).toBeNull();
     expect(getMlxRepoForModel("toString")).toBeNull();
   });
@@ -399,6 +399,19 @@ describe("AdaptiveInferenceRouter", () => {
       mlxAvailable: true,
       preference: "auto",
     });
+  });
+
+  it.each(["auto", "mlx"] as const)("keeps a llama-only optional model on llama.cpp with %s selected", async (preference) => {
+    const { llama, mlx, router } = setup(hardware(), preference);
+    const modelId = "minicpm5-2b";
+    const model = MODEL_CATALOG.find((entry) => entry.id === modelId)!;
+    expect(getMlxRepoForModel(modelId)).toBeNull();
+    await router.streamChatCompletion(chatOptions({
+      modelId, modelPath: `/models/${model.hfFile}`, contextLength: model.contextLength,
+    }), () => undefined);
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    expect(mlx.ensureModelLoaded).not.toHaveBeenCalled();
+    expect(mlx.stream).not.toHaveBeenCalled();
   });
 
   it("uses Metal llama-server when MLX is not installed", async () => {

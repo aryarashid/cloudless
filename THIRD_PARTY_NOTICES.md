@@ -25,16 +25,24 @@ the model catalog, and a test keeps the two in step.
 | Inkling 2 Mini | Thinking Machines Lab | Apache 2.0 | https://huggingface.co/thinkingmachines/Inkling-2-Mini |
 | GLM 4.7 Flash | Z.ai (Zhipu) | MIT | https://huggingface.co/zai-org/GLM-4.7-Flash |
 | Nemotron 3.5 Lightning 30B A3B | NVIDIA | OpenMDW 1.1 | https://openmdw.ai/license/1-1/ |
+| Laguna XS 2.1 | Poolside | OpenMDW 1.1 | https://huggingface.co/poolside/Laguna-XS-2.1/blob/main/LICENSE.md |
+| Qwen 3.6 35B A3B | Alibaba Qwen | Apache 2.0 | https://huggingface.co/Qwen/Qwen3.6-35B-A3B |
+| MiniCPM5 2B | OpenBMB | Apache 2.0 | https://huggingface.co/openbmb/MiniCPM5-2B |
+| Ternary Bonsai 2.5 27B | PrismML | Apache 2.0 | https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF |
+| Mellum 2.1 12B A2.5B Thinking | JetBrains | Apache 2.0 | https://huggingface.co/JetBrains/Mellum2.1-12B-A2.5B-Thinking |
+| Nemotron 3.5 Bolt E4B | NVIDIA | OpenMDW 1.1 | https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB |
 
-Cloudless downloads these as GGUF files re-packed by `unsloth` and `bartowski`,
-and as MLX builds from `mlx-community`. A re-pack carries the licence of the
-model it was made from.
+Cloudless downloads GGUF files from the model publishers or re-packed by
+`unsloth` and `bartowski`. Where available, it also uses MLX builds from
+`mlx-community`. A re-pack carries the licence of the model it was made from.
 
 Gemma is a model family from Google.
 
 The OpenMDW licence asks for a copy of its text and the publisher's copyright
 notice to travel with the model. NVIDIA's copy is in
-`licenses/OpenMDW-1.1-NVIDIA-Nemotron.txt`.
+`licenses/OpenMDW-1.1-NVIDIA-Nemotron.txt`. Poolside's copy is in
+`licenses/OpenMDW-1.1-Poolside-Laguna.md`. Poolside also links its
+[Acceptable Use Policy](https://poolside.ai/legal/acceptable-use-policy).
 
 ## Picture models
 
