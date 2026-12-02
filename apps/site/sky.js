@@ -514,11 +514,15 @@ void main() {
     if (event.button !== 0 || state.drag) return;
     suppressClick = false;
     endIntro();
+    const cutShort = !!state.heading;
     state.move = null;
     state.heading = null;
     // The lift is drawn only. Drop it, so the grab point is the sun's real height.
     state.lift = 0;
     if (themeAt(state.sun) !== root.dataset.theme) theme.apply(themeAt(state.sun));
+    // A change the grab cut short was saved when it began. Save the side the sun is on now instead, so a
+    // reload shows what the page shows.
+    if (cutShort) theme.save(root.dataset.theme);
     const bottom = sky.getBoundingClientRect().bottom;
     state.drag = { id: event.pointerId, y0: event.clientY, grab: event.clientY - (bottom - state.sun * sunR), moved: false };
     try { control.setPointerCapture(event.pointerId); } catch { /* the drag still works while over the sun */ }
