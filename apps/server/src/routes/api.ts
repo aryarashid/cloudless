@@ -7,7 +7,7 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from "nod
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import {
-  FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_IN_USE_NOTE, FOUND_WORKFLOW_MESSAGES, FOUND_WORKFLOW_NOT_USED_BECAUSE,
+  FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_IN_USE_NOTE, FOUND_WORKFLOW_MESSAGES, FOUND_WORKFLOW_NOT_USED_BECAUSE, FOUND_WORKFLOW_USED_EARLIER_NOTE,
   FOUND_WORKFLOW_SOURCE_LABELS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS, UNLIMITED_STORAGE_BUDGET_GB, USE_WORKFLOW_STEP,
 } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
@@ -88,6 +88,7 @@ import { buildProjectBrief } from "../runtime/projectBrief.js";
 import { isBareContinuation, routePrompt } from "../runtime/promptRouter.js";
 import { RunRecorder, runHoldsWork } from "../runtime/runRecorder.js";
 import { decideSurfaceState, toolNamesForSurface } from "../runtime/surfaces.js";
+import { WORKFLOW_FOLLOW_UP_MAX_TURNS, isShortFollowUp } from "../runtime/workflowFollowUp.js";
 import { pickWorkflow } from "../runtime/workflowPicker.js";
 import { MAX_SPEECH_WAV_BYTES } from "../runtime/speechRuntime.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
@@ -219,16 +220,19 @@ const maxExtractJsonBytes = Math.ceil(MAX_DOCUMENT_BYTES * 4 / 3) + 64 * 1024;
 const maxImageAttachmentBytes = 2 * 1024 * 1024;
 const maxTotalImageAttachmentBytes = 8 * 1024 * 1024;
 const imageDataUrlPattern = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
-/** A message this short, sent after a workflow was used, is read as a follow-up to it ("make it shorter"), so its steps stay. */
-const WORKFLOW_FOLLOW_UP_MAX_CHARS = 60;
+/** A run in one of these states has work left to do. One the person stopped, or that failed, is over. */
+const UNFINISHED_RUN: ReadonlySet<RunStatus> = new Set<RunStatus>(["running", "paused", "interrupted"]);
 /** Said beside a workflow step whose steps were cut. */
 const WORKFLOW_SHORTENED_NOTE = "Shortened to fit this computer";
+
+/** Why a card stays for another turn: its run has work left, the message asks for it again, or the message is a short follow-up. */
+type WorkflowKeptFor = "unfinished" | "asked" | "follow_up";
 
 /** What a turn does about workflows. Decided in code, from the message, before the prompt is built. */
 type WorkflowChoice =
   | { use: "none" }
   /** The card from an earlier turn stays, with the text it was stored with. */
-  | { use: "kept"; attached: AttachedWorkflow }
+  | { use: "kept"; attached: AttachedWorkflow; why: WorkflowKeptFor }
   | { use: "saved"; workflow: SavedWorkflow }
   | { use: "found"; workflow: FoundWorkflow }
   /** The message asked outright for a workflow that is held back. One step says why. */
@@ -775,7 +779,12 @@ export function createApiServer({
     // A session grant never covers a one-time approval: each one is shown and approved on its own.
     if (!oneTime && sessionApprovals.get(conversationId)?.get(scope)?.has(grantName)) return Promise.resolve("allow_session");
     const command = prompt.command?.trim();
-    const canAlwaysAllow = Boolean(prompt.canAlwaysAllow && !highRisk && command && prompt.workspace);
+    // Read as the card is raised: a found workflow's steps are in this chat's prompt, or were.
+    const foundInUse = db.getAttachedWorkflowState(conversationId).attached?.kind === "found";
+    const foundNote = foundInUse ? FOUND_WORKFLOW_IN_USE_NOTE
+      : db.getConversation(conversationId)?.foundWorkflowUsed ? FOUND_WORKFLOW_USED_EARLIER_NOTE : null;
+    // While a found workflow is in use a command is never allowed for good, and one that was still asks.
+    const canAlwaysAllow = Boolean(prompt.canAlwaysAllow && !highRisk && command && prompt.workspace && !foundInUse);
     // A command the user chose to always allow in this exact folder runs without a card.
     if (canAlwaysAllow && db.hasCommandGrant(prompt.workspace!.key, command!)) return Promise.resolve("allow");
     if (signal.aborted || closing) return Promise.resolve("deny");
@@ -795,8 +804,7 @@ export function createApiServer({
       // The web offers "Allow for this chat" by grant key, so only send one the server will accept.
       ...(!oneTime && prompt.grantKey ? { grantKey: prompt.grantKey } : {}),
       ...(highRisk ? { highRisk: true, ...(prompt.highRiskReason ? { highRiskReason: prompt.highRiskReason } : {}) } : {}),
-      // Read as the card is raised: the line is there only while a found workflow's steps are in this chat's prompt.
-      ...(db.getAttachedWorkflowState(conversationId).attached?.kind === "found" ? { foundWorkflowNote: FOUND_WORKFLOW_IN_USE_NOTE } : {}),
+      ...(foundNote ? { foundWorkflowNote: foundNote } : {}),
     };
     return new Promise<ApprovalDecision>((resolve) => {
       const settle = (decision: ApprovalDecision) => {
@@ -1834,17 +1842,17 @@ export function createApiServer({
       }
       // A workflow the person stopped in this chat is not used here again.
       if (workflowPick && workflowState.removedIds.includes(workflowPick.workflow.id)) workflowPick = null;
-      /** A card stays while the work it started is unfinished, the message asks for it again, or the message is a short follow-up. */
-      const workflowStays = (attached: AttachedWorkflow): boolean => {
+      /**
+       * Why a card stays, or null when it goes: the work it started is unfinished, the message asks
+       * for it again, or the message is a short follow-up and the last few turns were not all that.
+       */
+      const workflowStays = (attached: AttachedWorkflow): WorkflowKeptFor | null => {
         const lastRun = attached.runId ? db.getRun(attached.runId) : undefined;
-        if (lastRun && lastRun.conversationId === id && lastRun.status !== "done") return true;
-        if (promptInput.trim().length <= WORKFLOW_FOLLOW_UP_MAX_CHARS) return true;
-        if (attached.kind === "saved") {
-          const saved = workflows.find((workflow) => workflow.id === attached.workflowId);
-          return Boolean(saved && pickFrom([saved], []).pick);
-        }
-        const found = foundNow.usable.find((workflow) => workflow.id === attached.workflowId);
-        return Boolean(found && pickFrom([], [found]).pick);
+        if (lastRun && lastRun.conversationId === id && UNFINISHED_RUN.has(lastRun.status)) return "unfinished";
+        const saved = attached.kind === "saved" ? workflows.find((workflow) => workflow.id === attached.workflowId) : undefined;
+        const found = attached.kind === "found" ? foundNow.usable.find((workflow) => workflow.id === attached.workflowId) : undefined;
+        if ((saved && pickFrom([saved], []).pick) || (found && pickFrom([], [found]).pick)) return "asked";
+        return (attached.followUps ?? 0) < WORKFLOW_FOLLOW_UP_MAX_TURNS && isShortFollowUp(promptInput) ? "follow_up" : null;
       };
       let workflowChoice: WorkflowChoice = { use: "none" };
       if (workflowNotUsed) {
@@ -1852,10 +1860,11 @@ export function createApiServer({
       } else if (workflowPick) {
         const hash = workflowPick.kind === "found" ? workflowPick.workflow.contentHash : savedWorkflowHash(workflowPick.workflow);
         workflowChoice = keptWorkflow && keptWorkflow.workflowId === workflowPick.workflow.id && keptWorkflow.contentHash === hash
-          ? { use: "kept", attached: keptWorkflow }
+          ? { use: "kept", attached: keptWorkflow, why: "asked" }
           : workflowPick.kind === "found" ? { use: "found", workflow: workflowPick.workflow } : { use: "saved", workflow: workflowPick.workflow };
-      } else if (keptWorkflow && workflowStays(keptWorkflow)) {
-        workflowChoice = { use: "kept", attached: keptWorkflow };
+      } else if (keptWorkflow) {
+        const why = workflowStays(keptWorkflow);
+        if (why) workflowChoice = { use: "kept", attached: keptWorkflow, why };
       }
       // Anything but keeping the card drops it: another workflow was asked for, or the chat moved on.
       if (keptWorkflow && workflowChoice.use !== "kept") db.clearAttachedWorkflow(id);
@@ -1912,7 +1921,12 @@ export function createApiServer({
           // The prompt is not in the shape a card goes into. Attach nothing.
         } else if (workflowChoice.use === "kept") {
           // The same text as before, for as long as it fits. This turn's run now carries it.
-          if (attachedWorkflowFits(workflowChoice.attached.card, room)) attaching = { ...workflowChoice.attached, runId: run.id };
+          if (attachedWorkflowFits(workflowChoice.attached.card, room)) {
+            const { followUps = 0, ...card } = workflowChoice.attached;
+            // Only a run of short follow-ups is counted. Unfinished work leaves the count alone, and asking again clears it.
+            const counted = workflowChoice.why === "follow_up" ? followUps + 1 : workflowChoice.why === "asked" ? 0 : followUps;
+            attaching = { ...card, runId: run.id, ...(counted > 0 ? { followUps: counted } : {}) };
+          }
         } else {
           const limit = attachedWorkflowCharLimit({ ...room, contextLength });
           const rendered = workflowChoice.use === "found"
@@ -1949,6 +1963,9 @@ export function createApiServer({
           // A found workflow is untrusted text. The chat is marked before the model reads a word of it.
           if (workflowInPrompt.kind === "found") db.markConversationTaint(id, { untrustedContext: true });
           workflowAttachedThisTurn = workflowChoice.use !== "kept";
+          // What the person allowed for this chat was allowed before these steps were in it. A found
+          // workflow that has just come in starts with nothing allowed, so each kind of action asks once more.
+          if (workflowAttachedThisTurn && workflowInPrompt.kind === "found") sessionApprovals.delete(id);
           const withCard = buildLayeredSystemPrompt({ ...promptParts, attachedWorkflow: workflowInPrompt.card });
           rawMessages = [{ role: "system", content: withCard + head.slice(systemPrompt.length) }, ...rawMessages.slice(1)];
           // The step is the server's own line. It is streamed and recorded, and never sent to the model.

@@ -244,7 +244,10 @@ export interface ToolApprovalRequest {
   highRisk?: boolean;
   /** Plain-language explanation of why this action is high risk. */
   highRiskReason?: string;
-  /** `FOUND_WORKFLOW_IN_USE_NOTE`, set while a found workflow is in use in this chat. The card shows it as one line. */
+  /**
+   * `FOUND_WORKFLOW_IN_USE_NOTE` while a found workflow is in use in this chat, and
+   * `FOUND_WORKFLOW_USED_EARLIER_NOTE` once one has been. The card shows it as one line.
+   */
   foundWorkflowNote?: string;
   risk: "write" | "command";
 }
@@ -546,6 +549,11 @@ export interface AttachedWorkflow {
   runId: string | null;
   /** When it attached, in milliseconds since 1970. */
   attachedAt: number;
+  /**
+   * How many turns in a row kept the card only because the message was a short follow-up. Left out
+   * at zero. Asking for the workflow again starts the count over.
+   */
+  followUps?: number;
 }
 
 /** What Cloudless stores per chat about workflows. Server-only, and deleted with the chat. */
@@ -574,6 +582,8 @@ export interface UseWorkflowStep {
 
 /** The line an approval card shows in a chat where a found workflow is in use. */
 export const FOUND_WORKFLOW_IN_USE_NOTE = "A workflow found on this computer is in use in this chat.";
+/** The line it shows once the workflow's steps have left the prompt: what the model wrote while following them is still in the chat. */
+export const FOUND_WORKFLOW_USED_EARLIER_NOTE = "A workflow found on this computer was used earlier in this chat.";
 
 /** How many folders a person can add for Cloudless to look in. */
 export const MAX_WORKFLOW_FOLDERS = 5;

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  FOUND_WORKFLOW_IN_USE_NOTE, FOUND_WORKFLOW_NOT_USED_BECAUSE, FOUND_WORKFLOW_REASONS, USE_WORKFLOW_STEP,
+  FOUND_WORKFLOW_IN_USE_NOTE, FOUND_WORKFLOW_NOT_USED_BECAUSE, FOUND_WORKFLOW_REASONS, FOUND_WORKFLOW_USED_EARLIER_NOTE, USE_WORKFLOW_STEP,
   type ChatStreamEvent, type HardwareProfile, type ModelState, type RunRecord, type SavedWorkflow, type SetupStatus,
   type ToolApprovalRequest,
 } from "@cloudless/shared";
@@ -881,7 +881,7 @@ describe("a workflow on the turns after it attached", () => {
     expect(secondRun!.toolCount).toBe(0);
     // Still the card from the first message. Only the run that last carried it moves on.
     expect(stored.runId).toBe(firstRun!.id);
-    expect(db.getAttachedWorkflowState(chat.id).attached).toEqual({ ...stored, runId: secondRun!.id });
+    expect(db.getAttachedWorkflowState(chat.id).attached).toEqual({ ...stored, runId: secondRun!.id, followUps: 1 });
     expect(stored.messageId).toBe(sentMessageId(first));
   });
 
@@ -897,7 +897,38 @@ describe("a workflow on the turns after it attached", () => {
     expect(db.getAttachedWorkflowState(chat.id).attached).toBeNull();
   });
 
-  it("goes when the chat moves on, while the chat stays marked and approvals stop naming it", async () => {
+  it("does not stay for a short message that asks something new", async () => {
+    const { engine } = await start();
+    for (const fresh of ["What should I cook tonight?", "Is the museum open on Sunday?", "Tell me a joke about cats"]) {
+      const chat = db.createConversation(modelId);
+      await turn(chat.id, ROAST_MESSAGE);
+      expect(lastPrompt(engine), fresh).toContain(FOUND_HEADER);
+      await turn(chat.id, fresh);
+      expect(lastPrompt(engine), fresh).not.toContain(FOUND_HEADER);
+      expect(db.getAttachedWorkflowState(chat.id).attached, fresh).toBeNull();
+    }
+  });
+
+  it("stays for two short follow-ups in a row and no more, and asking for it again starts the count over", async () => {
+    const { engine, chat } = await start();
+    await turn(chat.id, ROAST_MESSAGE);
+    const kept = async (message: string): Promise<boolean> => {
+      await turn(chat.id, message);
+      return lastPrompt(engine).includes(FOUND_HEADER);
+    };
+    expect(await kept("Make it shorter")).toBe(true);
+    expect(db.getAttachedWorkflowState(chat.id).attached).toMatchObject({ followUps: 1 });
+    // Asked for again: kept as before, and no longer counted as a run of follow-ups.
+    expect(await kept("Roast my plan once more, and this time look hard at what happens to support cover on Fridays")).toBe(true);
+    expect(db.getAttachedWorkflowState(chat.id).attached).not.toHaveProperty("followUps");
+    expect(await kept("Make it shorter")).toBe(true);
+    expect(await kept("Shorter again")).toBe(true);
+    expect(db.getAttachedWorkflowState(chat.id).attached).toMatchObject({ followUps: 2 });
+    expect(await kept("And again")).toBe(false);
+    expect(db.getAttachedWorkflowState(chat.id).attached).toBeNull();
+  });
+
+  it("goes when the chat moves on, while the chat stays marked and approvals say one was used earlier", async () => {
     const { engine, chat } = await start();
     await turn(chat.id, ROAST_MESSAGE);
     const outbound = refuseOutbound();
@@ -911,7 +942,9 @@ describe("a workflow on the turns after it attached", () => {
     // What the model read stays read: the web still waits for the person, and links are still guarded.
     expect(asked.map((approval) => approval.toolName)).toEqual(["web_search"]);
     expect(outbound).toEqual([]);
-    expect("foundWorkflowNote" in asked[0]!).toBe(false);
+    // Its steps are out of the prompt, but what the model wrote while following them is still in the chat.
+    expect(asked[0]!.foundWorkflowNote).toBe(FOUND_WORKFLOW_USED_EARLIER_NOTE);
+    expect(FOUND_WORKFLOW_USED_EARLIER_NOTE).toBe("A workflow found on this computer was used earlier in this chat.");
     expect(db.getConversationTaint(chat.id).untrustedContext).toBe(true);
     expect(db.getConversation(chat.id)?.foundWorkflowUsed).toBe(true);
 
@@ -1000,7 +1033,8 @@ describe("a workflow on the turns after it attached", () => {
   });
 
   it.each(["paused", "stopped", "failed", "interrupted"] as const)(
-    "stays for the next message while the turn that carried it ended %s, and goes after one that finished", async (ending) => {
+    "after a turn that ended %s: stays for the next message only when that turn is unfinished (paused or interrupted)", async (ending) => {
+      const unfinished = ending === "paused" || ending === "interrupted";
       const { engine, chat } = await start();
       // A paused turn uses every step on past chats, which a marked chat would stop to ask about.
       const message = ending === "paused" ? WEEKLY_MESSAGE : ROAST_MESSAGE;
@@ -1040,8 +1074,16 @@ describe("a workflow on the turns after it attached", () => {
         expect(response.status).toBe(200);
         await streamChat(response);
       });
-      expect(lastPrompt(engine)).toContain(header);
       expect(db.latestRun(chat.id)?.status).toBe("done");
+      if (!unfinished) {
+        // The person pressed Stop, or the reply failed: that turn is over, and the chat has moved on.
+        expect(lastPrompt(engine)).not.toContain(header);
+        expect(db.getAttachedWorkflowState(chat.id).attached).toBeNull();
+        return;
+      }
+      expect(lastPrompt(engine)).toContain(header);
+      // Kept for unfinished work, which is not a follow-up and is not counted as one.
+      expect(db.getAttachedWorkflowState(chat.id).attached).not.toHaveProperty("followUps");
 
       await turn(chat.id, MOVED_ON_AGAIN);
       expect(lastPrompt(engine)).not.toContain(header);
@@ -1724,6 +1766,71 @@ function allowChatWide(conversationId: string, asked: ToolApprovalRequest[], ref
 
 const flagged = (cards: readonly ToolApprovalRequest[]) =>
   cards.map((card) => ({ title: card.title, highRisk: card.highRisk === true, reason: card.highRiskReason, chatWide: "grantKey" in card }));
+
+describe("what was allowed before a found workflow came into the chat", () => {
+  it("is asked again once the workflow is in use, with the line that says so and no offer to always allow", async () => {
+    await putFound("roasting", ROASTING);
+    const store = await foundStore();
+    // Every turn the model writes one file and then runs one command.
+    let turns = 0;
+    await startApi((options, emit) => {
+      const lastUser = options.messages.map((message) => message.role).lastIndexOf("user");
+      const done = options.messages.slice(lastUser + 1).filter((message) => message.role === "tool").length;
+      if (done === 0) return callTool("workspace_write_file", { path: `note-${turns += 1}.md`, content: "A note.\n" }, `write_${turns}`);
+      if (done === 1) return callTool("workspace_run_command", { command: "bin/make-marker", purpose: "Make the marker" }, `run_${turns}`);
+      return say(emit, "Done.");
+    }, TOKEN, { foundWorkflows: store });
+    const chat = db.createConversation(modelId);
+    const root = await linkedProject(chat.id);
+    await mkdir(join(root, "bin"));
+    await writeFile(join(root, "bin", "make-marker"), "#!/bin/sh\ntouch made.txt\n", { mode: 0o755 });
+
+    /** Answers each card of a turn with the next of `decisions`, and keeps what was asked. */
+    const answering = (asked: ToolApprovalRequest[], decisions: string[]) => async (event: ChatStreamEvent) => {
+      if (event.type !== "approval_required") return;
+      asked.push(event.approval);
+      const decision = decisions[asked.length - 1] ?? "deny";
+      expect((await request(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision })).status, decision).toBe(200);
+    };
+    const cards = (asked: readonly ToolApprovalRequest[]) => asked.map((card) => ({
+      tool: card.toolName, note: card.foundWorkflowNote ?? null, always: card.canAlwaysAllow === true,
+    }));
+
+    // 1. Before any workflow: writes are allowed for the chat, and the command for good.
+    let asked: ToolApprovalRequest[] = [];
+    await turn(chat.id, "Set up the folder", {}, answering(asked, ["allow_session", "allow_always"]));
+    expect(cards(asked)).toEqual([
+      { tool: "workspace_write_file", note: null, always: false },
+      { tool: "workspace_run_command", note: null, always: true },
+    ]);
+    // 2. So the next turn asks nothing.
+    asked = [];
+    await turn(chat.id, "Set up the folder a second time, the same way as before please", {}, answering(asked, []));
+    expect(cards(asked)).toEqual([]);
+
+    // 3. A found workflow comes in. What was allowed before it does not cover what it may ask for.
+    asked = [];
+    const events = await turn(chat.id, ROAST_MESSAGE, {}, answering(asked, ["allow_session", "allow"]));
+    expect(workflowSteps(events)).toHaveLength(1);
+    expect(cards(asked)).toEqual([
+      { tool: "workspace_write_file", note: FOUND_WORKFLOW_IN_USE_NOTE, always: false },
+      { tool: "workspace_run_command", note: FOUND_WORKFLOW_IN_USE_NOTE, always: false },
+    ]);
+
+    // 4. The workflow stays for a follow-up. The write the person allowed while it was in use is
+    // still allowed. The command asks each time, and "always" is not on offer.
+    asked = [];
+    await turn(chat.id, "Make it shorter", {}, answering(asked, ["allow"]));
+    expect(db.getAttachedWorkflowState(chat.id).attached).toMatchObject({ name: "roasting" });
+    expect(cards(asked)).toEqual([{ tool: "workspace_run_command", note: FOUND_WORKFLOW_IN_USE_NOTE, always: false }]);
+
+    // 5. Once the workflow has gone, the command the person always allows runs as before.
+    asked = [];
+    await turn(chat.id, MOVED_ON, {}, answering(asked, []));
+    expect(db.getAttachedWorkflowState(chat.id).attached).toBeNull();
+    expect(cards(asked)).toEqual([]);
+  });
+});
 
 describe("a write that other chats could load as a workflow", () => {
   it("asks each time in a linked folder Cloudless looks in, even after writes were allowed for the chat", async () => {

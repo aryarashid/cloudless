@@ -188,12 +188,16 @@ function cleanAttachedWorkflow(value: unknown, redact: boolean): AttachedWorkflo
     : kind === "found" && (value.needs === "project" || value.needs === "unity") ? value.needs : fail("needs");
   if (value.runId !== null && typeof value.runId !== "string") return fail("runId");
   if (typeof value.attachedAt !== "number" || !Number.isFinite(value.attachedAt)) return fail("attachedAt");
+  const followUps = value.followUps === undefined ? 0
+    : typeof value.followUps === "number" && Number.isInteger(value.followUps) && value.followUps >= 0 && value.followUps <= 1_000
+      ? value.followUps : fail("followUps");
   return {
     workflowId, kind, name: text("name"), title: text("title", ATTACHED_WORKFLOW_LIMITS.text, true),
     ...(source ? { source } : {}),
     card: text("card", ATTACHED_WORKFLOW_LIMITS.card, true), contentHash: text("contentHash"), shortened: value.shortened,
     ...(needs ? { needs } : {}),
     messageId: text("messageId"), runId: value.runId === null ? null : text("runId"), attachedAt: value.attachedAt,
+    ...(followUps > 0 ? { followUps } : {}),
   };
 }
 
