@@ -159,6 +159,17 @@ export interface SpeechStatus {
   modelReady: boolean;
   installing: boolean;
   detail: string;
+  /** The Whisper model that answers dictation now, with its licence. Left out on the Faster-Whisper path. */
+  model?: SpeechModelInfo;
+  /** True while a more accurate Whisper model downloads in the background. Dictation keeps working. */
+  upgrading?: boolean;
+}
+
+/** A Whisper model voice dictation can use. */
+export interface SpeechModelInfo {
+  id: string;
+  displayName: string;
+  license: ModelLicense;
 }
 
 /**

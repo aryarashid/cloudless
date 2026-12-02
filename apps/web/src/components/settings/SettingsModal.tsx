@@ -8,6 +8,7 @@ import type {
   ModelLicense,
   ModelState,
   SetupStatus,
+  SpeechStatus,
   StorageCleanupResult,
   StorageSummary,
   ThemePreference,
@@ -25,6 +26,7 @@ import {
   ImageIcon,
   LaptopIcon,
   LayersIcon,
+  MicIcon,
   type LucideIcon,
   MonitorIcon,
   MoonIcon,
@@ -374,6 +376,42 @@ function PictureModels({
   );
 }
 
+/**
+ * The Whisper model voice dictation uses, with its licence. Cloudless picks it by memory, so there
+ * is nothing to choose here. Nothing shows when the server names no model (the fallback engine).
+ */
+export function VoiceModel({ speech }: { speech: SpeechStatus | null | undefined }) {
+  const model = speech?.model;
+  if (!model) return null;
+  const line = speech.upgrading
+    ? "A more accurate model is downloading. Dictation works meanwhile."
+    : speech.modelReady
+      ? "On this computer"
+      : "Downloads the first time you dictate";
+  return (
+    <section>
+      <SectionHeading
+        description="Dictation turns your voice into text on this computer. Cloudless picks the most accurate model this computer can run."
+        title="Voice"
+      />
+      <Card>
+        <div className="flex items-center gap-3 px-3.5 py-3">
+          <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/5 text-muted-foreground">
+            <MicIcon aria-hidden="true" className="size-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="font-medium text-foreground text-sm">{model.displayName}</p>
+            <p className="inline-flex flex-wrap items-center gap-x-2.5 text-muted-foreground text-xs leading-4.5">
+              <span>{line}</span>
+              <LicenseLink definition={model} />
+            </p>
+          </div>
+        </div>
+      </Card>
+    </section>
+  );
+}
+
 /** Shown while models download in the background, or while that is on hold. */
 function BackgroundDownloads({
   paused,
@@ -461,10 +499,13 @@ export function ModelsTab({
   onOpenComputer,
   imageModelId = null,
   onChooseImageModel,
+  speech = null,
 }: {
   setup: SetupStatus;
   models: ModelState[];
   imageModels: ImageModelState[];
+  /** Voice dictation status, for the model it uses. Null until the server answers. */
+  speech?: SpeechStatus | null;
   /** The picture model chosen in Settings; null means Cloudless picks. */
   imageModelId?: string | null;
   onChooseImageModel?: (modelId: string | null) => Promise<boolean | void> | void;
@@ -546,6 +587,8 @@ export function ModelsTab({
       {imageModels.length > 0 && (
         <PictureModels chosenId={imageModelId} imageModels={imageModels} onChoose={onChooseImageModel} />
       )}
+
+      <VoiceModel speech={speech} />
 
       <section>
         <SectionHeading title="Setup and storage" />
@@ -1654,6 +1697,15 @@ export function SettingsModal({
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [narrow, open, tab]);
 
+  // The voice model shows on the Models tab, so ask the server which one it uses when that tab opens.
+  const [speech, setSpeech] = useState<SpeechStatus | null>(null);
+  useEffect(() => {
+    if (!open || tab !== "models") return;
+    const controller = new AbortController();
+    api.getSpeechStatus(controller.signal).then(setSpeech, () => undefined);
+    return () => controller.abort();
+  }, [open, tab]);
+
   // Every section shares one scrolling area, so each one opens at its top, not where the last was left.
   useLayoutEffect(() => {
     if (contentRef.current) contentRef.current.scrollTop = 0;
@@ -1737,6 +1789,7 @@ export function SettingsModal({
                       onRerunSetup={onRerunSetup}
                       onResumeDownloads={onResumeDownloads}
                       setup={setup}
+                      speech={speech}
                     />
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="storage">

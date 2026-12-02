@@ -170,7 +170,7 @@ export interface ISpeechRuntime {
   transcribeWav(
     wavBuffer: Buffer,
     options?: { language?: string; signal?: AbortSignal },
-  ): Promise<{ text: string; engine: string; durationMs: number }>;
+  ): Promise<{ text: string; engine: string; durationMs: number; model?: string }>;
 }
 
 export interface IImageRuntime extends EventEmitter {
