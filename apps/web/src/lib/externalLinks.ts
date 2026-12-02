@@ -24,6 +24,7 @@ export const LINK_QUESTION = {
   title: "Open this link?",
   why: "A workflow found on this computer was used in this chat, so Cloudless asks before it opens a link.",
   site: "Site",
+  email: "This link starts an email.",
   open: "Open",
   cancel: "Cancel",
 } as const;

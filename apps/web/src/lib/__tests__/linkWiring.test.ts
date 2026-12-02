@@ -118,5 +118,5 @@ it("asks in the page with the site and the whole address, and opens the link onl
   expect(parts(LinkConfirmDialog()).find((part) => part.type === AlertDialog)?.props.open).toBe(false);
   vi.mocked(usePendingLink).mockReturnValueOnce({ address: "mailto:sam@roasting.example", site: "" });
   const mail = parts(LinkConfirmDialog()).filter((part) => part.type === "span").map(words);
-  expect(mail).toEqual(["mailto:sam@roasting.example", LINK_QUESTION.why]);
+  expect(mail).toEqual([LINK_QUESTION.email, "mailto:sam@roasting.example", LINK_QUESTION.why]);
 });

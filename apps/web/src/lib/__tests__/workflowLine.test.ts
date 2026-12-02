@@ -271,6 +271,39 @@ it("marks a chat once a workflow found on this computer is used in it, so its li
   expect(session().foundWorkflowUsed).toBe(true);
 });
 
+it("reads the mark from the saved copy when a reply is cut short before its workflow line arrives", async () => {
+  primeConversation(id);
+  // The saved copy is behind the screen, so its messages are not adopted. The mark still is.
+  const saved = vi.spyOn(api, "getConversation").mockResolvedValue({ conversation: { id, foundWorkflowUsed: true }, messages: [] } as never);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const turn = sendMessage(id, "Roast my plan");
+  await settle();
+  // The link drops before anything of the reply arrives, the saved question included.
+  stream.close();
+  await turn;
+  await settle();
+  expect(saved).toHaveBeenCalled();
+  expect(session().messages.length).toBeGreaterThan(0);
+  expect(session().foundWorkflowUsed).toBe(true);
+
+  // A chat closed while the saved copy was on its way stays closed.
+  forgetConversation(id);
+  primeConversation(id);
+  let answer!: (value: unknown) => void;
+  saved.mockReturnValue(new Promise((resolve) => { answer = resolve; }) as never);
+  const again = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(again.response));
+  const second = sendMessage(id, "Roast my plan");
+  await settle();
+  again.close();
+  await second;
+  forgetConversation(id);
+  answer({ conversation: { id, foundWorkflowUsed: true }, messages: [] });
+  await settle();
+  expect(session().foundWorkflowUsed).toBe(false);
+});
+
 it("reads the mark from a saved chat, and never takes it off", async () => {
   const saved = (conversation?: object) =>
     vi.spyOn(api, "getConversation").mockResolvedValue({ conversation, messages: [msg("u1", "user"), msg("a1", "assistant")] } as never);

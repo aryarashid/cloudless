@@ -1521,8 +1521,14 @@ export async function undoMemoryUpdate(conversationId: string, eventId: string):
 async function reconcile(conversationId: string): Promise<void> {
   const current = getSession(conversationId);
   try {
-    const { messages } = await api.getConversation(conversationId);
-    if (getSession(conversationId) !== current) return;
+    const { conversation, messages } = await api.getConversation(conversationId);
+    const unchanged = getSession(conversationId) === current;
+    // A reply cut short may have used a found workflow before its line arrived here, so the mark
+    // is read whether or not the saved messages are adopted. A chat closed meanwhile stays closed.
+    if (conversation?.foundWorkflowUsed === true && sessions.has(conversationId) && !getSession(conversationId).foundWorkflowUsed) {
+      setSession(conversationId, { foundWorkflowUsed: true });
+    }
+    if (!unchanged) return;
     const saved = messages.filter((message) => message.role !== "system");
     const localOnly = current.messages.some(isLocalMessage);
     if (saved.length >= current.messages.length || !localOnly) {

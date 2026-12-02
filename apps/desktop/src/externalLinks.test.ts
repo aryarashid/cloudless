@@ -1,9 +1,10 @@
 import { expect, it, vi } from "vitest";
 
-import { createExternalLinks, isAppAddress, linkQuestion, OPEN_BUTTON } from "./externalLinks";
+import { createExternalLinks, isAppAddress, linkNotOpenedNote, linkQuestion, OPEN_BUTTON } from "./externalLinks";
 
 const CANCEL_BUTTON = 1;
 const why = "A workflow found on this computer was used in this chat, so Cloudless asks before it opens a link.";
+const whyNot = "A workflow found on this computer was used in this chat, so Cloudless opens a link only after it has shown you the full address.";
 
 /** The address line of a question, with the label taken off. */
 function shownAddress(value: string): string {
@@ -38,17 +39,16 @@ it("says an email link starts an email, with no site line", () => {
   expect(detail).toBe(`This link starts an email.\n\nAddress: mailto:a@b.co?subject=Hello\n\n${why}`);
 });
 
-it("always shows the whole site name, however long the address is", () => {
+it("always shows the whole site name, in the question and in the note about a link that is too long", () => {
   const longest = `${"a".repeat(61)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(63)}`;
   expect(longest.length).toBe(253);
   const sites = [longest, "example.com:8443", "[2001:db8::1]:8443", "xn--pple-43d.com", `${"data-".repeat(40)}x.example.com`];
   for (const site of sites) {
-    for (const rest of ["/", `/${"p".repeat(5_000)}?q=${"v".repeat(5_000)}`]) {
-      const url = new URL(`https://${site}${rest}`);
-      const { detail } = linkQuestion(url);
-      expect(detail, site).toContain(`Site: ${site}\n`);
-      expect(shownAddress(url.href).startsWith(`https://${site}/`), site).toBe(true);
-    }
+    const short = new URL(`https://${site}/`);
+    expect(linkQuestion(short).detail, site).toContain(`Site: ${site}\n`);
+    expect(shownAddress(short.href).startsWith(`https://${site}/`), site).toBe(true);
+    const long = new URL(`https://${site}/${"p".repeat(5_000)}?q=${"v".repeat(5_000)}`);
+    expect(linkNotOpenedNote(long).detail, site).toContain(`Site: ${site}\n`);
   }
 });
 
@@ -58,41 +58,51 @@ it("shows a lookalike name the way the browser will read it", () => {
   expect(linkQuestion(new URL("https://example.com\\@evil.example/x")).detail).toContain("Site: example.com\n");
 });
 
-it("shows an address of up to 300 characters in full", () => {
-  for (const length of [20, 299, 300]) {
+it("shows an address of up to 2,000 characters in full, with no part left out", () => {
+  for (const length of [20, 300, 301, 1_999, 2_000]) {
     const href = `https://example.com/${"a".repeat(length - "https://example.com/".length)}`;
     expect(href.length).toBe(length);
     expect(shownAddress(href)).toBe(href);
+    expect(linkQuestion(new URL(href)).detail).not.toContain("not shown");
   }
 });
 
-it("cuts a longer address in the middle and says how much is left out", () => {
-  const href = `https://example.com/start${"m".repeat(1_000)}?token=end-of-the-address`;
-  const [head, marker, tail] = shownAddress(href).split("\n");
-  expect(head).toBe(href.slice(0, 200));
-  expect(tail).toBe(href.slice(-80));
-  expect(marker).toBe(`[${(href.length - 280).toLocaleString("en-US")} more characters are not shown here]`);
-  expect(shownAddress(`https://example.com/${"a".repeat(5_000)}`)).toContain("[4,740 more characters are not shown here]");
+it("never asks to open an address it cannot show in full", () => {
+  const href = `https://example.com/start${"m".repeat(2_000)}?token=end-of-the-address`;
+  expect(() => linkQuestion(new URL(href))).toThrow("This link's address is too long to show.");
+  expect(linkNotOpenedNote(new URL(href))).toEqual({
+    type: "info",
+    message: "This link was not opened",
+    detail: `Site: example.com\n\nIts address is ${href.length.toLocaleString("en-US")} characters long, too long to show in full.\n\n${whyNot}`,
+    buttons: ["OK"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+  expect(linkNotOpenedNote(new URL(`mailto:a@b.co?body=${"x".repeat(3_000)}`)).detail).toMatch(/^This link starts an email\.\n\nIts address is 3,0\d\d characters long/);
 });
 
-it("never shows the same part of an address twice, and never drops a part without saying so", () => {
-  const sites = ["example.com", `${"s".repeat(63)}.${"t".repeat(63)}.${"u".repeat(63)}.${"v".repeat(61)}`];
-  for (const site of sites) {
-    for (let extra = 0; extra <= 400; extra += 1) {
-      const href = `https://${site}/${"x".repeat(extra)}`;
-      const shown = shownAddress(href);
-      if (!shown.includes("\n")) {
-        expect(shown).toBe(href);
-        continue;
-      }
-      const [head, marker, tail] = shown.split("\n") as [string, string, string];
-      const leftOut = Number(/^\[([\d,]+) more characters are not shown here\]$/.exec(marker)![1]!.replaceAll(",", ""));
-      expect(leftOut).toBeGreaterThan(0);
-      expect(head.length + leftOut + tail.length).toBe(href.length);
-      expect(href.startsWith(head) && href.endsWith(tail)).toBe(true);
-      expect(head.startsWith(`https://${site}/`)).toBe(true);
-    }
+it("says a link is too long and opens nothing, whichever button is pressed", async () => {
+  const href = `https://example.com/${"a".repeat(2_000)}`;
+  for (const answer of [0, 1, -1]) {
+    const { links, ask, open, answers } = fakeParts();
+    const fromPage = links.openFromBridge(href, { confirmFirst: true });
+    expect(ask.mock.calls).toEqual([[linkNotOpenedNote(new URL(href))]]);
+    answers[0]!.resolve(answer);
+    await fromPage;
+    links.setConfirmWindowLinks(true);
+    links.openFromWindow(href);
+    expect(ask).toHaveBeenCalledTimes(2);
+    answers[1]!.resolve(answer);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(open, String(answer)).not.toHaveBeenCalled();
   }
+  // A chat that does not ask opens the same link at once, as before.
+  const { links, ask, open } = fakeParts();
+  await links.openFromBridge(href);
+  expect(ask).not.toHaveBeenCalled();
+  expect(open.mock.calls).toEqual([[href]]);
 });
 
 it("shows nothing that cannot be seen", () => {
@@ -109,8 +119,8 @@ it("shows nothing that cannot be seen", () => {
 });
 
 it("uses plain words for the question", () => {
-  for (const value of ["https://example.com/", "mailto:a@b.co", `https://example.com/${"a".repeat(900)}`]) {
-    const question = linkQuestion(new URL(value));
+  for (const value of ["https://example.com/", "mailto:a@b.co", `https://example.com/${"a".repeat(900)}`, `https://example.com/${"a".repeat(2_500)}`]) {
+    const question = value.length > 2_000 ? linkNotOpenedNote(new URL(value)) : linkQuestion(new URL(value));
     const words = `${question.message} ${question.detail}`.replace(new URL(value).href, "");
     expect(words).not.toMatch(/skill|\bMCP\b|\bURL\b|\u2014/i);
   }
