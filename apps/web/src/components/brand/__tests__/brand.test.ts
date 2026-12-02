@@ -35,6 +35,29 @@ it("uses the glyph below 14 pixels, and outlines at 14 pixels", () => {
   expect(minimum).toContain('viewBox="38 -780 4203 794"');
 });
 
+it("raises the sun into the o on the launch word-mark, behind the baseline", () => {
+  const html = renderToStaticMarkup(createElement(CloudlessWordmark, { height: 40, rise: true }));
+  expect(html).toContain("wordmark-rise");
+  expect(html).toMatch(/<clipPath id="[^"]+"><rect x="38" y="-780" width="4203" height="790"/);
+  expect(html).toMatch(/<g clip-path="url\(#[^)]+\)"><circle class="wordmark-sun"/);
+  expect(html).toContain('class="wordmark-letters"');
+  // The plain word-mark has no clip and no motion classes.
+  const plain = renderToStaticMarkup(createElement(CloudlessWordmark, { height: 40 }));
+  expect(plain).not.toContain("wordmark-rise");
+  expect(plain).not.toContain("clipPath");
+});
+
+it("draws the tile as the app icon: a dawn sky over dark ground", async () => {
+  const { CloudlessMark } = await import("../CloudlessMark");
+  const html = renderToStaticMarkup(createElement(CloudlessMark, { variant: "tile", size: 64, title: "Cloudless" }));
+  expect(html).toContain('stop-color="#101736"');
+  expect(html).toContain('stop-color="#F2A65A"');
+  expect(html).toContain('fill="#F2CA7A"');
+  expect(html).not.toContain('fill="#16181C"');
+  const glyph = renderToStaticMarkup(createElement(CloudlessMark, { size: 32 }));
+  expect(glyph).not.toContain("linearGradient");
+});
+
 for (const mode of ["rise", "wait", "still"] as const) {
   it(`renders ${mode} in its still state under reduced motion`, async () => {
     motion.reduced = true;

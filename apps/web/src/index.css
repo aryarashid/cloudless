@@ -946,7 +946,13 @@ body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
 .sunrise-mark[data-mode="wait"] .sunrise-halo {
   animation: sunrise-halo var(--duration-sunrise-wait) ease-in-out infinite;
 }
-.sunrise-wordmark { animation: fade-in 200ms var(--ease-sunrise) var(--duration-sunrise) both; }
+/* The launch word-mark: the letters appear, then the sun comes up into the o. */
+.wordmark-rise .wordmark-letters { animation: fade-in 500ms var(--ease-sunrise) 120ms both; }
+.wordmark-rise .wordmark-sun { animation: wordmark-sun var(--duration-sunrise) var(--ease-sunrise) 200ms both; }
+@keyframes wordmark-sun {
+  from { transform: translateY(520px); }
+  to { transform: translateY(0); }
+}
 @keyframes sunrise-horizon {
   0% { transform: scaleX(0); }
   28%, 100% { transform: scaleX(1); }
@@ -968,10 +974,11 @@ body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
   .sunrise-mark .sunrise-sun,
   .sunrise-mark .sunrise-disc,
   .sunrise-mark .sunrise-halo,
-  .sunrise-wordmark {
+  .wordmark-rise .wordmark-letters,
+  .wordmark-rise .wordmark-sun {
     animation: none !important;
     transform: none !important;
   }
-  .sunrise-wordmark { opacity: 1; }
+  .wordmark-rise .wordmark-letters { opacity: 1; }
   .sunrise-mark .sunrise-halo { opacity: 0; }
 }

@@ -35,13 +35,14 @@ Every surface should feel calm, native, intentional, and unmistakably human-craf
 - **Technical / Code / Hardware Specs:** Native OS monospace (`ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace`), `font-variant-numeric: tabular-nums` on every live number (tok/s, progress, GB, timestamps).
 
 ## Brand Mark (Sun & Horizon)
-A single warm brass sun disc floating in clear sky above one crisp horizon rule. No frame, no spinner ring, no hill silhouette. In macOS Dock icons (`icon.icns`), it sits on a deep anodized obsidian Apple HIG 824px squircle with true RGBA transparency outside the squircle and hand-tuned native 16px, 32px, and 64px masters.
+A single warm brass sun disc floating in clear sky above one crisp horizon rule. No frame, no spinner ring, no hill silhouette. The app icon puts it in a dawn sky: night at the top of the tile, warm light at the horizon, dark ground below the rule. On macOS (`icon.icns`) the tile is the Apple HIG 824px squircle with true RGBA transparency outside it and hand-tuned native 16px, 32px, and 64px masters. `scripts/generate-icons.mjs` draws every size.
 
 ## Word-mark
 The drawn Cloudless word-mark uses Jost Medium outlines (SIL Open Font License 1.1), with the letter o replaced by a brass sun disc. Letters follow the ink colour; the sun follows the light or dark brass token. Never set it in live text. Minimum height is 14 px; below that use the glyph mark alone.
 
 ## Motion
 - **Sunrise:** The horizon draws from the centre outwards, then the sun rises from behind it and settles without a bounce. Brand moments use `cubic-bezier(0.22, 1, 0.36, 1)` over 900 to 1600 ms.
+- **Launch:** While the app starts, the word-mark stands alone. Its letters appear, then the sun comes up from under the baseline into the o. One sun on the screen, never the mark and the word-mark together.
 - **Waiting:** The sun rests on the horizon and breathes from scale 0.94 to 1 with a soft halo, on a 2.4 s cycle.
 - **Placement:** One orchestrated moment per screen. Keep brand motion to connecting, new chat and the wait before a reply starts. Ordinary controls keep 150 to 250 ms ease-out; no fade-and-slide on every block.
 - **Reduced motion:** Show the final state at once, with no movement. Reserve the mark's box and animate only transform and opacity.
