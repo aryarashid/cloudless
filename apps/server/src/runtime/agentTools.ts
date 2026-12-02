@@ -1504,7 +1504,7 @@ function isForcefulRm(segment: string): boolean {
 const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"]);
 
 /** Splits a simple shell command into words respecting single/double quotes and backslash escapes. */
-function splitShellWords(segment: string): string[] {
+function splitShellWords(segment: string, backslashEscapes = true): string[] {
   const words: string[] = [];
   let current = "";
   let inToken = false;
@@ -1518,7 +1518,7 @@ function splitShellWords(segment: string): string[] {
     }
     if (quote === '"') {
       if (ch === '"') quote = null;
-      else if (ch === "\\" && i + 1 < segment.length && /["\\$`\n]/.test(segment[i + 1]!)) {
+      else if (backslashEscapes && ch === "\\" && i + 1 < segment.length && /["\\$`\n]/.test(segment[i + 1]!)) {
         current += segment[++i]!;
       } else current += ch;
       continue;
@@ -1528,7 +1528,7 @@ function splitShellWords(segment: string): string[] {
       inToken = true;
       continue;
     }
-    if (ch === "\\" && i + 1 < segment.length) {
+    if (backslashEscapes && ch === "\\" && i + 1 < segment.length) {
       current += segment[++i]!;
       inToken = true;
       continue;
@@ -1620,13 +1620,15 @@ const REDIRECT_PREFIX = /^\d*[<>]+[&|]?/;
 export function pathsNamedInCommand(command: string, context: Pick<CommandRiskContext, "cwd" | "home"> = {}): string[] {
   const home = context.home ?? homedir();
   const paths = new Set<string>();
-  for (const segment of splitUnquotedSegments(command.slice(0, MAX_COMMAND_CHARS))) {
-    for (const [index, word] of splitShellWords(segment).entries()) {
-      for (const piece of alwaysAllowPathCandidates(word.replace(REDIRECT_PREFIX, ""))) {
+  // cmd.exe keeps backslashes in paths, including before a closing quote.
+  const backslashEscapes = process.platform !== "win32";
+  for (const segment of splitUnquotedSegments(command.slice(0, MAX_COMMAND_CHARS), backslashEscapes)) {
+    for (const [index, word] of splitShellWords(segment, backslashEscapes).entries()) {
+      for (const piece of alwaysAllowPathCandidates(word.replace(REDIRECT_PREFIX, ""), !backslashEscapes)) {
         let named = piece.replace(/^~(?=\/|$)/, home).replace(/^\$(?:HOME\b|\{HOME\})/, home);
         if (!nodePath.isAbsolute(named)) {
           // The program's own name is looked up on the PATH, not in the folder.
-          if (!context.cwd || /^[~$]/.test(named) || (index === 0 && !named.includes("/"))) continue;
+          if (!context.cwd || /^[~$]/.test(named) || (index === 0 && !named.includes("/") && (backslashEscapes || !named.includes("\\")))) continue;
           named = nodePath.resolve(context.cwd, named);
         }
         paths.add(named);
@@ -1682,7 +1684,7 @@ const SHELL_EVAL = /(^|[\s;&|(`]|\$\()(?:(?:\S*\/)?(?:ba|z|da|k|fi)?sh(?:\s+--?[
  * inside double quotes. Quoted parentheses or operators (e.g. `git -C "Project (Archive)" reset --hard`)
  * stay inside their segment so risk classification never breaks mid-argument.
  */
-function splitUnquotedSegments(text: string): string[] {
+function splitUnquotedSegments(text: string, backslashEscapes = true): string[] {
   const segments: string[] = [];
   let start = 0;
   let quote: "'" | '"' | null = null;
@@ -1697,7 +1699,7 @@ function splitUnquotedSegments(text: string): string[] {
       continue;
     }
     if (quote === '"') {
-      if (ch === "\\") {
+      if (backslashEscapes && ch === "\\") {
         i++;
         continue;
       }
@@ -1718,7 +1720,7 @@ function splitUnquotedSegments(text: string): string[] {
       }
       continue;
     }
-    if (ch === "\\") {
+    if (backslashEscapes && ch === "\\") {
       i++;
       continue;
     }
@@ -3407,7 +3409,7 @@ const ALWAYS_ALLOW_MAX_PATH_STARTS = 32;
  * (`-Clinked`, `-kC./linked`, `-Dx=y`). Each is also split on `=`, `,` and `:`, and each piece is
  * taken with and without a leading `@` or `+`. A plain option word (`-v`, `--watch`) gives nothing.
  */
-function alwaysAllowPathCandidates(word: string): string[] {
+function alwaysAllowPathCandidates(word: string, windowsPaths = false): string[] {
   const values: string[] = [];
   if (word.startsWith("--")) {
     const at = word.indexOf("=");
@@ -3420,7 +3422,9 @@ function alwaysAllowPathCandidates(word: string): string[] {
   }
   const candidates = new Set<string>();
   for (const value of values) {
-    for (const piece of [value, ...value.split(/[=,:]/)]) {
+    // Do not turn a Windows drive path into a second path on the current drive.
+    const pieces = value.split(windowsPaths ? /[=,]|:(?![\\/])/ : /[=,:]/);
+    for (const piece of [value, ...pieces]) {
       candidates.add(piece);
       candidates.add(piece.replace(/^[@+]+/, ""));
     }

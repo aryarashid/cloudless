@@ -742,7 +742,8 @@ if (!app.requestSingleInstanceLock()) {
     event.preventDefault();
     shutdown ??= stopServer().finally(() => {
       mayQuit = true;
-      app.quit();
+      // Let Electron finish the cancelled quit before requesting another one.
+      setImmediate(() => app.quit());
     });
   });
   app.on("will-quit", () => {
