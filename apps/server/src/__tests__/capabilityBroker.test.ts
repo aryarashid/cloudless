@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ModelState } from "@cloudless/shared";
 import type { StreamCompletionResult } from "../engineTypes.js";
 import { createRuntimeScheduler } from "../routes/api.js";
-import { call, has, runtimeScope, type PictureCall } from "../runtime/capabilityBroker.js";
+import { call, has, questionFor, runtimeScope, type PictureCall } from "../runtime/capabilityBroker.js";
 
 const result: StreamCompletionResult = {
   engine: "llama", loadMs: 12, promptTokensPerSecond: 80, tokensPerSecond: 20,
@@ -45,6 +45,19 @@ describe("picture broker", () => {
       tokensPerSecond: 20, authorEngine: null, authorLoadMs: null });
     expect(await call(input)).toBe(output);
     expect(input.stream).toHaveBeenCalledOnce();
+  });
+  it("cuts a long message to what the reader's window has left", async () => {
+    const input = { ...options(), contextLength: 4096, content: `Start of the question. ${"word ".repeat(40_000)}` };
+    await call(input);
+    const parts = vi.mocked(input.stream).mock.calls[0]![0].messages[0]!.content as Array<{ type: string; text?: string }>;
+    const text = parts[0]!.text!;
+    expect(text).toContain("Start of the question.");
+    expect(text.endsWith("[Truncated to fit the local model context window]")).toBe(true);
+    // The window, less the answer and one picture.
+    expect(text.length / 3.5).toBeLessThanOrEqual(4096 - 1024 - 800);
+    expect(questionFor("Short question", 4096, 5)).toBe("Short question");
+    // Five pictures leave almost nothing, so the message keeps a small floor.
+    expect(questionFor("x".repeat(10_000), 4096, 5).length).toBeLessThanOrEqual(128 * 3.5);
   });
   it("refuses entry inside a queue slot or a helper before scheduling", () => {
     for (const scope of [{ slot: true, depth: 0 }, { slot: false, depth: 1 }]) {

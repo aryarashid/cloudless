@@ -1828,7 +1828,7 @@ export function createApiServer({
       recorder = turnRecorder;
       observeEvent = (event) => turnRecorder.onEvent(event);
       send({ type: "run_started", runId: run.id, surface: surfaceState.surface });
-      const getProjector = async (target: ModelState) => {
+      const getProjector = async (target: ModelState, keep: readonly string[] = []) => {
         signal.throwIfAborted();
         const onDisk = modelManager.getMmprojPath?.(target.definition.id);
         if (onDisk) return { path: onDisk, fetched: false };
@@ -1836,7 +1836,7 @@ export function createApiServer({
         // Older runtime adapters can own their projector without a manager download hook.
         if (!modelManager.ensureMmproj) return { path: null, fetched: false };
         send({ type: "model_loading", modelId: target.definition.id, modelName: `${target.definition.displayName} (vision)` });
-        const path = await modelManager.ensureMmproj?.(target.definition.id, signal);
+        const path = await modelManager.ensureMmproj?.(target.definition.id, signal, keep);
         if (!path) throw new Error(PICTURE_FAILED);
         return { path, fetched: true };
       };
@@ -1856,7 +1856,8 @@ export function createApiServer({
           content: promptInput, images: pictures.every((file) => file.dataUrl) ? pictures.map((file) => file.dataUrl!) : [],
           surface: surfaceState.surface, signal, useRuntime,
           getProjector: async () => {
-            const projector = await getProjector(looker);
+            // Making room for the projector must not remove the model the person picked.
+            const projector = await getProjector(looker, [model.definition.id]);
             if (!projector.path) throw new Error(PICTURE_FAILED);
             return { ...projector, path: projector.path };
           },
@@ -1893,7 +1894,13 @@ export function createApiServer({
         historyMessages[latestUserIndex] = await withImageData(historyMessages[latestUserIndex]!, turnImageData);
       }
       let rawMessages: ChatCompletionInputMessage[] = historyMessages
-        .map((message, index) => ({ role: message.role, content: promptContent(message, vision && !relay && index === latestUserIndex, model.definition.mmproj ? undefined : contextLength) }));
+        .map((message, index) => {
+          const sendsPictures = vision && !relay && index === latestUserIndex;
+          // Saved picture text stands in for every picture a model that can see is not shown on this
+          // turn, and for every picture when the model cannot see.
+          const shown = sendsPictures && Boolean(model.definition.mmproj);
+          return { role: message.role, content: promptContent(message, sendsPictures, shown ? undefined : contextLength) };
+        });
       // Taken before any trimming, so a block cut later can be told from a message that quotes the tag.
       const fences = pictureFences(rawMessages);
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);

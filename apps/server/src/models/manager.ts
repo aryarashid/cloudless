@@ -405,8 +405,9 @@ export class ModelManager extends EventEmitter implements IModelManager {
   /**
    * Ensures a multimodal model's verified `--mmproj` vision projector is downloaded
    * on disk. Safe to call concurrently (single-flight per model) and aborts cleanly.
+   * Making room for it never removes a model named in `keep`.
    */
-  async ensureMmproj(modelId: string, signal?: AbortSignal): Promise<string | null> {
+  async ensureMmproj(modelId: string, signal?: AbortSignal, keep: readonly string[] = []): Promise<string | null> {
     const state = this.states.get(modelId);
     if (!state?.definition.mmproj) return null;
     if (signal?.aborted) throw new DownloadCancelled();
@@ -435,7 +436,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     let inFlight = this.mmprojDownloads.get(modelId);
     if (!inFlight) {
       const controller = new AbortController();
-      const promise = this.downloadMmproj(state, finalPath, partPath, controller.signal).finally(() => {
+      const promise = this.downloadMmproj(state, finalPath, partPath, controller.signal, keep).finally(() => {
         if (this.mmprojDownloads.get(modelId)?.controller === controller) {
           this.mmprojDownloads.delete(modelId);
         }
@@ -467,6 +468,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     finalPath: string,
     partPath: string,
     signal: AbortSignal,
+    keep: readonly string[] = [],
   ): Promise<string | null> {
     const { definition } = state;
     const mmproj = definition.mmproj;
@@ -483,7 +485,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
     if (this.storageManager) {
       const space = await this.storageManager.ensureSpaceForDownload(needed, {
-        protectedModelIds: this.modelsKeptFor(state),
+        // `keep` is the model that answers once this one has looked. It is not loaded yet.
+        protectedModelIds: new Set([...this.modelsKeptFor(state), ...keep]),
         reservationId,
       });
       if (!space.ok) {

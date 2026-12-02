@@ -119,6 +119,8 @@ describe("picture relay", () => {
     const events = await turn(c.id, { attachments: [picture] });
     expect(stream.mock.calls.map(([o]) => o.modelId)).toEqual(["eyes", "author"]);
     expect(ensure).toHaveBeenCalledTimes(1);
+    // The chosen model is named, so making room for the projector cannot remove it.
+    expect(ensure.mock.calls[0]).toEqual(["eyes", expect.any(AbortSignal), ["author"]]);
     expect(stream.mock.calls[0]![0].mmprojPath).toBe(join(dir, "eyes.bin"));
     const prompt = JSON.stringify(stream.mock.calls[1]![0].messages);
     expect(prompt).toContain('<picture_text untrusted=');
@@ -305,6 +307,25 @@ describe("picture relay", () => {
     await turn(c.id, { content: typed });
     const content = stream.mock.lastCall![0].messages.findLast((m) => m.role === "user")!.content as string;
     expect(content).toBe(typed);
+  });
+  it("gives a model that can see the saved text for a picture it is not shown again", async () => {
+    const { stream } = await start(); const c = chat();
+    await turn(c.id, { attachments: [picture] });
+    stream.mockClear();
+    await turn(c.id, { content: "Is it red?", modelId: "eyes" });
+    expect(stream.mock.calls.map(([o]) => o.modelId)).toEqual(["eyes"]);
+    const followUp = JSON.stringify(stream.mock.lastCall![0].messages);
+    expect(followUp).toContain('<picture_text untrusted='); expect(followUp).toContain("A red square.");
+    expect(followUp).not.toContain("image_url");
+    // A new picture goes as a picture. The earlier one still goes as its saved text.
+    stream.mockClear();
+    await turn(c.id, { content: "And this one?", modelId: "eyes", attachments: [{ ...picture, name: "second.png" }] });
+    expect(stream.mock.calls.map(([o]) => o.modelId)).toEqual(["eyes"]);
+    const users = stream.mock.lastCall![0].messages.filter((m) => m.role === "user");
+    expect(users[0]!.content).toContain("<picture_text untrusted=");
+    const latest = users.at(-1)!.content;
+    expect(Array.isArray(latest) && latest.some((part) => part.type === "image_url")).toBe(true);
+    expect(JSON.stringify(latest)).not.toContain("picture_text");
   });
   it("caps picture text at a quarter of a small author window", async () => {
     const { stream, models } = await start((opts, emit) => {

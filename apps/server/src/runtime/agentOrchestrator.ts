@@ -58,7 +58,8 @@ export function messageTokenCost(message: ChatCompletionInputMessage): number {
 /** What a message cut to fit the context ends with. */
 export const TRUNCATION_NOTICE = "\n\n[Truncated to fit the local model context window]";
 
-function clampText(text: string, maxTokens: number): string {
+/** Cuts text to roughly `maxTokens`, ending with the notice when anything was cut. */
+export function clampText(text: string, maxTokens: number): string {
   const maxChars = Math.max(256, Math.floor(Math.max(1, maxTokens - 8) * CHARS_PER_TOKEN));
   if (text.length <= maxChars) return text;
   return `${text.slice(0, Math.max(0, maxChars - TRUNCATION_NOTICE.length)).trimEnd()}${TRUNCATION_NOTICE}`;

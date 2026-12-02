@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { ModelState, ModelUse } from "@cloudless/shared";
 import type { ILlamaRuntime } from "../engineTypes.js";
+import { clampText, IMAGE_TOKEN_ESTIMATE } from "./agentOrchestrator.js";
 import { isPromptInjectionMemory } from "./memoryGuard.js";
 
 export const PICTURE_FAILED = "I couldn't look at that picture. Try again, or switch this chat to Auto.";
@@ -25,6 +26,16 @@ export interface PictureCall {
 }
 interface PictureResult { text: string | null; use: ModelUse; error?: string }
 const calls = new WeakMap<AbortSignal, Promise<PictureResult>>();
+const INSTRUCTION = "Describe each picture for someone who cannot see it in at most 250 words, then answer the person's message below.";
+const ANSWER_TOKENS = 1024;
+
+/**
+ * The person's message, cut to what the reader's window has left after the pictures, the answer
+ * and the instruction. The reader's request is not trimmed anywhere else.
+ */
+export function questionFor(content: string, contextLength: number, images: number): string {
+  return clampText(content, Math.max(128, contextLength - ANSWER_TOKENS - images * IMAGE_TOKEN_ESTIMATE - 64));
+}
 
 export function has(need: "see", models: readonly ModelState[]): boolean {
   return need === "see" && models.some((model) => model.status === "installed" && Boolean(model.definition.mmproj));
@@ -75,10 +86,10 @@ export function call(input: PictureCall): Promise<PictureResult> {
           modelId: input.model.definition.id, modelPath: input.model.localPath!,
           mmprojPath: projector.path, contextLength: input.contextLength,
           messages: [{ role: "user", content: [
-            { type: "text", text: `Describe each picture for someone who cannot see it in at most 250 words, then answer the person's message below.\n\n${input.content}` },
+            { type: "text", text: `${INSTRUCTION}\n\n${questionFor(input.content, input.contextLength, input.images.length)}` },
             ...input.images.map((url) => ({ type: "image_url" as const, image_url: { url } })),
           ] }],
-          enableThinking: false, maxTokens: 1024, signal: controller.signal,
+          enableThinking: false, maxTokens: ANSWER_TOKENS, signal: controller.signal,
           onModelLoading: () => { if (!controller.signal.aborted) input.onModelLoading?.(); },
           onModelReady: () => { if (!controller.signal.aborted) input.onModelReady?.(); },
         }, () => {}));
