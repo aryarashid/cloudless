@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { dirname, isAbsolute } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_SOURCES, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS,
+  CONNECTION_ID_PATTERN, FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_SOURCES, MAX_HIDDEN_CONNECTION_IDS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS,
   type AgentSurface, type AppSettings, type AttachedWorkflow, type AttachedWorkflowState, type ChatAttachment, type ChatMessage,
   type Conversation, type FoundWorkflowSource, type GeneratedImage, type MemoryCategory, type MemoryEntry, type MemorySnapshot,
   type RunRecord, type SavedWorkflow, type SurfaceState, type ToolGroup,
@@ -13,7 +13,10 @@ import { MAX_MEMORY_ENTRY_CHARS, MEMORY_LIMITS, MemoryValidationError } from "..
 import { applyRunPatch, isAgentSurface, runHoldsWork, sanitizeRunRecord, type RunPatch } from "../runtime/runRecorder.js";
 import { redactSecrets } from "../runtime/secretRedactor.js";
 
-type StoredSettings = AppSettings & { dismissedModelIds: string[]; foundWorkflowsEnabled: boolean; hiddenWorkflowIds: string[] };
+type StoredSettings = AppSettings & {
+  dismissedModelIds: string[]; foundWorkflowsEnabled: boolean; hiddenWorkflowIds: string[];
+  connectionsEnabled: boolean; hiddenConnectionIds: string[];
+};
 
 const defaultSettings: StoredSettings = {
   theme: "system",
@@ -30,6 +33,8 @@ const defaultSettings: StoredSettings = {
   inferenceEngine: "auto",
   foundWorkflowsEnabled: true,
   hiddenWorkflowIds: [],
+  connectionsEnabled: true,
+  hiddenConnectionIds: [],
 };
 
 /** A rolling summary of older turns, persisted so a restart never re-summarizes. */
@@ -71,6 +76,10 @@ export interface FolderConversation {
 
 /** A stored "always allow" for one exact command in one folder. Only a hash of the command is kept. */
 type StoredCommandGrant = { folderKey: string; commandHash: string; createdAt: number };
+type StoredConnectionGrant = { configHash: string; createdAt: number };
+/** The most stored "yes" answers for connections. The oldest go first. */
+export const MAX_CONNECTION_GRANTS = 500;
+const CONNECTION_CONFIG_HASH = /^[a-f0-9]{64}$/;
 
 /** Grants kept per folder; the oldest go first. */
 export const MAX_COMMAND_GRANTS_PER_FOLDER = 500;
@@ -85,6 +94,7 @@ type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePrevie
   surfaceState?: SurfaceState | null;
   untrustedContext?: boolean;
   pastChatsAccessed?: boolean;
+  connectionOutput?: boolean;
   /** The chat's workflow state. Read through `readAttachedState`, because an older or edited file can hold anything. */
   attachedWorkflow?: unknown;
 };
@@ -104,6 +114,7 @@ type JsonStore = {
   workflows: SavedWorkflow[];
   runs: RunRecord[];
   commandGrants: StoredCommandGrant[];
+  connectionGrants: StoredConnectionGrant[];
 };
 
 export class StoreValidationError extends Error {
@@ -140,6 +151,7 @@ function uniqueStrings(value: unknown, keep: (item: string) => boolean): string[
 }
 
 const isWorkflowId = (value: string) => FOUND_WORKFLOW_ID_PATTERN.test(value);
+const isConnectionId = (value: string) => CONNECTION_ID_PATTERN.test(value);
 
 function normalizeSettings(settings?: Partial<AppSettings>): StoredSettings {
   const ids = settings?.dismissedModelIds;
@@ -151,6 +163,8 @@ function normalizeSettings(settings?: Partial<AppSettings>): StoredSettings {
     ...defaultSettings, ...rest, inferenceEngine, dismissedModelIds: Array.isArray(ids) ? [...ids] : [],
     foundWorkflowsEnabled: settings?.foundWorkflowsEnabled !== false,
     hiddenWorkflowIds: uniqueStrings(settings?.hiddenWorkflowIds, isWorkflowId).slice(0, MAX_HIDDEN_WORKFLOW_IDS),
+    connectionsEnabled: settings?.connectionsEnabled !== false,
+    hiddenConnectionIds: uniqueStrings(settings?.hiddenConnectionIds, isConnectionId).slice(0, MAX_HIDDEN_CONNECTION_IDS),
     // Left out when empty, so a session that may not read the folders gets the same settings as one with none.
     ...(workflowFolders.length ? { workflowFolders } : {}),
   };
@@ -485,6 +499,7 @@ export class CloudlessDatabase {
         workflows: Array.isArray(data.workflows) ? data.workflows : [],
         runs: Array.isArray(data.runs) ? data.runs : [],
         commandGrants: Array.isArray(data.commandGrants) ? data.commandGrants : [],
+        connectionGrants: Array.isArray(data.connectionGrants) ? data.connectionGrants : [],
       };
       return;
     }
@@ -537,6 +552,9 @@ export class CloudlessDatabase {
           folder_key TEXT NOT NULL, command_hash TEXT NOT NULL, created_at INTEGER NOT NULL,
           PRIMARY KEY (folder_key, command_hash)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS connection_grants (
+          config_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL
+        ) STRICT;
         `);
         const columns = this.sqlite!.prepare("PRAGMA table_info(messages)").all();
         if (!columns.some((column) => column.name === "attachments")) {
@@ -569,6 +587,7 @@ export class CloudlessDatabase {
           ["surface_state", "TEXT"],
           ["attached_workflow", "TEXT"],
           ["found_workflow_used", "INTEGER NOT NULL DEFAULT 0"],
+          ["connection_output", "INTEGER NOT NULL DEFAULT 0"],
         ];
         for (const [name, type] of added) {
           if (!conversationColumns.has(name)) this.sqlite!.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type}`);
@@ -1065,38 +1084,45 @@ export class CloudlessDatabase {
     }));
   }
 
-  /** Persisted provenance flags so cross-chat reads and web egress stay gated across turns and restarts. */
-  getConversationTaint(id: string): { untrustedContext: boolean; pastChatsAccessed: boolean } {
+  /**
+   * Persisted provenance flags so cross-chat reads and web egress stay gated across turns and restarts.
+   * `connectionOutput`: a connection's answer is in the chat. That is somebody else's text, so memory
+   * writes, past chats and web reads ask first, but it does not make the connection itself ask again.
+   */
+  getConversationTaint(id: string): { untrustedContext: boolean; pastChatsAccessed: boolean; connectionOutput: boolean } {
     if (this.sqlite) {
-      const row = this.sqlite.prepare("SELECT untrusted_context, past_chats_accessed FROM conversations WHERE id = ?")
-        .get(id) as { untrusted_context?: number | null; past_chats_accessed?: number | null } | undefined;
+      const row = this.sqlite.prepare("SELECT untrusted_context, past_chats_accessed, connection_output FROM conversations WHERE id = ?")
+        .get(id) as { untrusted_context?: number | null; past_chats_accessed?: number | null; connection_output?: number | null } | undefined;
       return {
         untrustedContext: Boolean(row?.untrusted_context),
         pastChatsAccessed: Boolean(row?.past_chats_accessed),
+        connectionOutput: Boolean(row?.connection_output),
       };
     }
     const found = this.state.conversations.find((item) => item.id === id);
     return {
       untrustedContext: Boolean(found?.untrustedContext),
       pastChatsAccessed: Boolean(found?.pastChatsAccessed),
+      connectionOutput: Boolean(found?.connectionOutput),
     };
   }
 
-  /** Monotonically sets untrusted-context or past-chat-access provenance without touching updatedAt. */
-  markConversationTaint(id: string, patch: { untrustedContext?: boolean; pastChatsAccessed?: boolean }): void {
+  /** Monotonically sets the provenance flags without touching updatedAt. */
+  markConversationTaint(id: string, patch: { untrustedContext?: boolean; pastChatsAccessed?: boolean; connectionOutput?: boolean }): void {
     const current = this.getConversationTaint(id);
     const nextUntrusted = current.untrustedContext || Boolean(patch.untrustedContext);
     const nextPastChats = current.pastChatsAccessed || Boolean(patch.pastChatsAccessed);
-    if (nextUntrusted === current.untrustedContext && nextPastChats === current.pastChatsAccessed) return;
+    const nextConnection = current.connectionOutput || Boolean(patch.connectionOutput);
+    if (nextUntrusted === current.untrustedContext && nextPastChats === current.pastChatsAccessed && nextConnection === current.connectionOutput) return;
     if (this.sqlite) {
-      this.sqlite.prepare("UPDATE conversations SET untrusted_context = ?, past_chats_accessed = ? WHERE id = ?")
-        .run(Number(nextUntrusted), Number(nextPastChats), id);
+      this.sqlite.prepare("UPDATE conversations SET untrusted_context = ?, past_chats_accessed = ?, connection_output = ? WHERE id = ?")
+        .run(Number(nextUntrusted), Number(nextPastChats), Number(nextConnection), id);
       return;
     }
     this.writeJson({
       ...this.state,
       conversations: this.state.conversations.map((item) => item.id === id
-        ? { ...item, untrustedContext: nextUntrusted, pastChatsAccessed: nextPastChats } : item),
+        ? { ...item, untrustedContext: nextUntrusted, pastChatsAccessed: nextPastChats, connectionOutput: nextConnection } : item),
     });
   }
 
@@ -1773,6 +1799,49 @@ export class CloudlessDatabase {
     const commandGrants = folderKey === undefined ? [] : this.state.commandGrants.filter((grant) => grant.folderKey !== folderKey);
     if (commandGrants.length === this.state.commandGrants.length) return;
     this.writeJson({ ...this.state, commandGrants });
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Connection grants                                                      */
+  /* ---------------------------------------------------------------------- */
+
+  /**
+   * Whether the person said yes to the connection with this config hash. The hash covers the
+   * command, its arguments, the names of its settings and its folder, so a changed entry has no
+   * grant. Only the hash is stored: nothing here can start anything or names anything.
+   */
+  hasConnectionGrant(configHash: string): boolean {
+    if (typeof configHash !== "string" || !CONNECTION_CONFIG_HASH.test(configHash)) return false;
+    if (this.sqlite) return Boolean(this.sqlite.prepare("SELECT 1 FROM connection_grants WHERE config_hash = ?").get(configHash));
+    return this.state.connectionGrants.some((grant) => grant.configHash === configHash);
+  }
+
+  addConnectionGrant(configHash: string): void {
+    if (typeof configHash !== "string" || !CONNECTION_CONFIG_HASH.test(configHash)) return;
+    const now = Date.now();
+    if (this.sqlite) {
+      this.transaction(() => {
+        this.sqlite!.prepare(`INSERT INTO connection_grants (config_hash, created_at) VALUES (?, ?)
+          ON CONFLICT (config_hash) DO UPDATE SET created_at = excluded.created_at`).run(configHash, now);
+        this.sqlite!.prepare(`DELETE FROM connection_grants WHERE rowid NOT IN (
+          SELECT rowid FROM connection_grants ORDER BY created_at DESC, rowid DESC LIMIT ?)`).run(MAX_CONNECTION_GRANTS);
+      });
+      return;
+    }
+    const others = this.state.connectionGrants.filter((grant) => grant.configHash !== configHash)
+      .sort((a, b) => a.createdAt - b.createdAt).slice(-(MAX_CONNECTION_GRANTS - 1));
+    this.writeJson({ ...this.state, connectionGrants: [...others, { configHash, createdAt: now }] });
+  }
+
+  /** Forgets one stored yes, so the connection asks again. */
+  removeConnectionGrant(configHash: string): void {
+    if (typeof configHash !== "string" || !configHash) return;
+    if (this.sqlite) {
+      this.sqlite.prepare("DELETE FROM connection_grants WHERE config_hash = ?").run(configHash);
+      return;
+    }
+    const connectionGrants = this.state.connectionGrants.filter((grant) => grant.configHash !== configHash);
+    if (connectionGrants.length !== this.state.connectionGrants.length) this.writeJson({ ...this.state, connectionGrants });
   }
 
   /* ---------------------------------------------------------------------- */

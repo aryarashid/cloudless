@@ -1326,16 +1326,18 @@ const SESSION_GRANT_KEYS: ReadonlySet<string> = new Set(["workspace_files", "loc
 
 /** What deciding which answers to offer needs to know about a request. */
 export type ApprovalPolicyInput = Pick<ToolApprovalRequest, "toolName"> &
-  Partial<Pick<ToolApprovalRequest, "highRisk" | "canAlwaysAllow">> & { grantKey?: string };
+  Partial<Pick<ToolApprovalRequest, "highRisk" | "canAlwaysAllow" | "risk">> & { grantKey?: string };
 
 /**
  * The answers a request may be given. Anything that could do lasting damage is allowed one time or
  * not at all. An ordinary command the server says may be kept can be allowed in this folder from
  * now on. Writing or editing a file in the chat's folder can be allowed for the rest of the chat.
- * Saving to memory, searching past chats, and the rest are asked each time.
+ * Saving to memory, searching past chats, a connection, and the rest get a plain yes or no.
  */
 export function approvalDecisions(approval: ApprovalPolicyInput): ApprovalDecision[] {
   if (approval.highRisk === true) return ["allow", "deny"];
+  // A connection is allowed or not. What a yes keeps is decided by the server, never by a wider button.
+  if (approval.risk === "connection") return ["allow", "deny"];
   if (approval.canAlwaysAllow === true) return ["allow", "allow_always", "deny"];
   if (
     SESSION_GRANT_TOOLS.has(approval.toolName) ||

@@ -272,7 +272,26 @@ export interface ToolApprovalRequest {
    * `FOUND_WORKFLOW_USED_EARLIER_NOTE` once one has been. The card shows it as one line.
    */
   foundWorkflowNote?: string;
-  risk: "write" | "command";
+  /**
+   * Set when `risk` is "connection": what the card says about the connection. It never holds the
+   * program's arguments, its settings or a full path.
+   */
+  connection?: ConnectionCardInfo;
+  risk: "write" | "command" | "connection";
+}
+
+/** What an approval card may show about a connection. */
+export interface ConnectionCardInfo {
+  /** The connection's name, e.g. "notes". */
+  name: string;
+  /** The apps that set it up, e.g. ["Cursor"]. */
+  sources: string[];
+  /** The program it runs, e.g. "npx" or "npx (some-package)". */
+  program: string;
+  /** The connection's own name for the tool this card is about. Absent when the card is about starting it. */
+  tool?: string;
+  /** True when "Allow" is kept for later chats. False when it covers this one step only. */
+  remembered: boolean;
 }
 
 /** How the user answered an approval. "allow_always" stores a grant for that exact command in that folder. */
@@ -536,6 +555,55 @@ export interface FoundWorkflowSummary {
   reason?: FoundWorkflowReason;
   /** The row's switch. False exactly when this id is in `hiddenWorkflowIds`. */
   enabled: boolean;
+}
+
+/** The one tool a chat uses to switch a connection on for the rest of the message. */
+export const USE_CONNECTION_TOOL = "use_connection";
+
+/** Every tool that comes from a connection starts with this. No built-in tool does. */
+export const CONNECTION_TOOL_PREFIX = "mcp_";
+
+/** True for the name of a tool that comes from a connection. */
+export function isConnectionToolName(name: string): boolean {
+  return name.startsWith(CONNECTION_TOOL_PREFIX);
+}
+
+/** What an id of a connection looks like. It is a hash, so it never holds a name, a path or a setting. */
+export const CONNECTION_ID_PATTERN = /^c[a-f0-9]{23}$/;
+
+/** At most this many connections can be switched off one by one. */
+export const MAX_HIDDEN_CONNECTION_IDS = 200;
+
+/**
+ * - `allowed`: the person said yes once, so it runs without asking.
+ * - `ask`: Cloudless asks the first time a chat needs it.
+ * - `off`: its switch is off.
+ * - `unsupported`: it lives on the internet, not on this computer. Cloudless cannot use those yet.
+ */
+export type ConnectionState = "allowed" | "ask" | "off" | "unsupported";
+
+/** One row of the "Connections" list. Never holds the program's arguments, its settings or a full path. */
+export interface ConnectionSummary {
+  /** Matches `CONNECTION_ID_PATTERN`. The same entry keeps its id while the app that set it up still lists it. */
+  id: string;
+  name: string;
+  /** The apps that set it up, e.g. ["Claude", "Cursor"]. */
+  sources: string[];
+  /** The program it runs, e.g. "npx (some-package)". Empty for `unsupported`. */
+  program: string;
+  state: ConnectionState;
+  /** The row's switch. False exactly when this id is in `hiddenConnectionIds`. */
+  enabled: boolean;
+}
+
+/** The answer of GET /api/connections. Refused with 403 when the session is not privileged. */
+export interface ConnectionsResponse {
+  /** The `connectionsEnabled` switch. When false the list is empty and nothing was read. */
+  enabled: boolean;
+  /** The `webAccessEnabled` switch. When false no connection is used, whatever its row says. */
+  webAccess: boolean;
+  /** By name. Empty when nothing was found. */
+  connections: ConnectionSummary[];
 }
 
 /** A folder the person added, as its row in Settings shows it. */
@@ -852,6 +920,16 @@ export interface AppSettings {
   workflowFolders?: string[];
   /** Ids of found workflows the person switched off, at most `MAX_HIDDEN_WORKFLOW_IDS`. */
   hiddenWorkflowIds?: string[];
+  /**
+   * Lets Cloudless use the connections other AI apps set up on this computer. On unless set to false.
+   * Only a privileged session can change it.
+   */
+  connectionsEnabled?: boolean;
+  /**
+   * Ids of connections the person switched off, at most `MAX_HIDDEN_CONNECTION_IDS`.
+   * Only a privileged session can change it.
+   */
+  hiddenConnectionIds?: string[];
 }
 
 export type ServerEvent =

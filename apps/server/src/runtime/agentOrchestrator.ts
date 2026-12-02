@@ -1482,9 +1482,10 @@ export async function runSubagent(
     });
   update("running");
 
-  // Subagents never ask the user questions, write memory or own the plan.
+  // Subagents never ask the user questions, write memory, own the plan or use a connection.
   const caps: AgentCapabilities = {
     ...deps.caps, subagentsAvailable: false, clarifyAvailable: false, memoryAvailable: false, planAvailable: false,
+    connectionNames: undefined,
   };
   const available = buildToolDefinitions(caps, deps.surface).filter((tool) => !ORCHESTRATOR_TOOL_NAMES.has(tool.function.name));
   const tools = task.readOnly ? available.filter((tool) => READ_ONLY_TOOL_NAMES.has(tool.function.name)) : available;
@@ -1495,7 +1496,8 @@ export async function runSubagent(
   ];
   // The prompt above starts fresh and holds none of the chat's workflow cards. A saved workflow the
   // subagent loads must come in full, not as a note that points at a card it cannot see.
-  const { attachedSavedWorkflow: _notInThisPrompt, ...toolContext } = deps.toolContext;
+  // The turn's connections stay with the main assistant: a subagent gets neither `use_connection` nor a connection's tools.
+  const { attachedSavedWorkflow: _notInThisPrompt, connections: _notForSubagents, ...toolContext } = deps.toolContext;
 
   // Tool schemas share the context window with the messages.
   const toolReserve = estimateTokens(JSON.stringify(tools)) + 256;

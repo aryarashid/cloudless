@@ -10,6 +10,7 @@ import { showError, showToast } from "~/lib/toast";
 import { cn, errorMessage } from "~/lib/utils";
 import { checkWorkflow } from "~/lib/workflows";
 
+import { ConnectionsSettings } from "./ConnectionsSection";
 import { FoundWorkflowsSection } from "./FoundWorkflowsSection";
 import { Card } from "./pieces";
 
@@ -263,6 +264,7 @@ export function WorkflowsSection({
       </Card>
 
       <FoundWorkflowsSection onUpdate={onUpdate} settings={settings} />
+      <ConnectionsSettings onUpdate={onUpdate} settings={settings} />
     </div>
   );
 }

@@ -7,18 +7,19 @@ import { basename, extname, isAbsolute, join, relative, resolve, sep } from "nod
 import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import {
+  CONNECTION_ID_PATTERN, MAX_HIDDEN_CONNECTION_IDS, USE_CONNECTION_TOOL, isConnectionToolName,
   FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_IN_USE_NOTE, FOUND_WORKFLOW_MESSAGES, FOUND_WORKFLOW_NOT_USED_BECAUSE, FOUND_WORKFLOW_USED_EARLIER_NOTE,
   FOUND_WORKFLOW_SOURCE_LABELS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS, UNLIMITED_STORAGE_BUDGET_GB, USE_WORKFLOW_STEP, LOOK_AT_PICTURE_STEP,
 } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import { ModelBusyError } from "../models/manager.js";
 import type {
-  AccelerationInfo, AppSettings, AttachedWorkflow, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, Conversation, ConversationActivity, GeneratedImage, HardwareProfile,
+  AccelerationInfo, AppSettings, AttachedWorkflow, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, ConnectionsResponse, ConnectionState, Conversation, ConversationActivity, GeneratedImage, HardwareProfile,
   ClarifyOption, ClarifyQuestionRequest, FoundWorkflowReason, FoundWorkflowsResponse, ImageModelState, ModelRole, ModelState, ModelUse, PlanStep, RunRecord, RunStatus, SavedWorkflow, ServerEvent, SpeechStatus,
   StorageCleanupResult, StorageSummary, SurfaceState, ToolApprovalRequest, UseWorkflowStep, WorkspaceInfo,
 } from "@cloudless/shared";
 import type {
-  ChatCompletionInputMessage, ChatContentPart, CloudlessPaths, IBrowserPreviewController, IDeviceBridgeController, IImageRuntime,
+  ChatCompletionInputMessage, ChatContentPart, CloudlessPaths, ToolCallRecord, IBrowserPreviewController, IDeviceBridgeController, IImageRuntime,
   ILlamaRuntime, IModelManager, ISetupOrchestrator, ISpeechRuntime, IStorageManager, StreamCompletionResult,
 } from "../engineTypes.js";
 import {
@@ -81,6 +82,10 @@ import {
   MAX_DOCUMENT_BYTES,
 } from "../runtime/documentExtractor.js";
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
+import type { FoundConnection } from "../runtime/connectionConfigs.js";
+import type { ConnectionManager } from "../runtime/connectionRuntime.js";
+import type { ConnectionStore } from "../runtime/connections.js";
+import { CONNECTIONS_NEED_WEB_MESSAGE, CONNECTIONS_OFF_MESSAGE, ConnectionTurn } from "../runtime/connectionTurn.js";
 import {
   defangHarnessTags, eligible, folderLimitHolds, folderLimitOf, summarizeFoundWorkflows, WORKFLOW_FOLDER_REFUSALS, type FoundWorkflow, type FoundWorkflowStore,
 } from "../runtime/foundWorkflows.js";
@@ -127,6 +132,14 @@ interface ApiDeps {
    * the home folder of the person running it.
    */
   foundWorkflows?: FoundWorkflowStore;
+  /**
+   * The connections other AI apps set up on this computer (they call them MCP servers), and the
+   * manager that starts them. Without both, no connection is ever offered or started. The server
+   * entry passes the real ones. A test passes a store built on a folder of its own, so no test
+   * reads the lists, or starts the programs, of the person running it.
+   */
+  connections?: ConnectionStore;
+  connectionManager?: ConnectionManager;
 }
 
 /** Runs model work one job at a time, in order. */
@@ -737,7 +750,7 @@ function sameSurface(a: SurfaceState | null, b: SurfaceState): boolean {
 
 export function createApiServer({
   db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, apiToken, browserPreview, deviceBridge,
-  speechRuntime, runtimeScheduler, foundWorkflows,
+  speechRuntime, runtimeScheduler, foundWorkflows, connections: connectionStore, connectionManager,
 }: ApiDeps): Server & {
   closeAll: () => Promise<void>;
   runStorageHygiene: (aggressive?: boolean) => Promise<StorageCleanupResult>;
@@ -857,6 +870,13 @@ export function createApiServer({
       ...(!oneTime && prompt.grantKey ? { grantKey: prompt.grantKey } : {}),
       ...(highRisk ? { highRisk: true, ...(prompt.highRiskReason ? { highRiskReason: prompt.highRiskReason } : {}) } : {}),
       ...(foundNote ? { foundWorkflowNote: foundNote } : {}),
+      // Built by name: a card says what the connection is called, who set it up and what it runs, and nothing of its launch line.
+      ...(prompt.connection ? {
+        connection: {
+          name: prompt.connection.name, sources: [...prompt.connection.sources], program: prompt.connection.program,
+          ...(prompt.connection.tool ? { tool: prompt.connection.tool } : {}), remembered: prompt.connection.remembered,
+        },
+      } : {}),
     };
     return new Promise<ApprovalDecision>((resolve) => {
       const settle = (decision: ApprovalDecision) => {
@@ -1224,6 +1244,56 @@ export function createApiServer({
         id, title, description, source, status, ...(reason ? { reason } : {}), enabled: on,
       })),
       ...(workflowFolderMessage ? { message: workflowFolderMessage } : {}),
+    };
+  }
+
+  /**
+   * Whether this server may use connections at all. A connection runs a program on this computer,
+   * so it needs the signed-in desktop session, like a linked folder does.
+   */
+  const connectionsAvailable = privileged && Boolean(connectionStore) && Boolean(connectionManager);
+
+  /**
+   * How many times the yes for each launch line was taken back since the app started. A turn that
+   * is running when "Forget" is pressed reads this, so the yes it holds in memory ends with the stored one.
+   */
+  const connectionGrantRevisions = new Map<string, number>();
+
+  /** Why connections may not be used right now, as a plain sentence, or null when they may. */
+  function connectionsOffReason(): string | null {
+    if (!connectionsAvailable || closing) return CONNECTIONS_OFF_MESSAGE;
+    const settings = db.getSettings();
+    if (settings.connectionsEnabled === false) return CONNECTIONS_OFF_MESSAGE;
+    if (settings.webAccessEnabled === false) return CONNECTIONS_NEED_WEB_MESSAGE;
+    return null;
+  }
+
+  function connectionState(connection: FoundConnection, hidden: ReadonlySet<string>): ConnectionState {
+    if (connection.kind !== "stdio" || !connection.launch) return "unsupported";
+    if (hidden.has(connection.id)) return "off";
+    return db.hasConnectionGrant(connection.configHash) ? "allowed" : "ask";
+  }
+
+  /**
+   * The answer of GET /api/connections. Each row is built by name: what a connection is called,
+   * which apps set it up, the program it runs and its state. Nothing of its launch line (its
+   * arguments, its settings, its folder) is in a row, since those can hold keys. Nothing is logged.
+   */
+  async function connectionList(): Promise<ConnectionsResponse> {
+    const settings = db.getSettings();
+    const enabled = settings.connectionsEnabled !== false;
+    const found = enabled && connectionsAvailable && connectionStore ? await connectionStore.fresh() : [];
+    const hidden = new Set(settings.hiddenConnectionIds ?? []);
+    return {
+      enabled,
+      webAccess: settings.webAccessEnabled !== false,
+      connections: found.map((connection) => {
+        const state = connectionState(connection, hidden);
+        return {
+          id: connection.id, name: connection.name, sources: [...connection.sources], program: connection.program,
+          state, enabled: state !== "off" && state !== "unsupported",
+        };
+      }),
     };
   }
 
@@ -1785,6 +1855,35 @@ export function createApiServer({
         planAvailable: true,
         clarifyAvailable: true,
       };
+      /**
+       * This turn's connections. None of a connection's tools is in the turn until it is turned on,
+       * by the message naming it or by the model calling use_connection. A chat is "marked" for a
+       * connection by the same rule web reads use: outside content, or past chats read here.
+       */
+      let refreshConnectionTools = () => {};
+      let baseToolReserve = 0;
+      const connectionTurn = connectionsAvailable && connectionStore && connectionManager
+        ? new ConnectionTurn({
+            found: () => connectionStore.current(),
+            manager: connectionManager,
+            offReason: connectionsOffReason,
+            hiddenIds: () => db.getSettings().hiddenConnectionIds ?? [],
+            hasGrant: (configHash) => db.hasConnectionGrant(configHash),
+            addGrant: (configHash) => db.addConnectionGrant(configHash),
+            grantRevision: (configHash) => connectionGrantRevisions.get(configHash) ?? 0,
+            isMarked: () => hasUntrustedContext() || db.getConversationTaint(id).pastChatsAccessed,
+            requestApproval: (prompt) => requestApproval(id, prompt, signal, send),
+            contextLength,
+            baseToolReserve: () => baseToolReserve,
+            message: promptInput,
+            signal,
+            onToolsChanged: () => refreshConnectionTools(),
+            // What a connection returns is somebody else's text. From here on memory, past chats and web reads ask first.
+            onOutput: () => db.markConversationTaint(id, { connectionOutput: true }),
+          })
+        : null;
+      const connectionNames = connectionTurn?.names() ?? [];
+      if (connectionNames.length) caps.connectionNames = connectionNames;
       // The surface decides tools, guidance and chrome together. It is stored per conversation and
       // never drops back to chat, so the tool list (the start of the cached prompt) rarely changes.
       // A project becomes make while its folder is unlinked, and project again when relinked.
@@ -1799,7 +1898,9 @@ export function createApiServer({
       });
       if (!sameSurface(previousSurface, surfaceState)) db.setPromptSnapshots(id, { surfaceState });
       const allowedToolNames = toolNamesForSurface(caps, surfaceState);
-      const tools = [...buildToolDefinitions(caps, surfaceState), ...buildOrchestratorToolDefinitions(allowedToolNames)];
+      const baseTools = [...buildToolDefinitions(caps, surfaceState), ...buildOrchestratorToolDefinitions(allowedToolNames)];
+      /** The turn's tools. A connection that is turned on adds its tools to the end, within its budget. */
+      let tools = baseTools;
       // The project brief is built once per conversation and folder, then frozen like memory, so
       // it never shifts the cached prefix. Relinking the folder clears it.
       let projectBrief = "";
@@ -1927,7 +2028,16 @@ export function createApiServer({
       if (!thrash) compactionThrash.set(id, thrash = createThrashState());
       // Tool schemas are sent beside the messages, so leave room for them when tools are included.
       // Compaction, cache reuse and trimming all use this same reserve.
-      const toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
+      let toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
+      baseToolReserve = toolReserve;
+      refreshConnectionTools = () => {
+        if (!connectionTurn) return;
+        const names = new Set(connectionTurn.toolNames());
+        for (const name of [...allowedToolNames]) if (isConnectionToolName(name) && !names.has(name)) allowedToolNames.delete(name);
+        for (const name of names) allowedToolNames.add(name);
+        tools = [...baseTools, ...connectionTurn.toolDefinitions()];
+        toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
+      };
       // Which workflow this turn uses, if any. Code decides it from the message. The model never does.
       const foundWorkflowsOn = privileged && Boolean(foundWorkflows) && settings.foundWorkflowsEnabled !== false;
       const hiddenWorkflowIds = settings.hiddenWorkflowIds ?? [];
@@ -2138,7 +2248,12 @@ export function createApiServer({
         // In an ordinary chat, remember saves at once and the chip offers Undo. With untrusted
         // content in the conversation, each memory change still needs the user's OK. So does a chat
         // that has read past chats: what it read there could be what asks for the change.
-        memoryWritesNeedApproval: () => hasUntrustedContext() || db.getConversationTaint(id).pastChatsAccessed,
+        // A connection's answer is somebody else's text too, so it counts the same.
+        memoryWritesNeedApproval: () => {
+          const taint = db.getConversationTaint(id);
+          return hasUntrustedContext() || taint.pastChatsAccessed || taint.connectionOutput;
+        },
+        ...(connectionTurn ? { connections: connectionTurn } : {}),
         ...(linkedWorkspace
           ? { listRecentChatsHere: (limit: number) => db.listConversationsInFolder(linkedWorkspace, id, limit) }
           : {}),
@@ -2177,8 +2292,11 @@ export function createApiServer({
         // Untrusted content (linked folder/instructions, attachments, or fetched web/browser data)
         // requires one-time user approval for any cross-chat read or subsequent outbound web egress.
         // Reading past chats also gates subsequent outbound web egress in that conversation.
-        pastChatsRequireApproval: hasUntrustedContext,
-        webEgressRequiresApproval: () => hasUntrustedContext() || db.getConversationTaint(id).pastChatsAccessed,
+        pastChatsRequireApproval: () => hasUntrustedContext() || db.getConversationTaint(id).connectionOutput,
+        webEgressRequiresApproval: () => {
+          const taint = db.getConversationTaint(id);
+          return hasUntrustedContext() || taint.pastChatsAccessed || taint.connectionOutput;
+        },
         onUntrustedContentLoaded: () => db.markConversationTaint(id, { untrustedContext: true }),
         onPastChatsAccessed: () => db.markConversationTaint(id, { pastChatsAccessed: true }),
         searchPastChats: (query, limit) => db.searchMessages(query, { excludeConversationId: id, limit }),
@@ -2226,6 +2344,23 @@ export function createApiServer({
       let failure: string | null = null;
 
       try {
+        // The message asks for a connection by name. Code turns it on, as if the model had asked:
+        // the card shows first when one is due, and its tools are there from the first round.
+        const connectionPick = signal.aborted || !allowedToolNames.has(USE_CONNECTION_TOOL) ? null : connectionTurn?.pick() ?? null;
+        if (connectionPick) {
+          const call: ToolCallRecord = {
+            id: `connection_${run.id}`, name: USE_CONNECTION_TOOL, arguments: JSON.stringify({ name: connectionPick.connection.name }),
+          };
+          const desc = describeToolCall(call, { workspacePath: linkedWorkspace });
+          send({ type: "tool_call", id: call.id, name: call.name, label: desc.label, ...(desc.detail ? { detail: desc.detail } : {}) });
+          const outcome = await executeAgentTool(call, { ...toolContext, caps, allowedTools: allowedToolNames });
+          send({ type: "tool_result", id: call.id, name: call.name, label: desc.label, ok: outcome.ok, summary: outcome.summary });
+          rawLoopMessages = [
+            ...rawLoopMessages,
+            { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function" as const, function: { name: call.name, arguments: call.arguments } }] },
+            { role: "tool", tool_call_id: call.id, name: call.name, content: outcome.content },
+          ];
+        }
         for (let round = 0; round < roundBudget; round++) {
           if (signal.aborted) {
             aborted = true;
@@ -2348,7 +2483,7 @@ export function createApiServer({
               rawLoopMessages.push({ role: "tool", tool_call_id: call.id, name: call.name, content });
               continue;
             }
-            const desc = describeToolCall(call, { workspacePath: linkedWorkspace });
+            const desc = connectionTurn?.describe(call) ?? describeToolCall(call, { workspacePath: linkedWorkspace });
             send({
               type: "tool_call",
               id: call.id,
@@ -2846,6 +2981,7 @@ export function createApiServer({
     }
     const privilegedRoute = route === "/api/devices" || route.startsWith("/api/devices/") ||
       route === "/api/preview" || route.startsWith("/api/preview/") || route === "/api/found-workflows" ||
+      route === "/api/connections" || route.startsWith("/api/connections/") ||
       /^\/api\/conversations\/[^/]+\/workspace(?:\/|$)/.test(route);
     if (privilegedRoute && !privileged) throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
     if (route === "/api/visual-frame" && method === "POST") {
@@ -3227,6 +3363,28 @@ export function createApiServer({
       }
     }
     if (route === "/api/found-workflows" && method === "GET") return json(res, await foundWorkflowList());
+    if (route === "/api/connections" && method === "GET") return json(res, await connectionList());
+    // Forgets the stored yes for one connection, so it asks again. A running copy is stopped.
+    const connectionGrantRoute = /^\/api\/connections\/([^/]+)\/grant$/.exec(route);
+    if (connectionGrantRoute?.[1] && method === "DELETE") {
+      const connectionId = connectionGrantRoute[1];
+      if (!CONNECTION_ID_PATTERN.test(connectionId)) throw new HttpError(404, "This connection was not found.");
+      const found = connectionsAvailable && connectionStore ? await connectionStore.fresh() : [];
+      const connection = found.find((item) => item.id === connectionId);
+      if (!connection) throw new HttpError(404, "This connection was not found.");
+      // The entry may have changed since a chat turned it on, or since Settings showed it. So the
+      // yes is taken back for every launch line it was listed with, and its program is stopped
+      // whichever of them it was started from.
+      const hashes = new Set([connection.configHash, ...(connectionStore?.hashesOf(connection.id) ?? [])]);
+      for (const hash of hashes) {
+        if (!hash) continue;
+        db.removeConnectionGrant(hash);
+        connectionGrantRevisions.set(hash, (connectionGrantRevisions.get(hash) ?? 0) + 1);
+        await connectionManager?.stopConfig(hash);
+      }
+      await connectionManager?.stopConnection(connection.id);
+      return json(res, await connectionList());
+    }
     if (route === "/api/settings") {
       if (method === "GET") return json(res, settingsForSession(db.getSettings()));
       if (method === "PATCH") {
@@ -3290,6 +3448,24 @@ export function createApiServer({
           }
           patch.hiddenWorkflowIds = unique;
         }
+        // A connection runs a program on this computer, so its switches need the signed-in desktop session.
+        const connectionsEnabled = optionalBoolean(body, "connectionsEnabled");
+        if (connectionsEnabled !== undefined) {
+          if (!privileged) throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
+          patch.connectionsEnabled = connectionsEnabled;
+        }
+        if (body.hiddenConnectionIds !== undefined) {
+          if (!privileged) throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
+          const ids = body.hiddenConnectionIds;
+          const unique = Array.isArray(ids) ? [...new Set<unknown>(ids)] : null;
+          if (!unique || !unique.every((id): id is string => typeof id === "string" && CONNECTION_ID_PATTERN.test(id))) {
+            throw new HttpError(400, "The list of connections that are switched off could not be read.");
+          }
+          if (unique.length > MAX_HIDDEN_CONNECTION_IDS) {
+            throw new HttpError(400, "Too many connections are switched off. Switch one back on first.");
+          }
+          patch.hiddenConnectionIds = unique;
+        }
         // Set only when the list passed: a key left undefined here would wipe the stored folders.
         let pickedFolders: { message?: string } | undefined;
         if (body.workflowFolders !== undefined) {
@@ -3318,6 +3494,17 @@ export function createApiServer({
             await router.setPreference?.(enginePatch);
             return db.updateSettings({ inferenceEngine: enginePatch });
           });
+        }
+        if (patch.connectionsEnabled !== undefined) await connectionStore?.fresh();
+        // Offline, or connections switched off: every running connection stops, and a call in flight ends with it.
+        if (patch.webAccessEnabled === false || patch.connectionsEnabled === false) await connectionManager?.stopAll();
+        if (patch.hiddenConnectionIds !== undefined && connectionStore && connectionManager) {
+          const hidden = new Set(patch.hiddenConnectionIds);
+          for (const connection of connectionStore.current()) {
+            if (hidden.has(connection.id)) await connectionManager.stopConfig(connection.configHash);
+          }
+          // A program started before its entry was edited or removed still runs under the same id.
+          for (const hiddenId of hidden) await connectionManager.stopConnection(hiddenId);
         }
         if (patch.webAccessEnabled !== undefined) webPolicyRevision += 1;
         if (patch.webAccessEnabled === false) {
@@ -3404,7 +3591,8 @@ export function createApiServer({
         }
       }
       // Workspace commands settle only once their process groups are gone; wait for all of them.
-      await Promise.allSettled([...requests, stopActiveCommands()]);
+      // So do connections: every program one started is gone before this returns.
+      await Promise.allSettled([...requests, stopActiveCommands(), connectionManager?.stopAll()]);
       server.closeIdleConnections();
     },
   });
