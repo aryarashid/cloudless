@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { classifyCommandRisk, executeAgentTool, pathsNamedInCommand, type ApprovalPrompt, type ToolExecutionContext } from "../runtime/agentTools.js";
 import {
-  checkWorkflowFolder, FoundWorkflowStore, insideWorkflowRoots, recheckFoundWorkflow, scanFoundWorkflows, WORKFLOW_COMMAND_WARNING,
+  checkWorkflowFolder, eligible, folderLimitHolds, FoundWorkflowStore, insideWorkflowRoots, recheckFoundWorkflow, scanFoundWorkflows, WORKFLOW_COMMAND_WARNING,
   WORKFLOW_FOLDER_REFUSALS, WORKFLOW_WRITE_WARNING, workflowScanRoots, writesWorkflowFile,
 } from "../runtime/foundWorkflows.js";
 
@@ -14,6 +14,8 @@ import {
  */
 const drive = vi.hoisted(() => ({
   on: false,
+  /** A path whose file details are never given while the drive is silent. Empty: every one is given. */
+  silentFile: "",
   asked: 0,
   waiting: [] as Array<() => void>,
 }));
@@ -46,7 +48,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }
     return actual.realpath(...args);
   }) as typeof actual.realpath;
-  return { ...actual, realpath, default: { ...actual, realpath } };
+  const stat = (async (...args: Parameters<typeof actual.stat>) => {
+    if (drive.on && drive.silentFile && String(args[0]) === drive.silentFile) {
+      drive.asked += 1;
+      await new Promise<void>((resolve) => drive.waiting.push(resolve));
+    }
+    return actual.stat(...args);
+  }) as typeof actual.stat;
+  return { ...actual, realpath, stat, default: { ...actual, realpath, stat } };
 });
 
 /** The drive answers again: every look-up that was waiting goes on. */
@@ -60,6 +69,7 @@ const made: string[] = [];
 afterEach(() => {
   answer();
   drive.asked = 0;
+  drive.silentFile = "";
   for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -363,5 +373,51 @@ describe("a folder the person adds while its drive is silent", () => {
     await moment();
     expect(await checkWorkflowFolder(folder, { home })).toEqual({ ok: true, path: folder, count: 1 });
     expect(noAnswer.message).toBe("That folder is not answering. Try again in a moment.");
+  }, 10_000);
+});
+
+describe("the look that says a linked folder is a Unity project", () => {
+  const UNITY = ROASTING.replaceAll("roasting", "unity-lighting").replaceAll("Roasting", "Unity lighting")
+    .replace("Use when the user says 'roast'.", "Use in a Unity project.");
+
+  it("is given up after a short time, ends with the turn, and asks a silent drive once", async () => {
+    const home = homeWithRoasting();
+    const folder = path.join(home, ".agents", "skills", "unity-lighting");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, "SKILL.md"), UNITY);
+    const project = path.join(home, "game");
+    mkdirSync(path.join(project, "ProjectSettings"), { recursive: true });
+    writeFileSync(path.join(project, "ProjectSettings", "ProjectVersion.txt"), "m_EditorVersion: 6000.0.1f1\n");
+    const scan = await scanFoundWorkflows({ home });
+    const unity = scan.workflows.find((workflow) => workflow.flags.unityOnly);
+    expect(unity, "the fixture must be read as a Unity-only workflow").toBeDefined();
+    const turn = { workspacePath: project, cardCap: 100_000 };
+    expect((await eligible(scan.workflows, turn)).usable).toContain(unity);
+
+    drive.silentFile = path.join(project, "ProjectSettings", "ProjectVersion.txt");
+    drive.on = true;
+    const started = Date.now();
+    // No answer in time: the workflow is held back for this turn, and the others are still usable.
+    const late = await eligible(scan.workflows, { ...turn, limits: { recheckMs: 30 } });
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(late.held).toEqual([{ workflow: unity, reason: "unity_only" }]);
+    expect(late.usable.map((workflow) => workflow.name)).toEqual(["roasting"]);
+    expect(await folderLimitHolds("unity", project, { limits: { recheckMs: 30 } })).toBe(false);
+    // The drive was asked once. Later looks wait on the same call.
+    expect(drive.asked).toBe(1);
+
+    // Stop ends the wait at once, long before the time limit.
+    const stop = new AbortController();
+    const waiting = eligible(scan.workflows, { ...turn, limits: { recheckMs: 60_000 }, signal: stop.signal });
+    await moment(20);
+    stop.abort();
+    const stopped = Date.now();
+    expect((await waiting).held).toEqual([{ workflow: unity, reason: "unity_only" }]);
+    expect(Date.now() - stopped).toBeLessThan(1_000);
+    expect(drive.asked).toBe(1);
+
+    answer();
+    await moment();
+    expect((await eligible(scan.workflows, turn)).usable).toContain(unity);
   }, 10_000);
 });

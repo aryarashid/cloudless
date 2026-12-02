@@ -1219,10 +1219,46 @@ function heldEverywhere(workflow: FoundWorkflow, hidden: boolean, cardCap: numbe
   return undefined;
 }
 
-/** True when the linked folder is a Unity project. False in a plain chat. */
-async function isUnityProject(workspacePath: string | null): Promise<boolean> {
-  return workspacePath !== null &&
-    await stat(path.join(workspacePath, "ProjectSettings", "ProjectVersion.txt")).then((info) => info.isFile(), () => false);
+/** How long a look at a linked folder may take, and what ends it early. */
+interface FolderLookOptions {
+  limits?: { recheckMs?: number };
+  /** The turn's stop signal. */
+  signal?: AbortSignal;
+}
+
+/** Looks for a Unity project that a drive has not answered yet, by folder. */
+const waitingUnityLooks = new Map<string, Promise<boolean>>();
+/** How many such looks may wait at once. Each one holds a file thread until its drive answers. */
+const MAX_WAITING_UNITY_LOOKS = 2;
+
+/**
+ * True when the linked folder is a Unity project. False in a plain chat, and false when the folder
+ * has not answered within `limits.recheckMs` or the turn was stopped, so a drive that went silent
+ * cannot hold the chat. Node cannot cancel the call, so a folder has at most one look waiting.
+ */
+async function isUnityProject(workspacePath: string | null, options: FolderLookOptions = {}): Promise<boolean> {
+  if (workspacePath === null || options.signal?.aborted) return false;
+  let look = waitingUnityLooks.get(workspacePath);
+  if (!look) {
+    if (waitingUnityLooks.size >= MAX_WAITING_UNITY_LOOKS) return false;
+    look = stat(path.join(workspacePath, "ProjectSettings", "ProjectVersion.txt"))
+      .then((info) => info.isFile(), () => false)
+      .finally(() => waitingUnityLooks.delete(workspacePath));
+    waitingUnityLooks.set(workspacePath, look);
+  }
+  const answer = look;
+  return new Promise<boolean>((resolve) => {
+    const settle = (found: boolean): void => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", giveUp);
+      resolve(found);
+    };
+    const giveUp = (): void => settle(false);
+    const timer = setTimeout(giveUp, Math.max(0, options.limits?.recheckMs ?? FOUND_WORKFLOW_LIMITS.recheckMs));
+    timer.unref();
+    options.signal?.addEventListener("abort", giveUp, { once: true });
+    void answer.then(settle);
+  });
 }
 
 /** The folder limit to keep with a workflow's card, so it still holds on a turn when the file is gone. */
@@ -1231,8 +1267,10 @@ export function folderLimitOf(workflow: FoundWorkflow): "project" | "unity" | un
 }
 
 /** True when a folder limit kept with a card is still met: a connected folder, or a Unity project. */
-export async function folderLimitHolds(needs: "project" | "unity" | undefined, workspacePath: string | null): Promise<boolean> {
-  if (needs === "unity") return isUnityProject(workspacePath);
+export async function folderLimitHolds(
+  needs: "project" | "unity" | undefined, workspacePath: string | null, options: FolderLookOptions = {},
+): Promise<boolean> {
+  if (needs === "unity") return isUnityProject(workspacePath, options);
   return needs === undefined || workspacePath !== null;
 }
 
@@ -1240,11 +1278,12 @@ export async function folderLimitHolds(needs: "project" | "unity" | undefined, w
  * The found workflows this turn may use, and the ones held back with the reason. `workspacePath`
  * is the linked folder, or null in a plain chat. `cardCap` is this computer's card cap in
  * characters. `hiddenIds` is the `hiddenWorkflowIds` setting. A name-only workflow is usable: the
- * picker reads `flags.nameOnly`.
+ * picker reads `flags.nameOnly`. A Unity-only workflow is held back when the folder does not say in
+ * time that it is a Unity project: see `isUnityProject`.
  */
 export async function eligible(
   workflows: readonly FoundWorkflow[],
-  turn: { workspacePath: string | null; cardCap: number; hiddenIds?: readonly string[] },
+  turn: { workspacePath: string | null; cardCap: number; hiddenIds?: readonly string[] } & FolderLookOptions,
 ): Promise<{ usable: FoundWorkflow[]; held: HeldWorkflow[] }> {
   const hidden = new Set(turn.hiddenIds ?? []);
   const usable: FoundWorkflow[] = [];
@@ -1254,7 +1293,7 @@ export async function eligible(
     let reason = heldEverywhere(workflow, hidden.has(workflow.id), turn.cardCap);
     if (!reason && workflow.flags.unityOnly) {
       // Looked up once, and only when a workflow asks.
-      unityProject ??= await isUnityProject(turn.workspacePath);
+      unityProject ??= await isUnityProject(turn.workspacePath, turn);
       if (!unityProject) reason = "unity_only";
     }
     if (!reason && workflow.flags.projectOnly && turn.workspacePath === null) reason = "project_only";

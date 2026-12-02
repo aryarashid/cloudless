@@ -312,6 +312,30 @@ describe("trust comes before score (S5)", () => {
     })).toBe("saved:Weekly update");
   });
 
+  it("leaves out a saved workflow the message turns down by name", () => {
+    for (const text of [
+      "Do not use the Weekly update workflow. Make it shorter.",
+      "Skip the weekly update workflow and just answer",
+      "Answer without the weekly update",
+      "Make it shorter, the weekly update workflow is not needed",
+    ]) {
+      expect(plain(text, { saved: [WEEKLY] }), text).toBe("nothing");
+      expect(linked(text, { saved: [WEEKLY] }), text).toBe("nothing");
+    }
+    // Still an ask: a no somewhere else, a no in an earlier sentence, and a no that asks.
+    for (const text of [
+      "I don't know how to start my weekly update",
+      "No weekly update yet. Write the weekly update for this week.",
+      "Don't forget to use the weekly update workflow",
+      "Why not use the weekly update workflow here",
+    ]) {
+      expect(plain(text, { saved: [WEEKLY] }), text).toBe("saved:Weekly update");
+    }
+    // A found workflow with the same name stays hidden, so turning the saved one down brings in no twin.
+    const twin = found("weekly-updates", "Write a weekly status update from a list of finished tasks.");
+    expect(linked("Do not use the weekly updates workflow", { saved: [WEEKLY], found: [twin] })).toBe("nothing");
+  });
+
   it("hides a found workflow whose name is a saved one's", () => {
     const twin = found("weekly-updates", "Write a weekly status update from a list of finished tasks.");
     for (const text of ["use the weekly-updates workflow", "/weekly-updates", "Write the weekly updates from this list of finished tasks"]) {

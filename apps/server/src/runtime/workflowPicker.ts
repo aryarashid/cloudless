@@ -454,6 +454,8 @@ function pickSaved<Saved extends PickableSavedWorkflow>(saved: readonly Saved[],
       return token !== undefined && token.raw === word && (offset === 0 || !token.brk);
     }));
     if (!there) continue;
+    // A name the message turns down is not an ask: "do not use the weekly update workflow".
+    if (turnedDown(message, tokenize(workflow.name).map((token) => token.stem))) continue;
     if (words.length > length) {
       best = workflow;
       length = words.length;

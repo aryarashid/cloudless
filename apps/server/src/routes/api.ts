@@ -1804,7 +1804,8 @@ export function createApiServer({
       // Which workflow this turn uses, if any. Code decides it from the message. The model never does.
       const foundWorkflowsOn = privileged && Boolean(foundWorkflows) && settings.foundWorkflowsEnabled !== false;
       const hiddenWorkflowIds = settings.hiddenWorkflowIds ?? [];
-      const foundTurn = { workspacePath: verifiedWorkspace?.path ?? null, cardCap: attachedWorkflowCardCap(contextLength), hiddenIds: hiddenWorkflowIds };
+      // The stop signal goes along, so a look at a folder on a drive that went silent ends with the turn.
+      const foundTurn = { workspacePath: verifiedWorkspace?.path ?? null, cardCap: attachedWorkflowCardCap(contextLength), hiddenIds: hiddenWorkflowIds, signal };
       const foundNow = foundWorkflowsOn && foundWorkflows
         ? await eligible(foundWorkflows.current().workflows, foundTurn)
         : { usable: [], held: [] };
@@ -1817,7 +1818,7 @@ export function createApiServer({
         // The folder limit is kept with the card: a file that left the list cannot be asked about it.
         const gone = kept.kind === "found"
           ? !foundWorkflowsOn || hiddenWorkflowIds.includes(kept.workflowId) || foundNow.held.some((item) => item.workflow.id === kept.workflowId) ||
-            !(await folderLimitHolds(kept.needs, foundTurn.workspacePath))
+            !(await folderLimitHolds(kept.needs, foundTurn.workspacePath, { signal }))
           : !saved || savedWorkflowHash(saved) !== kept.contentHash;
         if (gone) {
           db.clearAttachedWorkflow(id);
