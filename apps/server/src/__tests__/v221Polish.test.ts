@@ -194,6 +194,23 @@ describe("vision projector setup", () => {
     await manager.deleteModel(VISION_MODEL);
   });
 
+  it("keeps a model it is asked to keep when it makes room for a projector", async () => {
+    const { manager } = await managerWithInstalledModel(null);
+    const fetchMock = stubProjectorFetch();
+    const kept: string[][] = [];
+    manager.setStorageManager({
+      ensureSpaceForDownload: async (_bytes, options) => {
+        kept.push([...(options?.protectedModelIds ?? [])].sort());
+        return { ok: false, freedBytes: 0, message: "Over the storage limit." };
+      },
+      reserveDownloadBytes: vi.fn(), releaseDownloadBytes: vi.fn(),
+    });
+    await expect(manager.ensureMmproj(VISION_MODEL, undefined, ["gpt-oss-20b"])).rejects.toThrow("Over the storage limit.");
+    await expect(manager.ensureMmproj(VISION_MODEL)).rejects.toThrow("Over the storage limit.");
+    expect(kept).toEqual([["gpt-oss-20b", VISION_MODEL], [VISION_MODEL]]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("never starts a projector download for a model that is being deleted", async () => {
     const { manager } = await managerWithInstalledModel(null);
     const fetchMock = stubProjectorFetch();

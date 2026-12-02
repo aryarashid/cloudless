@@ -1,7 +1,7 @@
 import {
-  FOUND_WORKFLOW_REASONS, FOUND_WORKFLOW_SOURCES, USE_WORKFLOW_STEP,
+  FOUND_WORKFLOW_REASONS, FOUND_WORKFLOW_SOURCES, LOOK_AT_PICTURE_STEP, USE_WORKFLOW_STEP,
   type AgentSurface, type ChatStreamEvent, type CheckKind, type CommandOutcome, type FoundWorkflowReason, type FoundWorkflowSource,
-  type MemoryEntry, type PlanStep, type RunCheck, type RunFileChange, type RunMemoryEvent, type RunRecord, type RunStatus,
+  type MemoryEntry, type ModelUse, type PlanStep, type RunCheck, type RunFileChange, type RunMemoryEvent, type RunRecord, type RunStatus,
   type RunToolEvent, type SubagentUpdate, type UseWorkflowStep,
 } from "@cloudless/shared";
 import { redactSecrets } from "./secretRedactor.js";
@@ -13,6 +13,7 @@ export const RUN_LIMITS = Object.freeze({
   plan: 50,
   subagents: 20,
   memoryEvents: 50,
+  modelUses: 20,
   /** Labels, details, summaries, commands and errors. */
   text: 200,
   /** The end of a command's output. */
@@ -31,6 +32,9 @@ const SUBAGENT_STATUSES = new Set<SubagentUpdate["status"]>(["running", "done", 
 const TIERS = new Set<SubagentUpdate["tier"]>(["fast", "balanced", "smart"]);
 const MEMORY_ACTIONS = new Set<RunMemoryEvent["action"]>(["add", "patch", "remove"]);
 const MEMORY_CATEGORIES = new Set<MemoryEntry["category"]>(["preferences", "notes"]);
+const USE_OUTCOMES = new Set<ModelUse["outcome"]>(["ok", "failed", "timed_out", "cancelled", "not_available"]);
+/** Steps the server sends as its own lines. They are listed with the tools and never counted as tool calls. */
+const HOST_STEPS = new Set<string>([USE_WORKFLOW_STEP, LOOK_AT_PICTURE_STEP]);
 
 export function isRunStatus(value: unknown): value is RunStatus {
   return typeof value === "string" && RUN_STATUSES.has(value as RunStatus);
@@ -194,6 +198,39 @@ function cleanCheck(value: unknown, redact: boolean): RunCheck | null {
 
 const objects = (value: unknown): Loose[] => Array.isArray(value) ? value.filter(isObject) : [];
 
+/** A time or a speed: a finite number that is not negative, or null. */
+const measure = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+
+/**
+ * One job a model did for the answering model, rebuilt from the fields it may hold. Anything else,
+ * such as a prompt or a result, is dropped. Null when it does not say what was needed or who did it.
+ */
+function cleanModelUse(value: Loose, redact: boolean): ModelUse | null {
+  if (value.need !== "see" || value.origin !== "recipe") return null;
+  if (typeof value.id !== "string" || !value.id || typeof value.modelId !== "string" || !value.modelId) return null;
+  return {
+    id: clip(value.id, RUN_LIMITS.id),
+    need: "see",
+    origin: "recipe",
+    modelId: clip(value.modelId, RUN_LIMITS.id),
+    modelName: cleanText(value.modelName, RUN_LIMITS.text, redact),
+    outcome: USE_OUTCOMES.has(value.outcome as ModelUse["outcome"]) ? value.outcome as ModelUse["outcome"] : "failed",
+    ...(value.flagged === true ? { flagged: true as const } : {}),
+    ...(value.fetchedProjector === true ? { fetchedProjector: true as const } : {}),
+    loadMs: measure(value.loadMs),
+    promptTokensPerSecond: measure(value.promptTokensPerSecond),
+    tokensPerSecond: measure(value.tokensPerSecond),
+    durationMs: measure(value.durationMs) ?? 0,
+    authorEngine: value.authorEngine === "llama" || value.authorEngine === "mlx" ? value.authorEngine : null,
+    authorLoadMs: measure(value.authorLoadMs),
+  };
+}
+
+/** The newest uses, oldest first. */
+function cleanModelUses(value: unknown, redact: boolean): ModelUse[] {
+  return objects(value).flatMap((item) => cleanModelUse(item, redact) ?? []).slice(-RUN_LIMITS.modelUses);
+}
+
 /**
  * Returns a run record that is safe and small enough to store: known values only, text redacted
  * and cut to its limit, the newest 80 tools, the first 100 file changes. Never throws. Running it twice
@@ -209,6 +246,7 @@ export function sanitizeRunRecord(input: RunRecord, options: { redact?: boolean 
     summarizedMessages: count(value.compaction.summarizedMessages),
     summaryPreview: cleanText(value.compaction.summaryPreview, RUN_LIMITS.preview, redact),
   } : null;
+  const modelUses = cleanModelUses(value.modelUses, redact);
   return {
     id: String(value.id ?? ""),
     conversationId: String(value.conversationId ?? ""),
@@ -224,14 +262,16 @@ export function sanitizeRunRecord(input: RunRecord, options: { redact?: boolean 
     budgetReached: value.budgetReached === true,
     error: typeof value.error === "string" ? cleanText(value.error, RUN_LIMITS.text, redact) : null,
     tools: rawTools.slice(-RUN_LIMITS.tools).map((tool) => cleanTool(tool, redact)),
-    // The step that says a workflow is in use is listed, and is not a tool call.
-    toolCount: Math.max(count(value.toolCount), rawTools.filter((tool) => tool.name !== USE_WORKFLOW_STEP).length),
+    // A step the server sends as its own line is listed, and is not a tool call.
+    toolCount: Math.max(count(value.toolCount), rawTools.filter((tool) => !HOST_STEPS.has(String(tool.name))).length),
     plan: objects(value.plan).slice(0, RUN_LIMITS.plan).map((step) => cleanPlanStep(step, redact)),
     subagents: objects(value.subagents).slice(-RUN_LIMITS.subagents).map((item) => cleanSubagent(item, redact)),
     compaction,
     memoryEvents: objects(value.memoryEvents).slice(-RUN_LIMITS.memoryEvents).flatMap((event) => cleanMemoryEvent(event) ?? []),
     files: cleanFiles(Array.isArray(value.files) ? value.files : []),
     lastCheck: cleanCheck(value.lastCheck, redact),
+    // Only set when a model helped, so older records and most turns carry no list at all.
+    ...(modelUses.length ? { modelUses } : {}),
   };
 }
 
@@ -259,6 +299,7 @@ export function applyRunPatch(current: RunRecord, patch: RunPatch, now = Date.no
   if (Array.isArray(input.memoryEvents)) next.memoryEvents = input.memoryEvents as RunMemoryEvent[];
   if (Array.isArray(input.files)) next.files = input.files as RunFileChange[];
   if (input.lastCheck === null || isObject(input.lastCheck)) next.lastCheck = input.lastCheck as RunCheck | null;
+  if (Array.isArray(input.modelUses)) next.modelUses = input.modelUses as ModelUse[];
   next.updatedAt = Math.max(now, finite(current.updatedAt, 0));
   return sanitizeRunRecord(next);
 }
@@ -337,6 +378,23 @@ export class RunRecorder {
     }
   }
 
+  /**
+   * Notes one job a model did for the answering model: who, how it ended and how long each part
+   * took. The newest 20 are kept. No prompt and no result text is stored.
+   */
+  recordModelUse(use: ModelUse): void {
+    if (this.final) return;
+    try {
+      const cleaned = isObject(use) ? cleanModelUse(use, true) : null;
+      if (!cleaned) return;
+      const uses = [...(this.record.modelUses ?? []), cleaned];
+      this.record.modelUses = uses.slice(-RUN_LIMITS.modelUses);
+      this.changed();
+    } catch (error) {
+      this.logOnce(error);
+    }
+  }
+
   /** Counts one model round. */
   countRound(): void {
     if (this.final) return;
@@ -398,8 +456,8 @@ export class RunRecorder {
         if (tool.name === USE_WORKFLOW_STEP && event.workflow) tool.workflow = { ...event.workflow };
         record.tools.push(tool);
         if (record.tools.length > RUN_LIMITS.tools) record.tools.splice(0, record.tools.length - RUN_LIMITS.tools);
-        // That step is the server's own line, so it never counts as work the turn did.
-        if (tool.name !== USE_WORKFLOW_STEP) record.toolCount += 1;
+        // A step the server sends is its own line, so it never counts as work the turn did.
+        if (!HOST_STEPS.has(tool.name)) record.toolCount += 1;
         return true;
       }
       case "tool_result": {
@@ -448,6 +506,7 @@ export class RunRecorder {
     return {
       rounds: record.rounds, toolCount: record.toolCount, tools: record.tools, plan: record.plan, subagents: record.subagents,
       compaction: record.compaction, memoryEvents: record.memoryEvents, files: record.files, lastCheck: record.lastCheck,
+      ...(record.modelUses ? { modelUses: record.modelUses } : {}),
     };
   }
 

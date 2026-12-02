@@ -218,6 +218,11 @@ export interface ChatAttachment {
   dataUrl?: string;
   /** Local /api/images/<id> URL for persisted image attachment thumbnails. */
   imageUrl?: string;
+  /**
+   * What a model that can see wrote down about this turn's pictures, kept on the first image
+   * attachment. Server-only: it is never read from a request and never sent in a response.
+   */
+  seenText?: string;
 }
 
 export interface ToolApprovalRequest {
@@ -322,6 +327,33 @@ export interface RunMemoryEvent {
   previousContent?: string;
 }
 
+/**
+ * One job a model did for the model that answers, written by the server. It holds who did it, how
+ * it ended and how long each part took. It never holds the prompt or the result text.
+ */
+export interface ModelUse {
+  id: string;
+  /** What was needed. "see": read this turn's pictures for a model that cannot. */
+  need: "see";
+  /** What started it. "recipe": a fixed step the server runs, not a model's own ask. */
+  origin: "recipe";
+  modelId: string;
+  modelName: string;
+  outcome: "ok" | "failed" | "timed_out" | "cancelled" | "not_available";
+  /** The result looked like an attempt to give instructions. It was still passed on, fenced. */
+  flagged?: true;
+  /** The call had to download the model's picture reader first. */
+  fetchedProjector?: true;
+  loadMs: number | null;
+  promptTokensPerSecond: number | null;
+  tokensPerSecond: number | null;
+  /** The whole call, load included. */
+  durationMs: number;
+  /** The engine of the answering model, loaded right after, and how long that load took. */
+  authorEngine: "llama" | "mlx" | null;
+  authorLoadMs: number | null;
+}
+
 /** The durable record of one assistant turn: what it did, so it survives reload and restart. */
 export interface RunRecord {
   id: string;
@@ -354,6 +386,8 @@ export interface RunRecord {
   files: RunFileChange[];
   /** The last command the turn ran, with its real outcome. */
   lastCheck: RunCheck | null;
+  /** Jobs other models did for this turn, oldest first, at most 20. Absent when there were none, and on older records. */
+  modelUses?: ModelUse[];
 }
 
 export interface ConversationActivity {
@@ -566,6 +600,12 @@ export interface AttachedWorkflowState {
 
 /** The name of the step that says a workflow is in use. It is not a tool call and is never counted as one. */
 export const USE_WORKFLOW_STEP = "use_workflow";
+
+/**
+ * The name of the step that says a model that can see is reading this turn's pictures for one that
+ * cannot. Like `USE_WORKFLOW_STEP` it is sent by the server, is not a tool call and is never counted as one.
+ */
+export const LOOK_AT_PICTURE_STEP = "look_at_picture";
 
 /** Details of a `use_workflow` step. Sent on its `tool_call` event and kept on the step in the run record. */
 export interface UseWorkflowStep {
