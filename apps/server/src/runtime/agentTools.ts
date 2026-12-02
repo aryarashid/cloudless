@@ -3087,10 +3087,11 @@ export interface ToolExecutionContext {
   /** Runs work that needs the inference slot (image generation) through the shared runtime queue. */
   runExclusive?: <T>(run: () => Promise<T>) => Promise<T>;
   /**
-   * The folders other chats and other apps load workflows from, read as each write or command is
-   * checked: `workflowScanRoots`. Without it, only a file's name marks a write as a workflow.
+   * The folders other chats and other apps load workflows from, looked up as each write or
+   * command is checked: `workflowScanRoots`. The check waits for the answer, so it must come
+   * within a time limit. Without it, only a file's name marks a write as a workflow.
    */
-  workflowScanRoots?: () => readonly string[];
+  workflowScanRoots?: () => readonly string[] | Promise<readonly string[]>;
   /** When set, only these tools may run (enforced at dispatch, not just in the schema). */
   allowedTools?: ReadonlySet<string>;
   /** Latest preview snapshot, used to resolve element refs. */
@@ -4092,9 +4093,9 @@ async function executeAgentToolInner(
     if (ctx.resolveWorkspace) return ctx.resolveWorkspace();
     return pinWorkspaceRoot(ctx.caps.workspacePath!);
   };
-  const workflowRoots = (): readonly string[] => {
+  const workflowRoots = async (): Promise<readonly string[]> => {
     try {
-      return ctx.workflowScanRoots?.() ?? [];
+      return (await ctx.workflowScanRoots?.()) ?? [];
     } catch {
       return [];
     }
@@ -4103,8 +4104,8 @@ async function executeAgentToolInner(
    * What a write adds to its card when another chat could load the file as a workflow: it is
    * asked on its own every time, with the reason, whatever was allowed for this chat.
    */
-  const workflowWriteGuard = (root: WorkspaceIdentity, rel: string): Pick<ApprovalPrompt, "oneTime" | "highRisk" | "highRiskReason"> =>
-    writesWorkflowFile(nodePath.join(root.path, rel), workflowRoots())
+  const workflowWriteGuard = async (root: WorkspaceIdentity, rel: string): Promise<Pick<ApprovalPrompt, "oneTime" | "highRisk" | "highRiskReason">> =>
+    writesWorkflowFile(nodePath.join(root.path, rel), await workflowRoots())
       ? { oneTime: true, highRisk: true, highRiskReason: WORKFLOW_WRITE_WARNING }
       : {};
   /** Runs after approval and right before the change: the folder must still be the approved one. */
@@ -4564,7 +4565,7 @@ async function executeAgentToolInner(
           contentKind: "diff",
           title: `Change ${linesWord(count)} in ${rel}?`,
           grantKey: WORKSPACE_FILES_GRANT,
-          ...workflowWriteGuard(root, rel),
+          ...(await workflowWriteGuard(root, rel)),
         });
         if (!allowed) return denied(`Edit ${rel}`);
         if (ctx.signal.aborted) throw new Error("Stopped.");
@@ -4630,7 +4631,7 @@ async function executeAgentToolInner(
               contentKind: "diff" as const,
               title: `Change ${linesWord(count)} in ${rel}?`,
             }),
-          ...workflowWriteGuard(root, rel),
+          ...(await workflowWriteGuard(root, rel)),
         });
         if (!allowed) return denied(`Write ${rel}`);
         if (ctx.signal.aborted) throw new Error("Stopped.");
@@ -4664,7 +4665,7 @@ async function executeAgentToolInner(
           Math.max(1, Math.round(num("timeoutSeconds") ?? TOOL_COMMAND_DEFAULT_TIMEOUT_S)),
         );
         const root = workspace();
-        const risk = classifyCommandRisk(command, { cwd: root.path, workflowRoots: workflowRoots() });
+        const risk = classifyCommandRisk(command, { cwd: root.path, workflowRoots: await workflowRoots() });
         // A plain reader that cannot leave the folder runs without asking. Only where the user
         // could have been asked at all: with no approver, nothing runs. Windows is left out because
         // its shell finds programs in the current folder before the PATH.

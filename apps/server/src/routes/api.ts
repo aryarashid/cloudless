@@ -2003,7 +2003,7 @@ export function createApiServer({
       let activeToolCallId = "";
       const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {
         imageRuntime,
-        workflowScanRoots: () => foundWorkflows?.scanRoots() ?? [],
+        workflowScanRoots: async () => (await foundWorkflows?.scanRoots()) ?? [],
         conversationId: id,
         outputStore,
         onFileChanged: (change) => turnRecorder.recordFile(change),

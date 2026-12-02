@@ -1389,6 +1389,25 @@ describe("keeping found workflows in memory", () => {
     expect(names(late.current())).toEqual(["roasting"]);
   });
 
+  it.skipIf(process.platform === "win32")("finds a workflow again once its folder is closed to everyone again", async () => {
+    const { home } = tempHome();
+    const folder = shared(home, "roasting");
+    put(folder, ROASTING);
+    const store = new FoundWorkflowStore({ home, enabled: () => true, folders: () => [] });
+    const id = named(await store.fresh(), "roasting").id;
+    chmodSync(folder, 0o777);
+    expect(await store.recheck(id)).toBeNull();
+    expect(names(store.current())).toEqual([]);
+    // The file itself never changed, so only the look that dropped it knows the list is out of date.
+    chmodSync(folder, 0o755);
+    expect(names(await store.fresh())).toEqual(["roasting"]);
+    // The same when a scan ran while the folder was open: the scan saw one file less.
+    chmodSync(folder, 0o777);
+    expect(names(await store.fresh())).toEqual([]);
+    chmodSync(folder, 0o755);
+    expect(names(await store.fresh())).toEqual(["roasting"]);
+  });
+
   it("checks one picked file again before it is used", async () => {
     const { home } = tempHome();
     const file = put(shared(home, "roasting"), ROASTING);
@@ -1447,7 +1466,7 @@ describe("the folders a write could put a workflow in", () => {
 
   it("names the eight home folders whether or not they are there yet", async () => {
     const { home } = tempHome();
-    expect(workflowScanRoots({ home }).sort()).toEqual(HOME_FOLDERS.map((parts) => path.join(home, ...parts)).sort());
+    expect((await workflowScanRoots({ home })).sort()).toEqual(HOME_FOLDERS.map((parts) => path.join(home, ...parts)).sort());
     // A scan reads the same eight, so the two lists cannot drift apart.
     for (const parts of HOME_FOLDERS) {
       const name = `${parts[0]!.replace(/\W/g, "")}-steps`;
@@ -1456,30 +1475,30 @@ describe("the folders a write could put a workflow in", () => {
     const scan = await scanFoundWorkflows({ home });
     expect(scan.workflows).toHaveLength(HOME_FOLDERS.length);
     expect(scan.folderCount).toBe(HOME_FOLDERS.length);
-    expect(workflowScanRoots({ home }).sort()).toEqual(HOME_FOLDERS.map((parts) => path.join(home, ...parts)).sort());
+    expect((await workflowScanRoots({ home })).sort()).toEqual(HOME_FOLDERS.map((parts) => path.join(home, ...parts)).sort());
   });
 
-  it("names a folder as written and as the folder a link leads to", () => {
+  it("names a folder as written and as the folder a link leads to", async () => {
     const { home } = tempHome();
     mkdirSync(shared(home), { recursive: true });
     mkdirSync(path.join(home, ".claude"));
     symlinkSync(shared(home), path.join(home, ".claude", "skills"));
-    const roots = workflowScanRoots({ home });
+    const roots = await workflowScanRoots({ home });
     expect(roots).toContain(path.join(home, ".claude", "skills"));
     expect(roots.filter((root) => root === shared(home))).toHaveLength(1);
     // A home folder that is itself reached through a link.
     const link = path.join(path.dirname(home), "home-link");
     symlinkSync(home, link);
-    expect(workflowScanRoots({ home: link })).toEqual(expect.arrayContaining([path.join(link, ".agents", "skills"), shared(home)]));
+    expect(await workflowScanRoots({ home: link })).toEqual(expect.arrayContaining([path.join(link, ".agents", "skills"), shared(home)]));
   });
 
-  it("names what is read inside an added folder, and the folder itself only when all of it is read", () => {
+  it("names what is read inside an added folder, and the folder itself only when all of it is read", async () => {
     const { home } = tempHome();
     const site = path.join(home, "work", "site");
     put(path.join(site, ".agents", "skills", "db"), DB);
     const loose = path.join(home, "work", "loose");
     put(path.join(loose, "roasting"), ROASTING);
-    const roots = workflowScanRoots({ home, extraFolders: [site, loose, "relative/folder", 7 as never] });
+    const roots = await workflowScanRoots({ home, extraFolders: [site, loose, "relative/folder", 7 as never] });
     // A project is read only in its workflow folders, so a write to its code is an ordinary write.
     expect(roots).toEqual(expect.arrayContaining([
       path.join(site, "skills"), path.join(site, ".agents", "skills"), path.join(site, ".claude", "skills"), loose,
@@ -1489,15 +1508,15 @@ describe("the folders a write could put a workflow in", () => {
     expect(roots.some((root) => root.includes("relative"))).toBe(false);
     // Only the first five added folders are read, so only those count.
     const many = ["a", "b", "c", "d", "e", "f"].map((name) => path.join(home, "packs", name));
-    const five = workflowScanRoots({ home, extraFolders: many });
+    const five = await workflowScanRoots({ home, extraFolders: many });
     expect(five).toContain(many[4]);
     expect(five).not.toContain(many[5]);
   });
 
-  it("knows a write that another chat could load as a workflow: by the file's name, or by where it lands", () => {
+  it("knows a write that another chat could load as a workflow: by the file's name, or by where it lands", async () => {
     const { base, home } = tempHome();
     mkdirSync(shared(home, "roasting"), { recursive: true });
-    const roots = workflowScanRoots({ home });
+    const roots = await workflowScanRoots({ home });
     const project = path.join(base, "project");
     mkdirSync(path.join(project, "docs"), { recursive: true });
     // The name, anywhere, in any case: some disks take skill.md and SKILL.md for one file.
@@ -1524,13 +1543,13 @@ describe("the folders a write could put a workflow in", () => {
     expect(writesWorkflowFile(shared(home, "roasting", "notes.md"), [])).toBe(false);
   });
 
-  it("gives the folders from the list kept in memory, also while found workflows are off", () => {
+  it("gives the folders from the list kept in memory, also while found workflows are off", async () => {
     const { home } = tempHome();
     const pack = path.join(home, "packs", "steps");
     const off = new FoundWorkflowStore({ home, enabled: () => false, folders: () => [pack] });
-    expect(off.scanRoots()).toEqual(expect.arrayContaining([shared(home), pack]));
+    expect(await off.scanRoots()).toEqual(expect.arrayContaining([shared(home), pack]));
     expect(off.stats).toEqual({ checks: 0, scans: 0 });
     const broken = new FoundWorkflowStore({ home, enabled: () => true, folders: () => { throw new Error("settings could not be read"); } });
-    expect(broken.scanRoots()).toContain(shared(home));
+    expect(await broken.scanRoots()).toContain(shared(home));
   });
 });

@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FoundWorkflowStore, recheckFoundWorkflow, scanFoundWorkflows } from "../runtime/foundWorkflows.js";
+import { FoundWorkflowStore, recheckFoundWorkflow, scanFoundWorkflows, workflowScanRoots } from "../runtime/foundWorkflows.js";
 
 /**
  * A drive that stops answering, for example a network folder whose server went away. While `on`
@@ -13,6 +13,25 @@ const drive = vi.hoisted(() => ({
   asked: 0,
   waiting: [] as Array<() => void>,
 }));
+
+/** Looks at the disk that hold the whole server until they answer. `count` is how many were made. */
+const blocking = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const realpathSync = Object.assign(
+    ((...args: Parameters<typeof actual.realpathSync>) => {
+      blocking.count += 1;
+      return actual.realpathSync(...args);
+    }) as typeof actual.realpathSync,
+    { native: actual.realpathSync.native },
+  );
+  const statSync = ((...args: Parameters<typeof actual.statSync>) => {
+    blocking.count += 1;
+    return actual.statSync(...args);
+  }) as typeof actual.statSync;
+  return { ...actual, realpathSync, statSync, default: { ...actual, realpathSync, statSync } };
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -141,5 +160,64 @@ describe("the check for changed files while a drive is silent", () => {
     await store.idle();
     expect(store.stats.checks).toBe(3);
     expect(store.current().workflows).toEqual(before);
+  }, 5_000);
+});
+
+describe("the folders an approval card checks a write against", () => {
+  /** A home folder with a workflow, a link out of it, and a pack that is read only in its `skills` folder. */
+  function homeWithLinksAndPack(): { home: string; shared: string; elsewhere: string; pack: string } {
+    const home = homeWithRoasting();
+    const shared = path.join(home, ".agents", "skills");
+    // One app's folder is a link to the shared one, and another leads outside the home folder.
+    mkdirSync(path.join(home, ".claude"));
+    symlinkSync(shared, path.join(home, ".claude", "skills"));
+    const elsewhere = path.join(path.dirname(home), "elsewhere");
+    mkdirSync(elsewhere);
+    mkdirSync(path.join(home, ".codex"));
+    symlinkSync(elsewhere, path.join(home, ".codex", "skills"));
+    const pack = path.join(home, "packs", "steps");
+    mkdirSync(path.join(pack, "skills"), { recursive: true });
+    return { home, shared, elsewhere, pack };
+  }
+
+  it("are looked up with no look that holds the server", async () => {
+    const { home, shared, elsewhere, pack } = homeWithLinksAndPack();
+    const store = new FoundWorkflowStore({ home, enabled: () => false, folders: () => [pack] });
+    blocking.count = 0;
+    const roots = await store.scanRoots();
+    expect(blocking.count).toBe(0);
+    // As written and with links followed. The pack itself is not listed: only its `skills` folder is read.
+    expect(roots).toEqual(expect.arrayContaining([shared, path.join(home, ".claude", "skills"), elsewhere, path.join(pack, "skills")]));
+    expect(roots).not.toContain(pack);
+    // The time limit changes nothing while the disk answers.
+    expect(roots).toEqual(await workflowScanRoots({ home, extraFolders: [pack] }));
+    expect(store.stats).toEqual({ checks: 0, scans: 0 });
+  }, 5_000);
+
+  it("still come in a short time while a drive is silent, and the drive is asked once for each folder", async () => {
+    const { home, shared, pack } = homeWithLinksAndPack();
+    const store = new FoundWorkflowStore({ home, enabled: () => false, folders: () => [pack], limits: { rootsMs: 30 } });
+    drive.on = true;
+    blocking.count = 0;
+    const started = Date.now();
+    // Two checks at once share each look.
+    const [first, second] = await Promise.all([store.scanRoots(), store.scanRoots()]);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(second).toEqual(first);
+    // With no answer the folders are listed as written, and the pack itself as well: it may say more, never a folder less.
+    expect(first).toEqual(expect.arrayContaining([shared, path.join(home, ".claude", "skills"), path.join(pack, "skills"), pack]));
+    // One look for the home folder and one for the pack. Nothing inside either was asked.
+    expect(drive.asked).toBe(2);
+    // Later checks do not wait again, and ask nothing more of a drive that has not answered.
+    const again = Date.now();
+    for (let check = 0; check < 3; check += 1) expect(await store.scanRoots()).toEqual(first);
+    expect(Date.now() - again).toBeLessThan(25);
+    await moment();
+    expect(drive.asked).toBe(2);
+    expect(blocking.count).toBe(0);
+    // The drive answers: the next check has the full list.
+    answer();
+    await moment();
+    expect(await store.scanRoots()).toEqual(await workflowScanRoots({ home, extraFolders: [pack] }));
   }, 5_000);
 });

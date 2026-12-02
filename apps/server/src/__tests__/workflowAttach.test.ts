@@ -1962,7 +1962,7 @@ describe("a write that other chats could load as a workflow", () => {
 
 describe("a command that names a folder other chats load workflows from", () => {
   it("is marked high risk by the rule for commands, by every way a command can name the folder", async () => {
-    const roots = workflowScanRoots({ home });
+    const roots = await workflowScanRoots({ home });
     const shared = join(home, ".agents", "skills");
     const project = join(dataDir, "project");
     const context = { cwd: project, home, workflowRoots: roots };

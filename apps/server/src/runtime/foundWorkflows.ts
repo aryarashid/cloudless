@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, realpathSync, statSync, type BigIntStats } from "node:fs";
+import { constants, realpathSync, type BigIntStats } from "node:fs";
 import { lstat, open, opendir, realpath, stat, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -30,6 +30,8 @@ export const FOUND_WORKFLOW_LIMITS = Object.freeze({
   scanMs: 5_000,
   /** Longest a turn waits for the look at one picked file, in milliseconds. It then goes on without the workflow. */
   recheckMs: 2_000,
+  /** Longest the list of folders that are read waits for one of them, in milliseconds. It is then listed as written. */
+  rootsMs: 1_000,
   /** Longest description kept for choosing. The list in Settings shows less. */
   descriptionChars: 1_024,
   /** Longest description a list row shows. */
@@ -664,38 +666,80 @@ function realPathOfTarget(target: string): string {
   }
 }
 
-function isFolder(folder: string): boolean {
-  try {
-    return statSync(folder).isDirectory();
-  } catch {
-    return false;
+/** `realPathOfTarget` without holding the server while the disk answers. */
+async function realPathOfTargetLater(target: string): Promise<string> {
+  let current = path.resolve(target);
+  const rest: string[] = [];
+  for (;;) {
+    try {
+      return path.join(await realpath(current), ...rest);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.join(current, ...rest);
+      rest.unshift(path.basename(current));
+      current = parent;
+    }
   }
 }
+
+/**
+ * One look at the disk that may never answer: gives what `work` gives, or `otherwise` when it
+ * fails or when the asker stops waiting. `key` names the look, so it need not be made twice.
+ */
+export type AskDisk = <Answer>(key: string, work: () => Promise<Answer>, otherwise: Answer) => Promise<Answer>;
+
+/** Waits for the disk as long as it takes. */
+const askAndWait: AskDisk = async (_key, work, otherwise) => {
+  try {
+    return await work();
+  } catch {
+    return otherwise;
+  }
+};
 
 /**
  * Every folder a scan reads workflow files from: the eight home folders, there yet or not, and
  * what is read inside each added folder. Each is given as written and as the folder a link leads
  * to. Nothing in them is read. Found workflows being switched off changes nothing here: another
  * app still reads these folders, and the switch may be turned on again.
+ *
+ * An approval check waits for this list, so no look at the disk holds the server, and each goes
+ * through `ask`, which may stop waiting. The home folder and each added folder are looked at
+ * first, once. One that gives no answer is listed as written, an added folder with itself as
+ * well, and nothing inside it is asked. So a drive that stopped answering holds one waiting look,
+ * and the list then says more as written, never a folder less.
  */
-export function workflowScanRoots(options: Pick<FoundWorkflowScanOptions, "home" | "extraFolders"> = {}): string[] {
-  const roots = new Set<string>();
-  const add = (folder: string): void => {
-    roots.add(path.resolve(folder));
-    roots.add(realPathOfTarget(folder));
-  };
+export async function workflowScanRoots(
+  options: Pick<FoundWorkflowScanOptions, "home" | "extraFolders"> = {}, ask: AskDisk = askAndWait,
+): Promise<string[]> {
+  /** Where `folder` really leads, or null when the disk gave no answer. */
+  const real = (folder: string): Promise<string | null> => ask<string | null>(`real\0${folder}`, () => realPathOfTargetLater(folder), null);
+  const forms = (folder: string, led: string | null): string[] => (led === null ? [path.resolve(folder)] : [path.resolve(folder), led]);
+
   const home = options.home ?? os.homedir();
-  for (const parts of HOME_ROOTS) add(path.join(home, ...parts));
-  const added = (options.extraFolders ?? []).filter((folder): folder is string => typeof folder === "string").slice(0, MAX_WORKFLOW_FOLDERS);
-  for (const folder of added) {
-    if (!path.isAbsolute(folder)) continue;
+  const homeRoots = HOME_ROOTS.map((parts) => path.join(home, ...parts));
+  const fromHome = real(home).then(async (answer) =>
+    answer === null
+      ? homeRoots.map((folder) => path.resolve(folder))
+      : (await Promise.all(homeRoots.map(async (folder) => forms(folder, await real(folder))))).flat());
+  const added = (options.extraFolders ?? []).filter((folder): folder is string => typeof folder === "string").slice(0, MAX_WORKFLOW_FOLDERS)
+    .filter((folder) => path.isAbsolute(folder));
+  const fromAdded = added.map(async (folder) => {
     const known = KNOWN_SUBFOLDERS.map((parts) => path.join(folder, ...parts));
+    const led = await real(folder);
+    if (led === null) return [...known, folder].map((dir) => path.resolve(dir));
+    const inside = await Promise.all(known.map(async (dir) => {
+      const leads = await real(dir);
+      // One that gave no answer is not asked a second thing. It counts as not there, which lists the folder itself too.
+      const there = leads !== null && (await ask(`folder\0${dir}`, async () => (await stat(dir)).isDirectory(), false));
+      return { forms: forms(dir, leads), there };
+    }));
     // Making one of these is enough for it to be read, so they count before they exist.
-    for (const dir of known) add(dir);
+    const listed = inside.flatMap((dir) => dir.forms);
     // With none of them there, the folder itself is read.
-    if (!known.some(isFolder)) add(folder);
-  }
-  return [...roots];
+    return inside.some((dir) => dir.there) ? listed : [...listed, path.resolve(folder), led];
+  });
+  return [...new Set((await Promise.all([fromHome, ...fromAdded])).flat())];
 }
 
 /** True when `target` is one of `roots` or inside one, as written or with links followed. */
@@ -1188,6 +1232,12 @@ export function summarizeFoundWorkflows(
 type Rechecked = { workflow: FoundWorkflow | null; changed: boolean };
 
 /**
+ * The signature of a list that a look at one file changed. No scan gives it, so the next check
+ * reads the files again. It is not empty, so a check that runs out of time still keeps the list.
+ */
+const OUT_OF_DATE = "changed since the scan";
+
+/**
  * The looks that are running now, one per file. A file on a drive that stopped answering holds a
  * thread until the drive answers, so a second turn waits for the same look and starts no other.
  */
@@ -1252,6 +1302,10 @@ async function lookAgain(scan: FoundWorkflowScan, id: string, fileBytes: number)
   const gone = (): { workflow: null; changed: true } => {
     scan.workflows = scan.workflows.filter((workflow) => workflow.id !== id);
     files.delete(id);
+    // The list no longer matches what the scan saw, so the next check must read the files again.
+    // Without this a folder that is closed to everyone again would stay out: the file itself
+    // never changed, so the check would find the signature it knows and keep the shortened list.
+    scan.signature = OUT_OF_DATE;
     return { workflow: null, changed: true };
   };
   // The scan kept the real path of the folder. When that path now passes through a link, the file
@@ -1305,6 +1359,10 @@ export class FoundWorkflowStore {
   private running: Promise<void> | null = null;
   /** True while a check that ran out of time is still waiting on a drive. */
   private waitingOnDrive = false;
+  /** Looks at the disk for `scanRoots` that are still running. One for each path at a time. */
+  private readonly rootLooks = new Map<string, Promise<unknown>>();
+  /** Those that ran out of time and have not answered since. They are not waited for again. */
+  private readonly silentRoots = new Set<string>();
 
   constructor(private readonly options: FoundWorkflowStoreOptions) {}
 
@@ -1355,16 +1413,44 @@ export class FoundWorkflowStore {
 
   /**
    * The folders a scan reads from this store's home folder and the added folders: see
-   * `workflowScanRoots`. The same whether found workflows are on or off. Never throws.
+   * `workflowScanRoots`. The same whether found workflows are on or off. An approval check waits
+   * for it, so each look at the disk has a time limit: a folder that gives no answer within
+   * `limits.rootsMs` is listed as written, and it is not waited for again until it has answered.
+   * So a drive that stopped answering slows one check, once. Never rejects.
    */
-  scanRoots(): string[] {
+  async scanRoots(): Promise<string[]> {
     let folders: readonly string[] = [];
     try {
       folders = this.options.folders();
     } catch {
       // The settings could not be read. The home folders still count.
     }
-    return workflowScanRoots({ home: this.options.home, extraFolders: folders });
+    return workflowScanRoots({ home: this.options.home, extraFolders: folders }, (key, work, otherwise) => this.askDisk(key, work, otherwise));
+  }
+
+  /** One look at the disk with a time limit. Callers that ask for the same path at once share the look. */
+  private async askDisk<Answer>(key: string, work: () => Promise<Answer>, otherwise: Answer): Promise<Answer> {
+    if (this.silentRoots.has(key)) return otherwise;
+    let look = this.rootLooks.get(key) as Promise<Answer> | undefined;
+    if (!look) {
+      const started: Promise<Answer> = work().catch(() => otherwise).finally(() => {
+        if (this.rootLooks.get(key) === started) this.rootLooks.delete(key);
+        this.silentRoots.delete(key);
+      });
+      this.rootLooks.set(key, look = started);
+    }
+    const asked = look;
+    const late = Symbol("late");
+    let timer: NodeJS.Timeout | undefined;
+    const tooLate = new Promise<typeof late>((resolve) => {
+      timer = setTimeout(() => resolve(late), Math.max(0, this.options.limits?.rootsMs ?? FOUND_WORKFLOW_LIMITS.rootsMs));
+      timer.unref();
+    });
+    const answer = await Promise.race([asked, tooLate]);
+    clearTimeout(timer);
+    if (answer !== late) return answer as Answer;
+    if (this.rootLooks.get(key) === asked) this.silentRoots.add(key);
+    return otherwise;
   }
 
   /** Resolves when no check is running. For tests and for shutting down. */
