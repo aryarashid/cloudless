@@ -393,7 +393,9 @@ export class SpeechRuntime implements ISpeechRuntime {
   private async targetWhisperModel(): Promise<WhisperModelDefinition> {
     const installed = new Set<string>();
     for (const model of this.catalog) {
-      if (await this.hasWhisperModel(model)) installed.add(model.id);
+      // A model already downloading counts as having its room, so a partly written file does not
+      // make the pick step down and start a second, smaller download beside it.
+      if (this.modelDownloads.has(model.id) || (await this.hasWhisperModel(model))) installed.add(model.id);
     }
     // The disk can fill after startup, so read free space now, not from the startup profile.
     const freeDiskBytes = await (this.options.freeDiskBytes ?? getFreeDiskBytes)(this.whisperModelDir);

@@ -291,6 +291,31 @@ describe("bigger model behind a download", () => {
     expect((await runtime.transcribeWav(wav(3_200))).model).toBe("big");
   });
 
+  it("keeps the same target while its download fills the disk, so no second download starts", async () => {
+    const { paths, whisperBin, modelDir } = await setup();
+    await writeFile(path.join(modelDir, FLOOR.fileName), FLOOR_BYTES);
+    const { release, calls } = serveModels();
+    const MID = fakeModel("mid", Buffer.from("mid"), 4);
+    let free = 100 * GB;
+    const runtime = new SpeechRuntime(paths, MAC, {
+      whisperBin,
+      uvBin: null,
+      catalog: [FLOOR, MID, BIG],
+      freeDiskBytes: async () => free,
+    });
+
+    expect((await runtime.transcribeWav(wav(3_200))).model).toBe("floor");
+    await until(async () => calls(BIG) === 1);
+    // The download in flight has used part of the room it was picked with: the middle model would still fit.
+    free = 2 * GB + MID.sizeBytes;
+    expect((await runtime.transcribeWav(wav(3_200))).model).toBe("floor");
+    expect(calls(MID)).toBe(0);
+    expect(await runtime.getStatus()).toMatchObject({ upgrading: true });
+    release();
+    await until(async () => (await onDisk(modelDir)).includes(BIG.fileName));
+    expect(calls(MID)).toBe(0);
+  });
+
   it("downloads the floor model first when nothing is on disk, then starts the bigger one", async () => {
     const { paths, whisperBin, modelDir } = await setup();
     const { release, calls } = serveModels();
