@@ -323,6 +323,17 @@ describe("stopping", () => {
     expect(await calling).toEqual({ ok: false, text: 'The connection "two" was stopped before it answered.' });
   });
 
+  it("does not start a program again for a call that was waiting when everything was stopped", async () => {
+    const notes = connection([]);
+    const runtime = start();
+    await runtime.tools(notes);
+    const late = runtime.call(notes, "echo", { text: "late" });
+    const stopping = runtime.stopAll();
+    expect(await late).toEqual({ ok: false, text: 'The connection "notes" was stopped before it answered.' });
+    await stopping;
+    expect(runtime.pids()).toEqual([]);
+  });
+
   it("kills a program that ignores being asked to leave", async () => {
     const pidFile = join(scratch, "pid");
     const notes = connection(["--hang-start", "--pid-file", pidFile]);

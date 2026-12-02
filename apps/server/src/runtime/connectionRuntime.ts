@@ -167,6 +167,8 @@ export class ConnectionManager {
   /** The tools of each connection that was started before, by config hash. The picker reads it without starting anything. */
   private readonly known = new Map<string, McpTool[]>();
   private readonly timeouts: ConnectionTimeouts;
+  /** Counts every stop that was asked for. A call that was waiting when one came never starts a program again. */
+  private stops = 0;
 
   constructor(private readonly options: ConnectionManagerOptions = {}) {
     this.timeouts = { ...CONNECTION_TIMEOUTS, ...options.timeouts };
@@ -232,12 +234,14 @@ export class ConnectionManager {
 
   /** Stops the programs started from this config, ends their calls in flight and forgets their tools. */
   async stopConfig(configHash: string): Promise<void> {
+    this.stops += 1;
     this.known.delete(configHash);
     await Promise.all([...this.running.values()].filter((entry) => entry.configHash === configHash).map((entry) => this.stopEntry(entry)));
   }
 
   /** Stops every program and ends every call in flight. Resolves when they are gone. */
   async stopAll(): Promise<void> {
+    this.stops += 1;
     await Promise.all([...this.running.values()].map((entry) => this.stopEntry(entry)));
   }
 
@@ -263,7 +267,10 @@ export class ConnectionManager {
     if (connection.kind !== "stdio" || !launch) return `The connection "${connection.name}" is not one Cloudless can start yet.`;
     if (signal?.aborted) return "Stopped.";
     const key = launchKey(launch);
+    const stops = this.stops;
     for (let attempt = 0; attempt < 3; attempt += 1) {
+      // Something asked for a stop while this call waited: switched off, forgotten, or the app is closing.
+      if (this.stops !== stops) return `The connection "${connection.name}" was stopped before it answered.`;
       let entry = this.running.get(key);
       if (entry?.stopping) {
         await this.orStopped(entry.stopping, signal);
