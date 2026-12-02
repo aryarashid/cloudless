@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  ChatStreamEvent, CommandOutcome, FoundWorkflowSource, MemoryEntry, ModelRole, PlanStep, RunRecord, RunStatus, SavedWorkflow,
+  ChatStreamEvent, CommandOutcome, FoundWorkflowSource, MemoryEntry, ModelRole, ModelState, PlanStep, RunRecord, RunStatus, SavedWorkflow,
   SubagentUpdate, SurfaceState, UseWorkflowStep, WorkflowKind,
 } from "@cloudless/shared";
 import type {
@@ -1323,6 +1323,30 @@ export interface ResolvedSubagentModel {
   contextLength: number;
   modelName: string;
   tier: ModelRole;
+}
+
+/** The seat a model fills on this computer: the size it is recommended as here, else its catalog role. */
+function seatOf(model: Pick<ModelState, "definition" | "recommendedRole">): ModelRole {
+  return model.recommendedRole ?? model.definition.role;
+}
+
+/**
+ * Picks the installed model for a helper and names the seat it runs in. A seat can differ from the
+ * model's catalog role: on a small computer the Smart seat is a model the catalog calls balanced.
+ * The seat is what the chat shows and what decides whether the helper thinks before answering.
+ * With no size asked for, or nothing installed for it, the helper runs on the caller's own model.
+ */
+export function pickHelperModel<T extends Pick<ModelState, "definition" | "recommendedRole">>(
+  tier: ModelRole | undefined,
+  installed: readonly T[],
+  parent: T,
+): { model: T; tier: ModelRole } {
+  const match = tier
+    ? installed.find((m) => m.recommendedRole === tier)
+      ?? installed.find((m) => m.definition.role === tier && !m.definition.specialty)
+      ?? installed.find((m) => m.definition.role === tier)
+    : undefined;
+  return match && tier ? { model: match, tier } : { model: parent, tier: seatOf(parent) };
 }
 
 export interface OrchestratorDeps {

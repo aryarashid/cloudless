@@ -49,6 +49,7 @@ import {
   TRUNCATION_NOTICE,
   type AttachedWorkflowRoom,
   type CompactionThrashState,
+  pickHelperModel,
   type OrchestratorDeps,
   type ResolvedSubagentModel,
 } from "../runtime/agentOrchestrator.js";
@@ -1253,24 +1254,23 @@ export function createApiServer({
       .filter((m): m is ModelState & { localPath: string } => m.status === "installed" && Boolean(m.localPath));
   }
 
-  function toResolved(m: ModelState & { localPath: string }): ResolvedSubagentModel {
+  function toResolved(
+    m: ModelState & { localPath: string },
+    tier: ModelRole = m.recommendedRole ?? m.definition.role,
+  ): ResolvedSubagentModel {
     return {
       modelId: m.definition.id,
       modelPath: m.localPath,
       contextLength: effectiveContextLength(m.definition.contextLength, hardware.tier),
       modelName: m.definition.displayName,
-      tier: m.definition.role,
+      tier,
     };
   }
 
   /** Maps fast/balanced/smart to an installed model; falls back to the parent's own model. */
   function resolveTierModel(tier: ModelRole | undefined, parent: ModelState & { localPath: string }): ResolvedSubagentModel {
-    const installed = installedWithPath();
-    const match = tier
-      ? installed.find((m) => m.recommendedRole === tier) ?? installed.find((m) => m.definition.role === tier && !m.definition.specialty)
-        ?? installed.find((m) => m.definition.role === tier)
-      : undefined;
-    return toResolved(match ?? parent);
+    const picked = pickHelperModel(tier, installedWithPath(), parent);
+    return toResolved(picked.model, picked.tier);
   }
 
   /**
