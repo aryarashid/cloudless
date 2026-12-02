@@ -107,7 +107,7 @@ describe("starting a program", () => {
   it("refuses a newer program that knows no version Cloudless does, without trying the handshake", async () => {
     const log = join(scratch, "log");
     const result = await start().tools(connection(["--mode", "modern", "--only-version", "2099-01-01", "--log-file", log]));
-    expect(result).toEqual({ ok: false, tools: [], message: 'The connection "notes" speaks a version of its protocol that Cloudless does not.' });
+    expect(result).toEqual({ ok: false, tools: [], heard: false, message: 'The connection "notes" speaks a version of its protocol that Cloudless does not.' });
     expect((await messages(log)).map((message) => message.method)).toEqual(["server/discover"]);
     expect(manager!.pids()).toEqual([]);
   });

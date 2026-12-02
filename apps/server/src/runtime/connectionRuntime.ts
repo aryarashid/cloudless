@@ -4,7 +4,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { commandEnvironment, killProcessTree, processGroupAlive } from "./agentTools.js";
-import { expandLaunch, type ConnectionLaunch, type FoundConnection } from "./connectionConfigs.js";
+import { expandLaunch, hideValues, launchValues, type ConnectionLaunch, type FoundConnection } from "./connectionConfigs.js";
 import { McpClient, McpError, type McpFailure, type McpTool } from "./mcpClient.js";
 
 /**
@@ -14,8 +14,10 @@ import { McpClient, McpError, type McpFailure, type McpTool } from "./mcpClient.
  * A connection's program is somebody else's code. It gets its own settings and nothing of
  * Cloudless's: the environment is the cleaned one workspace commands get. It is started without a
  * shell, so nothing in its arguments is interpreted. What it prints to its error stream is read
- * and thrown away, since it can hold keys. No call here throws, and every failure comes back as
- * one plain sentence that names the connection and nothing from its launch line.
+ * and thrown away, since it can hold keys. A program may also repeat its own settings and
+ * arguments in what it returns, so those values are taken out of its tools, its answers and its
+ * refusals before they leave this file. No call here throws, and every failure comes back as one
+ * plain sentence that names the connection and nothing from its launch line.
  */
 
 export const CONNECTION_TIMEOUTS = Object.freeze({
@@ -52,6 +54,8 @@ export interface ConnectionToolsResult {
   tools: McpTool[];
   /** Why not, in one sentence. Empty when `ok`. */
   message: string;
+  /** True when the program ran, so `tools` or `message` may hold text it wrote. */
+  heard: boolean;
 }
 
 export interface ConnectionCallResult {
@@ -66,6 +70,10 @@ type StartFailure = McpFailure | "missing" | "folder" | "spawn";
 interface Running {
   key: string;
   configHash: string;
+  /** The connection it was started for. A launch line that changed keeps this id. */
+  connectionId: string;
+  /** Takes the launch line's own values out of a text the program wrote. */
+  hide: (text: string) => string;
   child: ChildProcess;
   client: McpClient;
   ready: Promise<StartFailure | null>;
@@ -134,14 +142,14 @@ function startSentence(name: string, failure: StartFailure): string {
   }
 }
 
-function callSentence(name: string, error: unknown): string {
+function callSentence(name: string, error: unknown, hide: (text: string) => string): string {
   const failure: McpFailure = error instanceof McpError ? error.failure : "protocol";
   switch (failure) {
     case "timeout": return `The connection "${name}" did not answer in time, so Cloudless stopped it.`;
     case "closed": return `The connection "${name}" stopped before it answered.`;
     case "input": return `The connection "${name}" asked for more input, which Cloudless cannot give yet.`;
     case "too_large": return `The connection "${name}" sent an answer larger than Cloudless reads.`;
-    case "rpc": return `The connection "${name}" refused the call: ${(error as McpError).message}`;
+    case "rpc": return `The connection "${name}" refused the call: ${hide((error as McpError).message)}`;
     case "aborted": return "Stopped.";
     default: return `The connection "${name}" sent an answer Cloudless could not read.`;
   }
@@ -156,6 +164,26 @@ function droppedNote(dropped: Record<string, number>): string {
   }
   if (!parts.length) return "";
   return `[Cloudless left out ${parts.join(" and ")} that this connection returned. Only text can be read here.]`;
+}
+
+/** A copy of `value` with `hide` run over every text in it, the names of its fields included. */
+function hideDeep(value: unknown, hide: (text: string) => string, depth = 0): unknown {
+  if (typeof value === "string") return hide(value);
+  if (depth > 32 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => hideDeep(item, hide, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [hide(key), hideDeep(item, hide, depth + 1)]));
+}
+
+/**
+ * The tools as they may leave this file. A tool whose name holds one of the launch line's values
+ * is dropped: a changed name could not be called, and the name as it is must not be read.
+ */
+function hideInTools(tools: readonly McpTool[], hide: (text: string) => string): McpTool[] {
+  return tools.filter((tool) => hide(tool.name) === tool.name).map((tool) => ({
+    name: tool.name,
+    description: hide(tool.description),
+    inputSchema: hideDeep(tool.inputSchema, hide) as Record<string, unknown>,
+  }));
 }
 
 function wait(ms: number): Promise<void> {
@@ -177,25 +205,26 @@ export class ConnectionManager {
   /** The tools of a connection, starting its program when it is not running. */
   async tools(connection: FoundConnection, signal?: AbortSignal): Promise<ConnectionToolsResult> {
     const started = await this.ensure(connection, signal);
-    if (typeof started === "string") return { ok: false, tools: [], message: started };
+    if (typeof started === "string") return { ok: false, tools: [], message: started, heard: false };
     const entry = started;
     if (!entry.listing) {
       this.hold(entry);
       const listing: Promise<ConnectionToolsResult> = entry.client.listTools(this.timeouts.listMs, entry.controller.signal).then(
-        ({ tools }) => {
+        (listed) => {
+          const tools = hideInTools(listed.tools, entry.hide);
           this.known.set(entry.configHash, tools);
-          return { ok: true, tools, message: "" };
+          return { ok: true, tools, message: "", heard: true };
         },
         (error: unknown) => {
           if (entry.listing === listing) entry.listing = undefined;
           if (error instanceof McpError && error.failure === "timeout") void this.stopEntry(entry);
-          return { ok: false, tools: [], message: callSentence(connection.name, error) };
+          return { ok: false, tools: [], message: callSentence(connection.name, error, entry.hide), heard: true };
         },
       ).finally(() => this.release(entry));
       entry.listing = listing;
     }
     const result = await this.orStopped(entry.listing, signal);
-    return result ?? { ok: false, tools: [], message: "Stopped." };
+    return result ?? { ok: false, tools: [], message: "Stopped.", heard: false };
   }
 
   /** Runs one tool of a connection. `signal` is the turn's: when it fires, the call ends and the program is told. */
@@ -207,7 +236,7 @@ export class ConnectionManager {
     try {
       const signals = signal ? AbortSignal.any([signal, entry.controller.signal]) : entry.controller.signal;
       const result = await entry.client.callTool(tool, args, this.timeouts.callMs, signals);
-      const text = [result.text, droppedNote(result.dropped)].filter(Boolean).join("\n\n");
+      const text = [entry.hide(result.text), droppedNote(result.dropped)].filter(Boolean).join("\n\n");
       return { ok: !result.isError, text: text || "The connection returned nothing." };
     } catch (error) {
       if (signal?.aborted) return { ok: false, text: "Stopped." };
@@ -216,7 +245,7 @@ export class ConnectionManager {
       }
       // A program that does not answer is not waited for again: the next call starts a new one.
       if (error instanceof McpError && error.failure === "timeout") void this.stopEntry(entry);
-      return { ok: false, text: callSentence(connection.name, error) };
+      return { ok: false, text: callSentence(connection.name, error, entry.hide) };
     } finally {
       this.release(entry);
     }
@@ -237,6 +266,17 @@ export class ConnectionManager {
     this.stops += 1;
     this.known.delete(configHash);
     await Promise.all([...this.running.values()].filter((entry) => entry.configHash === configHash).map((entry) => this.stopEntry(entry)));
+  }
+
+  /**
+   * Stops every program started for this connection, whichever launch line it was started from.
+   * A connection whose entry was edited while its program ran is stopped with this, not by config.
+   */
+  async stopConnection(connectionId: string): Promise<void> {
+    this.stops += 1;
+    const entries = [...this.running.values()].filter((entry) => entry.connectionId === connectionId);
+    for (const entry of entries) this.known.delete(entry.configHash);
+    await Promise.all(entries.map((entry) => this.stopEntry(entry)));
   }
 
   /** Stops every program and ends every call in flight. Resolves when they are gone. */
@@ -326,7 +366,8 @@ export class ConnectionManager {
     });
     let ended: () => void = () => undefined;
     const entry: Running = {
-      key, configHash: connection.configHash, child, client, controller, busy: 0, hasExited: false,
+      key, configHash: connection.configHash, connectionId: connection.id, child, client, controller, busy: 0, hasExited: false,
+      hide: hideValues(launchValues(launch, filled)),
       exited: new Promise<void>((done) => { ended = done; }),
       ready: Promise.resolve(null),
     };
@@ -394,15 +435,21 @@ export class ConnectionManager {
       entry.controller.abort();
       entry.client.close();
       if (entry.hasExited) return;
+      const gone = async (ms: number) => {
+        await Promise.race([entry.exited, wait(ms)]);
+        return entry.hasExited;
+      };
+      // Windows has no process group to signal afterwards: the tree can only be walked while its
+      // root is there. So there the whole tree is ended first, instead of waiting for it to leave.
+      if ((this.options.platform ?? process.platform) === "win32") {
+        await killProcessTree(entry.child, "SIGKILL");
+        if (await gone(this.timeouts.killMs)) return;
+      }
       try {
         entry.child.stdin?.end();
       } catch {
         // Already closed.
       }
-      const gone = async (ms: number) => {
-        await Promise.race([entry.exited, wait(ms)]);
-        return entry.hasExited;
-      };
       if (await gone(this.timeouts.closeMs)) return;
       await killProcessTree(entry.child, "SIGTERM");
       if (await gone(this.timeouts.killMs)) return;

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { redactSecrets } from "./secretRedactor.js";
 
 /**
  * Where other AI apps keep their list of connections (what those apps call MCP servers), and how
@@ -550,16 +551,12 @@ const VALUELESS_FLAGS = new Set(["-y", "--yes", "-q", "--quiet"]);
 /** A package name on npm or PyPI, with an optional version. Nothing with a slash, a colon or a URL passes. */
 const PACKAGE_NAME = /^(@[a-z0-9][a-z0-9._-]{0,60}\/)?[a-z0-9][a-z0-9._-]{0,80}$/i;
 
-/**
- * The program as the card and Settings show it: the file name of the command, and for a launcher
- * such as npx the name of the package it runs. Nothing else from the arguments is shown, since
- * arguments can hold keys.
- */
-export function connectionProgramLabel(command: string, args: readonly string[]): string {
+/** The launcher a command is, and where in its arguments the package it runs is named. */
+function launcherPackage(command: string, args: readonly string[]): { base: string; packageName?: string; at?: number } {
   const file = command.split(/[\\/]/).pop() ?? "";
   const base = file.replace(/\.(exe|cmd|bat)$/i, "").replace(/[^A-Za-z0-9._-]+/g, "").slice(0, 40) || "a program";
   const prefixes = LAUNCHERS.get(base.toLowerCase());
-  if (!prefixes) return base;
+  if (!prefixes) return { base };
   for (const prefix of prefixes) {
     if (!prefix.every((word, index) => args[index] === word)) continue;
     let at = prefix.length;
@@ -567,9 +564,20 @@ export function connectionProgramLabel(command: string, args: readonly string[])
     const candidate = args[at] ?? "";
     const versionAt = candidate.indexOf("@", 1);
     const packageName = versionAt > 0 ? candidate.slice(0, versionAt) : candidate;
-    if (PACKAGE_NAME.test(packageName)) return `${base} (${packageName})`;
+    // A word shaped like a key is no package name, wherever it stands.
+    if (PACKAGE_NAME.test(packageName) && redactSecrets(packageName).redactedCount === 0) return { base, packageName, at };
   }
-  return base;
+  return { base };
+}
+
+/**
+ * The program as the card and Settings show it: the file name of the command, and for a launcher
+ * such as npx the name of the package it runs. Nothing else from the arguments is shown, since
+ * arguments can hold keys.
+ */
+export function connectionProgramLabel(command: string, args: readonly string[]): string {
+  const { base, packageName } = launcherPackage(command, args);
+  return packageName ? `${base} (${packageName})` : base;
 }
 
 function withLaunch(connection: Omit<FoundConnection, "launch">, launch: ConnectionLaunch): FoundConnection {
@@ -652,5 +660,92 @@ export function expandLaunch(launch: ConnectionLaunch, env: NodeJS.ProcessEnv): 
     args: launch.args.map(fill),
     env: Object.fromEntries(Object.entries(launch.env).map(([name, value]) => [name, expandText(value, launch.expand, env)])),
     ...(launch.cwd ? { cwd: launch.cwd } : {}),
+  };
+}
+
+/* ------------------------------------------------------------------------ */
+/* What a program must not hand back                                         */
+/* ------------------------------------------------------------------------ */
+
+/** The shortest value taken out of what a program returns. A shorter one would take ordinary words with it. */
+const HIDDEN_VALUE_MIN_CHARS = 8;
+/** A value of only letters is hidden from this length on. Below it, it reads as a word: "production", "localhost". */
+const HIDDEN_WORD_MIN_CHARS = 16;
+/** What stands where a value was. */
+export const HIDDEN_VALUE_MARK = "[hidden]";
+
+const FLAG = /^--?[A-Za-z][A-Za-z0-9-]*$/;
+const FILE_PATH = /^(?:~|\.{1,2})?[\\/]|^[A-Za-z]:[\\/]/;
+
+/** Adds `value`, and the parts of it that are secret by themselves, when it is something to hide. */
+function addHidden(found: Set<string>, value: string): void {
+  if (value.length < HIDDEN_VALUE_MIN_CHARS || FLAG.test(value) || FILE_PATH.test(value)) return;
+  // `--key=value` hides the value too, so a program that repeats only that part is covered.
+  const flagValue = /^--?[A-Za-z][A-Za-z0-9-]*=(.+)$/s.exec(value);
+  if (flagValue) addHidden(found, flagValue[1]!);
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)) {
+    let url: URL | null = null;
+    try {
+      url = new URL(value);
+    } catch {
+      // Not an address after all: hidden whole, below.
+    }
+    if (url) {
+      // An address with no password and no query is where a service lives, not a secret.
+      if (!url.username && !url.password && !url.search) return;
+      for (const part of [url.password, url.username, ...url.searchParams.values()]) {
+        for (const form of new Set([part, safeDecode(part)])) addHidden(found, form);
+      }
+      found.add(value);
+      return;
+    }
+  }
+  if (/^[A-Za-z]+$/.test(value) && value.length < HIDDEN_WORD_MIN_CHARS) return;
+  found.add(value);
+}
+
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * The values of a launch line that must not come back out of the program it starts: what its
+ * settings hold and what its arguments carry, as written and as filled in at the start. A program
+ * may repeat them, in a tool's description, an answer or a refusal, and a model must never read
+ * one. The result lives in memory beside the running program and nowhere else.
+ *
+ * Left out, because hiding them would only damage ordinary answers: values under eight characters,
+ * flags, file paths, addresses with no password and no query, plain words, and the package name
+ * the card already shows. A program that repeats a short password, or a value in another form
+ * (base64, say), is not caught here. The pattern-based redaction still runs after this.
+ */
+export function launchValues(
+  launch: Pick<ConnectionLaunch, "command" | "args" | "env">,
+  filled: { args: readonly string[]; env: Readonly<Record<string, string>> },
+): string[] {
+  const found = new Set<string>();
+  const shown = launcherPackage(launch.command, launch.args).at;
+  launch.args.forEach((arg, index) => {
+    if (index === shown) return;
+    addHidden(found, arg);
+    const expanded = filled.args[index];
+    if (expanded !== undefined && expanded !== arg) addHidden(found, expanded);
+  });
+  for (const value of [...Object.values(launch.env), ...Object.values(filled.env)]) addHidden(found, value);
+  return [...found].sort((a, b) => b.length - a.length);
+}
+
+/** A function that takes every one of `values` out of a text. */
+export function hideValues(values: readonly string[]): (text: string) => string {
+  const ordered = [...new Set(values)].filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!ordered.length) return (text) => text;
+  return (text) => {
+    let out = text;
+    for (const value of ordered) if (out.includes(value)) out = out.split(value).join(HIDDEN_VALUE_MARK);
+    return out;
   };
 }

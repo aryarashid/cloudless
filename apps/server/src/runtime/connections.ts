@@ -22,6 +22,23 @@ export interface ConnectionStoreOptions {
   sources?: readonly ConnectionSource[];
 }
 
+/** The variables that move an app's list. Nothing else of the environment is read. */
+const SEARCH_VARIABLES = ["APPDATA", "XDG_CONFIG_HOME", "COPILOT_HOME"] as const;
+
+/**
+ * Where the app looks for the other apps' lists when it starts: this computer's home folder, and
+ * the few variables that move a list. CLOUDLESS_CONNECTIONS_HOME points the search at another
+ * folder, for a run that must not see this computer's own connections. Then none of the variables
+ * is read, since they would lead back to the real lists.
+ */
+export function connectionSearch(env: NodeJS.ProcessEnv, home: string): Pick<ConnectionStoreOptions, "home" | "env"> {
+  const other = env.CLOUDLESS_CONNECTIONS_HOME?.trim();
+  if (other) return { home: other, env: {} };
+  const kept: NodeJS.ProcessEnv = {};
+  for (const name of SEARCH_VARIABLES) if (env[name]) kept[name] = env[name];
+  return { home, env: kept };
+}
+
 /** How long one look at the lists may take. A drive that does not answer keeps the list from before. */
 const CHECK_MS = 5_000;
 

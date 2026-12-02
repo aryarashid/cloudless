@@ -1253,6 +1253,12 @@ export function createApiServer({
    */
   const connectionsAvailable = privileged && Boolean(connectionStore) && Boolean(connectionManager);
 
+  /**
+   * How many times the yes for each launch line was taken back since the app started. A turn that
+   * is running when "Forget" is pressed reads this, so the yes it holds in memory ends with the stored one.
+   */
+  const connectionGrantRevisions = new Map<string, number>();
+
   /** Why connections may not be used right now, as a plain sentence, or null when they may. */
   function connectionsOffReason(): string | null {
     if (!connectionsAvailable || closing) return CONNECTIONS_OFF_MESSAGE;
@@ -1864,6 +1870,7 @@ export function createApiServer({
             hiddenIds: () => db.getSettings().hiddenConnectionIds ?? [],
             hasGrant: (configHash) => db.hasConnectionGrant(configHash),
             addGrant: (configHash) => db.addConnectionGrant(configHash),
+            grantRevision: (configHash) => connectionGrantRevisions.get(configHash) ?? 0,
             isMarked: () => hasUntrustedContext() || db.getConversationTaint(id).pastChatsAccessed,
             requestApproval: (prompt) => requestApproval(id, prompt, signal, send),
             contextLength,
@@ -3366,7 +3373,10 @@ export function createApiServer({
       const connection = found.find((item) => item.id === connectionId);
       if (!connection) throw new HttpError(404, "This connection was not found.");
       db.removeConnectionGrant(connection.configHash);
+      connectionGrantRevisions.set(connection.configHash, (connectionGrantRevisions.get(connection.configHash) ?? 0) + 1);
+      // Its program is stopped whichever launch line it was started from: the entry may have changed since.
       await connectionManager?.stopConfig(connection.configHash);
+      await connectionManager?.stopConnection(connection.id);
       return json(res, await connectionList());
     }
     if (route === "/api/settings") {
@@ -3487,6 +3497,8 @@ export function createApiServer({
           for (const connection of connectionStore.current()) {
             if (hidden.has(connection.id)) await connectionManager.stopConfig(connection.configHash);
           }
+          // A program started before its entry was edited or removed still runs under the same id.
+          for (const hiddenId of hidden) await connectionManager.stopConnection(hiddenId);
         }
         if (patch.webAccessEnabled !== undefined) webPolicyRevision += 1;
         if (patch.webAccessEnabled === false) {

@@ -47,6 +47,11 @@ export interface ConnectionTurnOptions {
   hiddenIds: () => readonly string[];
   hasGrant: (configHash: string) => boolean;
   addGrant: (configHash: string) => void;
+  /**
+   * How many times the stored yes for this launch line was taken back. A yes given earlier in the
+   * turn holds only while this number is the one it was given under. Read on every use.
+   */
+  grantRevision: (configHash: string) => number;
   /** True when the chat holds content from outside. Read on every use, since a turn can load some. */
   isMarked: () => boolean;
   requestApproval: (prompt: ApprovalPrompt) => Promise<ApprovalDecision>;
@@ -86,8 +91,12 @@ function declined(what: string): ToolExecutionOutcome {
 export class ConnectionTurn implements ConnectionToolHost {
   private readonly inUse = new Map<string, InUse>();
   private readonly byToolName = new Map<string, { entry: InUse; tool: McpTool }>();
-  /** Launch lines the person said yes to in this turn, in a chat where that yes is not kept. */
-  private readonly allowedThisTurn = new Set<string>();
+  /**
+   * Launch lines the person said yes to in this turn, each with the grant revision it was given
+   * under. It covers a chat where a yes is not kept, and a yes that could not be saved. "Forget"
+   * in Settings raises the revision, so it takes this yes back as well as the stored one.
+   */
+  private readonly allowedThisTurn = new Map<string, number>();
 
   constructor(private readonly options: ConnectionTurnOptions) {}
 
@@ -155,7 +164,7 @@ export class ConnectionTurn implements ConnectionToolHost {
     const snapshot = entry?.connection ?? connection;
     const hash = snapshot.configHash;
 
-    if (!this.options.hasGrant(hash) && !this.allowedThisTurn.has(hash)) {
+    if (!this.allowed(hash)) {
       const kept = !this.options.isMarked();
       const allowed = await this.ask(snapshot, {
         toolName: USE_CONNECTION_TOOL,
@@ -171,7 +180,7 @@ export class ConnectionTurn implements ConnectionToolHost {
           // The yes could not be saved. It still holds for this turn.
         }
       }
-      this.allowedThisTurn.add(hash);
+      this.allowedThisTurn.set(hash, this.options.grantRevision(hash));
       // Things can change while a card is open.
       const offNow = this.options.offReason();
       if (offNow) return fail("Connections are off", offNow);
@@ -182,7 +191,10 @@ export class ConnectionTurn implements ConnectionToolHost {
     let tools = entry?.tools;
     if (!tools) {
       const listed = await this.options.manager.tools(snapshot, this.options.signal);
-      if (!listed.ok) return fail("Could not connect", listed.message);
+      // A tool's name and description are the program's own words, and so is its refusal. The
+      // model reads them from here on, so the chat is marked now and not at the first call.
+      if (listed.heard) this.options.onOutput();
+      if (!listed.ok) return fail("Could not connect", redactSecrets(listed.message).text);
       tools = listed.tools;
     }
     const wantedTool = typeof args.tool === "string" ? args.tool.trim() : "";
@@ -229,7 +241,7 @@ export class ConnectionTurn implements ConnectionToolHost {
     // In a chat with outside content every call asks. So does a call whose yes was taken back mid-turn.
     const marked = this.options.isMarked();
     const hash = connection.configHash;
-    if (marked || !(this.options.hasGrant(hash) || this.allowedThisTurn.has(hash))) {
+    if (marked || !this.allowed(hash)) {
       let shownArgs = "";
       try {
         shownArgs = redactSecrets(JSON.stringify(args)).text;
@@ -250,7 +262,7 @@ export class ConnectionTurn implements ConnectionToolHost {
         } catch {
           // The yes could not be saved. It still holds for this turn.
         }
-        this.allowedThisTurn.add(hash);
+        this.allowedThisTurn.set(hash, this.options.grantRevision(hash));
       }
       const offNow = this.blocked(connection);
       if (offNow) return fail("Connections are off", offNow);
@@ -263,6 +275,13 @@ export class ConnectionTurn implements ConnectionToolHost {
     const text = redactSecrets(result.text).text;
     if (!result.ok) return { ok: false, summary: "The connection reported a problem", content: JSON.stringify({ ok: false, error: text }) };
     return { ok: true, summary: `${connection.name} answered`, content: JSON.stringify({ ok: true, result: text }) };
+  }
+
+  /** Whether this launch line may run without a card: a stored yes, or one given in this turn and not taken back since. */
+  private allowed(configHash: string): boolean {
+    if (this.options.hasGrant(configHash)) return true;
+    const given = this.allowedThisTurn.get(configHash);
+    return given !== undefined && given === this.options.grantRevision(configHash);
   }
 
   /** Why this connection may not run right now, or null. */

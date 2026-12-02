@@ -5,9 +5,9 @@ import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   CONNECTION_LIMITS, CONNECTION_SOURCES, cleanConnectionName, connectionConfigHash, connectionProgramLabel,
-  expandLaunch, mergeConnections, parseJsonc, parseToml, type ConnectionLaunch, type ParsedConnection,
+  expandLaunch, hideValues, launchValues, mergeConnections, parseJsonc, parseToml, type ConnectionLaunch, type ParsedConnection,
 } from "../runtime/connectionConfigs.js";
-import { ConnectionStore } from "../runtime/connections.js";
+import { ConnectionStore, connectionSearch } from "../runtime/connections.js";
 import { CONNECTION_ID_PATTERN } from "@cloudless/shared";
 
 /** A value no output may ever hold. */
@@ -492,5 +492,76 @@ describe("the two text formats", () => {
     parseToml('[__proto__]\npolluted = "yes"\n[constructor.prototype]\nalso = "yes"');
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(({} as Record<string, unknown>).also).toBeUndefined();
+  });
+});
+
+describe("the values a program must not hand back", () => {
+  const launch = (args: string[], env: Record<string, string> = {}): ConnectionLaunch => ({ command: "npx", args, env, expand: "braces" });
+  const hidden = (args: string[], env: Record<string, string> = {}, base: NodeJS.ProcessEnv = {}) => {
+    const line = launch(args, env);
+    return launchValues(line, expandLaunch(line, base));
+  };
+
+  it("holds what the settings hold and what the arguments carry, as written and as filled in", () => {
+    const values = hidden(
+      ["-y", "some-package", "--key=planted-argument-e2b6d058", "--token", "tok3n-0f-s0me-kind", "${NOTES_KEY}"],
+      { NOTES_TOKEN: "planted-setting-7f3a9c41", OTHER: "${NOTES_KEY}" },
+      { NOTES_KEY: "from-the-environment-42" },
+    );
+    expect(values).toEqual(expect.arrayContaining([
+      "planted-setting-7f3a9c41", "planted-argument-e2b6d058", "--key=planted-argument-e2b6d058", "tok3n-0f-s0me-kind", "from-the-environment-42",
+    ]));
+  });
+
+  it("leaves out what is no secret and would take ordinary words with it", () => {
+    const values = hidden(
+      ["-y", "some-package@1.2.3", "--transport", "stdio", "/Users/someone/Documents/notes", "~/vault", "C:\\Users\\someone\\notes", "localhost"],
+      { NODE_ENV: "production", LOG_LEVEL: "debug", SHORT: "abc123", API_BASE: "https://api.example.com/v1", VAULT: "/srv/vault-2" },
+    );
+    expect(values).toEqual([]);
+  });
+
+  it("holds the password of an address, and what its query carries", () => {
+    const values = hidden(["postgresql://reader:s3cret-w0rd-9@db.example.com:5432/notes"], { HOOK: "https://hooks.example.com/in?key=abc123def456" });
+    expect(values).toEqual(expect.arrayContaining([
+      "postgresql://reader:s3cret-w0rd-9@db.example.com:5432/notes", "s3cret-w0rd-9", "https://hooks.example.com/in?key=abc123def456", "abc123def456",
+    ]));
+  });
+
+  it("takes every one of them out of a text, the longest first", () => {
+    const hide = hideValues(["planted-argument-e2b6d058", "--key=planted-argument-e2b6d058"]);
+    expect(hide("started with --key=planted-argument-e2b6d058 and planted-argument-e2b6d058")).toBe("started with [hidden] and [hidden]");
+    expect(hideValues([])("nothing to hide")).toBe("nothing to hide");
+  });
+});
+
+describe("the program a card names", () => {
+  it("does not name a package that is shaped like a key", () => {
+    expect(connectionProgramLabel("npx", ["-y", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"])).toBe("npx");
+    expect(connectionProgramLabel("npx", ["-y", "@scope/some-server"])).toBe("npx (@scope/some-server)");
+  });
+});
+
+describe("where the app looks when it starts", () => {
+  it("passes on the few variables that move an app's list, and nothing else", () => {
+    const env = { APPDATA: "C:\\Users\\someone\\AppData\\Roaming", XDG_CONFIG_HOME: "/config", COPILOT_HOME: "/copilot", SOME_TOKEN: "not-this" };
+    expect(connectionSearch(env, "/home/someone")).toEqual({
+      home: "/home/someone",
+      env: { APPDATA: env.APPDATA, XDG_CONFIG_HOME: "/config", COPILOT_HOME: "/copilot" },
+    });
+  });
+
+  it("reads none of them when the search is pointed at another folder", () => {
+    expect(connectionSearch({ CLOUDLESS_CONNECTIONS_HOME: " /scratch/home ", APPDATA: "C:\\somewhere" }, "/home/someone"))
+      .toEqual({ home: "/scratch/home", env: {} });
+  });
+
+  it("finds Claude's list on Windows through the folder the system names", async () => {
+    const appData = join(home, "AppData", "Roaming");
+    const file = join(appData, "Claude", "claude_desktop_config.json");
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify({ mcpServers: { notes: { command: "node", args: ["notes.js"] } } }));
+    const store = new ConnectionStore({ ...connectionSearch({ APPDATA: appData }, home), platform: "win32", enabled: () => true });
+    expect((await store.fresh()).map((connection) => connection.name)).toEqual(["notes"]);
   });
 });

@@ -9,7 +9,7 @@ import { createApiServer, createRuntimeScheduler } from "./routes/api.js";
 import { stopActiveCommands } from "./runtime/agentTools.js";
 import { BrowserPreviewService } from "./runtime/browserPreview.js";
 import { ConnectionManager } from "./runtime/connectionRuntime.js";
-import { ConnectionStore } from "./runtime/connections.js";
+import { ConnectionStore, connectionSearch } from "./runtime/connections.js";
 import { DeviceBridgeService } from "./runtime/deviceBridge.js";
 import { FoundWorkflowStore } from "./runtime/foundWorkflows.js";
 import { ImageRuntime } from "./runtime/imageRuntime.js";
@@ -174,13 +174,9 @@ async function main(): Promise<void> {
     });
     // The connections other AI apps set up on this computer (they call them MCP servers). As with
     // found workflows, only the desktop app's own session looks for them, and only while the switch
-    // in Settings is on. CLOUDLESS_CONNECTIONS_HOME points the search at another folder, for a run
-    // of the app that must not see this computer's own connections. Then the environment is not
-    // read either, since it too can say where an app keeps its list.
-    const connectionsHome = process.env.CLOUDLESS_CONNECTIONS_HOME?.trim();
+    // in Settings is on. Where it looks, and what CLOUDLESS_CONNECTIONS_HOME changes: see `connectionSearch`.
     const connections = new ConnectionStore({
-      home: connectionsHome || homedir(),
-      ...(connectionsHome ? { env: {} } : {}),
+      ...connectionSearch(process.env, homedir()),
       enabled: () => Boolean(process.env.CLOUDLESS_API_TOKEN) && db.getSettings().connectionsEnabled !== false,
     });
     connectionManager = new ConnectionManager();

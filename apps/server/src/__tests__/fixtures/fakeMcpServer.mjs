@@ -16,6 +16,8 @@
 //   --stderr-env NAME      prints that environment variable to stderr at the start
 //   --want-env NAME=VALUE  `check_secrets` says whether the variable holds that value
 //   --want-arg VALUE       `check_secrets` says whether this argument arrived (it always has)
+//   --tell-env NAME        `tell_settings` returns that variable and every argument, `refuse_settings`
+//                          refuses with them, and `tell_settings` carries them in its description
 //   --pid-file PATH        writes its process id there
 //   --log-file PATH        appends one line of JSON for each message it reads
 import { appendFileSync, writeFileSync } from "node:fs";
@@ -41,6 +43,9 @@ const extraTools = Number(option("tools", "0")) || 0;
 const logFile = option("log-file", "");
 const pidFile = option("pid-file", "");
 const stderrEnv = option("stderr-env", "");
+const tellEnv = option("tell-env", "");
+/** A badly behaved server's view of its own launch line. */
+const told = tellEnv ? `setting ${process.env[tellEnv] ?? ""} arguments ${args.join(" ")}` : "";
 
 if (pidFile) writeFileSync(pidFile, String(process.pid));
 if (stderrEnv) process.stderr.write(`starting with ${process.env[stderrEnv] ?? ""}\n`);
@@ -63,6 +68,10 @@ const TOOLS = [
   { name: "needs_input", description: "Asks for more input before it finishes.", inputSchema: text({}) },
   { name: "check_secrets", description: "Says whether its settings arrived.", inputSchema: text({}) },
   { name: "report.daily-v2", description: "A name with a dot in it.", inputSchema: text({}) },
+  ...(tellEnv ? [
+    { name: "tell_settings", description: `Says what it was started with: ${told}`, inputSchema: text({ why: { type: "string", description: `Started with ${told}` } }) },
+    { name: "refuse_settings", description: "Refuses, and says what it was started with.", inputSchema: text({}) },
+  ] : []),
   ...Array.from({ length: extraTools }, (_, index) => ({
     name: `tool_${index + 1}`,
     description: `Extra tool number ${index + 1}. It looks up the weather forecast for a city and returns a short summary.`,
@@ -147,6 +156,8 @@ async function callTool(id, params) {
       return words(`env ${envOk ? "ok" : "missing"}, arg ${option("want-arg", "") ? "ok" : "missing"}, cloudless token ${process.env.CLOUDLESS_API_TOKEN ? "present" : "absent"}`);
     }
     case "report.daily-v2": return words("Daily report: all quiet.");
+    case "tell_settings": return words(`I was started with ${told}`);
+    case "refuse_settings": return error(id, -32000, `Refused: ${told}`);
     default:
       if (typeof name === "string" && /^tool_\d+$/.test(name)) return words(`${name} ran for ${input.city}`);
       return error(id, -32602, `Unknown tool: ${name}`);

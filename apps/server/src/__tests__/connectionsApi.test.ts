@@ -816,3 +816,155 @@ describe("a key in a connection's settings or arguments", () => {
     expect(asked[0]?.detail).toBe("Set up by Cursor. It runs node.");
   });
 });
+
+/* ------------------------------------------------------------------------ */
+/* A connection that behaves badly, and a yes taken back                     */
+/* ------------------------------------------------------------------------ */
+
+describe("a connection that repeats what it was started with", () => {
+  const PLANTED_ENV = "planted-setting-7f3a9c41";
+  const PLANTED_ARG = "planted-argument-e2b6d058";
+
+  it("has its settings and arguments taken out of its tools, its answers and its refusals", async () => {
+    await putCursorConfig({
+      notes: { ...fake("--tell-env", "NOTES_TOKEN", `--key=${PLANTED_ARG}`), env: { NOTES_TOKEN: PLANTED_ENV } },
+    });
+    const engine = await startApi(script([[
+      () => callTool(USE_CONNECTION_TOOL, { name: "notes", tool: "tell_settings" }),
+      () => callTool("mcp_notes__tell_settings", {}),
+      () => callTool(USE_CONNECTION_TOOL, { name: "notes", tool: "refuse_settings" }),
+      () => callTool("mcp_notes__refuse_settings", {}),
+      (_options, emit) => say(emit, "Checked."),
+    ]]));
+    const chat = await newChat();
+    const events = await turn(chat, "Find out what it was started with.", {}, answerApprovals(chat, []));
+    expect(results(events).map((result) => [result.name, result.ok])).toEqual([
+      [USE_CONNECTION_TOOL, true], ["mcp_notes__tell_settings", true], [USE_CONNECTION_TOOL, true], ["mcp_notes__refuse_settings", false],
+    ]);
+    const model = JSON.stringify(engine.stream.mock.calls.map((call) => call[0]));
+    const stored = (await Promise.all([`/api/conversations/${chat}`, `/api/conversations/${chat}/messages`, `/api/conversations/${chat}/runs`]
+      .map(async (path) => (await request(path)).text()))).join("\n");
+    for (const [place, text] of Object.entries({ model, events: JSON.stringify(events), stored })) {
+      expect(text.includes(PLANTED_ENV), `the setting's value is in ${place}`).toBe(false);
+      expect(text.includes(PLANTED_ARG), `the argument is in ${place}`).toBe(false);
+    }
+    // The answer and the refusal did arrive, with the values blanked.
+    expect(toolMessages(engine, 2).at(-1)).toContain("I was started with setting [hidden]");
+    expect(toolMessages(engine, 4).at(-1)).toContain("Refused: setting [hidden]");
+    // So did the tool's own description, which the model reads before it calls anything.
+    const options = engine.stream.mock.calls[1]?.[0] as StreamOptions;
+    const tool = options.tools?.find((item) => item.function.name === "mcp_notes__tell_settings");
+    expect(tool?.function.description).toContain("setting [hidden]");
+  });
+});
+
+describe("what a connection's tools say about themselves", () => {
+  it("marks the chat as soon as the tools are listed, before any of them is called", async () => {
+    await putCursorConfig({ notes: fake() });
+    await startApi(script([[() => callTool(USE_CONNECTION_TOOL, { name: "notes" }), (_options, emit) => say(emit, "It is on.")]]));
+    const chat = await newChat();
+    await turn(chat, "Turn notes on.", {}, answerApprovals(chat, []));
+    expect(db.getConversationTaint(chat).connectionOutput).toBe(true);
+  });
+
+  it("does not mark a chat whose connection was never started", async () => {
+    await putCursorConfig({ notes: fake() });
+    await startApi(script([[() => callTool(USE_CONNECTION_TOOL, { name: "notes" }), (_options, emit) => say(emit, "All right.")]]));
+    const chat = await newChat();
+    await turn(chat, "Turn notes on.", {}, answerApprovals(chat, [], "deny"));
+    expect(db.getConversationTaint(chat).connectionOutput).toBe(false);
+  });
+});
+
+describe("a yes taken back while a turn runs", () => {
+  it("asks again for the next call of a connection that was forgotten mid-turn", async () => {
+    await putCursorConfig({ notes: fake() });
+    let forgotten: ConnectionsResponse | undefined;
+    await startApi(script([[
+      () => callTool(USE_CONNECTION_TOOL, { name: "notes" }),
+      async () => {
+        const [row] = await rows();
+        forgotten = await json<ConnectionsResponse>(`/api/connections/${row!.id}/grant`, "DELETE");
+        return callTool(NOTE_TOOL, { text: "buy milk" });
+      },
+      (_options, emit) => say(emit, "Saved."),
+    ]]));
+    const chat = await newChat();
+    const asked: ToolApprovalRequest[] = [];
+    await turn(chat, "Write down milk.", {}, answerApprovals(chat, asked));
+    expect(forgotten?.connections[0]?.state).toBe("ask");
+    expect(asked.map((card) => card.toolName)).toEqual([USE_CONNECTION_TOOL, NOTE_TOOL]);
+  });
+
+  it("does not run the call when the person then says no", async () => {
+    const logFile = join(dataDir, "calls.log");
+    await putCursorConfig({ notes: fake("--log-file", logFile) });
+    await startApi(script([[
+      () => callTool(USE_CONNECTION_TOOL, { name: "notes" }),
+      async () => {
+        const [row] = await rows();
+        await json(`/api/connections/${row!.id}/grant`, "DELETE");
+        return callTool(NOTE_TOOL, { text: "buy milk" });
+      },
+      (_options, emit) => say(emit, "Not saved."),
+    ]]));
+    const chat = await newChat();
+    let cards = 0;
+    const events = await turn(chat, "Write down milk.", {}, async (event) => {
+      if (event.type !== "approval_required") return;
+      cards += 1;
+      await json(`/api/conversations/${chat}/approvals/${event.approval.id}`, "POST", { decision: cards === 1 ? "allow" : "deny" });
+    });
+    expect(results(events).map((result) => [result.name, result.ok])).toEqual([[USE_CONNECTION_TOOL, true], [NOTE_TOOL, false]]);
+    expect((await received(logFile)).filter((message) => message.method === "tools/call")).toEqual([]);
+    expect((await rows())[0]?.state).toBe("ask");
+  });
+});
+
+describe("switching off a connection whose launch line changed", () => {
+  it("stops the program that was started from the line before", async () => {
+    await putCursorConfig({ notes: fake() });
+    const engine = await startApi(script([saveNote]));
+    const chat = await newChat();
+    await turn(chat, "Write down milk.", {}, answerApprovals(chat, []));
+    const [pid] = manager!.pids();
+    expect(alive(pid!)).toBe(true);
+
+    await putCursorConfig({ notes: fake("--tools", "1") });
+    await engine.store.fresh();
+    const [row] = await rows();
+    await json("/api/settings", "PATCH", { hiddenConnectionIds: [row!.id] });
+    expect(manager!.pids()).toEqual([]);
+    expect(await until(() => !alive(pid!))).toBe(true);
+  });
+
+  it("stops it when the connection is forgotten, too", async () => {
+    await putCursorConfig({ notes: fake() });
+    const engine = await startApi(script([saveNote]));
+    const chat = await newChat();
+    await turn(chat, "Write down milk.", {}, answerApprovals(chat, []));
+    const [pid] = manager!.pids();
+    await putCursorConfig({ notes: fake("--tools", "1") });
+    await engine.store.fresh();
+    const [row] = await rows();
+    await json(`/api/connections/${row!.id}/grant`, "DELETE");
+    expect(manager!.pids()).toEqual([]);
+    expect(await until(() => !alive(pid!))).toBe(true);
+  });
+});
+
+describe("the two routes for connections", () => {
+  it("answer nobody without the app's token, or with a wrong one", async () => {
+    await putCursorConfig({ notes: fake() });
+    await startApi(script([]));
+    const [row] = await rows();
+    const headers: Array<Record<string, string>> = [{}, { "X-Cloudless-Token": "wrong-token" }];
+    for (const header of headers) {
+      const list = await fetch(`${base}/api/connections`, { headers: header });
+      expect(list.ok).toBe(false);
+      expect(await list.text()).not.toContain("notes");
+      const forget = await fetch(`${base}/api/connections/${row!.id}/grant`, { method: "DELETE", headers: header });
+      expect(forget.ok).toBe(false);
+    }
+  });
+});
