@@ -532,6 +532,11 @@ export interface AttachedWorkflow {
   contentHash: string;
   /** True when the card was cut to fit this computer. */
   shortened: boolean;
+  /**
+   * Set for a found workflow that works only with a connected folder ("project") or only in a Unity
+   * project ("unity"). Kept with the card, so the limit still holds on a later turn when the file is gone.
+   */
+  needs?: "project" | "unity";
   /** The user message it attached on. An edit or a new answer at or before this message drops the card. */
   messageId: string;
   /**

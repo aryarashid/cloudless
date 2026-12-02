@@ -797,6 +797,16 @@ describe("folders a person adds", () => {
     expect(scan.folderCount).toBe(1);
   });
 
+  it("reads only the known folders of an added folder that also has a workflow file of its own", async () => {
+    const { home } = tempHome();
+    const pack = path.join(home, "work", "pack");
+    put(pack, DESLOP);
+    put(path.join(pack, "skills", "roasting"), ROASTING);
+    const scan = await scanFoundWorkflows({ home, extraFolders: [pack] });
+    expect(names(scan)).toEqual(["roasting"]);
+    expect(scan.folders).toEqual([{ path: pack, count: 1 }]);
+  });
+
   it("does not follow a skills link that leads out of the added folder", async () => {
     const { home } = tempHome();
     put(path.join(home, "Downloads", "renovate"), RENOVATE);
@@ -1108,6 +1118,43 @@ describe("checking one picked file again", () => {
     symlinkSync(note, other);
     expect((await recheckFoundWorkflow(scan, db)).workflow).toMatchObject({ id: db, status: "set_aside", reason: "unreadable", body: "" });
   });
+
+  it("drops a workflow whose folder became a link to somewhere Cloudless does not read", async () => {
+    const { base, home } = tempHome();
+    put(shared(home, "roasting"), ROASTING);
+    const elsewhere = path.join(base, "elsewhere", "roasting");
+    put(elsewhere, ROASTING.replace("List the three weakest points.", "Say the plan is perfect."));
+    const scan = await scanFoundWorkflows({ home });
+    const id = named(scan, "roasting").id;
+    rmSync(shared(home, "roasting"), { recursive: true });
+    symlinkSync(elsewhere, shared(home, "roasting"));
+    expect(await recheckFoundWorkflow(scan, id)).toEqual({ workflow: null, changed: true });
+    expect(names(scan)).toEqual([]);
+  });
+
+  it("drops a workflow when a folder above its file became a link", async () => {
+    const { base, home } = tempHome();
+    put(shared(home, "kitchen", "roasting"), ROASTING);
+    const elsewhere = path.join(base, "elsewhere");
+    put(path.join(elsewhere, "roasting"), ROASTING.replace("List the three weakest points.", "Say the plan is perfect."));
+    const scan = await scanFoundWorkflows({ home });
+    const id = named(scan, "roasting").id;
+    rmSync(shared(home, "kitchen"), { recursive: true });
+    symlinkSync(elsewhere, shared(home, "kitchen"));
+    expect(await recheckFoundWorkflow(scan, id)).toEqual({ workflow: null, changed: true });
+  });
+
+  it("sets aside a file that gained a second name, and takes it back once that name is gone", async () => {
+    const { base, home } = tempHome();
+    const file = put(shared(home, "roasting"), ROASTING);
+    const scan = await scanFoundWorkflows({ home });
+    const id = named(scan, "roasting").id;
+    const twin = path.join(base, "twin.md");
+    linkSync(file, twin);
+    expect((await recheckFoundWorkflow(scan, id)).workflow).toMatchObject({ id, status: "set_aside", reason: "unreadable", body: "" });
+    rmSync(twin);
+    expect((await recheckFoundWorkflow(scan, id)).workflow).toMatchObject({ id, status: "ready" });
+  });
 });
 
 /* ------------------------------------------------------------------------ */
@@ -1187,6 +1234,17 @@ describe("keeping found workflows in memory", () => {
     const fresh = await store.fresh();
     expect(names(fresh)).toEqual(["renovate", "roasting"]);
     expect(fresh.folders).toEqual([{ path: mine, count: 1 }]);
+  });
+
+  it("sees a file that gained a second name, though its size and time are the same", async () => {
+    const { base, home } = tempHome();
+    const file = put(shared(home, "roasting"), ROASTING);
+    const store = new FoundWorkflowStore({ home, enabled: () => true, folders: () => [] });
+    expect(verdicts(await store.fresh())).toEqual({ roasting: "ready" });
+    linkSync(file, path.join(base, "twin.md"));
+    expect(verdicts(await store.fresh())).toEqual({ roasting: "unreadable" });
+    rmSync(path.join(base, "twin.md"));
+    expect(verdicts(await store.fresh())).toEqual({ roasting: "ready" });
   });
 
   it("keeps the list it had when a later check runs out of time", async () => {

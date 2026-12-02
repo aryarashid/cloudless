@@ -80,7 +80,7 @@ import {
 } from "../runtime/documentExtractor.js";
 import type { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
 import {
-  eligible, summarizeFoundWorkflows, WORKFLOW_FOLDER_REFUSALS, type FoundWorkflow, type FoundWorkflowStore,
+  eligible, folderLimitHolds, folderLimitOf, summarizeFoundWorkflows, WORKFLOW_FOLDER_REFUSALS, type FoundWorkflow, type FoundWorkflowStore,
 } from "../runtime/foundWorkflows.js";
 import { InferenceStallError } from "../runtime/llamaRuntime.js";
 import { OutputStore } from "../runtime/outputStore.js";
@@ -1806,8 +1806,10 @@ export function createApiServer({
       if (keptWorkflow) {
         const kept = keptWorkflow;
         const saved = kept.kind === "saved" ? workflows.find((workflow) => workflow.id === kept.workflowId) : undefined;
+        // The folder limit is kept with the card: a file that left the list cannot be asked about it.
         const gone = kept.kind === "found"
-          ? !foundWorkflowsOn || hiddenWorkflowIds.includes(kept.workflowId) || foundNow.held.some((item) => item.workflow.id === kept.workflowId)
+          ? !foundWorkflowsOn || hiddenWorkflowIds.includes(kept.workflowId) || foundNow.held.some((item) => item.workflow.id === kept.workflowId) ||
+            !(await folderLimitHolds(kept.needs, foundTurn.workspacePath))
           : !saved || savedWorkflowHash(saved) !== kept.contentHash;
         if (gone) {
           db.clearAttachedWorkflow(id);
@@ -1923,6 +1925,7 @@ export function createApiServer({
               name: workflowChoice.workflow.name,
               title: rendered.title,
               ...(workflowChoice.use === "found" ? { source: workflowChoice.workflow.source } : {}),
+              ...(workflowChoice.use === "found" && folderLimitOf(workflowChoice.workflow) ? { needs: folderLimitOf(workflowChoice.workflow) } : {}),
               card: rendered.card,
               contentHash: workflowChoice.use === "found" ? workflowChoice.workflow.contentHash : savedWorkflowHash(workflowChoice.workflow),
               shortened: rendered.shortened,

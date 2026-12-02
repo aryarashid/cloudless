@@ -1202,6 +1202,32 @@ describe("a workflow on the turns after it attached", () => {
     expect(lastPrompt(engine)).not.toContain(FOUND_HEADER);
     expect(db.getAttachedWorkflowState(chat.id).attached).toBeNull();
   });
+
+  it("still goes when the folder is disconnected after its file has left the list", async () => {
+    const file = await putFound("fixing-merge-conflicts", workflowText(
+      "fixing-merge-conflicts", "Use when a git merge or rebase stops on conflicts.",
+      "Work through one file at a time.\n\n1. Run git status and list the files that still have conflict markers.\n2. Keep what the task needs from both sides.",
+    ));
+    const store = await foundStore();
+    const engine = await startApi(scripted, TOKEN, { foundWorkflows: store });
+    const chat = db.createConversation(modelId);
+    await linkedProject(chat.id);
+    const first = await turn(chat.id, "/fixing-merge-conflicts in src/app.ts");
+    expect(workflowSteps(first).map((step) => step.call.workflow?.title)).toEqual(["Fixing merge conflicts"]);
+    expect(db.getAttachedWorkflowState(chat.id).attached).toMatchObject({ needs: "project" });
+
+    // The file is gone and the list knows it. The stored card stays while the folder is connected.
+    await rm(file);
+    expect((await store.fresh()).workflows).toEqual([]);
+    const kept = await turn(chat.id, "Make it shorter");
+    expect(workflowSteps(kept).map((step) => step.call.workflow?.title)).toEqual(["Fixing merge conflicts"]);
+
+    await json(`/api/conversations/${chat.id}/workspace`, "POST", { path: null });
+    const events = await turn(chat.id, "Shorter still");
+    expect(workflowSteps(events)).toEqual([]);
+    expect(lastPrompt(engine)).not.toContain(FOUND_HEADER);
+    expect(db.getAttachedWorkflowState(chat.id).attached).toBeNull();
+  });
 });
 
 /* ------------------------------------------------------------------------ */

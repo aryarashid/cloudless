@@ -183,12 +183,16 @@ function cleanAttachedWorkflow(value: unknown, redact: boolean): AttachedWorkflo
     ? FOUND_WORKFLOW_SOURCES.includes(value.source as FoundWorkflowSource) ? value.source as FoundWorkflowSource : fail("source")
     : undefined;
   if (typeof value.shortened !== "boolean") return fail("shortened");
+  // Only a found workflow carries a folder limit. Anything else in this field is a damaged value.
+  const needs = value.needs === undefined ? undefined
+    : kind === "found" && (value.needs === "project" || value.needs === "unity") ? value.needs : fail("needs");
   if (value.runId !== null && typeof value.runId !== "string") return fail("runId");
   if (typeof value.attachedAt !== "number" || !Number.isFinite(value.attachedAt)) return fail("attachedAt");
   return {
     workflowId, kind, name: text("name"), title: text("title", ATTACHED_WORKFLOW_LIMITS.text, true),
     ...(source ? { source } : {}),
     card: text("card", ATTACHED_WORKFLOW_LIMITS.card, true), contentHash: text("contentHash"), shortened: value.shortened,
+    ...(needs ? { needs } : {}),
     messageId: text("messageId"), runId: value.runId === null ? null : text("runId"), attachedAt: value.attachedAt,
   };
 }

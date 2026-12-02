@@ -453,19 +453,23 @@ interface FileStamp {
   mtimeNs: bigint;
   dev: bigint;
   ino: bigint;
+  /** How many names the file has. A second name changes neither its size nor its time. */
+  nlink: bigint;
 }
+
+const stampFrom = (info: BigIntStats): FileStamp =>
+  ({ plainFile: info.isFile(), size: info.size, mtimeNs: info.mtimeNs, dev: info.dev, ino: info.ino, nlink: info.nlink });
 
 async function stampOf(file: string): Promise<FileStamp | null> {
   try {
-    const info = await lstat(file, { bigint: true });
-    return { plainFile: info.isFile(), size: info.size, mtimeNs: info.mtimeNs, dev: info.dev, ino: info.ino };
+    return stampFrom(await lstat(file, { bigint: true }));
   } catch {
     return null;
   }
 }
 
 const sameStamp = (a: FileStamp, b: FileStamp): boolean =>
-  a.plainFile === b.plainFile && a.size === b.size && a.mtimeNs === b.mtimeNs && a.dev === b.dev && a.ino === b.ino;
+  a.plainFile === b.plainFile && a.size === b.size && a.mtimeNs === b.mtimeNs && a.dev === b.dev && a.ino === b.ino && a.nlink === b.nlink;
 
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 
@@ -486,7 +490,7 @@ async function readWorkflowFile(file: string, maxBytes: number): Promise<{ text:
   } catch {
     return unreadable(null);
   }
-  const stamp: FileStamp = { plainFile: before.isFile(), size: before.size, mtimeNs: before.mtimeNs, dev: before.dev, ino: before.ino };
+  const stamp = stampFrom(before);
   if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(maxBytes)) return unreadable(stamp);
   let handle: FileHandle;
   try {
@@ -571,7 +575,8 @@ type AddedFolder =
  * Works out what to read for a folder the person added. The home folder, anything above or outside
  * it and a folder everyone can write to are never read. A folder that holds `skills`,
  * `.agents/skills` or `.claude/skills` is read only there, so a project or a pack is never walked
- * as a whole. A folder with its own workflow file is one workflow.
+ * as a whole, even when it has a workflow file of its own. Any other folder with its own workflow
+ * file is one workflow.
  */
 async function resolveAddedFolder(folder: unknown, home: string): Promise<AddedFolder> {
   if (typeof folder !== "string" || !path.isAbsolute(folder)) return { kind: "missing" };
@@ -581,14 +586,16 @@ async function resolveAddedFolder(folder: unknown, home: string): Promise<AddedF
   // This also refuses a folder above the home folder and the disk root.
   if (!isInside(home, real)) return { kind: "outside" };
   if (await openToEveryone(real, home)) return { kind: "open" };
-  if (await stampOf(path.join(real, WORKFLOW_FILE))) return { kind: "roots", real, roots: [{ dir: real, single: true }] };
   const known: string[] = [];
   for (const parts of KNOWN_SUBFOLDERS) {
     const dir = await realFolder(path.join(real, ...parts));
     // A link that leads out of the added folder is not followed.
     if (dir && isInside(real, dir) && !known.includes(dir) && !(await openToEveryone(dir, home))) known.push(dir);
   }
-  return { kind: "roots", real, roots: known.length ? known.map((dir) => ({ dir })) : [{ dir: real }] };
+  // The known folders come first: a pack with a workflow file of its own is still read only there.
+  if (known.length) return { kind: "roots", real, roots: known.map((dir) => ({ dir })) };
+  if (await stampOf(path.join(real, WORKFLOW_FILE))) return { kind: "roots", real, roots: [{ dir: real, single: true }] };
+  return { kind: "roots", real, roots: [{ dir: real }] };
 }
 
 /* ------------------------------------------------------------------------ */
@@ -884,7 +891,7 @@ async function collect(options: FoundWorkflowScanOptions, clock: ScanClock): Pro
 
   const signature = createHash("sha256").update(JSON.stringify([folders, collected.roots.map((root) => [root.dir, root.source, root.added ?? -1])]));
   for (const { file, stamp } of collected.candidates) {
-    signature.update(`\n${file}\0${stamp.plainFile}\0${stamp.size}\0${stamp.mtimeNs}\0${stamp.dev}\0${stamp.ino}`);
+    signature.update(`\n${file}\0${stamp.plainFile}\0${stamp.size}\0${stamp.mtimeNs}\0${stamp.dev}\0${stamp.ino}\0${stamp.nlink}`);
   }
   collected.signature = signature.digest("hex");
   return collected;
@@ -1068,6 +1075,23 @@ function heldEverywhere(workflow: FoundWorkflow, hidden: boolean, cardCap: numbe
   return undefined;
 }
 
+/** True when the linked folder is a Unity project. False in a plain chat. */
+async function isUnityProject(workspacePath: string | null): Promise<boolean> {
+  return workspacePath !== null &&
+    await stat(path.join(workspacePath, "ProjectSettings", "ProjectVersion.txt")).then((info) => info.isFile(), () => false);
+}
+
+/** The folder limit to keep with a workflow's card, so it still holds on a turn when the file is gone. */
+export function folderLimitOf(workflow: FoundWorkflow): "project" | "unity" | undefined {
+  return workflow.flags.unityOnly ? "unity" : workflow.flags.projectOnly ? "project" : undefined;
+}
+
+/** True when a folder limit kept with a card is still met: a connected folder, or a Unity project. */
+export async function folderLimitHolds(needs: "project" | "unity" | undefined, workspacePath: string | null): Promise<boolean> {
+  if (needs === "unity") return isUnityProject(workspacePath);
+  return needs === undefined || workspacePath !== null;
+}
+
 /**
  * The found workflows this turn may use, and the ones held back with the reason. `workspacePath`
  * is the linked folder, or null in a plain chat. `cardCap` is this computer's card cap in
@@ -1086,8 +1110,7 @@ export async function eligible(
     let reason = heldEverywhere(workflow, hidden.has(workflow.id), turn.cardCap);
     if (!reason && workflow.flags.unityOnly) {
       // Looked up once, and only when a workflow asks.
-      unityProject ??= turn.workspacePath !== null &&
-        await stat(path.join(turn.workspacePath, "ProjectSettings", "ProjectVersion.txt")).then((info) => info.isFile(), () => false);
+      unityProject ??= await isUnityProject(turn.workspacePath);
       if (!unityProject) reason = "unity_only";
     }
     if (!reason && workflow.flags.projectOnly && turn.workspacePath === null) reason = "project_only";
@@ -1128,7 +1151,7 @@ export function summarizeFoundWorkflows(
  * Looks at the file of one workflow from a scan, just before it is used. When its size or time is
  * as the scan saw it, the same workflow comes back. When they changed, that one file is read and
  * checked again, here and now, and the scan's list is updated, so an edit made a moment ago is
- * used at once. A file that is gone gives null and leaves the list.
+ * used at once. A file that is gone, or whose folder became a link, gives null and leaves the list.
  */
 export async function recheckFoundWorkflow(
   scan: FoundWorkflowScan, id: string, options: Pick<FoundWorkflowScanOptions, "limits"> = {},
@@ -1143,6 +1166,10 @@ export async function recheckFoundWorkflow(
     files.delete(id);
     return { workflow: null, changed: true };
   };
+  // The scan kept the real path of the folder. When that path now passes through a link, the file
+  // behind it is another file, perhaps outside every folder Cloudless reads. The next scan decides.
+  const folder = path.dirname(record.file);
+  if ((await realFolder(folder)) !== folder) return gone();
   const stamp = await stampOf(record.file);
   if (!stamp) return gone();
   if (record.stamp && sameStamp(stamp, record.stamp)) return { workflow: scan.workflows[index]!, changed: false };
