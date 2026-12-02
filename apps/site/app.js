@@ -1,8 +1,9 @@
 "use strict";
 
-// Cloudless site script. It runs the theme toggle and the product stills that follow it, fills the download
-// links from the latest GitHub release, and adds small touches: the top bar's rule on scroll, stills that fade
-// in as they arrive, and Copy buttons on the commands. The page works without it.
+// Cloudless site script. It runs the theme toggle and the product stills that follow it, closes the narrow-width
+// menu after a choice, fills the download links from the latest GitHub release, and adds small touches: the top
+// bar's rule on scroll, stills that fade in as they arrive, and Copy buttons on the commands. The page works
+// without it.
 
 const root = document.documentElement;
 const themeKey = "cloudless-site-theme";
@@ -15,8 +16,9 @@ function syncStills(night) {
   }
 }
 
+// Two toggles share one state: the one in the top bar, and the one in the menu at narrow widths.
 function setupTheme() {
-  const button = document.querySelector(".theme");
+  const buttons = Array.from(document.querySelectorAll("[data-theme-toggle]"));
   const metas = document.querySelectorAll('meta[name="theme-color"]');
 
   function apply(value) {
@@ -24,9 +26,9 @@ function setupTheme() {
     root.dataset.theme = night ? "twilight" : "daylight";
     for (const meta of metas) meta.content = night ? "#111113" : "#FFFFFF";
     syncStills(night);
-    if (button) {
+    for (const button of buttons) {
       button.setAttribute("aria-pressed", String(night));
-      button.title = night ? "Switch to light theme" : "Switch to dark theme";
+      if (button.classList.contains("theme")) button.title = night ? "Switch to light theme" : "Switch to dark theme";
     }
   }
 
@@ -44,13 +46,34 @@ function setupTheme() {
     }
   });
 
-  if (!button) return;
-  button.addEventListener("click", () => {
-    const value = root.dataset.theme === "daylight" ? "twilight" : "daylight";
-    apply(value);
-    try { localStorage.setItem(themeKey, value); } catch { /* theme still applies for this visit */ }
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      const value = root.dataset.theme === "daylight" ? "twilight" : "daylight";
+      apply(value);
+      try { localStorage.setItem(themeKey, value); } catch { /* theme still applies for this visit */ }
+    });
+    button.hidden = false;
+  }
+}
+
+// The narrow-width menu is a plain <details>, so it opens and closes with scripts off. This adds what a menu is
+// expected to do: close after a link is chosen, on Escape, and on a click anywhere else.
+function setupMenu() {
+  const menu = document.querySelector(".menu");
+  if (!menu) return;
+  const summary = menu.querySelector("summary");
+  for (const link of menu.querySelectorAll("a")) {
+    link.addEventListener("click", () => { menu.open = false; });
+  }
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && menu.open) {
+      menu.open = false;
+      summary?.focus();
+    }
   });
-  button.hidden = false;
+  document.addEventListener("click", event => {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
 }
 
 // Installer sizes in decimal units, as the visitor's own file manager shows them on macOS and Linux.
@@ -60,17 +83,16 @@ function formatSize(bytes) {
   return mb >= 1000 ? `${(mb / 1000).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
-// Every download control works from first paint: the buttons read "Download Cloudless" and open the latest
-// release page. This only makes them more specific. The note under the hero button keeps a fixed height, so an
-// answer from GitHub can fill it whenever it arrives without moving anything.
+// Every download control works from first paint. With scripts off the buttons read "Download Cloudless" and
+// open the latest release page. With scripts on, the head script has already chosen the button's words and icon
+// for this system before anything painted (see `cloudlessDownload` in index.html). This only points the links at
+// the right files and fills in the release line, which keeps a fixed height, so nothing moves when GitHub answers.
 function setupDownload() {
+  const shared = window.cloudlessDownload;
+  if (!shared) return;
   const buttons = Array.from(document.querySelectorAll("[data-download]"));
   const noteEl = document.querySelector("#download-note");
-  const releasesPage = "https://github.com/aryarashid/cloudless/releases/latest";
   const releaseApi = "https://api.github.com/repos/aryarashid/cloudless/releases/latest";
-  const platform = navigator.userAgentData?.platform || navigator.platform || "";
-  const mobile = navigator.userAgentData?.mobile || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
-    || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1);
 
   const assetMatchers = {
     "mac-arm64": { pattern: /-mac-arm64\.dmg$/i, cta: "Download .dmg" },
@@ -80,12 +102,6 @@ function setupDownload() {
     android: { pattern: /-android-arm64\.apk$/i, cta: "Download .apk" }
   };
 
-  function setLabel(text) {
-    for (const button of buttons) {
-      const label = button.querySelector(".label");
-      if (label) label.textContent = text;
-    }
-  }
   function setHref(href) {
     for (const button of buttons) button.href = href;
   }
@@ -102,32 +118,26 @@ function setupDownload() {
     return "unknown";
   }
 
-  // `detail` names the build in the note once the release is known. `note` is a fixed note that does not
-  // depend on the release.
-  async function detectTarget() {
-    if (/Android/i.test(navigator.userAgent)) {
-      return { kind: "android", label: "Download for Android", note: "The Android app is separate and smaller. It does chat and charts only." };
-    }
-    // No iOS build ships on GitHub Releases, so send iPhone and iPad visitors to the downloads table.
-    if (/iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1)) {
-      return { kind: "ios", label: "See iPhone & iPad options", note: "No iPhone or iPad build is published. MIT licensed." };
-    }
-    if (mobile) return { kind: "other", label: "Get Cloudless" };
-    if (/Mac/i.test(platform)) {
+  // The words were settled before paint. What is left is which file the button opens, and the detail the
+  // release line names. Only Chromium reports the CPU, and only after paint.
+  async function resolve() {
+    let kind = root.dataset.target;
+    let target = shared.targets[kind] || shared.targets.desktop;
+    if (kind === "mac") {
       const arch = await architecture();
-      if (arch === "x64") return { kind: "mac-x64", label: "Download for Mac (Intel)", detail: "Intel Macs" };
-      if (arch === "arm64") return { kind: "mac-arm64", label: "Download for Mac", detail: "Apple Silicon" };
-      return { kind: "mac-unknown", label: "Download for Mac", detail: "Apple Silicon and Intel Macs" };
+      if (arch === "arm64") return { target, asset: "mac-arm64", detail: "Apple Silicon" };
+      if (arch === "x64") return { target, asset: "mac-x64", detail: "Intel Macs" };
+      return { target, detail: "Apple Silicon and Intel Macs" };
     }
-    if (/Win/i.test(platform)) return { kind: "win", label: "Download for Windows", detail: "Windows (64-bit)" };
-    if (/Linux/i.test(platform)) {
-      const arch = await architecture();
-      if (arch === "arm64" || /aarch64|arm64/i.test(navigator.userAgent)) {
-        return { kind: "linux-arm", label: "View Linux releases", note: "No Linux ARM64 build is published. MIT licensed." };
-      }
-      return { kind: "linux", label: "Download for Linux", detail: "Linux (x86_64)" };
+    // The one case that changes after paint: Chromium on Linux ARM reports x86_64 in its user agent, and only its
+    // CPU hint says otherwise. There is no ARM64 Linux build, so the button turns into a link to the list.
+    if (kind === "linux" && await architecture() === "arm64") {
+      kind = "linux-arm";
+      root.dataset.target = kind;
+      shared.decorate();
+      target = shared.targets[kind];
     }
-    return { kind: "other", label: "Get Cloudless for desktop" };
+    return { target, asset: target.asset, detail: target.detail };
   }
 
   const allowedDownloadPrefix = "https://github.com/aryarashid/cloudless/releases/download/";
@@ -141,12 +151,7 @@ function setupDownload() {
     return assets.find(asset => matcher.pattern.test(asset.name || "") && safeDownloadUrl(asset.browser_download_url)) || null;
   }
 
-  detectTarget().then(async target => {
-    const jumpToPlatforms = target.kind === "mac-unknown" || target.kind === "linux-arm" || target.kind === "ios";
-    setHref(jumpToPlatforms ? "#releases" : releasesPage);
-    setLabel(target.label);
-    if (target.note) setNote(target.note);
-
+  resolve().then(async ({ target, asset, detail }) => {
     try {
       const response = await fetch(releaseApi, { headers: { Accept: "application/vnd.github+json" } });
       if (!response.ok) return;
@@ -154,18 +159,18 @@ function setupDownload() {
       const assets = Array.isArray(release.assets) ? release.assets : [];
       const tag = typeof release.tag_name === "string" ? release.tag_name.slice(0, 24) : "";
       const releaseUrl = safeReleaseUrl(release.html_url);
-      let note = tag ? (target.detail ? `${tag} for ${target.detail}. MIT licensed.` : `${tag}, the latest release. MIT licensed.`) : "";
+      let note = tag ? (detail ? `${tag} for ${detail}. MIT licensed.` : `${tag}, the latest release. MIT licensed.`) : "";
 
-      if (!jumpToPlatforms) {
-        const primary = findAsset(assets, target.kind);
+      // A jump button already goes to the list of files, so only a direct button takes a file's address.
+      if (!target.jump) {
+        const primary = findAsset(assets, asset);
         const primaryUrl = safeDownloadUrl(primary?.browser_download_url);
         if (primaryUrl) {
           setHref(primaryUrl);
           const size = formatSize(primary?.size);
-          if (tag && size && target.detail) note = `${tag} for ${target.detail}, ${size}. MIT licensed.`;
+          if (tag && size && detail) note = `${tag} for ${detail}, ${size}. MIT licensed.`;
         } else if (releaseUrl) {
           setHref(releaseUrl);
-          if (target.kind !== "other") setLabel("View the latest release");
         }
       }
       if (note && !target.note) setNote(note);
@@ -173,11 +178,11 @@ function setupDownload() {
       for (const anchor of document.querySelectorAll(".platform-link[data-platform]")) {
         const kind = anchor.dataset.platform;
         const label = anchor.querySelector(".dl-label");
-        const asset = findAsset(assets, kind);
-        const assetUrl = safeDownloadUrl(asset?.browser_download_url);
-        if (assetUrl) {
-          anchor.href = assetUrl;
-          const size = formatSize(asset?.size);
+        const file = findAsset(assets, kind);
+        const fileUrl = safeDownloadUrl(file?.browser_download_url);
+        if (fileUrl) {
+          anchor.href = fileUrl;
+          const size = formatSize(file?.size);
           if (label && assetMatchers[kind]) label.textContent = size ? `${assetMatchers[kind].cta} (${size})` : assetMatchers[kind].cta;
         } else if (releaseUrl) {
           anchor.href = releaseUrl;
@@ -275,6 +280,7 @@ function setupCopy() {
 }
 
 setupTheme();
+setupMenu();
 setupDownload();
 setupNavAction();
 setupMasthead();

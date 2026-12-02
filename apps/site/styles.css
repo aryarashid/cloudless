@@ -20,6 +20,7 @@
   --btn-bg: #184687;
   --btn-bg-hover: #10356A;
   --btn-ink: #FFFFFF;
+  --btn-edge: none;
   /* Image outline from the brief, drawn over the edge of every window. */
   --ring: rgba(0, 0, 0, 0.1);
   --edge: rgba(255, 255, 255, 0);
@@ -27,12 +28,12 @@
   /* Sky: the morning above the first window and the last band. Text never sits on it. */
   --sky: linear-gradient(180deg, #DCE5F2 0%, #E8EDF5 46%, #F5F5F7 100%);
   --glow: radial-gradient(70% 42% at 50% 100%, rgba(198, 129, 30, 0.07), rgba(198, 129, 30, 0) 100%);
-  --band-sky: linear-gradient(180deg, #D3DEEF 0%, #E2E9F4 62%, #ECEFF5 100%);
-  --band-glow: radial-gradient(34% 70% at 50% 100%, rgba(198, 129, 30, 0.12), rgba(198, 129, 30, 0) 100%);
   /* Feature stages: light from above, so the floor sits a little deeper. */
   --overhead: linear-gradient(180deg, rgba(17, 18, 20, 0) 45%, rgba(17, 18, 20, 0.025) 100%);
-  --bar-fast: #B9C7DB;
-  --bar-balanced: #7088AB;
+  /* Model bars: each fill keeps 3:1 or more against the track it sits in. */
+  --track: #ECEEF2;
+  --bar-fast: #647FA8;
+  --bar-balanced: #3F6399;
   --bar-smart: #184687;
   --sun: 0;
   --moon: 1;
@@ -42,9 +43,9 @@
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 
   /* Type scale. Display sizes step by about 1.5, text sizes by about 1.125. */
-  --t-hero: clamp(2.5rem, 1.45rem + 3.9vw, 4.5rem);
+  --t-hero: clamp(2.5rem, 1.45rem + 3.9vw, 4rem);
   --t-h2: clamp(1.875rem, 1.35rem + 1.9vw, 2.75rem);
-  --t-h3: clamp(1.1875rem, 1.12rem + 0.25vw, 1.3125rem);
+  --t-h3: clamp(1.375rem, 1.2rem + 0.6vw, 1.625rem);
   --t-lead: clamp(1.125rem, 1.06rem + 0.25vw, 1.25rem);
   --t-body: clamp(1rem, 0.96rem + 0.15vw, 1.0625rem);
   --t-small: 0.9375rem;
@@ -56,6 +57,8 @@
   --sec-gap: clamp(64px, 6.7vw, 96px);
   --head-gap: clamp(64px, 8.9vw, 128px);
   --measure: 31em;
+  /* How far the stage floor rises over the foot of a window that runs off it. */
+  --fade: clamp(40px, 4.5vw, 64px);
 
   --r-stage: 28px;
   --r-window: 14px;
@@ -68,7 +71,7 @@
   :root:not([data-theme="daylight"]) {
     color-scheme: dark;
     --bg: #141416;
-    --surface: #1B1B1E;
+    --surface: #0E0E10;
     --surface-hover: #26262A;
     --ink: #F2F2F4;
     --ink-2: #9A9EA8;
@@ -79,19 +82,21 @@
     --select: rgba(94, 156, 240, 0.32);
     --brass: #E0A347;
     --sage: #52A885;
-    --btn-bg: #5E9CF0;
-    --btn-bg-hover: #7DB0F3;
-    --btn-ink: #0E0E10;
-    --ring: rgba(255, 255, 255, 0.1);
-    --edge: rgba(255, 255, 255, 0.07);
-    --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 64px -16px rgba(0, 0, 0, 0.06);
-    --sky: linear-gradient(180deg, #151A25 0%, #181A21 50%, #1B1B1E 100%);
+    /* A deep steel button with Chalk ink (7.5:1), so the action is clear without being the brightest thing here. */
+    --btn-bg: #1E4D8F;
+    --btn-bg-hover: #275CA6;
+    --btn-ink: #F2F2F4;
+    --btn-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    /* In the dark a window stands out by its crisp ring, a lit top edge, and a floor darker than itself. */
+    --ring: rgba(255, 255, 255, 0.12);
+    --edge: rgba(255, 255, 255, 0.16);
+    --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 56px -16px rgba(0, 0, 0, 0.06);
+    --sky: linear-gradient(180deg, #151A25 0%, #11141B 50%, #0E0E10 100%);
     --glow: radial-gradient(70% 42% at 50% 100%, rgba(224, 163, 71, 0.09), rgba(224, 163, 71, 0) 100%);
-    --band-sky: linear-gradient(180deg, #131824 0%, #181B23 62%, #1E1F24 100%);
-    --band-glow: radial-gradient(34% 70% at 50% 100%, rgba(224, 163, 71, 0.16), rgba(224, 163, 71, 0) 100%);
     --overhead: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 55%);
-    --bar-fast: #2F4566;
-    --bar-balanced: #4672AF;
+    --track: #232328;
+    --bar-fast: #5A79A6;
+    --bar-balanced: #4F84D0;
     --bar-smart: #5E9CF0;
     --sun: 1;
     --moon: 0;
@@ -101,7 +106,7 @@
 :root[data-theme="twilight"] {
   color-scheme: dark;
   --bg: #141416;
-  --surface: #1B1B1E;
+  --surface: #0E0E10;
   --surface-hover: #26262A;
   --ink: #F2F2F4;
   --ink-2: #9A9EA8;
@@ -112,19 +117,19 @@
   --select: rgba(94, 156, 240, 0.32);
   --brass: #E0A347;
   --sage: #52A885;
-  --btn-bg: #5E9CF0;
-  --btn-bg-hover: #7DB0F3;
-  --btn-ink: #0E0E10;
-  --ring: rgba(255, 255, 255, 0.1);
-  --edge: rgba(255, 255, 255, 0.07);
-  --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 64px -16px rgba(0, 0, 0, 0.06);
-  --sky: linear-gradient(180deg, #151A25 0%, #181A21 50%, #1B1B1E 100%);
+  --btn-bg: #1E4D8F;
+  --btn-bg-hover: #275CA6;
+  --btn-ink: #F2F2F4;
+  --btn-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --ring: rgba(255, 255, 255, 0.12);
+  --edge: rgba(255, 255, 255, 0.16);
+  --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 56px -16px rgba(0, 0, 0, 0.06);
+  --sky: linear-gradient(180deg, #151A25 0%, #11141B 50%, #0E0E10 100%);
   --glow: radial-gradient(70% 42% at 50% 100%, rgba(224, 163, 71, 0.09), rgba(224, 163, 71, 0) 100%);
-  --band-sky: linear-gradient(180deg, #131824 0%, #181B23 62%, #1E1F24 100%);
-  --band-glow: radial-gradient(34% 70% at 50% 100%, rgba(224, 163, 71, 0.16), rgba(224, 163, 71, 0) 100%);
   --overhead: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 55%);
-  --bar-fast: #2F4566;
-  --bar-balanced: #4672AF;
+  --track: #232328;
+  --bar-fast: #5A79A6;
+  --bar-balanced: #4F84D0;
   --bar-smart: #5E9CF0;
   --sun: 1;
   --moon: 0;
@@ -223,12 +228,14 @@ pre {
   font-family: var(--mono);
 }
 
+/* A chip with an edge, so a command reads as one on white, on the grey band, and in the dark. */
 code {
-  padding: 0 4px;
+  padding: 0.12em 0.4em;
+  border: 1px solid var(--line);
   border-radius: var(--r-chip);
   background: var(--surface);
   color: var(--ink);
-  font-size: 0.875em;
+  font-size: 0.85em;
   white-space: nowrap;
 }
 
@@ -244,6 +251,7 @@ pre {
 
 pre code {
   padding: 0;
+  border: 0;
   background: none;
   font-size: inherit;
   white-space: inherit;
@@ -437,6 +445,7 @@ pre code {
   padding: 0 24px 0 18px;
   border-radius: var(--r-control);
   background: var(--btn-bg);
+  box-shadow: var(--btn-edge);
   color: var(--btn-ink);
   font-size: 1rem;
   font-weight: 500;
@@ -459,6 +468,7 @@ pre code {
   height: 40px;
   padding: 0 16px;
   background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
   color: var(--ink);
   font-size: 0.875rem;
 }
@@ -466,7 +476,99 @@ pre code {
 /* Once the page's own download buttons have scrolled away, the top bar's action takes the fill. */
 .is-past-action .btn--quiet {
   background: var(--btn-bg);
+  box-shadow: var(--btn-edge);
   color: var(--btn-ink);
+}
+
+/* The menu that holds the links at 900 px and narrower. A <details>, so it works with scripts off. */
+.menu {
+  display: none;
+}
+
+.menu-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-control);
+  color: var(--ink);
+  cursor: pointer;
+  list-style: none;
+}
+
+.menu-button::-webkit-details-marker {
+  display: none;
+}
+
+.menu[open] .menu-button {
+  background: var(--surface);
+}
+
+/* The panel hangs from the bottom of the top bar and spans it. */
+.menu-panel {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  display: grid;
+  padding: 8px var(--gutter) 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+  box-shadow: 0 24px 32px -24px rgba(0, 0, 0, 0.06);
+}
+
+.menu-panel a,
+.menu-theme {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 52px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 1.0625rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.menu-theme {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+/* A small switch: off in Daylight, on in Twilight. */
+.switch {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 24px;
+  border-radius: 12px;
+  background: var(--line-strong);
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+.menu-theme[aria-pressed="true"] .switch {
+  background: var(--link);
+}
+
+.menu-theme[aria-pressed="true"] .switch::after {
+  left: 19px;
+  background: var(--ink);
 }
 
 .quiet {
@@ -487,9 +589,9 @@ pre code {
   gap: 12px 28px;
 }
 
-/* Hero */
+/* Hero. Kept tight, so at 1440 by 900 the first screen reaches the app's figures and the top of its chart. */
 .hero {
-  padding-top: clamp(48px, 7.2vw, 104px);
+  padding-top: clamp(28px, 2.2vw, 32px);
   padding-bottom: var(--sec-gap);
 }
 
@@ -505,14 +607,14 @@ pre code {
 
 .hero-sub {
   max-width: 40rem;
-  margin: clamp(18px, 2vw, 28px) auto 0;
+  margin: clamp(14px, 1.25vw, 18px) auto 0;
   color: var(--ink-2);
   font-size: var(--t-lead);
   line-height: 1.5;
 }
 
 .hero .actions {
-  margin-top: clamp(28px, 2.8vw, 40px);
+  margin-top: clamp(20px, 1.95vw, 28px);
 }
 
 /* Room for two lines of small print on narrow screens, so a late answer from GitHub moves nothing. */
@@ -520,7 +622,7 @@ pre code {
   max-width: 34rem;
   min-height: 1.5em;
   margin-inline: auto;
-  margin-top: 16px;
+  margin-top: 10px;
   color: var(--ink-2);
   font-size: 0.875rem;
   line-height: 1.5;
@@ -538,17 +640,39 @@ pre code {
 
 /* Stage: the real app on a quiet ground */
 .stage {
+  position: relative;
   overflow: hidden;
   padding: var(--stage-pad) var(--stage-pad) 0;
   border-radius: var(--r-stage);
   background: var(--overhead), var(--surface);
 }
 
-/* The first stage is a clear sky with a little sun low on the horizon. */
+/* Where a window runs off the stage, the stage's own ground rises over its foot, so the window fades into the
+   floor instead of stopping on a hard line. The layer repeats the stage's background exactly, sky and glow
+   included, and a mask shows only its lowest strip. Its ring and shadow fade with it. */
+.stage::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: inherit;
+  -webkit-mask-image: linear-gradient(180deg, transparent calc(100% - var(--fade)), #000);
+  mask-image: linear-gradient(180deg, transparent calc(100% - var(--fade)), #000);
+  pointer-events: none;
+}
+
+/* These stages hold cards that stand clear of the floor, so there is nothing to fade. */
+.stage--cards::after,
+.stage--strip::after {
+  content: none;
+}
+
+/* The first stage is a clear sky with a little sun low on the horizon. A narrow band of sky above the window. */
 .stage--sky {
-  margin-top: clamp(48px, 5vw, 72px);
+  margin-top: clamp(28px, 2.2vw, 32px);
+  padding-top: clamp(24px, 2.2vw, 32px);
   background: var(--glow), var(--sky);
 }
+
 
 .window,
 .panel {
@@ -693,6 +817,14 @@ pre code {
   row-gap: 24px;
 }
 
+/* The two product features set their heading in a narrower column and give the words more room, so the page
+   does not run on one 50/50 stamp from top to bottom. */
+@media (min-width: 901px) {
+  .feature .split {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
+  }
+}
+
 .split-head h2,
 .side-copy h2 {
   max-width: 13em;
@@ -800,9 +932,10 @@ pre code {
 
 .rung {
   position: relative;
-  padding: 40px 0 48px;
+  padding: 36px 0 40px;
 }
 
+/* Three equal markers on the line. The state names lead; nothing else is large. */
 .rung-dot {
   position: absolute;
   top: -6.5px;
@@ -810,38 +943,27 @@ pre code {
   color: var(--ink-2);
 }
 
-.rung--start .rung-dot {
-  color: var(--brass);
-}
-
-.limit {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 12px;
-  margin-top: 16px;
-}
-
-.limit-num {
-  font-family: var(--display);
-  font-size: clamp(3rem, 2.3rem + 2.2vw, 4.25rem);
+.rung h3 {
   font-weight: 500;
-  line-height: 1;
-  letter-spacing: -0.04em;
-  font-variant-numeric: tabular-nums;
-}
-
-.limit-unit {
-  color: var(--ink-2);
-  font-size: var(--t-small);
+  line-height: 1.15;
+  letter-spacing: -0.02em;
 }
 
 .rung-text {
   max-width: 24em;
-  margin-top: 16px;
+  margin-top: 12px;
   color: var(--ink-2);
   font-size: var(--t-small);
   line-height: 1.55;
+}
+
+/* The step limit, as a quiet line of small print. */
+.limit {
+  margin-top: 12px;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .ladder-note {
@@ -851,18 +973,20 @@ pre code {
   font-size: var(--t-small);
 }
 
-/* Approvals: the words on the left, the two cards on the right. */
+/* Approvals and memory: the words beside the picture, centred on it. */
 .side {
-  align-items: start;
-}
-
-.side-copy {
-  padding-top: var(--stage-pad);
+  align-items: center;
 }
 
 .side-copy .lead {
   max-width: var(--measure);
   margin-top: 24px;
+}
+
+.side-copy .lead + p {
+  max-width: var(--measure);
+  margin-top: 12px;
+  color: var(--ink-2);
 }
 
 .side-copy .facts {
@@ -894,7 +1018,7 @@ pre code {
 
 .grid-list dt {
   font-family: var(--display);
-  font-size: var(--t-h3);
+  font-size: var(--t-lead);
   font-weight: 600;
   line-height: 1.3;
   letter-spacing: -0.012em;
@@ -1022,15 +1146,20 @@ pre code {
   font-size: 0.875rem;
 }
 
-/* Each bar is drawn to scale against the largest set, 27.80 GiB, and split by model. */
+/* Each bar runs in a full-width track, drawn to scale against the largest set, 27.80 GiB, and split by model. */
 .bar {
-  display: flex;
-  gap: 2px;
-  width: var(--share);
+  display: block;
   height: 8px;
   margin-top: 10px;
   overflow: hidden;
-  border-radius: var(--r-chip);
+  background: var(--track);
+}
+
+.bar-fill {
+  display: flex;
+  gap: 2px;
+  width: var(--share);
+  height: 100%;
 }
 
 .bar i {
@@ -1088,6 +1217,15 @@ pre code {
   width: 50%;
 }
 
+/* What runs where: the computer, the engine, then the widest column for acceleration. */
+.table--engines th:first-child {
+  width: 28%;
+}
+
+.table--engines thead th:nth-child(2) {
+  width: 32%;
+}
+
 .table td {
   color: var(--ink-2);
   text-wrap: pretty;
@@ -1098,10 +1236,13 @@ pre code {
   white-space: nowrap;
 }
 
-/* Outside requests: what and where take the left half, when starts on the page axis. */
-.table--leaves th:first-child,
+/* Outside requests: sized to their words, so no column ends in a wide empty gap. */
+.table--leaves th:first-child {
+  width: 28%;
+}
+
 .table--leaves thead th:nth-child(2) {
-  width: 25%;
+  width: 32%;
 }
 
 .host {
@@ -1138,11 +1279,12 @@ pre code {
   border-bottom: 0;
 }
 
+/* The chevron sits beside its words, not at the far end of the rule. */
 .more summary {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  justify-content: flex-start;
+  gap: 12px;
   min-height: 48px;
   padding: 12px 0;
   border-top: 1px solid var(--line);
@@ -1250,6 +1392,7 @@ pre code {
 .downloads thead th:nth-child(3) { width: 15rem; }
 .downloads thead th:nth-child(4) { width: 17.5rem; }
 
+
 .downloads tbody tr:first-child > * {
   border-top-color: var(--line-strong);
 }
@@ -1296,19 +1439,18 @@ pre code {
   text-align: right;
 }
 
-/* In the full table every button is the width of its column, so the icons line up. */
-.downloads .dl {
-  width: 100%;
-}
-
+/* A file button: sized to its words and set right, with an edge, so it reads as a button and not a field. */
 .dl {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
+  min-width: 12rem;
   min-height: 44px;
   padding: 0 16px 0 14px;
   border-radius: var(--r-control);
-  background: var(--surface);
+  background: var(--bg);
+  box-shadow: 0 0 0 1px var(--line-strong), 0 1px 2px rgba(17, 18, 20, 0.05);
   color: var(--ink);
   font-size: var(--t-small);
   font-weight: 500;
@@ -1345,7 +1487,11 @@ pre code {
   margin-top: 32px;
 }
 
+/* Each step keeps its command at the foot, so the three commands line up across the row. */
 .step {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
   padding-top: 20px;
   border-top: 1px solid var(--line);
 }
@@ -1357,11 +1503,10 @@ pre code {
   line-height: 1.55;
 }
 
-/* The command and its Copy button, which appears once app.js knows the clipboard is there. */
-/* The command only breaks at spaces. When it needs more than one line, Copy drops below it. */
+/* The command and its Copy button, which appears once app.js knows the clipboard is there. The command only
+   breaks at spaces, and Copy stays beside it. */
 .cmd {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 0 8px;
   margin-top: 16px;
@@ -1379,11 +1524,6 @@ pre code {
 
 .cmd .copy {
   margin-left: auto;
-}
-
-/* In three columns every Copy sits under its command, so the row stays even. */
-.verify-steps .cmd pre {
-  flex-basis: 100%;
 }
 
 .copy {
@@ -1415,29 +1555,11 @@ pre code {
   color: var(--sage);
 }
 
-/* Closing band: the mark at the size of a landscape. A brass sun over one horizon, then the action. */
+/* Closing band: a quiet ground, the mark at its own small size, then the action and every file. */
 .band-inner {
   overflow: hidden;
   border-radius: var(--r-stage);
   background: var(--surface);
-  text-align: center;
-}
-
-.band-sky {
-  position: relative;
-  height: clamp(120px, 15vw, 216px);
-  border-bottom: 1px solid var(--line-strong);
-  background: var(--band-glow), var(--band-sky);
-}
-
-.band-sun {
-  position: absolute;
-  left: 50%;
-  bottom: clamp(24px, 2.8vw, 40px);
-  width: clamp(36px, 3.4vw, 48px);
-  height: auto;
-  fill: var(--brass);
-  transform: translateX(-50%);
 }
 
 .band-ground {
@@ -1445,13 +1567,19 @@ pre code {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   column-gap: var(--col-gap);
-  padding: clamp(40px, 4.45vw, 64px) var(--stage-pad);
-  text-align: left;
+  padding: clamp(48px, 5.6vw, 80px) var(--stage-pad) clamp(40px, 4.45vw, 64px);
+}
+
+.band-mark {
+  display: block;
+  margin-bottom: 20px;
+  color: var(--ink);
 }
 
 .band-ground > .actions {
   grid-column: 2;
-  grid-row: 1 / span 2;
+  grid-row: 1 / span 3;
+
   flex-direction: column;
   align-items: flex-end;
   gap: 12px;
@@ -1652,9 +1780,6 @@ pre code {
     max-width: 42rem;
   }
 
-  .verify-steps .cmd pre {
-    flex-basis: auto;
-  }
 
   .tiers-mem {
     width: 14%;
@@ -1721,15 +1846,17 @@ pre code {
     grid-row: 1 / span 3;
   }
 
-  .downloads .dl {
-    width: 17.5rem;
-  }
 }
 
 /* One column. Tables become stacked rows. */
 @media (max-width: 900px) {
-  .nav {
+  .nav,
+  .js .theme-slot {
     display: none;
+  }
+
+  .menu {
+    display: block;
   }
 
   .split,
@@ -1887,17 +2014,27 @@ pre code {
     margin-top: 0;
   }
 
-  .tiers .total {
-    display: flex;
+  /* Each label keeps its colour key, since the column heads are hidden at this width. */
+  .tiers td[data-label]::before {
+    padding-left: 16px;
+    background: radial-gradient(circle at 4.5px 50%, var(--key) 4.5px, transparent 5px) no-repeat;
+  }
+
+  .tiers td:nth-of-type(1) { --key: var(--bar-fast); }
+  .tiers td:nth-of-type(2) { --key: var(--bar-balanced); }
+  .tiers td:nth-of-type(3) { --key: var(--bar-smart); }
+  .tiers td:nth-of-type(4) { --key: transparent; }
+
+  .tiers td.total {
+    flex-wrap: nowrap;
     align-items: center;
     gap: 16px;
-    margin-top: 12px;
-    padding-left: 6.5rem;
+    margin-top: 8px;
   }
 
   .tiers .bar {
-    flex: none;
-    width: calc(var(--share) * 0.6);
+    flex: 1 1 auto;
+    max-width: 18rem;
     margin-top: 0;
   }
 
@@ -2020,6 +2157,16 @@ pre code {
     border-radius: var(--r-window) var(--r-window) 0 0;
     background: var(--bg);
     box-shadow: var(--lift);
+  }
+
+  /* The command card stands clear of the floor with all four corners, and one edge only. */
+  .stage--cards {
+    padding-bottom: 24px;
+  }
+
+  .stage--cards .panel {
+    margin-bottom: 0;
+    border-radius: var(--r-window);
   }
 
   .stage--cards .panel::after {
