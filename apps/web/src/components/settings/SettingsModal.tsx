@@ -376,6 +376,9 @@ function PictureModels({
   );
 }
 
+/** How often the Models tab asks again while a more accurate voice model downloads. */
+const SPEECH_STATUS_POLL_MS = 5_000;
+
 /**
  * The Whisper model voice dictation uses, with its licence. Cloudless picks it by memory, so there
  * is nothing to choose here. Nothing shows when the server names no model (the fallback engine).
@@ -1697,14 +1700,21 @@ export function SettingsModal({
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [narrow, open, tab]);
 
-  // The voice model shows on the Models tab, so ask the server which one it uses when that tab opens.
+  // The voice model shows on the Models tab, so ask the server which one it uses when that tab opens,
+  // and again every few seconds while a more accurate model downloads, so the row changes when it lands.
   const [speech, setSpeech] = useState<SpeechStatus | null>(null);
+  const speechUpgrading = speech?.upgrading === true;
   useEffect(() => {
     if (!open || tab !== "models") return;
     const controller = new AbortController();
-    api.getSpeechStatus(controller.signal).then(setSpeech, () => undefined);
-    return () => controller.abort();
-  }, [open, tab]);
+    const load = () => api.getSpeechStatus(controller.signal).then(setSpeech, () => undefined);
+    void load();
+    const timer = speechUpgrading ? setInterval(load, SPEECH_STATUS_POLL_MS) : undefined;
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [open, tab, speechUpgrading]);
 
   // Every section shares one scrolling area, so each one opens at its top, not where the last was left.
   useLayoutEffect(() => {
