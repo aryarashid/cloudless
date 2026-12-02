@@ -53,8 +53,8 @@
   --gutter: clamp(20px, 4.5vw, 64px);
   --stage-pad: clamp(20px, 4.5vw, 64px);
   --col-gap: clamp(24px, 4.5vw, 64px);
-  --sec-gap: clamp(64px, 9vw, 128px);
-  --head-gap: clamp(48px, 7.8vw, 112px);
+  --sec-gap: clamp(64px, 6.7vw, 96px);
+  --head-gap: clamp(64px, 8.9vw, 128px);
   --measure: 31em;
 
   --r-stage: 28px;
@@ -529,7 +529,7 @@ pre code {
 
 .stage-note {
   max-width: 44rem;
-  margin: 20px auto 0;
+  margin: 24px auto 0;
   color: var(--ink-2);
   font-size: 0.875rem;
   line-height: 1.5;
@@ -583,9 +583,37 @@ pre code {
 .still--page,
 .still--project { aspect-ratio: 2880 / 1540; }
 .still--approve-edit { aspect-ratio: 1084 / 830; }
-.still--approve-command { aspect-ratio: 1084 / 372; }
 .still--memory-chat { aspect-ratio: 780 / 968; }
-.still--memory-dialog { aspect-ratio: 1500 / 1212; }
+.still--composer { aspect-ratio: 1472 / 276; }
+.still--hero-narrow { aspect-ratio: 780 / 1150; }
+.still--page-narrow { aspect-ratio: 780 / 1280; }
+.still--project-narrow { aspect-ratio: 780 / 1340; }
+.still--approve-narrow { aspect-ratio: 780 / 1180; }
+
+/* Each wide still has a narrow twin with its own words. The one not in use points at a blank pixel, so it costs
+   no download. */
+.at-narrow {
+  display: none;
+}
+
+/* Below about 1,120 px a full window would shrink its text too far, so the window shows a 920 px crop instead. */
+@media (min-width: 721px) {
+  .window .still--hero,
+  .window .still--page,
+  .window .still--project {
+    width: max(100%, 920px);
+    max-width: none;
+  }
+
+  .window .still--hero {
+    margin-left: calc((100% - max(100%, 920px)) / 2);
+  }
+
+  .window .still--page,
+  .window .still--project {
+    margin-left: calc(100% - max(100%, 920px));
+  }
+}
 
 .panel {
   border-radius: var(--r-window);
@@ -598,22 +626,26 @@ pre code {
   box-shadow: 0 0 0 1px var(--ring), var(--lift);
 }
 
-/* Two panels float on the stage, centred on each other. */
-.stage--float {
+/* A chat in a narrow window, at its real size of 390 px. It stands on the stage floor, as the windows do. */
+.stage--chat {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  align-items: center;
-  gap: clamp(24px, 6.94vw, 100px);
-  padding-bottom: var(--stage-pad);
+  justify-items: center;
 }
 
-/* A chat in a narrow window beside the Memory page, each at its real size: 390 and 750 px wide. */
-.stage--memory {
-  grid-template-columns: minmax(0, 390fr) minmax(0, 750fr);
-  gap: clamp(24px, 3.06vw, 44px);
+.stage--chat .panel {
+  width: 100%;
+  max-width: 390px;
+  margin-bottom: -1px;
+  border-radius: var(--r-window) var(--r-window) 0 0;
 }
 
-/* The two approval cards, one above the other. At 1440 and wider each is 542 px, its real size. */
+/* The message box, as a strip under its heading. */
+.stage--strip {
+  margin-top: 32px;
+  padding: 32px;
+}
+
+/* The file-change card. At 1440 and wider it is 542 px, its real size. */
 .stage--cards {
   display: grid;
   align-content: center;
@@ -637,10 +669,14 @@ pre code {
   border-top: 1px solid var(--line);
 }
 
-/* A feature opens with its stage, which brings its own space above the picture. */
+/* A feature opens with its heading and words, then its stage. */
 .feature {
   padding-top: clamp(24px, 2.3vw, 32px);
   padding-bottom: var(--sec-gap);
+}
+
+.split + .stage {
+  margin-top: clamp(32px, 3.4vw, 48px);
 }
 
 /* The page's one axis: the right column starts at the middle of the container. */
@@ -655,10 +691,6 @@ pre code {
 
 .split {
   row-gap: 24px;
-}
-
-.caption {
-  margin-top: clamp(32px, 3.4vw, 48px);
 }
 
 .split-head h2,
@@ -695,8 +727,17 @@ pre code {
   font-size: var(--t-small);
 }
 
-.split--sub {
-  margin-top: var(--sec-gap);
+/* Two paragraphs of equal weight, one each side of the axis. */
+.pair {
+  display: grid;
+  grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
+  column-gap: var(--col-gap);
+  row-gap: 16px;
+  margin-top: 32px;
+}
+
+.pair p {
+  max-width: var(--measure);
 }
 
 .split--notes {
@@ -828,9 +869,22 @@ pre code {
   margin-top: 32px;
 }
 
-/* Also in the app: two columns of short entries on the page axis. */
+/* Also in the app: short entries in three columns, as the three states are. */
 .grid-list {
   margin-top: clamp(40px, 4.45vw, 64px);
+}
+
+.grid-list--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.more .grid-list {
+  margin-top: 0;
+}
+
+.more .grid-list > div {
+  padding: 4px 0 32px;
+  border-top: 0;
 }
 
 .grid-list > div {
@@ -929,7 +983,7 @@ pre code {
 }
 
 .mem {
-  display: block;
+  display: inline-block;
   font-family: var(--display);
   font-size: clamp(1.625rem, 1.4rem + 0.8vw, 2.125rem);
   font-weight: 500;
@@ -938,8 +992,8 @@ pre code {
 }
 
 .mem-up {
-  display: block;
-  margin-top: 4px;
+  display: inline-block;
+  margin-left: 8px;
   color: var(--ink-2);
   font-size: var(--t-label);
 }
@@ -1044,20 +1098,44 @@ pre code {
   white-space: nowrap;
 }
 
+/* Outside requests: what and where take the left half, when starts on the page axis. */
+.table--leaves th:first-child,
+.table--leaves thead th:nth-child(2) {
+  width: 25%;
+}
+
 .host {
   color: var(--ink);
   font-family: var(--mono);
   font-size: 0.875em;
 }
 
-/* All 21 models */
+/* All 21 models, and what runs where: closed by default, full width once open. */
 .more {
-  margin-top: 8px;
   border-bottom: 1px solid var(--line);
 }
 
-.split--notes .more {
+.more-group {
+  margin-top: clamp(32px, 3.4vw, 48px);
+}
+
+.more + .more summary {
+  border-top: 0;
+}
+
+.more-intro {
+  max-width: 33em;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+.more .table--engines {
   margin-top: 16px;
+}
+
+/* The disclosure's own rule closes a table inside it. */
+.more .table tbody tr:last-child > * {
+  border-bottom: 0;
 }
 
 .more summary {
@@ -1113,7 +1191,14 @@ pre code {
 }
 
 .table--catalog th:first-child {
-  width: 40%;
+  width: 50%;
+}
+
+/* On phones each model's role sits under its name, in place of the Role column. */
+.cat-role {
+  display: none;
+  color: var(--ink-2);
+  font-weight: 400;
 }
 
 .table--catalog .num {
@@ -1127,7 +1212,7 @@ pre code {
 }
 
 .more .aside {
-  max-width: 36em;
+  max-width: 34em;
   padding: 16px 0;
   font-size: 0.875rem;
 }
@@ -1237,12 +1322,7 @@ pre code {
 
 /* Verification, in a disclosure as before, laid out as three steps once open. */
 .verify {
-  margin-top: 0;
-  border-top: 0;
-}
-
-.verify summary {
-  border-top: 0;
+  margin-top: 16px;
 }
 
 .verify-body {
@@ -1250,7 +1330,7 @@ pre code {
 }
 
 .verify-intro p {
-  max-width: 35em;
+  max-width: 33em;
   color: var(--ink-2);
 }
 
@@ -1271,7 +1351,7 @@ pre code {
 }
 
 .step p {
-  max-width: 36em;
+  max-width: 33em;
   color: var(--ink-2);
   font-size: var(--t-small);
   line-height: 1.55;
@@ -1361,7 +1441,21 @@ pre code {
 }
 
 .band-ground {
-  padding: clamp(40px, 4.45vw, 64px) var(--stage-pad) clamp(56px, 6.1vw, 88px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: var(--col-gap);
+  padding: clamp(40px, 4.45vw, 64px) var(--stage-pad);
+  text-align: left;
+}
+
+.band-ground > .actions {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 12px;
+  min-width: 16.5rem;
 }
 
 .band h2 {
@@ -1370,15 +1464,39 @@ pre code {
   letter-spacing: -0.032em;
 }
 
-.band p {
-  margin-top: 16px;
+.band-ground > p {
+  margin-top: 24px;
   color: var(--ink-2);
-  font-size: var(--t-lead);
   line-height: 1.5;
 }
 
 .band .actions {
-  margin-top: clamp(28px, 2.8vw, 40px);
+  margin-top: 0;
+}
+
+/* Every file, on the same ground as the button above it. */
+.band-table {
+  padding: 0 var(--stage-pad) clamp(24px, 2.8vw, 40px);
+  text-align: left;
+}
+
+.band-table .downloads {
+  margin-top: 0;
+}
+
+.band-inner .dl,
+.band-inner .cmd,
+.band-inner code {
+  background: var(--bg);
+}
+
+.band-inner pre code {
+  background: none;
+}
+
+.phones {
+  max-width: 34em;
+  margin-top: 16px;
 }
 
 /* Footer */
@@ -1392,23 +1510,26 @@ pre code {
   display: grid;
   grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
   column-gap: var(--col-gap);
-  row-gap: 40px;
+  row-gap: 48px;
 }
 
-.footer-brand p {
-  max-width: 22rem;
-  margin-top: 12px;
-}
-
+/* Two groups of links: the page's own sections, then the project on GitHub. They share a row where it fits. */
 .footer-nav {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 14rem));
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
   column-gap: var(--col-gap);
+}
+
+.footer-nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 24px;
 }
 
 .footer-nav a {
   display: inline-block;
-  padding: 6px 0;
+  padding: 8px 0;
   color: var(--ink-2);
   text-decoration: none;
 }
@@ -1614,18 +1735,26 @@ pre code {
   .split,
   .side,
   .grid-list,
-  .footer-inner {
+  .footer-inner,
+  .band-ground {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .band-ground > .actions {
+    grid-column: 1;
+    grid-row: auto;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px 28px;
+    min-width: 0;
+    margin-top: 28px;
   }
 
   .split-head h2,
   .split-head h3,
   .side-copy h2 {
     max-width: 18em;
-  }
-
-  .facts li {
-    padding-right: 0;
   }
 
   .ladder {
@@ -1671,22 +1800,8 @@ pre code {
     padding-bottom: 8px;
   }
 
-  /* The two panels stack, each at its own size. */
-  .stage--float {
-    grid-template-columns: minmax(0, 542px);
-    justify-content: center;
-    gap: 32px;
-    padding-inline: var(--stage-pad);
-  }
-
-  .stage--memory {
-    grid-template-columns: minmax(0, 750px);
-  }
-
-  .stage--memory .panel:first-child {
-    width: 100%;
-    max-width: 390px;
-    justify-self: center;
+  .pair {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .verify-steps {
@@ -1857,8 +1972,13 @@ pre code {
     display: inline;
   }
 
-  .wide-only {
+  .wide-only,
+  .stage.wide-only {
     display: none;
+  }
+
+  .at-narrow {
+    display: block;
   }
 
   .masthead-inner {
@@ -1881,7 +2001,7 @@ pre code {
   }
 
   .stage,
-  .stage--float,
+  .stage--chat,
   .stage--cards {
     display: block;
     margin-inline: calc(var(--gutter) * -1);
@@ -1893,7 +2013,7 @@ pre code {
     padding-top: 32px;
   }
 
-  .stage--float .panel,
+  .stage--chat .panel,
   .stage--cards .panel {
     max-width: none;
     margin-bottom: -1px;
@@ -1911,17 +2031,9 @@ pre code {
     pointer-events: none;
   }
 
-  .stage--memory .panel:first-child {
-    max-width: none;
-  }
-
-  .still--hero { aspect-ratio: 780 / 1150; }
-  .still--page { aspect-ratio: 780 / 1280; }
-  .still--project { aspect-ratio: 780 / 1340; }
-  .still--approve-edit { aspect-ratio: 780 / 1180; }
-
   .stage-note {
-    margin-top: 16px;
+    max-width: 34em;
+    margin: 16px 0 0;
     text-align: left;
   }
 
@@ -1933,13 +2045,11 @@ pre code {
     border-radius: 0;
   }
 
-  .band-ground {
+  .band-ground,
+  .band-table {
     padding-inline: var(--gutter);
   }
 
-  .footer-nav {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 560px) {
@@ -1947,10 +2057,14 @@ pre code {
     min-height: 3em;
   }
 
-  /* The role column gives way so the catalog fits without a sideways scroll. */
+  /* The role column gives way so the catalog fits without a sideways scroll. Each role moves under its model. */
   .table--catalog th:nth-child(2),
   .table--catalog td:nth-child(2) {
     display: none;
+  }
+
+  .cat-role {
+    display: block;
   }
 
   .table--catalog th:first-child {
@@ -1996,7 +2110,8 @@ pre code {
 }
 
 @media (max-width: 480px) {
-  .actions {
+  .actions,
+  .band-ground > .actions {
     flex-direction: column;
     gap: 4px;
   }
