@@ -10,6 +10,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { promisify } from "node:util";
 import type { HardwareProfile, ModelLicense, SpeechModelInfo, SpeechStatus } from "@cloudless/shared";
 import type { CloudlessPaths, ISpeechRuntime } from "../engineTypes.js";
+import { getFreeDiskBytes } from "../hardware/profiler.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -304,6 +305,8 @@ export class SpeechRuntime implements ISpeechRuntime {
       allowAutoDownload?: boolean;
       /** Smallest first, as in WHISPER_MODEL_CATALOG. Tests pass their own. */
       catalog?: readonly WhisperModelDefinition[];
+      /** Free bytes on the disk that holds `dir`, read at each pick. Tests pass their own. */
+      freeDiskBytes?: (dir: string) => Promise<number>;
     } = {},
   ) {
     this.catalog = options.catalog && options.catalog.length > 0 ? options.catalog : WHISPER_MODEL_CATALOG;
@@ -376,7 +379,9 @@ export class SpeechRuntime implements ISpeechRuntime {
     for (const model of this.catalog) {
       if (await this.hasWhisperModel(model)) installed.add(model.id);
     }
-    return recommendWhisperModel(this.catalog, this.hardware, installed);
+    // The disk can fill after startup, so read free space now, not from the startup profile.
+    const freeDiskBytes = await (this.options.freeDiskBytes ?? getFreeDiskBytes)(this.whisperModelDir);
+    return recommendWhisperModel(this.catalog, { ...this.hardware, freeDiskBytes }, installed);
   }
 
   /** The best model on disk at or below the target, or null when none is there yet. */

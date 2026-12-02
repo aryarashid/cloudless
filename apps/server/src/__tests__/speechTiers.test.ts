@@ -229,6 +229,23 @@ describe("bigger model behind a download", () => {
     expect(calls(BIG)).toBe(1);
   });
 
+  it("reads free disk at each pick, so a disk that filled after startup gets no bigger download", async () => {
+    const { paths, whisperBin, modelDir } = await setup();
+    await writeFile(path.join(modelDir, FLOOR.fileName), FLOOR_BYTES);
+    const { calls } = serveModels();
+    // The startup profile says 200 GB free. The disk has since filled.
+    const runtime = new SpeechRuntime(paths, MAC, {
+      whisperBin,
+      uvBin: null,
+      catalog: [FLOOR, BIG],
+      freeDiskBytes: async () => 0,
+    });
+
+    expect((await runtime.transcribeWav(wav(3_200))).model).toBe("floor");
+    expect(await runtime.getStatus()).toMatchObject({ upgrading: false, model: { id: "floor" } });
+    expect(calls(BIG)).toBe(0);
+  });
+
   it("downloads the floor model first when nothing is on disk, then starts the bigger one", async () => {
     const { paths, whisperBin, modelDir } = await setup();
     const { release, calls } = serveModels();
