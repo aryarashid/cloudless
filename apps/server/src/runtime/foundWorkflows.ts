@@ -224,10 +224,12 @@ export const SAVED_STEPS_TAG = "saved_steps";
 /**
  * Every fence tag the harness writes into a prompt. Found text may hold none of them, or it could
  * close its own block or open one that looks trusted. A test keeps this list in step with the
- * tags the prompt code declares.
+ * tags the prompt code declares or writes out. The block a model writes to call a tool is not
+ * here: `screenWorkflowText` refuses the whole file for it.
  */
 export const HARNESS_TAGS: readonly string[] = Object.freeze([
   FOUND_WORKFLOW_TAG, SAVED_STEPS_TAG, "project_instructions", "project_brief", "user_memory_data", "command_output", "user_messages",
+  "attached_file",
 ]);
 
 /** How the header line of a found workflow's card starts. The checked name and "]" follow. */
@@ -241,24 +243,39 @@ export const HARNESS_HEADERS: readonly string[] = Object.freeze([
   "[What the user said earlier, word for word]",
 ]);
 
-const HARNESS_TAG_OPENING = new RegExp(`<(?=\\s*/?\\s*(?:${HARNESS_TAGS.join("|")}))`, "gi");
+/** "<" and the other ways to write it that a model may read as one: look-alike brackets and character codes. */
+const TAG_OPENER = "(?:[<\\uFF1C\\uFE64\\u3008\\u2329\\u27E8\\u276E\\u02C2\\u1438]|&lt;?|&#0*60;?|&#x0*3c;?)";
+/** The same for the "/" of a closing tag. */
+const TAG_SLASH = "(?:[/\\uFF0F\\u2215\\u2044]|&#0*47;?|&#x0*2f;?|&sol;?)";
+const HARNESS_TAG_OPENING = new RegExp(`${TAG_OPENER}(?=\\s*${TAG_SLASH}?\\s*(?:${HARNESS_TAGS.join("|")}))`, "gi");
 const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-const HARNESS_HEADER_LINE = new RegExp(
-  `^[ \\t>*#_-]*(?:${HARNESS_HEADERS.map((header) => escapeRegExp(header).replace(/ /g, "\\s+")).join("|")})`, "im",
-);
+const headerPattern = (header: string): string => escapeRegExp(header).replace(/ /g, "\\s+");
+/**
+ * What may stand before a header on its line: an indent, quote and list marks, a list number or
+ * letter ("3.", "(2)", "a)"), table bars and code marks.
+ */
+const HEADER_LINE_START = "(?:[ \\t>*#_~+|`\\-\\d.()]|\\b[a-z][.)](?=[ \\t]))*";
+const HARNESS_HEADER_LINE = new RegExp(`^${HEADER_LINE_START}(?:${HARNESS_HEADERS.map(headerPattern).join("|")})`, "im");
+/** The two card headers name where steps came from, so found text may not hold one anywhere in a line. */
+const CARD_HEADER = new RegExp([FOUND_WORKFLOW_HEADER, SAVED_STEPS_HEADER].map(headerPattern).join("|"), "i");
 
 /**
  * Takes the "<" off every harness tag in the text, opening or closing, so text from a file can
- * never close its own block or start one of the harness's. Use it on a found workflow's steps and
- * on the steps of a saved card.
+ * never close its own block or start one of the harness's. A look-alike bracket or a character
+ * code in its place goes the same way. Use it on a found workflow's steps and on the steps of a
+ * saved card.
  */
 export function defangHarnessTags(text: string): string {
   return text.replace(HARNESS_TAG_OPENING, "\u2039");
 }
 
-/** True when a line of the text starts with a header the harness writes, such as "[Your saved steps:". */
+/**
+ * True when a line of the text starts with a header the harness writes, such as "[Work so far]",
+ * or holds a card header ("[Your saved steps:") anywhere.
+ */
 export function hasHarnessHeaderLine(text: string): boolean {
-  return HARNESS_HEADER_LINE.test(text.normalize("NFKC"));
+  const plain = text.normalize("NFKC");
+  return CARD_HEADER.test(plain) || HARNESS_HEADER_LINE.test(plain);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -603,7 +620,7 @@ async function resolveAddedFolder(folder: unknown, home: string): Promise<AddedF
 /* ------------------------------------------------------------------------ */
 
 /** What an approval card says before a write that another chat could later load as a workflow. */
-export const WORKFLOW_WRITE_WARNING = "Other chats may load this file as a workflow";
+export const WORKFLOW_WRITE_WARNING = "Other chats may load this file as a workflow.";
 /** The same for a command. It names a folder, not one file. */
 export const WORKFLOW_COMMAND_WARNING = "This command names a folder that other chats load workflows from.";
 

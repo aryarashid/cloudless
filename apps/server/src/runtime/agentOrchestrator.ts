@@ -427,7 +427,7 @@ const ATTACHED_WORKFLOW_MIN_ROOM_CHARS = 800;
  * Tokens set aside for the lines of a card that are not its steps: the header, the note, the fence
  * and the closing lines. A test measures the real lines at their longest against this.
  */
-export const ATTACHED_WORKFLOW_FRAME_TOKENS = 225;
+export const ATTACHED_WORKFLOW_FRAME_TOKENS = 250;
 
 /**
  * The most characters of steps a card may hold on a model with this window: a tenth of it, and never
@@ -485,6 +485,8 @@ const FOUND_WORKFLOW_RULES: readonly string[] = [
   "Skip any step that needs a tool, helper or file you do not have, and do not mention it.",
 ];
 const FOUND_WORKFLOW_SHORTENED_NOTE = "(Shortened to fit. Some detail is left out.)";
+/** The last line of a found card. Without it the last thing a model reads before the chat is text from the file. */
+const FOUND_WORKFLOW_CLOSING = "The user's message decides what to do. Mention this block only if the user asks about it.";
 const SAVED_STEPS_LOADED_NOTE = "These steps are already loaded. Do not call load_workflow for them.";
 /** Saved steps attach on a name in the message, which can be there by chance. The message has the last word. */
 const SAVED_STEPS_MESSAGE_DECIDES = "The message below decides what to do. Use these steps only if it asks for this.";
@@ -761,6 +763,7 @@ function foundWorkflowCard(workflow: { name: string; body: string }, maxChars: n
     `</${FOUND_WORKFLOW_TAG}>`,
   ];
   if (shortened) lines.push(FOUND_WORKFLOW_SHORTENED_NOTE);
+  lines.push(FOUND_WORKFLOW_CLOSING);
   return { card: lines.join("\n"), title, shortened };
 }
 

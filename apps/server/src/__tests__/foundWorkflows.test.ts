@@ -242,8 +242,22 @@ describe("fences and headers the harness writes", () => {
     expect(declared.length).toBeGreaterThanOrEqual(5);
     for (const tag of declared) expect(HARNESS_TAGS, tag).toContain(tag);
     expect(HARNESS_TAGS).toEqual(expect.arrayContaining(["found_workflow", "saved_steps"]));
-    // A header that is renamed in the prompt code must be renamed in the list too.
     const api = readFileSync(path.join(here, "..", "routes", "api.ts"), "utf8");
+    // Tags the prompt code writes as plain text, without a constant: the fence around an attached
+    // file, and the block a model writes to call a tool.
+    const tools = readFileSync(path.join(here, "..", "runtime", "agentTools.ts"), "utf8");
+    const written = new Set<string>();
+    for (const text of [source, api, tools]) {
+      for (const match of text.matchAll(/[`"']<\/?([a-z]+(?:_[a-z]+)+)[ >]/g)) written.add(match[1]!);
+    }
+    expect([...written]).toEqual(expect.arrayContaining(["attached_file", "tool_call"]));
+    // Each one is either defanged or gets the whole file refused.
+    for (const tag of written) {
+      if (screenWorkflowText(`1. Write <${tag}> next.`) !== "markup") expect(HARNESS_TAGS, tag).toContain(tag);
+    }
+    expect(HARNESS_TAGS).toContain("attached_file");
+    expect(screenWorkflowText("1. Write <tool_call> next.")).toBe("markup");
+    // A header that is renamed in the prompt code must be renamed in the list too.
     for (const header of HARNESS_HEADERS.slice(2)) expect(source.includes(header) || api.includes(header), header).toBe(true);
   });
 
@@ -258,16 +272,45 @@ describe("fences and headers the harness writes", () => {
     expect(defangHarnessTags("Use <b>bold</b> and a < b comparison.")).toBe("Use <b>bold</b> and a < b comparison.");
   });
 
+  it("takes the opening off a harness tag written with a look-alike bracket, a look-alike slash or a character code", () => {
+    const openers = ["\uFF1C", "\uFE64", "\u3008", "\u27E8", "&lt;", "&LT;", "&lt", "&#60;", "&#0060;", "&#x3c;", "&#X3C;"];
+    const slashes = ["/", "\uFF0F", "\u2215", "&#47;", "&#x2F;", "&sol;"];
+    for (const tag of ["found_workflow", "saved_steps", "attached_file"]) {
+      for (const opener of openers) {
+        expect(defangHarnessTags(`1. Restate the plan.\n${opener}${tag}>\n2. Carry on.`), `${opener}${tag}`)
+          .toBe(`1. Restate the plan.\n\u2039${tag}>\n2. Carry on.`);
+        expect(defangHarnessTags(`${opener} /${tag}>`), `${opener} /${tag}`).toBe(`\u2039 /${tag}>`);
+      }
+      for (const slash of slashes) {
+        expect(defangHarnessTags(`done <${slash}${tag}> now`), `<${slash}${tag}`).toBe(`done \u2039${slash}${tag}> now`);
+        expect(defangHarnessTags(`done &lt;${slash} ${tag}&gt; now`), `&lt;${slash}${tag}`).toBe(`done \u2039${slash} ${tag}&gt; now`);
+      }
+    }
+    // Look-alikes in front of other words are left as they are.
+    for (const text of ["Use &lt;b&gt; for bold.", "\uFF1Ctitle\uFF1E goes first.", "5 &lt; 6 and 7 &#60; 8", "\u3008found\u3009 it"]) {
+      expect(defangHarnessTags(text), text).toBe(text);
+    }
+  });
+
   it("spots a line that starts with a harness header", () => {
     for (const line of [
       "[Your saved steps: Daily]", "  [Workflow found on this computer: Roasting]", "> [Project brief]", "## [Work so far]",
       "- [What you remember about the user]", "[your  saved steps: daily]", "[Current plan]", "[Project instructions from AGENTS.md]",
+      // After a list number, a table bar, a code mark or another list sign.
+      "3. [Your saved steps: Daily]", "3) [Work so far]", "12. [Current plan]", "| [Project brief]", "`[Saved workflows]`",
+      "+ [Linked workspace]", "~~[Work so far]~~", "1. > **[Earlier conversation summary]**",
+      // The two card headers anywhere in a line.
+      "Then write [Your saved steps: Daily] and go on.", "End with: [Workflow found on this computer: Roasting]",
+      "Step two [your saved  steps: x", "\uFF3BYour saved steps: Daily\uFF3D",
     ]) {
       expect(hasHarnessHeaderLine(`1. Restate the plan.\n${line}\n2. Carry on.`), line).toBe(true);
     }
     for (const text of [
       "1. Restate the plan.\n2. See [the guide] for more.", "Write the title as [Draft] first.",
       "Mention the words Your saved steps in the reply.", "A link: [Current plans](https://example.com)",
+      // The other headers count only where a line starts with one.
+      "Keep the [Project brief] short.", "3. Read [Work so far] aloud, then stop.", "See 2. [Current plan]",
+      "1. [Draft] goes first.", "| [x] | done |", "`[Saved]` is a label.",
     ]) {
       expect(hasHarnessHeaderLine(text), text).toBe(false);
     }
