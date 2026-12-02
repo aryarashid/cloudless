@@ -12,8 +12,9 @@ import nodePath from "node:path";
 import type { Readable } from "node:stream";
 import vm from "node:vm";
 import zlib from "node:zlib";
+import { isConnectionToolName, USE_CONNECTION_TOOL } from "@cloudless/shared";
 import type {
-  BrowserPreviewSnapshot, ClarifyOption, CommandOutcome, GeneratedImage, MemoryCategory, MemoryEntry, PlanStep, RunCheck,
+  BrowserPreviewSnapshot, ClarifyOption, CommandOutcome, ConnectionCardInfo, GeneratedImage, MemoryCategory, MemoryEntry, PlanStep, RunCheck,
   RunFileChange, SavedWorkflow, SurfaceState,
 } from "@cloudless/shared";
 import type {
@@ -230,6 +231,12 @@ export interface AgentCapabilities {
   planAvailable?: boolean;
   /** `ask_user` is offered (main assistant only, never subagents). */
   clarifyAvailable?: boolean;
+  /**
+   * `use_connection` is offered, and these are the connections its description names: the ones
+   * other apps set up that are switched on (main assistant only, never subagents). Their own
+   * tools are not in the list until one is turned on.
+   */
+  connectionNames?: readonly string[];
 }
 
 /** Tools a read-only subagent may call. Anything else is rejected at dispatch. */
@@ -413,6 +420,13 @@ function allToolDefinitions(caps: AgentCapabilities): ToolDefinition[] {
       offset: { type: "number" },
     }));
   }
+  if (caps.connectionNames?.length) {
+    tools.push(fn(USE_CONNECTION_TOOL,
+      `Turn on a connection to another app or service, set up on this computer: ${caps.connectionNames.join(", ")}. Its tools are added for your next step. Use it only when the request needs it.`, {
+        name: { type: "string", description: "The connection's name." },
+        tool: { type: "string", description: "Only to add one tool that was left out." },
+      }, ["name"]));
+  }
   if (caps.planAvailable) {
     tools.push(fn("update_plan", "Set the task checklist (max 12 steps). Send the whole list each time.", {
       steps: {
@@ -517,6 +531,9 @@ export function buildCapabilityGuidance(caps: AgentCapabilities, surface?: Surfa
   }
   if (has.has("load_workflow")) {
     lines.push("- When a request matches a saved workflow below, call `load_workflow` and follow it.");
+  }
+  if (has.has(USE_CONNECTION_TOOL)) {
+    lines.push("- When a request needs one of the connections `use_connection` lists, call it first. Its tools arrive in your next step.");
   }
   if (has.has("update_plan")) {
     lines.push("- For a task with 3 or more steps, keep a checklist with `update_plan`.");
@@ -2242,6 +2259,7 @@ function toolSchema(name: string): ToolSchemaSummary | null {
     const every: AgentCapabilities = {
       imageAvailable: true, webAccessEnabled: true, workspacePath: "/", browserPreviewAvailable: true, deviceBridgeAvailable: true,
       memoryAvailable: true, pastChatsAvailable: true, workflowsAvailable: true, planAvailable: true, clarifyAvailable: true,
+      connectionNames: ["any"],
     };
     for (const tool of allToolDefinitions(every)) {
       const parameters = tool.function.parameters as { properties?: Record<string, { type?: unknown }>; required?: string[] };
@@ -2597,7 +2615,11 @@ function describeToolCallUnredacted(
       return { label: "Updating the plan" };
     case "ask_user":
       return { label: "Asking you", detail: short(str("question")) };
+    case USE_CONNECTION_TOOL:
+      return { label: "Turning on a connection", detail: short(str("name")) };
     default:
+      // The turn that holds the connection gives a better line: see `ConnectionToolHost.describe`.
+      if (isConnectionToolName(call.name)) return { label: "Using a connection" };
       return { label: (!textCarriesSecret(call.name) && cleanPurpose(call.name, 80)) || "Using a tool" };
   }
 }
@@ -3040,7 +3062,9 @@ export interface ApprovalPrompt {
   label: string;
   /** Concise summary the user approves: the complete command, or the path, size and line count. */
   detail: string;
-  risk: "write" | "command";
+  risk: "write" | "command" | "connection";
+  /** For a `connection` approval: what the card says about it. Nothing from its launch line but the program's name. */
+  connection?: ConnectionCardInfo;
   /**
    * A destructive command, or a write other chats could load as a workflow. It is always approved
    * on its own; session grants never cover it.
@@ -3070,8 +3094,24 @@ export interface ApprovalPrompt {
   grantKey?: string;
 }
 
+/**
+ * The connections of one turn: what `use_connection` and the tools of a connection in use run
+ * through. The turn owns the rules (which connections are on, when a card is shown, how many
+ * tools fit). Every outcome comes back as text that is safe to show the model.
+ */
+export interface ConnectionToolHost {
+  /** `use_connection`: turns a connection on for this turn, asking the person first when needed. */
+  use(args: Record<string, unknown>): Promise<ToolExecutionOutcome>;
+  /** Runs a tool of a connection that is on in this turn. `toolName` is the name in the chat. */
+  call(toolName: string, args: Record<string, unknown>): Promise<ToolExecutionOutcome>;
+  /** The activity line for a call, or null when this is not a call the turn knows. */
+  describe(call: ToolCallRecord): { label: string; detail?: string } | null;
+}
+
 export interface ToolExecutionContext {
   caps: AgentCapabilities;
+  /** Set for the main assistant's turn when connections are on. Never set for a subagent. */
+  connections?: ConnectionToolHost;
   imageRuntime?: IImageRuntime;
   browserPreview?: IBrowserPreviewController;
   deviceBridge?: IDeviceBridgeController;
@@ -4085,6 +4125,11 @@ async function executeAgentToolInner(
     return failed("Invalid arguments", params ? `${parsedArgs.error} ${params}` : parsedArgs.error);
   }
   const args = parsedArgs.args;
+  // A connection's tool has its own schema, which the connection checks. It is not one of the tools below.
+  if (isConnectionToolName(call.name)) {
+    if (!ctx.connections) return failed("Not available here", `Tool "${call.name}" is not available here.`);
+    return ctx.connections.call(call.name, args);
+  }
   const mistyped = coerceTypedArguments(args, toolSchema(call.name));
   if (mistyped) return failed("Invalid arguments", `${mistyped} ${describeParameters(call.name)}`);
   const missing = (toolSchema(call.name)?.required ?? []).filter((key) => args[key] === undefined || args[key] === null);
@@ -5217,6 +5262,11 @@ async function executeAgentToolInner(
           summary: `${hits.length} match${hits.length === 1 ? "" : "es"}`,
           content: JSON.stringify({ ok: true, hits }),
         };
+      }
+
+      case USE_CONNECTION_TOOL: {
+        if (!ctx.connections) throw new Error("Connections are not available here.");
+        return await ctx.connections.use(args);
       }
 
       case "load_workflow": {

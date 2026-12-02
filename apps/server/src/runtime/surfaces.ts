@@ -1,4 +1,4 @@
-import type { AgentSurface, PromptIntent, SurfaceState, ToolGroup } from "@cloudless/shared";
+import { USE_CONNECTION_TOOL, type AgentSurface, type PromptIntent, type SurfaceState, type ToolGroup } from "@cloudless/shared";
 import type { AgentCapabilities } from "./agentTools.js";
 
 /**
@@ -103,6 +103,7 @@ export function toolNamesForSurface(caps: AgentCapabilities, state: SurfaceState
   if (caps.pastChatsAvailable) add("search_past_chats");
   if (caps.clarifyAvailable) add("ask_user");
   if (caps.workflowsAvailable) add("load_workflow");
+  if (caps.connectionNames?.length) add(USE_CONNECTION_TOOL);
   if (caps.planAvailable && (surface !== "chat" || groups.has("research"))) add("update_plan");
   if (caps.subagentsAvailable && (surface === "project" || groups.has("research"))) add("delegate_subagent");
   if (caps.subagentsAvailable && groups.has("research")) add("run_agent_swarm");
