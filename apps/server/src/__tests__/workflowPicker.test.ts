@@ -889,6 +889,35 @@ describe("a workflow the message turns down by name", () => {
     }
   });
 
+  it("a no near a bare name is not enough: the words of a name are everyday words too", () => {
+    const pool = { found: [ROASTING, DB, MERGE, DESK, COVER] };
+    // A person who says they are stuck is asking for help, in a chat with a linked folder as before.
+    for (const [text, wanted] of [
+      ["I don't know how to fix merge conflicts", "found:fixing-merge-conflicts"],
+      ["No idea how to fix merge conflicts here", "found:fixing-merge-conflicts"],
+      ["I can't get the db migration right", "found:db"],
+      ["My db is not responding, read the slow query plan", "found:db"],
+      ["I've never done desk research on this, help me", "found:desk-research"],
+      ["I didn't do desk research yet", "found:desk-research"],
+      ["I never wrote a cover letter, write one for this job advert", "found:cover-letter"],
+      ["I don't have a cover letter yet, write one for this job", "found:cover-letter"],
+      ["Roasting is not something I enjoy but roast my plan", "found:roasting"],
+      // Said twice, and only the first has a no right at it.
+      ["No cover letter yet. Write a cover letter for this job advert and my CV.", "found:cover-letter"],
+    ] as const) {
+      expect(linked(text, pool), text).toBe(wanted);
+    }
+    // The no stands right at the name, with at most "use" and "the" between.
+    for (const text of [
+      "Do not use desk research for this",
+      "I don't need the desk research, just answer",
+      "Answer without desk research",
+      "No cover letter for this one",
+    ]) {
+      expect(linked(text, pool), text).toBe("nothing");
+    }
+  });
+
   it("a name after / or $ is a command, whatever follows it", () => {
     expect(plain("/desk-research do not use the old sources", { found: [DESK] })).toBe("found:desk-research");
     expect(plain("$desk-research isn't this slow?", { found: [DESK] })).toBe("found:desk-research");

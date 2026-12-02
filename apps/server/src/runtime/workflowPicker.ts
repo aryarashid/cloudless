@@ -688,6 +688,16 @@ const LINKING = new Set(["is", "was", "are", "does", "did", "will", "would", "sh
 const DECLINED_AFTER = new Set(["isnt", "wasnt", "arent", "doesnt", "didnt", "wont", "wouldnt", "shouldnt", "cant", "cannot"]);
 /** How many words before a name a no still reaches it, and how many after. */
 const DECLINE_REACH = Object.freeze({ before: 5, after: 3 });
+/**
+ * A no that turns down a name said without the word workflow or skill. It must stand right at the
+ * name: "do not use desk research", "skip the desk research". "can't" and "didn't" are left out:
+ * "I can't get the db migration right" asks for help.
+ */
+const DECLINING_OUTRIGHT = new Set([
+  "not", "dont", "never", "no", "without", "skip", "skipping", "ignore", "avoid", "stop", "wont", "wouldnt", "shouldnt",
+]);
+const USE_VERBS = new Set(["use", "using", "run", "running", "load", "loading", "apply", "applying", "do", "doing", "try", "trying", "want", "need"]);
+const BEFORE_A_NAME = new Set(["the", "a", "an", "any", "this", "that"]);
 
 /**
  * The words around a mention turn it down: a no shortly before it in the same clause ("do not use
@@ -716,15 +726,48 @@ function turnedDownAt(tokens: readonly Token[], from: number, to: number): boole
   return false;
 }
 
-/** The message says the name and turns it down, with or without the word workflow or skill after it. */
+/**
+ * A no stands right at a bare name that begins at `from`: the no, then at most one word such as
+ * "use", then at most one such as "the", then the name. Words that share a name with a workflow
+ * are everyday words too, so nothing looser counts: "I don't know how to fix merge conflicts" and
+ * "I've never done desk research" ask for help.
+ */
+function declinedOutright(tokens: readonly Token[], from: number): boolean {
+  let at = from - 1;
+  const stands = (words: ReadonlySet<string>): boolean => at >= 0 && !tokens[at + 1]?.brk && words.has(rawAt(tokens, at));
+  if (stands(BEFORE_A_NAME)) at -= 1;
+  if (stands(USE_VERBS)) at -= 1;
+  if (!stands(DECLINING_OUTRIGHT)) return false;
+  // "why not use" asks, and two of them undo each other: "don't skip".
+  const before = tokens[at]?.brk ? "" : rawAt(tokens, at - 1);
+  return before !== "why" && !DECLINING.has(before);
+}
+
+/**
+ * The message says the name and turns it down. Said with the word workflow or skill, one no near
+ * it is enough. Said bare, every mention must have a no right at it, so "No cover letter yet.
+ * Write a cover letter for this job." still asks.
+ */
 function turnedDown(message: Message, stems: readonly string[]): boolean {
   const { tokens } = message;
-  return tokens.some((_, at) => {
-    if (!runAt(tokens, at, stems)) return false;
+  let bare = 0;
+  let declined = 0;
+  for (let at = 0; at < tokens.length; at += 1) {
+    if (!runAt(tokens, at, stems)) continue;
     const last = at + stems.length - 1;
-    const asking = tokens[last + 1];
-    return turnedDownAt(tokens, at, asking && !asking.brk && ASKING_WORDS.has(asking.raw) ? last + 1 : last);
-  });
+    const after = tokens[last + 1];
+    // "the workflow called db": the word comes first.
+    const called = at - (CALLED.has(rawAt(tokens, at - 1)) && !tokens[at]?.brk ? 1 : 0);
+    if (after && !after.brk && ASKING_WORDS.has(after.raw)) {
+      if (turnedDownAt(tokens, at, last + 1)) return true;
+    } else if (!tokens[called]?.brk && ASKING_WORDS.has(rawAt(tokens, called - 1))) {
+      if (turnedDownAt(tokens, called - 1, last)) return true;
+    } else {
+      bare += 1;
+      if (declinedOutright(tokens, at)) declined += 1;
+    }
+  }
+  return bare > 0 && declined === bare;
 }
 
 /**
