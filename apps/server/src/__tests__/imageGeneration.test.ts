@@ -368,17 +368,32 @@ describe("ImageRuntime.generateImage", () => {
     expect(await runtime.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
     expect(runtime.getModel("z-image-turbo")?.status).toBe("error");
 
-    // An older engine with nothing installed still gets the single-file model.
+    // An older engine gets the single-file model, even when a newer model it cannot run is installed.
     await rm(join(paths.imageModelsDir, IMAGE_MODEL_CATALOG[0]!.files[0]!.localName));
+    for (const file of IMAGE_MODEL_CATALOG.find((model) => model.id === "flux2-klein")!.files) {
+      const target = join(paths.imageModelsDir, file.localName);
+      const header = Buffer.alloc(16);
+      if (file.localName.endsWith(".gguf")) {
+        header.write("GGUF", 0, "ascii");
+        header.writeUInt32LE(3, 4);
+      } else {
+        header.writeBigUInt64LE(4n, 0);
+        header.write("{}  ", 8, "utf8");
+      }
+      await writeFile(target, header);
+      await truncate(target, file.sizeBytes);
+    }
     delete process.env.FAKE_SD_NEW;
     const bare = new ImageRuntime(paths, hardware(16), { storageManager: fakeStorage().storage });
+    await bare.initialize();
+    expect(bare.getModel("flux2-klein")?.status).toBe("installed");
     const ensure = vi.spyOn(bare, "ensureImageModel").mockResolvedValue(join(paths.imageModelsDir, "sd_turbo.safetensors"));
     expect(await bare.generateImage({ prompt: "a fox" })).toMatchObject({ modelId: "sd-turbo" });
     expect(ensure).toHaveBeenCalledWith("sd-turbo", expect.any(Function), undefined);
     process.env.FAKE_SD_NEW = "1";
 
-    // A model the owner chose is not swapped for another.
-    expect(runtime.setChosenModel("flux2-klein")).toBe(true);
+    // A model the owner chose is not swapped for another, even one that is installed.
+    expect(runtime.setChosenModel("z-image-turbo")).toBe(true);
     await expect(runtime.generateImage({ prompt: "a fox" })).rejects.toThrow(/404/);
   });
 

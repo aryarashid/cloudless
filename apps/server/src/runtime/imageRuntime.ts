@@ -2002,12 +2002,13 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       if (!(error instanceof ModelUnavailableError)) throw error;
       // The automatic pick could not be fetched or run here. A model already on this computer
       // still makes the picture, so an existing install keeps working offline.
-      // An engine found on this computer may be older than the one Cloudless installs. Then the
-      // single-file model still works, even if it has to download first.
-      const fallback =
-        automatic && !signal?.aborted
-          ? (this.installedFallback(modelId) ?? (error.engineTooOld ? this.singleFileFallback() : null))
-          : null;
+      // An engine found on this computer may be older than the one Cloudless installs. Then only a
+      // single-file model can run, so use one, even if it has to download first.
+      const fallback = !automatic || signal?.aborted
+        ? null
+        : error.engineTooOld
+          ? (this.installedFallback(modelId, true) ?? this.singleFileFallback())
+          : this.installedFallback(modelId);
       if (!fallback) throw error.original;
       return await this.generateOn(fallback, prompt, options);
     }
@@ -2024,21 +2025,23 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     }
   }
 
+  /** True for a model stored as one checkpoint file, which any supported engine can run. */
+  private isSingleFile(id: string): boolean {
+    return this.catalog.find((model) => model.id === id)?.files.some((file) => file.role === "checkpoint") === true;
+  }
+
   /** The best single-file model that fits this computer, installed or not. */
   private singleFileFallback(): string | null {
     const order = [...AUTO_PICK_ORDER, ...this.catalog.map((model) => model.id)];
-    const id = order.find((candidate) => {
-      const definition = this.catalog.find((model) => model.id === candidate);
-      return definition?.files.some((file) => file.role === "checkpoint") && this.fitsThisComputer(candidate);
-    });
-    return id ?? null;
+    return order.find((id) => this.isSingleFile(id) && this.fitsThisComputer(id)) ?? null;
   }
 
   /** The best installed model that fits this computer, other than `skip`. */
-  private installedFallback(skip: string): string | null {
+  private installedFallback(skip: string, singleFileOnly = false): string | null {
     const order = [...AUTO_PICK_ORDER, ...this.catalog.map((model) => model.id)];
     for (const id of order) {
       if (id === skip || this.states.get(id)?.status !== "installed" || !this.fitsThisComputer(id)) continue;
+      if (singleFileOnly && !this.isSingleFile(id)) continue;
       return id;
     }
     return null;
