@@ -1,3 +1,4 @@
+import { USE_WORKFLOW_STEP } from "@cloudless/shared";
 import type { ChatMessage, ModelState, RunCheck, RunRecord, RunToolEvent } from "@cloudless/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -220,7 +221,7 @@ const reopened = (orphanRun: RunRecord, props: Record<string, unknown> = {}) => 
   const session: ChatSession = {
     messages: [question], loaded: true, loading: false, loadError: null, stream: null, error: null,
     failedEdit: null, failedImage: null, failedRunGuard: null, queued: null, preview: null, turnNotes: {},
-    strandedMemory: [], orphanRun,
+    strandedMemory: [], orphanRun, foundWorkflowUsed: false,
   };
   return renderToStaticMarkup(
     createElement(ChatView, {
@@ -252,6 +253,20 @@ it("shows a turn that failed with nothing saved under its question after a reloa
   expect(cutOff).toContain("Stopped when the window closed.");
   expect(cutOff).toContain("Continue");
   expect(cutOff).not.toContain("Failed before");
+});
+
+it("counts a paused turn's steps without the line that names its workflow, under the reply and after a reload", () => {
+  const tools = [
+    saved("w1", USE_WORKFLOW_STEP, "Weekly update"),
+    saved("t1", "workspace_read_file", "a.md"),
+    saved("t2", "workspace_read_file", "b.md"),
+  ];
+  // The record gives no count of its own here, so the screen counts the list.
+  const paused = bubble({ notes: notes({ status: "paused", budgetReached: true, tools }), isLast: true, onContinue: () => undefined });
+  expect(paused).toContain("Paused to check in. 2 steps so far.");
+
+  // The same turn found when the chat opens, paused before it wrote anything.
+  expect(reopened(lostRun({ status: "paused", tools }))).toContain("Paused to check in. 2 steps so far.");
 });
 
 it("reads a stopped reply exactly as before", () => {

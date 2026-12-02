@@ -22,7 +22,8 @@ import {
   readFenceInfo,
 } from "~/lib/artifacts";
 import { isChartJsonBlock, isChartLanguage } from "~/lib/chartSpec";
-import { cn, openExternal } from "~/lib/utils";
+import { ConfirmLinksContext, replyLinkHandlers } from "~/lib/externalLinks";
+import { cn } from "~/lib/utils";
 
 import { CloudlessChart } from "./CloudlessChart";
 import { CodeSurface, CopyButton, HeaderAction, languageName, useHighlighter } from "./code";
@@ -131,6 +132,25 @@ function Fence({ node, children }: { node?: Element; children?: ReactNode }) {
 const SAFE_LINK = /^(https?:|mailto:)/i;
 const SAFE_LOCAL_IMAGE = /^(?:\/api\/images\/|blob:)/i;
 
+/**
+ * A link in a reply. It never navigates the app window: it opens in the person's browser. In a chat
+ * that has used a workflow found on this computer, the person is shown the address and asked first.
+ */
+function ReplyLink({ href, external, children }: { href?: string; external: boolean; children?: ReactNode }) {
+  const confirmFirst = use(ConfirmLinksContext);
+  return (
+    <a
+      href={href}
+      {...replyLinkHandlers(href, external, confirmFirst)}
+      rel="noreferrer noopener"
+      target="_blank"
+      title={external ? href : undefined}
+    >
+      {children}
+    </a>
+  );
+}
+
 const components: Components = {
   pre({ node, children }) {
     return <Fence node={node}>{children}</Fence>;
@@ -144,36 +164,16 @@ const components: Components = {
     const external = typeof src === "string" && SAFE_LINK.test(src);
     if (!external || !src) return <span className="text-muted-foreground text-xs">[{label}]</span>;
     return (
-      <a
-        href={src}
-        onClick={(event) => {
-          event.preventDefault();
-          openExternal(src);
-        }}
-        rel="noreferrer noopener"
-        target="_blank"
-        title={src}
-      >
+      <ReplyLink external href={src}>
         {label} (open external image)
-      </a>
+      </ReplyLink>
     );
   },
   a({ href, children }) {
-    const external = typeof href === "string" && SAFE_LINK.test(href);
     return (
-      <a
-        href={href}
-        onClick={(event) => {
-          // Links never navigate the app window. They open in the person's browser.
-          event.preventDefault();
-          if (external && href) openExternal(href);
-        }}
-        rel="noreferrer noopener"
-        target="_blank"
-        title={external ? href : undefined}
-      >
+      <ReplyLink external={typeof href === "string" && SAFE_LINK.test(href)} href={href}>
         {children}
-      </a>
+      </ReplyLink>
     );
   },
   table({ children }) {

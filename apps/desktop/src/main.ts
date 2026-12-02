@@ -9,7 +9,8 @@ import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless/shared";
-import { externalUrl } from "./externalUrl";
+import { createExternalLinks, isAppAddress } from "./externalLinks";
+import { folderDialogOptions } from "./folderDialog";
 import { createKeepAwake } from "./keepAwake";
 import { startPreviewBridge } from "./previewBridge";
 import { createOutputTail, describeServerExit } from "./serverFailure";
@@ -21,6 +22,15 @@ const keepAwake = createKeepAwake({
   start: () => powerSaveBlocker.start("prevent-app-suspension"),
   stop: (id) => powerSaveBlocker.stop(id),
   isStarted: (id) => powerSaveBlocker.isStarted(id),
+});
+
+// Opens web and email links for the window. In a chat that has used a workflow found on this computer it asks first.
+const externalLinks = createExternalLinks({
+  ask: async (question) => {
+    if (!window || window.isDestroyed()) throw new Error("There is no window to ask in.");
+    return (await dialog.showMessageBox(window, question)).response;
+  },
+  open: (href) => shell.openExternal(href),
 });
 
 let previewBridge: ReturnType<typeof startPreviewBridge> | undefined;
@@ -349,6 +359,8 @@ async function loadBundledServer(): Promise<string> {
     CLOUDLESS_PREVIEW_BRIDGE_TOKEN: preview.token,
     CLOUDLESS_WEB_DIST: webDist,
     CLOUDLESS_APP_VERSION: app.getVersion(),
+    // Tells the server it runs in a packaged app, so it ignores development-only settings.
+    ...(app.isPackaged ? { CLOUDLESS_PACKAGED: "1" } : {}),
     ...(apiToken ? { CLOUDLESS_API_TOKEN: apiToken } : {}),
   };
   // The packaged runtime is Apple Silicon only. Let the engine find its own runtime elsewhere.
@@ -474,9 +486,13 @@ function installIpc(): void {
     authorized(event);
     return serverUrl;
   });
-  ipcMain.handle("cloudless:open-external", async (event, url: unknown) => {
+  ipcMain.handle("cloudless:open-external", async (event, url: unknown, options: unknown) => {
     authorized(event);
-    await shell.openExternal(externalUrl(url).href);
+    await externalLinks.openFromBridge(url, options);
+  });
+  ipcMain.handle("cloudless:set-confirm-external-links", (event, active: unknown) => {
+    authorized(event);
+    externalLinks.setConfirmWindowLinks(active === true);
   });
   ipcMain.handle("cloudless:set-theme", (event, theme: ThemePreference) => {
     authorized(event);
@@ -503,12 +519,9 @@ function installIpc(): void {
     authorized(event);
     return (await systemPaths()).modelsDir;
   });
-  ipcMain.handle("cloudless:pick-folder", async (event) => {
+  ipcMain.handle("cloudless:pick-folder", async (event, options: unknown) => {
     authorized(event);
-    const result = await dialog.showOpenDialog(window!, {
-      properties: ["openDirectory"],
-      title: "Choose a folder for Cloudless",
-    });
+    const result = await dialog.showOpenDialog(window!, folderDialogOptions(options, app.getPath("home")));
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
   ipcMain.handle("cloudless:set-keep-awake", (event, active: unknown) => {
@@ -594,12 +607,7 @@ async function createWindow(): Promise<BrowserWindow> {
       );
     }
   }
-  const sameOrigin = (url: string): boolean => {
-    try {
-      const activeOrigin = rendererUrl ? new URL(rendererUrl).origin : origin;
-      return new URL(url).origin === activeOrigin;
-    } catch { return false; }
-  };
+  const sameOrigin = (url: string): boolean => isAppAddress(url, rendererUrl ?? origin);
   const isAudioOnlyMedia = (details?: { mediaTypes?: string[]; mediaType?: string }): boolean => {
     if (Array.isArray(details?.mediaTypes)) {
       return details.mediaTypes.length > 0 && details.mediaTypes.every((kind) => kind === "audio");
@@ -643,21 +651,14 @@ async function createWindow(): Promise<BrowserWindow> {
     }
     return false;
   });
-  const openExternal = (url: string) => {
-    try {
-      void shell.openExternal(externalUrl(url).href).catch(() => {});
-    } catch {
-      // Ignore links that are not web or email links.
-    }
-  };
   target.webContents.setWindowOpenHandler(({ url }) => {
-    openExternal(url);
+    externalLinks.openFromWindow(url);
     return { action: "deny" };
   });
   target.webContents.on("will-navigate", (event, url) => {
     if (!sameOrigin(url)) {
       event.preventDefault();
-      openExternal(url);
+      externalLinks.openFromWindow(url);
     }
   });
   target.webContents.on("will-redirect", (event, url) => {
@@ -667,9 +668,13 @@ async function createWindow(): Promise<BrowserWindow> {
   // did-navigate fires only once the main frame has a new document, so a cancelled navigation keeps it.
   target.webContents.on("did-navigate", () => keepAwake.release());
   target.webContents.on("render-process-gone", () => keepAwake.release());
+  // The same goes for asking before a link opens: a new page says so again once it shows such a chat.
+  target.webContents.on("did-navigate", () => externalLinks.setConfirmWindowLinks(false));
+  target.webContents.on("render-process-gone", () => externalLinks.setConfirmWindowLinks(false));
   target.on("close", () => saveBounds(target));
   target.on("closed", () => {
     keepAwake.release();
+    externalLinks.setConfirmWindowLinks(false);
     if (window === target) { window = undefined; closePreviewWindow?.(); }
   });
   await target.loadURL(rendererUrl);

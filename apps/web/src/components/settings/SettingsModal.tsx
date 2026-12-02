@@ -1608,7 +1608,7 @@ export function SettingsModal({
                     <MemoryTab onUpdate={onUpdateSettings} settings={settings} />
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="workflows">
-                    <WorkflowsSection />
+                    <WorkflowsSection onUpdate={onUpdateSettings} settings={settings} />
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="computer">
                     <ComputerTab

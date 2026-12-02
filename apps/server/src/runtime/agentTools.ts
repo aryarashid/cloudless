@@ -7,6 +7,7 @@ import http from "node:http";
 import type { IncomingHttpHeaders, IncomingMessage } from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { homedir } from "node:os";
 import nodePath from "node:path";
 import type { Readable } from "node:stream";
 import vm from "node:vm";
@@ -37,6 +38,7 @@ import {
   isMemoryCategory, MEMORY_LIMITS, MemoryValidationError, normalizeMemoryContent, validateMemoryContent,
 } from "./memoryGuard.js";
 import { containsRedactionMarker, dropTrailingPartialToken, dropUnfinishedLine, redactSecrets, truncateRedacted } from "./secretRedactor.js";
+import { insideWorkflowRoots, WORKFLOW_COMMAND_WARNING, WORKFLOW_WRITE_WARNING, writesWorkflowFile } from "./foundWorkflows.js";
 import { publicAddress } from "./browserPreview.js";
 import {
   autoAllowedPathArguments, BLOCKED_WORDS, classifyCheckKind, isAutoAllowedReadOnlyCommand,
@@ -1575,13 +1577,51 @@ const HIGH_RISK_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [/(?:^|[\s;&|(])sudo\s/, "sudo runs the command with administrator rights."],
 ];
 
+/** Where a command runs, for the rule on folders that hold workflow files. */
+export interface CommandRiskContext {
+  /** The folder the command runs in. A relative path in the command is read from here. */
+  cwd?: string;
+  /** What `~` and `$HOME` stand for. The server's own home folder when left out. */
+  home?: string;
+  /** The folders other chats load workflows from: `workflowScanRoots`. With none, the rule is off. */
+  workflowRoots?: readonly string[];
+}
+
+/** What follows a redirect is a path too: `>file`, `2>>file`, `<file`. */
+const REDIRECT_PREFIX = /^\d*[<>]+[&|]?/;
+
+/**
+ * True when a word of the command is one of the folders workflows are loaded from, or a path
+ * inside one. It reads the text only: a path built by a script the command runs is not seen.
+ */
+function namesWorkflowRoot(text: string, context: CommandRiskContext): boolean {
+  const roots = context.workflowRoots ?? [];
+  if (!roots.length) return false;
+  const home = context.home ?? homedir();
+  for (const segment of splitUnquotedSegments(text)) {
+    for (const [index, word] of splitShellWords(segment).entries()) {
+      for (const piece of alwaysAllowPathCandidates(word.replace(REDIRECT_PREFIX, ""))) {
+        let named = piece.replace(/^~(?=\/|$)/, home).replace(/^\$(?:HOME\b|\{HOME\})/, home);
+        if (!nodePath.isAbsolute(named)) {
+          // The program's own name is looked up on the PATH, not in the folder.
+          if (!context.cwd || /^[~$]/.test(named) || (index === 0 && !named.includes("/"))) continue;
+          named = nodePath.resolve(context.cwd, named);
+        }
+        if (insideWorkflowRoots(named, roots)) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Flags shell commands that can destroy work or the system: recursive or forced deletes, hard
  * resets, git checkout, restore and clean, force pushes, piping downloads into a shell, recursive
- * permission changes, raw disk writes and mass process kills. High-risk commands are always
- * approved one at a time.
+ * permission changes, raw disk writes and mass process kills. With `context.workflowRoots` it
+ * also flags a command that names a folder other chats load workflows from. High-risk commands
+ * are always approved one at a time.
  */
-export function classifyCommandRisk(command: string): { highRisk: boolean; reason?: string } {
+export function classifyCommandRisk(command: string, context: CommandRiskContext = {}): { highRisk: boolean; reason?: string } {
   const text = command.slice(0, MAX_COMMAND_CHARS);
   const classify = (candidate: string): { highRisk: boolean; reason?: string } => {
     const direct = classifyCommandText(candidate);
@@ -1599,7 +1639,9 @@ export function classifyCommandRisk(command: string): { highRisk: boolean; reaso
   // The shell drops quotes, backslashes and line continuations inside a word, so
   // `git reset "--hard"`, `--ha\rd` and `$'--hard'` all run `git reset --hard`. Check a copy
   // without them too. This can flag a harmless command, which only means it is approved with a warning.
-  return classify(text.replace(/\\\n/g, "").replace(/\$(?=['"])/g, "").replace(/["'\\]/g, ""));
+  const unquoted = classify(text.replace(/\\\n/g, "").replace(/\$(?=['"])/g, "").replace(/["'\\]/g, ""));
+  if (unquoted.highRisk) return unquoted;
+  return namesWorkflowRoot(text, context) ? { highRisk: true, reason: WORKFLOW_COMMAND_WARNING } : unquoted;
 }
 
 // Other options may come before `-c`: `bash -l -c '...'`, `bash --login -c '...'`.
@@ -1873,11 +1915,17 @@ const PRIVATE_ENV_NAMES: ReadonlySet<string> = new Set([
 /**
  * The environment a workspace command runs with: the server's own, without the variables the
  * desktop app sets to start the server. ELECTRON_RUN_AS_NODE would make any Electron app the
- * command starts run as plain Node, and the tokens are not the command's to read. Everything else,
- * the PATH included, is passed through unchanged. Read for each command, since it can change.
+ * command starts run as plain Node, and the tokens are not the command's to read. Git is told not
+ * to open an editor or ask for a password: nobody can answer either, so the command would wait
+ * until its time ran out. Everything else, the PATH included, is passed through unchanged. Read
+ * for each command, since it can change.
  */
 function commandEnvironment(): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(process.env).filter(([name]) => !PRIVATE_ENV_NAMES.has(name.toUpperCase())));
+  return {
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !PRIVATE_ENV_NAMES.has(name.toUpperCase()))),
+    GIT_EDITOR: "true",
+    GIT_TERMINAL_PROMPT: "0",
+  };
 }
 
 export function runWorkspaceCommand(
@@ -2981,7 +3029,10 @@ export interface ApprovalPrompt {
   /** Concise summary the user approves: the complete command, or the path, size and line count. */
   detail: string;
   risk: "write" | "command";
-  /** A destructive command. It is always approved on its own; session grants never cover it. */
+  /**
+   * A destructive command, or a write other chats could load as a workflow. It is always approved
+   * on its own; session grants never cover it.
+   */
   highRisk?: boolean;
   highRiskReason?: string;
   /** The pinned workspace this approval is for. Grants never carry over to another folder. */
@@ -3035,6 +3086,11 @@ export interface ToolExecutionContext {
   beginWebRead?: () => { signal: AbortSignal; done: () => void };
   /** Runs work that needs the inference slot (image generation) through the shared runtime queue. */
   runExclusive?: <T>(run: () => Promise<T>) => Promise<T>;
+  /**
+   * The folders other chats and other apps load workflows from, read as each write or command is
+   * checked: `workflowScanRoots`. Without it, only a file's name marks a write as a workflow.
+   */
+  workflowScanRoots?: () => readonly string[];
   /** When set, only these tools may run (enforced at dispatch, not just in the schema). */
   allowedTools?: ReadonlySet<string>;
   /** Latest preview snapshot, used to resolve element refs. */
@@ -3075,6 +3131,12 @@ export interface ToolExecutionContext {
   listWorkflowNames?: () => string[];
   /** Every saved workflow, for load_workflow searches beyond the inline index. */
   listWorkflows?: () => SavedWorkflow[];
+  /**
+   * The name of the saved workflow whose whole text is already in this turn's prompt. Leave it unset
+   * when nothing is attached or the text there was cut. load_workflow then answers with a short note
+   * instead of sending the same steps a second time.
+   */
+  attachedSavedWorkflow?: string;
   /** The turn's active checklist, kept by the caller so it survives compaction. */
   planState?: { steps: PlanStep[] };
   onPlanUpdated?: (steps: PlanStep[]) => void;
@@ -4030,6 +4092,21 @@ async function executeAgentToolInner(
     if (ctx.resolveWorkspace) return ctx.resolveWorkspace();
     return pinWorkspaceRoot(ctx.caps.workspacePath!);
   };
+  const workflowRoots = (): readonly string[] => {
+    try {
+      return ctx.workflowScanRoots?.() ?? [];
+    } catch {
+      return [];
+    }
+  };
+  /**
+   * What a write adds to its card when another chat could load the file as a workflow: it is
+   * asked on its own every time, with the reason, whatever was allowed for this chat.
+   */
+  const workflowWriteGuard = (root: WorkspaceIdentity, rel: string): Pick<ApprovalPrompt, "oneTime" | "highRisk" | "highRiskReason"> =>
+    writesWorkflowFile(nodePath.join(root.path, rel), workflowRoots())
+      ? { oneTime: true, highRisk: true, highRiskReason: WORKFLOW_WRITE_WARNING }
+      : {};
   /** Runs after approval and right before the change: the folder must still be the approved one. */
   const recheckWorkspace = (approved: WorkspaceIdentity): WorkspaceIdentity => {
     const current = workspace();
@@ -4487,6 +4564,7 @@ async function executeAgentToolInner(
           contentKind: "diff",
           title: `Change ${linesWord(count)} in ${rel}?`,
           grantKey: WORKSPACE_FILES_GRANT,
+          ...workflowWriteGuard(root, rel),
         });
         if (!allowed) return denied(`Edit ${rel}`);
         if (ctx.signal.aborted) throw new Error("Stopped.");
@@ -4552,6 +4630,7 @@ async function executeAgentToolInner(
               contentKind: "diff" as const,
               title: `Change ${linesWord(count)} in ${rel}?`,
             }),
+          ...workflowWriteGuard(root, rel),
         });
         if (!allowed) return denied(`Write ${rel}`);
         if (ctx.signal.aborted) throw new Error("Stopped.");
@@ -4585,7 +4664,7 @@ async function executeAgentToolInner(
           Math.max(1, Math.round(num("timeoutSeconds") ?? TOOL_COMMAND_DEFAULT_TIMEOUT_S)),
         );
         const root = workspace();
-        const risk = classifyCommandRisk(command);
+        const risk = classifyCommandRisk(command, { cwd: root.path, workflowRoots: workflowRoots() });
         // A plain reader that cannot leave the folder runs without asking. Only where the user
         // could have been asked at all: with no approver, nothing runs. Windows is left out because
         // its shell finds programs in the current folder before the PATH.
@@ -5168,12 +5247,26 @@ async function executeAgentToolInner(
             content,
           };
         };
+        // A workflow whose steps are already in the prompt is not sent again. An offset still reads on.
+        const attachedName = ctx.attachedSavedWorkflow?.trim().toLowerCase();
+        const give = (workflow: SavedWorkflow): ToolExecutionOutcome => {
+          if (!attachedName || offset > 0 || workflow.name.toLowerCase() !== attachedName) return full(workflow);
+          return {
+            ok: true,
+            summary: workflow.name,
+            content: JSON.stringify({
+              ok: true,
+              name: workflow.name,
+              note: `These steps are already loaded above, under [Your saved steps: ${workflow.name}]. Follow them from there. Do not load them again.`,
+            }),
+          };
+        };
         const exact = name ? ctx.findWorkflow(name) : undefined;
-        if (exact) return full(exact);
+        if (exact) return give(exact);
         // Not an exact name: search every saved workflow, including ones past the inline index.
         const all = ctx.listWorkflows?.() ?? [];
         const matches = matchWorkflows(all, query || name);
-        if (matches.length === 1) return full(matches[0]!);
+        if (matches.length === 1) return give(matches[0]!);
         if (matches.length > 1) {
           return {
             ok: true,

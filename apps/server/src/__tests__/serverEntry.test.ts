@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -104,5 +104,38 @@ describe("server port", () => {
     expect(await server.exited).toBe(1);
     expect(await server.ready()).toBeNull();
     expect(server.output().stderr).toMatch(/Cloudless could not start:.*EADDRINUSE/);
+  }, 60_000);
+});
+
+describe("workflows found on this computer", () => {
+  it("looks in the home folder when the desktop app starts the server with a token, and lists what is there", async () => {
+    // A home folder of the test's own. The server never sees the real one.
+    const home = await mkdtemp(join(tmpdir(), "cloudless-entry-home-"));
+    cleanups.push(() => rm(home, { recursive: true, force: true }));
+    const folder = join(home, ".agents", "skills", "roasting");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "SKILL.md"), [
+      "---", "name: roasting", "description: Pick a plan apart to find its weak points. Use when the user says 'roast'.", "---", "",
+      "1. Restate the plan in one line.", "2. List the three weakest points.", "",
+    ].join("\n"));
+    const server = await startServer(await occupyPort(), {
+      CLOUDLESS_PORT_FALLBACK: "1", CLOUDLESS_API_TOKEN: "entry-token", HOME: home, USERPROFILE: home,
+    });
+    const url = await server.ready();
+    expect(url, server.output().stderr).not.toBeNull();
+
+    expect((await fetch(`${url}/api/found-workflows`)).status).toBe(401);
+    const response = await fetch(`${url}/api/found-workflows`, { headers: { "X-Cloudless-Token": "entry-token" } });
+    expect(response.status).toBe(200);
+    const list = (await response.json()) as { enabled: boolean; counts: unknown; folders: unknown[]; workflows: Array<{ title: string; status: string }> };
+    expect(list).toMatchObject({ enabled: true, counts: { ready: 1, setAside: 0, folders: 1 }, folders: [] });
+    expect(list.workflows.map(({ title, status }) => ({ title, status }))).toEqual([{ title: "Roasting", status: "ready" }]);
+    // Finding it wrote nothing about it to the server's output.
+    const { stdout, stderr } = server.output();
+    expect(stdout + stderr).not.toMatch(/roasting|SKILL\.md/i);
+    expect(stdout + stderr).not.toContain(home);
+
+    server.child.stdin!.end();
+    expect(await server.exited).toBe(0);
   }, 60_000);
 });

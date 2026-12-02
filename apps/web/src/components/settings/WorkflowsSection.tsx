@@ -1,4 +1,4 @@
-import type { SavedWorkflow } from "@cloudless/shared";
+import type { AppSettings, SavedWorkflow } from "@cloudless/shared";
 import { ChevronRightIcon, PencilIcon, PlusIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -10,6 +10,7 @@ import { showError, showToast } from "~/lib/toast";
 import { cn, errorMessage } from "~/lib/utils";
 import { checkWorkflow } from "~/lib/workflows";
 
+import { FoundWorkflowsSection } from "./FoundWorkflowsSection";
 import { Card } from "./pieces";
 
 const BLANK: WorkflowDraft = { name: "", description: "", instructions: "" };
@@ -76,9 +77,16 @@ function WorkflowEditor({
 
 /**
  * The workflows the person has saved: a name and a line about each, opening to show what it does,
- * with a way to change it, remove it, or write a new one.
+ * with a way to change it, remove it, or write a new one. Under them, the workflows other AI apps
+ * keep on this computer.
  */
-export function WorkflowsSection() {
+export function WorkflowsSection({
+  settings,
+  onUpdate,
+}: {
+  settings: AppSettings;
+  onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
+}) {
   const [workflows, setWorkflows] = useState<SavedWorkflow[] | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -253,6 +261,8 @@ export function WorkflowsSection() {
           </button>
         )}
       </Card>
+
+      <FoundWorkflowsSection onUpdate={onUpdate} settings={settings} />
     </div>
   );
 }

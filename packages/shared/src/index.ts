@@ -244,6 +244,8 @@ export interface ToolApprovalRequest {
   highRisk?: boolean;
   /** Plain-language explanation of why this action is high risk. */
   highRiskReason?: string;
+  /** `FOUND_WORKFLOW_IN_USE_NOTE`, set while a found workflow is in use in this chat. The card shows it as one line. */
+  foundWorkflowNote?: string;
   risk: "write" | "command";
 }
 
@@ -300,6 +302,8 @@ export interface RunToolEvent {
   summary?: string;
   startedAt: number;
   endedAt?: number;
+  /** Set only on a `use_workflow` step: which workflow, and where it came from. Never the workflow's text. */
+  workflow?: UseWorkflowStep;
 }
 
 /**
@@ -383,6 +387,194 @@ export interface SavedWorkflow {
   updatedAt: number;
 }
 
+/* Found workflows: files other AI apps keep on this computer. A person only ever reads the word "workflow". */
+
+/** "saved": the person wrote it in Cloudless. "found": Cloudless read it from a folder on this computer. */
+export type WorkflowKind = "saved" | "found";
+
+/**
+ * Where a found workflow came from. "shared": the folder AI apps share. "app": one app's own folder.
+ * "chosen": a folder the person added in Settings. A code, never a path.
+ */
+export const FOUND_WORKFLOW_SOURCES = ["shared", "app", "chosen"] as const;
+export type FoundWorkflowSource = (typeof FOUND_WORKFLOW_SOURCES)[number];
+
+/** The line a person reads for each source, in Settings and in the note under a workflow step. */
+export const FOUND_WORKFLOW_SOURCE_LABELS: Record<FoundWorkflowSource, string> = {
+  shared: "From your shared folder",
+  app: "From another AI app's folder",
+  chosen: "From a folder you chose",
+};
+
+/**
+ * Why a found workflow is held back, one code per gate. Logs and responses carry the code, never file text.
+ *
+ * Set aside, never used while the reason holds:
+ * - "unreadable": could not be read (not a plain text file, too large, no name or description).
+ * - "not_allowed": asks for things Cloudless does not allow.
+ * - "other_app": written for another app. It names that app's own tools, or says to start a background agent.
+ * - "needs_helpers": needs its own helper files (scripts, linked sibling files, a references folder).
+ * - "needs_workflow": tells the reader to use another found workflow.
+ * - "too_long": too long for this computer.
+ * - "turned_off": the person switched it off (its id is in `hiddenWorkflowIds`).
+ *
+ * Ready with a limit, used only where the reason says:
+ * - "project_only": only in a chat with a linked folder (it has shell steps or names command-line programs).
+ * - "unity_only": only when the linked folder is a Unity project.
+ * - "name_only": only when the message asks for it by name.
+ */
+export const FOUND_WORKFLOW_REASONS = [
+  "unreadable",
+  "not_allowed",
+  "other_app",
+  "needs_helpers",
+  "needs_workflow",
+  "project_only",
+  "unity_only",
+  "too_long",
+  "name_only",
+  "turned_off",
+] as const;
+export type FoundWorkflowReason = (typeof FOUND_WORKFLOW_REASONS)[number];
+
+/**
+ * Why a workflow the message named was not used, as the end of the line "Panel review was not
+ * used: ...". The server writes that line into the step and the app writes it again from the reason
+ * code, so both read the words here.
+ */
+export const FOUND_WORKFLOW_NOT_USED_BECAUSE: Readonly<Record<FoundWorkflowReason, string>> = Object.freeze({
+  unreadable: "it could not be read",
+  not_allowed: "it asks for things Cloudless does not allow",
+  other_app: "it asks for tools this app does not have",
+  needs_helpers: "it needs its own helper files",
+  needs_workflow: "it relies on another workflow",
+  project_only: "it works only in a chat with a connected folder",
+  unity_only: "it works only in a Unity project",
+  too_long: "it is too long for this computer",
+  name_only: "it is used only when you ask for it by name",
+  turned_off: "you turned it off",
+});
+
+/**
+ * "ready": Cloudless may use it, everywhere or where `reason` says. "set_aside": Cloudless does not use it.
+ * A workflow the person switched off is set aside with the reason "turned_off", unless another gate already set it aside.
+ */
+export type FoundWorkflowStatus = "ready" | "set_aside";
+
+/**
+ * What an id of a found workflow looks like. It is a hash of the file's real path, so it never holds the path.
+ * The id of a saved workflow fits the same pattern.
+ */
+export const FOUND_WORKFLOW_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** One row of the "Found on this computer" list. Never holds the file's text or its path. */
+export interface FoundWorkflowSummary {
+  /** Matches `FOUND_WORKFLOW_ID_PATTERN`. The same file keeps its id across scans and restarts. */
+  id: string;
+  /** The name in plain words, e.g. "Roasting". Built only from the checked name. */
+  title: string;
+  /** One line, at most 200 characters, secrets removed. */
+  description: string;
+  source: FoundWorkflowSource;
+  status: FoundWorkflowStatus;
+  /** Always set on a set-aside row. On a ready row it is the one limit on where the workflow is used, if any. */
+  reason?: FoundWorkflowReason;
+  /** The row's switch. False exactly when this id is in `hiddenWorkflowIds`. */
+  enabled: boolean;
+}
+
+/** A folder the person added, as its row in Settings shows it. */
+export interface FoundWorkflowFolder {
+  /** The path the person chose, as stored in `workflowFolders`. The only path this feature ever returns. */
+  path: string;
+  /** How many workflows in the list came from this folder. */
+  count: number;
+}
+
+/** The two things Cloudless says when a folder the person picked adds no row. */
+export const FOUND_WORKFLOW_MESSAGES = {
+  alreadyLooksThere: "Cloudless already looks there",
+  noneFound: "No workflows found in that folder",
+} as const;
+
+/** The answer of GET /api/found-workflows. Refused with 403 when the session is not privileged. */
+export interface FoundWorkflowsResponse {
+  /** The `foundWorkflowsEnabled` switch. When false the list is empty and nothing was scanned. */
+  enabled: boolean;
+  /** `ready` and `setAside` add up to the length of `workflows`. `folders` is how many folders held at least one. */
+  counts: { ready: number; setAside: number; folders: number };
+  /** The added folders, in the order of `workflowFolders`. */
+  folders: FoundWorkflowFolder[];
+  /** Ready rows first, then set aside, each by title. Empty when nothing was found. */
+  workflows: FoundWorkflowSummary[];
+  /**
+   * One of `FOUND_WORKFLOW_MESSAGES`, set when the last PATCH /api/settings that sent `workflowFolders` asked for a
+   * folder that added no row. It stays until the next such PATCH, so a second read does not lose it. Show it only
+   * on the read that follows the person's own pick.
+   */
+  message?: string;
+}
+
+/** The workflow whose card is in a chat's prompt right now. Server-only: no route returns it. */
+export interface AttachedWorkflow {
+  /** A saved workflow's id, or a found workflow's id. Matches `FOUND_WORKFLOW_ID_PATTERN` either way. */
+  workflowId: string;
+  kind: WorkflowKind;
+  /** The checked name the picker matches on, e.g. "roasting". For a saved workflow, its name. */
+  name: string;
+  /** The name as the step line shows it, e.g. "Roasting". */
+  title: string;
+  /** Set for a found workflow, never for a saved one. */
+  source?: FoundWorkflowSource;
+  /** The exact text placed in the prompt. Stored with secrets removed, so later turns reuse it unchanged. */
+  card: string;
+  /** Hash of the workflow text the card was built from. A later turn can tell that the file has changed. */
+  contentHash: string;
+  /** True when the card was cut to fit this computer. */
+  shortened: boolean;
+  /** The user message it attached on. An edit or a new answer at or before this message drops the card. */
+  messageId: string;
+  /**
+   * The run that turn started. The card stays while that run is paused or unfinished. null until the run
+   * exists: store the workflow again with the id once it does.
+   */
+  runId: string | null;
+  /** When it attached, in milliseconds since 1970. */
+  attachedAt: number;
+}
+
+/** What Cloudless stores per chat about workflows. Server-only, and deleted with the chat. */
+export interface AttachedWorkflowState {
+  /** null when no card is in the prompt. */
+  attached: AttachedWorkflow | null;
+  /** Workflows the person stopped in this chat, oldest first, at most 20. They are not attached here again. */
+  removedIds: string[];
+}
+
+/** The name of the step that says a workflow is in use. It is not a tool call and is never counted as one. */
+export const USE_WORKFLOW_STEP = "use_workflow";
+
+/** Details of a `use_workflow` step. Sent on its `tool_call` event and kept on the step in the run record. */
+export interface UseWorkflowStep {
+  /** The name in plain words, e.g. "Weekly update". The closed activity line names it. */
+  title: string;
+  kind: WorkflowKind;
+  /** Set for a found workflow, never for a saved one. */
+  source?: FoundWorkflowSource;
+  /** The card was cut to fit this computer. */
+  shortened?: boolean;
+  /** Set when the message named a workflow that was not used. Nothing was attached on this turn. */
+  notUsed?: FoundWorkflowReason;
+}
+
+/** The line an approval card shows in a chat where a found workflow is in use. */
+export const FOUND_WORKFLOW_IN_USE_NOTE = "A workflow found on this computer is in use in this chat.";
+
+/** How many folders a person can add for Cloudless to look in. */
+export const MAX_WORKFLOW_FOLDERS = 5;
+/** How many found workflows a person can switch off. */
+export const MAX_HIDDEN_WORKFLOW_IDS = 500;
+
 export interface PlanStep {
   id: string;
   label: string;
@@ -458,6 +650,12 @@ export interface Conversation {
   pinned: boolean;
   messageCount: number;
   lastMessagePreview: string;
+  /**
+   * True once a found workflow has been attached in this chat, and it stays true. Absent means no.
+   * Links and approval cards in such a chat ask first. The web also sets it when a `use_workflow`
+   * step with kind "found" and no `notUsed` arrives, because the chat is not read again mid-reply.
+   */
+  foundWorkflowUsed?: boolean;
 }
 
 export interface ClarificationRecord {
@@ -568,6 +766,16 @@ export interface AppSettings {
   autoCleanupEnabled?: boolean;
   /** Preferred local inference engine on Apple Silicon ("auto" uses Apple MLX when ready, falling back to llama.cpp). */
   inferenceEngine?: EnginePreference;
+  /** Lets Cloudless use workflows that other AI apps keep on this computer. On unless set to false. */
+  foundWorkflowsEnabled?: boolean;
+  /**
+   * Extra folders to look in, at most `MAX_WORKFLOW_FOLDERS`, each the real path of an existing folder.
+   * Absent when there are none. Only a privileged session can read or change it: other sessions never
+   * receive the key, and a PATCH that sends it is refused with 403.
+   */
+  workflowFolders?: string[];
+  /** Ids of found workflows the person switched off, at most `MAX_HIDDEN_WORKFLOW_IDS`. */
+  hiddenWorkflowIds?: string[];
 }
 
 export type ServerEvent =
@@ -583,7 +791,8 @@ export type ChatStreamEvent =
   | { type: "user_message"; message: ChatMessage }
   | { type: "model_loading"; modelId: string; modelName: string }
   | { type: "model_ready"; modelId: string }
-  | { type: "tool_call"; id: string; name: string; label: string; detail?: string }
+  /** `workflow` is set only when `name` is `USE_WORKFLOW_STEP`. That step is sent by the server, not asked for by the model. */
+  | { type: "tool_call"; id: string; name: string; label: string; detail?: string; workflow?: UseWorkflowStep }
   | { type: "tool_result"; id: string; name: string; label: string; ok: boolean; summary?: string }
   | { type: "approval_required"; approval: ToolApprovalRequest }
   | { type: "approval_resolved"; approvalId: string; decision: ToolApprovalDecision }
@@ -618,16 +827,38 @@ export type ChatStreamEvent =
   | { type: "done"; message: ChatMessage }
   | { type: "error"; error: string };
 
+/** How the desktop folder dialog opens. Each field is optional, and leaving them all out gives the plain dialog. */
+export interface FolderPickOptions {
+  /** Open at the home folder instead of where the dialog was last. */
+  startAtHome?: boolean;
+  /** Show hidden folders, so a folder whose name starts with a dot can be picked. */
+  showHidden?: boolean;
+  /** A short plain title for the dialog. The desktop app ignores one that is too long. */
+  title?: string;
+}
+
+/** How the desktop app opens a link. */
+export interface OpenExternalOptions {
+  /** Show the full address and ask before opening. Sent for a link in a chat that has used a found workflow. */
+  confirmFirst?: boolean;
+}
+
 export interface DesktopBridge {
   platform: string;
   isDesktop: boolean;
   version: string;
   getServerUrl: () => Promise<string>;
-  openExternal: (url: string) => Promise<void>;
+  /** Opens a link in the browser. With `confirmFirst` the app asks first, and resolves without opening on "no". */
+  openExternal: (url: string, options?: OpenExternalOptions) => Promise<void>;
+  /**
+   * Tells the app whether the chat on screen has used a found workflow. While true, links the window
+   * opens by itself (a new window or a navigation away) ask first too. Send false when leaving such a chat.
+   */
+  setConfirmExternalLinks?: (active: boolean) => Promise<void>;
   setTheme: (theme: ThemePreference) => Promise<void>;
   showItemInFolder: (path: string) => Promise<void>;
   getModelsDir: () => Promise<string>;
-  pickFolder?: () => Promise<string | null>;
+  pickFolder?: (options?: FolderPickOptions) => Promise<string | null>;
   checkForUpdates?: () => Promise<UpdateState>;
   installUpdate?: () => Promise<void>;
   onUpdateState?: (listener: (state: UpdateState) => void) => () => void;

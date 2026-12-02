@@ -1,17 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import type {
-  AgentSurface, AppSettings, ChatAttachment, ChatMessage, Conversation, GeneratedImage, MemoryCategory, MemoryEntry, MemorySnapshot,
-  RunRecord, SavedWorkflow, SurfaceState, ToolGroup,
+import {
+  FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_SOURCES, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS,
+  type AgentSurface, type AppSettings, type AttachedWorkflow, type AttachedWorkflowState, type ChatAttachment, type ChatMessage,
+  type Conversation, type FoundWorkflowSource, type GeneratedImage, type MemoryCategory, type MemoryEntry, type MemorySnapshot,
+  type RunRecord, type SavedWorkflow, type SurfaceState, type ToolGroup,
 } from "@cloudless/shared";
 import { MAX_MEMORY_ENTRY_CHARS, MEMORY_LIMITS, MemoryValidationError } from "../runtime/memoryGuard.js";
 import { applyRunPatch, isAgentSurface, runHoldsWork, sanitizeRunRecord, type RunPatch } from "../runtime/runRecorder.js";
 import { redactSecrets } from "../runtime/secretRedactor.js";
 
-type StoredSettings = AppSettings & { dismissedModelIds: string[] };
+type StoredSettings = AppSettings & { dismissedModelIds: string[]; foundWorkflowsEnabled: boolean; hiddenWorkflowIds: string[] };
 
 const defaultSettings: StoredSettings = {
   theme: "system",
@@ -26,6 +28,8 @@ const defaultSettings: StoredSettings = {
   storageBudgetGB: 0,
   autoCleanupEnabled: true,
   inferenceEngine: "auto",
+  foundWorkflowsEnabled: true,
+  hiddenWorkflowIds: [],
 };
 
 /** A rolling summary of older turns, persisted so a restart never re-summarizes. */
@@ -81,6 +85,8 @@ type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePrevie
   surfaceState?: SurfaceState | null;
   untrustedContext?: boolean;
   pastChatsAccessed?: boolean;
+  /** The chat's workflow state. Read through `readAttachedState`, because an older or edited file can hold anything. */
+  attachedWorkflow?: unknown;
 };
 type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinned" | "workspacePath" | "ignoreInstructionFile">> & {
   /** Identity of the linked folder (path, device and inode). Cleared whenever the path changes without one. */
@@ -108,6 +114,8 @@ export class StoreValidationError extends Error {
 
 export const MAX_WORKFLOWS = 50;
 export const WORKFLOW_LIMITS = Object.freeze({ name: 60, description: 160, instructions: 8_000 });
+/** Sizes of what a chat stores about its workflow: the card and short texts in characters, and how many stopped ids. */
+export const ATTACHED_WORKFLOW_LIMITS = Object.freeze({ card: 16_000, text: 200, removedIds: 20 });
 
 /** One hit from searching past chats. */
 export interface MessageSearchHit {
@@ -125,15 +133,94 @@ export interface MessageWindow {
   messages: Array<Pick<ChatMessage, "id" | "role" | "content" | "createdAt">>;
 }
 
+/** The strings in a stored list that pass `keep`, each once, in order. Anything else is dropped. */
+function uniqueStrings(value: unknown, keep: (item: string) => boolean): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter((item): item is string => typeof item === "string" && keep(item)))];
+}
+
+const isWorkflowId = (value: string) => FOUND_WORKFLOW_ID_PATTERN.test(value);
+
 function normalizeSettings(settings?: Partial<AppSettings>): StoredSettings {
   const ids = settings?.dismissedModelIds;
   const eng = settings?.inferenceEngine;
   const inferenceEngine = eng === "auto" || eng === "mlx" || eng === "llama" ? eng : "auto";
-  return { ...defaultSettings, ...settings, inferenceEngine, dismissedModelIds: Array.isArray(ids) ? [...ids] : [] };
+  const { workflowFolders: storedFolders, ...rest } = settings ?? {};
+  const workflowFolders = uniqueStrings(storedFolders, isAbsolute).slice(0, MAX_WORKFLOW_FOLDERS);
+  return {
+    ...defaultSettings, ...rest, inferenceEngine, dismissedModelIds: Array.isArray(ids) ? [...ids] : [],
+    foundWorkflowsEnabled: settings?.foundWorkflowsEnabled !== false,
+    hiddenWorkflowIds: uniqueStrings(settings?.hiddenWorkflowIds, isWorkflowId).slice(0, MAX_HIDDEN_WORKFLOW_IDS),
+    // Left out when empty, so a session that may not read the folders gets the same settings as one with none.
+    ...(workflowFolders.length ? { workflowFolders } : {}),
+  };
 }
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * A clean copy of an attached workflow, or a `StoreValidationError` naming the field that is wrong.
+ * With `redact` the card and title lose anything shaped like a secret, so only redacted text is stored.
+ */
+function cleanAttachedWorkflow(value: unknown, redact: boolean): AttachedWorkflow {
+  const fail = (field: string): never => {
+    throw new StoreValidationError(400, `${field} is missing or not valid.`);
+  };
+  if (!isRecord(value)) return fail("workflow");
+  const text = (field: string, max: number = ATTACHED_WORKFLOW_LIMITS.text, secret = false): string => {
+    const item = value[field];
+    if (typeof item !== "string") return fail(field);
+    // Redacted before it is measured: a marker can be longer than what it replaces, and the read checks the stored text.
+    const cleaned = secret && redact ? redactSecrets(item).text : item;
+    return cleaned.trim() && cleaned.length <= max ? cleaned : fail(field);
+  };
+  const workflowId = text("workflowId");
+  if (!isWorkflowId(workflowId)) return fail("workflowId");
+  const kind = value.kind === "saved" || value.kind === "found" ? value.kind : fail("kind");
+  // Only a found workflow has a source, and it always has one.
+  const source = kind === "found"
+    ? FOUND_WORKFLOW_SOURCES.includes(value.source as FoundWorkflowSource) ? value.source as FoundWorkflowSource : fail("source")
+    : undefined;
+  if (typeof value.shortened !== "boolean") return fail("shortened");
+  if (value.runId !== null && typeof value.runId !== "string") return fail("runId");
+  if (typeof value.attachedAt !== "number" || !Number.isFinite(value.attachedAt)) return fail("attachedAt");
+  return {
+    workflowId, kind, name: text("name"), title: text("title", ATTACHED_WORKFLOW_LIMITS.text, true),
+    ...(source ? { source } : {}),
+    card: text("card", ATTACHED_WORKFLOW_LIMITS.card, true), contentHash: text("contentHash"), shortened: value.shortened,
+    messageId: text("messageId"), runId: value.runId === null ? null : text("runId"), attachedAt: value.attachedAt,
+  };
+}
+
+/** A chat's stored workflow state. A missing or damaged value reads as nothing attached, never as an error. */
+function readAttachedState(value: unknown): AttachedWorkflowState {
+  if (!isRecord(value)) return { attached: null, removedIds: [] };
+  let attached: AttachedWorkflow | null = null;
+  try {
+    if (value.attached != null) attached = cleanAttachedWorkflow(value.attached, false);
+  } catch {
+    attached = null;
+  }
+  return { attached, removedIds: uniqueStrings(value.removedIds, isWorkflowId).slice(-ATTACHED_WORKFLOW_LIMITS.removedIds) };
+}
+
+function parseAttachedState(raw: string | null | undefined): AttachedWorkflowState {
+  if (!raw) return readAttachedState(null);
+  try {
+    return readAttachedState(JSON.parse(raw));
+  } catch {
+    return readAttachedState(null);
+  }
+}
+
+/** The text stored for a state, or null for an empty one, so a chat with no workflow stores nothing. */
+const attachedStateJson = (state: AttachedWorkflowState) =>
+  state.attached || state.removedIds.length ? JSON.stringify(state) : null;
+
 type ConversationRow = {
   id: string; title: string; modelId: string; createdAt: number; updatedAt: number; pinned: number;
-  workspace_path: string | null; ignore_instruction_file?: number | null;
+  workspace_path: string | null; ignore_instruction_file?: number | null; found_workflow_used?: number | null;
   messageCount: number; lastMessagePreview: string;
 };
 type MessageRow = Omit<ChatMessage, "aborted" | "attachments" | "images" | "clarifications"> & {
@@ -209,6 +296,7 @@ const detachFailedRunsSql = `UPDATE runs SET message_id = NULL WHERE conversatio
 
 const conversationSelect = `
   SELECT c.id, c.title, c.modelId, c.createdAt, c.updatedAt, c.pinned, c.workspace_path, c.ignore_instruction_file,
+    c.found_workflow_used,
     (SELECT count(*) FROM messages WHERE conversationId = c.id) AS messageCount,
     coalesce((SELECT content FROM messages WHERE conversationId = c.id
       ORDER BY createdAt DESC, rowid DESC LIMIT 1), '') AS lastMessagePreview
@@ -216,7 +304,8 @@ const conversationSelect = `
 
 /** Builds the public conversation shape explicitly, so server-only columns never reach clients. */
 function publicConversation(
-  stored: Pick<StoredConversation, "id" | "title" | "modelId" | "createdAt" | "updatedAt" | "pinned" | "workspacePath" | "ignoreInstructionFile">,
+  stored: Pick<StoredConversation,
+    "id" | "title" | "modelId" | "createdAt" | "updatedAt" | "pinned" | "workspacePath" | "ignoreInstructionFile" | "foundWorkflowUsed">,
   messageCount: number,
   lastMessagePreview: string,
 ): Conversation {
@@ -231,6 +320,8 @@ function publicConversation(
     pinned: Boolean(stored.pinned),
     messageCount,
     lastMessagePreview: preview(lastMessagePreview),
+    // Sent only when true, so a chat that never used a found workflow looks as it did before.
+    ...(stored.foundWorkflowUsed ? { foundWorkflowUsed: true } : {}),
   };
 }
 
@@ -240,6 +331,7 @@ function fromConversationRow(row: unknown): Conversation {
     id: value.id, title: value.title, modelId: value.modelId, createdAt: value.createdAt, updatedAt: value.updatedAt,
     pinned: Boolean(value.pinned), workspacePath: value.workspace_path,
     ignoreInstructionFile: Boolean(value.ignore_instruction_file),
+    foundWorkflowUsed: Boolean(value.found_workflow_used),
   }, Number(value.messageCount), value.lastMessagePreview);
 }
 
@@ -467,6 +559,8 @@ export class CloudlessDatabase {
           ["past_chats_accessed", "INTEGER NOT NULL DEFAULT 0"],
           ["project_brief", "TEXT"],
           ["surface_state", "TEXT"],
+          ["attached_workflow", "TEXT"],
+          ["found_workflow_used", "INTEGER NOT NULL DEFAULT 0"],
         ];
         for (const [name, type] of added) {
           if (!conversationColumns.has(name)) this.sqlite!.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type}`);
@@ -846,6 +940,82 @@ export class CloudlessDatabase {
       conversations: this.state.conversations.map((item) => item.id === id
         ? { ...item, memorySnapshot: memory, workflowSnapshot: workflows, projectBrief: brief, surfaceState: surface } : item),
     });
+  }
+
+  /**
+   * The stored workflow state of a chat, or undefined when the chat does not exist. `stale` is true
+   * when storage holds more than the state read from it, such as a damaged card.
+   */
+  private storedAttachedState(id: string): { state: AttachedWorkflowState; stale: boolean } | undefined {
+    let state: AttachedWorkflowState;
+    let raw: string | null;
+    if (this.sqlite) {
+      const row = this.sqlite.prepare("SELECT attached_workflow FROM conversations WHERE id = ?").get(id) as
+        { attached_workflow: string | null } | undefined;
+      if (!row) return undefined;
+      raw = row.attached_workflow;
+      state = parseAttachedState(raw);
+    } else {
+      const stored = this.state.conversations.find((item) => item.id === id);
+      if (!stored) return undefined;
+      raw = stored.attachedWorkflow == null ? null : JSON.stringify(stored.attachedWorkflow);
+      state = readAttachedState(stored.attachedWorkflow);
+    }
+    return { state, stale: raw !== attachedStateJson(state) };
+  }
+
+  /** Writes the state, or nothing at all when it is empty. `found` also sets the chat's found-workflow mark. */
+  private writeAttachedState(id: string, state: AttachedWorkflowState, found = false): void {
+    const value = attachedStateJson(state);
+    if (this.sqlite) {
+      this.sqlite.prepare(`UPDATE conversations SET attached_workflow = ?,
+        found_workflow_used = CASE WHEN ? THEN 1 ELSE found_workflow_used END WHERE id = ?`)
+        .run(value, Number(found), id);
+      return;
+    }
+    this.writeJson({
+      ...this.state,
+      conversations: this.state.conversations.map((item) => item.id === id
+        ? { ...item, attachedWorkflow: value === null ? null : state, ...(found ? { foundWorkflowUsed: true } : {}) } : item),
+    });
+  }
+
+  /**
+   * Server-only: the workflow whose card is in this chat's prompt, and the workflows the person stopped
+   * here. Empty for a chat with nothing stored, for an unknown chat and for a damaged value. No route
+   * returns it, and it is deleted with the chat.
+   */
+  getAttachedWorkflowState(id: string): AttachedWorkflowState {
+    return this.storedAttachedState(id)?.state ?? { attached: null, removedIds: [] };
+  }
+
+  /**
+   * Stores the workflow now attached to a chat, replacing any earlier one. The card and title are
+   * redacted here, so only redacted text is ever stored. A found workflow marks the chat as having used
+   * one, and that mark stays. Throws `StoreValidationError` for a workflow it cannot store. Does nothing
+   * for an unknown chat. Does not touch updatedAt, and does not check `removedIds`: the caller decides.
+   */
+  setAttachedWorkflow(id: string, workflow: AttachedWorkflow): void {
+    const attached = cleanAttachedWorkflow(workflow, true);
+    const current = this.storedAttachedState(id);
+    if (!current) return;
+    this.writeAttachedState(id, { attached, removedIds: current.state.removedIds }, attached.kind === "found");
+  }
+
+  /**
+   * Drops the stored card. With `removeForChat` the workflow that was attached is also remembered in
+   * `removedIds` (the newest 20), for a person who stopped it. The found-workflow mark stays either way.
+   * Writes only when there is a card, or damaged leftovers, to drop.
+   */
+  clearAttachedWorkflow(id: string, options: { removeForChat?: boolean } = {}): void {
+    const current = this.storedAttachedState(id);
+    if (!current) return;
+    const { attached, removedIds } = current.state;
+    if (!attached && !current.stale) return;
+    const kept = options.removeForChat && attached
+      ? [...removedIds.filter((item) => item !== attached.workflowId), attached.workflowId].slice(-ATTACHED_WORKFLOW_LIMITS.removedIds)
+      : removedIds;
+    this.writeAttachedState(id, { attached: null, removedIds: kept });
   }
 
   /**

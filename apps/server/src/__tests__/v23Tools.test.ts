@@ -316,6 +316,30 @@ describe.skipIf(process.platform === "win32")("command runner outcomes", () => {
     }
   });
 
+  it("runs commands so that git never waits on an editor or a password prompt", async () => {
+    const dir = makeTmpDir();
+    const names = ["GIT_EDITOR", "GIT_TERMINAL_PROMPT"];
+    const saved = names.map((name) => [name, process.env[name]] as const);
+    const show = 'echo "editor=$GIT_EDITOR prompt=$GIT_TERMINAL_PROMPT"';
+    try {
+      // Whatever the server was started with, a command gets these two values.
+      process.env.GIT_EDITOR = "vi";
+      process.env.GIT_TERMINAL_PROMPT = "1";
+      expect((await runWorkspaceCommand(dir, show)).stdout).toBe("editor=true prompt=0\n");
+      for (const name of names) delete process.env[name];
+      expect((await runWorkspaceCommand(dir, show)).stdout).toBe("editor=true prompt=0\n");
+      const viaTool = await runTool(contextFor(dir), "workspace_run_command", { command: show });
+      expect(viaTool.json.outputHead).toBe("editor=true prompt=0\n");
+      // The server's own environment is left as it was.
+      expect(process.env.GIT_EDITOR).toBeUndefined();
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    }
+  });
+
   it("sends redacted progress while a command runs", async () => {
     const dir = makeTmpDir();
     const seen: Array<{ elapsedMs: number; tail?: string }> = [];

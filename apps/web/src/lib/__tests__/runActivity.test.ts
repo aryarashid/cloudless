@@ -1,4 +1,4 @@
-import type { RunCheck, RunFileChange } from "@cloudless/shared";
+import { FOUND_WORKFLOW_REASONS, type RunCheck, type RunFileChange, type UseWorkflowStep } from "@cloudless/shared";
 import { expect, it } from "vitest";
 
 import {
@@ -6,11 +6,14 @@ import {
   checkPassed,
   CONTINUE_PROMPT,
   changedFileCount,
+  countSteps,
   formatElapsed,
   interruptedLine,
   KEEP_GOING_PROMPT,
   liveToolText,
   pausedLine,
+  stepNote,
+  stepTotal,
   toolSummary,
   undoReport,
   undoTokensNewestFirst,
@@ -129,4 +132,86 @@ it("shows elapsed time in short steady units", () => {
   expect(formatElapsed(12_400)).toBe("12s");
   expect(formatElapsed(65_000)).toBe("1m 05s");
   expect(formatElapsed(3_600_000)).toBe("60m 00s");
+});
+
+// ─────────────────────────────────── Workflows ───────────────────────────────────
+
+const weekly: UseWorkflowStep = { title: "Weekly update", kind: "saved" };
+const roasting: UseWorkflowStep = { title: "Roasting", kind: "found", source: "shared" };
+const panel: UseWorkflowStep = { title: "Panel review", kind: "found", source: "app", notUsed: "other_app" };
+/** The step the app adds when a workflow is in use. `detail` and `summary` stand for anything the server might add. */
+const following = (workflow?: UseWorkflowStep, label = "", extra: { detail?: string; summary?: string } = {}) => ({
+  id: "w1", name: "use_workflow", label, ok: true, workflow, ...extra,
+});
+
+it("names the workflow a reply followed in the closed line", () => {
+  expect(toolSummary([following(weekly)])).toBe("Used your steps: Weekly update");
+  expect(toolSummary([following(roasting)])).toBe("Used steps from this computer: Roasting");
+  expect(toolSummary([following(weekly), tool("workspace_read_file", "a.md"), tool("workspace_read_file", "b.md")]))
+    .toBe("Used your steps: Weekly update, read 2 files");
+  // It keeps its place in the order things happened, and is never "1 other step".
+  expect(toolSummary([tool("web_search", "beans"), following(roasting), tool("mystery_tool")]))
+    .toBe("Searched the web, used steps from this computer: Roasting, 1 other step");
+});
+
+it("says a workflow once when the reply also opened it itself", () => {
+  expect(toolSummary([following(weekly), tool("load_workflow", "Weekly update")])).toBe("Used your steps: Weekly update");
+  expect(toolSummary([tool("load_workflow", "Weekly update"), following(weekly)])).toBe("Used your steps: Weekly update");
+  // A step that arrived without its details still leaves one plain line.
+  expect(toolSummary([following(), tool("load_workflow")])).toBe("Used a workflow");
+  expect(toolSummary([following()])).toBe("Used a workflow");
+  expect(toolSummary([following({ title: "  ", kind: "found" })])).toBe("Used a workflow");
+  expect(toolSummary([tool("load_workflow")])).toBe("Used a workflow");
+});
+
+it("says in plain words why a workflow the message named was not used", () => {
+  const line = "Panel review was not used: it asks for tools this app does not have";
+  expect(toolSummary([following(panel)])).toBe(line);
+  expect(liveToolText(following(panel, "use_workflow"))).toBe(line);
+  expect(toolSummary([following(panel), tool("workspace_read_file", "a.md")])).toBe(`${line}, read 1 file`);
+  // Nothing was attached, so it is not a failed step either.
+  expect(toolSummary([{ ...following(panel), ok: false }])).toBe(line);
+  for (const reason of FOUND_WORKFLOW_REASONS) {
+    const text = toolSummary([following({ title: "Desk research", kind: "found", notUsed: reason })]);
+    expect(text.startsWith("Desk research was not used: ")).toBe(true);
+    expect(text).not.toMatch(/[_/\\\u2014]|skill|mcp|index|frontmatter|token/i);
+  }
+});
+
+it("opens the workflow step to where it came from, and never to a path", () => {
+  expect(liveToolText(following(roasting, "Following a workflow found on this computer: Roasting")))
+    .toBe("Following a workflow found on this computer: Roasting");
+  // Without the server's label the step still reads the same.
+  expect(liveToolText(following(roasting))).toBe("Following a workflow found on this computer: Roasting");
+  expect(liveToolText(following(weekly))).toBe("Following your saved steps: Weekly update");
+  expect(liveToolText(following())).toBe("Following a workflow");
+
+  expect(stepNote(following(roasting))).toBe("From your shared folder");
+  expect(stepNote(following({ ...roasting, source: "app" }))).toBe("From another AI app's folder");
+  expect(stepNote(following({ ...roasting, source: "chosen", shortened: true })))
+    .toBe("From a folder you chose. Shortened to fit this computer.");
+  expect(stepNote(following({ ...weekly, shortened: true }))).toBe("Shortened to fit this computer");
+  expect(stepNote(following(weekly))).toBe("");
+  // Whatever else the step carries, the note is built from the source alone.
+  const loud = following(roasting, "", { detail: "/home/sam/steps/roasting/SKILL.md", summary: "/home/sam/steps/roasting" });
+  expect(stepNote(loud)).toBe("From your shared folder");
+  expect(stepNote(following(undefined, "", { summary: "/home/sam/steps" }))).toBe("");
+  // Every other step keeps its own note.
+  expect(stepNote({ ...tool("web_search", "beans"), summary: " 3 results " })).toBe("3 results");
+});
+
+it("counts a reply's steps without the workflow line", () => {
+  const steps = [following(weekly), tool("workspace_read_file", "a.md"), tool("workspace_run_command", "ls")];
+  expect(countSteps(steps)).toBe(2);
+  expect(countSteps([following(roasting)])).toBe(0);
+  // The record's own count wins when it holds more than the list still shows.
+  expect(stepTotal(steps, 2)).toBe(2);
+  expect(stepTotal(steps, 9)).toBe(9);
+  expect(stepTotal(steps)).toBe(2);
+  expect(stepTotal([following(roasting)], 0)).toBe(0);
+  expect(pausedLine(stepTotal(steps, 2))).toBe("Paused to check in. 2 steps so far.");
+  expect(pausedLine(stepTotal([following(weekly), tool("web_search", "beans")]))).toBe("Paused to check in. 1 step so far.");
+  // Steps the record dropped are still counted, and the workflow line is not one of them.
+  expect(toolSummary(steps)).toBe("Used your steps: Weekly update, read 1 file, ran 1 command");
+  expect(toolSummary(steps, stepTotal(steps, 6))).toBe("Used your steps: Weekly update, read 1 file, ran 1 command, 4 more steps");
 });

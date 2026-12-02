@@ -1,4 +1,6 @@
-import type { RunCheck, RunFileChange } from "@cloudless/shared";
+import { USE_WORKFLOW_STEP, type RunCheck, type RunFileChange, type UseWorkflowStep } from "@cloudless/shared";
+
+import { notUsedLine, SHORTENED_NOTE, sourceLabel } from "./foundWorkflows";
 
 /**
  * Plain words for what a reply did: the one line that updates while it works, the summary left
@@ -14,6 +16,8 @@ export interface ActivityStep {
   ok?: boolean;
   /** Live steps: how the step is going. */
   status?: "running" | "done" | "error";
+  /** Only on the line that says a workflow is in use: which one, and where it came from. */
+  workflow?: UseWorkflowStep;
 }
 
 export const KEEP_GOING_PROMPT = "Keep going.";
@@ -60,19 +64,65 @@ const GROUPS: readonly Group[] = [
   { matches: (name) => name === "load_workflow", say: () => "used a workflow" },
 ];
 
+/** What the model's own look at a workflow says, and what a workflow line says when its name is not known. */
+const WORKFLOW_GROUP = GROUPS.find((entry) => entry.matches("load_workflow"))!;
+
 const failed = (step: ActivityStep) => step.ok === false || step.status === "error";
+
+/**
+ * The line that says a workflow is in use. The app adds it to a reply's steps. The model did not
+ * ask for it, so it is never counted as a step.
+ */
+export const isWorkflowLine = (step: Pick<ActivityStep, "name">) => step.name === USE_WORKFLOW_STEP;
+
+/**
+ * A workflow found on this computer was used. One the message named and Cloudless did not use does
+ * not count, and neither do the person's own saved steps.
+ */
+export const usedFoundWorkflow = (step: Pick<ActivityStep, "name" | "workflow">): boolean =>
+  isWorkflowLine(step) && step.workflow?.kind === "found" && !step.workflow.notUsed;
+
+/** How many steps a list holds, without the line that says a workflow is in use. */
+export function countSteps(steps: readonly Pick<ActivityStep, "name">[]): number {
+  return steps.reduce((count, step) => (isWorkflowLine(step) ? count : count + 1), 0);
+}
+
+/**
+ * Every step a reply took: the count its record reports, or what the list holds when that is more.
+ * The one place the count is rebuilt from the list, so each screen agrees on it.
+ */
+export function stepTotal(steps: readonly Pick<ActivityStep, "name">[], reported = 0): number {
+  return Math.max(Number.isFinite(reported) ? reported : 0, countSteps(steps));
+}
+
+/** The workflow a reply followed, for the closed line. Null when the step does not say which. */
+function workflowPart(workflow: UseWorkflowStep | undefined): string | null {
+  const title = workflow?.title.trim();
+  if (!workflow || !title) return null;
+  if (workflow.notUsed) return notUsedLine(title, workflow.notUsed);
+  return workflow.kind === "saved" ? `used your steps: ${title}` : `used steps from this computer: ${title}`;
+}
 
 /**
  * "Read 6 files, ran 2 commands" for a reply's steps, in the order they first came up. `total` is
  * every step the reply took, which can be more than the record still lists. Empty when there is
  * nothing worth a line.
  */
-export function toolSummary(steps: readonly ActivityStep[], total: number = steps.length): string {
-  const counts = new Map<Group, Set<string> | number>();
+export function toolSummary(steps: readonly ActivityStep[], total: number = countSteps(steps)): string {
+  // A text key is a part that is already worded: the workflow the reply followed, by name.
+  const counts = new Map<Group | string, Set<string> | number>();
   let others = 0;
   let failures = 0;
+  let namedWorkflow = false;
   for (const [index, step] of steps.entries()) {
     if (SHOWN_ELSEWHERE.has(step.name)) continue;
+    if (isWorkflowLine(step)) {
+      const part = workflowPart(step.workflow);
+      if (part) counts.set(part, 1);
+      else counts.set(WORKFLOW_GROUP, 1);
+      if (part && !step.workflow?.notUsed) namedWorkflow = true;
+      continue;
+    }
     if (failed(step)) failures += 1;
     const group = GROUPS.find((entry) => entry.matches(step.name));
     if (!group) {
@@ -87,9 +137,13 @@ export function toolSummary(steps: readonly ActivityStep[], total: number = step
       counts.set(group, ((counts.get(group) as number | undefined) ?? 0) + 1);
     }
   }
-  const parts = [...counts].map(([group, value]) => group.say(typeof value === "number" ? value : value.size));
+  // A workflow that is named is said once, however the reply came to it.
+  if (namedWorkflow) counts.delete(WORKFLOW_GROUP);
+  const parts = [...counts].map(([group, value]) =>
+    typeof group === "string" ? group : group.say(typeof value === "number" ? value : value.size),
+  );
   if (others > 0) parts.push(plural(others, "other step"));
-  const dropped = Math.max(0, total - steps.length);
+  const dropped = Math.max(0, total - countSteps(steps));
   if (dropped > 0) parts.push(plural(dropped, "more step"));
   if (failures > 0 && parts.length > 0) parts.push(`${plural(failures, "step")} didn't work`);
   const text = parts.join(", ");
@@ -98,8 +152,22 @@ export function toolSummary(steps: readonly ActivityStep[], total: number = step
 
 const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
+/** The line that says a workflow is in use, as one step in the opened list. */
+function workflowLineText(step: Pick<ActivityStep, "label" | "workflow">): string {
+  const { workflow } = step;
+  const title = workflow?.title.trim();
+  if (workflow?.notUsed && title) return notUsedLine(title, workflow.notUsed);
+  const label = step.label?.trim();
+  if (label) return label;
+  if (!workflow || !title) return "Following a workflow";
+  return workflow.kind === "saved"
+    ? `Following your saved steps: ${title}`
+    : `Following a workflow found on this computer: ${title}`;
+}
+
 /** The step under way, the way a person would say it: "Reading app.ts", "Running pnpm test". */
-export function liveToolText(step: Pick<ActivityStep, "name" | "label" | "detail">): string {
+export function liveToolText(step: Pick<ActivityStep, "name" | "label" | "detail" | "workflow">): string {
+  if (isWorkflowLine(step)) return workflowLineText(step);
   const detail = step.detail?.trim() ?? "";
   switch (step.name) {
     case "workspace_read_file":
@@ -120,6 +188,22 @@ export function liveToolText(step: Pick<ActivityStep, "name" | "label" | "detail
       return step.label?.trim() || "Working";
   }
 }
+
+/**
+ * The quiet words beside a step in the opened list. For a workflow they say where it came from and
+ * whether it was cut, built from those two facts alone, so a path can never show up there.
+ */
+export function stepNote(step: Pick<ActivityStep, "name" | "workflow"> & { summary?: string }): string {
+  if (!isWorkflowLine(step)) return step.summary?.trim() ?? "";
+  const { workflow } = step;
+  if (!workflow || workflow.notUsed) return "";
+  const parts = [sourceLabel(workflow.source), workflow.shortened ? SHORTENED_NOTE : ""].filter(Boolean);
+  return parts.length > 1 ? `${parts.join(". ")}.` : (parts[0] ?? "");
+}
+
+/** A workflow the message named that Cloudless did not use. Its step is neither done nor failed. */
+export const workflowNotUsed = (step: Pick<ActivityStep, "name" | "workflow">): boolean =>
+  isWorkflowLine(step) && Boolean(step.workflow?.notUsed);
 
 /** How the last check went, from its real outcome and kind only. */
 export function checkLine(check: Pick<RunCheck, "kind" | "outcome">): string {
