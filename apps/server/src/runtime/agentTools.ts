@@ -38,7 +38,7 @@ import {
   isMemoryCategory, MEMORY_LIMITS, MemoryValidationError, normalizeMemoryContent, validateMemoryContent,
 } from "./memoryGuard.js";
 import { containsRedactionMarker, dropTrailingPartialToken, dropUnfinishedLine, redactSecrets, truncateRedacted } from "./secretRedactor.js";
-import { insideWorkflowRoots, WORKFLOW_COMMAND_WARNING, WORKFLOW_WRITE_WARNING, writesWorkflowFile } from "./foundWorkflows.js";
+import { insideWorkflowRoots, WORKFLOW_COMMAND_WARNING, WORKFLOW_WRITE_WARNING, writesWorkflowFile, type RealPaths } from "./foundWorkflows.js";
 import { publicAddress } from "./browserPreview.js";
 import {
   autoAllowedPathArguments, BLOCKED_WORDS, classifyCheckKind, isAutoAllowedReadOnlyCommand,
@@ -1585,20 +1585,25 @@ export interface CommandRiskContext {
   home?: string;
   /** The folders other chats load workflows from: `workflowScanRoots`. With none, the rule is off. */
   workflowRoots?: readonly string[];
+  /**
+   * Where the paths of `pathsNamedInCommand` really lead, looked up beforehand so the rule waits
+   * for no disk. A path it does not hold is taken as written. Without it the rule looks each
+   * path up itself.
+   */
+  realPaths?: RealPaths;
 }
 
 /** What follows a redirect is a path too: `>file`, `2>>file`, `<file`. */
 const REDIRECT_PREFIX = /^\d*[<>]+[&|]?/;
 
 /**
- * True when a word of the command is one of the folders workflows are loaded from, or a path
- * inside one. It reads the text only: a path built by a script the command runs is not seen.
+ * Every path a word of the command may name, made whole. It reads the text only: a path built by
+ * a script the command runs is not seen.
  */
-function namesWorkflowRoot(text: string, context: CommandRiskContext): boolean {
-  const roots = context.workflowRoots ?? [];
-  if (!roots.length) return false;
+export function pathsNamedInCommand(command: string, context: Pick<CommandRiskContext, "cwd" | "home"> = {}): string[] {
   const home = context.home ?? homedir();
-  for (const segment of splitUnquotedSegments(text)) {
+  const paths = new Set<string>();
+  for (const segment of splitUnquotedSegments(command.slice(0, MAX_COMMAND_CHARS))) {
     for (const [index, word] of splitShellWords(segment).entries()) {
       for (const piece of alwaysAllowPathCandidates(word.replace(REDIRECT_PREFIX, ""))) {
         let named = piece.replace(/^~(?=\/|$)/, home).replace(/^\$(?:HOME\b|\{HOME\})/, home);
@@ -1607,11 +1612,18 @@ function namesWorkflowRoot(text: string, context: CommandRiskContext): boolean {
           if (!context.cwd || /^[~$]/.test(named) || (index === 0 && !named.includes("/"))) continue;
           named = nodePath.resolve(context.cwd, named);
         }
-        if (insideWorkflowRoots(named, roots)) return true;
+        paths.add(named);
       }
     }
   }
-  return false;
+  return [...paths];
+}
+
+/** True when a word of the command is one of the folders workflows are loaded from, or a path inside one. */
+function namesWorkflowRoot(text: string, context: CommandRiskContext): boolean {
+  const roots = context.workflowRoots ?? [];
+  if (!roots.length) return false;
+  return pathsNamedInCommand(text, context).some((named) => insideWorkflowRoots(named, roots, context.realPaths));
 }
 
 /**
@@ -3092,6 +3104,12 @@ export interface ToolExecutionContext {
    * within a time limit. Without it, only a file's name marks a write as a workflow.
    */
   workflowScanRoots?: () => readonly string[] | Promise<readonly string[]>;
+  /**
+   * Where paths really lead, looked up with a time limit so an approval check never waits on a
+   * drive that stopped answering: `FoundWorkflowStore.realPaths`. A path left out got no answer.
+   * Without it a check looks each path up itself and waits for the disk.
+   */
+  workflowRealPaths?: (targets: readonly string[]) => RealPaths | Promise<RealPaths>;
   /** When set, only these tools may run (enforced at dispatch, not just in the schema). */
   allowedTools?: ReadonlySet<string>;
   /** Latest preview snapshot, used to resolve element refs. */
@@ -4104,10 +4122,21 @@ async function executeAgentToolInner(
    * What a write adds to its card when another chat could load the file as a workflow: it is
    * asked on its own every time, with the reason, whatever was allowed for this chat.
    */
-  const workflowWriteGuard = async (root: WorkspaceIdentity, rel: string): Promise<Pick<ApprovalPrompt, "oneTime" | "highRisk" | "highRiskReason">> =>
-    writesWorkflowFile(nodePath.join(root.path, rel), await workflowRoots())
+  /** Where `targets` really lead, or undefined when the check is to look them up itself. */
+  const realPathsOf = async (targets: readonly string[]): Promise<RealPaths | undefined> => {
+    if (!ctx.workflowRealPaths) return undefined;
+    try {
+      return await ctx.workflowRealPaths(targets);
+    } catch {
+      return new Map();
+    }
+  };
+  const workflowWriteGuard = async (root: WorkspaceIdentity, rel: string): Promise<Pick<ApprovalPrompt, "oneTime" | "highRisk" | "highRiskReason">> => {
+    const target = nodePath.join(root.path, rel);
+    return writesWorkflowFile(target, await workflowRoots(), await realPathsOf([target]))
       ? { oneTime: true, highRisk: true, highRiskReason: WORKFLOW_WRITE_WARNING }
       : {};
+  };
   /** Runs after approval and right before the change: the folder must still be the approved one. */
   const recheckWorkspace = (approved: WorkspaceIdentity): WorkspaceIdentity => {
     const current = workspace();
@@ -4665,7 +4694,9 @@ async function executeAgentToolInner(
           Math.max(1, Math.round(num("timeoutSeconds") ?? TOOL_COMMAND_DEFAULT_TIMEOUT_S)),
         );
         const root = workspace();
-        const risk = classifyCommandRisk(command, { cwd: root.path, workflowRoots: await workflowRoots() });
+        const scanRoots = await workflowRoots();
+        const namedPaths = scanRoots.length ? await realPathsOf(pathsNamedInCommand(command, { cwd: root.path })) : undefined;
+        const risk = classifyCommandRisk(command, { cwd: root.path, workflowRoots: scanRoots, ...(namedPaths ? { realPaths: namedPaths } : {}) });
         // A plain reader that cannot leave the folder runs without asking. Only where the user
         // could have been asked at all: with no approver, nothing runs. Windows is left out because
         // its shell finds programs in the current folder before the PATH.

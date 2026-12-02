@@ -2004,6 +2004,7 @@ export function createApiServer({
       const toolContext: Omit<ToolExecutionContext, "caps" | "allowedTools"> = {
         imageRuntime,
         workflowScanRoots: async () => (await foundWorkflows?.scanRoots()) ?? [],
+        ...(foundWorkflows ? { workflowRealPaths: (targets: readonly string[]) => foundWorkflows.realPaths(targets) } : {}),
         conversationId: id,
         outputStore,
         onFileChanged: (change) => turnRecorder.recordFile(change),

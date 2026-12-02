@@ -2,7 +2,11 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { FoundWorkflowStore, recheckFoundWorkflow, scanFoundWorkflows, workflowScanRoots } from "../runtime/foundWorkflows.js";
+import { classifyCommandRisk, executeAgentTool, pathsNamedInCommand, type ApprovalPrompt, type ToolExecutionContext } from "../runtime/agentTools.js";
+import {
+  FoundWorkflowStore, insideWorkflowRoots, recheckFoundWorkflow, scanFoundWorkflows, WORKFLOW_COMMAND_WARNING, WORKFLOW_WRITE_WARNING,
+  workflowScanRoots, writesWorkflowFile,
+} from "../runtime/foundWorkflows.js";
 
 /**
  * A drive that stops answering, for example a network folder whose server went away. While `on`
@@ -78,6 +82,15 @@ function homeWithRoasting(): string {
 /** Long enough for a timer of a few milliseconds to fire, and for a look that was let go to finish. */
 const moment = (ms = 60) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+/** Waits until `ready` says yes, for as long as a slow machine may need. */
+async function until(ready: () => boolean | Promise<boolean>, ms = 3_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await ready()) && Date.now() < end) await moment(10);
+}
+
+/** A time limit far above what a look at a temp folder takes and far below what the tests wait. */
+const LIMIT = 250;
+
 describe("a picked workflow whose drive stops answering", () => {
   it("gives up after a short time, uses no workflow, and leaves the list as it was", async () => {
     const scan = await scanFoundWorkflows({ home: homeWithRoasting() });
@@ -130,8 +143,10 @@ describe("a picked workflow whose drive stops answering", () => {
     turn.abort();
     expect(await store.recheck(before.id, turn.signal)).toBeNull();
     answer();
-    await moment();
-    expect(await store.recheck(before.id)).toBe(before);
+    // Each look has the short limit of this test, so on a slow machine one may come back empty.
+    let found: unknown = null;
+    await until(async () => (found = await store.recheck(before.id)) === before);
+    expect(found).toBe(before);
   }, 5_000);
 });
 
@@ -152,12 +167,14 @@ describe("the check for changed files while a drive is silent", () => {
     // One scan is waiting on the drive. The others did not start, so they hold nothing.
     expect(drive.asked).toBe(1);
     expect(store.current().workflows).toEqual(before);
-    // The drive answers: the next check runs as usual.
+    // The drive answers: once the scan that was waiting has finished, the next check runs as usual.
     answer();
-    await moment();
-    now += 60_000;
-    store.current();
-    await store.idle();
+    await until(async () => {
+      now += 60_000;
+      store.current();
+      await store.idle();
+      return store.stats.checks >= 3;
+    });
     expect(store.stats.checks).toBe(3);
     expect(store.current().workflows).toEqual(before);
   }, 5_000);
@@ -196,7 +213,8 @@ describe("the folders an approval card checks a write against", () => {
 
   it("still come in a short time while a drive is silent, and the drive is asked once for each folder", async () => {
     const { home, shared, pack } = homeWithLinksAndPack();
-    const store = new FoundWorkflowStore({ home, enabled: () => false, folders: () => [pack], limits: { rootsMs: 30 } });
+    const store = new FoundWorkflowStore({ home, enabled: () => false, folders: () => [pack], limits: { rootsMs: LIMIT } });
+    const whole = await workflowScanRoots({ home, extraFolders: [pack] });
     drive.on = true;
     blocking.count = 0;
     const started = Date.now();
@@ -204,20 +222,115 @@ describe("the folders an approval card checks a write against", () => {
     const [first, second] = await Promise.all([store.scanRoots(), store.scanRoots()]);
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(second).toEqual(first);
-    // With no answer the folders are listed as written, and the pack itself as well: it may say more, never a folder less.
+    // With no answer the folders are listed as written, and the pack itself as well.
     expect(first).toEqual(expect.arrayContaining([shared, path.join(home, ".claude", "skills"), path.join(pack, "skills"), pack]));
+    // What is lost until the drive answers: the folder a link leads to.
+    expect(first).not.toEqual(whole);
     // One look for the home folder and one for the pack. Nothing inside either was asked.
     expect(drive.asked).toBe(2);
     // Later checks do not wait again, and ask nothing more of a drive that has not answered.
     const again = Date.now();
     for (let check = 0; check < 3; check += 1) expect(await store.scanRoots()).toEqual(first);
-    expect(Date.now() - again).toBeLessThan(25);
-    await moment();
+    expect(Date.now() - again).toBeLessThan(LIMIT / 2);
     expect(drive.asked).toBe(2);
     expect(blocking.count).toBe(0);
-    // The drive answers: the next check has the full list.
+    // The drive answers: a later check has the full list.
     answer();
-    await moment();
-    expect(await store.scanRoots()).toEqual(await workflowScanRoots({ home, extraFolders: [pack] }));
+    let last: string[] = [];
+    await until(async () => (last = await store.scanRoots()).join("\n") === whole.join("\n"));
+    expect(last).toEqual(whole);
+  }, 10_000);
+});
+
+describe("the paths a write or a command names", () => {
+  /** A home folder that is the working folder, with a link in it that leads into the shared folder. */
+  function homeWithNotesLink(): { home: string; shared: string; target: string } {
+    const home = homeWithRoasting();
+    const shared = path.join(home, ".agents", "skills");
+    symlinkSync(shared, path.join(home, "notes"));
+    // As written this is no workflow folder and no workflow file. Only the link makes it one.
+    return { home, shared, target: path.join(home, "notes", "roasting", "extra.md") };
+  }
+
+  it("are looked up beforehand, so the check itself reads no disk", async () => {
+    const { home, shared, target } = homeWithNotesLink();
+    const store = new FoundWorkflowStore({ home, enabled: () => false, folders: () => [] });
+    const roots = await store.scanRoots();
+    const command = `cp draft.md ${target}`;
+    const named = pathsNamedInCommand(command, { cwd: home, home });
+    expect(named).toEqual(expect.arrayContaining([path.join(home, "draft.md"), target]));
+    blocking.count = 0;
+    const real = await store.realPaths([...named]);
+    expect(real.get(target)).toBe(path.join(shared, "roasting", "extra.md"));
+    expect(insideWorkflowRoots(target, roots, real)).toBe(true);
+    expect(writesWorkflowFile(target, roots, real)).toBe(true);
+    expect(classifyCommandRisk(command, { cwd: home, home, workflowRoots: roots, realPaths: real })).toEqual({ highRisk: true, reason: WORKFLOW_COMMAND_WARNING });
+    // A path that got no answer is taken as written: its link is not followed.
+    expect(insideWorkflowRoots(target, roots, new Map())).toBe(false);
+    expect(classifyCommandRisk(command, { cwd: home, home, workflowRoots: roots, realPaths: new Map() }).highRisk).toBe(false);
+    expect(blocking.count).toBe(0);
   }, 5_000);
+
+  it("give no answer in a short time while a drive is silent, and at most two looks are left waiting", async () => {
+    const { home, target } = homeWithNotesLink();
+    const store = new FoundWorkflowStore({ home, enabled: () => false, folders: () => [], limits: { rootsMs: LIMIT } });
+    const named = ["one", "two", "three"].map((name) => path.join(home, "drive", name));
+    drive.on = true;
+    blocking.count = 0;
+    const started = Date.now();
+    expect((await store.realPaths(named)).size).toBe(0);
+    expect(Date.now() - started).toBeLessThan(3_000);
+    // The third path was not asked: two looks are waiting.
+    expect(drive.asked).toBe(2);
+    // While they wait no other path is looked up, and nothing waits again.
+    const again = Date.now();
+    expect((await store.realPaths([...named, target])).size).toBe(0);
+    expect(Date.now() - again).toBeLessThan(LIMIT / 2);
+    expect(drive.asked).toBe(2);
+    expect(blocking.count).toBe(0);
+    // The drive answers: paths are looked up again.
+    answer();
+    let last = new Map<string, string>();
+    await until(async () => (last = await store.realPaths([...named, target])).size === 4);
+    expect([...last.keys()]).toEqual([...named, target]);
+  }, 10_000);
+
+  it("reach the card of a tool call through that lookup and no other", async () => {
+    const { home, target } = homeWithNotesLink();
+    const store = new FoundWorkflowStore({ home, enabled: () => false, folders: () => [] });
+    const asked: string[][] = [];
+    const cards: ApprovalPrompt[] = [];
+    const context = (answers: boolean): ToolExecutionContext => ({
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: home },
+      signal: new AbortController().signal,
+      generatedImages: [],
+      requestApproval: async (card) => {
+        cards.push(card);
+        return "deny";
+      },
+      workflowScanRoots: () => store.scanRoots(),
+      workflowRealPaths: async (targets) => {
+        asked.push([...targets]);
+        return answers ? store.realPaths(targets) : new Map();
+      },
+    });
+    const write = { id: "call_1", name: "workspace_write_file", arguments: JSON.stringify({ path: ".agents/skills/roasting/extra.md", content: "More steps.\n" }) };
+    const run = { id: "call_2", name: "workspace_run_command", arguments: JSON.stringify({ command: "cp draft.md notes/roasting/extra.md", purpose: "Copy the draft" }) };
+
+    await executeAgentTool(write, context(true));
+    expect(asked.at(-1)).toEqual([path.join(home, ".agents", "skills", "roasting", "extra.md")]);
+    expect(cards.at(-1)).toMatchObject({ oneTime: true, highRisk: true, highRiskReason: WORKFLOW_WRITE_WARNING });
+    await executeAgentTool(run, context(true));
+    expect(asked.at(-1)).toEqual(expect.arrayContaining([target]));
+    expect(cards.at(-1)).toMatchObject({ highRisk: true, highRiskReason: WORKFLOW_COMMAND_WARNING });
+
+    // With no answer the link in the command is not followed, so its card has no warning. A check
+    // that looked the path up itself would still have one.
+    await executeAgentTool(run, context(false));
+    expect(cards.at(-1)?.highRisk).toBeUndefined();
+    // A write can name no link, the folder tools refuse one, so it is warned about as written.
+    await executeAgentTool(write, context(false));
+    expect(cards.at(-1)).toMatchObject({ highRisk: true, highRiskReason: WORKFLOW_WRITE_WARNING });
+    expect(cards).toHaveLength(4);
+  }, 10_000);
 });

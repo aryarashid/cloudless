@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync,
-  writeFileSync,
+  chmodSync, lchmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync,
+  utimesSync, writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +16,14 @@ import {
   type FoundWorkflow, type FoundWorkflowScan,
 } from "../runtime/foundWorkflows.js";
 import { isPromptInjectionMemory, removeInvisibleCharacters, screenWorkflowText } from "../runtime/memoryGuard.js";
+
+/**
+ * Linux gives every link the mode `rwxrwxrwx`, which says nothing about who may write the file it
+ * leads to. A Mac gives a link a mode of its own, so there the test sets the one Linux shows.
+ */
+function asLinuxShowsALink(link: string): void {
+  if (process.platform === "darwin") lchmodSync(link, 0o777);
+}
 
 /** A stand-in secret, built at run time so no scanner reads this file as holding one. */
 const FAKE_KEY = `sk-${"proj"}-${"Ab3dEf6hIj9kLmN0pQrStUvWxYz".repeat(2)}`;
@@ -571,6 +579,7 @@ describe("finding workflow files in the home folder", () => {
     writeFileSync(linked, workflowText("linked-note", "Another note that is not a workflow.", marker));
     mkdirSync(shared(home, "linked-file"), { recursive: true });
     symlinkSync(linked, shared(home, "linked-file", "SKILL.md"));
+    asLinuxShowsALink(shared(home, "linked-file", "SKILL.md"));
     mkdirSync(shared(home, "second-name"), { recursive: true });
     linkSync(note, shared(home, "second-name", "SKILL.md"));
     const expected: Record<string, string> = {
@@ -1182,6 +1191,7 @@ describe("checking one picked file again", () => {
     writeFileSync(note, workflowText("private-note", "A note that is not a workflow."));
     rmSync(other);
     symlinkSync(note, other);
+    asLinuxShowsALink(other);
     expect((await recheckFoundWorkflow(scan, db)).workflow).toMatchObject({ id: db, status: "set_aside", reason: "unreadable", body: "" });
   });
 
@@ -1354,6 +1364,28 @@ describe("keeping found workflows in memory", () => {
     expect(await first.fresh()).toMatchObject({ workflows: [], complete: false });
     slow = false;
     expect(names(await first.fresh())).toEqual(["db", "renovate", "roasting"]);
+  });
+
+  it("reads the rest on the next check, wherever a first check ran out of time", async () => {
+    const { home } = tempHome();
+    put(shared(home, "roasting"), ROASTING);
+    put(shared(home, "db"), DB);
+    put(shared(home, "renovate"), RENOVATE);
+    const partWay: number[] = [];
+    // The time runs out at the nth look at the clock: first while folders are listed, later while files are read.
+    for (let n = 1; n <= 40; n += 1) {
+      let looks = 0;
+      let steady = false;
+      const store = new FoundWorkflowStore({
+        home, enabled: () => true, folders: () => [], now: () => (steady ? 5_000_000 : (looks += 1) > n ? 2_000_000 : 1_000),
+      });
+      const first = (await store.fresh()).workflows.length;
+      if (first > 0 && first < 3) partWay.push(first);
+      steady = true;
+      expect(names(await store.fresh()), `out of time at look ${n}`).toEqual(["db", "renovate", "roasting"]);
+    }
+    // Some of those first checks had found every file and read only one or two of them.
+    expect(partWay).toEqual(expect.arrayContaining([1, 2]));
   });
 
   it("scans nothing while found workflows are off, and forgets what it had", async () => {
