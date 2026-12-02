@@ -864,6 +864,7 @@ pre code {
 
 .pair p {
   max-width: var(--measure);
+  color: var(--ink-2);
 }
 
 .split--notes {
@@ -1051,7 +1052,7 @@ pre code {
 .tiers thead th {
   padding-block: 0 16px;
   border-top: 0;
-  vertical-align: bottom;
+  vertical-align: top;
 }
 
 .tiers tbody tr:first-child > * {
@@ -1312,6 +1313,7 @@ pre code {
 }
 
 .table--catalog {
+  max-width: 60rem;
   margin-top: 4px;
   font-size: 0.875rem;
   line-height: 1.45;
@@ -1327,7 +1329,7 @@ pre code {
 }
 
 .table--catalog th:first-child {
-  width: 50%;
+  width: 36%;
 }
 
 /* On phones each model's role sits under its name, in place of the Role column. */
@@ -1843,6 +1845,14 @@ pre code {
 }
 
 /* One column. Tables become stacked rows. */
+/* The memory column is too narrow here to hold "and up" beside its number, so it always sits under it. */
+@media (min-width: 901px) and (max-width: 1150px) {
+  .tiers .mem-up {
+    display: block;
+    margin: 2px 0 0;
+  }
+}
+
 @media (max-width: 900px) {
   .nav,
   .js .theme-slot {
@@ -1898,10 +1908,6 @@ pre code {
 
   .rung h3 {
     line-height: 1.1;
-  }
-
-  .ladder-note {
-    margin-top: 0;
   }
 
   /* The cards come first, as every other stage does on a narrow page. */
@@ -2154,8 +2160,14 @@ pre code {
   }
 
   /* The command card stands clear of the floor with all four corners, and one edge only. */
-  .stage--cards {
+  .stage--cards,
+  .stage--strip {
     padding-bottom: 24px;
+  }
+
+  /* The narrow page picture ends just under its last card, so only a thin strip of it fades. */
+  #pages .stage {
+    --fade: 12px;
   }
 
   .stage--cards .panel {
