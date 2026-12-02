@@ -1,5 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect x="1" y="1" width="30" height="30" rx="7" fill="#16181C" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
-  <circle cx="16" cy="12" r="4.6" fill="#E0A03E"/>
-  <line x1="7" y1="22.5" x2="25" y2="22.5" stroke="#F5F6F8" stroke-width="2.6" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" fill="none">
+  <defs><linearGradient id="sky" x1="0" y1="1" x2="0" y2="22.5" gradientUnits="userSpaceOnUse"><stop offset="0.45" stop-color="#101736"/><stop offset="1" stop-color="#F2A65A"/></linearGradient>
+    <linearGradient id="ground" x1="0" y1="22.5" x2="0" y2="31" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0E1014"/><stop offset="1" stop-color="#15171C"/></linearGradient>
+    <radialGradient id="sun" cx="0.42" cy="0.38" r="0.65"><stop offset="0" stop-color="#F2CA7A"/><stop offset="1" stop-color="#E0A03E"/></radialGradient>
+    <radialGradient id="halo"><stop offset="0.4" stop-color="#F2CA7A" stop-opacity="0.22"/><stop offset="1" stop-color="#F2CA7A" stop-opacity="0"/></radialGradient>
+    <clipPath id="tile"><rect x="1" y="1" width="30" height="30" rx="7"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="1" y="1" width="30" height="30" fill="url(#ground)"/>
+    <rect x="1" y="1" width="30" height="21.5" fill="url(#sky)"/>
+  </g>
+  <rect x="1.5" y="1.5" width="29" height="29" rx="6.5" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <circle cx="16" cy="12" r="4.6" fill="#F2CA7A"/>
+  <line x1="7" y1="22.5" x2="25" y2="22.5" stroke="#F4F6F8" stroke-width="2.6" stroke-linecap="round"/>
 </svg>
