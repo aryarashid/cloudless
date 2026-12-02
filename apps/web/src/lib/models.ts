@@ -26,7 +26,9 @@ export function modelLabel(model: ModelState): string {
   return model.definition.shortName || model.definition.displayName;
 }
 
+/** The line under a model's label. A model shown by its role gets the role's line, so the two always agree. */
 export function modelTagline(model: ModelState): string {
+  if (model.recommended) return ROLE_BLURB[modelRole(model)];
   return model.definition.tagline || ROLE_BLURB[modelRole(model)];
 }
 
