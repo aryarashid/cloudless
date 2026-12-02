@@ -1113,7 +1113,48 @@ export const WORKFLOW_FOLDER_REFUSALS = Object.freeze({
   missing: "Choose a folder that exists on this computer.",
   outsideHome: "Choose a folder inside your home folder.",
   openToEveryone: "Choose a folder that only you can change.",
+  noAnswer: "That folder is not answering. Try again in a moment.",
 });
+
+/** The first look at a picked folder: the real home folder and what the folder would add. */
+interface PickedFolderLook {
+  home: string | null;
+  resolved: AddedFolder | null;
+}
+
+/** Looks at picked folders that a drive has not answered yet, by home folder and folder. */
+const waitingFolderLooks = new Map<string, Promise<PickedFolderLook | null>>();
+/** How many such looks may wait at once. Each one holds a file thread until its drive answers. */
+const MAX_WAITING_FOLDER_LOOKS = 2;
+
+/**
+ * Looks at a picked folder within `ms`. Null when the time is up first, as with a folder on a
+ * network drive that stopped answering. Node cannot cancel such a call, so a folder has at most
+ * one look waiting: asked again, the same look is waited on. With `MAX_WAITING_FOLDER_LOOKS`
+ * folders waiting, another folder gets null without a call.
+ */
+async function lookAtPickedFolder(folder: string, homeOption: string, ms: number): Promise<PickedFolderLook | null> {
+  const key = `${homeOption}\n${folder}`;
+  let look = waitingFolderLooks.get(key);
+  if (!look) {
+    if (waitingFolderLooks.size >= MAX_WAITING_FOLDER_LOOKS) return null;
+    look = (async (): Promise<PickedFolderLook | null> => {
+      const home = await realFolder(homeOption);
+      return { home, resolved: home ? await resolveAddedFolder(folder, home) : null };
+    })().catch(() => null).finally(() => waitingFolderLooks.delete(key));
+    waitingFolderLooks.set(key, look);
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), Math.max(0, ms));
+    timer.unref();
+  });
+  try {
+    return await Promise.race([look, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * The answer for a folder the person picked. `ok`: store `path` (the real path) in
@@ -1128,7 +1169,8 @@ export type WorkflowFolderCheck =
  * Checks a folder the person picked or typed, before it is stored. The home folder gives
  * "Cloudless already looks there", and so does a folder whose workflows are all found already. A
  * folder outside the home folder, above it, the disk root or one that everyone can write to is
- * refused. A folder with no workflows gives "No workflows found in that folder". Otherwise the
+ * refused, and so is one that does not answer within the scan's time limit. A folder with no
+ * workflows gives "No workflows found in that folder". Otherwise the
  * answer holds the real path to store and how many workflows the folder adds. `alongside` is the
  * folders already added, in order: what they give is found already.
  */
@@ -1137,9 +1179,13 @@ export async function checkWorkflowFolder(
 ): Promise<WorkflowFolderCheck> {
   const refuse = (message: string): WorkflowFolderCheck => ({ ok: false, refused: true, message });
   const noRow = (message: string): WorkflowFolderCheck => ({ ok: false, refused: false, message });
-  const home = await realFolder(options.home ?? os.homedir());
-  if (!home) return refuse(WORKFLOW_FOLDER_REFUSALS.missing);
-  const resolved = await resolveAddedFolder(folder, home);
+  if (typeof folder !== "string" || !path.isAbsolute(folder)) return refuse(WORKFLOW_FOLDER_REFUSALS.missing);
+  // The scan below has its own time limit. This first look gets the same one.
+  const scanMs = options.limits?.scanMs ?? FOUND_WORKFLOW_LIMITS.scanMs;
+  const look = await lookAtPickedFolder(folder, options.home ?? os.homedir(), scanMs);
+  if (!look) return refuse(WORKFLOW_FOLDER_REFUSALS.noAnswer);
+  const { home, resolved } = look;
+  if (!home || !resolved) return refuse(WORKFLOW_FOLDER_REFUSALS.missing);
   if (resolved.kind !== "roots") {
     if (resolved.kind === "home") return noRow(FOUND_WORKFLOW_MESSAGES.alreadyLooksThere);
     if (resolved.kind === "outside") return refuse(WORKFLOW_FOLDER_REFUSALS.outsideHome);

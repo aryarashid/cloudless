@@ -4,8 +4,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { classifyCommandRisk, executeAgentTool, pathsNamedInCommand, type ApprovalPrompt, type ToolExecutionContext } from "../runtime/agentTools.js";
 import {
-  FoundWorkflowStore, insideWorkflowRoots, recheckFoundWorkflow, scanFoundWorkflows, WORKFLOW_COMMAND_WARNING, WORKFLOW_WRITE_WARNING,
-  workflowScanRoots, writesWorkflowFile,
+  checkWorkflowFolder, FoundWorkflowStore, insideWorkflowRoots, recheckFoundWorkflow, scanFoundWorkflows, WORKFLOW_COMMAND_WARNING,
+  WORKFLOW_FOLDER_REFUSALS, WORKFLOW_WRITE_WARNING, workflowScanRoots, writesWorkflowFile,
 } from "../runtime/foundWorkflows.js";
 
 /**
@@ -332,5 +332,36 @@ describe("the paths a write or a command names", () => {
     await executeAgentTool(write, context(false));
     expect(cards.at(-1)).toMatchObject({ highRisk: true, highRiskReason: WORKFLOW_WRITE_WARNING });
     expect(cards).toHaveLength(4);
+  }, 10_000);
+});
+
+describe("a folder the person adds while its drive is silent", () => {
+  it("is refused in a short time with a line of its own, and the drive is asked once for it", async () => {
+    const home = homeWithRoasting();
+    const folder = path.join(home, "my-steps");
+    mkdirSync(path.join(folder, "plating"), { recursive: true });
+    writeFileSync(path.join(folder, "plating", "SKILL.md"), ROASTING.replaceAll("roasting", "plating").replaceAll("Roasting", "Plating"));
+    const noAnswer = { ok: false, refused: true, message: WORKFLOW_FOLDER_REFUSALS.noAnswer };
+
+    drive.on = true;
+    const started = Date.now();
+    expect(await checkWorkflowFolder(folder, { home, limits: { scanMs: 30 } })).toEqual(noAnswer);
+    expect(Date.now() - started).toBeLessThan(2_000);
+    const asked = drive.asked;
+    // Asked again, the same look is waited on. No second call is left with the drive.
+    expect(await checkWorkflowFolder(folder, { home, limits: { scanMs: 30 } })).toEqual(noAnswer);
+    expect(await new FoundWorkflowStore({ home, enabled: () => true, folders: () => [], limits: { scanMs: 30 } }).checkFolder(folder)).toEqual(noAnswer);
+    expect(drive.asked).toBe(asked);
+
+    // Two folders may be left waiting. A third is refused without asking the drive at all.
+    expect(await checkWorkflowFolder(path.join(home, "other-steps"), { home, limits: { scanMs: 30 } })).toEqual(noAnswer);
+    const two = drive.asked;
+    expect(await checkWorkflowFolder(path.join(home, "third-steps"), { home, limits: { scanMs: 30 } })).toEqual(noAnswer);
+    expect(drive.asked).toBe(two);
+
+    answer();
+    await moment();
+    expect(await checkWorkflowFolder(folder, { home })).toEqual({ ok: true, path: folder, count: 1 });
+    expect(noAnswer.message).toBe("That folder is not answering. Try again in a moment.");
   }, 10_000);
 });
