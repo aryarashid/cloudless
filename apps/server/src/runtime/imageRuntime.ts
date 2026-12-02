@@ -86,10 +86,24 @@ const IMAGE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 /* Catalog                                                                  */
 /* ------------------------------------------------------------------------ */
 
+/**
+ * Both picture models come under the Stability AI Community License (the `LICENSE.md` in each
+ * repository at the pinned revision, checked 2026-12-02). It asks for a copy of the agreement,
+ * a notice file and a visible "Powered by Stability AI"; `THIRD_PARTY_NOTICES.md` and
+ * `licenses/` carry the first two and the app shows the third.
+ */
+const STABILITY_COMMUNITY_LICENSE = (repo: string, revision: string) =>
+  Object.freeze({
+    name: "Stability AI Community License",
+    url: `https://huggingface.co/${repo}/blob/${revision}/LICENSE.md`,
+    notice: "Powered by Stability AI",
+  });
+
 /** Single-file public checkpoints (UNet + VAE + text encoders in one file). Sizes verified live. */
 export const IMAGE_MODEL_CATALOG: readonly ImageModelDefinition[] = Object.freeze([
   Object.freeze({
     id: "sd-turbo",
+    license: STABILITY_COMMUNITY_LICENSE("stabilityai/sd-turbo", "b261bac6fd2cf515557d5d0707481eafa0485ec2"),
     displayName: "Swift Studio",
     shortName: "Swift",
     tagline: "Fast local illustrations & concepts",
@@ -108,6 +122,7 @@ export const IMAGE_MODEL_CATALOG: readonly ImageModelDefinition[] = Object.freez
   }),
   Object.freeze({
     id: "sdxl-turbo",
+    license: STABILITY_COMMUNITY_LICENSE("stabilityai/sdxl-turbo", "71153311d3dbb46851df1931d3ca6e939de83304"),
     displayName: "Clear Studio",
     shortName: "Clear",
     tagline: "Crisp, detailed local images in seconds",

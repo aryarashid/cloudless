@@ -19,6 +19,11 @@ extraResources:
     to: server.mjs
   - from: ../web/dist
     to: web
+  # Model and engine licences travel with the app, not only with the repository.
+  - from: ../../THIRD_PARTY_NOTICES.md
+    to: THIRD_PARTY_NOTICES.md
+  - from: ../../licenses
+    to: licenses
 mac:
   icon: resources/icon.icns
   artifactName: Cloudless-${version}-mac-${arch}.${ext}

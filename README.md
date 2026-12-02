@@ -89,3 +89,7 @@ pnpm dist:mac                                 # Build an Apple Silicon .dmg
 ## Attribution and license
 
 MIT License. Built on a distilled open-source [pingdotgg/t3code](https://github.com/pingdotgg/t3code) foundation (original license preserved in [LICENSE.t3code](LICENSE.t3code)).
+
+Models keep their publishers' licences. Most are Apache 2.0 or MIT. The two picture models come under the Stability AI Community License, which has a revenue limit for commercial use. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists every model and engine with its licence, and the app shows each model's licence in Settings.
+
+Powered by Stability AI.

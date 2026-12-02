@@ -5,6 +5,7 @@ import type {
   AppSettings,
   EnginePreference,
   ImageModelState,
+  ModelLicense,
   ModelState,
   SetupStatus,
   StorageCleanupResult,
@@ -63,7 +64,9 @@ import {
   downloadFraction,
   isInProgress,
   isInstalled,
+  licenseNotices,
   modelLabel,
+  modelLicense,
   modelRole,
   modelSizeLabel,
   modelTagline,
@@ -110,6 +113,23 @@ const TABS: readonly { id: SettingsTab; label: string; icon: LucideIcon }[] = [
 
 // ───────────────────────────────── Models tab ─────────────────────────────────
 
+/** A model's licence as a link to where its publisher states it. Nothing when the model has none. */
+function LicenseLink({ definition }: { definition: { license?: ModelLicense } }) {
+  const license = modelLicense(definition);
+  if (!license) return null;
+  return (
+    <a
+      className="rounded-xs underline decoration-foreground/20 underline-offset-2 hover:decoration-foreground/60 focus-visible:outline-2 focus-visible:outline-ring"
+      href={license.url}
+      rel="noreferrer noopener"
+      target="_blank"
+      title={`Licence: ${license.name}`}
+    >
+      {license.name}
+    </a>
+  );
+}
+
 function ModelRow({
   model,
   memoryGB,
@@ -150,6 +170,7 @@ function ModelRow({
       <span className="inline-flex flex-wrap items-center gap-x-2.5">
         <span className="font-mono tabular-nums">{size}</span>
         {statusText && <span>{statusText}</span>}
+        <LicenseLink definition={definition} />
       </span>
     );
 
@@ -235,6 +256,51 @@ function ModelRow({
   );
 }
 
+/** The models that make pictures, with the licence each comes under and any line that licence asks for. */
+function PictureModels({ imageModels }: { imageModels: ImageModelState[] }) {
+  const notices = licenseNotices(imageModels.map((model) => model.definition));
+  return (
+    <section>
+      <SectionHeading
+        description="Ask for a picture in any chat and Cloudless makes it on this computer. The model downloads the first time."
+        title="Pictures"
+      />
+      <Card>
+        <ul className="divide-y">
+          {imageModels.map((model) => (
+            <li className="flex items-center gap-3 px-3.5 py-3 narrow:gap-2.5" key={model.definition.id}>
+              <span
+                className={cn(
+                  "flex size-8 shrink-0 items-center justify-center rounded-full",
+                  model.status === "installed"
+                    ? "bg-highlight-soft text-highlight-foreground"
+                    : "bg-foreground/5 text-muted-foreground",
+                )}
+              >
+                <ImageIcon aria-hidden="true" className="size-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="font-medium text-foreground text-sm">{model.definition.displayName}</p>
+                <p className="truncate text-muted-foreground text-xs leading-4.5">{model.definition.tagline}</p>
+                <p className="mt-0.5 inline-flex flex-wrap items-center gap-x-2.5 text-secondary-label text-xs tabular-nums">
+                  <span className="font-mono">{formatBytes(model.totalBytes || model.definition.sizeBytes)}</span>
+                  {model.status === "installed" && <span>On this computer</span>}
+                  <LicenseLink definition={model.definition} />
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </Card>
+      {notices.map((notice) => (
+        <p className="mt-2 text-muted-foreground text-xs" key={notice}>
+          {notice}
+        </p>
+      ))}
+    </section>
+  );
+}
+
 /** Shown while models download in the background, or while that is on hold. */
 function BackgroundDownloads({
   paused,
@@ -310,6 +376,7 @@ export function speedSummary(acceleration: AccelerationInfo | null | undefined):
 export function ModelsTab({
   setup,
   models,
+  imageModels,
   acceleration,
   onDownload,
   onCancel,
@@ -322,6 +389,7 @@ export function ModelsTab({
 }: {
   setup: SetupStatus;
   models: ModelState[];
+  imageModels: ImageModelState[];
   acceleration: AccelerationInfo | null;
   onDownload: (modelId: string) => void;
   onCancel: (modelId: string) => void;
@@ -396,6 +464,8 @@ export function ModelsTab({
           </Card>
         </section>
       )}
+
+      {imageModels.length > 0 && <PictureModels imageModels={imageModels} />}
 
       <section>
         <SectionHeading title="Setup and storage" />
@@ -1574,6 +1644,7 @@ export function SettingsModal({
                   <Tabs.Panel className="outline-none" value="models">
                     <ModelsTab
                       acceleration={acceleration}
+                      imageModels={imageModels}
                       models={models}
                       onCancel={onCancelDownload}
                       onDelete={onDeleteModel}
