@@ -720,22 +720,16 @@ pre code {
   display: none;
 }
 
-/* Below about 1,120 px a full window would shrink its text too far, so the window shows a 920 px crop instead. */
-@media (min-width: 721px) {
+/* Below 1,000 px a full window would shrink its text too far. The window then leaves out the app's sidebar,
+   which ends 18.67% of the way across each still, and shows everything to the right of it. The cut falls on
+   the sidebar's own edge, so no word is cut in half. */
+@media (min-width: 721px) and (max-width: 999px) {
   .window .still--hero,
   .window .still--page,
   .window .still--project {
-    width: max(100%, 920px);
+    width: calc(100% / 0.8133);
     max-width: none;
-  }
-
-  .window .still--hero {
-    margin-left: calc((100% - max(100%, 920px)) / 2);
-  }
-
-  .window .still--page,
-  .window .still--project {
-    margin-left: calc(100% - max(100%, 920px));
+    margin-left: calc(100% / 0.8133 * -0.1867);
   }
 }
 
