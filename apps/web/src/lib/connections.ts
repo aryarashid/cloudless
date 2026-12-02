@@ -26,6 +26,7 @@ export const CONNECTION_WORDS = {
     "A connection lets the assistant reach an app or a service. The first time a chat needs one, Cloudless asks you.",
   switchLabel: "Use connections found on this computer",
   noneFound: "None found on this computer.",
+  noneUsable: "None that Cloudless can use yet.",
   off: "Off. Cloudless is not looking for connections from other apps.",
   looking: "Looking…",
   needsWeb: "Connections are off while web access is off, because a connection can reach the internet.",
@@ -36,7 +37,8 @@ export const CONNECTION_WORDS = {
   // On the card that asks.
   cardProgram: "Cloudless does not control what this program does. It may use the internet.",
   cardKept: "If you allow it, Cloudless will not ask again for this connection.",
-  cardEachTime: "This chat holds files or pages from outside, so Cloudless asks each time here.",
+  // A chat is asked each time after it has read outside content or earlier chats. The line fits both.
+  cardEachTime: "This chat has read outside content or earlier chats, so Cloudless asks each time here.",
   cardNote: "This runs a program on your computer.",
 } as const;
 
@@ -148,6 +150,8 @@ export function connectionsStatusLine(found: ConnectionsResponse, on = found.ena
   if (!found.enabled) return CONNECTION_WORDS.looking;
   const usable = found.connections.filter((row) => row.state !== "unsupported");
   if (found.connections.length === 0) return CONNECTION_WORDS.noneFound;
+  // Only ones that run somewhere else were found. They are listed below, and none can be used.
+  if (usable.length === 0) return CONNECTION_WORDS.noneUsable;
   const allowed = usable.filter((row) => row.state === "allowed").length;
   const count = `${usable.length.toLocaleString("en-US")} found`;
   return allowed > 0 ? `${count}, ${allowed.toLocaleString("en-US")} allowed.` : `${count}.`;

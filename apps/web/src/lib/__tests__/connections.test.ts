@@ -156,6 +156,8 @@ it("says in one line how things stand", () => {
   expect(connectionsStatusLine(listOf(cast))).toBe("3 found, 1 allowed.");
   expect(connectionsStatusLine(listOf([cast[0]!]))).toBe("1 found.");
   expect(connectionsStatusLine(listOf([]))).toBe(CONNECTION_WORDS.noneFound);
+  // Only ones that run somewhere else: it does not say "0 found".
+  expect(connectionsStatusLine(listOf([cast[3]!]))).toBe("None that Cloudless can use yet.");
   expect(connectionsStatusLine(listOf(cast, { enabled: false }))).toBe(CONNECTION_WORDS.off);
   // Web access off is said with its reason, in one sentence.
   expect(connectionsStatusLine(listOf(cast, { webAccess: false }))).toBe(
@@ -289,7 +291,7 @@ it("says a yes is not kept in a chat that holds outside content, and shows what 
   const text = words(html);
   expect(text).toContain('Let "notes" run add_note?');
   expect(text).toContain("Set up by Cursor and Claude. It runs node on this computer.");
-  expect(text).toContain("This chat holds files or pages from outside, so Cloudless asks each time here.");
+  expect(text).toContain("This chat has read outside content or earlier chats, so Cloudless asks each time here.");
   expect(text).not.toContain("will not ask again");
   expect(text).toContain('It would send: {"text":"milk"}');
   expect(html).toContain("<pre");
