@@ -1809,8 +1809,8 @@ describe("web search, tool parsing, and prompt routing polish", () => {
     ]);
 
     const liteHtml = `
-      <tr><td><a class="result-link" href="https://duckduckgo.com/y.js?ad=1">Ad</a></td></tr>
-      <tr><td><a class="result-link" href="https://example.org/models">Local Models Guide</a></td></tr>
+      <tr><td><a rel="nofollow" href="https://duckduckgo.com/y.js?ad=1" class="result-link">Ad</a></td></tr>
+      <tr><td><a rel="nofollow" href="https://example.org/models" class="result-link">Local Models Guide</a></td></tr>
       <tr><td class="result-snippet">Updated December 2026 comparison.</td></tr>
     `;
     const lite = parseDuckDuckGoLiteResults(liteHtml, 5);
@@ -1853,6 +1853,15 @@ describe("web search, tool parsing, and prompt routing polish", () => {
     expect(xmlCalls.toolCalls).toHaveLength(1);
     expect(xmlCalls.toolCalls[0]?.name).toBe("web_search");
     expect(JSON.parse(xmlCalls.toolCalls[0]!.arguments)).toEqual({ query: "best local coding models 2026", maxResults: 5 });
+
+    // Schema-declared string parameters (e.g. JSON/boolean file contents) stay strings in XML tool calls.
+    const writeXml = `<tool_call><function=workspace_write_file><parameter=path>config.json</parameter><parameter=content>{"enabled":true}</parameter></function></tool_call>`;
+    const writeCalls = extractInlineToolCalls(writeXml);
+    expect(writeCalls.toolCalls).toHaveLength(1);
+    expect(JSON.parse(writeCalls.toolCalls[0]!.arguments)).toEqual({
+      path: "config.json",
+      content: '{"enabled":true}',
+    });
 
     const fenced = "<tool_call>\n```json\n{\"name\": \"web_search\", \"parameters\": {\"query\": \"gemma 4,}\",}}\n```\n</tool_call>";
     const fencedCalls = extractInlineToolCalls(fenced);

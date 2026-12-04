@@ -116,6 +116,7 @@ function parseXmlInlineToolCall(raw: string): { name: string; arguments: string 
   if (!fnMatch?.[1]) return null;
   const name = fnMatch[1].trim();
   const body = fnMatch[2] ?? "";
+  const schema = toolSchema(name);
   const args: Record<string, unknown> = {};
   const paramRe = /<parameter\s*=\s*([A-Za-z0-9_.-]+)\s*>([\s\S]*?)<\/parameter>/gi;
   let param: RegExpExecArray | null;
@@ -123,10 +124,14 @@ function parseXmlInlineToolCall(raw: string): { name: string; arguments: string 
     const key = param[1]!.trim();
     const rawVal = param[2]!.trim();
     if (!key) continue;
-    if (rawVal === "true") args[key] = true;
-    else if (rawVal === "false") args[key] = false;
-    else if (/^-?\d+(?:\.\d+)?$/.test(rawVal)) args[key] = Number(rawVal);
-    else if ((rawVal.startsWith("{") && rawVal.endsWith("}")) || (rawVal.startsWith("[") && rawVal.endsWith("]"))) {
+    const expected = schema?.properties[key]?.type;
+    if (expected === "string") {
+      args[key] = rawVal;
+    } else if (expected === "boolean" || (!schema && key === "readOnly")) {
+      args[key] = rawVal === "true" ? true : rawVal === "false" ? false : rawVal;
+    } else if (expected === "integer" || expected === "number") {
+      args[key] = /^-?\d+(?:\.\d+)?$/.test(rawVal) ? Number(rawVal) : rawVal;
+    } else if (expected === "array" || expected === "object" || (!schema && key === "tasks")) {
       try {
         args[key] = JSON.parse(rawVal);
       } catch {
@@ -1276,13 +1281,18 @@ export function parseDuckDuckGoResults(html: string, maxResults = 6): WebSearchR
 export function parseDuckDuckGoLiteResults(html: string, maxResults = 6): WebSearchResultItem[] {
   const results: WebSearchResultItem[] = [];
   const cap = Math.min(Math.max(1, maxResults), 10);
-  const linkRe = /<a\b[^>]*class=['"][^'"]*result-link[^'"]*['"][^>]*href=['"]([^'"]+)['"][^>]*>([\s\S]*?)<\/a>/gi;
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
   const snippetRe = /<td\b[^>]*class=['"][^'"]*result-snippet[^'"]*['"][^>]*>([\s\S]*?)<\/td>/gi;
 
   const links: Array<{ url: string; title: string; index: number }> = [];
   let match: RegExpExecArray | null;
-  while ((match = linkRe.exec(html)) !== null) {
-    const href = unwrapDuckDuckGoHref(match[1]!, "https://lite.duckduckgo.com");
+  while ((match = anchorRe.exec(html)) !== null) {
+    const attrs = match[1] ?? "";
+    if (!/\bclass\s*=\s*(?:"[^"]*\bresult-link\b[^"]*"|'[^']*\bresult-link\b[^']*')/i.test(attrs)) continue;
+    const hrefMatch = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+    const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? "";
+    if (!rawHref) continue;
+    const href = unwrapDuckDuckGoHref(rawHref, "https://lite.duckduckgo.com");
     if (!/^https?:\/\//i.test(href) || isDuckDuckGoHost(href)) continue;
     const title = decodeHtmlEntities(match[2]!.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
     if (!title) continue;

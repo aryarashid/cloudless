@@ -533,7 +533,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
             downloadUrl: existing.definition.downloadUrl,
             sha256: existing.definition.sha256,
             sizeBytes: existing.definition.sizeBytes,
-            ...(existing.visionReady && existing.definition.mmproj
+            ...((existing.visionReady || this.mmprojDownloads.has(definition.id)) && existing.definition.mmproj
               ? { mmproj: existing.definition.mmproj }
               : {}),
           };
