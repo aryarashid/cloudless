@@ -1,0 +1,485 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { HardwareProfile, ModelDefinition, ModelState } from "@cloudless/shared";
+import type { CloudlessPaths, ILlamaRuntime, ISetupOrchestrator } from "../engineTypes.js";
+import { classifyHardwareTier, parseNvidiaSmiOutput } from "../hardware/profiler.js";
+import {
+  BUNDLED_CATALOG_UPDATED_AT,
+  getActiveCatalog,
+  getMlxRepoForModel,
+  getModelDefinition,
+  isMlxUnloadable,
+  MLX_UNLOADABLE_MODEL_IDS,
+  MODEL_CATALOG,
+  resetCatalogOverlay,
+} from "../models/catalog.js";
+import {
+  buildBundledCatalogManifest,
+  CatalogSyncService,
+  parseCatalogManifest,
+} from "../models/catalogSync.js";
+import { ModelManager } from "../models/manager.js";
+import {
+  isModelCompatibleWithEngine,
+  rankCatalogForHardware,
+  rankModelForHardware,
+  selectRecommendedModels,
+} from "../models/ranker.js";
+import { createApiServer } from "../routes/api.js";
+import { PINNED_LLAMA_BUILD, PINNED_LLAMA_TAG } from "../runtime/llamaRuntime.js";
+import { routePrompt } from "../runtime/promptRouter.js";
+import { CloudlessDatabase } from "../storage/database.js";
+import { EventEmitter } from "node:events";
+
+const GiB = 1024 ** 3;
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
+
+function makeHardware(overrides: Partial<HardwareProfile> & { totalMemoryGB: number }): HardwareProfile {
+  const isAppleSilicon = overrides.isAppleSilicon ?? true;
+  const gpuAcceleration = overrides.gpuAcceleration ?? (isAppleSilicon ? "metal" : "cpu");
+  const freeDiskGB = overrides.freeDiskGB ?? 250;
+  return {
+    platform: isAppleSilicon ? "darwin" : "linux",
+    arch: isAppleSilicon ? "arm64" : "x64",
+    cpuModel: isAppleSilicon ? "Apple M4 Max" : "AMD Ryzen 9",
+    cpuCores: 12,
+    totalMemoryBytes: overrides.totalMemoryGB * GiB,
+    availableMemoryGB: Math.round(overrides.totalMemoryGB * 0.75),
+    freeDiskBytes: freeDiskGB * GiB,
+    freeDiskGB,
+    gpuAcceleration,
+    gpuName: isAppleSilicon ? "Apple M4 Max" : "Integrated",
+    gpuMemoryGB: isAppleSilicon ? Math.max(2, Math.round(overrides.totalMemoryGB * 0.75)) : undefined,
+    isAppleSilicon,
+    ...classifyHardwareTier(overrides.totalMemoryGB, gpuAcceleration),
+    summary: "Test machine",
+    ...overrides,
+  };
+}
+
+function makeFakeModel(id: string, overrides: Partial<ModelDefinition> = {}): ModelDefinition {
+  const hfRepo = `unsloth/${id}-GGUF`;
+  const hfRevision = "0123456789abcdef0123456789abcdef01234567";
+  const hfFile = `${id}-Q4_K_M.gguf`;
+  return {
+    id,
+    displayName: `Test ${id}`,
+    shortName: `Test ${id}`,
+    family: "Qwen",
+    parameterLabel: "14B",
+    quantization: "Q4_K_M",
+    role: "smart",
+    roleLabel: "Smart",
+    tagline: "Fast local helper for everyday questions",
+    description: "Test model description.",
+    sizeBytes: 8_000_000_000,
+    minRamGB: 14,
+    recommendedRamGB: 16,
+    contextLength: 32_768,
+    supportsReasoning: true,
+    hfRepo,
+    hfRevision,
+    hfFile,
+    downloadUrl: `https://huggingface.co/${hfRepo}/resolve/${hfRevision}/${hfFile}`,
+    sha256: "a".repeat(64),
+    license: { name: "Apache 2.0", url: "https://huggingface.co/Qwen/Qwen4-35B-A3B" },
+    ranking: { quality: 99, coding: 99, reasoning: 99, activeParamsB: 3, releasedAt: "2026-12-10", defaultEligible: true },
+    ...overrides,
+  };
+}
+
+const tempDirs: string[] = [];
+afterEach(async () => {
+  resetCatalogOverlay();
+  for (const dir of tempDirs.splice(0)) {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+describe("Qwen 4 and expanded catalog", () => {
+  it("pins llama.cpp at or above b12969 for Qwen 4 support", () => {
+    expect(PINNED_LLAMA_BUILD).toBeGreaterThanOrEqual(12969);
+    expect(PINNED_LLAMA_TAG).toBe(`b${PINNED_LLAMA_BUILD}`);
+  });
+
+  it("includes Qwen 4 with verified GGUF, vision projector, and pinned MLX entry gated until mlx-lm updates", () => {
+    const qwen4 = getModelDefinition("qwen4-35b-a3b");
+    expect(qwen4).toBeDefined();
+    expect(qwen4!.family).toBe("Qwen");
+    expect(qwen4!.hfRepo).toBe("ggml-org/Qwen4-35B-A3B-GGUF");
+    expect(qwen4!.hfRevision).toMatch(/^[a-f0-9]{40}$/);
+    expect(qwen4!.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(qwen4!.mmproj).toBeDefined();
+    expect(qwen4!.mmproj!.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(qwen4!.ranking?.minLlamaBuild).toBe(12969);
+    expect(getMlxRepoForModel("qwen4-35b-a3b")).toBe("mlx-community/Qwen4-35B-A3B-4bit");
+    expect(MLX_UNLOADABLE_MODEL_IDS.has("qwen4-35b-a3b")).toBe(true);
+    expect(isMlxUnloadable("qwen4-35b-a3b")).toBe(true);
+  });
+
+  it("keeps apps/site/catalog.json strictly in sync with the bundled catalog manifest", async () => {
+    const raw = await readFile(path.join(REPO_ROOT, "apps/site/catalog.json"), "utf8");
+    const parsedJson = JSON.parse(raw);
+    expect(parsedJson).toEqual(buildBundledCatalogManifest());
+    const validated = parseCatalogManifest(parsedJson, PINNED_LLAMA_BUILD);
+    expect(validated).not.toBeNull();
+    expect(validated!.models).toHaveLength(MODEL_CATALOG.length);
+  });
+});
+
+describe("GPU VRAM detection and machine-aware ranking", () => {
+  it("parses nvidia-smi output and selects the largest GPU VRAM", () => {
+    expect(parseNvidiaSmiOutput("NVIDIA GeForce RTX 4060, 8188\nNVIDIA RTX 4090, 24564\n")).toEqual({
+      name: "NVIDIA RTX 4090",
+      memoryGB: 24,
+    });
+    expect(parseNvidiaSmiOutput("NVIDIA RTX 3060, [N/A]\n")).toEqual({
+      name: "NVIDIA RTX 3060",
+    });
+    expect(parseNvidiaSmiOutput("")).toBeNull();
+  });
+
+  it("ranks Qwen 4 as top Smart pick on 64 GB and 128 GB Macs, and steps down cleanly on smaller machines", () => {
+    const mac64 = makeHardware({ totalMemoryGB: 64, freeDiskGB: 300 });
+    const mac128 = makeHardware({ totalMemoryGB: 128, freeDiskGB: 500 });
+    const mac48 = makeHardware({ totalMemoryGB: 48, freeDiskGB: 300 });
+    const mac24 = makeHardware({ totalMemoryGB: 24, freeDiskGB: 200 });
+    const mac16 = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+
+    expect(selectRecommendedModels(MODEL_CATALOG, mac64).map((p) => p.model.id)).toEqual([
+      "qwen3.5-2b",
+      "gemma4-26b-a4b",
+      "qwen4-35b-a3b",
+    ]);
+    expect(selectRecommendedModels(MODEL_CATALOG, mac128).map((p) => p.model.id)).toEqual([
+      "qwen3.5-2b",
+      "gemma4-26b-a4b",
+      "qwen4-35b-a3b",
+    ]);
+    expect(selectRecommendedModels(MODEL_CATALOG, mac48).map((p) => p.model.id)).toEqual([
+      "qwen3.5-2b",
+      "gemma4-26b-a4b",
+      "inkling-2-mini",
+    ]);
+    expect(selectRecommendedModels(MODEL_CATALOG, mac24).map((p) => p.model.id)).toEqual([
+      "qwen3.5-2b",
+      "gemma4-e4b",
+      "gpt-oss-20b",
+    ]);
+    expect(selectRecommendedModels(MODEL_CATALOG, mac16).map((p) => p.model.id)).toEqual([
+      "qwen3.5-2b",
+      "gemma4-e4b",
+      "qwen3.5-9b",
+    ]);
+  });
+
+  it("accounts for discrete GPU VRAM so an 8 GB VRAM PC prefers models that stay in VRAM", () => {
+    const pc8gb = makeHardware({
+      totalMemoryGB: 32,
+      isAppleSilicon: false,
+      gpuAcceleration: "cuda",
+      gpuName: "NVIDIA GeForce RTX 4060",
+      gpuMemoryGB: 8,
+    });
+    const ranks = rankCatalogForHardware(MODEL_CATALOG, pc8gb);
+    const qwen9b = ranks.find((r) => r.model.id === "qwen3.5-9b")!.rank;
+    const gemma31b = ranks.find((r) => r.model.id === "gemma4-31b")!.rank;
+    expect(qwen9b.fit).not.toBe("too_large");
+    expect(qwen9b.score).toBeGreaterThan(gemma31b.score);
+  });
+
+  it("excludes models requiring a newer llama.cpp build than the installed engine", () => {
+    const qwen4 = getModelDefinition("qwen4-35b-a3b")!;
+    expect(isModelCompatibleWithEngine(qwen4, 12852)).toBe(false);
+    expect(isModelCompatibleWithEngine(qwen4, 12969)).toBe(true);
+    expect(isModelCompatibleWithEngine(qwen4, PINNED_LLAMA_BUILD)).toBe(true);
+
+    const mac64 = makeHardware({ totalMemoryGB: 64, freeDiskGB: 300 });
+    const oldEnginePicks = selectRecommendedModels(MODEL_CATALOG, mac64, undefined, 0, {
+      currentLlamaBuild: 12852,
+    });
+    expect(oldEnginePicks.map((p) => p.model.id)).not.toContain("qwen4-35b-a3b");
+    expect(rankModelForHardware(qwen4, mac64, { currentLlamaBuild: 12852 }).fit).toBe("too_large");
+  });
+
+  it("prefers higher-capability models in Auto prompt routing when multiple Smart models are installed", () => {
+    const asInstalled = (id: string): ModelState => {
+      const definition = getModelDefinition(id)!;
+      return {
+        definition,
+        recommended: false,
+        recommendedRole: null,
+        status: "installed",
+        downloadedBytes: definition.sizeBytes,
+        totalBytes: definition.sizeBytes,
+        progress: 1,
+        speedBytesPerSec: 0,
+        etaSeconds: null,
+        error: null,
+        isActive: false,
+        isLoading: false,
+        localPath: `/models/${definition.hfFile}`,
+      };
+    };
+    const routed = routePrompt({
+      content: "Prove that there are infinitely many prime numbers and analyze the tradeoffs of sieve methods",
+      hasAttachments: false,
+      hasWorkspace: false,
+      selectedModelId: "auto",
+      installedModels: [asInstalled("qwen3.5-35b-a3b"), asInstalled("qwen4-35b-a3b")],
+    });
+    expect(routed.resolvedModelId).toBe("qwen4-35b-a3b");
+  });
+});
+
+describe("dynamic catalog validation and sync", () => {
+  it("rejects untrusted URLs, unpinned revisions, bad hashes, repack license links, and path traversal", () => {
+    const good = makeFakeModel("verified-test-14b");
+    const baseManifest = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-10",
+      models: [good],
+      mlx: {},
+    };
+    expect(parseCatalogManifest(baseManifest, PINNED_LLAMA_BUILD)?.models).toHaveLength(1);
+
+    const badCases: Partial<ModelDefinition>[] = [
+      { downloadUrl: "https://evil.example.com/model.gguf" },
+      { hfRevision: "main" },
+      { sha256: "not-a-sha256" },
+      { hfFile: "../escape.gguf" },
+      { license: { name: "Apache 2.0", url: "https://huggingface.co/unsloth/foo" } },
+      { ranking: { quality: 95, activeParamsB: 3, minLlamaBuild: PINNED_LLAMA_BUILD + 500 } },
+    ];
+    for (const patch of badCases) {
+      const result = parseCatalogManifest(
+        { ...baseManifest, models: [{ ...good, ...patch }] },
+        PINNED_LLAMA_BUILD,
+      );
+      expect(result, JSON.stringify(patch)).toBeNull();
+    }
+  });
+
+  it("syncs new verified models remotely, respects ETag 304, reloads from cache offline, and updates ModelManager", async () => {
+    const dir = await makeTempDir("cloudless-cat-sync-");
+    const remoteModel = makeFakeModel("future-qwen5-14b");
+    const remoteManifest = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-15",
+      models: [remoteModel],
+      mlx: {},
+    };
+
+    let fetchCount = 0;
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCount += 1;
+      const headers = new Headers(init?.headers);
+      if (headers.get("if-none-match") === '"v2"') {
+        return new Response(null, { status: 304 });
+      }
+      return new Response(JSON.stringify(remoteManifest), {
+        status: 200,
+        headers: { "Content-Type": "application/json", ETag: '"v2"' },
+      });
+    }) as unknown as typeof fetch;
+
+    const service = new CatalogSyncService({
+      dataDir: dir,
+      manifestUrl: "https://aryarashid.github.io/cloudless/catalog.json",
+      fetchImpl: fetchMock,
+      isNetworkAllowed: () => true,
+    });
+
+    const first = await service.refresh();
+    expect(first.changed).toBe(true);
+    expect(first.addedIds).toEqual(["future-qwen5-14b"]);
+    expect(first.status.source).toBe("remote");
+    expect(first.status.addedCount).toBe(1);
+    expect(getActiveCatalog().some((m) => m.id === "future-qwen5-14b")).toBe(true);
+
+    // Second refresh sends If-None-Match and handles 304 without rewriting
+    const second = await service.refresh();
+    expect(second.changed).toBe(false);
+    expect(fetchCount).toBe(2);
+
+    // Refreshing with HTTP 200 and identical manifest (no ETag) is idempotent
+    const same200Service = new CatalogSyncService({
+      dataDir: dir,
+      manifestUrl: "https://aryarashid.github.io/cloudless/catalog.json",
+      fetchImpl: vi.fn(async () =>
+        new Response(JSON.stringify(remoteManifest), { status: 200, headers: { "Content-Type": "application/json" } }),
+      ) as unknown as typeof fetch,
+      isNetworkAllowed: () => true,
+    });
+    const third = await same200Service.refresh();
+    expect(third.changed).toBe(false);
+    expect(third.addedIds).toEqual([]);
+
+    // Wire ModelManager and confirm syncCatalog exposes & ranks the dynamic model
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    const hw = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+    const manager = new ModelManager(paths, hw);
+    await manager.initialize();
+    await manager.syncCatalog();
+    const state = manager.getModel("future-qwen5-14b");
+    expect(state).toBeDefined();
+    expect(state!.rank).toBeDefined();
+    expect(state!.rank!.score).toBeGreaterThan(70);
+
+    // Simulate process restart in strict offline mode: cache loads cleanly with zero fetches
+    resetCatalogOverlay();
+    expect(getActiveCatalog().some((m) => m.id === "future-qwen5-14b")).toBe(false);
+    const offlineFetch = vi.fn() as unknown as typeof fetch;
+    const offlineService = new CatalogSyncService({
+      dataDir: dir,
+      manifestUrl: "https://aryarashid.github.io/cloudless/catalog.json",
+      fetchImpl: offlineFetch,
+      isNetworkAllowed: () => false,
+    });
+    const booted = await offlineService.initialize();
+    expect(booted.source).toBe("cached");
+    expect(booted.addedCount).toBe(1);
+    expect(getActiveCatalog().some((m) => m.id === "future-qwen5-14b")).toBe(true);
+
+    // Explicit refresh while offline makes zero network calls
+    const offlineRefresh = await offlineService.refresh();
+    expect(offlineRefresh.changed).toBe(false);
+    expect(offlineFetch).not.toHaveBeenCalled();
+  });
+
+  it("serves GET /api/models/catalog/status and POST /api/models/catalog/refresh and respects offline mode", async () => {
+    const dir = await makeTempDir("cloudless-cat-api-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    const hw = makeHardware({ totalMemoryGB: 32, freeDiskGB: 200 });
+    const db = new CloudlessDatabase(paths.dbPath);
+    const modelManager = new ModelManager(paths, hw);
+    await modelManager.initialize();
+
+    const remoteModel = makeFakeModel("api-synced-model");
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          updatedAt: "2026-12-20",
+          models: [remoteModel],
+          mlx: {},
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    ) as unknown as typeof fetch;
+
+    const catalogSync = new CatalogSyncService({
+      dataDir: dir,
+      manifestUrl: "https://aryarashid.github.io/cloudless/catalog.json",
+      fetchImpl: fetchMock,
+      isNetworkAllowed: () => db.getSettings().webAccessEnabled !== false,
+    });
+    const fakeRuntime = Object.assign(new EventEmitter(), {
+      detectRuntime: async () => ({ path: null, source: "none" as const }),
+      ensureRuntime: async () => "",
+      getRuntimeInfo: () => ({ ready: true, source: "bundled" as const, path: "/bin/llama", progress: 1 }),
+      getActiveModelId: () => null,
+      getLoadingModelId: () => null,
+      ensureModelLoaded: async () => undefined,
+      streamChatCompletion: async () => { throw new Error("unused"); },
+      generateQuickTitle: async () => null,
+      stop: async () => undefined,
+    }) as unknown as ILlamaRuntime;
+    const fakeSetup = Object.assign(new EventEmitter(), {
+      getStatus: () => ({
+        phase: "ready" as const,
+        readyForChat: true,
+        runtimeReady: true,
+        runtimeSource: "bundled" as const,
+        runtimeProgress: 1,
+        headline: "Ready",
+        detail: "",
+        hardware: hw,
+        recommendedModelIds: modelManager.getRecommendedModels().map((m) => m.definition.id),
+        activeModelId: null,
+        loadingModelId: null,
+        error: null,
+      }),
+      startAutoSetup: async () => undefined,
+      refresh: async () => fakeSetup.getStatus(),
+    }) as unknown as ISetupOrchestrator;
+
+    const server = createApiServer({
+      db,
+      hardware: hw,
+      modelManager,
+      runtime: fakeRuntime,
+      setup: fakeSetup,
+      paths,
+      catalogSync,
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address() as { port: number };
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const statusBefore = await (await fetch(`${base}/api/models/catalog/status`)).json();
+      expect(statusBefore.source).toBe("bundled");
+      expect(statusBefore.updatedAt).toBe(BUNDLED_CATALOG_UPDATED_AT);
+
+      // Turn web access off -> refresh refuses without touching network
+      db.updateSettings({ webAccessEnabled: false });
+      const offlineRes = await (
+        await fetch(`${base}/api/models/catalog/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        })
+      ).json();
+      expect(offlineRes.changed).toBe(false);
+      expect(offlineRes.status.error).toMatch(/Web access is turned off/i);
+      expect(fetchMock).not.toHaveBeenCalled();
+
+      // Turn web access back on -> refresh fetches, merges, and returns updated models with rank
+      db.updateSettings({ webAccessEnabled: true });
+      const onlineRes = await (
+        await fetch(`${base}/api/models/catalog/refresh`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: "{}",
+        })
+      ).json();
+      expect(onlineRes.changed).toBe(true);
+      expect(onlineRes.addedIds).toEqual(["api-synced-model"]);
+      const added = onlineRes.models.find((m: ModelState) => m.definition.id === "api-synced-model");
+      expect(added).toBeDefined();
+      expect(added.rank).toBeDefined();
+    } finally {
+      await server.closeAll();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      db.close();
+    }
+  });
+});

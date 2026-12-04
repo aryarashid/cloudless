@@ -124,7 +124,7 @@ data class InferenceChunk(
 )
 
 /**
- * Manages the bundled pinned llama.cpp b12852 arm64 llama-server binary unpacked by Android
+ * Manages the bundled pinned llama.cpp b12973 arm64 llama-server binary unpacked by Android
  * into nativeLibraryDir as libllama_server.so.
  *
  * Security & lifecycle guarantees:

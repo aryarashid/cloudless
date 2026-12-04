@@ -1,6 +1,8 @@
 import type {
   AccelerationInfo,
   AppSettings,
+  CatalogRefreshResult,
+  CatalogStatus,
   Conversation,
   EnginePreference,
   ImageModelState,
@@ -49,6 +51,7 @@ export function useCloudless() {
   const [imageModels, setImageModels] = useState<ImageModelState[]>([]);
   const [storage, setStorage] = useState<StorageSummary | null>(null);
   const [acceleration, setAcceleration] = useState<AccelerationInfo | null>(null);
+  const [catalog, setCatalog] = useState<CatalogStatus | null>(null);
   const [search, setSearch] = useState("");
   const storageRevision = useRef(0);
   // Live engine events win over HTTP snapshots that were already on their way when they arrived.
@@ -130,6 +133,9 @@ export function useCloudless() {
             ++accelerationRevision.current;
             setAcceleration(event.acceleration);
           }
+          break;
+        case "catalog_update":
+          if (event.catalog) setCatalog(event.catalog);
           break;
         default:
           break;
@@ -359,6 +365,18 @@ export function useCloudless() {
     }
   }, []);
 
+  const refreshCatalog = useCallback(async (): Promise<CatalogRefreshResult | null> => {
+    try {
+      const result = await api.refreshCatalog();
+      if (result?.status) setCatalog(result.status);
+      if (Array.isArray(result?.models)) setModels(result.models);
+      return result ?? null;
+    } catch (error) {
+      showError(errorMessage(error, "Couldn't check for new models right now. Please try again."));
+      return null;
+    }
+  }, []);
+
   return {
     connection,
     setup,
@@ -368,6 +386,7 @@ export function useCloudless() {
     imageModels,
     storage,
     acceleration,
+    catalog,
     search,
     setSearch,
     findConversation,
@@ -389,6 +408,7 @@ export function useCloudless() {
     activateModel,
     setInferenceEngine,
     installMlx,
+    refreshCatalog,
   };
 }
 

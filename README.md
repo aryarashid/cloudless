@@ -16,7 +16,7 @@ A notebook never asked for your email address. Your AI should feel just as perso
 
 - **Every model runs on your machine.** Prompts, chats, local folder edits, and generated images run over a token-protected loopback server on your own processor. No account, telemetry, or remote API sits in the middle. Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, an attachment, or web results in it, Cloudless shows each query or address and asks first. Turn off **Web search & page reader** in **Settings -> This Computer** for strict offline use.
 - **Use the machine you already have.** Cloud inference depends on data centers drawing power and cooling water around the clock. Running locally puts the hardware on your desk to work.
-- **No model jargon.** On first launch, Cloudless inspects your chip, memory, GPU, and free disk space, then sets up three right-sized 2026 open-source models (**Fast**, **Balanced**, **Smart**) from the Qwen 3.5, Gemma 4, OpenAI gpt-oss, and Inkling 2 families. Settings -> Models offers 21 models in all, including coding, reasoning, and vision options. Chat opens as soon as Fast is ready while the rest finish quietly in the background.
+- **No model jargon.** On first launch, Cloudless inspects your chip, memory, GPU VRAM, and free disk space, then ranks and sets up three right-sized 2026 open-source models (**Fast**, **Balanced**, **Smart**) from the Qwen 4, Qwen 3.5, Gemma 4, OpenAI gpt-oss, and Inkling 2 families. Settings -> Models offers 34 verified models in all, including coding, reasoning, and vision options, and can safely check for newly verified releases when online. Chat opens as soon as Fast is ready while the rest finish quietly in the background.
 - **Works offline.** Once your models are downloaded, turn off Wi-Fi and keep working.
 
 ## What it does
@@ -66,11 +66,11 @@ pnpm dev:desktop    # Launch the Electron desktop app against dev servers
 ### Mobile apps
 
 ```bash
-# iOS (fetches SHA-256 verified llama.cpp b12852 XCFramework)
+# iOS (fetches SHA-256 verified llama.cpp b12973 XCFramework)
 sh apps/ios/scripts/fetch-llama-xcframework.sh
 open apps/ios/Cloudless.xcodeproj
 
-# Android (fetches SHA-256 verified llama.cpp b12852 arm64 runtime)
+# Android (fetches SHA-256 verified llama.cpp b12973 arm64 runtime)
 sh apps/android/scripts/fetch-llama-android.sh
 cd apps/android && ./gradlew testDebugUnitTest assembleDebug
 ```

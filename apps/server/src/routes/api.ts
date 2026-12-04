@@ -12,9 +12,11 @@ import {
   FOUND_WORKFLOW_SOURCE_LABELS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS, UNLIMITED_STORAGE_BUDGET_GB, USE_WORKFLOW_STEP, LOOK_AT_PICTURE_STEP,
 } from "@cloudless/shared";
 import { effectiveContextLength } from "../hardware/profiler.js";
+import { BUNDLED_CATALOG_UPDATED_AT } from "../models/catalog.js";
+import type { CatalogSyncService } from "../models/catalogSync.js";
 import { ModelBusyError } from "../models/manager.js";
 import type {
-  AccelerationInfo, AppSettings, AttachedWorkflow, BrowserPreviewSnapshot, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, ConnectionsResponse, ConnectionState, Conversation, ConversationActivity, GeneratedImage, HardwareProfile,
+  AccelerationInfo, AppSettings, AttachedWorkflow, BrowserPreviewSnapshot, CatalogRefreshResult, CatalogStatus, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, ConnectionsResponse, ConnectionState, Conversation, ConversationActivity, GeneratedImage, HardwareProfile,
   ClarifyOption, ClarifyQuestionRequest, FoundWorkflowReason, FoundWorkflowsResponse, ImageModelState, ModelRole, ModelState, ModelUse, PlanStep, RunRecord, RunStatus, SavedWorkflow, ServerEvent, SpeechStatus,
   StorageCleanupResult, StorageSummary, SurfaceState, ToolApprovalRequest, UseWorkflowStep, WorkspaceInfo,
 } from "@cloudless/shared";
@@ -113,6 +115,8 @@ interface ApiDeps {
   paths: CloudlessPaths;
   imageRuntime?: IImageRuntime;
   storageManager?: IStorageManager & { deleteLegacyModelFile?: (id: string) => Promise<boolean> };
+  /** Optional verified catalog auto-update service. */
+  catalogSync?: CatalogSyncService;
   webDistDir?: string;
   apiToken?: string;
   /** Optional interactive browser preview (desktop Chromium bridge or static fallback). */
@@ -749,7 +753,7 @@ function sameSurface(a: SurfaceState | null, b: SurfaceState): boolean {
 }
 
 export function createApiServer({
-  db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, apiToken, browserPreview, deviceBridge,
+  db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, catalogSync, apiToken, browserPreview, deviceBridge,
   speechRuntime, runtimeScheduler, foundWorkflows, connections: connectionStore, connectionManager,
 }: ApiDeps): Server & {
   closeAll: () => Promise<void>;
@@ -1437,6 +1441,23 @@ export function createApiServer({
   const onAcceleration = (acceleration: AccelerationInfo) => {
     broadcast({ type: "acceleration_update", acceleration });
   };
+  const onCatalog = (catalog: CatalogStatus) => {
+    broadcast({ type: "catalog_update", catalog });
+  };
+
+  function getCatalogStatus(): CatalogStatus {
+    return (
+      catalogSync?.getStatus() ?? {
+        source: "bundled",
+        updatedAt: BUNDLED_CATALOG_UPDATED_AT,
+        lastCheckedAt: null,
+        modelCount: modelManager.getModels().length,
+        addedCount: 0,
+        checking: false,
+        error: null,
+      }
+    );
+  }
 
   function publishStorageUsage(): void {
     if (storageManager && eventClients.size) {
@@ -1458,6 +1479,7 @@ export function createApiServer({
     imageRuntime?.off("image_models_update", onImageModels);
     storageManager?.off("storage_update", onStorage);
     runtime.off("acceleration_update", onAcceleration);
+    catalogSync?.off("catalog_update", onCatalog);
   }
 
   function eventStream(res: ServerResponse): void {
@@ -1472,6 +1494,7 @@ export function createApiServer({
       imageRuntime?.on("image_models_update", onImageModels);
       storageManager?.on("storage_update", onStorage);
       runtime.on("acceleration_update", onAcceleration);
+      catalogSync?.on("catalog_update", onCatalog);
       heartbeat = setInterval(() => broadcast({ type: "heartbeat", timestamp: Date.now() }), 25_000);
       heartbeat.unref();
     }
@@ -1487,6 +1510,7 @@ export function createApiServer({
     if (router.getAccelerationInfo) {
       sendSse(res, { type: "acceleration_update", acceleration: router.getAccelerationInfo() } satisfies ServerEvent);
     }
+    sendSse(res, { type: "catalog_update", catalog: getCatalogStatus() } satisfies ServerEvent);
     publishStorageUsage();
   }
 
@@ -3198,6 +3222,39 @@ export function createApiServer({
       return json(res, { ok: true });
     }
     if (route === "/api/models" && method === "GET") return json(res, modelManager.getModels());
+    if (route === "/api/models/catalog/status" && method === "GET") return json(res, getCatalogStatus());
+    if (route === "/api/models/catalog/refresh" && method === "POST") {
+      if (db.getSettings().webAccessEnabled === false) {
+        return json(res, {
+          status: { ...getCatalogStatus(), error: "Web access is turned off in Settings." },
+          models: modelManager.getModels(),
+          changed: false,
+          addedIds: [],
+          updatedIds: [],
+        } satisfies CatalogRefreshResult);
+      }
+      if (!catalogSync) {
+        return json(res, {
+          status: getCatalogStatus(),
+          models: modelManager.getModels(),
+          changed: false,
+          addedIds: [],
+          updatedIds: [],
+        } satisfies CatalogRefreshResult);
+      }
+      const outcome = await catalogSync.refresh();
+      if (outcome.changed) {
+        await modelManager.syncCatalog?.();
+        await setup.refresh();
+      }
+      return json(res, {
+        status: outcome.status,
+        models: modelManager.getModels(),
+        changed: outcome.changed,
+        addedIds: outcome.addedIds,
+        updatedIds: outcome.updatedIds,
+      } satisfies CatalogRefreshResult);
+    }
     const modelRoute = /^\/api\/models\/([^/]+)(?:\/(download|cancel|activate))?$/.exec(route);
     if (modelRoute?.[1]) {
       const id = modelRoute[1];

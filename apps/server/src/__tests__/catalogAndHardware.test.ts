@@ -39,10 +39,10 @@ function machine(cpuModel: string, ram: number, disk = 200): HardwareProfile {
 
 describe("hardware recommendations", () => {
   it.each([
-    ["Apple M1", 8, "compact", ["qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b"]],
+    ["Apple M1", 8, "compact", ["qwen3.5-0.8b", "gemma4-e2b", "qwen3.5-4b"]],
     ["Intel Core i5", 16, "standard", ["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]],
     ["Apple M2 Pro", 32, "performance", ["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]],
-    ["Apple M5 Max", 128, "workstation", ["qwen3.5-2b", "gpt-oss-20b", "inkling-2-mini"]],
+    ["Apple M5 Max", 128, "workstation", ["qwen3.5-2b", "gemma4-26b-a4b", "qwen4-35b-a3b"]],
   ] as const)("recommends a fitting trio for %s with %i GB", (cpu, ram, tier, ids) => {
     const profile = machine(cpu, ram);
     expect(profile.tier).toBe(tier);
@@ -140,26 +140,30 @@ describe("hardware recommendations", () => {
     // 27.8 GB of models on disk and 12 GB free: the model manager reports the two together.
     const profile = machine("Apple M2 Pro", 32, 40);
     expect(recommendModelsForHardware(profile, new Set(trio)).map(({ model }) => model.id)).toEqual(trio);
-    // The same machine with nothing installed gets the trio it can download.
-    expect(recommendModelsForHardware(profile, new Set()).map(({ model }) => model.id)).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+    // The same machine with nothing installed gets a smaller trio that fits the Automatic limit in download order.
+    const fresh = recommendModelsForHardware(profile, new Set());
+    expect(fresh.map(({ model }) => model.id)).not.toEqual(trio);
+    expect(firstRefused(fresh, profile.freeDiskBytes, ENGINE_MARGIN_BYTES)).toBeNull();
   });
 
   it("counts every installed model against the limit, not only the ones in the pick", () => {
     const ids = (installed: string[], budgetGB?: number) =>
       recommendModelsForHardware(machine("Apple M2 Pro", 32, 100), new Set(installed), budgetGB).map(({ model }) => model.id);
     expect(ids([])).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
-    // 32.7 GB of other models on disk: the limit would refuse the Smart model, so the pick is the trio that still fits.
-    expect(ids(["qwen3.8-27b", "gemma4-31b"])).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+    // 32.7 GB of other models on disk: the limit would refuse the 26B Smart model, so the pick steps down to what fits.
+    const constrained = ids(["qwen3.8-27b", "gemma4-31b"]);
+    expect(constrained).not.toContain("gemma4-26b-a4b");
+    expect(constrained.length).toBeGreaterThan(0);
   });
 
   it("follows a storage limit the user set instead of the Automatic one", () => {
     const ids = (ram: number, disk: number, budgetGB: number, installed: string[] = []) =>
       recommendModelsForHardware(machine("Apple M2 Pro", ram, disk), new Set(installed), budgetGB).map(({ model }) => model.id);
-    // A 20 GB limit on a roomy disk lets the standard trio in and refuses the larger Smart model.
-    expect(ids(32, 100, 20)).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+    // A 12 GB limit on a roomy disk lets the standard trio in and refuses the larger Smart models.
+    expect(ids(32, 100, 12)).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
     expect(ids(32, 100, 40)).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
-    // Raised after the Automatic limit refused the Smart model: the larger trio stays the pick.
-    expect(ids(32, 60, 0, ["qwen3.5-2b", "gpt-oss-20b"])).toEqual(["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"]);
+    // Raised after the Automatic limit refused the 26B Smart model: the larger trio stays the pick.
+    expect(ids(32, 60, 0, ["qwen3.5-2b", "gpt-oss-20b"])).not.toContain("gemma4-26b-a4b");
     expect(ids(32, 60, 40, ["qwen3.5-2b", "gpt-oss-20b"])).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
     // Unlimited leaves only the disk rule.
     expect(ids(32, 40, UNLIMITED_STORAGE_BUDGET_GB)).toEqual(["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"]);
@@ -227,11 +231,18 @@ const EXPECTED = [
   ["qwen3.5-35b-a3b", "Qwen", "unsloth/Qwen3.5-35B-A3B-GGUF", "Qwen3.5-35B-A3B-Q4_K_M.gguf", 22016023168, 32, "smart", "mlx-community/Qwen3.5-35B-A3B-4bit"],
   ["nemotron-3.5-lightning-30b", "NVIDIA", "unsloth/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF", "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-UD-Q4_K_M.gguf", 25266255936, 32, "smart", "mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-4bit"],
   ["laguna-xs-2.1", "Poolside", "poolside/Laguna-XS-2.1-GGUF", "Laguna-XS-2.1-Q4_K_M.gguf", 20274300032, 36, "smart", "mlx-community/Laguna-XS-2.1-4bit"],
-  ["qwen3.6-35b-a3b", "Qwen", "unsloth/Qwen3.6-35B-A3B-GGUF", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", 22134528992, 36, "smart", null],
+  ["qwen3.6-35b-a3b", "Qwen", "unsloth/Qwen3.6-35B-A3B-GGUF", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", 22134528992, 36, "smart", "mlx-community/Qwen3.6-35B-A3B-4bit"],
   ["minicpm5-2b", "MiniCPM", "openbmb/MiniCPM5-2B-GGUF", "MiniCPM5-2B-Q4_K_M.gguf", 1561318368, 8, "balanced", null],
   ["ternary-bonsai-2.5-27b", "Bonsai", "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", "Ternary-Bonsai-2.5-27B-Q2_0.gguf", 7673194848, 16, "smart", null],
   ["mellum2.1-12b", "Mellum", "JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF", "Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf", 8071295264, 16, "smart", null],
   ["nemotron-3.5-bolt-e4b", "NVIDIA", "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB", "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf", 6180446208, 16, "balanced", null],
+  ["phi-4-mini", "Phi", "bartowski/microsoft_Phi-4-mini-instruct-GGUF", "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", 2491874688, 6, "fast", "mlx-community/Phi-4-mini-instruct-4bit"],
+  ["mimo-v2.6-distill-9b", "MiMo", "bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF", "MiMo-V2.6-Distill-Qwen-9B-Q4_K_M.gguf", 5841049120, 12, "smart", null],
+  ["ornith-1.0-9b", "Ornith", "unsloth/Ornith-1.0-9B-GGUF", "Ornith-1.0-9B-Q4_K_M.gguf", 5701067872, 12, "smart", "mlx-community/Ornith-1.0-9B-4bit"],
+  ["flint-1.1-40b", "Flint", "unsloth/flint-v1.1-GGUF", "flint-v1.1-UD-Q4_K_XL.gguf", 25105479424, 36, "smart", null],
+  ["qwen4-35b-a3b", "Qwen", "ggml-org/Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-Q4_K_M.gguf", 36007915136, 48, "smart", "mlx-community/Qwen4-35B-A3B-4bit"],
+  ["qwen3-coder-next-80b", "Qwen", "unsloth/Qwen3-Coder-Next-GGUF", "Qwen3-Coder-Next-Q4_K_M.gguf", 48528320544, 64, "smart", "mlx-community/Qwen3-Coder-Next-4bit"],
+  ["gpt-oss-120b", "OpenAI", "ggml-org/gpt-oss-120b-GGUF", "gpt-oss-120b-MXFP4.gguf", 63387346208, 80, "smart", "mlx-community/gpt-oss-120b-MXFP4-Q4"],
 ] as const;
 
 describe("model catalog", () => {

@@ -105,12 +105,53 @@ export function recommendedModels(models: ModelState[], setup?: SetupStatus | nu
   return [...picked].sort(byRole);
 }
 
-/** Everything else in the library that this computer can run. */
+export type ModelFilter = "all" | "coding" | "reasoning" | "vision";
+
+/** True when this computer has enough memory to run the model comfortably or tightly. */
+export function fitsThisComputer(model: ModelState, memoryGB: number): boolean {
+  if (model.rank) return model.rank.fit !== "too_large";
+  return memoryGB <= 0 || model.definition.minRamGB <= memoryGB;
+}
+
+/** Plain-language fit note for a model on this computer. */
+export function modelFitLabel(model: ModelState, memoryGB: number): string | null {
+  if (model.rank) {
+    if (model.recommended && (model.rank.fit === "best" || model.rank.fit === "great" || model.rank.fit === "good")) {
+      return null;
+    }
+    return model.rank.fitLabel;
+  }
+  if (memoryGB > 0 && model.definition.minRamGB > memoryGB) return "Needs more memory";
+  if (memoryGB > 0 && model.definition.recommendedRamGB > memoryGB) return "May run slowly here";
+  return null;
+}
+
+export function matchesModelFilter(model: ModelState, filter: ModelFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "coding") return model.definition.specialty === "coding";
+  if (filter === "reasoning") {
+    return (
+      model.definition.specialty === "reasoning" ||
+      (model.definition.supportsReasoning && model.definition.role === "smart")
+    );
+  }
+  return Boolean(model.definition.mmproj);
+}
+
+/** Everything else in the library, ranked best-for-this-computer first when scores are available. */
 export function otherModels(models: ModelState[], setup?: SetupStatus | null): ModelState[] {
   const recommended = new Set(recommendedModels(models, setup).map((model) => model.definition.id));
   return models
     .filter((model) => !recommended.has(model.definition.id))
-    .sort((a, b) => byRole(a, b) || a.definition.sizeBytes - b.definition.sizeBytes);
+    .sort((a, b) => {
+      if (a.rank && b.rank) {
+        const aTooLarge = a.rank.fit === "too_large" ? 1 : 0;
+        const bTooLarge = b.rank.fit === "too_large" ? 1 : 0;
+        if (aTooLarge !== bTooLarge) return aTooLarge - bTooLarge;
+        if (a.rank.score !== b.rank.score) return b.rank.score - a.rank.score;
+      }
+      return byRole(a, b) || a.definition.sizeBytes - b.definition.sizeBytes;
+    });
 }
 
 /** What is sent as the model when the app should pick one for each message. */

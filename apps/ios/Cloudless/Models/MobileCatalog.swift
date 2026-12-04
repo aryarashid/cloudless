@@ -185,7 +185,7 @@ public struct DeviceHardwareInfo: Sendable {
         let label = "Simulator (Apple Metal on device)"
         #else
         let sim = false
-        let label = "llama.cpp b12852 (Apple Metal)"
+        let label = "llama.cpp b12973 (Apple Metal)"
         #endif
         return DeviceHardwareInfo(
             totalMemoryGB: gb,

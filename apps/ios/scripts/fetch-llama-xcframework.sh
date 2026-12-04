@@ -2,8 +2,8 @@
 # Downloads and SHA-256 verifies the pinned ggml-org/llama.cpp XCFramework for iOS.
 set -eu
 
-LLAMA_TAG="b12852"
-EXPECTED_SHA256="a9b09129f85daf2395161ec15fbebac8540d7a68b603ecb779c97bf199891973"
+LLAMA_TAG="b12973"
+EXPECTED_SHA256="227ba8a4615b0804f439103f8807853e2287ba9093bd0985ca6618a5f0e2ad4c"
 URL="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-xcframework.zip"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

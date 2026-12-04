@@ -241,7 +241,7 @@ fun SettingsSheet(
                     border = BorderStroke(1.dp, palette.hairline)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        StorageLine("Engine", if (state.localBinaryReady) "llama.cpp b12852 (arm64)" else "Bundled runtime unavailable")
+                        StorageLine("Engine", if (state.localBinaryReady) "llama.cpp b12973 (arm64)" else "Bundled runtime unavailable")
                         StorageLine("Memory", "${state.deviceRamGB} GB")
                         StorageLine("Privacy", "Local only, no telemetry")
                     }

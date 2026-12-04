@@ -2,6 +2,8 @@ import type {
   AccelerationInfo,
   AppSettings,
   BrowserPreviewSnapshot,
+  CatalogRefreshResult,
+  CatalogStatus,
   ChatAttachment,
   ChatStreamEvent,
   ConnectionsResponse,
@@ -278,6 +280,7 @@ const SERVER_EVENT_KEYS: Record<string, string> = {
   image_models_update: "models",
   storage_update: "summary",
   acceleration_update: "acceleration",
+  catalog_update: "catalog",
 };
 
 const CHAT_EVENT_KEYS: Record<string, string> = {
@@ -649,6 +652,8 @@ export const api = {
 
   // Models
   listModels: (signal?: AbortSignal) => request<ModelState[]>("/api/models", { signal }),
+  getCatalogStatus: (signal?: AbortSignal) => request<CatalogStatus>("/api/models/catalog/status", { signal }),
+  refreshCatalog: () => request<CatalogRefreshResult>("/api/models/catalog/refresh", { method: "POST", body: {} }),
   downloadModel: (modelId: string) =>
     request<ModelState>(`/api/models/${id(modelId)}/download`, { method: "POST", body: {} }),
   cancelModelDownload: (modelId: string) =>

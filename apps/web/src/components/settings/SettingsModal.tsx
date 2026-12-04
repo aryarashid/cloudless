@@ -3,6 +3,8 @@ import { formatBytes } from "@cloudless/shared";
 import type {
   AccelerationInfo,
   AppSettings,
+  CatalogRefreshResult,
+  CatalogStatus,
   EnginePreference,
   ImageModelState,
   ModelLicense,
@@ -64,9 +66,13 @@ import { useIsNarrow } from "~/lib/hooks";
 import {
   downloadDetail,
   downloadFraction,
+  fitsThisComputer,
   isInProgress,
   isInstalled,
   licenseNotices,
+  matchesModelFilter,
+  type ModelFilter,
+  modelFitLabel,
   modelLabel,
   modelLicense,
   modelRole,
@@ -153,7 +159,7 @@ function ModelRow({
   const busy = isInProgress(model);
   const role = modelRole(model);
   const fullName = definition.displayName || definition.shortName;
-  const tight = memoryGB > 0 && definition.recommendedRamGB > memoryGB;
+  const fitLabel = modelFitLabel(model, memoryGB);
 
   const size = modelSizeLabel(model);
   let statusText: ReactNode = null;
@@ -163,7 +169,7 @@ function ModelRow({
   } else if (model.status === "queued") statusText = "Up next";
   else if (model.status === "error") {
     statusText = <span className="text-destructive-foreground">The download didn't finish</span>;
-  } else if (tight) statusText = "May run slowly here";
+  } else if (fitLabel) statusText = fitLabel;
 
   const meta: ReactNode =
     model.status === "error" ? (
@@ -487,17 +493,40 @@ export function speedSummary(acceleration: AccelerationInfo | null | undefined):
   return acceleration.backend === "cpu" ? "Uses the processor only" : "Uses this computer's graphics to reply faster";
 }
 
+const MODEL_FILTERS: readonly { id: ModelFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "coding", label: "Coding" },
+  { id: "reasoning", label: "Reasoning" },
+  { id: "vision", label: "Vision" },
+];
+
+function formatCatalogDate(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return null;
+  try {
+    return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(
+      new Date(parsed),
+    );
+  } catch {
+    return iso.slice(0, 10);
+  }
+}
+
 export function ModelsTab({
   setup,
   models,
   imageModels,
   acceleration,
+  catalog = null,
+  webAccessEnabled = true,
   onDownload,
   onCancel,
   onDelete,
   onRerunSetup,
   onPauseDownloads,
   onResumeDownloads,
+  onRefreshCatalog,
   onOpenStorage,
   onOpenComputer,
   imageModelId = null,
@@ -513,21 +542,34 @@ export function ModelsTab({
   imageModelId?: string | null;
   onChooseImageModel?: (modelId: string | null) => Promise<boolean | void> | void;
   acceleration: AccelerationInfo | null;
+  catalog?: CatalogStatus | null;
+  webAccessEnabled?: boolean;
   onDownload: (modelId: string) => void;
   onCancel: (modelId: string) => void;
   onDelete: (modelId: string) => Promise<unknown> | void;
   onRerunSetup: () => Promise<void> | void;
   onPauseDownloads: () => Promise<void> | void;
   onResumeDownloads: () => Promise<void> | void;
+  onRefreshCatalog?: () => Promise<CatalogRefreshResult | null> | void;
   onOpenStorage: () => void;
   onOpenComputer: () => void;
 }) {
   const [pendingRemove, setPendingRemove] = useState<ModelState | null>(null);
   const [rerunning, setRerunning] = useState(false);
+  const [checkingCatalog, setCheckingCatalog] = useState(false);
+  const [filter, setFilter] = useState<ModelFilter>("all");
   const paused = Boolean(setup.backgroundDownloadsPaused);
   const trio = recommendedModels(models, setup);
   const library = otherModels(models, setup);
   const memoryGB = setup.hardware?.totalMemoryGB ?? 0;
+
+  const filteredLibrary = library.filter((model) => matchesModelFilter(model, filter));
+  const fittingLibrary = filteredLibrary.filter(
+    (model) => fitsThisComputer(model, memoryGB) || isInstalled(model) || isInProgress(model),
+  );
+  const largerLibrary = filteredLibrary.filter(
+    (model) => !fitsThisComputer(model, memoryGB) && !isInstalled(model) && !isInProgress(model),
+  );
 
   const modelBytes = models.reduce((sum, model) => {
     if (isInstalled(model)) return sum + (model.totalBytes || model.definition.sizeBytes);
@@ -543,6 +585,42 @@ export function ModelsTab({
       setRerunning(false);
     }
   };
+
+  const checkCatalog = async () => {
+    if (!onRefreshCatalog || checkingCatalog) return;
+    setCheckingCatalog(true);
+    try {
+      const result = await onRefreshCatalog();
+      if (!result) return;
+      if (result.status.error) {
+        showError(result.status.error);
+      } else if (result.addedIds.length > 0) {
+        const count = result.addedIds.length;
+        showToast(`Added ${count} new ${count === 1 ? "model" : "models"}`, {
+          detail: "Ranked for this computer and ready to download.",
+        });
+      } else if (result.updatedIds.length > 0) {
+        showToast("Model list updated");
+      } else {
+        showToast("Your model list is up to date");
+      }
+    } finally {
+      setCheckingCatalog(false);
+    }
+  };
+
+  const catalogCount = catalog?.modelCount || models.length;
+  const catalogDate = formatCatalogDate(catalog?.updatedAt);
+  const catalogDetail =
+    checkingCatalog || catalog?.checking
+      ? "Checking for newly verified models…"
+      : !webAccessEnabled
+        ? "Web access is off in This computer. Using the built-in list."
+        : catalog?.error
+          ? catalog.error
+          : catalogDate
+            ? `${catalogCount} models · Updated ${catalogDate}`
+            : `${catalogCount} models available`;
 
   const rowProps = { memoryGB, onCancel, onDownload, onRemove: setPendingRemove, paused };
 
@@ -574,16 +652,66 @@ export function ModelsTab({
       {library.length > 0 && (
         <section>
           <SectionHeading
-            description="Other models this computer can run. Download any you'd like to try."
+            description="Ranked best for this computer first. Download any you'd like to try."
             title="More models"
           />
+          {library.length > 4 && (
+            <div aria-label="Filter models" className="mb-2.5 flex flex-wrap items-center gap-1.5" role="group">
+              {MODEL_FILTERS.map((item) => {
+                const active = filter === item.id;
+                return (
+                  <button
+                    aria-pressed={active}
+                    className={cn(
+                      "rounded-full px-2.5 py-1 text-xs transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-ring",
+                      active
+                        ? "bg-foreground/10 font-medium text-foreground"
+                        : "bg-foreground/4 text-muted-foreground hover:bg-foreground/8 hover:text-foreground",
+                    )}
+                    key={item.id}
+                    onClick={() => setFilter(item.id)}
+                    type="button"
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <Card>
             <ul className="divide-y">
-              {library.map((model) => (
+              {fittingLibrary.map((model) => (
                 <ModelRow key={model.definition.id} model={model} {...rowProps} />
               ))}
+              {fittingLibrary.length === 0 && (
+                <li className="px-3.5 py-4 text-muted-foreground text-xs">
+                  No other models in this group fit this computer's memory.
+                </li>
+              )}
             </ul>
           </Card>
+          {largerLibrary.length > 0 && (
+            <Collapsible className="mt-2.5">
+              <CollapsibleTrigger className="group flex items-center gap-1.5 rounded-md py-1 text-muted-foreground text-xs transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  className="size-3.5 transition-transform duration-150 group-data-[panel-open]:rotate-90"
+                />
+                <span>
+                  Models that need more memory ({largerLibrary.length})
+                </span>
+              </CollapsibleTrigger>
+              <CollapsiblePanel className="mt-2">
+                <Card>
+                  <ul className="divide-y">
+                    {largerLibrary.map((model) => (
+                      <ModelRow key={model.definition.id} model={model} {...rowProps} />
+                    ))}
+                  </ul>
+                </Card>
+              </CollapsiblePanel>
+            </Collapsible>
+          )}
         </section>
       )}
 
@@ -606,6 +734,23 @@ export function ModelsTab({
               <Button onClick={onOpenComputer} size="sm" variant="ghost">
                 Details
                 <ChevronRightIcon />
+              </Button>
+            </div>
+          )}
+          {onRefreshCatalog && (
+            <div className="flex items-center gap-3 px-3.5 py-3 narrow:flex-wrap">
+              <div className="min-w-0 flex-1 narrow:basis-full">
+                <p className="text-foreground text-sm">Model list</p>
+                <p className="truncate text-muted-foreground text-xs">{catalogDetail}</p>
+              </div>
+              <Button
+                disabled={checkingCatalog || catalog?.checking || !webAccessEnabled}
+                onClick={() => void checkCatalog()}
+                size="sm"
+                variant="outline"
+              >
+                <RefreshCwIcon className={cn((checkingCatalog || catalog?.checking) && "animate-spin")} />
+                Check for new models
               </Button>
             </div>
           )}
@@ -1641,6 +1786,8 @@ export interface SettingsModalProps {
   storage: StorageSummary | null;
   /** Live acceleration / engine status from the server. */
   acceleration?: AccelerationInfo | null;
+  /** Live model catalog freshness status from the server. */
+  catalog?: CatalogStatus | null;
   settings: AppSettings | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
   onSetInferenceEngine?: (preference: EnginePreference) => Promise<void> | void;
@@ -1652,6 +1799,7 @@ export interface SettingsModalProps {
   onDeleteImageModel: (modelId: string) => Promise<unknown> | void;
   onCleanupStorage: () => Promise<StorageCleanupResult | null>;
   onRefreshStorage: () => Promise<void> | void;
+  onRefreshCatalog?: () => Promise<CatalogRefreshResult | null> | void;
   onRerunSetup: () => Promise<void> | void;
   onPauseDownloads: () => Promise<void> | void;
   onResumeDownloads: () => Promise<void> | void;
@@ -1670,6 +1818,7 @@ export function SettingsModal({
   imageModels,
   storage,
   acceleration = null,
+  catalog = null,
   settings,
   onUpdateSettings,
   onSetInferenceEngine,
@@ -1680,6 +1829,7 @@ export function SettingsModal({
   onDeleteImageModel,
   onCleanupStorage,
   onRefreshStorage,
+  onRefreshCatalog,
   onRerunSetup,
   onPauseDownloads,
   onResumeDownloads,
@@ -1786,6 +1936,7 @@ export function SettingsModal({
                   <Tabs.Panel className="outline-none" value="models">
                     <ModelsTab
                       acceleration={acceleration}
+                      catalog={catalog}
                       imageModelId={settings.imageModelId ?? null}
                       imageModels={imageModels}
                       models={models}
@@ -1796,10 +1947,12 @@ export function SettingsModal({
                       onOpenComputer={() => onTabChange("computer")}
                       onOpenStorage={() => onTabChange("storage")}
                       onPauseDownloads={onPauseDownloads}
+                      onRefreshCatalog={onRefreshCatalog}
                       onRerunSetup={onRerunSetup}
                       onResumeDownloads={onResumeDownloads}
                       setup={setup}
                       speech={speech}
+                      webAccessEnabled={settings.webAccessEnabled !== false}
                     />
                   </Tabs.Panel>
                   <Tabs.Panel className="outline-none" value="storage">

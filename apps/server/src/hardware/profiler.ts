@@ -246,21 +246,48 @@ interface GpuDetection {
   gpuBackend: GpuBackend;
   gpuVendor: GpuVendor;
   gpuName: string;
+  gpuMemoryGB?: number;
 }
 
-function gpuResult(backend: GpuBackend, vendor: GpuVendor, gpuName: string): GpuDetection {
-  return { gpuAcceleration: toGpuAcceleration(backend), gpuBackend: backend, gpuVendor: vendor, gpuName };
+function gpuResult(backend: GpuBackend, vendor: GpuVendor, gpuName: string, gpuMemoryGB?: number): GpuDetection {
+  return {
+    gpuAcceleration: toGpuAcceleration(backend),
+    gpuBackend: backend,
+    gpuVendor: vendor,
+    gpuName,
+    ...(typeof gpuMemoryGB === "number" && Number.isFinite(gpuMemoryGB) && gpuMemoryGB > 0 ? { gpuMemoryGB } : {}),
+  };
+}
+
+/** Parses `nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits`, picking the largest GPU. */
+export function parseNvidiaSmiOutput(output: string | null | undefined): { name: string; memoryGB?: number } | null {
+  if (!output) return null;
+  let best: { name: string; memoryGB?: number } | null = null;
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(",").map((part) => part.trim());
+    const name = parts[0];
+    if (!name) continue;
+    const mib = parts[1] ? Number(parts[1]) : NaN;
+    const memoryGB = Number.isFinite(mib) && mib > 0 ? Math.max(1, Math.round(mib / 1024)) : undefined;
+    if (!best || (memoryGB ?? 0) > (best.memoryGB ?? 0)) {
+      best = memoryGB !== undefined ? { name, memoryGB } : { name };
+    }
+  }
+  return best;
 }
 
 async function detectGpuLinux(): Promise<GpuDetection> {
   const pciVendors = await linuxPciGpuVendors();
   // All probes in parallel, so the worst case is one timeout, not their sum.
-  const [nvidia, vulkan, rocm] = await Promise.all([
-    run("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"], PROBE_TIMEOUT_MS),
+  const [nvidiaRaw, vulkan, rocm] = await Promise.all([
+    run("nvidia-smi", ["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], PROBE_TIMEOUT_MS),
     run("vulkaninfo", ["--summary"], PROBE_TIMEOUT_MS),
     pciVendors.has("amd") || pciVendors.size === 0 ? detectRocm() : Promise.resolve({ usable: false, name: null }),
   ]);
-  if (nvidia) return gpuResult("cuda", "nvidia", nvidia.split(/\r?\n/)[0]!.trim());
+  const nvidia = parseNvidiaSmiOutput(nvidiaRaw);
+  if (nvidia) return gpuResult("cuda", "nvidia", nvidia.name, nvidia.memoryGB);
 
   const vulkanNames = vulkan
     ? [...vulkan.matchAll(/deviceName\s*=\s*(.+)/g)].map((m) => m[1]!.trim()).filter((n) => !isSoftwareAdapter(n))
@@ -294,11 +321,12 @@ async function windowsAdapterNames(): Promise<string[]> {
 }
 
 async function detectGpuWindows(): Promise<GpuDetection> {
-  const [nvidia, names] = await Promise.all([
-    run("nvidia-smi", ["--query-gpu=name", "--format=csv,noheader"], PROBE_TIMEOUT_MS),
+  const [nvidiaRaw, names] = await Promise.all([
+    run("nvidia-smi", ["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"], PROBE_TIMEOUT_MS),
     windowsAdapterNames(),
   ]);
-  if (nvidia) return gpuResult("cuda", "nvidia", nvidia.split(/\r?\n/)[0]!.trim());
+  const nvidia = parseNvidiaSmiOutput(nvidiaRaw);
+  if (nvidia) return gpuResult("cuda", "nvidia", nvidia.name, nvidia.memoryGB);
   const rank: GpuVendor[] = ["nvidia", "amd", "intel"];
   for (const vendor of rank) {
     const name = names.find((n) => classifyGpuVendor(n) === vendor);
@@ -356,6 +384,7 @@ export async function detectHardware(dataDir?: string): Promise<DetectedHardware
   const cpuCores = os.availableParallelism?.() ?? os.cpus().length;
   const { tier, tierLabel } = classifyHardwareTier(totalMemoryGB, gpu.gpuAcceleration);
   const gpuName = isAppleSilicon ? `${cpuModel} GPU` : gpu.gpuName;
+  const gpuMemoryGB = isAppleSilicon ? Math.max(2, Math.round(totalMemoryGB * 0.75)) : gpu.gpuMemoryGB;
 
   return {
     platform,
@@ -371,6 +400,7 @@ export async function detectHardware(dataDir?: string): Promise<DetectedHardware
     gpuBackend: gpu.gpuBackend,
     gpuVendor: gpu.gpuVendor,
     gpuName,
+    ...(gpuMemoryGB !== undefined ? { gpuMemoryGB } : {}),
     isAppleSilicon,
     tier,
     tierLabel,

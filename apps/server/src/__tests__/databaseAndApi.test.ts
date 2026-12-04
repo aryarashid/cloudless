@@ -559,7 +559,8 @@ describe("chat contracts", () => {
 it("pauses background downloads over HTTP, broadcasts durable bytes, resumes by Range, and cancels cleanly", async () => {
   const engine = fakeEngine(dataDir);
   const manager = new ModelManager(paths, hardware);
-  const [first, second, third] = manager.getCatalog();
+  await manager.initialize();
+  const [first, second, third] = manager.getRecommendedModels().map((m) => m.definition);
   for (const model of [first!, third!]) {
     const file = join(paths.modelsDir, model.hfFile);
     await writeFile(file, "GGUF");

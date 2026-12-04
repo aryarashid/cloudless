@@ -1,13 +1,27 @@
-import { UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type {
   HardwareProfile,
-  HardwareTier,
   ModelDefinition,
   ModelLicense,
+  ModelMachineRank,
   ModelMmprojDefinition,
   ModelRole,
 } from "@cloudless/shared";
-import { smartBudgetGB } from "../storage/storageBudget.js";
+import { PINNED_LLAMA_BUILD } from "../runtime/llamaRuntime.js";
+import {
+  DISK_HEADROOM_BYTES,
+  ENGINE_MARGIN_BYTES,
+  rankCatalogForHardware,
+  rankModelForHardware,
+  selectRecommendedModels,
+  type RankedModel,
+  type RankingOptions,
+} from "./ranker.js";
+
+export { DISK_HEADROOM_BYTES, ENGINE_MARGIN_BYTES, rankCatalogForHardware, rankModelForHardware };
+export type { RankedModel, RankingOptions };
+
+/** ISO date of the bundled catalog snapshot, used to compare against cached/remote manifests. */
+export const BUNDLED_CATALOG_UPDATED_AT = "2026-12-03";
 
 const ROLE_LABELS: Record<ModelRole, string> = {
   fast: "Fast",
@@ -106,6 +120,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 204987232,
       sha256: "56e4c6cfe73b0c82e3e82bc518d7591997e61d81f723fc41a586f4fa69ea2453",
     },
+    ranking: { quality: 52, coding: 48, reasoning: 50, activeParamsB: 0.8, releasedAt: "2026-03-01", defaultEligible: true },
   }),
   define({
     id: "qwen3.5-2b",
@@ -132,6 +147,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 668227264,
       sha256: "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7",
     },
+    ranking: { quality: 64, coding: 60, reasoning: 62, activeParamsB: 2, releasedAt: "2026-03-01", defaultEligible: true },
   }),
   define({
     id: "gemma4-e2b",
@@ -158,6 +174,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 985654080,
       sha256: "140be8d7849741f88c50757d529b84373ee8e27052cc2236855b537f4a8215fa",
     },
+    ranking: { quality: 66, coding: 62, reasoning: 64, activeParamsB: 2.3, releasedAt: "2026-04-02", defaultEligible: true },
   }),
   define({
     id: "qwen3.5-4b",
@@ -184,6 +201,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 672423616,
       sha256: "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864",
     },
+    ranking: { quality: 71, coding: 68, reasoning: 70, activeParamsB: 4, releasedAt: "2026-03-01", defaultEligible: true },
   }),
   define({
     id: "gemma4-e4b",
@@ -210,6 +228,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 990372672,
       sha256: "ddf46c21d7078e95338cfc22306b19b276a29a5ad089023449dd54d4b6170a51",
     },
+    ranking: { quality: 75, coding: 70, reasoning: 72, activeParamsB: 4.5, releasedAt: "2026-04-02", defaultEligible: true },
   }),
   define({
     id: "deepseek-r1-8b",
@@ -232,6 +251,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "DeepSeek-R1-0528-Qwen3-8B-Q4_K_M.gguf",
     hfRevision: "eb48357c179d34dbf515983f798dfb8752a0f261",
     sha256: "a86349a4180c4e6bb43f874c29c404fa2be3f90b15509bd6d86f697dba724ec1",
+    ranking: { quality: 76, coding: 74, reasoning: 83, activeParamsB: 8, releasedAt: "2025-05-28", defaultEligible: false },
   }),
   define({
     id: "qwen3.5-9b",
@@ -258,6 +278,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 918166080,
       sha256: "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f",
     },
+    ranking: { quality: 79, coding: 78, reasoning: 79, activeParamsB: 9, releasedAt: "2026-03-01", defaultEligible: true },
   }),
   define({
     id: "gemma4-12b",
@@ -284,6 +305,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 175115840,
       sha256: "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e",
     },
+    ranking: { quality: 81, coding: 78, reasoning: 80, activeParamsB: 12, releasedAt: "2026-04-02", defaultEligible: true },
   }),
   define({
     id: "hermes-4-14b",
@@ -305,6 +327,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "NousResearch_Hermes-4-14B-Q4_K_M.gguf",
     hfRevision: "0693c8f45031215d6734406947e6b43d1b3ee0de",
     sha256: "7ad9be1e446e3da0c149fdf55284c90be666d3e13c6e2581587853f4f9538073",
+    ranking: { quality: 80, coding: 79, reasoning: 80, activeParamsB: 14, releasedAt: "2026-02-15", defaultEligible: true },
   }),
   define({
     id: "phi-4-reasoning-plus",
@@ -327,6 +350,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "Phi-4-reasoning-plus-Q4_K_M.gguf",
     hfRevision: "80fff8542dc7b88dba725b660beefd80e91e80c9",
     sha256: "faf720745e20df40f52ee218be14c72b33070f7aacc508b3fbc61d47f32b4ffe",
+    ranking: { quality: 81, coding: 79, reasoning: 87, activeParamsB: 14, releasedAt: "2025-05-01", defaultEligible: false },
   }),
   define({
     id: "gpt-oss-20b",
@@ -348,6 +372,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "gpt-oss-20b-Q4_K_M.gguf",
     hfRevision: "d449b42d93e1c2c7bda5312f5c25c8fb91dfa9b4",
     sha256: "c27536640e410032865dc68781d80a08b98f8db5e93575919af8ccc0568aeb4f",
+    ranking: { quality: 85, coding: 83, reasoning: 85, activeParamsB: 3.6, releasedAt: "2025-08-05", defaultEligible: true },
   }),
   define({
     id: "devstral-small-2507",
@@ -370,6 +395,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "Devstral-Small-2507-Q4_K_M.gguf",
     hfRevision: "8d0c7eb7bf0142cc3b94c88450eddcc7720e4488",
     sha256: "5578b1cd0733b496cdb2d309d9a275de2ea31681793c8f05f70f3adfa65a26c4",
+    ranking: { quality: 83, coding: 88, reasoning: 78, activeParamsB: 24, releasedAt: "2025-07-10", defaultEligible: false },
   }),
   define({
     id: "mistral-small-3.2-24b",
@@ -396,6 +422,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 879257792,
       sha256: "fd1cc76c8bdfc97ffa0af7429505173aed97edfa8ad5cbd605a72812b6eb2a29",
     },
+    ranking: { quality: 82, coding: 80, reasoning: 76, activeParamsB: 24, releasedAt: "2025-06-20", defaultEligible: true },
   }),
   define({
     id: "inkling-2-mini",
@@ -418,6 +445,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfRevision: "8078d149286eec7193795413b9e0643da6d11fa1",
     sha256: "78fcedcf93c5d1bfe83e225513b71392bb52259be0eaa5f8899c856a2e5834ae",
     quantization: "UD-Q4_K_M",
+    ranking: { quality: 90, coding: 91, reasoning: 91, activeParamsB: 4, releasedAt: "2026-11-20", defaultEligible: true },
   }),
   define({
     id: "gemma4-26b-a4b",
@@ -445,6 +473,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 1193058784,
       sha256: "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f",
     },
+    ranking: { quality: 88, coding: 85, reasoning: 87, activeParamsB: 4, releasedAt: "2026-04-02", defaultEligible: true },
   }),
   define({
     id: "qwen3.8-27b",
@@ -472,6 +501,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 927607488,
       sha256: "cbb841a9ee0636b2ec172f5bb8df2ea8dfeb01e90fe7c6126581d662a0b4e43e",
     },
+    ranking: { quality: 91, coding: 90, reasoning: 91, activeParamsB: 27, releasedAt: "2026-11-07", defaultEligible: true },
   }),
   define({
     id: "glm-4.7-flash",
@@ -493,6 +523,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "GLM-4.7-Flash-Q4_K_M.gguf",
     hfRevision: "0d32489ecb9db6d2a4fc93bd27ef01519f95474d",
     sha256: "29837ed2c0fc5f51981adf8ac8083fcf80743c598381f13e9f06cbad0498b174",
+    ranking: { quality: 85, coding: 86, reasoning: 84, activeParamsB: 3, releasedAt: "2026-01-19", defaultEligible: true },
   }),
   define({
     id: "qwen3-coder-30b-a3b",
@@ -515,6 +546,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
     hfRevision: "b17cb02dd882d5b6ab62fc777ad2995f19668350",
     sha256: "fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad",
+    ranking: { quality: 86, coding: 91, reasoning: 80, activeParamsB: 3.3, releasedAt: "2025-07-31", defaultEligible: false },
   }),
   define({
     id: "gemma4-31b",
@@ -541,6 +573,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 1198957024,
       sha256: "6edcca228213c28d3567a35d22f849eea52d8360875093851959adf5d2f270eb",
     },
+    ranking: { quality: 90, coding: 87, reasoning: 89, activeParamsB: 31, releasedAt: "2026-04-02", defaultEligible: true },
   }),
   define({
     id: "qwen3.5-35b-a3b",
@@ -567,6 +600,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 899283648,
       sha256: "a516ab92e8240da4734d68352bdfba84c16e830ee40010b8fac80d69c77272ff",
     },
+    ranking: { quality: 87, coding: 86, reasoning: 87, activeParamsB: 3, releasedAt: "2026-03-01", defaultEligible: true },
   }),
   define({
     id: "nemotron-3.5-lightning-30b",
@@ -589,6 +623,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfRevision: "f2d3fe3694501008786e81e5f20360cbf715496a",
     sha256: "edcb5d4650796ed2fb412498de6f83b585862312c747ddb74f0ea04b22206181",
     quantization: "UD-Q4_K_M",
+    ranking: { quality: 88, coding: 88, reasoning: 89, activeParamsB: 3, releasedAt: "2026-11-18", defaultEligible: true },
   }),
 
   // Optional models. Installing one does not change the default tier trios.
@@ -615,6 +650,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "Laguna-XS-2.1-Q4_K_M.gguf",
     hfRevision: "1a37c0a5fb8c7a18e6106decb6be6327d1b63fa6",
     sha256: "1ac7079101fca5a6df8c5a7523a3c30ea7d1c0e4b1258090e7d6d4039287f6cb",
+    ranking: { quality: 89, coding: 93, reasoning: 88, activeParamsB: 33, releasedAt: "2026-11-10", defaultEligible: false },
   }),
   define({
     id: "qwen3.6-35b-a3b",
@@ -642,6 +678,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 899283680,
       sha256: "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f",
     },
+    ranking: { quality: 90, coding: 91, reasoning: 90, activeParamsB: 3, releasedAt: "2026-11-07", defaultEligible: false },
   }),
   define({
     id: "minicpm5-2b",
@@ -663,6 +700,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "MiniCPM5-2B-Q4_K_M.gguf",
     hfRevision: "8ad02b786ab81e33d465e1c80562640c55ab2877",
     sha256: "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd",
+    ranking: { quality: 66, coding: 70, reasoning: 66, activeParamsB: 2, releasedAt: "2026-11-15", defaultEligible: false },
   }),
   define({
     id: "ternary-bonsai-2.5-27b",
@@ -690,6 +728,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       sizeBytes: 629246976,
       sha256: "6807ede61d570bb86ba34b756a0fa109edc33668604de867c6ea6d8f1d631903",
     },
+    ranking: { quality: 83, coding: 81, reasoning: 85, activeParamsB: 27, releasedAt: "2026-11-20", defaultEligible: false },
   }),
   define({
     id: "mellum2.1-12b",
@@ -711,6 +750,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf",
     hfRevision: "42f68c5f53975b7b88bd6dca61161ae88dc3c149",
     sha256: "ecc4d5b8107fc219e23c494b2d107552137637b6c6002ee713e0ba8af7fa2755",
+    ranking: { quality: 80, coding: 86, reasoning: 81, activeParamsB: 2.5, releasedAt: "2026-11-12", defaultEligible: false },
   }),
   define({
     id: "nemotron-3.5-bolt-e4b",
@@ -734,42 +774,300 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     hfFile: "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
     hfRevision: "0e5d71fc20036486786f71befa103d23a97b79b1",
     sha256: "c8af2b8aea10a690a1d9491db744a9446660173cb38fc489612b556615a69612",
+    ranking: { quality: 76, coding: 75, reasoning: 76, activeParamsB: 4, releasedAt: "2026-11-18", defaultEligible: false },
+  }),
+
+  // Expanded range additions (6 GB compact up to 128 GB workstation, including Qwen 4).
+  define({
+    id: "phi-4-mini",
+    license: mit("microsoft/Phi-4-mini-instruct"),
+    displayName: "Microsoft Phi-4 Mini",
+    shortName: "Phi-4 Mini",
+    family: "Phi",
+    role: "fast",
+    tagline: "Crisp writing and clear instructions on lighter machines.",
+    description:
+      "Microsoft's compact 3.8B general model with a 128K context window. A light, clean alternative for smaller laptops.",
+    supportsReasoning: false,
+    contextLength: 131072,
+    parameterLabel: "3.8B",
+    minRamGB: 6,
+    recommendedRamGB: 8,
+    sizeBytes: 2491874688,
+    hfRepo: "bartowski/microsoft_Phi-4-mini-instruct-GGUF",
+    hfFile: "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf",
+    hfRevision: "7ff82c2aaa4dde30121698a973765f39be5288c0",
+    sha256: "01999f17c39cc3074afae5e9c539bc82d45f2dd7faa3917c66cbef76fce8c0c2",
+    ranking: { quality: 62, coding: 60, reasoning: 58, activeParamsB: 3.8, releasedAt: "2025-02-26", defaultEligible: true },
+  }),
+  define({
+    id: "mimo-v2.6-distill-9b",
+    license: mit("XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B"),
+    displayName: "Xiaomi MiMo 2.6 9B",
+    shortName: "MiMo 2.6",
+    family: "MiMo",
+    role: "smart",
+    specialty: "coding",
+    tagline: "Sharp coding, tools and picture help on everyday laptops.",
+    description:
+      "Xiaomi MiMo's compact 9B model tuned for coding, tool use, and visual problem solving on 12–16 GB computers.",
+    supportsReasoning: true,
+    contextLength: 262144,
+    parameterLabel: "9B",
+    minRamGB: 12,
+    recommendedRamGB: 16,
+    sizeBytes: 5841049120,
+    hfRepo: "bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF",
+    hfFile: "MiMo-V2.6-Distill-Qwen-9B-Q4_K_M.gguf",
+    hfRevision: "4371da10c84fb26da3592d4cf312d24aa82b7b65",
+    sha256: "4bca6f18c73f72270c7a20c2ea2bea581de8246e318714277120369d34048c81",
+    mmproj: {
+      hfFile: "mmproj-MiMo-V2.6-Distill-Qwen-9B-f16.gguf",
+      sizeBytes: 918166048,
+      sha256: "ff348f3180a63188aa7285db85f550fe38acb61dd013c599eb8bad08d2cc2576",
+    },
+    ranking: { quality: 82, coding: 87, reasoning: 83, activeParamsB: 9, releasedAt: "2026-11-25", defaultEligible: false },
+  }),
+  define({
+    id: "ornith-1.0-9b",
+    license: mit("deepreinforce-ai/Ornith-1.0-9B"),
+    displayName: "Ornith 1.0 9B",
+    shortName: "Ornith 9B",
+    family: "Ornith",
+    role: "smart",
+    specialty: "coding",
+    tagline: "Works through terminal, repo and debugging tasks cleanly.",
+    description:
+      "Deep Reinforce's 9B coding model trained for multi-step repository work, debugging, and picture understanding on 12–16 GB computers.",
+    supportsReasoning: true,
+    contextLength: 262144,
+    parameterLabel: "9B",
+    minRamGB: 12,
+    recommendedRamGB: 16,
+    sizeBytes: 5701067872,
+    hfRepo: "unsloth/Ornith-1.0-9B-GGUF",
+    hfFile: "Ornith-1.0-9B-Q4_K_M.gguf",
+    hfRevision: "a674c5a128bb74049b1bb3619f1355073db5b48c",
+    sha256: "641675b356a4463677a02a0d703f7b571b39f0b747fbd270b379c848edc29e84",
+    mmproj: {
+      hfFile: "mmproj-F16.gguf",
+      sizeBytes: 918166144,
+      sha256: "013638437d619467b92412e6efa281f706132f05ba6d0f4733e50f812c7e32fa",
+    },
+    ranking: { quality: 82, coding: 88, reasoning: 82, activeParamsB: 9, releasedAt: "2026-11-15", defaultEligible: false },
+  }),
+  define({
+    id: "flint-1.1-40b",
+    license: apache("RecursiveSI/flint-v1.1"),
+    displayName: "Recursive Flint 1.1",
+    shortName: "Flint 1.1",
+    family: "Flint",
+    role: "smart",
+    specialty: "coding",
+    tagline: "Fast, focused coding help for bugs, features and tests.",
+    description:
+      "Recursive's 40B coding specialist that activates only 2.5B parameters per token, moving briskly through multi-file debugging, features and tests.",
+    supportsReasoning: true,
+    contextLength: 262144,
+    parameterLabel: "40B (2.5B active)",
+    minRamGB: 36,
+    recommendedRamGB: 48,
+    quantization: "UD-Q4_K_XL",
+    sizeBytes: 25105479424,
+    hfRepo: "unsloth/flint-v1.1-GGUF",
+    hfFile: "flint-v1.1-UD-Q4_K_XL.gguf",
+    hfRevision: "3a53d35c54c9cc25c24d535df4d262e10ab04b33",
+    sha256: "22053cd4ac82aeb5b2cef4254e0d729635e0e9741796633788fbb9a06e577d59",
+    ranking: { quality: 91, coding: 95, reasoning: 91, activeParamsB: 2.5, releasedAt: "2026-12-02", minLlamaBuild: 12900, defaultEligible: false },
+  }),
+  define({
+    id: "qwen4-35b-a3b",
+    license: apache("Qwen/Qwen4-35B-A3B"),
+    displayName: "Qwen 4 35B A3B",
+    shortName: "Qwen 4",
+    family: "Qwen",
+    role: "smart",
+    tagline: "Deep reasoning, coding and vision over very long chats.",
+    description:
+      "Alibaba's Qwen 4 flagship with a 1M native context window, step-by-step reasoning, and built-in picture understanding at fast 3B-active speed.",
+    supportsReasoning: true,
+    contextLength: 1048576,
+    parameterLabel: "35B (3B active)",
+    minRamGB: 48,
+    recommendedRamGB: 64,
+    sizeBytes: 36007915136,
+    hfRepo: "ggml-org/Qwen4-35B-A3B-GGUF",
+    hfFile: "Qwen4-35B-A3B-Q4_K_M.gguf",
+    hfRevision: "139730111990ae9f6dee8c4660d15a3b7a127c95",
+    sha256: "064e8f1ca0dd253ca8e6ee0120824aec43c005163654e69f7f770bf640197dea",
+    mmproj: {
+      hfFile: "mmproj-Qwen4-35B-A3B-BF16.gguf",
+      sizeBytes: 902822368,
+      sha256: "1beaf1fe78ba5a6adfbcf3dd58e40997562f015bb1c126253d55fd11f4d186ab",
+    },
+    ranking: { quality: 95, coding: 94, reasoning: 95, activeParamsB: 3, releasedAt: "2026-12-03", minLlamaBuild: 12969, defaultEligible: true },
+  }),
+  define({
+    id: "qwen3-coder-next-80b",
+    license: apache("Qwen/Qwen3-Coder-Next"),
+    displayName: "Qwen 3 Coder Next 80B",
+    shortName: "Coder Next",
+    family: "Qwen",
+    role: "smart",
+    specialty: "coding",
+    tagline: "Heavyweight coding at quick speed on big machines.",
+    description:
+      "Qwen's 80B workstation coding specialist with 3B active parameters per token. Built for deep multi-file software engineering on 64 GB+ machines.",
+    supportsReasoning: true,
+    contextLength: 262144,
+    parameterLabel: "80B (3B active)",
+    minRamGB: 64,
+    recommendedRamGB: 96,
+    sizeBytes: 48528320544,
+    hfRepo: "unsloth/Qwen3-Coder-Next-GGUF",
+    hfFile: "Qwen3-Coder-Next-Q4_K_M.gguf",
+    hfRevision: "ce09c67b53bc8739eef83fe67b2f5d293c270632",
+    sha256: "9e6032d2f3b50a60f17ce8bf5a1d85c71af9b53b89c7978020ae7c660f29b090",
+    ranking: { quality: 93, coding: 97, reasoning: 92, activeParamsB: 3, releasedAt: "2026-10-15", defaultEligible: false },
+  }),
+  define({
+    id: "gpt-oss-120b",
+    license: apache("openai/gpt-oss-120b"),
+    displayName: "OpenAI gpt-oss 120B",
+    shortName: "gpt-oss 120B",
+    family: "OpenAI",
+    role: "smart",
+    tagline: "OpenAI's largest open model for high-memory workstations.",
+    description:
+      "OpenAI's 117B Apache 2.0 workstation model activating 5.1B parameters per token. Deep reasoning and analysis for 96–128 GB computers.",
+    supportsReasoning: true,
+    contextLength: 131072,
+    parameterLabel: "117B (5.1B active)",
+    minRamGB: 80,
+    recommendedRamGB: 96,
+    quantization: "MXFP4",
+    sizeBytes: 63387346208,
+    hfRepo: "ggml-org/gpt-oss-120b-GGUF",
+    hfFile: "gpt-oss-120b-MXFP4.gguf",
+    hfRevision: "f59990363fbbb67f01bce03e5e7bf0929e3e320b",
+    sha256: "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d",
+    ranking: { quality: 94, coding: 93, reasoning: 95, activeParamsB: 5.1, releasedAt: "2025-08-05", defaultEligible: true },
   }),
 ]);
 
-const CATALOG_BY_ID = new Map(MODEL_CATALOG.map((model) => [model.id, model]));
-
-export function getModelDefinition(id: string): ModelDefinition | undefined {
-  return CATALOG_BY_ID.get(id);
+/** Pinned MLX build specification for a single model. */
+export interface MlxModelSpec {
+  repo: string;
+  revision: string;
+  bytes: number;
+  files: readonly string[];
+  blobEtags: readonly string[];
+  /** True when the pinned mlx-lm build cannot load this model yet. */
+  unloadable?: boolean;
 }
 
-const ROLE_ORDER: readonly ModelRole[] = ["fast", "balanced", "smart"];
-
-/** Default trio per tier, in [fast, balanced, smart] order. */
-const TIER_TRIOS: Record<HardwareTier, readonly [string, string, string]> = {
-  compact: ["qwen3.5-0.8b", "qwen3.5-2b", "qwen3.5-4b"],
-  standard: ["qwen3.5-2b", "gemma4-e4b", "qwen3.5-9b"],
-  performance: ["qwen3.5-2b", "gpt-oss-20b", "gemma4-26b-a4b"],
-  workstation: ["qwen3.5-2b", "gpt-oss-20b", "inkling-2-mini"],
-};
-
-const TIER_ORDER: readonly HardwareTier[] = ["compact", "standard", "performance", "workstation"];
-
-/** Disk space left free after all recommended downloads. */
-export const DISK_HEADROOM_BYTES = 4 * 1024 ** 3;
+const BUNDLED_CATALOG_BY_ID = new Map(MODEL_CATALOG.map((model) => [model.id, model]));
 
 /**
- * Room for what sits beside the models and counts towards the storage limit
- * too: the engines, chat history and logs. About 0.55 GiB on an Apple silicon
- * Mac. Kept under 0.88 GiB so the standard trio (11.12 GiB) still fits the
- * 12 GB minimum limit.
+ * Runtime catalog overlay merged from a validated cached/remote manifest.
+ * Bundled models always remain available; newly verified entries extend or refresh them.
  */
-export const ENGINE_MARGIN_BYTES = 0.75 * 1024 ** 3;
+let activeCatalogList: readonly ModelDefinition[] = MODEL_CATALOG;
+let activeCatalogById: ReadonlyMap<string, ModelDefinition> = BUNDLED_CATALOG_BY_ID;
+const dynamicMlxSpecs = new Map<string, MlxModelSpec>();
+const dynamicMlxUnloadable = new Set<string>();
+
+export function getActiveCatalog(): readonly ModelDefinition[] {
+  return activeCatalogList;
+}
+
+export function getModelDefinition(id: string): ModelDefinition | undefined {
+  return activeCatalogById.get(id);
+}
 
 /**
- * Picks a [fast, balanced, smart] trio for this machine. If the disk is too
- * tight, it falls back to smaller tiers, then to two models, then to one, so
- * setup always has something it can download.
+ * Applies a validated overlay of models and optional MLX specs on top of the
+ * bundled catalog. Never drops a bundled model; preserves catalog ordering with
+ * newly added remote models appended cleanly.
+ */
+export function applyCatalogOverlay(
+  models: readonly ModelDefinition[],
+  mlxSpecs: Readonly<Record<string, MlxModelSpec>> = {},
+): { addedIds: string[]; updatedIds: string[] } {
+  const previous = activeCatalogById;
+  const merged = new Map<string, ModelDefinition>();
+  for (const model of MODEL_CATALOG) merged.set(model.id, model);
+  const addedIds: string[] = [];
+  const updatedIds: string[] = [];
+  for (const incoming of models) {
+    merged.set(incoming.id, incoming);
+    const prev = previous.get(incoming.id);
+    if (!prev) {
+      addedIds.push(incoming.id);
+    } else if (JSON.stringify(prev) !== JSON.stringify(incoming)) {
+      updatedIds.push(incoming.id);
+    }
+  }
+  activeCatalogList = Object.freeze([...merged.values()]);
+  activeCatalogById = merged;
+
+  dynamicMlxSpecs.clear();
+  dynamicMlxUnloadable.clear();
+  for (const [id, spec] of Object.entries(mlxSpecs)) {
+    if (!merged.has(id)) continue;
+    dynamicMlxSpecs.set(id, spec);
+    if (spec.unloadable) dynamicMlxUnloadable.add(id);
+  }
+  return { addedIds, updatedIds };
+}
+
+/** Restores the active catalog to the bundled snapshot. Used in tests. */
+export function resetCatalogOverlay(): void {
+  activeCatalogList = MODEL_CATALOG;
+  activeCatalogById = BUNDLED_CATALOG_BY_ID;
+  dynamicMlxSpecs.clear();
+  dynamicMlxUnloadable.clear();
+}
+
+/** Set of model ids that currently have a loadable Apple MLX build. */
+export function getMlxLoadableModelIds(): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const id of Object.keys(MLX_MODEL_MAP)) {
+    if (!MLX_UNLOADABLE_MODEL_IDS.has(id) && !dynamicMlxUnloadable.has(id)) ids.add(id);
+  }
+  for (const [id, spec] of dynamicMlxSpecs) {
+    if (!spec.unloadable && !MLX_UNLOADABLE_MODEL_IDS.has(id)) ids.add(id);
+    else if (spec.unloadable) ids.delete(id);
+  }
+  return ids;
+}
+
+/** True when a model's MLX build cannot be loaded by the pinned mlx-lm runtime. */
+export function isMlxUnloadable(modelId: string): boolean {
+  return MLX_UNLOADABLE_MODEL_IDS.has(modelId) || dynamicMlxUnloadable.has(modelId);
+}
+
+/** Computes machine-aware rankings for every model in the active catalog. */
+export function rankActiveCatalogForHardware(
+  profile: HardwareProfile,
+  catalog: readonly ModelDefinition[] = activeCatalogList,
+): Map<string, ModelMachineRank> {
+  const options: RankingOptions = {
+    currentLlamaBuild: PINNED_LLAMA_BUILD,
+    mlxLoadableIds: getMlxLoadableModelIds(),
+  };
+  const ranked = new Map<string, ModelMachineRank>();
+  for (const model of catalog) {
+    ranked.set(model.id, rankModelForHardware(model, profile, options));
+  }
+  return ranked;
+}
+
+/**
+ * Picks a [fast, balanced, smart] trio for this machine using the machine-aware
+ * ranker. If the disk or storage limit is tight, it smoothly steps down to the
+ * highest-scoring fitting trio, then to two models, then to one, so setup always
+ * has something it can download.
  *
  * Callers that already have models on disk should add those bytes back into
  * `freeDiskGB`, otherwise the pick would shrink after the first downloads.
@@ -785,65 +1083,17 @@ export function recommendModelsForHardware(
   profile: HardwareProfile,
   installedIds?: ReadonlySet<string>,
   budgetGB = 0,
+  catalog: readonly ModelDefinition[] = activeCatalogList,
 ): Array<{ model: ModelDefinition; role: ModelRole }> {
-  // Prefer exact bytes; the rounded GB figure can be off by up to 50 MB.
-  const freeBytes =
-    Number.isFinite(profile.freeDiskBytes) && profile.freeDiskBytes > 0
-      ? profile.freeDiskBytes
-      : Math.max(0, profile.freeDiskGB || 0) * 1024 ** 3;
-  const budgetBytes = freeBytes - DISK_HEADROOM_BYTES;
-  const tierIndex = Math.max(0, TIER_ORDER.indexOf(profile.tier));
-  const tiersDown = TIER_ORDER.slice(0, tierIndex + 1).reverse();
-  const ramGB = profile.totalMemoryGB;
-
-  type Slot = { id: string; role: ModelRole };
-  // Keep each model's role from its trio position, and drop any model this
-  // machine doesn't have the memory to run (a 4 GB laptop is still "compact").
-  const slotsFor = (tier: HardwareTier): Slot[] =>
-    TIER_TRIOS[tier]
-      .map((id, index) => ({ id, role: ROLE_ORDER[index]! }))
-      .filter(({ id }) => CATALOG_BY_ID.get(id)!.minRamGB <= ramGB);
-  const toPicks = (slots: readonly Slot[]) =>
-    slots.map(({ id, role }) => ({ model: CATALOG_BY_ID.get(id)!, role }));
-  const sizeOf = (id: string) => CATALOG_BY_ID.get(id)!.sizeBytes;
-  // The limit lets a download in while usage plus the download stays under it. The Automatic limit
-  // moves with free space and usage. This follows the same sums through the slots in download order.
-  const limitEnforced = budgetGB !== UNLIMITED_STORAGE_BUDGET_GB;
-  const limitBytes = (free: number, used: number) =>
-    (budgetGB > 0 ? budgetGB : smartBudgetGB(free / 1024 ** 3, used / 1024 ** 3)) * 1024 ** 3;
-  const admitted = (slots: readonly Slot[]) => {
-    // Every installed model counts as usage, as it does for the real limit. `freeBytes` has them added back in.
-    let used = 0;
-    for (const id of installedIds!) used += CATALOG_BY_ID.get(id)?.sizeBytes ?? 0;
-    let free = freeBytes - used;
-    for (const { id } of slots) {
-      if (installedIds!.has(id)) continue;
-      // Engine files add to usage in full but raise the limit by less, and the limit is rounded down.
-      // Counting the margin as usage only keeps the pick inside the limit for any engine size up to it.
-      if (used + ENGINE_MARGIN_BYTES + sizeOf(id) > limitBytes(free, used)) return false;
-      used += sizeOf(id);
-      free -= sizeOf(id);
-    }
-    return true;
-  };
-  const fits = (slots: readonly Slot[]) =>
-    slots.reduce((sum, { id }) => sum + sizeOf(id), 0) <= budgetBytes &&
-    (!installedIds || !limitEnforced || admitted(slots));
-
-  for (const count of [3, 2, 1]) {
-    for (const tier of tiersDown) {
-      const slots = slotsFor(tier).slice(0, count);
-      if (slots.length === count && fits(slots)) return toPicks(slots);
-    }
-  }
-  // Not even the smallest model fits with headroom. Still recommend it; the
-  // download's own disk check reports a clear "free up space" error.
-  return toPicks(slotsFor("compact").slice(0, 1));
+  return selectRecommendedModels(catalog, profile, installedIds, budgetGB, {
+    currentLlamaBuild: PINNED_LLAMA_BUILD,
+    mlxLoadableIds: getMlxLoadableModelIds(),
+  });
 }
 
 /**
  * Apple MLX builds of each catalog model, for the MLX engine on Apple silicon.
- * Every repo and 40-char commit revision was checked live on Hugging Face (2026-11-29).
+ * Every repo and 40-char commit revision was checked live on Hugging Face (2026-12-03).
  * Same weights family and 4-bit size class as the GGUF, so a model keeps its character across engines.
  */
 export const MLX_MODEL_MAP: Readonly<Record<string, string>> = Object.freeze({
@@ -869,6 +1119,12 @@ export const MLX_MODEL_MAP: Readonly<Record<string, string>> = Object.freeze({
   "qwen3.5-35b-a3b": "mlx-community/Qwen3.5-35B-A3B-4bit",
   "nemotron-3.5-lightning-30b": "mlx-community/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-4bit",
   "laguna-xs-2.1": "mlx-community/Laguna-XS-2.1-4bit",
+  "qwen3.6-35b-a3b": "mlx-community/Qwen3.6-35B-A3B-4bit",
+  "phi-4-mini": "mlx-community/Phi-4-mini-instruct-4bit",
+  "ornith-1.0-9b": "mlx-community/Ornith-1.0-9B-4bit",
+  "qwen4-35b-a3b": "mlx-community/Qwen4-35B-A3B-4bit",
+  "qwen3-coder-next-80b": "mlx-community/Qwen3-Coder-Next-4bit",
+  "gpt-oss-120b": "mlx-community/gpt-oss-120b-MXFP4-Q4",
 });
 
 /** Immutable 40-char Hugging Face commit revisions for every MLX repo above (verified live). */
@@ -895,6 +1151,12 @@ export const MLX_MODEL_REVISIONS: Readonly<Record<string, string>> = Object.free
   "qwen3.5-35b-a3b": "1e20fd8d42056f870933bf98ca6211024744f7ec",
   "nemotron-3.5-lightning-30b": "55ac8c89261109b36c04371cd3f479a4594208c8",
   "laguna-xs-2.1": "c42e0a8f8d504ceacde015a535dcb286d65c8799",
+  "qwen3.6-35b-a3b": "38740b847e4cb78f352aba30aa41c76e08e6eb46",
+  "phi-4-mini": "ac1c269cb4222a4e136a3d09edad301056c1f36a",
+  "ornith-1.0-9b": "1e980b9742a9e554a4d57e90b4c597811fb2fc4e",
+  "qwen4-35b-a3b": "8f55c0174eea7d6ee46ccaefdc1b59b219800209",
+  "qwen3-coder-next-80b": "7b9321eabb85ce79625cac3f61ea691e4ea984b5",
+  "gpt-oss-120b": "bce781bef0f2fc85ed4e575af74054f5aad73ddd",
 });
 
 /** Total repository bytes at each pinned MLX revision above (verified live via Hugging Face tree API). */
@@ -921,6 +1183,12 @@ export const MLX_MODEL_BYTES: Readonly<Record<string, number>> = Object.freeze({
   "qwen3.5-35b-a3b": 20418624545,
   "nemotron-3.5-lightning-30b": 17792584702,
   "laguna-xs-2.1": 18829722378,
+  "qwen3.6-35b-a3b": 20429166969,
+  "phi-4-mini": 2180064510,
+  "ornith-1.0-9b": 5977069777,
+  "qwen4-35b-a3b": 32179112232,
+  "qwen3-coder-next-80b": 44855963315,
+  "gpt-oss-120b": 62358097894,
 });
 
 /** Required non-empty files at each pinned MLX revision above (verified live via Hugging Face tree API). */
@@ -947,6 +1215,12 @@ export const MLX_MODEL_FILES: Readonly<Record<string, readonly string[]>> = Obje
   "qwen3.5-35b-a3b": ["chat_template.jinja", "config.json", "generation_config.json", "model-00001-of-00004.safetensors", "model-00002-of-00004.safetensors", "model-00003-of-00004.safetensors", "model-00004-of-00004.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"],
   "nemotron-3.5-lightning-30b": ["chat_template.jinja", "config.json", "generation_config.json", "model-00001-of-00004.safetensors", "model-00002-of-00004.safetensors", "model-00003-of-00004.safetensors", "model-00004-of-00004.safetensors", "model.safetensors.index.json", "tokenizer.json", "tokenizer_config.json"],
   "laguna-xs-2.1": ["chat_template.jinja", "config.json", "generation_config.json", "model-00001-of-00004.safetensors", "model-00002-of-00004.safetensors", "model-00003-of-00004.safetensors", "model-00004-of-00004.safetensors", "model.safetensors.index.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"],
+  "qwen3.6-35b-a3b": ["chat_template.jinja", "config.json", "configuration.json", "generation_config.json", "model-00001-of-00004.safetensors", "model-00002-of-00004.safetensors", "model-00003-of-00004.safetensors", "model-00004-of-00004.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"],
+  "phi-4-mini": ["added_tokens.json", "config.json", "configuration_phi3.py", "merges.txt", "model.safetensors", "model.safetensors.index.json", "modeling_phi3.py", "sample_finetune.py", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "vocab.json"],
+  "ornith-1.0-9b": ["chat_template.jinja", "config.json", "generation_config.json", "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "processor_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"],
+  "qwen4-35b-a3b": ["chat_template.jinja", "config.json", "generation_config.json", "merges.txt", "model-00001-of-00007.safetensors", "model-00002-of-00007.safetensors", "model-00003-of-00007.safetensors", "model-00004-of-00007.safetensors", "model-00005-of-00007.safetensors", "model-00006-of-00007.safetensors", "model-00007-of-00007.safetensors", "model.safetensors.index.json", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"],
+  "qwen3-coder-next-80b": ["chat_template.jinja", "config.json", "generation_config.json", "model-00001-of-00009.safetensors", "model-00002-of-00009.safetensors", "model-00003-of-00009.safetensors", "model-00004-of-00009.safetensors", "model-00005-of-00009.safetensors", "model-00006-of-00009.safetensors", "model-00007-of-00009.safetensors", "model-00008-of-00009.safetensors", "model-00009-of-00009.safetensors", "model.safetensors.index.json", "qwen3_coder_detector_sgl.py", "qwen3coder_tool_parser_vllm.py", "tokenizer.json", "tokenizer_config.json"],
+  "gpt-oss-120b": ["chat_template.jinja", "config.json", "generation_config.json", "model-00001-of-00013.safetensors", "model-00002-of-00013.safetensors", "model-00003-of-00013.safetensors", "model-00004-of-00013.safetensors", "model-00005-of-00013.safetensors", "model-00006-of-00013.safetensors", "model-00007-of-00013.safetensors", "model-00008-of-00013.safetensors", "model-00009-of-00013.safetensors", "model-00010-of-00013.safetensors", "model-00011-of-00013.safetensors", "model-00012-of-00013.safetensors", "model-00013-of-00013.safetensors", "model.safetensors.index.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"],
 });
 
 /** Exact Hugging Face Hub blob ETags (LFS SHA-256 / git blob SHA) for every pinned MLX revision above (verified live). */
@@ -973,32 +1247,50 @@ export const MLX_MODEL_BLOB_ETAGS: Readonly<Record<string, readonly string[]>> =
   "qwen3.5-35b-a3b": ["0952c2fd5ec5f6163a045003eb0e60465290ac0ebedbe2cecde35dd95abed345", "0aa0ce0658d60ac4a5d609f4eadb0e8e43514176", "2ea84a437d448ff71b08df68fdd949d5cc4ebb64", "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe", "5e7d8deca9240eec828c9a451fbd8a95389a7cc18494f400c330d0717c41f6e1", "5ff346d6f85d566dd3e77105e91ce8dcfef766f0", "7ad6acdf4203f22b7b990e36ccc3a1fe38563d5e", "81a5583c70e7e1e9e0e4741a83bc875b6cfd0ba2", "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4", "a068e2468cff426a9b105006e74e044030a6faf4", "a585dec894e63da457d9440ec6aa7caa16d20860", "b540bac1ef081d7011e32428e0c2da77f00699db2f4f1508da73ee3b8de40551", "cc501b9825be599fdf3b2fb22ab536ab515bb81a", "ddf163fcbaa7fc1ff2e93ee2e3306b1c31c4fe3c7dd46990cd2737d0cc30197f"],
   "nemotron-3.5-lightning-30b": ["12e2ba8a7f0990b7e34ddb25cf4043fe39b105215fe61a0b7dc1447be6b247b3", "21843de40b11f8b1d45760afc0ff0a36ff27aac2", "3231c597ea1b4b28e5a533222996ddc2dc27f53a", "623c34567aebb18582765289fbe23d901c62704d6518d71866e0e58db892b5b7", "9c541daef892060fffb831afb9e20251ff18c492df7bacd0bfee4d8e43124d89", "a095b11193a9d58e2c67c83bc2aff0eedde8f76b77ff8ee4781fe08f6c3f5363", "a41201df53f9d0769947989353b5d02e70491c56", "c55808e0cf33a6b957d34ab57caf4185c4aed49c6ef15c7c69683e7af7e892cc", "d85b0c772f8fe585063847c5f6bf5ec48eb210be", "f3b94f4d971ab6f331c616a456bcb362c320ac94"],
   "laguna-xs-2.1": ["1402abbee7f06e91436d68aa80b54177a676049a96afc1b46e189fec036a909c", "42b29b851b8d0503ec9e105e7a57e4c8d483714a", "52b5e7de48a1c12034abe4caeed6a05ec4c45225", "60bc5592a5aa7f65befc3b621650446679284266", "8616704b15b3c3e7938ec87ae09c1094b667a91f8ef1d59dd93762cd1fa792d3", "a3c968f2acd7038f47ff26078c1e020caf11ef42", "b0c5c8ebd27ecb09b0800c347f80693908b3500fddfbb104f51776dd2d8022d5", "bf444a903df55abf3cfe390bab1ff838da52eeba", "d45f23f7038aceb3a401547f38a610a4fee47be2", "e0bcc2fe3a78efcfbf21b4828f1235d85fb24278b9681a5ad1b1f3c0b521939f", "f2943da2c27ab4aef2c4ef2e44e34e3d62ee984a"],
+  "qwen3.6-35b-a3b": ["023756cfadf88e5bf69eefeee3e172f38c448d64", "09f3e6ecb0b7af6e6a38bc8169a134c821b0924c2679b2bb8f4426ad38d032b8", "0aa0ce0658d60ac4a5d609f4eadb0e8e43514176", "2ea84a437d448ff71b08df68fdd949d5cc4ebb64", "31dcdb1c49eebdb1505bd14e3cb33f9cf900bd2546b638f2464694ae763a033f", "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe", "3e66de06a1f03dade16a612a368cfce4a4c9caa4efd7d28185454384082cec03", "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4", "a068e2468cff426a9b105006e74e044030a6faf4", "a3be3e79470d0a5befe0ba5247dfad8717d84529", "a5d0cf03519c26f8b506df6b0ba60526e5c08c8cea22d0c21ce92950e58a5422", "a8755d827c0a7b614c246c4060dfd58ab352a8ff", "d24dba949ee1fe70cc810e4c4709a0bddf4e06ba", "e3a2334ebf2df216742ef3ed4b784417bfffe6fc", "f714d295484e01790bad8b40c2ce49323d7d2598"],
+  "phi-4-mini": ["01446e12bf573a1e96c8aa9c7af73a05e2096dec", "156262f7d61a27706bdcad9d117c579e88e2fa27", "15ddb38cd9b619529337787b733b87f25fff5e0a", "1e0aadd16eda66d4708b065d367a7aa82e402114", "382cc235b56c725945e149cc25f191da667c836655efd0857b004320e90e91ea", "71597d1417913e232b80dcafc0eb5e290dcff43e", "9dcfcdc0a579494283f2d2317ad686123782ce461d1111690ede7c904ff3f87b", "af52cde61cc39aca58f7b7f04116b317116e75dd", "b7373646574622f9ca15968639bc760b0f8c4d0f", "dcecc4524288b351bbd0da8028e74e9b5bcdb9b5", "ea953a43348cdb3776cb7fd9ea02e3784febde34", "fbb705795860f7522887c5da15c7584638c9854f"],
+  "ornith-1.0-9b": ["06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523", "0aa0ce0658d60ac4a5d609f4eadb0e8e43514176", "11be7e25c6981ef97f6a3960186c7242b7d88c1f", "1f1ab970fed81cb788c2945bed33833d247b9091", "2ea84a437d448ff71b08df68fdd949d5cc4ebb64", "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe", "5344df8c8031f929defb2717c227e879120c6b6d", "60e62b00a2ff10d793aed5fe7efc40137e46c9d4028b14c84f1d170eef964beb", "736da49643bb8c64fa081f2415ce624f40e983be1fc590ad30e65af75cdd5a5a", "8f29fe38a79a9d8367009ebebd25c35b1f3c4e40", "b1846cf03478ee8111d3a7cd5dd2bd685237cce3", "e7ff0cc71f9269240495e3ab442f3b1296996bd7"],
+  "qwen4-35b-a3b": ["082fa0b34cdf962184f3a67d538477c5dc2ee7d8", "27fecdee1a97dc43e943c2541e0989b3e23c1c977df691f3a7332986e0ce62bc", "2ce82d6978e082662316ee581408b9d5ef6b5077", "3d4cff7c4b6ccdd4b1eecebdd23568b6508997ca", "3fa9225863807683f66050c9e1a39406bc524837", "5db7f48126571555a513fc3a2b60a577ca0d0027", "5e92b2bce2d6d16b1109e88368a5a9719742e28a30ff00ebe3d8fa8715ffaa46", "6394247eb54b945dd0d29cd29fc77a26573575d419c73c8b8075d63b89e89cbd", "677267e5808516df50aacf7ea9b388156901aac6b70c77a781708c6fe4c421bd", "8fd7f7dbbded6006f8dd45e83fca0bafe48f4a04", "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e", "b197b4ac286fe3d94b5958305738eb4467f7fd0c", "c36b3f76fb349636411f482a284d25df1bf7fdd1", "cab1e494c925968c31be7502034576f4046c26e71fc23ee6f59a40063317c229", "cce33105d02b5ce64e8d4d45ddda0e90c760be25c1c683255510d903691ba8c2", "dc74cdf43a2e5f072801154001fe05b290117a73d8d6def012bfe8b3ade488a3", "dd2ec73d9ed74b0d90b5db1a4bb0114e8a3ce600"],
+  "qwen3-coder-next-80b": ["022ede02b13f6204bb4994da82c1d9d627abe288", "0b8e009bd09fb5994d4d188a61e28a90aead48a50d7e0983d3bd7fc3644553d3", "1ac848e36c5e24a7f31f64b5631eb8890ffe916f", "37f9b2ff202e8d58239f1df6acc568cb08e10a324b57c19f21b38ce93608b8c0", "3841f088f9ceed8f4024e0c6496677af6b6a32047f762337b6d42232261cb3dc", "4ab1dfa6652469a9951b275dad93ac7e58cce504", "6b34fd01a609db8bd4e445dcc0cc1ef5991550523b4df7e89f59c7d50343e321", "78e4b432212f783db393bc643b9875918fc050c3d3c41a071bf9260449db356a", "933efe2e2f28f97b9b851839c43fca0d6742b26c9ff9df1fd0e427712246553c", "9914977e5d80ba4d94b78c248b5f5005d4916d74", "9dd77903d429ba0e6a32cd6df5f916b793cacec6", "a6b2a95a4bb7463f74951a5565e2504e7f28fe78877bb966378003b0def69038", "b1ec3422072fdfdd6794d9b6877b3d0df244d0a2", "be75606093db2094d7cd20f3c2f385c212750648bd6ea4fb2bf507a6a4c55506", "d80da1d432a20bf5d18fc89b08119fc8c577132e", "f19b843ee11c5b4c8d56b2a5940033e81ec29013de75d944447754238344621b", "fb30a2722004cb427d9dc3b3583a9dc4f94badf68420393324e6ebee4432c96f"],
+  "gpt-oss-120b": ["0614fe83cadab421296e664e1f48f4261fa8fef6e03e63bb75c20f38e37d07d3", "18b24dfe6cf9c59b4bac9075d71012449bb6f281", "3a985b1bb4073449483edcd1058390d46d6c2be2db74f77681ecd86114190367", "40c8cf3a1797dce2b90a7e1db5858e337c173fc0e9055efe9362c56b8e0f06f1", "455f0edf416082de29bbcd906869bfcb2b8fddab58c3d6e57e348c72ccda0056", "491729509a6b125c68f6756bb14fc27be8dc264fae3090ed6422468a07c16080", "58a266ddeb125b5bb2f62329c1db6af5907917bce7e3228b6cd4c836d2b6ff1d", "6274cc1bd159aa75de771315558e5cac7dd8bea0", "6a25c6255571f094de71bfbbbe0788edf40a1f42732caa67d5e34cafabe2b483", "75e5e879cf3eb84d8d520dd084f60aa9fa804a8ed9fe5bbfa3646c0abc196fcd", "851ffd789b3fb575c93441b99a41326a1901ca931bebd1547fce68df91f6f9ae", "86f91466555bd40e3de0b1edee3d5d82f4ccdbfe", "8aecec934b86a1bc587bf252bdcb72e6143eae13", "8d45b4bd9a13913f1422d8056ab5e5455d961ee342810a483c65bc50e13e9825", "93e1477c64c3bd08f4f4202aee1e7305187e86dc82666659435620317f89bd83", "9660b5a6a42ec1ecf59dd2d437ebb8f1e145d27d3d1a3b6551e4ad5f1231251c", "baf2929ba19f5237b2eee1d70c62d366b7fe7efd2a36c301b276eb05117f92f4", "c021cddb0a9dd35b1bf83a9f145be2d9b3757891", "dc7bb11927d29f653ba2740f2db2c688fd77592f", "f253063b8f2856e1e4bc0b3c3dcae743308574786c3de8e2b34e6108439a92a1"],
 });
 
 /**
  * Catalog models whose MLX build the pinned mlx-lm (0.32.2, see `PINNED_MLX_LM_SPEC`) cannot load.
  * They run on llama.cpp, so the MLX copy is never downloaded only to fail, and a copy already on disk is cleared.
- * The map entries stay, so removing the model still removes that copy.
- * Inkling 2 Mini's build has model type `inkling2_loop`, and 0.32.2 has no loader for it.
+ * The map entries stay, so removing the model still removes that copy and when mlx-lm moves past 0.32.2
+ * they can be enabled cleanly.
+ * - Inkling 2 Mini uses model type `inkling2_loop`, which 0.32.2 has no loader for.
+ * - Qwen 4 35B A3B uses model type `qwen4_moe` (ml-explore/mlx-lm#2141), which lands after 0.32.2.
  */
-export const MLX_UNLOADABLE_MODEL_IDS: ReadonlySet<string> = new Set(["inkling-2-mini"]);
+export const MLX_UNLOADABLE_MODEL_IDS: ReadonlySet<string> = new Set(["inkling-2-mini", "qwen4-35b-a3b"]);
 
 export function getMlxRepoForModel(modelId: string): string | null {
+  const dynamic = dynamicMlxSpecs.get(modelId);
+  if (dynamic) return dynamic.repo;
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_MAP, modelId) ? MLX_MODEL_MAP[modelId]! : null;
 }
 
 export function getMlxRevisionForModel(modelId: string): string | null {
+  const dynamic = dynamicMlxSpecs.get(modelId);
+  if (dynamic) return dynamic.revision;
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_REVISIONS, modelId) ? MLX_MODEL_REVISIONS[modelId]! : null;
 }
 
 export function getMlxSizeBytesForModel(modelId: string): number | null {
+  const dynamic = dynamicMlxSpecs.get(modelId);
+  if (dynamic) return dynamic.bytes;
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_BYTES, modelId) ? MLX_MODEL_BYTES[modelId]! : null;
 }
 
 export function getMlxFilesForModel(modelId: string): readonly string[] | null {
+  const dynamic = dynamicMlxSpecs.get(modelId);
+  if (dynamic) return dynamic.files;
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_FILES, modelId) ? MLX_MODEL_FILES[modelId]! : null;
 }
 
 export function getMlxBlobEtagsForModel(modelId: string): readonly string[] | null {
+  const dynamic = dynamicMlxSpecs.get(modelId);
+  if (dynamic) return dynamic.blobEtags;
   return Object.prototype.hasOwnProperty.call(MLX_MODEL_BLOB_ETAGS, modelId) ? MLX_MODEL_BLOB_ETAGS[modelId]! : null;
 }

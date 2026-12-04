@@ -1019,6 +1019,7 @@ export function App() {
         <Suspense fallback={null}>
           <SettingsModal
             acceleration={data.acceleration}
+            catalog={data.catalog}
             imageModels={imageModels}
             models={models}
             onCancelDownload={(modelId) => void data.cancelDownload(modelId)}
@@ -1030,6 +1031,7 @@ export function App() {
             onInstallUpdate={installUpdate}
             onOpenChange={setSettingsOpen}
             onPauseDownloads={data.pauseDownloads}
+            onRefreshCatalog={data.refreshCatalog}
             onRefreshStorage={data.refreshStorage}
             onRerunSetup={() => data.startSetup(true)}
             onResumeDownloads={data.resumeDownloads}

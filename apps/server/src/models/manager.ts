@@ -6,11 +6,17 @@ import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
-import type { HardwareProfile, ModelDefinition, ModelRole, ModelState } from "@cloudless/shared";
+import type { HardwareProfile, ModelDefinition, ModelMachineRank, ModelRole, ModelState } from "@cloudless/shared";
 import { formatBytes } from "@cloudless/shared";
 import type { CloudlessPaths, IModelManager, IStorageManager } from "../engineTypes.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
-import { getMlxRepoForModel, getMmprojLocalFileName, MODEL_CATALOG, recommendModelsForHardware } from "./catalog.js";
+import {
+  getActiveCatalog,
+  getMlxRepoForModel,
+  getMmprojLocalFileName,
+  rankActiveCatalogForHardware,
+  recommendModelsForHardware,
+} from "./catalog.js";
 
 const GB = 1024 ** 3;
 const PROGRESS_THROTTLE_MS = 150;
@@ -120,6 +126,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 export class ModelManager extends EventEmitter implements IModelManager {
   private readonly states = new Map<string, ModelState>();
+  private ranks = new Map<string, ModelMachineRank>();
   private readonly downloads = new Map<string, ActiveDownload>();
   private readonly mmprojDownloads = new Map<string, { controller: AbortController; promise: Promise<string | null> }>();
   /** Models being deleted right now; nothing may start a projector download for them. */
@@ -149,24 +156,45 @@ export class ModelManager extends EventEmitter implements IModelManager {
     private readonly getStorageBudgetGB: () => number = () => 0,
   ) {
     super();
-    for (const definition of MODEL_CATALOG) {
-      this.states.set(definition.id, {
-        definition,
-        recommended: false,
-        recommendedRole: null,
-        status: "not_installed",
-        downloadedBytes: 0,
-        totalBytes: definition.sizeBytes,
-        progress: 0,
-        speedBytesPerSec: 0,
-        etaSeconds: null,
-        error: null,
-        isActive: false,
-        isLoading: false,
-        localPath: null,
-        visionReady: false,
-      });
+    for (const definition of getActiveCatalog()) {
+      this.states.set(definition.id, this.createInitialState(definition));
     }
+    this.recomputeRanks();
+  }
+
+  private createInitialState(definition: ModelDefinition): ModelState {
+    return {
+      definition,
+      recommended: false,
+      recommendedRole: null,
+      status: "not_installed",
+      downloadedBytes: 0,
+      totalBytes: definition.sizeBytes,
+      progress: 0,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      error: null,
+      isActive: false,
+      isLoading: false,
+      localPath: null,
+      visionReady: false,
+    };
+  }
+
+  private recomputeRanks(): void {
+    const ranked = rankActiveCatalogForHardware(this.hardware);
+    const next = new Map<string, ModelMachineRank>();
+    for (const [id, baseRank] of ranked) {
+      const state = this.states.get(id);
+      const isRecommended = state?.recommended === true;
+      const rank: ModelMachineRank =
+        isRecommended && baseRank.fit === "great"
+          ? { ...baseRank, fit: "best", fitLabel: "Top fit for this computer" }
+          : baseRank;
+      next.set(id, rank);
+      if (state) state.rank = rank;
+    }
+    this.ranks = next;
   }
 
   private finalPath(definition: ModelDefinition): string {
@@ -314,6 +342,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
       state.recommended = role !== null;
       state.recommendedRole = role;
     }
+    this.recomputeRanks();
     return changed;
   }
 
@@ -324,6 +353,81 @@ export class ModelManager extends EventEmitter implements IModelManager {
   refreshRecommendation(): void {
     if (!this.initialized) return;
     if (this.applyRecommendation()) this.emitAll();
+  }
+
+  /**
+   * Reconciles `this.states` with the live active catalog after a catalog sync.
+   * Never interrupts active downloads or loses installed state.
+   */
+  async syncCatalog(): Promise<void> {
+    const catalog = getActiveCatalog();
+    const activeIds = new Set(catalog.map((d) => d.id));
+    const added: ModelState[] = [];
+    let changed = false;
+    for (const [id, state] of this.states) {
+      if (!activeIds.has(id) && state.status === "not_installed" && !this.downloads.has(id) && !state.downloadedBytes) {
+        this.states.delete(id);
+        changed = true;
+      }
+    }
+    for (const definition of catalog) {
+      const existing = this.states.get(definition.id);
+      if (!existing) {
+        const fresh = this.createInitialState(definition);
+        this.states.set(definition.id, fresh);
+        added.push(fresh);
+        changed = true;
+      } else if (existing.definition !== definition && !this.downloads.has(definition.id)) {
+        existing.definition = definition;
+        if (existing.status === "not_installed" && existing.downloadedBytes === 0) {
+          existing.totalBytes = definition.sizeBytes;
+        }
+        changed = true;
+      }
+    }
+
+    if (added.length > 0 && this.initialized) {
+      let entries: string[] = [];
+      try {
+        entries = await readdir(this.paths.modelsDir);
+      } catch {
+        entries = [];
+      }
+      const present = new Set(entries);
+      for (const state of added) {
+        const { definition } = state;
+        const finalPath = this.finalPath(definition);
+        const finalBytes = present.has(definition.hfFile) ? await fileSize(finalPath) : 0;
+        const mmprojName = getMmprojLocalFileName(definition);
+        const mmprojPath = this.mmprojFinalPath(definition);
+        let visionReady = false;
+        if (definition.mmproj && mmprojName && mmprojPath && present.has(mmprojName)) {
+          const mmprojBytes = await fileSize(mmprojPath);
+          if (mmprojBytes === definition.mmproj.sizeBytes && (await verifyGgufHeader(mmprojPath))) {
+            visionReady = true;
+          }
+        }
+        if (
+          finalBytes >= definition.sizeBytes * INSTALLED_MIN_RATIO &&
+          (await verifyGgufHeader(finalPath))
+        ) {
+          Object.assign(state, {
+            status: "installed",
+            downloadedBytes: finalBytes,
+            totalBytes: finalBytes,
+            progress: 1,
+            localPath: finalPath,
+            visionReady,
+            error: null,
+          } satisfies Partial<ModelState>);
+        } else {
+          state.visionReady = visionReady;
+        }
+      }
+    }
+
+    if (this.applyRecommendation()) changed = true;
+    if (changed) this.emitAll();
   }
 
   /**
@@ -343,7 +447,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
   }
 
   getCatalog(): ModelDefinition[] {
-    return [...MODEL_CATALOG];
+    return [...getActiveCatalog()];
   }
 
   setUsageSource(source: { getLastUsedAt(modelId: string): number | null } | null): void {
@@ -351,7 +455,12 @@ export class ModelManager extends EventEmitter implements IModelManager {
   }
 
   private snapshot(state: ModelState): ModelState {
-    return { ...state, lastUsedAt: this.usageSource?.getLastUsedAt(state.definition.id) ?? null };
+    const rank = this.ranks.get(state.definition.id) ?? state.rank;
+    return {
+      ...state,
+      ...(rank ? { rank } : {}),
+      lastUsedAt: this.usageSource?.getLastUsedAt(state.definition.id) ?? null,
+    };
   }
 
   getModels(): ModelState[] {

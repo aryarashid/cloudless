@@ -64,7 +64,7 @@ public enum InferenceError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .simulatorRequiresDevice:
-            return "On-device Metal inference runs on physical iPhone and iPad hardware via Apple Metal (llama.cpp b12852)."
+            return "On-device Metal inference runs on physical iPhone and iPad hardware via Apple Metal (llama.cpp b12973)."
         case .failedToLoadModel(let name):
             return "Could not load \(name) into memory. Try a smaller model or close background apps."
         case .failedToCreateContext:
@@ -77,7 +77,7 @@ public enum InferenceError: LocalizedError {
     }
 }
 
-/// Real on-device GGUF inference engine powered by pinned ggml-org/llama.cpp b12852 with Metal GPU offload.
+/// Real on-device GGUF inference engine powered by pinned ggml-org/llama.cpp b12973 with Metal GPU offload.
 public actor LlamaEngine {
     #if !targetEnvironment(simulator) && canImport(llama)
     private var model: OpaquePointer?
