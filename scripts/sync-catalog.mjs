@@ -17,7 +17,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SITE_MANIFEST_PATH = path.join(ROOT, "apps/site/catalog.json");
 const DIST_SYNC_PATH = path.join(ROOT, "apps/server/dist/models/catalogSync.js");
 
-const TRUSTED_GGUF_ORGS = ["ggml-org", "unsloth", "bartowski"];
+const TRUSTED_GGUF_ORGS = ["ggml-org", "unsloth", "bartowski", "lmstudio-community"];
 const TRUSTED_PUBLISHERS = [
   "Qwen",
   "google",
@@ -106,6 +106,22 @@ async function verifyHfFile(repo, revision, fileName, expectedBytes, expectedSha
   }
   if (expectedSha && actualSha && actualSha.toLowerCase() !== expectedSha.toLowerCase()) {
     throw new Error(`SHA-256 mismatch for ${repo}/${fileName}: expected ${expectedSha}, got ${actualSha}`);
+  }
+  // Also verify the exact resolve download URL responds cleanly (catches repo renames/history rewrites).
+  const downloadUrl = `https://huggingface.co/${repo}/resolve/${revision}/${fileName}`;
+  const head = await fetch(downloadUrl, {
+    method: "HEAD",
+    redirect: "manual",
+    headers: { "User-Agent": "Cloudless-Catalog-Sync/1.0" },
+  });
+  if (head.status !== 200 && head.status !== 302 && head.status !== 307) {
+    throw new Error(`HEAD ${head.status} for ${downloadUrl}`);
+  }
+  const linkedSizeHeader = head.headers.get("x-linked-size") ?? head.headers.get("content-length");
+  if (linkedSizeHeader && Number(linkedSizeHeader) !== expectedBytes) {
+    throw new Error(
+      `HEAD size mismatch for ${downloadUrl}: expected ${expectedBytes}, got ${linkedSizeHeader}`,
+    );
   }
 }
 

@@ -39,7 +39,7 @@ const SHA1_HEX_RE = /^[a-f0-9]{40}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const BLOB_ETAG_RE = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
 const HTTPS_URL_RE = /^https:\/\/[^\s<>"']+$/;
-const REPACK_LICENSE_RE = /huggingface\.co\/(unsloth|bartowski|mlx-community|leejet|Comfy-Org|ggerganov|ggml-org)\//i;
+const REPACK_LICENSE_RE = /huggingface\.co\/(unsloth|bartowski|mlx-community|lmstudio-community|leejet|Comfy-Org|ggerganov|ggml-org)\//i;
 const VALID_ROLES = new Set<ModelRole>(["fast", "balanced", "smart"]);
 const VALID_FAMILIES = new Set<ModelDefinition["family"]>([
   "Qwen",
@@ -370,7 +370,7 @@ export interface CatalogSyncRefreshOutcome {
 /**
  * Keeps the local model catalog up to date safely:
  * - Loads any verified local cache on boot (offline-first).
- * - Optionally checks the signed/pinned HTTPS catalog manifest in the background
+ * - Optionally checks the pinned HTTPS catalog manifest in the background
  *   or on user request (strictly respecting `webAccessEnabled`).
  * - Validates every SHA-256 digest, Hugging Face commit SHA, publisher license,
  *   and llama.cpp compatibility before accepting any entry.

@@ -240,7 +240,7 @@ const EXPECTED = [
   ["mimo-v2.6-distill-9b", "MiMo", "bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF", "MiMo-V2.6-Distill-Qwen-9B-Q4_K_M.gguf", 5841049120, 12, "smart", null],
   ["ornith-1.0-9b", "Ornith", "unsloth/Ornith-1.0-9B-GGUF", "Ornith-1.0-9B-Q4_K_M.gguf", 5701067872, 12, "smart", "mlx-community/Ornith-1.0-9B-4bit"],
   ["flint-1.1-40b", "Flint", "unsloth/flint-v1.1-GGUF", "flint-v1.1-UD-Q4_K_XL.gguf", 25105479424, 36, "smart", null],
-  ["qwen4-35b-a3b", "Qwen", "ggml-org/Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-Q4_K_M.gguf", 36007915136, 48, "smart", "mlx-community/Qwen4-35B-A3B-4bit"],
+  ["qwen4-35b-a3b", "Qwen", "lmstudio-community/Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-Q4_K_M.gguf", 36078191840, 48, "smart", "mlx-community/Qwen4-35B-A3B-4bit"],
   ["qwen3-coder-next-80b", "Qwen", "unsloth/Qwen3-Coder-Next-GGUF", "Qwen3-Coder-Next-Q4_K_M.gguf", 48528320544, 64, "smart", "mlx-community/Qwen3-Coder-Next-4bit"],
   ["gpt-oss-120b", "OpenAI", "ggml-org/gpt-oss-120b-GGUF", "gpt-oss-120b-MXFP4.gguf", 63387346208, 80, "smart", "mlx-community/gpt-oss-120b-MXFP4-Q4"],
 ] as const;

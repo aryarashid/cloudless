@@ -174,11 +174,11 @@ describe("the Automatic limit on a nearly full disk", () => {
     expect(smartBudgetGB(3, 28.09)).toBe(29);
     expect(smartBudgetGB(3, 28.49)).toBe(29);
     expect(smartBudgetGB(0, 13)).toBe(13);
-    // Unchanged where it already held: the 12 GB floor, the middle, and the 80 GB cap.
+    // Unchanged where it already held: the 12 GB floor, the middle, and the 160 GB cap.
     expect(smartBudgetGB(10, 1)).toBe(12);
     expect(smartBudgetGB(100, 10)).toBe(35);
-    expect(smartBudgetGB(1000, 10)).toBe(80);
-    expect(smartBudgetGB(2, 100)).toBe(80);
+    expect(smartBudgetGB(1000, 10)).toBe(160);
+    expect(smartBudgetGB(2, 200)).toBe(160);
   });
 
   it("removes no model for a download that cannot fit, or for a deep clean", async () => {

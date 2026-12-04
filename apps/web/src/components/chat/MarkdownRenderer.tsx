@@ -132,6 +132,20 @@ function Fence({ node, children }: { node?: Element; children?: ReactNode }) {
 const SAFE_LINK = /^(https?:|mailto:)/i;
 const SAFE_LOCAL_IMAGE = /^(?:\/api\/images\/|blob:)/i;
 
+/** Plain words for internal tool identifiers if a local model leaks one as inline code in prose. */
+const INTERNAL_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  web_search: "web search",
+  web_fetch: "web fetch",
+  generate_image: "image generation",
+  search_past_chats: "past chat search",
+  delegate_subagent: "helper",
+  run_agent_swarm: "helpers",
+  load_workflow: "workflow",
+  update_plan: "plan",
+  ask_user: "clarifying question",
+  use_connection: "connection",
+});
+
 /**
  * A link in a reply. It never navigates the app window: it opens in the person's browser. In a chat
  * that has used a workflow found on this computer, the person is shown the address and asked first.
@@ -154,6 +168,14 @@ function ReplyLink({ href, external, children }: { href?: string; external: bool
 const components: Components = {
   pre({ node, children }) {
     return <Fence node={node}>{children}</Fence>;
+  },
+  code({ className, children }) {
+    if (!className) {
+      const raw = textOf(children).trim();
+      const plain = INTERNAL_TOOL_LABELS[raw];
+      if (plain) return <span>{plain}</span>;
+    }
+    return <code className={className}>{children}</code>;
   },
   img({ src, alt }) {
     const safeLocal = typeof src === "string" && SAFE_LOCAL_IMAGE.test(src);

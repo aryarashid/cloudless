@@ -19,6 +19,8 @@ export interface RoutePromptInput {
   /** True when the turn includes one or more image attachments requiring a vision projector. */
   hasImages?: boolean;
   hasWorkspace: boolean;
+  /** False when Web Access is turned off in Settings; skips live web-lookup routing escalation. */
+  webAccessEnabled?: boolean;
   /** Lightweight previous-turn context so short follow-ups keep chart/code formatting. */
   previousAssistantHadChart?: boolean;
   previousAssistantHadCode?: boolean;
@@ -115,7 +117,10 @@ const COMPLEX_CODE =
   /\b(?:debug(?:ging)?|why\s+(?:does|is|isn't|doesn't|won't|did)|race\s+conditions?|deadlocks?|memory\s+leaks?|segfault|stack\s+trace|traceback|refactor(?:ing)?|architect(?:ure)?|multi[-\s]?file|across\s+(?:the\s+)?(?:codebase|files|modules|repo)|algorithms?|optimi[sz](?:e|ation)|performance|time\s+complexity|big[-\s]?o|concurren(?:t|cy)|thread[-\s]?safe|recursi(?:on|ve)|dynamic\s+programming|migrat(?:e|ion)|security\s+(?:review|audit)|edge\s+cases)\b/;
 
 const REASONING =
-  /\b(?:prove|proofs?|theorem|lemma|derive|derivation|integral|derivative|differentiate|integrate|equations?|solve\s+for|probability|combinatorics|permutations?|combinations|logic\s+puzzle|riddle|brain\s*teaser|paradox|algorithms?|time\s+complexity|big[-\s]?o|dynamic\s+programming|np[-\s]?(?:hard|complete)|trade-?offs?|pros\s+and\s+cons|in[-\s]depth|deep\s+dive|step[-\s]by[-\s]step|think\s+(?:carefully|hard|deeply)|reason\s+through|constraints?|optimal\s+(?:strategy|solution|approach|path|schedule|plan|allocation)|optimi[sz]e\s+(?:my|the|a)\s+(?:schedule|plan|route|budget|portfolio)|system\s+design|(?:system|software|network|cloud|database)\s+architecture|scalab(?:le|ility)|critically\s+(?:analy[sz]e|evaluate|compare)|analy[sz]e\s+(?:the\s+)?(?:implications|tradeoffs|differences))\b/;
+  /\b(?:prove|proofs?|theorem|lemma|derive|derivation|integral|derivative|differentiate|integrate|equations?|solve\s+for|probability|combinatorics|permutations?|combinations|logic\s+puzzle|riddle|brain\s*teaser|paradox|algorithms?|time\s+complexity|big[-\s]?o|dynamic\s+programming|np[-\s]?(?:hard|complete)|trade-?offs?|pros\s+and\s+cons|in[-\s]depth|deep\s+dive|step[-\s]by[-\s]step|think\s+(?:carefully|hard|deeply)|reason\s+through|constraints?|optimal\s+(?:strategy|solution|approach|path|schedule|plan|allocation)|optimi[sz]e\s+(?:my|the|a)\s+(?:schedule|plan|route|budget|portfolio)|system\s+design|(?:system|software|network|cloud|database)\s+architecture|scalab(?:le|ility)|critically\s+(?:analy[sz]e|evaluate|compare)|analy[sz]e\s+(?:the\s+)?(?:implications|tradeoffs|differences)|analysis\s+and\s+recommendations?|give\s+me\s+an?\s+analysis|compare\b[^.?!\n]{0,60}\band\s+recommend)\b/;
+/** Requests explicitly asking for live web lookup or current/recent info where small 2B models struggle with tool use. */
+const WEB_RESEARCH_ASK =
+  /\b(?:search\s+(?:the\s+)?(?:web|internet|online)|look\s+(?:it\s+|this\s+|that\s+)?up\s+online|web\s+search|(?:most\s+recent|latest|newest)\s+(?:news|releases?|versions?|models?|benchmarks?|updates?|developments?|coding\s+models?|llms?|phones?|iphones?|gpus?|chips?|results?|scores?|prices?)|up[-\s]to[-\s]date\s+(?:info|information|list|rankings?|benchmarks?|models?|prices?|news)|release\s+date|just\s+(?:released|announced|launched)|(?:news|price|prices|score|scores|weather|results?)\b[^.?!\n]{0,40}\b(?:today|tonight|this\s+week|right\s+now)|who\s+won\b)/;
 /** Arithmetic like "17*23" or "what is 15% of 240". */
 const ARITHMETIC = /\d\s*[*×÷^]\s*\d|\d\s+(?:\/|times)\s+\d|\b\d+(?:\.\d+)?\s*%\s+of\s+\d|\bsqrt\b|\bsquare\s+root\b/;
 /** A multi-constraint plan: several "must/can't/only/between" clauses. */
@@ -338,18 +343,26 @@ function classify(input: RoutePromptInput): Classification {
   // Carrying on is a follow-up, so Auto stays on the model that was doing the work.
   if (isBareContinuation(text)) return { intent: "chat", complexity: "simple", isFollowUp: true };
 
+  // Live web lookup queries benefit from a balanced+ model that calls tools and synthesizes sources cleanly.
+  if (input.webAccessEnabled !== false && WEB_RESEARCH_ASK.test(lower)) {
+    return { intent: "chat", complexity: "complex" };
+  }
+
   return { intent: "chat", complexity: "simple" };
 }
 
 /**
- * Role preference per kind of request, best first. With a linked folder even a plain question may
- * need the folder tools, so it starts at balanced: the smallest models use tools poorly.
+ * Role preference per kind of request, best first. With a linked folder or a complex web lookup
+ * even a plain question may need tools, so it starts at balanced: the smallest models use tools poorly.
  */
 function rolePreference(intent: PromptIntent, complexity: Complexity, hasWorkspace = false): readonly ModelRole[] {
   if (intent === "reasoning" || (intent === "coding" && complexity === "complex")) {
     return ["smart", "balanced", "fast"];
   }
-  if (!hasWorkspace && (intent === "chat" || intent === "image" || (intent === "writing" && complexity === "simple"))) {
+  if (
+    !hasWorkspace &&
+    ((intent === "chat" && complexity === "simple") || intent === "image" || (intent === "writing" && complexity === "simple"))
+  ) {
     return ["fast", "balanced", "smart"];
   }
   return ["balanced", "smart", "fast"];

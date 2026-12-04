@@ -33,6 +33,7 @@ import {
   createThrashState,
   describeAttachedWorkflow,
   executeOrchestratorTool,
+  formatCurrentDateLine,
   buildOrchestratorToolDefinitions,
   messageBudget,
   messageTokenCost,
@@ -60,6 +61,7 @@ import {
   approvalGrantKey,
   buildCapabilityGuidance,
   buildToolDefinitions,
+  canonicalToolArguments,
   describeToolCall,
   executeAgentTool,
   flattenImageParts,
@@ -1671,6 +1673,7 @@ export function createApiServer({
         content: promptInput, hasAttachments: Boolean(promptAttachments?.length),
         hasImages: promptHasImages,
         hasWorkspace: Boolean(conversation.workspacePath),
+        webAccessEnabled: db.getSettings().webAccessEnabled !== false,
         previousAssistantHadChart, previousAssistantHadCode,
         // A turn cut off before its reply was saved still left its model on the question. Only
         // "Continue" follows it there: any other follow-up belongs with the last reply.
@@ -2031,6 +2034,7 @@ export function createApiServer({
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);
       // Stable layer, then context, then the volatile routing hint. The summary and plan follow.
       const promptParts = {
+        currentDate: formatCurrentDateLine(),
         capabilityGuidance: buildCapabilityGuidance(caps, surfaceState),
         customInstructions: settings.systemPrompt,
         memorySnapshot: memoryEnabled ? memorySnapshot ?? "" : "",
@@ -2263,6 +2267,7 @@ export function createApiServer({
         workflowScanRoots: async () => (await foundWorkflows?.scanRoots()) ?? [],
         ...(foundWorkflows ? { workflowRealPaths: (targets: readonly string[]) => foundWorkflows.realPaths(targets) } : {}),
         conversationId: id,
+        contextLength,
         outputStore,
         onFileChanged: (change) => turnRecorder.recordFile(change),
         onCommandFinished: (check) => turnRecorder.recordCheck(check),
@@ -2361,6 +2366,8 @@ export function createApiServer({
       let stagnantRepeatRounds = 0;
       let consecutiveFailureRounds = 0;
       let forceFinalRound = false;
+      let usedToolRecovery = false;
+      let recoveryNote: string | null = null;
       let lastTps: number | null = null;
       let totalReasoningMs: number | null = null;
       let aborted = false;
@@ -2432,15 +2439,18 @@ export function createApiServer({
             const pruning = pruneOldToolResults(rawLoopMessages);
             if (pruning.pruned) rawLoopMessages = pruning.messages;
           }
-          // Attach the final-answer instruction to the system prompt (not as a synthetic user turn)
-          // so trimMessagesToContext preserves the real active user request and its tool exchange.
+          // Attach the final-answer or one-shot recovery instruction to the system prompt (not as a
+          // synthetic user turn) so trimMessagesToContext preserves the active request and strict
+          // user/assistant alternation stays valid for every local chat template.
           const finalNote = budgetReached
             ? "This turn has used its steps. Do not call any tools. In a few short lines, say what is done and what is left, so the user can say keep going."
-            : "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply.";
-          const roundInput: ChatCompletionInputMessage[] = round > 0 && isFinalRound
+            : "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply. If live lookup failed or returned nothing relevant, say so clearly instead of presenting older knowledge as current.";
+          const roundNote = round > 0 && isFinalRound ? finalNote : recoveryNote;
+          recoveryNote = null;
+          const roundInput: ChatCompletionInputMessage[] = roundNote
             ? (rawLoopMessages[0]?.role === "system" && typeof rawLoopMessages[0].content === "string"
-                ? [{ ...rawLoopMessages[0], content: `${rawLoopMessages[0].content}\n\n${finalNote}` }, ...rawLoopMessages.slice(1)]
-                : [{ role: "system", content: finalNote }, ...rawLoopMessages])
+                ? [{ ...rawLoopMessages[0], content: `${rawLoopMessages[0].content}\n\n${roundNote}` }, ...rawLoopMessages.slice(1)]
+                : [{ role: "system", content: roundNote }, ...rawLoopMessages])
             : rawLoopMessages;
           let roundMessages = trimMessagesToContext(roundInput, contextLength, roundTools ? toolReserve : 0);
           const roundResult = await useRuntime(async () => {
@@ -2475,7 +2485,31 @@ export function createApiServer({
             break;
           }
           const toolCalls = roundResult.toolCalls ?? [];
-          if (toolCalls.length === 0 || isFinalRound) {
+          if (toolCalls.length === 0) {
+            const trimmedContent = roundResult.content.trim();
+            if (!isFinalRound && round > 0 && !trimmedContent) {
+              // Model finished after tool results without writing an answer: run one clean final round.
+              forceFinalRound = true;
+              continue;
+            }
+            if (!isFinalRound && !usedToolRecovery && roundResult.finishReason === "tool_calls") {
+              usedToolRecovery = true;
+              recoveryNote = "Your last tool call could not be parsed as valid JSON. Retry with valid JSON arguments, or answer directly without tools.";
+              continue;
+            }
+            if (
+              !isFinalRound && !usedToolRecovery && round === 0 && Boolean(roundTools?.length) &&
+              trimmedContent.length > 0 && trimmedContent.length < 220 &&
+              /\b(?:i'll|i will|let me|going to)\s+(?:search|look\s+up|check|find|fetch|read)\b/i.test(trimmedContent)
+            ) {
+              usedToolRecovery = true;
+              rawLoopMessages = [...rawLoopMessages, { role: "assistant", content: roundResult.content }];
+              recoveryNote = "You said you would look that up. Call the appropriate tool now instead of stopping.";
+              continue;
+            }
+            break;
+          }
+          if (isFinalRound) {
             break;
           }
 
@@ -2487,57 +2521,107 @@ export function createApiServer({
               tool_calls: toolCalls.map((tc) => ({
                 id: tc.id,
                 type: "function" as const,
-                function: { name: tc.name, arguments: tc.arguments },
+                function: { name: tc.name, arguments: canonicalToolArguments(tc.arguments) },
               })),
             },
           ];
 
           let roundSuccesses = 0;
           const roundParts: string[] = [];
-          for (const call of toolCalls) {
+          const canRunWebParallel = toolCalls.length > 1
+            && !toolContext.webEgressRequiresApproval?.()
+            && toolCalls.every((call) => call.name === "web_search" || call.name === "web_fetch");
+          if (canRunWebParallel) {
+            const described = toolCalls.map((call) => ({
+              call,
+              desc: connectionTurn?.describe(call) ?? describeToolCall(call, { workspacePath: linkedWorkspace }),
+            }));
+            for (const { call, desc } of described) {
+              send({
+                type: "tool_call",
+                id: call.id,
+                name: call.name,
+                label: desc.label,
+                ...(desc.detail ? { detail: desc.detail } : {}),
+              });
+            }
+            const outcomes = await Promise.all(
+              described.map(({ call }) => executeAgentTool(call, { ...toolContext, caps, allowedTools: allowedToolNames })),
+            );
             if (signal.aborted) {
               aborted = true;
               break;
             }
-            // Only the server sends the step that says a workflow is in use. A call by that name gets
-            // an answer and no step, so the model can never show a workflow that is not in use.
-            if (call.name === USE_WORKFLOW_STEP || call.name === LOOK_AT_PICTURE_STEP) {
-              const content = JSON.stringify({ ok: false, error: `${call.name} is not a tool.` });
-              roundParts.push(`${call.name}:${call.arguments.trim()}=>err:${content}`);
-              rawLoopMessages.push({ role: "tool", tool_call_id: call.id, name: call.name, content });
-              continue;
+            for (let i = 0; i < described.length; i++) {
+              const { call, desc } = described[i]!;
+              const outcome = outcomes[i]!;
+              if (outcome.ok) roundSuccesses++;
+              roundParts.push(`${call.name}:${call.arguments.trim()}=>${outcome.ok ? "ok" : "err"}:${outcome.content}`);
+              send({
+                type: "tool_result",
+                id: call.id,
+                name: call.name,
+                label: desc.label,
+                ok: outcome.ok,
+                summary: outcome.summary,
+                ...(outcome.sources?.length ? { sources: outcome.sources } : {}),
+                ...(outcome.pagesRead ? { pagesRead: outcome.pagesRead } : {}),
+              });
+              rawLoopMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                name: call.name,
+                content: outcome.content,
+              });
             }
-            const desc = connectionTurn?.describe(call) ?? describeToolCall(call, { workspacePath: linkedWorkspace });
-            send({
-              type: "tool_call",
-              id: call.id,
-              name: call.name,
-              label: desc.label,
-              ...(desc.detail ? { detail: desc.detail } : {}),
-            });
-            activeToolCallId = call.id;
-            const outcome = ORCHESTRATOR_TOOL_NAMES.has(call.name)
-              ? allowedToolNames.has(call.name)
-                ? await executeOrchestratorTool(call, orchestrator, 0)
-                : { ok: false, summary: "Not available here", content: JSON.stringify({ ok: false, error: `${call.name} is not available in this chat.` }) }
-              : await executeAgentTool(call, { ...toolContext, caps, allowedTools: allowedToolNames });
-            activeToolCallId = "";
-            if (outcome.ok) roundSuccesses++;
-            roundParts.push(`${call.name}:${call.arguments.trim()}=>${outcome.ok ? "ok" : "err"}:${outcome.content}`);
-            send({
-              type: "tool_result",
-              id: call.id,
-              name: call.name,
-              label: desc.label,
-              ok: outcome.ok,
-              summary: outcome.summary,
-            });
-            rawLoopMessages.push({
-              role: "tool",
-              tool_call_id: call.id,
-              name: call.name,
-              content: outcome.content,
-            });
+          } else {
+            for (const call of toolCalls) {
+              if (signal.aborted) {
+                aborted = true;
+                break;
+              }
+              // Only the server sends the step that says a workflow is in use. A call by that name gets
+              // an answer and no step, so the model can never show a workflow that is not in use.
+              if (call.name === USE_WORKFLOW_STEP || call.name === LOOK_AT_PICTURE_STEP) {
+                const content = JSON.stringify({ ok: false, error: `${call.name} is not a tool.` });
+                roundParts.push(`${call.name}:${call.arguments.trim()}=>err:${content}`);
+                rawLoopMessages.push({ role: "tool", tool_call_id: call.id, name: call.name, content });
+                continue;
+              }
+              const desc = connectionTurn?.describe(call) ?? describeToolCall(call, { workspacePath: linkedWorkspace });
+              send({
+                type: "tool_call",
+                id: call.id,
+                name: call.name,
+                label: desc.label,
+                ...(desc.detail ? { detail: desc.detail } : {}),
+              });
+              activeToolCallId = call.id;
+              const outcome = ORCHESTRATOR_TOOL_NAMES.has(call.name)
+                ? allowedToolNames.has(call.name)
+                  ? await executeOrchestratorTool(call, orchestrator, 0)
+                  : { ok: false, summary: "Not available here", content: JSON.stringify({ ok: false, error: `${call.name} is not available in this chat.` }) }
+                : await executeAgentTool(call, { ...toolContext, caps, allowedTools: allowedToolNames });
+              activeToolCallId = "";
+              if (outcome.ok) roundSuccesses++;
+              roundParts.push(`${call.name}:${call.arguments.trim()}=>${outcome.ok ? "ok" : "err"}:${outcome.content}`);
+              send({
+                type: "tool_result",
+                id: call.id,
+                name: call.name,
+                label: desc.label,
+                ok: outcome.ok,
+                summary: outcome.summary,
+                ...(outcome.sources?.length ? { sources: outcome.sources } : {}),
+                ...(outcome.pagesRead ? { pagesRead: outcome.pagesRead } : {}),
+              });
+              rawLoopMessages.push({
+                role: "tool",
+                tool_call_id: call.id,
+                name: call.name,
+                content: outcome.content,
+              });
+            }
           }
           if (aborted) break;
           const fingerprint = roundParts.join("\n");

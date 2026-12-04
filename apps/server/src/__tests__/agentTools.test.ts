@@ -41,9 +41,15 @@ import {
   type ApprovalPrompt,
   isPrivateOrReservedIp,
   parseDuckDuckGoResults,
+  parseDuckDuckGoLiteResults,
+  selectRelevantExcerpt,
+  searchEnrichmentBudget,
+  canonicalToolArguments,
+  extractPublishedDate,
   ToolCallAccumulator,
   verifyHtmlDocument,
 } from "../runtime/agentTools.js";
+import { formatCurrentDateLine } from "../runtime/agentOrchestrator.js";
 import { OutputStore } from "../runtime/outputStore.js";
 import { routePrompt } from "../runtime/promptRouter.js";
 import { getModelDefinition } from "../models/catalog.js";
@@ -218,7 +224,12 @@ describe("agentTools & promptRouter multi-step awareness", () => {
       5,
     );
     expect(ddg).toEqual([
-      { title: "Cloudless Docs", url: "https://cloudless.ai/docs", snippet: "Private local AI documentation." },
+      {
+        title: "Cloudless Docs",
+        url: "https://cloudless.ai/docs",
+        domain: "cloudless.ai",
+        snippet: "Private local AI documentation.",
+      },
     ]);
   });
 
@@ -1772,5 +1783,104 @@ describe("output store long lines", () => {
     // Wrapping never splits an emoji into lone surrogates.
     const emoji = store.read("c", store.put("c", `x${"😀".repeat(3_000)}`), 1, 400)!;
     expect(emoji.content).not.toMatch(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/);
+  });
+});
+
+describe("web search, tool parsing, and prompt routing polish", () => {
+  it("strips DuckDuckGo ad rows and parses DuckDuckGo Lite fallback results", () => {
+    const html = `
+      <div class="result result--ad">
+        <a class="result__a" href="https://duckduckgo.com/y.js?ad_domain=spam.test">Sponsored Ad</a>
+        <div class="result__snippet">Buy stuff now</div>
+      </div>
+      <div class="result">
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fbenchlm.ai%2Flocal-coding-2026">Best Local Coding Models 2026</a>
+        <div class="result__snippet">Qwen 4 and Gemma 4 lead local coding benchmarks.</div>
+      </div>
+    `;
+    const parsed = parseDuckDuckGoResults(html, 5);
+    expect(parsed).toEqual([
+      {
+        title: "Best Local Coding Models 2026",
+        url: "https://benchlm.ai/local-coding-2026",
+        domain: "benchlm.ai",
+        snippet: "Qwen 4 and Gemma 4 lead local coding benchmarks.",
+      },
+    ]);
+
+    const liteHtml = `
+      <tr><td><a class="result-link" href="https://duckduckgo.com/y.js?ad=1">Ad</a></td></tr>
+      <tr><td><a class="result-link" href="https://example.org/models">Local Models Guide</a></td></tr>
+      <tr><td class="result-snippet">Updated December 2026 comparison.</td></tr>
+    `;
+    const lite = parseDuckDuckGoLiteResults(liteHtml, 5);
+    expect(lite).toEqual([
+      {
+        title: "Local Models Guide",
+        url: "https://example.org/models",
+        domain: "example.org",
+        snippet: "Updated December 2026 comparison.",
+      },
+    ]);
+  });
+
+  it("selects relevant high-signal paragraphs in page order and scales enrichment by context length", () => {
+    const page = [
+      "Welcome to our site. Subscribe to our newsletter for weekly updates and cookies policy notice.",
+      "Navigation menu home about contact privacy terms pricing login register support docs.",
+      "In December 2026, Qwen 4 35B A3B scored 74.2% on SWE-bench Verified while using 36 GB RAM.",
+      "Gemma 4 26B A4B runs at 48 tok/s on Apple Silicon with 16 GB RAM and strong coding accuracy.",
+    ].join("\n\n");
+    const excerpt = selectRelevantExcerpt(page, "best local coding models 2026", 240, 2026);
+    expect(excerpt).toContain("Qwen 4 35B A3B");
+    expect(excerpt).toContain("Gemma 4 26B A4B");
+    expect(excerpt).not.toContain("cookies policy");
+
+    expect(searchEnrichmentBudget(4096)).toEqual({ maxPages: 0, maxCharsPerPage: 0 });
+    expect(searchEnrichmentBudget(8192)).toEqual({ maxPages: 2, maxCharsPerPage: 1000 });
+    expect(searchEnrichmentBudget(32768)).toEqual({ maxPages: 3, maxCharsPerPage: 2000 });
+  });
+
+  it("extracts Qwen XML tool calls, markdown-fenced JSON tool calls, and canonicalizes arguments", () => {
+    const xml = `<tool_call><function=web_search><parameter=query>best local coding models 2026</parameter><parameter=maxResults>5</parameter></function></tool_call>`;
+    const xmlCalls = extractInlineToolCalls(xml);
+    expect(xmlCalls.toolCalls).toHaveLength(1);
+    expect(xmlCalls.toolCalls[0]?.name).toBe("web_search");
+    expect(JSON.parse(xmlCalls.toolCalls[0]!.arguments)).toEqual({ query: "best local coding models 2026", maxResults: 5 });
+
+    const fenced = "<tool_call>\n```json\n{\"name\": \"web_search\", \"parameters\": {\"query\": \"gemma 4\",}}\n```\n</tool_call>";
+    const fencedCalls = extractInlineToolCalls(fenced);
+    expect(fencedCalls.toolCalls).toHaveLength(1);
+    expect(JSON.parse(fencedCalls.toolCalls[0]!.arguments)).toEqual({ query: "gemma 4" });
+
+    expect(canonicalToolArguments('{"query": "test",}')).toBe('{"query":"test"}');
+    expect(canonicalToolArguments("not-json")).toBe("{}");
+  });
+
+  it("prioritizes article published date over modified date and footer timestamps", () => {
+    const html = `
+      <html><head>
+        <meta property="article:modified_time" content="2026-12-04T09:00:00Z" />
+        <script type="application/ld+json">{"@type":"Article","datePublished":"2026-11-18T12:00:00Z"}</script>
+      </head><body><main><time datetime="2026-10-01">Oct 1</time></main></body></html>
+    `;
+    expect(extractPublishedDate(html)).toBe("2026-11-18");
+  });
+
+  it("routes web research comparisons to stronger models when web access is enabled and formats current date", () => {
+    const res = routePrompt({
+      content: "search the web for the most recent best local coding models? And give me an analysis and recommendations",
+      hasAttachments: false,
+      hasWorkspace: false,
+      webAccessEnabled: true,
+      installedModels: SAMPLE_MODELS,
+      selectedModelId: "auto",
+    });
+    expect(res.resolvedModelId).toBe("qwen3.5-9b");
+    expect(res.enableThinking).toBe(true);
+
+    const dateLine = formatCurrentDateLine(new Date(2026, 11, 4));
+    expect(dateLine).toContain("2026-12-04");
+    expect(dateLine).toContain("December 4, 2026");
   });
 });

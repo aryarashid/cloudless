@@ -83,6 +83,37 @@ export function modelSizeLabel(model: ModelState): string {
   return formatBytes(model.totalBytes || model.definition.sizeBytes);
 }
 
+/**
+ * Turns a download error into a short, plain-language reason suitable for Settings.
+ * Avoids technical jargon while preserving actionable hints like storage limits or offline errors.
+ */
+export function modelErrorLabel(error: string | null | undefined): string {
+  const raw = typeof error === "string" ? error.trim() : "";
+  if (!raw) return "The download didn't finish";
+  if (/storage limit/i.test(raw)) {
+    return "Not enough room in your storage limit. Raise it or remove a model in Storage.";
+  }
+  if (/disk is full|not enough (disk )?space|free up some (disk )?space/i.test(raw)) {
+    return "Not enough free disk space. Free up space or remove a model in Storage.";
+  }
+  if (/internet connection|couldn't reach|connection (dropped|stalled)/i.test(raw)) {
+    return "The connection dropped. Check your internet and try again.";
+  }
+  if (/404|410|moved or is temporarily unavailable/i.test(raw)) {
+    return "This model is temporarily unavailable. Check for new models and try again.";
+  }
+  if (/429|server is busy/i.test(raw)) {
+    return "The download server is busy right now. Try again in a moment.";
+  }
+  if (/integrity|sha-?256|incomplete|valid model/i.test(raw)) {
+    return "The download was incomplete. Try again.";
+  }
+  if (/web page instead/i.test(raw)) {
+    return "Your network blocked the download. Check your connection and try again.";
+  }
+  return "The download didn't finish";
+}
+
 /** "1.2 GB of 4.1 GB, 24 MB/s, 2m left", leaving out whatever is not known yet. */
 export function downloadDetail(model: ModelState): string {
   const total = model.totalBytes || model.definition.sizeBytes;

@@ -2,6 +2,8 @@ import type { ChatMessage, ChatStreamEvent, ConversationActivity, GeneratedImage
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, readActivity } from "../api";
+import { modelErrorLabel } from "../models";
+import { collectSources, liveToolText, toolSummary } from "../runActivity";
 import {
   approvalDecisions,
   askAgainRequest,
@@ -1042,4 +1044,78 @@ it("offers 'always allow' only on an ordinary command the server says may be kep
   stream.emit({ type: "done", message: msg("a1", "assistant") });
   stream.close();
   await turn;
+});
+
+// ─────────────────────────────── Web sources & model errors ───────────────────────────────
+
+it("carries web sources and pagesRead through live SSE, saved runs, and activity summaries", async () => {
+  primeConversation(id);
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+  const turn = sendMessage(id, "best local coding models");
+  await settle();
+  const sources = [
+    { title: "Local Coding 2026", url: "https://benchlm.ai/local-coding", domain: "benchlm.ai", publishedAt: "2026-12-01", read: true },
+    { title: "Docs", url: "https://ollama.com/library", domain: "ollama.com" },
+  ];
+  stream.emit({ type: "tool_call", id: "ws1", name: "web_search", label: "Searching the web", detail: "best local coding models 2026" });
+  stream.emit({
+    type: "tool_result",
+    id: "ws1",
+    name: "web_search",
+    label: "Searching the web",
+    ok: true,
+    summary: "2 results, read 1 page",
+    sources,
+    pagesRead: 1,
+  });
+  stream.emit({ type: "done", message: msg("a1", "assistant", "Here are the latest models.") });
+  stream.close();
+  await turn;
+
+  const tools = session().turnNotes.a1?.tools ?? [];
+  expect(tools[0]?.sources).toEqual(sources);
+  expect(tools[0]?.pagesRead).toBe(1);
+  expect(toolSummary(tools)).toBe("Searched the web, read 1 webpage");
+  expect(liveToolText({ name: "web_fetch", detail: "https://www.benchlm.ai/local-coding" })).toBe("Reading benchlm.ai");
+  expect(
+    collectSources([
+      {
+        name: "web_search",
+        sources: [
+          { title: "Bad", url: "javascript:alert(1)", domain: "evil" },
+          { title: "Unread", url: "https://a.example/1", domain: "a.example" },
+          { title: "Read", url: "https://b.example/2", domain: "b.example", read: true },
+        ],
+      },
+    ]).map((s) => s.url),
+  ).toEqual(["https://b.example/2", "https://a.example/1"]);
+
+  // readActivity preserves valid https sources and strips unsafe URLs.
+  const loaded = readActivity({
+    runs: [
+      run({
+        tools: [
+          {
+            id: "ws1",
+            name: "web_search",
+            label: "Searching the web",
+            ok: true,
+            startedAt: 1,
+            pagesRead: 2,
+            sources: [
+              ...sources,
+              { title: "Unsafe", url: "javascript:void(0)", domain: "bad" },
+            ],
+          },
+        ],
+      }),
+    ],
+  });
+  expect(loaded.runs[0]?.tools[0]?.pagesRead).toBe(2);
+  expect(loaded.runs[0]?.tools[0]?.sources).toEqual(sources);
+
+  expect(modelErrorLabel("Not enough space within your 80 GB storage limit.")).toContain("Storage");
+  expect(modelErrorLabel("Model file is no longer available (HTTP 404).")).toContain("try again");
+  expect(modelErrorLabel(null)).toBe("The download didn't finish");
 });

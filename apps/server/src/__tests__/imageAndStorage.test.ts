@@ -309,10 +309,10 @@ async function aged(file: string, days: number) {
 }
 
 describe("StorageManager", () => {
-  it("smart budget stays between 12 and 80 GB", () => {
+  it("smart budget stays between 12 and 160 GB", () => {
     expect(smartBudgetGB(10, 1)).toBe(12);
     expect(smartBudgetGB(100, 10)).toBe(35);
-    expect(smartBudgetGB(1000, 10)).toBe(80);
+    expect(smartBudgetGB(1000, 10)).toBe(160);
   });
 
   it("persists last-used times atomically", async () => {
@@ -795,5 +795,61 @@ describe("StorageManager", () => {
       fetchSpy.mockRestore();
       summarySpy.mockRestore();
     }
+  });
+
+  it("prunes orphaned shared MLX blobs in hub/blobs while keeping blobs referenced by live models", async () => {
+    const { existsSync } = await import("node:fs");
+    const { symlink } = await import("node:fs/promises");
+    const paths = await tempPaths();
+    const hubDir = join(paths.dataDir, "mlx-cache", "hub");
+    const liveBlobDir = join(hubDir, "blobs", "aa");
+    const orphanBlobDir = join(hubDir, "blobs", "bb");
+    const liveRepoBlobs = join(hubDir, "models--mlx-community--gemma-4-26b-a4b-it-4bit", "blobs");
+    await mkdir(liveBlobDir, { recursive: true });
+    await mkdir(orphanBlobDir, { recursive: true });
+    await mkdir(liveRepoBlobs, { recursive: true });
+
+    const liveBlob = join(liveBlobDir, "aa11");
+    const orphanBlob = join(orphanBlobDir, "bb22");
+    await writeFile(liveBlob, Buffer.alloc(1024 * 64, 1));
+    await writeFile(`${liveBlob}.refs`, "models--mlx-community--gemma-4-26b-a4b-it-4bit/blobs/etag1\n");
+    await writeFile(orphanBlob, Buffer.alloc(1024 * 128, 2));
+    await writeFile(`${orphanBlob}.refs`, "models--mlx-community--gpt-oss-20b-MXFP4-Q4/blobs/etag2\n");
+    await writeFile(`${orphanBlob}.lock`, "");
+    await symlink("../../blobs/aa/aa11", join(liveRepoBlobs, "etag1"));
+
+    const storage = new StorageManager(paths, hardware(64, 500), {
+      modelManager: new FakeModelManager([]) as unknown as IModelManager,
+    });
+    await storage.initialize();
+
+    const before = await storage.getSummary();
+    expect(before.reclaimableBytes).toBeGreaterThanOrEqual(1024 * 128);
+
+    const result = await storage.runHygiene({ aggressive: false });
+    expect(result.freedBytes).toBeGreaterThanOrEqual(1024 * 128);
+    expect(existsSync(liveBlob)).toBe(true);
+    expect(existsSync(orphanBlob)).toBe(false);
+    expect(existsSync(`${orphanBlob}.refs`)).toBe(false);
+    expect(existsSync(`${orphanBlob}.lock`)).toBe(false);
+  });
+
+  it("skips pruning shared MLX blobs while any model is actively loading", async () => {
+    const { existsSync } = await import("node:fs");
+    const paths = await tempPaths();
+    const hubDir = join(paths.dataDir, "mlx-cache", "hub");
+    const orphanBlobDir = join(hubDir, "blobs", "cc");
+    await mkdir(orphanBlobDir, { recursive: true });
+    const orphanBlob = join(orphanBlobDir, "cc33");
+    await writeFile(orphanBlob, Buffer.alloc(1024 * 64, 3));
+
+    const loadingModel = chatModel("gemma-4-26b-a4b", join(paths.modelsDir, "g.gguf"), { isLoading: true });
+    const storage = new StorageManager(paths, hardware(64, 500), {
+      modelManager: new FakeModelManager([loadingModel]) as unknown as IModelManager,
+    });
+    await storage.initialize();
+
+    await storage.runHygiene({ aggressive: false });
+    expect(existsSync(orphanBlob)).toBe(true);
   });
 });

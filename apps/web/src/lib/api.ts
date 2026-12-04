@@ -28,6 +28,7 @@ import type {
   StorageSummary,
   ToolApprovalDecision,
   ToolGroup,
+  WebSource,
   WorkspaceApplyResult,
   WorkspaceEntry,
   WorkspaceGitStatus,
@@ -394,6 +395,30 @@ const objects = (value: unknown): Record<string, unknown>[] =>
   Array.isArray(value) ? value.flatMap((entry) => (asRecord(entry) ? [entry as Record<string, unknown>] : [])) : [];
 const finite = (value: unknown, fallback = 0) => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
 
+const SAFE_SOURCE_URL = /^https?:\/\//i;
+
+function readWebSources(value: unknown): WebSource[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: WebSource[] = [];
+  for (const entry of value) {
+    const rec = asRecord(entry);
+    if (!rec) continue;
+    const url = typeof rec.url === "string" ? rec.url.trim() : "";
+    const title = typeof rec.title === "string" ? rec.title.trim() : "";
+    const domain = typeof rec.domain === "string" ? rec.domain.trim() : "";
+    if (!url || !SAFE_SOURCE_URL.test(url) || !title || !domain) continue;
+    out.push({
+      title,
+      url,
+      domain,
+      ...(typeof rec.publishedAt === "string" && rec.publishedAt.trim() ? { publishedAt: rec.publishedAt.trim() } : {}),
+      ...(rec.read === true ? { read: true } : {}),
+    });
+    if (out.length >= 10) break;
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /**
  * One saved turn, read with care: a record from an older or newer server keeps what can be shown
  * and drops the rest. Null when it is not a run at all.
@@ -413,14 +438,23 @@ function readRun(value: unknown): RunRecord | null {
     updatedAt: finite(record.updatedAt),
     rounds: finite(record.rounds),
     budgetReached: record.budgetReached === true,
-    tools: tools.map((tool) => ({
-      ...(tool as unknown as RunRecord["tools"][number]),
-      label: typeof tool.label === "string" ? tool.label : "",
-      detail: typeof tool.detail === "string" ? tool.detail : undefined,
-      startedAt: finite(tool.startedAt),
-      // Only the line that says a workflow is in use carries these, and only the known ones are kept.
-      workflow: isWorkflowLine(tool as { name: string }) ? readWorkflowStep(tool.workflow) : undefined,
-    })),
+    tools: tools.map((tool) => {
+      const sources = readWebSources(tool.sources);
+      const pagesRead =
+        typeof tool.pagesRead === "number" && Number.isFinite(tool.pagesRead) && tool.pagesRead > 0
+          ? Math.floor(tool.pagesRead)
+          : undefined;
+      return {
+        ...(tool as unknown as RunRecord["tools"][number]),
+        label: typeof tool.label === "string" ? tool.label : "",
+        detail: typeof tool.detail === "string" ? tool.detail : undefined,
+        startedAt: finite(tool.startedAt),
+        // Only the line that says a workflow is in use carries these, and only the known ones are kept.
+        workflow: isWorkflowLine(tool as { name: string }) ? readWorkflowStep(tool.workflow) : undefined,
+        ...(sources ? { sources } : { sources: undefined }),
+        ...(pagesRead ? { pagesRead } : { pagesRead: undefined }),
+      };
+    }),
     toolCount: stepTotal(tools as { name: string }[], finite(record.toolCount)),
     plan: objects(record.plan) as unknown as RunRecord["plan"],
     subagents: objects(record.subagents).filter((entry) => typeof entry.id === "string") as unknown as RunRecord["subagents"],

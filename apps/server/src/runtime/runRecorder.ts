@@ -2,7 +2,7 @@ import {
   FOUND_WORKFLOW_REASONS, FOUND_WORKFLOW_SOURCES, LOOK_AT_PICTURE_STEP, USE_WORKFLOW_STEP,
   type AgentSurface, type ChatStreamEvent, type CheckKind, type CommandOutcome, type FoundWorkflowReason, type FoundWorkflowSource,
   type MemoryEntry, type ModelUse, type PlanStep, type RunCheck, type RunFileChange, type RunMemoryEvent, type RunRecord, type RunStatus,
-  type RunToolEvent, type SubagentUpdate, type UseWorkflowStep,
+  type RunToolEvent, type SubagentUpdate, type UseWorkflowStep, type WebSource,
 } from "@cloudless/shared";
 import { redactSecrets } from "./secretRedactor.js";
 
@@ -101,6 +101,43 @@ function cleanWorkflowStep(value: unknown, redact: boolean): UseWorkflowStep | u
   return step;
 }
 
+const SAFE_SOURCE_URL = /^https?:\/\/[^\s<>"']{4,500}$/i;
+
+function cleanWebSources(value: unknown, redact: boolean): WebSource[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: WebSource[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (out.length >= 10) break;
+    if (!isObject(item) || typeof item.url !== "string") continue;
+    const rawUrl = item.url.trim();
+    if (!SAFE_SOURCE_URL.test(rawUrl)) continue;
+    const url = redact ? redactSecrets(rawUrl).text : rawUrl;
+    if (!SAFE_SOURCE_URL.test(url) || seen.has(url)) continue;
+    seen.add(url);
+    const title = cleanText(item.title, RUN_LIMITS.text, redact).trim() || url;
+    let domain = cleanText(item.domain, 120, redact).trim();
+    if (!domain) {
+      try {
+        domain = new URL(url).hostname.replace(/^www\./i, "");
+      } catch {
+        continue;
+      }
+    }
+    const publishedAt = typeof item.publishedAt === "string" && /^\d{4}-\d{2}-\d{2}/.test(item.publishedAt)
+      ? item.publishedAt.slice(0, 10)
+      : undefined;
+    out.push({
+      title,
+      url,
+      domain,
+      ...(publishedAt ? { publishedAt } : {}),
+      ...(item.read === true ? { read: true } : {}),
+    });
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 function cleanTool(value: Loose, redact: boolean): RunToolEvent {
   const tool: RunToolEvent = {
     id: clip(String(value.id ?? ""), RUN_LIMITS.id),
@@ -117,6 +154,13 @@ function cleanTool(value: Loose, redact: boolean): RunToolEvent {
   if (tool.name === USE_WORKFLOW_STEP) {
     const workflow = cleanWorkflowStep(value.workflow, redact);
     if (workflow) tool.workflow = workflow;
+  }
+  if (tool.name === "web_search" || tool.name === "web_fetch") {
+    const sources = cleanWebSources(value.sources, redact);
+    if (sources) tool.sources = sources;
+    if (typeof value.pagesRead === "number" && Number.isFinite(value.pagesRead) && value.pagesRead > 0) {
+      tool.pagesRead = Math.min(20, Math.floor(value.pagesRead));
+    }
   }
   return tool;
 }
@@ -467,6 +511,13 @@ export class RunRecorder {
           if (tool.id !== event.id || tool.ok !== undefined) continue;
           tool.ok = Boolean(event.ok);
           if (typeof event.summary === "string") tool.summary = event.summary;
+          if ((tool.name === "web_search" || tool.name === "web_fetch") && Array.isArray(event.sources)) {
+            const sources = cleanWebSources(event.sources, false);
+            if (sources) tool.sources = sources;
+          }
+          if (typeof event.pagesRead === "number" && Number.isFinite(event.pagesRead) && event.pagesRead > 0) {
+            tool.pagesRead = Math.min(20, Math.floor(event.pagesRead));
+          }
           tool.endedAt = Date.now();
           return true;
         }
