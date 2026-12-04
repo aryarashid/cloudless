@@ -393,8 +393,8 @@
             <h2 id="models-title">Three models, picked for your computer</h2>
           </div>
           <div class="split-body">
-            <p class="lead">The first launch reads your memory, graphics chip, and free disk space.</p>
-            <p>It then downloads up to three of the 21 models in the catalog: Fast, Balanced, and Smart. Chat opens when the first one is ready.</p>
+            <p class="lead">Cloudless checks your computer and recommends up to three models for Fast, Balanced, and Smart. The current release, v2.5.0, picks from 27 models; the catalog on main has 34. Each model downloads when it is needed.</p>
+            <p>On a fresh setup, it prepares the engine, downloads the first recommended model, and warms it up before opening chat. Other recommended models can download in the background.</p>
           </div>
         </div>
 
@@ -454,7 +454,7 @@
             </tr>
           </tbody>
         </table>
-        <p class="table-note">Sizes are in GiB. Totals leave out vision files and optional MLX copies.</p>
+        <p class="table-note">Default sets in v2.5.0. Sizes are in GiB. Totals leave out vision files and optional MLX copies. Builds from main rank models for each computer and can pick differently.</p>
 
         <div class="split split--notes">
           <div class="split-head">
@@ -462,7 +462,7 @@
           </div>
           <div class="split-body">
             <ul class="facts">
-              <li>A 4 GB computer gets one model and a 6 GB computer two. The 24 GB and 45 GB sets need about 80 GiB of free disk under the Automatic storage limit. With less, you get the 14 GB set.</li>
+              <li>Cloudless recommends up to three models based on memory, free disk space, and your storage limit. It tries a full set from your tier, then smaller tiers, and can recommend two models or one if a full set does not fit. With enough disk space, 4 GB of memory qualifies for one model and 6 GB for two. The two largest default sets can need around 80 GiB of initially free space under Automatic on a fresh setup; this is an example, not a fixed disk requirement.</li>
               <li>Every newly downloaded GGUF weight is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash; Apple MLX weights are pinned to immutable <span class="nowrap">40-character</span> commits.</li>
             </ul>
           </div>
@@ -470,16 +470,16 @@
 
         <div class="more-group">
           <details class="more">
-            <summary><span>All 34 models</span></summary>
+            <summary><span>All 34 models in the catalog</span></summary>
             <div class="table-scroll">
               <table class="table table--catalog">
-                <caption class="sr-only">All 34 models, with the least memory each runs on, its download size, and whether it reads photos</caption>
+                <caption class="sr-only">All 34 models in the catalog on main, with catalog minimum memory, model-file size, and photo support. Release v2.5.0 includes 27 of them.</caption>
                 <thead>
                   <tr>
                     <th scope="col">Model</th>
                     <th scope="col">Role</th>
                     <th scope="col" class="num">Needs</th>
-                    <th scope="col" class="num">Download</th>
+                    <th scope="col" class="num">Model file</th>
                     <th scope="col">Reads photos</th>
                   </tr>
                 </thead>
@@ -521,11 +521,11 @@
                 </tbody>
               </table>
             </div>
-            <p class="aside">Every model is a quantized GGUF file pinned by SHA-256. Needs is the least memory a model runs on. Cloudless ranks every model for your memory, GPU, and free disk space, and can check for newly verified releases in <span class="nowrap">Settings &gt; Models</span>. The models have their own licenses, set by their makers.</p>
+            <p class="aside">This table shows the catalog on main. The current release, v2.5.0, includes 27 of these models. It does not include Microsoft <span class="nowrap">Phi-4</span> Mini, Ornith 1.0 9B, Xiaomi MiMo 2.6 9B, Recursive Flint 1.1, Qwen 4 35B A3B, Qwen 3 Coder Next 80B, or OpenAI <span class="nowrap">gpt-oss</span> 120B. Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. ‘Needs’ is Cloudless’s catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. In v2.5.0, the 45 GB set’s Balanced and Smart models are <span class="nowrap">text-only</span>; choose an installed vision-capable model in <span class="nowrap">Settings &gt; Models</span> for photos. Models have their own licenses.</p>
           </details>
           <details class="more">
             <summary><span>How models are picked and run</span></summary>
-            <p class="more-intro">On Auto, plain pattern rules pick one of the three for each message, with no extra model call. A model you pick by hand is always used. Models run through llama.cpp on every platform.</p>
+            <p class="more-intro">Auto uses rules to pick an installed model without a separate routing-model call. It prefers Fast for plain chat without a linked folder, but can keep the previous model on a simple follow-up or choose another installed model that fits the request. Choose an installed model directly to override Auto; if that model is no longer installed, Cloudless returns to Auto. On Apple silicon, Cloudless can use MLX for compatible models when MLX is available. Otherwise it uses llama.cpp.</p>
             <table class="table table--stack table--engines">
               <caption class="sr-only">The engine and acceleration on each kind of computer</caption>
               <thead>
@@ -543,8 +543,8 @@
                 </tr>
                 <tr>
                   <th scope="row">Mac, Apple Silicon, optional</th>
-                  <td data-label="Engine">Apple MLX, installed when uv is present</td>
-                  <td data-label="Acceleration">MLX, for text only. A message with a photo runs on llama.cpp.</td>
+                  <td data-label="Engine">Apple MLX (optional, when MLX and uv are available)</td>
+                  <td data-label="Acceleration">MLX for compatible text-only models; models without an MLX build and messages with photos run on llama.cpp.</td>
                 </tr>
                 <tr>
                   <th scope="row">Mac, Intel</th>
@@ -569,11 +569,11 @@
             <dl class="grid-list grid-list--three">
               <div>
                 <dt>Pictures</dt>
-                <dd>Ask for a picture and Cloudless makes it on your computer. The first request downloads the engine and about 5 to 7 GB of model files. It does not work on Intel Macs. Powered by Stability AI.</dd>
+                <dd>Cloudless makes pictures on your computer using <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request needs to download it. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI; SD-Turbo and SDXL-Turbo are powered by Stability AI.</dd>
               </div>
               <div>
                 <dt>Attached files</dt>
-                <dd>17 of the 34 models read photos and screenshots. A message takes up to five files: images up to 2 MB each, and PDF, Word, Excel, or text files up to 10 MB each.</dd>
+                <dd>Release v2.5.0 includes 14 models with vision support; the catalog on main has 17. You can attach up to five files per message. Images can be up to 2 MB each and 8 MB together after any resizing. PDF, Word, and Excel files can be up to 10 MB each; Cloudless extracts their text. Plain text and code files have a 250 KB limit.</dd>
               </div>
               <div>
                 <dt>Local API</dt>
@@ -619,7 +619,7 @@
         </div>
         <div class="pair">
           <p>Cloudless uses a local inference runtime and downloads <span class="nowrap">open-weight</span> models directly from pinned Hugging Face commits, verifying every newly downloaded GGUF and image weight against its <span class="nowrap">SHA-256</span> digest before it loads. Conversations live in a local SQLite database inside your user folder.</p>
-          <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, an attachment, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in <span class="nowrap">Settings &gt; This computer</span> for strict offline use.</p>
+          <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, an attachment, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in <span class="nowrap">Settings &gt; This computer</span> to stop web searches and page loads during chat.</p>
         </div>
 
         <table class="table table--stack table--leaves">
@@ -645,7 +645,7 @@
             <tr>
               <th scope="row">Model list check</th>
               <td data-label="Goes to"><span class="host">aryarashid.github.io</span></td>
-              <td data-label="When">In the background when web access is on, or when you choose Check for new models</td>
+              <td data-label="When">Builds from main only, not v2.5.0: in the background when web access is on, or when you choose Check for new models</td>
             </tr>
             <tr>
               <th scope="row">Update check</th>
@@ -665,7 +665,7 @@
             <tr>
               <th scope="row">Speech model or package</th>
               <td data-label="Goes to"><span class="host">huggingface.co</span>, or PyPI through uv</td>
-              <td data-label="When">First use of dictation, then once in the background for a more accurate model</td>
+              <td data-label="When">First use of dictation</td>
             </tr>
             <tr>
               <th scope="row">MLX package and model copies</th>
@@ -677,7 +677,7 @@
 
         <div class="split split--notes">
           <div class="split-head">
-            <p class="takeaway">With Web search &amp; page reader off and your models and their <span class="nowrap">first-use</span> files downloaded, the update check is the only request left in Cloudless's own code.</p>
+            <p class="takeaway">Local inference uses installed models. Setup, model downloads, enabled online features, and update checks can require internet access.</p>
           </div>
           <div class="split-body">
             <ul class="facts">
@@ -721,13 +721,13 @@
                 <tr>
                   <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
                   <td class="req">macOS 13.3 or later, Apple Silicon</td>
-                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
+                  <td class="sign">Configured for signing and notarization</td>
                   <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <span class="arch">Intel</span></th>
                   <td class="req">macOS 13.3 or later, x86_64 (no image generation)</td>
-                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
+                  <td class="sign">Configured for signing and notarization</td>
                   <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg</span><span class="sr-only"> for macOS on Intel</span></a></td>
                 </tr>
                 <tr>
@@ -744,8 +744,8 @@
                 </tr>
                 <tr>
                   <th scope="row">Android <span class="arch">ARM64</span></th>
-                  <td class="req">Android 10 or later, 4 GB+ RAM, <span class="nowrap">signed .apk.</span> You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
-                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg><span class="nowrap">Release-signed</span></td>
+                  <td class="req">Android 10 or later, 4 GB+ RAM, <span class="nowrap">.apk file.</span> You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
+                  <td class="sign">Configured for release signing</td>
                   <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk</span><span class="sr-only"> for Android</span></a></td>
                 </tr>
                 <tr>
@@ -761,7 +761,7 @@
               <summary><span>Signing, notarization, first launch, and <span class="nowrap">SHA-256</span> verification</span></summary>
               <div class="verify-body">
                 <div class="verify-intro">
-                  <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled so Gatekeeper opens Cloudless.app directly and enables automatic updates. Android APKs are release-signed with Cloudless's upload key, and every GitHub Release includes a SHA256SUMS.txt manifest covering macOS, Windows, Linux, and Android downloads.</p>
+                  <p>macOS release builds are configured for Apple Developer ID signing, notarization, and stapling so Gatekeeper can verify Cloudless.app and in-app update checks can run when signing is valid. Android APKs are configured to be signed with Cloudless's release upload key, and each GitHub Release includes a SHA256SUMS.txt manifest for the macOS, Windows, Linux, and Android installer packages.</p>
                   <p>Cloudless checks for updates by itself. It never downloads or installs one without a click.</p>
                 </div>
                 <div class="verify-steps">
@@ -805,7 +805,7 @@
           <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
           <li><a href="https://github.com/aryarashid/cloudless/releases">All releases</a></li>
           <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License</a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/blob/main/THIRD_PARTY_NOTICES.md">Model licences</a></li>
+          <li><a href="https://github.com/aryarashid/cloudless/blob/v2.5.0/THIRD_PARTY_NOTICES.md">Model licences</a></li>
         </ul>
       </nav>
     </div>
