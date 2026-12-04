@@ -4,6 +4,7 @@ import type { SetupStatus } from "@cloudless/shared";
 import type { ISetupOrchestrator } from "./engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
 import { detectHardware } from "./hardware/profiler.js";
+import { CatalogSyncService } from "./models/catalogSync.js";
 import { ModelManager } from "./models/manager.js";
 import { createApiServer, createRuntimeScheduler } from "./routes/api.js";
 import { stopActiveCommands } from "./runtime/agentTools.js";
@@ -33,6 +34,13 @@ async function main(): Promise<void> {
   const hardware = await detectHardware(paths.dataDir);
   const db = new CloudlessDatabase(paths.dbPath);
   const savedEnginePreference = db.getSettings().inferenceEngine ?? "auto";
+  let syncCatalogModels = () => {};
+  const catalogSync = new CatalogSyncService({
+    dataDir: paths.dataDir,
+    isNetworkAllowed: () => db.getSettings().webAccessEnabled !== false,
+    onCatalogChanged: () => syncCatalogModels(),
+  });
+  await catalogSync.initialize();
   const modelManager = new ModelManager(paths, hardware, () => db.getSettings().storageBudgetGB ?? 0);
   const runtime = new AdaptiveInferenceRouter(paths, hardware, {
     preference: savedEnginePreference,
@@ -72,6 +80,9 @@ async function main(): Promise<void> {
   let server: ReturnType<typeof createApiServer> | undefined;
   let connectionManager: ConnectionManager | undefined;
   let setup: ISetupOrchestrator | undefined;
+  syncCatalogModels = () => {
+    void modelManager.syncCatalog().then(() => setup?.refresh()).catch(() => undefined);
+  };
   let hygieneTimer: NodeJS.Timeout | undefined;
   let hygiene: Promise<void> | undefined;
   let stopping = false;
@@ -87,6 +98,7 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     clearInterval(hygieneTimer);
+    catalogSync.stop();
     // Keep this deadline inside the desktop parent's hard-kill window.
     const deadline = setTimeout(() => process.exit(exitCode || 1), 5_500);
     const listenerClosed = new Promise<void>((resolve) => {
@@ -186,7 +198,7 @@ async function main(): Promise<void> {
     });
     connectionManager = new ConnectionManager();
     server = createApiServer({
-      db, hardware, modelManager, runtime, setup, paths, imageRuntime, storageManager,
+      db, hardware, modelManager, runtime, setup, paths, imageRuntime, storageManager, catalogSync,
       browserPreview, deviceBridge, speechRuntime, runtimeScheduler, foundWorkflows, connections, connectionManager,
       webDistDir: process.env.CLOUDLESS_WEB_DIST,
     });
@@ -232,9 +244,13 @@ async function main(): Promise<void> {
     ) {
       void runtime.autoOptimizeMlx().catch(() => undefined);
     }
+    if (process.env.CLOUDLESS_DISABLE_AUTO_SETUP !== "1") {
+      catalogSync.startBackgroundSync();
+    }
   } catch (error) {
     if (stopping) return;
     clearInterval(hygieneTimer);
+    catalogSync.stop();
     await Promise.allSettled([browserPreview.close(), runtime.stop(), runtime.stopProbes(), imageRuntime.stop(), hygiene]);
     await storageManager.stop();
     db.close();

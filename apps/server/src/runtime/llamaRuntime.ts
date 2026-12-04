@@ -38,22 +38,24 @@ const execFileAsync = promisify(execFile);
 const USER_AGENT = "Cloudless/1.0 (local runtime installer)";
 const RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15";
 /** Tested pinned build used directly (avoiding unauthenticated GitHub API rate limits) with SHA-256 verification. */
-const FALLBACK_TAG = "b12852";
+export const PINNED_LLAMA_TAG = "b12973";
+export const PINNED_LLAMA_BUILD = 12973;
+const FALLBACK_TAG = PINNED_LLAMA_TAG;
 const PINNED_ASSET_DIGESTS: Readonly<Record<string, string>> = Object.freeze({
-  "llama-b12852-bin-macos-arm64.tar.gz": "741bf2d77ccf96eebb909c70874874b6e81fae9b2376f8cc91d00f2833e3743d",
-  "llama-b12852-bin-macos-x64.tar.gz": "8b47da4b45dd08e3e034f496b63df9e6b3b52939e77ad926852bcb5ba4dfa034",
-  "llama-b12852-bin-win-cpu-arm64.zip": "dc36b3a0084c975ea21997623e7641190cf5bbcff29bd6794d1fd8a7954896a0",
-  "llama-b12852-bin-win-cpu-x64.zip": "84c8918f2737cc5d4b451cf3c2ca884a8796d39817ab8766665e22135e47b9aa",
-  "llama-b12852-bin-win-vulkan-x64.zip": "ea083ace5525af530ec519b4e4ad540df21827a2f8fcb27397877ffae7b7c648",
-  "llama-b12852-bin-win-cuda-12.4-x64.zip": "0634a8c28de65c71864bf73169b8675c391a87dac3dbdd5b90735d3ef1350cdb",
+  "llama-b12973-bin-macos-arm64.tar.gz": "532a020383a8f6a6431a5ea84bf8c65e5cfa8e6be6a89d1f6ef40d5a283b366e",
+  "llama-b12973-bin-macos-x64.tar.gz": "2a80b40f2e5aab0fea20d3bd06e9ab3cae88188d15dcc2d5957609b08b2365b3",
+  "llama-b12973-bin-win-cpu-arm64.zip": "2320f956b28cd5cca150f891c1b1ad28c1d24637c45170a4ac4ebe984e7140b5",
+  "llama-b12973-bin-win-cpu-x64.zip": "617e10f8d9ad0029660fa2507c330e2141f98fb29c8712af6f4e4af7a2b3785f",
+  "llama-b12973-bin-win-vulkan-x64.zip": "773341304d3cec928b746586ecc2d7d08a8a03e12dbaef13bc01b5353b1de87e",
+  "llama-b12973-bin-win-cuda-12.4-x64.zip": "a66111df88e53aef4cfb17309be34b5f368b8a072168efbf8764b49a7dff7aa2",
   "cudart-llama-bin-win-cuda-12.4-x64.zip": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6",
-  "llama-b12852-bin-ubuntu-x64.tar.gz": "0ea0befea925712e66ff0cee9fb28fe19d8dfe98f2d656b2a0ade161eac58ed5",
-  "llama-b12852-bin-ubuntu-arm64.tar.gz": "e259404aba0fac79b8252288901bb615b7ffda158f27fb9d92ab51e86368de58",
-  "llama-b12852-bin-ubuntu-vulkan-x64.tar.gz": "bd2709d07da22dafe53942bc3b81118bac9700b4a7f5290470768c8470900837",
-  "llama-b12852-bin-ubuntu-vulkan-arm64.tar.gz": "530cac18f28f217f6e7bbd8fcd7a301ab1307e3b8de71065e989514ce6700938",
-  "llama-b12852-bin-ubuntu-cuda-12.8-x64.tar.gz": "28c75b97468a1b77d395ecdd14814d95532f793dbcb7caec140af19f52b2bb4e",
-  "cudart-llama-b12852-bin-ubuntu-cuda-12.8-x64.tar.gz": "babe2cae006ef136a7df7800212d79cf9714289111e5475c51c214ebcb1e06d2",
-  "llama-b12852-bin-ubuntu-rocm-10.0-x64.tar.gz": "cef9fbb0e5d44d04d74e02d66b5623e12e24d02c55a0181bb50bd21f23c36910",
+  "llama-b12973-bin-ubuntu-x64.tar.gz": "ab43171d0d7abe93d89c5eb87f4e0979ed1f576a151e60ffda3562d6fd347b04",
+  "llama-b12973-bin-ubuntu-arm64.tar.gz": "465f5a667489d0f5505cafe40157e19b85d41cc1850cf3cac4d8e5189933d265",
+  "llama-b12973-bin-ubuntu-vulkan-x64.tar.gz": "aadbc4fdc0ea7fea4ed613768fa225f8fe2742b6d85c3cfb8363a8748b2297fa",
+  "llama-b12973-bin-ubuntu-vulkan-arm64.tar.gz": "8ec919d3c2cb9ea3d4e9809d5121db68707c516f265f5a99f7ed91eab38bafcb",
+  "llama-b12973-bin-ubuntu-cuda-12.8-x64.tar.gz": "82b3f9079add7d141315bb194bd8b2e875b8c00f1960f9e16227be2a38733f36",
+  "cudart-llama-b12973-bin-ubuntu-cuda-12.8-x64.tar.gz": "3e17b4e70e317ae2074fa100e1483526e9666b557eea2b7ec156a0f5d231738b",
+  "llama-b12973-bin-ubuntu-rocm-10.0-x64.tar.gz": "216f580f73752de2696061f605bb90b8f576b78abbbeb2890f10db3b713d610b",
 });
 const HEALTH_TIMEOUT_MS = 5 * 60 * 1000;
 const STOP_GRACE_MS = 3000;
@@ -397,7 +399,7 @@ export function planReleaseAssets(
       break;
     }
     if (!found && (!releases || releases.length === 0)) {
-      const concreteSuffix = suffix === "ubuntu-rocm-*-x64.tar.gz" && fallbackTag === "b12852"
+      const concreteSuffix = suffix === "ubuntu-rocm-*-x64.tar.gz" && fallbackTag === FALLBACK_TAG
         ? "ubuntu-rocm-10.0-x64.tar.gz"
         : suffix;
       if (!concreteSuffix.includes("*")) {

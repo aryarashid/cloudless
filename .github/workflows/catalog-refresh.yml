@@ -1,0 +1,37 @@
+name: Catalog Check & Discovery
+
+on:
+  schedule:
+    # Weekly Monday 14:00 UTC check for new open-weight releases and manifest integrity.
+    - cron: "0 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared and server
+        run: pnpm --filter @cloudless/shared build && pnpm --filter @cloudless/server build
+
+      - name: Verify published catalog manifest is in sync
+        run: node scripts/sync-catalog.mjs --check
+
+      - name: Discover notable new open-weight releases
+        run: node scripts/sync-catalog.mjs --discover | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Embeds and signs llama.framework when building for physical iOS devices (iphoneos).
-# Skipped on iphonesimulator because llama-b12852-xcframework ships the Metal ios-arm64 slice.
+# Skipped on iphonesimulator because llama-b12973-xcframework ships the Metal ios-arm64 slice.
 set -eu
 
 if [ "${PLATFORM_NAME:-}" != "iphoneos" ]; then

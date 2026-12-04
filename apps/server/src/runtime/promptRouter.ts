@@ -359,6 +359,14 @@ function roleOf(model: ModelState): ModelRole {
   return model.recommendedRole ?? model.definition.role;
 }
 
+function intentScore(model: ModelState, intent: PromptIntent): number | null {
+  const ranking = model.definition.ranking;
+  if (!ranking) return null;
+  if (intent === "coding") return ranking.coding ?? ranking.quality;
+  if (intent === "reasoning") return ranking.reasoning ?? ranking.quality;
+  return ranking.quality;
+}
+
 function pickAutoModel(installed: readonly ModelState[], prefs: readonly ModelRole[], intent: PromptIntent): ModelState | null {
   let rolePick: ModelState | null = null;
   // For general role selection, skip optional specialists belonging to a *different*
@@ -378,6 +386,13 @@ function pickAutoModel(installed: readonly ModelState[], prefs: readonly ModelRo
       if (intent === "reasoning" && a.definition.supportsReasoning !== b.definition.supportsReasoning) {
         return a.definition.supportsReasoning ? -1 : 1;
       }
+      if (!preferSmall) {
+        const scoreA = intentScore(a, intent);
+        const scoreB = intentScore(b, intent);
+        if (scoreA !== null && scoreB !== null && scoreA !== scoreB) {
+          return scoreB - scoreA;
+        }
+      }
       const bySize = preferSmall
         ? a.definition.sizeBytes - b.definition.sizeBytes
         : b.definition.sizeBytes - a.definition.sizeBytes;
@@ -393,7 +408,12 @@ function pickAutoModel(installed: readonly ModelState[], prefs: readonly ModelRo
   if (intent === "coding" || intent === "reasoning") {
     const specialists = installed.filter((model) => model.definition.specialty === intent);
     if (specialists.length > 0) {
-      specialists.sort((a, b) => b.definition.sizeBytes - a.definition.sizeBytes || a.definition.id.localeCompare(b.definition.id));
+      specialists.sort((a, b) => {
+        const scoreA = intentScore(a, intent);
+        const scoreB = intentScore(b, intent);
+        if (scoreA !== null && scoreB !== null && scoreA !== scoreB) return scoreB - scoreA;
+        return b.definition.sizeBytes - a.definition.sizeBytes || a.definition.id.localeCompare(b.definition.id);
+      });
       const bestSpecialist = specialists[0]!;
       if (!rolePick || bestSpecialist.definition.sizeBytes >= rolePick.definition.sizeBytes * 0.8) {
         return bestSpecialist;

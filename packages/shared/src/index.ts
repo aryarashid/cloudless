@@ -51,6 +51,8 @@ export interface HardwareProfile {
   freeDiskGB: number;
   gpuAcceleration: GpuAcceleration;
   gpuName: string;
+  /** Detected dedicated GPU memory (or usable Apple Silicon unified GPU budget) in GB, when known. */
+  gpuMemoryGB?: number;
   isAppleSilicon: boolean;
   tier: HardwareTier;
   tierLabel: string;
@@ -74,6 +76,66 @@ export interface ModelLicense {
   notice?: string;
 }
 
+/** Curated capability and compatibility metadata used to rank a model for each computer. */
+export interface ModelRankingProfile {
+  /** Overall general capability score (1–100). */
+  quality: number;
+  /** Coding and tool-use capability score (1–100). */
+  coding?: number;
+  /** Multi-step reasoning and math capability score (1–100). */
+  reasoning?: number;
+  /** Active parameters per token in billions (e.g. 3 for a 35B-A3B sparse model). */
+  activeParamsB: number;
+  /** Publisher release date (YYYY-MM-DD). */
+  releasedAt?: string;
+  /** Minimum llama.cpp build number required to load this model (e.g. 12969 for Qwen 4). */
+  minLlamaBuild?: number;
+  /** Whether this model is eligible for the automatic Fast/Balanced/Smart trio. Defaults to true for general models. */
+  defaultEligible?: boolean;
+}
+
+/** Plain-language hardware fit tier computed for this specific computer. */
+export type ModelFit = "best" | "great" | "good" | "tight" | "too_large";
+
+/** Machine-specific ranking computed by the server for a model on this computer. */
+export interface ModelMachineRank {
+  /** Overall suitability score (0–100) for this computer. */
+  score: number;
+  /** Fit classification for this computer's memory and processor. */
+  fit: ModelFit;
+  /** Short plain-language summary of how it fits here, e.g. "Great fit" or "May run slowly here". */
+  fitLabel: string;
+  /** Estimated runtime memory footprint in GB (weights plus working headroom). */
+  estimatedMemoryGB: number;
+  /** Estimated reply pace on this computer. */
+  speedEstimate: "fast" | "steady" | "slow";
+  /** Role-specific suitability scores (0–100) used when picking Fast, Balanced and Smart. */
+  roleScores: Record<ModelRole, number>;
+}
+
+/** Status of the local model catalog and its optional background updates. */
+export interface CatalogStatus {
+  source: "bundled" | "cached" | "remote";
+  /** ISO date or timestamp of the active catalog snapshot. */
+  updatedAt: string | null;
+  /** Epoch milliseconds of the last completed refresh check, or null if never checked. */
+  lastCheckedAt: number | null;
+  /** Total verified models available to this computer's engine. */
+  modelCount: number;
+  /** Models added or refreshed beyond the built-in catalog. */
+  addedCount: number;
+  checking?: boolean;
+  error?: string | null;
+}
+
+export interface CatalogRefreshResult {
+  status: CatalogStatus;
+  changed: boolean;
+  addedIds: string[];
+  updatedIds: string[];
+  models: ModelState[];
+}
+
 export interface ModelDefinition {
   id: string;
   displayName: string;
@@ -93,7 +155,10 @@ export interface ModelDefinition {
     | "Poolside"
     | "MiniCPM"
     | "Bonsai"
-    | "Mellum";
+    | "Mellum"
+    | "MiMo"
+    | "Ornith"
+    | "Flint";
   role: ModelRole;
   roleLabel: string;
   /** Optional intent specialty: when manually installed, Auto prefers this model for matching turns. */
@@ -116,12 +181,16 @@ export interface ModelDefinition {
   mmproj?: ModelMmprojDefinition;
   /** The publisher's licence for the model. Every catalog model has one; a test checks it. */
   license?: ModelLicense;
+  /** Curated ranking metadata for machine-aware recommendations and Auto routing. */
+  ranking?: ModelRankingProfile;
 }
 
 export interface ModelState {
   definition: ModelDefinition;
   recommended: boolean;
   recommendedRole: ModelRole | null;
+  /** Machine-aware fit and ranking computed for this computer. */
+  rank?: ModelMachineRank;
   status: ModelDownloadStatus;
   downloadedBytes: number;
   totalBytes: number;
@@ -975,6 +1044,7 @@ export type ServerEvent =
   | { type: "setup_update"; status: SetupStatus }
   | { type: "models_update"; models: ModelState[] }
   | { type: "model_update"; model: ModelState }
+  | { type: "catalog_update"; catalog: CatalogStatus }
   | { type: "image_models_update"; models: ImageModelState[] }
   | { type: "storage_update"; summary: StorageSummary }
   | { type: "acceleration_update"; acceleration: AccelerationInfo }

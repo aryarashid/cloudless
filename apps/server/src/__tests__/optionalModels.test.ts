@@ -28,7 +28,11 @@ describe("optional model additions", () => {
     expect(model?.specialty).toBe(specialty);
     expect(model?.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(model?.downloadUrl).toContain(`/resolve/${revision}/`);
-    expect(getMlxRepoForModel(id)).toBe(id === "laguna-xs-2.1" ? "mlx-community/Laguna-XS-2.1-4bit" : null);
+    const expectedMlx: Record<string, string> = {
+      "laguna-xs-2.1": "mlx-community/Laguna-XS-2.1-4bit",
+      "qwen3.6-35b-a3b": "mlx-community/Qwen3.6-35B-A3B-4bit",
+    };
+    expect(getMlxRepoForModel(id)).toBe(expectedMlx[id] ?? null);
   });
 
   it("pins Laguna's tested MLX snapshot", () => {

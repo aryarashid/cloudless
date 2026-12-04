@@ -37,7 +37,7 @@ import type {
   IStorageManager,
 } from "../engineTypes.js";
 import { getFreeDiskBytes, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
-import { MODEL_CATALOG } from "../models/catalog.js";
+import { getModelDefinition } from "../models/catalog.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -1986,7 +1986,7 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       (typeof runtime?.getActiveModelId === "function" ? runtime.getActiveModelId() : null) ??
       (typeof runtime?.getLoadingModelId === "function" ? runtime.getLoadingModelId() : null);
     if (!chatId) return true;
-    const chat = MODEL_CATALOG.find((model) => model.id === chatId);
+    const chat = getModelDefinition(chatId);
     if (!chat) return false;
     const chatGB = (chat.sizeBytes + (chat.mmproj?.sizeBytes ?? 0)) / GB + CHAT_MODEL_OVERHEAD_GB;
     return chatGB + definition.minRamGB <= this.hardware.totalMemoryGB;

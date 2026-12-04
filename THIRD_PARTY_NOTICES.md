@@ -4,7 +4,7 @@ Cloudless is MIT licensed (see `LICENSE`). It does not ship any model. When you
 install a model, Cloudless downloads it from the publisher's Hugging Face
 repository to your computer, and the model keeps its publisher's licence.
 
-This file lists those licences as each publisher stated them on 2026-12-02. It
+This file lists those licences as each publisher stated them on 2026-12-03. It
 is a reading of the publishers' pages, not legal advice. The same list lives in
 the model catalog, and a test keeps the two in step.
 
@@ -14,12 +14,16 @@ the model catalog, and a test keeps the two in step.
 | --- | --- | --- | --- |
 | Qwen 3.5 0.8B, 2B, 4B, 9B, 35B A3B | Alibaba Qwen | Apache 2.0 | https://huggingface.co/Qwen |
 | Qwen 3.8 27B | Alibaba Qwen | Apache 2.0 | https://huggingface.co/Qwen/Qwen3.8-27B |
+| Qwen 4 35B A3B | Alibaba Qwen | Apache 2.0 | https://huggingface.co/Qwen/Qwen4-35B-A3B |
 | Qwen3 Coder 30B A3B | Alibaba Qwen | Apache 2.0 | https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct |
+| Qwen3 Coder Next 80B | Alibaba Qwen | Apache 2.0 | https://huggingface.co/Qwen/Qwen3-Coder-Next |
 | Gemma 4 E2B, E4B, 12B, 26B A4B, 31B | Google | Apache 2.0 | https://ai.google.dev/gemma/docs/gemma_4_license |
 | DeepSeek R1 0528 Qwen3 8B | DeepSeek | MIT | https://huggingface.co/deepseek-ai/DeepSeek-R1-0528-Qwen3-8B |
 | Hermes 4 14B | Nous Research | Apache 2.0 | https://huggingface.co/NousResearch/Hermes-4-14B |
+| Phi-4 Mini Instruct | Microsoft | MIT | https://huggingface.co/microsoft/Phi-4-mini-instruct |
 | Phi-4 reasoning plus | Microsoft | MIT | https://huggingface.co/microsoft/Phi-4-reasoning-plus |
 | gpt-oss 20B | OpenAI | Apache 2.0 | https://huggingface.co/openai/gpt-oss-20b |
+| gpt-oss 120B | OpenAI | Apache 2.0 | https://huggingface.co/openai/gpt-oss-120b |
 | Devstral Small 2507 | Mistral AI | Apache 2.0 | https://huggingface.co/mistralai/Devstral-Small-2507 |
 | Mistral Small 3.2 24B | Mistral AI | Apache 2.0 | https://huggingface.co/mistralai/Mistral-Small-3.2-24B-Instruct-2506 |
 | Inkling 2 Mini | Thinking Machines Lab | Apache 2.0 | https://huggingface.co/thinkingmachines/Inkling-2-Mini |
@@ -31,9 +35,12 @@ the model catalog, and a test keeps the two in step.
 | Ternary Bonsai 2.5 27B | PrismML | Apache 2.0 | https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF |
 | Mellum 2.1 12B A2.5B Thinking | JetBrains | Apache 2.0 | https://huggingface.co/JetBrains/Mellum2.1-12B-A2.5B-Thinking |
 | Nemotron 3.5 Bolt E4B | NVIDIA | OpenMDW 1.1 | https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB |
+| MiMo V2.6 Distill Qwen 9B | Xiaomi | MIT | https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B |
+| Ornith 1.0 9B | DeepReinforce | MIT | https://huggingface.co/deepreinforce-ai/Ornith-1.0-9B |
+| Flint 1.1 | Recursive | Apache 2.0 | https://huggingface.co/RecursiveSI/flint-v1.1 |
 
 Cloudless downloads GGUF files from the model publishers or re-packed by
-`unsloth` and `bartowski`. Where available, it also uses MLX builds from
+`ggml-org`, `unsloth`, and `bartowski`. Where available, it also uses MLX builds from
 `mlx-community`. A re-pack carries the licence of the model it was made from.
 
 Gemma is a model family from Google.

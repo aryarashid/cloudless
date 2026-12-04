@@ -9,7 +9,7 @@ import type {
   StreamCompletionResult,
 } from "../engineTypes.js";
 import { gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
-import { getMlxRepoForModel, MLX_UNLOADABLE_MODEL_IDS } from "../models/catalog.js";
+import { getMlxRepoForModel, isMlxUnloadable } from "../models/catalog.js";
 import { messagesHaveImages } from "./agentTools.js";
 import { InferenceStallError, LlamaRuntime } from "./llamaRuntime.js";
 import { MlxOfflineError, MlxRuntime, type MlxDetection } from "./mlxRuntime.js";
@@ -153,7 +153,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
       this.preference !== "llama" &&
       this.mlx.isAvailable() &&
       getMlxRepoForModel(modelId) !== null &&
-      !MLX_UNLOADABLE_MODEL_IDS.has(modelId) &&
+      !isMlxUnloadable(modelId) &&
       !this.mlxFailed.has(modelId)
     );
   }

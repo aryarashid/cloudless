@@ -4,8 +4,8 @@
 # and its shared libraries into apps/android/app/src/main/jniLibs/arm64-v8a/.
 set -eu
 
-LLAMA_TAG="b12852"
-EXPECTED_SHA256="8ce2686470f6c3388b85f8afb74cb4d70098328033904a6af47307e0f811508e"
+LLAMA_TAG="b12973"
+EXPECTED_SHA256="c360bfe9a20c6ac1617bc43cecd97650f17ba9a56fdda51b72f5799fb6b0ad5f"
 URL="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/llama-${LLAMA_TAG}-bin-android-arm64.tar.gz"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

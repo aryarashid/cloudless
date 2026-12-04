@@ -73,7 +73,7 @@ jobs:
         if: matrix.platform == 'mac'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CLOUDLESS_LLAMA_RELEASE: b12852
+          CLOUDLESS_LLAMA_RELEASE: b12973
         run: node scripts/bundle-llama-runtime.mjs
       - name: Build, sign, notarize, and staple macOS installers
         if: matrix.platform == 'mac'

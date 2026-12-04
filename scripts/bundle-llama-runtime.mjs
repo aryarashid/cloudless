@@ -9,11 +9,11 @@ import { fileURLToPath } from "node:url";
 
 const api = "https://api.github.com/repos/ggml-org/llama.cpp/releases";
 const PINNED_RELEASE = {
-  tag: "b12852",
-  name: "llama-b12852-bin-macos-arm64.tar.gz",
-  size: 16966736,
-  digest: "sha256:741bf2d77ccf96eebb909c70874874b6e81fae9b2376f8cc91d00f2833e3743d",
-  browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b12852/llama-b12852-bin-macos-arm64.tar.gz",
+  tag: "b12973",
+  name: "llama-b12973-bin-macos-arm64.tar.gz",
+  size: 17065928,
+  digest: "sha256:532a020383a8f6a6431a5ea84bf8c65e5cfa8e6be6a89d1f6ef40d5a283b366e",
+  browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b12973/llama-b12973-bin-macos-arm64.tar.gz",
 };
 const cache = join(homedir(), ".cloudless", "build-cache");
 const resources = fileURLToPath(new URL("../apps/desktop/resources/", import.meta.url));

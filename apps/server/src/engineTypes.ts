@@ -116,6 +116,8 @@ export interface IModelManager extends EventEmitter {
   getRecommendedModels(): ModelState[];
   /** Picks the recommended models again after the storage limit changed. */
   refreshRecommendation?(): void;
+  /** Reconciles model states after the active catalog changes (e.g. live catalog update). */
+  syncCatalog?(): Promise<void>;
   getInstalledModels(): ModelState[];
   /** `makeRoom: false` never removes another model to fit this one. Setup's background downloads use it. */
   startDownload(modelId: string, options?: { makeRoom?: boolean }): Promise<ModelState>;
