@@ -342,11 +342,15 @@ export class ModelManager extends EventEmitter implements IModelManager {
       let partPath = this.partPath(definition);
       let finalBytes = present.has(definition.hfFile) ? await fileSize(finalPath) : 0;
       let partBytes = present.has(`${definition.hfFile}.part`) ? await fileSize(partPath) : 0;
-      // If a remote catalog refresh renamed a bundled model's hfFile, preserve any valid
-      // bundled file already on disk so restarts never orphan an installed model.
+      // If a remote catalog refresh renamed or resized a bundled model's artifact, preserve any
+      // valid bundled file already on disk so restarts never orphan or delete an installed model.
       if (finalBytes < definition.sizeBytes * INSTALLED_MIN_RATIO && !this.downloads.has(definition.id)) {
         const bundled = getBundledModelDefinition(definition.id);
-        if (bundled && bundled.hfFile !== definition.hfFile && present.has(bundled.hfFile)) {
+        if (
+          bundled &&
+          (bundled.hfFile !== definition.hfFile || bundled.sizeBytes < definition.sizeBytes) &&
+          present.has(bundled.hfFile)
+        ) {
           const bundledFinalPath = this.finalPath(bundled);
           const bundledBytes = await fileSize(bundledFinalPath);
           if (

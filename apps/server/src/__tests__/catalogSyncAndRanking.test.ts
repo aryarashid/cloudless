@@ -879,4 +879,48 @@ describe("dynamic catalog validation and sync", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("preserves installed bundled artifacts when a trusted overlay increases sizeBytes under the same filename", async () => {
+    const dir = await makeTempDir("cloudless-same-name-resize-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    await mkdir(paths.modelsDir, { recursive: true });
+    const hw = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+    const base = MODEL_CATALOG.find((m) => m.id === "qwen3.5-0.8b")!;
+    const installedFile = path.join(paths.modelsDir, base.hfFile);
+    const fh = await open(installedFile, "w");
+    try {
+      await fh.write(Buffer.from("GGUF", "ascii"));
+      await fh.truncate(base.sizeBytes);
+    } finally {
+      await fh.close();
+    }
+
+    // Trusted overlay keeps the exact same hfFile but replaces it with a much larger artifact.
+    const largerOverlay: ModelDefinition = {
+      ...base,
+      hfRevision: "2222222222222222222222222222222222222222",
+      downloadUrl: `https://huggingface.co/${base.hfRepo}/resolve/2222222222222222222222222222222222222222/${base.hfFile}`,
+      sizeBytes: base.sizeBytes * 2,
+      sha256: "2".repeat(64),
+    };
+    applyCatalogOverlay([largerOverlay]);
+
+    const manager = new ModelManager(paths, hw);
+    await manager.initialize();
+
+    const state = manager.getModel(base.id);
+    expect(state?.status).toBe("installed");
+    expect(state?.localPath).toBe(installedFile);
+    expect(state?.definition.sizeBytes).toBe(base.sizeBytes);
+    await expect(stat(installedFile)).resolves.toBeDefined();
+  });
 });

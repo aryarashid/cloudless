@@ -105,9 +105,8 @@ function parseLooseToolJson(raw: string): unknown {
   try {
     return JSON.parse(unfenced);
   } catch {
-    // Some local models emit trailing commas before `}` or `]`.
-    const withoutTrailingCommas = unfenced.replace(/,\s*([}\]])/g, "$1");
-    return JSON.parse(withoutTrailingCommas);
+    // Some local models emit trailing commas before `}` or `]`; strip only outside strings.
+    return JSON.parse(dropTrailingCommas(unfenced));
   }
 }
 
@@ -1483,7 +1482,10 @@ export function selectRelevantExcerpt(markdown: string, query: string, maxChars:
     const extra = item.text.length + (chosen.length > 0 ? 2 : 0);
     if (used + extra > maxChars) {
       if (chosen.length === 0) {
-        chosen.push({ index: item.index, text: item.text.slice(0, maxChars).trimEnd() });
+        const truncated = item.text.slice(0, maxChars).trimEnd();
+        chosen.push({ index: item.index, text: truncated });
+        used += truncated.length;
+        break;
       }
       continue;
     }

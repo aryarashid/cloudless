@@ -133,18 +133,18 @@ const SAFE_LINK = /^(https?:|mailto:)/i;
 const SAFE_LOCAL_IMAGE = /^(?:\/api\/images\/|blob:)/i;
 
 /** Plain words for internal tool identifiers if a local model leaks one as inline code in prose. */
-const INTERNAL_TOOL_LABELS: Readonly<Record<string, string>> = Object.freeze({
-  web_search: "web search",
-  web_fetch: "web fetch",
-  generate_image: "image generation",
-  search_past_chats: "past chat search",
-  delegate_subagent: "helper",
-  run_agent_swarm: "helpers",
-  load_workflow: "workflow",
-  update_plan: "plan",
-  ask_user: "clarifying question",
-  use_connection: "connection",
-});
+const INTERNAL_TOOL_LABELS: ReadonlyMap<string, string> = new Map([
+  ["web_search", "web search"],
+  ["web_fetch", "web fetch"],
+  ["generate_image", "image generation"],
+  ["search_past_chats", "past chat search"],
+  ["delegate_subagent", "helper"],
+  ["run_agent_swarm", "helpers"],
+  ["load_workflow", "workflow"],
+  ["update_plan", "plan"],
+  ["ask_user", "clarifying question"],
+  ["use_connection", "connection"],
+]);
 
 /**
  * A link in a reply. It never navigates the app window: it opens in the person's browser. In a chat
@@ -172,7 +172,7 @@ const components: Components = {
   code({ className, children }) {
     if (!className) {
       const raw = textOf(children).trim();
-      const plain = INTERNAL_TOOL_LABELS[raw];
+      const plain = INTERNAL_TOOL_LABELS.get(raw);
       if (plain) return <span>{plain}</span>;
     }
     return <code className={className}>{children}</code>;

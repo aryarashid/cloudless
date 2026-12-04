@@ -1836,6 +1836,12 @@ describe("web search, tool parsing, and prompt routing polish", () => {
     expect(excerpt).toContain("Gemma 4 26B A4B");
     expect(excerpt).not.toContain("cookies policy");
 
+    // When the highest-scoring paragraph exceeds maxChars, never exceed maxChars by adding more paragraphs.
+    const giant = `${"Qwen 4 2026 benchmark ".repeat(30)}\n\nSecondary paragraph that should not be appended after budget is full.`;
+    const bounded = selectRelevantExcerpt(giant, "Qwen 4 2026 benchmark", 120, 2026);
+    expect(bounded.length).toBeLessThanOrEqual(120);
+    expect(bounded).not.toContain("Secondary paragraph");
+
     expect(searchEnrichmentBudget(4096)).toEqual({ maxPages: 0, maxCharsPerPage: 0 });
     expect(searchEnrichmentBudget(8192)).toEqual({ maxPages: 2, maxCharsPerPage: 1000 });
     expect(searchEnrichmentBudget(32768)).toEqual({ maxPages: 3, maxCharsPerPage: 2000 });
@@ -1848,12 +1854,12 @@ describe("web search, tool parsing, and prompt routing polish", () => {
     expect(xmlCalls.toolCalls[0]?.name).toBe("web_search");
     expect(JSON.parse(xmlCalls.toolCalls[0]!.arguments)).toEqual({ query: "best local coding models 2026", maxResults: 5 });
 
-    const fenced = "<tool_call>\n```json\n{\"name\": \"web_search\", \"parameters\": {\"query\": \"gemma 4\",}}\n```\n</tool_call>";
+    const fenced = "<tool_call>\n```json\n{\"name\": \"web_search\", \"parameters\": {\"query\": \"gemma 4,}\",}}\n```\n</tool_call>";
     const fencedCalls = extractInlineToolCalls(fenced);
     expect(fencedCalls.toolCalls).toHaveLength(1);
-    expect(JSON.parse(fencedCalls.toolCalls[0]!.arguments)).toEqual({ query: "gemma 4" });
+    expect(JSON.parse(fencedCalls.toolCalls[0]!.arguments)).toEqual({ query: "gemma 4,}" });
 
-    expect(canonicalToolArguments('{"query": "test",}')).toBe('{"query":"test"}');
+    expect(canonicalToolArguments('{"query": "test,}",}')).toBe('{"query":"test,}"}');
     expect(canonicalToolArguments("not-json")).toBe("{}");
   });
 
