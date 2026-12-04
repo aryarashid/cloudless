@@ -613,4 +613,16 @@ describe("dynamic catalog validation and sync", () => {
     await manager.deleteModel(base.id);
     await expect(stat(installedFile)).rejects.toThrow();
   });
+
+  it("reports updatedIds when a later manifest omits a previously overridden bundled model", () => {
+    const base = MODEL_CATALOG[0]!;
+    const first = applyCatalogOverlay([{ ...base, tagline: "Temporarily overridden tagline" }]);
+    expect(first.updatedIds).toEqual([base.id]);
+    expect(getModelDefinition(base.id)?.tagline).toBe("Temporarily overridden tagline");
+
+    // Next manifest omits base, restoring its bundled default -> must report updatedIds!
+    const fallback = applyCatalogOverlay([makeFakeModel("remote-only-keep")]);
+    expect(fallback.updatedIds).toEqual([base.id]);
+    expect(getModelDefinition(base.id)?.tagline).toBe(base.tagline);
+  });
 });

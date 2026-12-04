@@ -997,18 +997,35 @@ export function applyCatalogOverlay(
   const previous = activeCatalogById;
   const merged = new Map<string, ModelDefinition>();
   for (const model of MODEL_CATALOG) merged.set(model.id, model);
+  for (const incoming of models) {
+    const bundled = BUNDLED_CATALOG_BY_ID.get(incoming.id);
+    // Bundled models keep their verified on-disk artifact identity across remote refreshes so a
+    // manifest can update ranking/copy metadata without ever renaming or swapping bundled weights.
+    const effective: ModelDefinition = bundled
+      ? {
+          ...incoming,
+          hfRepo: bundled.hfRepo,
+          hfRevision: bundled.hfRevision,
+          hfFile: bundled.hfFile,
+          downloadUrl: bundled.downloadUrl,
+          sha256: bundled.sha256,
+          sizeBytes: bundled.sizeBytes,
+          ...(bundled.mmproj ? { mmproj: bundled.mmproj } : {}),
+        }
+      : incoming;
+    merged.set(incoming.id, effective);
+  }
   const addedIds: string[] = [];
   const updatedIds: string[] = [];
-  for (const incoming of models) {
-    merged.set(incoming.id, incoming);
-    const prev = previous.get(incoming.id);
+  const removedIds: string[] = [];
+  for (const [id, next] of merged) {
+    const prev = previous.get(id);
     if (!prev) {
-      addedIds.push(incoming.id);
-    } else if (JSON.stringify(prev) !== JSON.stringify(incoming)) {
-      updatedIds.push(incoming.id);
+      addedIds.push(id);
+    } else if (JSON.stringify(prev) !== JSON.stringify(next)) {
+      updatedIds.push(id);
     }
   }
-  const removedIds: string[] = [];
   for (const prevId of previous.keys()) {
     if (!merged.has(prevId)) removedIds.push(prevId);
   }
