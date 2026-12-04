@@ -122,18 +122,19 @@ function parseXmlInlineToolCall(raw: string): { name: string; arguments: string 
   let param: RegExpExecArray | null;
   while ((param = paramRe.exec(body)) !== null) {
     const key = param[1]!.trim();
-    const rawVal = param[2]!.trim();
+    const rawVal = param[2]!;
+    const trimmedVal = rawVal.trim();
     if (!key) continue;
     const expected = schema?.properties[key]?.type;
     if (expected === "string") {
       args[key] = rawVal;
     } else if (expected === "boolean" || (!schema && key === "readOnly")) {
-      args[key] = rawVal === "true" ? true : rawVal === "false" ? false : rawVal;
+      args[key] = trimmedVal === "true" ? true : trimmedVal === "false" ? false : rawVal;
     } else if (expected === "integer" || expected === "number") {
-      args[key] = /^-?\d+(?:\.\d+)?$/.test(rawVal) ? Number(rawVal) : rawVal;
+      args[key] = /^-?\d+(?:\.\d+)?$/.test(trimmedVal) ? Number(trimmedVal) : rawVal;
     } else if (expected === "array" || expected === "object" || (!schema && key === "tasks")) {
       try {
-        args[key] = JSON.parse(rawVal);
+        args[key] = JSON.parse(trimmedVal);
       } catch {
         args[key] = rawVal;
       }

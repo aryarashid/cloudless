@@ -1854,13 +1854,13 @@ describe("web search, tool parsing, and prompt routing polish", () => {
     expect(xmlCalls.toolCalls[0]?.name).toBe("web_search");
     expect(JSON.parse(xmlCalls.toolCalls[0]!.arguments)).toEqual({ query: "best local coding models 2026", maxResults: 5 });
 
-    // Schema-declared string parameters (e.g. JSON/boolean file contents) stay strings in XML tool calls.
-    const writeXml = `<tool_call><function=workspace_write_file><parameter=path>config.json</parameter><parameter=content>{"enabled":true}</parameter></function></tool_call>`;
+    // Schema-declared string parameters preserve JSON text and leading/trailing whitespace verbatim.
+    const writeXml = `<tool_call><function=workspace_write_file><parameter=path>config.json</parameter><parameter=content>  {"enabled":true}\n</parameter></function></tool_call>`;
     const writeCalls = extractInlineToolCalls(writeXml);
     expect(writeCalls.toolCalls).toHaveLength(1);
     expect(JSON.parse(writeCalls.toolCalls[0]!.arguments)).toEqual({
       path: "config.json",
-      content: '{"enabled":true}',
+      content: '  {"enabled":true}\n',
     });
 
     const fenced = "<tool_call>\n```json\n{\"name\": \"web_search\", \"parameters\": {\"query\": \"gemma 4,}\",}}\n```\n</tool_call>";
