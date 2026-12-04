@@ -4,6 +4,11 @@ import path from "node:path";
 /** Grace window for unreferenced shared blobs without a `.refs` file, so an active download is never touched. */
 export const DEFAULT_SHARED_BLOB_GRACE_MS = 10 * 60 * 1000;
 
+function isMissingPathError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 function isInside(dir: string, target: string): boolean {
   const root = path.resolve(dir) + path.sep;
   return path.resolve(target).startsWith(root);
@@ -27,7 +32,8 @@ async function collectReferencedSharedBlobsInRepo(
     let entries;
     try {
       entries = await readdir(dir, { withFileTypes: true });
-    } catch {
+    } catch (error) {
+      if (!isMissingPathError(error)) ambiguous = true;
       return;
     }
     for (const entry of entries) {
@@ -45,9 +51,9 @@ async function collectReferencedSharedBlobsInRepo(
             }
           } else if (isInside(lexicalSharedBlobsDir, lexicalResolved) || isInside(realSharedBlobsDir, lexicalResolved)) {
             // Link points into shared blobs but realpath failed (e.g. broken or transient FS error).
-            // Check whether the target file actually exists at all; if stat fails with ENOENT it is genuinely dangling.
-            const exists = await lstat(lexicalResolved).then(() => true, () => false);
-            if (exists) ambiguous = true;
+            // Only treat as dangling when lstat confirms ENOENT/ENOTDIR; any other error fails closed.
+            const uncertain = await lstat(lexicalResolved).then(() => true, (err) => !isMissingPathError(err));
+            if (uncertain) ambiguous = true;
           }
         } catch {
           ambiguous = true;
@@ -75,7 +81,8 @@ async function collectRepoSharedBlobRefs(
   let entries;
   try {
     entries = await readdir(mlxHubDir, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    if (!isMissingPathError(error)) ambiguous = true;
     return { repoNames, byRepo, ambiguous };
   }
   for (const entry of entries) {

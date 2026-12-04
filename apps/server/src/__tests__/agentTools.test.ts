@@ -1880,6 +1880,14 @@ describe("web search, tool parsing, and prompt routing polish", () => {
       </head><body><main><time datetime="2026-10-01">Oct 1</time></main></body></html>
     `;
     expect(extractPublishedDate(html)).toBe("2026-11-18");
+
+    const metaIso = `
+      <html><head>
+        <meta property="article:published_time" content="2026-12-04T09:00:00Z" />
+        <meta property="article:modified_time" content="2026-12-05T09:00:00Z" />
+      </head><body></body></html>
+    `;
+    expect(extractPublishedDate(metaIso)).toBe("2026-12-04");
   });
 
   it("routes web research comparisons to stronger models when web access is enabled and formats current date", () => {

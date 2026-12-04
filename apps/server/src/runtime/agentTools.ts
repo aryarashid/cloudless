@@ -923,7 +923,7 @@ export function htmlToMarkdown(rawHtml: string, maxChars = 10_000): { title: str
   return { title, markdown: `${markdown.slice(0, limit).trimEnd()}\n\n[Truncated to ${limit} characters]` };
 }
 
-const ISO_DATE_PREFIX = /\b(20\d{2}-\d{2}-\d{2})\b/;
+const ISO_DATE_PREFIX = /(?:^|[^0-9])(20\d{2}-\d{2}-\d{2})(?=$|[^0-9])/;
 const JSON_LD_PUBLISHED_RE = /"datePublished"\s*:\s*"(20\d{2}-\d{2}-\d{2})/i;
 const PRIMARY_PUBLISHED_META_KEYS = new Set([
   "article:published_time",
