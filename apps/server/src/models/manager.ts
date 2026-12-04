@@ -14,6 +14,7 @@ import {
   getActiveCatalog,
   getMlxRepoForModel,
   getMmprojLocalFileName,
+  getModelDefinition,
   rankActiveCatalogForHardware,
   recommendModelsForHardware,
 } from "./catalog.js";
@@ -378,8 +379,24 @@ export class ModelManager extends EventEmitter implements IModelManager {
         added.push(fresh);
         changed = true;
       } else if (existing.definition !== definition && !this.downloads.has(definition.id)) {
-        existing.definition = definition;
-        if (existing.status === "not_installed" && existing.downloadedBytes === 0) {
+        const hasLocalArtifact = existing.status === "installed" || existing.downloadedBytes > 0;
+        if (hasLocalArtifact) {
+          // Preserve on-disk artifact identity (filename, hash, size, projector) while allowing
+          // non-artifact metadata such as ranking, tagline, and license to refresh cleanly.
+          existing.definition = {
+            ...definition,
+            hfRepo: existing.definition.hfRepo,
+            hfRevision: existing.definition.hfRevision,
+            hfFile: existing.definition.hfFile,
+            downloadUrl: existing.definition.downloadUrl,
+            sha256: existing.definition.sha256,
+            sizeBytes: existing.definition.sizeBytes,
+            ...(existing.visionReady || existing.definition.mmproj
+              ? { mmproj: existing.definition.mmproj }
+              : {}),
+          };
+        } else {
+          existing.definition = definition;
           existing.totalBytes = definition.sizeBytes;
         }
         changed = true;
@@ -789,6 +806,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
     if (!state || state.status === "installed" || !state.downloadedBytes) return;
     // Remove the paused file before another request can start resuming it.
     rmSync(this.partPath(state.definition), { force: true });
+    const latestDefinition = getModelDefinition(modelId);
+    if (latestDefinition) state.definition = latestDefinition;
     this.update(state, {
       status: "not_installed",
       downloadedBytes: 0,
@@ -829,7 +848,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const mmprojPart = this.mmprojPartPath(state.definition);
     // Only ever touch our own files inside the models folder.
     const modelsDir = path.resolve(this.paths.modelsDir) + path.sep;
-    for (const target of [finalPath, partPath, mmprojFinal, mmprojPart]) {
+    for (const target of [state.localPath, finalPath, partPath, mmprojFinal, mmprojPart]) {
       if (target && path.resolve(target).startsWith(modelsDir)) await rm(target, { force: true });
     }
     const mlxRepo = getMlxRepoForModel(modelId);
@@ -840,6 +859,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
         await rm(mlxRepoDir, { recursive: true, force: true }).catch(() => undefined);
       }
     }
+    const latestDefinition = getModelDefinition(modelId);
+    if (latestDefinition) state.definition = latestDefinition;
     this.update(state, {
       status: "not_installed",
       downloadedBytes: 0,

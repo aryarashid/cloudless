@@ -399,20 +399,19 @@ export function selectRecommendedModels(
 
   const toPicks = (slots: readonly Slot[]) => slots.map(({ id, role }) => ({ model: byId.get(id)!, role }));
 
-  const sortForRole = (role: ModelRole, maxCount: number): ModelDefinition[] =>
+  const sortForRole = (role: ModelRole): ModelDefinition[] =>
     eligible
-      .filter((m) => ranked.get(m.id)!.roleScores[role] > 0)
+      .filter((m) => ranked.get(m.id)!.roleScores[role] > 0 && m.sizeBytes <= budgetBytes)
       .sort(
         (a, b) =>
           ranked.get(b.id)!.roleScores[role] - ranked.get(a.id)!.roleScores[role] ||
           a.sizeBytes - b.sizeBytes ||
           a.id.localeCompare(b.id),
-      )
-      .slice(0, maxCount);
+      );
 
-  const fastPool = sortForRole("fast", 5);
-  const balancedPool = sortForRole("balanced", 8);
-  const smartPool = sortForRole("smart", 10);
+  const fastPool = sortForRole("fast");
+  const balancedPool = sortForRole("balanced");
+  const smartPool = sortForRole("smart");
 
   // Build candidate trios in deterministic descending total score order.
   interface ScoredCandidate {
@@ -427,12 +426,14 @@ export function selectRecommendedModels(
     const fScore = ranked.get(f.id)!.roleScores.fast;
     for (const b of balancedPool) {
       if (b.id === f.id) continue;
+      if (f.sizeBytes + b.sizeBytes > budgetBytes) continue;
       const bProf = profiles.get(b.id)!;
       if (bProf.quality < fProf.quality) continue;
       if (b.sizeBytes < f.sizeBytes) continue;
       const bScore = ranked.get(b.id)!.roleScores.balanced;
       for (const s of smartPool) {
         if (s.id === f.id || s.id === b.id) continue;
+        if (f.sizeBytes + b.sizeBytes + s.sizeBytes > budgetBytes) continue;
         const sProf = profiles.get(s.id)!;
         if (sProf.quality < bProf.quality) continue;
         if (s.sizeBytes < f.sizeBytes) continue;

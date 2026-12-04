@@ -355,8 +355,8 @@ export interface CatalogSyncOptions {
   currentLlamaBuild?: number;
   /** Optional custom fetch implementation (tests). */
   fetchImpl?: typeof fetch;
-  /** Called whenever new or updated models are merged into the active catalog. */
-  onCatalogChanged?: (info: { addedIds: string[]; updatedIds: string[]; status: CatalogStatus }) => void;
+  /** Called whenever models are added, updated, or removed in the active catalog. */
+  onCatalogChanged?: (info: { addedIds: string[]; updatedIds: string[]; removedIds: string[]; status: CatalogStatus }) => void;
 }
 
 export interface CatalogSyncRefreshOutcome {
@@ -364,6 +364,7 @@ export interface CatalogSyncRefreshOutcome {
   changed: boolean;
   addedIds: string[];
   updatedIds: string[];
+  removedIds: string[];
 }
 
 /**
@@ -429,8 +430,8 @@ export class CatalogSyncService extends EventEmitter {
       if (raw.length > MAX_MANIFEST_BYTES * 2) return this.getStatus();
       const parsedFile = JSON.parse(raw) as Partial<CatalogCacheFile>;
       const parsed = parseCatalogManifest(parsedFile.manifest, this.currentLlamaBuild);
-      if (parsed && isAtLeastAsNew(parsed.updatedAt, BUNDLED_CATALOG_UPDATED_AT)) {
-        const { addedIds, updatedIds } = applyCatalogOverlay(parsed.models, parsed.mlx);
+      if (parsed && isAtLeastAsNew(parsed.updatedAt, this.status.updatedAt ?? BUNDLED_CATALOG_UPDATED_AT)) {
+        const { addedIds, updatedIds, removedIds } = applyCatalogOverlay(parsed.models, parsed.mlx);
         this.etag = typeof parsedFile.etag === "string" ? parsedFile.etag : null;
         this.updateStatus({
           source: "cached",
@@ -440,8 +441,8 @@ export class CatalogSyncService extends EventEmitter {
           addedCount: Math.max(0, getActiveCatalog().length - MODEL_CATALOG.length),
           error: null,
         });
-        if (addedIds.length > 0 || updatedIds.length > 0) {
-          this.onCatalogChanged?.({ addedIds, updatedIds, status: this.getStatus() });
+        if (addedIds.length > 0 || updatedIds.length > 0 || removedIds.length > 0) {
+          this.onCatalogChanged?.({ addedIds, updatedIds, removedIds, status: this.getStatus() });
         }
       }
     } catch {
@@ -487,7 +488,7 @@ export class CatalogSyncService extends EventEmitter {
 
   private async runRefresh(): Promise<CatalogSyncRefreshOutcome> {
     if (!this.manifestUrl) {
-      return { status: this.getStatus(), changed: false, addedIds: [], updatedIds: [] };
+      return { status: this.getStatus(), changed: false, addedIds: [], updatedIds: [], removedIds: [] };
     }
     if (!this.isNetworkAllowed()) {
       return {
@@ -495,6 +496,7 @@ export class CatalogSyncService extends EventEmitter {
         changed: false,
         addedIds: [],
         updatedIds: [],
+        removedIds: [],
       };
     }
 
@@ -515,7 +517,7 @@ export class CatalogSyncService extends EventEmitter {
       const now = Date.now();
       if (response.status === 304) {
         this.updateStatus({ checking: false, lastCheckedAt: now, error: null });
-        return { status: this.getStatus(), changed: false, addedIds: [], updatedIds: [] };
+        return { status: this.getStatus(), changed: false, addedIds: [], updatedIds: [], removedIds: [] };
       }
       if (!response.ok) {
         throw new Error(`Catalog check returned HTTP ${response.status}`);
@@ -534,12 +536,12 @@ export class CatalogSyncService extends EventEmitter {
       if (!parsed) {
         throw new Error("Catalog manifest did not pass verification");
       }
-      if (!isAtLeastAsNew(parsed.updatedAt, BUNDLED_CATALOG_UPDATED_AT)) {
+      if (!isAtLeastAsNew(parsed.updatedAt, this.status.updatedAt ?? BUNDLED_CATALOG_UPDATED_AT)) {
         this.updateStatus({ checking: false, lastCheckedAt: now, error: null });
-        return { status: this.getStatus(), changed: false, addedIds: [], updatedIds: [] };
+        return { status: this.getStatus(), changed: false, addedIds: [], updatedIds: [], removedIds: [] };
       }
 
-      const { addedIds, updatedIds } = applyCatalogOverlay(parsed.models, parsed.mlx);
+      const { addedIds, updatedIds, removedIds } = applyCatalogOverlay(parsed.models, parsed.mlx);
       const nextEtag = response.headers.get("etag")?.trim() || null;
       this.etag = nextEtag;
       await this.saveCache({
@@ -561,15 +563,15 @@ export class CatalogSyncService extends EventEmitter {
         checking: false,
         error: null,
       });
-      const changed = addedIds.length > 0 || updatedIds.length > 0;
+      const changed = addedIds.length > 0 || updatedIds.length > 0 || removedIds.length > 0;
       if (changed) {
-        this.onCatalogChanged?.({ addedIds, updatedIds, status: this.getStatus() });
+        this.onCatalogChanged?.({ addedIds, updatedIds, removedIds, status: this.getStatus() });
       }
-      return { status: this.getStatus(), changed, addedIds, updatedIds };
+      return { status: this.getStatus(), changed, addedIds, updatedIds, removedIds };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.updateStatus({ checking: false, error: message });
-      return { status: this.getStatus(), changed: false, addedIds: [], updatedIds: [] };
+      return { status: this.getStatus(), changed: false, addedIds: [], updatedIds: [], removedIds: [] };
     } finally {
       clearTimeout(timeout);
     }

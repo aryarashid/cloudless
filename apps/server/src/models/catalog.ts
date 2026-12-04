@@ -993,7 +993,7 @@ export function getModelDefinition(id: string): ModelDefinition | undefined {
 export function applyCatalogOverlay(
   models: readonly ModelDefinition[],
   mlxSpecs: Readonly<Record<string, MlxModelSpec>> = {},
-): { addedIds: string[]; updatedIds: string[] } {
+): { addedIds: string[]; updatedIds: string[]; removedIds: string[] } {
   const previous = activeCatalogById;
   const merged = new Map<string, ModelDefinition>();
   for (const model of MODEL_CATALOG) merged.set(model.id, model);
@@ -1008,6 +1008,10 @@ export function applyCatalogOverlay(
       updatedIds.push(incoming.id);
     }
   }
+  const removedIds: string[] = [];
+  for (const prevId of previous.keys()) {
+    if (!merged.has(prevId)) removedIds.push(prevId);
+  }
   activeCatalogList = Object.freeze([...merged.values()]);
   activeCatalogById = merged;
 
@@ -1018,7 +1022,7 @@ export function applyCatalogOverlay(
     dynamicMlxSpecs.set(id, spec);
     if (spec.unloadable) dynamicMlxUnloadable.add(id);
   }
-  return { addedIds, updatedIds };
+  return { addedIds, updatedIds, removedIds };
 }
 
 /** Restores the active catalog to the bundled snapshot. Used in tests. */

@@ -118,8 +118,8 @@ async function cmdVerify() {
       await verifyHfFile(model.hfRepo, model.hfRevision, model.hfFile, model.sizeBytes, model.sha256);
       if (model.mmproj) {
         await verifyHfFile(
-          model.mmproj.hfRepo,
-          model.mmproj.hfRevision,
+          model.hfRepo,
+          model.hfRevision,
           model.mmproj.hfFile,
           model.mmproj.sizeBytes,
           model.mmproj.sha256,

@@ -41,12 +41,18 @@ const IMAGE_FILE = /^([A-Za-z0-9][A-Za-z0-9_-]{0,127})\.png$/;
 export const LEGACY_MODEL_PREFIX = "legacy:";
 const GGUF_FILE = /\.gguf$/i;
 
-/** GGUF file names the current catalog owns (weights + mmproj vision projectors). Anything else in modelsDir is left over. */
-function catalogFileNames(): Set<string> {
+/** GGUF file names owned by the active catalog or currently tracked models (weights + vision projectors). */
+function catalogFileNames(trackedModels: readonly ModelState[] = []): Set<string> {
   const owned = new Set<string>();
   for (const model of getActiveCatalog()) {
     owned.add(model.hfFile);
     const mmproj = getMmprojLocalFileName(model);
+    if (mmproj) owned.add(mmproj);
+  }
+  for (const state of trackedModels) {
+    owned.add(state.definition.hfFile);
+    if (state.localPath) owned.add(path.basename(state.localPath));
+    const mmproj = getMmprojLocalFileName(state.definition);
     if (mmproj) owned.add(mmproj);
   }
   return owned;
@@ -454,7 +460,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
    * removes them from Storage.
    */
   private legacyModelFiles(modelFiles: readonly FileEntry[]): FileEntry[] {
-    const owned = catalogFileNames();
+    const owned = catalogFileNames(this.modelManager.getModels());
     const root = path.resolve(this.paths.modelsDir);
     return modelFiles.filter(
       (file) => path.dirname(path.resolve(file.path)) === root && GGUF_FILE.test(file.name) && !owned.has(file.name),
@@ -476,7 +482,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       fileName.includes("\\") ||
       fileName.startsWith(".") ||
       !GGUF_FILE.test(fileName) ||
-      catalogFileNames().has(fileName)
+      catalogFileNames(this.modelManager.getModels()).has(fileName)
     ) {
       return false;
     }

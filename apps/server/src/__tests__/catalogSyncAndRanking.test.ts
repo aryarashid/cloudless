@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import type { HardwareProfile, ModelDefinition, ModelState } from "@cloudless/sh
 import type { CloudlessPaths, ILlamaRuntime, ISetupOrchestrator } from "../engineTypes.js";
 import { classifyHardwareTier, parseNvidiaSmiOutput } from "../hardware/profiler.js";
 import {
+  applyCatalogOverlay,
   BUNDLED_CATALOG_UPDATED_AT,
   getActiveCatalog,
   getMlxRepoForModel,
@@ -32,6 +33,7 @@ import { createApiServer } from "../routes/api.js";
 import { PINNED_LLAMA_BUILD, PINNED_LLAMA_TAG } from "../runtime/llamaRuntime.js";
 import { routePrompt } from "../runtime/promptRouter.js";
 import { CloudlessDatabase } from "../storage/database.js";
+import { StorageManager } from "../storage/storageManager.js";
 import { EventEmitter } from "node:events";
 
 const GiB = 1024 ** 3;
@@ -176,6 +178,13 @@ describe("GPU VRAM detection and machine-aware ranking", () => {
       "gpt-oss-20b",
     ]);
     expect(selectRecommendedModels(MODEL_CATALOG, mac16).map((p) => p.model.id)).toEqual([
+      "qwen3.5-2b",
+      "gemma4-e4b",
+      "qwen3.5-9b",
+    ]);
+    // High-memory machine with a tight 12 GB user storage limit still receives the full fitting fallback trio.
+    const mac128TightBudget = makeHardware({ totalMemoryGB: 128, freeDiskGB: 200 });
+    expect(selectRecommendedModels(MODEL_CATALOG, mac128TightBudget, new Set(), 12).map((p) => p.model.id)).toEqual([
       "qwen3.5-2b",
       "gemma4-e4b",
       "qwen3.5-9b",
@@ -481,5 +490,127 @@ describe("dynamic catalog validation and sync", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       db.close();
     }
+  });
+
+  it("rejects stale manifests older than the accepted catalog and propagates remote model removals", async () => {
+    const dir = await makeTempDir("cloudless-cat-stale-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    const hw = makeHardware({ totalMemoryGB: 32, freeDiskGB: 200 });
+    const modelA = makeFakeModel("remote-alpha");
+    const modelB = makeFakeModel("remote-beta");
+    let currentManifest: unknown = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-20",
+      models: [modelA],
+      mlx: {},
+    };
+    const onChanged = vi.fn();
+    const service = new CatalogSyncService({
+      dataDir: dir,
+      manifestUrl: "https://aryarashid.github.io/cloudless/catalog.json",
+      fetchImpl: vi.fn(async () =>
+        new Response(JSON.stringify(currentManifest), { status: 200, headers: { "Content-Type": "application/json" } }),
+      ) as unknown as typeof fetch,
+      isNetworkAllowed: () => true,
+      onCatalogChanged: onChanged,
+    });
+
+    const manager = new ModelManager(paths, hw);
+    await manager.initialize();
+
+    const first = await service.refresh();
+    expect(first.changed).toBe(true);
+    expect(first.addedIds).toEqual(["remote-alpha"]);
+    await manager.syncCatalog();
+    expect(manager.getModel("remote-alpha")).toBeDefined();
+
+    // A stale Dec 10 manifest (newer than bundled Dec 3, older than accepted Dec 20) is ignored.
+    currentManifest = { schemaVersion: 1, updatedAt: "2026-12-10", models: [modelB], mlx: {} };
+    const stale = await service.refresh();
+    expect(stale.changed).toBe(false);
+    expect(stale.status.updatedAt).toBe("2026-12-20");
+    expect(getActiveCatalog().some((m) => m.id === "remote-alpha")).toBe(true);
+    expect(getActiveCatalog().some((m) => m.id === "remote-beta")).toBe(false);
+
+    // A newer Dec 25 manifest that removes remote-alpha (leaving only bundled models) notifies consumers.
+    onChanged.mockClear();
+    currentManifest = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-25",
+      models: [MODEL_CATALOG[0]!],
+      mlx: {},
+    };
+    const removal = await service.refresh();
+    expect(removal.changed).toBe(true);
+    expect(removal.removedIds).toEqual(["remote-alpha"]);
+    expect(onChanged).toHaveBeenCalledWith(expect.objectContaining({ removedIds: ["remote-alpha"] }));
+    await manager.syncCatalog();
+    expect(manager.getModel("remote-alpha")).toBeUndefined();
+  });
+
+  it("preserves installed artifact filename on catalog update so storage and delete stay consistent", async () => {
+    const dir = await makeTempDir("cloudless-cat-artifact-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    await mkdir(paths.modelsDir, { recursive: true });
+    const hw = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+    const base = MODEL_CATALOG.find((m) => m.id === "qwen3.5-0.8b")!;
+    const installedFile = path.join(paths.modelsDir, base.hfFile);
+    const handle = await open(installedFile, "w");
+    try {
+      await handle.write(Buffer.from("GGUF", "ascii"));
+      await handle.truncate(base.sizeBytes);
+    } finally {
+      await handle.close();
+    }
+
+    const manager = new ModelManager(paths, hw);
+    await manager.initialize();
+    expect(manager.getModel(base.id)?.status).toBe("installed");
+
+    // Simulate a remote catalog refresh changing hfFile for the installed model.
+    const renamedFile = "Qwen3.5-0.8B-Q4_K_M-v2.gguf";
+    applyCatalogOverlay([
+      {
+        ...base,
+        hfFile: renamedFile,
+        downloadUrl: `https://huggingface.co/${base.hfRepo}/resolve/${base.hfRevision}/${renamedFile}`,
+        tagline: "Updated plain tagline",
+      },
+    ]);
+    await manager.syncCatalog();
+
+    // Non-artifact metadata refreshed, but installed artifact filename stays aligned with disk.
+    const updated = manager.getModel(base.id)!;
+    expect(updated.definition.tagline).toBe("Updated plain tagline");
+    expect(updated.definition.hfFile).toBe(base.hfFile);
+    expect(updated.localPath).toBe(installedFile);
+
+    // Storage must not misclassify the installed file as a deletable legacy file.
+    const storage = new StorageManager(paths, hw, { modelManager: manager });
+    const summary = await storage.getSummary();
+    expect(summary.items.some((item) => item.id === `legacy:${base.hfFile}`)).toBe(false);
+    expect(await storage.deleteLegacyModelFile(`legacy:${base.hfFile}`)).toBe(false);
+
+    // Deleting the model removes the real on-disk file.
+    await manager.deleteModel(base.id);
+    await expect(stat(installedFile)).rejects.toThrow();
   });
 });
