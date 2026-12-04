@@ -14,6 +14,7 @@ import type {
 import {
   buildCapabilityGuidance,
   buildToolDefinitions,
+  canonicalToolArguments,
   capToolResult,
   contentText,
   executeAgentTool,
@@ -847,6 +848,24 @@ export function describeAttachedWorkflow(attached: {
 /** The fixed identity line that opens every system prompt. */
 export const CLOUDLESS_IDENTITY = "You are Cloudless, a private AI assistant running entirely on the user's own device.";
 
+/**
+ * Formats the current local calendar date for the system prompt. Changes only once per day
+ * so local KV caches keep reusing the stable prefix across turns.
+ */
+export function formatCurrentDateLine(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  const iso = `${year}-${month}-${day}`;
+  const readable = new Intl.DateTimeFormat("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+  }).format(now);
+  return `Current date: ${readable} (${iso}).`;
+}
+
 /** Drops the leading "You are Cloudless..." sentence from routed guidance; the identity line already says it. */
 export function routingHintFrom(guidance: string): string {
   return guidance.trim().replace(/^You are Cloudless\b[^.]*\.\s*/, "");
@@ -881,6 +900,8 @@ export function renderProjectBriefBlock(brief: string): string {
  */
 export function buildLayeredSystemPrompt(parts: {
   identity?: string;
+  /** Optional daily date line from `formatCurrentDateLine()`, placed in the stable layer. */
+  currentDate?: string;
   capabilityGuidance?: string;
   customInstructions?: string;
   memorySnapshot?: string;
@@ -896,6 +917,7 @@ export function buildLayeredSystemPrompt(parts: {
 }): string {
   return [
     parts.identity ?? CLOUDLESS_IDENTITY,
+    parts.currentDate,
     parts.capabilityGuidance,
     parts.customInstructions,
     parts.memorySnapshot,
@@ -1448,11 +1470,12 @@ function capBytes(text: string, maxBytes: number): string {
 function subagentSystemPrompt(task: SubagentTask, caps: AgentCapabilities, toolNames: readonly string[], surface?: SurfaceState): string {
   return [
     `You are a focused ${task.role} subagent working for the main Cloudless assistant on this computer.`,
+    formatCurrentDateLine(),
     "Complete only the task you are given. You cannot talk to the user, and you cannot start other subagents.",
     toolNames.length ? `Tools available to you: ${toolNames.join(", ")}.` : "You have no tools; answer from your own knowledge.",
     task.readOnly ? "You are read-only: inspect and report, do not change anything." : "",
     toolNames.length ? buildCapabilityGuidance(caps, surface) : "",
-    "Finish with a compact report for the main assistant: key findings, concrete facts (paths, URLs, numbers), and anything left unresolved. Use short bullet points. No preamble.",
+    "Finish with a compact report for the main assistant: key findings, concrete facts (paths, URLs, numbers, dates), and anything left unresolved. Use short bullet points. No preamble.",
   ].filter(Boolean).join("\n\n");
 }
 
@@ -1528,12 +1551,16 @@ export async function runSubagent(
       messages.push({
         role: "assistant",
         content: result.content || null,
-        tool_calls: calls.map((call) => ({ id: call.id, type: "function" as const, function: { name: call.name, arguments: call.arguments } })),
+        tool_calls: calls.map((call) => ({
+          id: call.id,
+          type: "function" as const,
+          function: { name: call.name, arguments: canonicalToolArguments(call.arguments) },
+        })),
       });
       for (const call of calls) {
         signal.throwIfAborted();
         toolCallCount += 1;
-        const outcome = await executeAgentTool(call, { ...toolContext, caps, allowedTools });
+        const outcome = await executeAgentTool(call, { ...toolContext, contextLength: model.contextLength, caps, allowedTools });
         messages.push({ role: "tool", tool_call_id: call.id, name: call.name, content: outcome.content });
       }
     }

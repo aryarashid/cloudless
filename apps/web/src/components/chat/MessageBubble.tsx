@@ -18,7 +18,7 @@ import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
 import { attachmentPictureSrc, formatFileSize } from "~/lib/attachments";
 import type { ApprovalDecision, MemoryEvent, RunUndoResult, StreamState, TurnNotes } from "~/lib/chatStore";
-import { failedLine, stepTotal } from "~/lib/runActivity";
+import { collectSources, failedLine, stepTotal } from "~/lib/runActivity";
 import { cn, copyText, isMac } from "~/lib/utils";
 
 import { ApprovalCard } from "./ApprovalCard";
@@ -31,6 +31,7 @@ import {
   PlanChecklist,
   RunReceipt,
   RunStatusLine,
+  SourcesRow,
   SubagentCard,
 } from "./TurnActivity";
 
@@ -392,6 +393,7 @@ function AssistantMessage({
   ].filter(Boolean);
   const steps = notes?.tools ?? [];
   const stepCount = stepTotal(steps, notes?.toolCount);
+  const sources = collectSources(steps);
   const files = notes?.files ?? [];
   const lastCheck = notes?.lastCheck ?? null;
   // A failed turn is not carried on from, even one that had also reached its step budget.
@@ -437,6 +439,7 @@ function AssistantMessage({
           </p>
         )
       )}
+      {hasText && sources.length > 0 && <SourcesRow sources={sources} />}
       {notes && notes.memoryEvents.length > 0 && (
         <MemoryChips className="mt-3" events={notes.memoryEvents} onUndo={onUndoMemory} />
       )}
@@ -566,6 +569,7 @@ export function StreamingBubble({
   const hasContent = stream.content.length > 0;
   const hasReasoning = stream.reasoning.trim().length > 0;
   const hasTools = stream.toolEvents.length > 0;
+  const streamSources = collectSources(stream.toolEvents);
   const hasHelpers = stream.subagents.length > 0;
   const hasPlan = stream.planSteps.length > 0;
   const hasMemory = stream.memoryEvents.length > 0;
@@ -626,6 +630,7 @@ export function StreamingBubble({
         </div>
       )}
       {hasContent && <MarkdownRenderer content={stream.content} streaming />}
+      {hasContent && streamSources.length > 0 && <SourcesRow sources={streamSources} />}
       {hasMemory && (
         <MemoryChips className={cn(hasContent && "mt-3")} events={stream.memoryEvents} onUndo={onUndoMemory} />
       )}

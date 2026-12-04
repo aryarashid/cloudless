@@ -15,7 +15,7 @@ import zlib from "node:zlib";
 import { isConnectionToolName, USE_CONNECTION_TOOL } from "@cloudless/shared";
 import type {
   BrowserPreviewSnapshot, ClarifyOption, CommandOutcome, ConnectionCardInfo, GeneratedImage, MemoryCategory, MemoryEntry, PlanStep, RunCheck,
-  RunFileChange, SavedWorkflow, SurfaceState,
+  RunFileChange, SavedWorkflow, SurfaceState, WebSource,
 } from "@cloudless/shared";
 import type {
   ChatCompletionInputMessage,
@@ -96,32 +96,92 @@ export class ToolCallAccumulator {
   }
 }
 
+function parseLooseToolJson(raw: string): unknown {
+  const unfenced = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim();
+  try {
+    return JSON.parse(unfenced);
+  } catch {
+    // Some local models emit trailing commas before `}` or `]`; strip only outside strings.
+    return JSON.parse(dropTrailingCommas(unfenced));
+  }
+}
+
+/** Parses Qwen's XML tool-call form: `<function=name><parameter=k>v</parameter></function>`. */
+function parseXmlInlineToolCall(raw: string): { name: string; arguments: string } | null {
+  const fnMatch = /<function\s*=\s*([A-Za-z0-9_.-]+)\s*>([\s\S]*?)<\/function>/i.exec(raw);
+  if (!fnMatch?.[1]) return null;
+  const name = fnMatch[1].trim();
+  const body = fnMatch[2] ?? "";
+  const schema = toolSchema(name);
+  const args: Record<string, unknown> = {};
+  const paramRe = /<parameter\s*=\s*([A-Za-z0-9_.-]+)\s*>([\s\S]*?)<\/parameter>/gi;
+  let param: RegExpExecArray | null;
+  while ((param = paramRe.exec(body)) !== null) {
+    const key = param[1]!.trim();
+    const rawVal = param[2]!;
+    const trimmedVal = rawVal.trim();
+    if (!key) continue;
+    const expected = schema?.properties[key]?.type;
+    if (expected === "string") {
+      args[key] = rawVal;
+    } else if (expected === "boolean" || (!schema && key === "readOnly")) {
+      args[key] = trimmedVal === "true" ? true : trimmedVal === "false" ? false : rawVal;
+    } else if (expected === "integer" || expected === "number") {
+      args[key] = /^-?\d+(?:\.\d+)?$/.test(trimmedVal) ? Number(trimmedVal) : rawVal;
+    } else if (expected === "array" || expected === "object" || (!schema && key === "tasks")) {
+      try {
+        args[key] = JSON.parse(trimmedVal);
+      } catch {
+        args[key] = rawVal;
+      }
+    } else {
+      args[key] = rawVal;
+    }
+  }
+  return { name, arguments: JSON.stringify(args) };
+}
+
 /**
  * Fallback parser for local models (such as Qwen / MLX builds without a server-side tool parser)
- * that emit `<tool_call>{"name":"...","arguments":{...}}</tool_call>` inside message content.
+ * that emit `<tool_call>{"name":"...","arguments":{...}}</tool_call>` or XML
+ * `<tool_call><function=name><parameter=k>v</parameter></function></tool_call>` inside content.
+ * Tolerates markdown code fences, trailing commas, and `"parameters"` as an alias for `"arguments"`.
  */
 export function extractInlineToolCalls(content: string): { cleanedContent: string; toolCalls: ToolCallRecord[] } {
   if (!content.includes("<tool_call>")) {
     return { cleanedContent: content, toolCalls: [] };
   }
   const toolCalls: ToolCallRecord[] = [];
-  const cleaned = content.replace(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g, (match, rawJson: string) => {
+  const cleaned = content.replace(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g, (match, rawInner: string) => {
     try {
-      const parsed = JSON.parse(rawJson.trim()) as { name?: unknown; arguments?: unknown };
-      if (typeof parsed.name !== "string" || !parsed.name.trim()) return match;
-      const args =
-        typeof parsed.arguments === "string"
-          ? parsed.arguments
-          : JSON.stringify(parsed.arguments ?? {});
+      const parsed = parseLooseToolJson(rawInner) as { name?: unknown; arguments?: unknown; parameters?: unknown };
+      if (typeof parsed?.name === "string" && parsed.name.trim()) {
+        const rawArgs = parsed.arguments !== undefined ? parsed.arguments : parsed.parameters;
+        const args = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs ?? {});
+        toolCalls.push({
+          id: `call_${randomUUID().slice(0, 12)}`,
+          name: parsed.name.trim(),
+          arguments: args,
+        });
+        return "";
+      }
+    } catch {
+      // Fall through to XML form.
+    }
+    const xml = parseXmlInlineToolCall(rawInner);
+    if (xml) {
       toolCalls.push({
         id: `call_${randomUUID().slice(0, 12)}`,
-        name: parsed.name.trim(),
-        arguments: args,
+        name: xml.name,
+        arguments: xml.arguments,
       });
       return "";
-    } catch {
-      return match;
     }
+    return match;
   });
   return { cleanedContent: cleaned.trim(), toolCalls };
 }
@@ -298,9 +358,10 @@ function allToolDefinitions(caps: AgentCapabilities): ToolDefinition[] {
 
   if (caps.webAccessEnabled) {
     tools.push(
-      fn("web_search", "Search the web for current facts, docs or references.", {
+      fn("web_search", "Search the web for current facts, releases, news, or docs.", {
         query: { type: "string" },
-        maxResults: { type: "integer", description: "1-8, default 5." },
+        maxResults: { type: "integer" },
+        recency: { type: "string", enum: ["day", "week", "month", "year"] },
       }, ["query"]),
       fn("web_fetch", "Read a public web page as Markdown.", {
         url: { type: "string" },
@@ -502,7 +563,9 @@ export function buildCapabilityGuidance(caps: AgentCapabilities, surface?: Surfa
     lines.push("- Write a full page as one ```html index.html block. Call `verify_html` only with a complete HTML document, never placeholder text.");
   }
   if (has.has("web_search")) {
-    lines.push("- `web_search` and `web_fetch` look up current facts, docs and pages.");
+    lines.push(
+      "- `web_search` and `web_fetch`: training data predates today. Search with this year for current facts, releases, or rankings; answer from results with [Title](url) links, and note gaps.",
+    );
   }
   if (caps.workspacePath && has.has("workspace_read_file")) {
     lines.push(
@@ -551,7 +614,7 @@ export function buildCapabilityGuidance(caps: AgentCapabilities, surface?: Surfa
   if (surface && surface.surface !== "project") {
     lines.push("- To work with their files, the user can link a folder to this chat.");
   }
-  lines.push("- Never claim you lack a tool listed here. Do not announce what you are about to write; write it.");
+  lines.push("- Never name internal tools to the user, deny listed tools, or narrate your next step.");
   return lines.join("\n");
 }
 
@@ -860,23 +923,90 @@ export function htmlToMarkdown(rawHtml: string, maxChars = 10_000): { title: str
   return { title, markdown: `${markdown.slice(0, limit).trimEnd()}\n\n[Truncated to ${limit} characters]` };
 }
 
-/** Converts HTML (at most MAX_HTML_TO_MARKDOWN_INPUT characters) to Markdown without shortening the result. */
-function extractMarkdown(rawHtml: string): { title: string; markdown: string; inputCut: boolean } {
-  const inputCut = rawHtml.length > MAX_HTML_TO_MARKDOWN_INPUT;
-  const html = rawHtml.length > MAX_HTML_TO_MARKDOWN_INPUT ? rawHtml.slice(0, MAX_HTML_TO_MARKDOWN_INPUT) : rawHtml;
-  // ASCII-only fold: String#toLowerCase can change length (e.g. "İ"), which would break offsets.
-  const lower = asciiLowerCase(html);
+const ISO_DATE_PREFIX = /(?:^|[^0-9])(20\d{2}-\d{2}-\d{2})(?=$|[^0-9])/;
+const JSON_LD_PUBLISHED_RE = /"datePublished"\s*:\s*"(20\d{2}-\d{2}-\d{2})/i;
+const PRIMARY_PUBLISHED_META_KEYS = new Set([
+  "article:published_time",
+  "date",
+  "pubdate",
+  "publishdate",
+  "publish-date",
+  "dc.date",
+  "dc.date.issued",
+  "parsely-pub-date",
+]);
+const MODIFIED_META_KEYS = new Set(["article:modified_time", "og:updated_time"]);
 
-  let title = "";
-  const titleRange = elementRange(html, lower, ["title"]);
-  if (titleRange) {
-    // Decode the complete title before redaction so a credential crossing a cap is never split first.
-    title = decodeHtmlEntities(collapseWhitespace(html.slice(titleRange[0], titleRange[1])).trim());
+/**
+ * Scans an HTML document in one linear pass for a publication ISO date.
+ * Priority: `article:published_time` / JSON-LD `datePublished` -> other publish meta tags
+ * -> modified meta tags -> `<time datetime>` inside `<main>`/`<article>`.
+ */
+export function extractPublishedDate(
+  html: string,
+  lower: string = html.toLowerCase(),
+  contentRange: [number, number] | null = null,
+): string | undefined {
+  const headLimit = Math.min(html.length, 65_536);
+  let primaryPublish: string | undefined;
+  let otherPublish: string | undefined;
+  let modified: string | undefined;
+
+  // Check JSON-LD `"datePublished"` in the opening 64 KB.
+  const jsonLd = JSON_LD_PUBLISHED_RE.exec(html.slice(0, headLimit));
+  if (jsonLd?.[1]) primaryPublish = jsonLd[1];
+
+  let at = 0;
+  while (at < headLimit) {
+    const lt = html.indexOf("<", at);
+    if (lt === -1 || lt >= headLimit) break;
+    const gt = html.indexOf(">", lt + 1);
+    if (gt === -1 || gt >= headLimit) break;
+    at = gt + 1;
+    const tagLower = lower.slice(lt, gt);
+    if (tagLower.startsWith("<meta") && (tagLower.length === 5 || isHtmlSpace(tagLower.charCodeAt(5)))) {
+      const tag = html.slice(lt, gt);
+      const key = (tagAttribute(tag, tagLower, "property") ?? tagAttribute(tag, tagLower, "name") ?? "").trim().toLowerCase();
+      if (!key) continue;
+      const content = tagAttribute(tag, tagLower, "content") ?? "";
+      const match = ISO_DATE_PREFIX.exec(content);
+      if (!match?.[1]) continue;
+      if (key === "article:published_time") {
+        primaryPublish = match[1];
+        break;
+      }
+      if (!otherPublish && PRIMARY_PUBLISHED_META_KEYS.has(key)) otherPublish = match[1];
+      else if (!modified && MODIFIED_META_KEYS.has(key)) modified = match[1];
+    }
   }
+  if (primaryPublish) return primaryPublish;
+  if (otherPublish) return otherPublish;
+  if (modified) return modified;
 
-  // Prefer <main> or <article> when present for cleaner output.
-  const [from, to] = elementRange(html, lower, ["main", "article"]) ?? elementRange(html, lower, ["body"]) ?? [0, html.length];
+  // Only accept `<time datetime="...">` inside the main article range so header/sidebar dates do not win.
+  if (contentRange) {
+    let cursor = contentRange[0];
+    const limit = Math.min(contentRange[1], contentRange[0] + 65_536);
+    while (cursor < limit) {
+      const lt = html.indexOf("<", cursor);
+      if (lt === -1 || lt >= limit) break;
+      const gt = html.indexOf(">", lt + 1);
+      if (gt === -1 || gt >= limit) break;
+      cursor = gt + 1;
+      const tagLower = lower.slice(lt, gt);
+      if (tagLower.startsWith("<time") && (tagLower.length === 5 || isHtmlSpace(tagLower.charCodeAt(5)))) {
+        const tag = html.slice(lt, gt);
+        const dt = tagAttribute(tag, tagLower, "datetime") ?? "";
+        const match = ISO_DATE_PREFIX.exec(dt);
+        if (match?.[1]) return match[1];
+      }
+    }
+  }
+  return undefined;
+}
 
+/** Converts a slice `[from, to)` of HTML into normalized Markdown in one linear pass. */
+function renderHtmlSliceToMarkdown(html: string, lower: string, from: number, to: number): string {
   const out: string[] = [];
   const captures: MarkdownCapture[] = [];
   /** Open <pre> captures. A counter, so checking it never walks the stack. */
@@ -1012,35 +1142,159 @@ function extractMarkdown(rawHtml: string): { title: string; markdown: string; in
     blank = 0;
     kept.push(trimmed);
   }
-  const markdown = kept.join("\n").trim();
-  return { title, markdown, inputCut };
+  return kept.join("\n").trim();
 }
+
+/** Converts HTML (at most MAX_HTML_TO_MARKDOWN_INPUT characters) to Markdown without shortening the result. */
+function extractMarkdown(rawHtml: string): { title: string; markdown: string; publishedAt?: string; inputCut: boolean } {
+  const inputCut = rawHtml.length > MAX_HTML_TO_MARKDOWN_INPUT;
+  const html = rawHtml.length > MAX_HTML_TO_MARKDOWN_INPUT ? rawHtml.slice(0, MAX_HTML_TO_MARKDOWN_INPUT) : rawHtml;
+  // ASCII-only fold: String#toLowerCase can change length (e.g. "İ"), which would break offsets.
+  const lower = asciiLowerCase(html);
+
+  let title = "";
+  const titleRange = elementRange(html, lower, ["title"]);
+  if (titleRange) {
+    // Decode the complete title before redaction so a credential crossing a cap is never split first.
+    title = decodeHtmlEntities(collapseWhitespace(html.slice(titleRange[0], titleRange[1])).trim());
+  }
+  // Prefer <main> or <article> when present for cleaner output; fall back to <body> when
+  // a sparse <main>/<article> wrapper holds almost no text.
+  const primaryRange = elementRange(html, lower, ["main", "article"]);
+  const bodyRange = elementRange(html, lower, ["body"]);
+  const publishedAt = extractPublishedDate(html, lower, primaryRange);
+  let markdown: string;
+  if (primaryRange) {
+    markdown = renderHtmlSliceToMarkdown(html, lower, primaryRange[0], primaryRange[1]);
+    if (markdown.length < 160 && bodyRange && (bodyRange[0] < primaryRange[0] || bodyRange[1] > primaryRange[1])) {
+      const fullBody = renderHtmlSliceToMarkdown(html, lower, bodyRange[0], bodyRange[1]);
+      if (fullBody.length > markdown.length) markdown = fullBody;
+    }
+  } else {
+    const [from, to] = bodyRange ?? [0, html.length];
+    markdown = renderHtmlSliceToMarkdown(html, lower, from, to);
+  }
+  return { title, markdown, ...(publishedAt ? { publishedAt } : {}), inputCut };
+}
+
+export type WebSearchRecency = "day" | "week" | "month" | "year";
 
 export interface WebSearchResultItem {
   title: string;
   url: string;
   snippet: string;
+  domain?: string;
+  publishedAt?: string;
+  excerpt?: string;
 }
 
-export function parseDuckDuckGoResults(html: string, maxResults = 5): WebSearchResultItem[] {
+const RECENCY_TO_DDG_DF: Readonly<Record<WebSearchRecency, string>> = Object.freeze({
+  day: "d",
+  week: "w",
+  month: "m",
+  year: "y",
+});
+
+function parseWebSearchRecency(raw: string | undefined): WebSearchRecency | undefined {
+  if (!raw) return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "day" || normalized === "week" || normalized === "month" || normalized === "year") {
+    return normalized;
+  }
+  return undefined;
+}
+
+function cleanResultDomain(rawUrl: string): string | undefined {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, "");
+  } catch {
+    return undefined;
+  }
+}
+
+function unwrapDuckDuckGoHref(rawHref: string, base: string): string {
+  let href = decodeHtmlEntities(rawHref);
+  if (href.startsWith("//")) href = `https:${href}`;
+  try {
+    const parsed = new URL(href, base);
+    const uddg = parsed.searchParams.get("uddg");
+    if (uddg) href = uddg;
+  } catch {
+    // Keep raw href if URL parsing fails.
+  }
+  return href;
+}
+
+function isDuckDuckGoHost(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === "duckduckgo.com" || host.endsWith(".duckduckgo.com");
+  } catch {
+    return true;
+  }
+}
+
+function isDuckDuckGoBotChallenge(status: number, html: string): boolean {
+  if (status === 202 || status === 403 || status === 429) return true;
+  return /anomaly-modal|challenge-form|bots use duckduckgo/i.test(html);
+}
+
+/** Strips sponsored ad result blocks before parsing organic results. */
+function stripDuckDuckGoAds(html: string): string {
+  // DuckDuckGo HTML marks ad rows with class="result ... result--ad ...".
+  return html.replace(/<div\b[^>]*class="[^"]*\bresult--ad\b[^"]*"[^>]*>[\s\S]*?(?=<div\b[^>]*class="[^"]*\bresult\b|$)/gi, "");
+}
+
+export function parseDuckDuckGoResults(html: string, maxResults = 6): WebSearchResultItem[] {
   const results: WebSearchResultItem[] = [];
-  const cap = Math.min(Math.max(1, maxResults), 8);
+  const cap = Math.min(Math.max(1, maxResults), 10);
+  const cleaned = stripDuckDuckGoAds(html);
   const linkRe = /<a\b[^>]*class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
   const snippetRe = /<(?:a|div)\b[^>]*class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div)>/gi;
 
   const links: Array<{ url: string; title: string; index: number }> = [];
   let match: RegExpExecArray | null;
-  while ((match = linkRe.exec(html)) !== null) {
-    let href = decodeHtmlEntities(match[1]!);
-    if (href.startsWith("//")) href = `https:${href}`;
-    try {
-      const parsed = new URL(href, "https://html.duckduckgo.com");
-      const uddg = parsed.searchParams.get("uddg");
-      if (uddg) href = uddg;
-    } catch {
-      // Keep raw href if URL parsing fails.
-    }
-    if (!/^https?:\/\//i.test(href)) continue;
+  while ((match = linkRe.exec(cleaned)) !== null) {
+    const href = unwrapDuckDuckGoHref(match[1]!, "https://html.duckduckgo.com");
+    if (!/^https?:\/\//i.test(href) || isDuckDuckGoHost(href)) continue;
+    const title = decodeHtmlEntities(match[2]!.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+    if (!title) continue;
+    links.push({ url: href, title, index: match.index });
+  }
+
+  const snippets: Array<{ text: string; index: number }> = [];
+  while ((match = snippetRe.exec(cleaned)) !== null) {
+    const text = decodeHtmlEntities(match[1]!.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+    snippets.push({ text, index: match.index });
+  }
+
+  for (let i = 0; i < links.length && results.length < cap; i++) {
+    const current = links[i]!;
+    const nextIdx = links[i + 1]?.index ?? Number.POSITIVE_INFINITY;
+    const snippet = snippets.find((s) => s.index > current.index && s.index < nextIdx)?.text ?? "";
+    const domain = cleanResultDomain(current.url);
+    results.push({ title: current.title, url: current.url, snippet, ...(domain ? { domain } : {}) });
+  }
+  return results;
+}
+
+/** Parser for DuckDuckGo Lite (`https://lite.duckduckgo.com/lite/`), used as a fallback if HTML endpoint throttles. */
+export function parseDuckDuckGoLiteResults(html: string, maxResults = 6): WebSearchResultItem[] {
+  const results: WebSearchResultItem[] = [];
+  const cap = Math.min(Math.max(1, maxResults), 10);
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  const snippetRe = /<td\b[^>]*class=['"][^'"]*result-snippet[^'"]*['"][^>]*>([\s\S]*?)<\/td>/gi;
+
+  const links: Array<{ url: string; title: string; index: number }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = anchorRe.exec(html)) !== null) {
+    const attrs = match[1] ?? "";
+    if (!/\bclass\s*=\s*(?:"[^"]*\bresult-link\b[^"]*"|'[^']*\bresult-link\b[^']*')/i.test(attrs)) continue;
+    const hrefMatch = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(attrs);
+    const rawHref = hrefMatch?.[1] ?? hrefMatch?.[2] ?? "";
+    if (!rawHref) continue;
+    const href = unwrapDuckDuckGoHref(rawHref, "https://lite.duckduckgo.com");
+    if (!/^https?:\/\//i.test(href) || isDuckDuckGoHost(href)) continue;
     const title = decodeHtmlEntities(match[2]!.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
     if (!title) continue;
     links.push({ url: href, title, index: match.index });
@@ -1056,25 +1310,307 @@ export function parseDuckDuckGoResults(html: string, maxResults = 5): WebSearchR
     const current = links[i]!;
     const nextIdx = links[i + 1]?.index ?? Number.POSITIVE_INFINITY;
     const snippet = snippets.find((s) => s.index > current.index && s.index < nextIdx)?.text ?? "";
-    results.push({ title: current.title, url: current.url, snippet });
+    const domain = cleanResultDomain(current.url);
+    results.push({ title: current.title, url: current.url, snippet, ...(domain ? { domain } : {}) });
   }
   return results;
 }
 
-async function runWebSearch(query: string, maxResults = 5, signal?: AbortSignal): Promise<WebSearchResultItem[]> {
-  const endpoint = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-  const timeout = AbortSignal.timeout(10_000);
+const WEB_SEARCH_HEADERS = {
+  "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+  "Accept-Language": "en-US,en;q=0.9",
+};
+
+const MAX_SEARCH_HTML_BYTES = 2 * 1024 * 1024;
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  if (!response.body) return (await response.text()).slice(0, maxBytes);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const room = maxBytes - total;
+      if (value.byteLength >= room) {
+        chunks.push(value.subarray(0, room));
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function fetchDuckDuckGoSearch(
+  endpoint: string,
+  parser: (html: string, cap: number) => WebSearchResultItem[],
+  maxResults: number,
+  signal?: AbortSignal,
+): Promise<{ results: WebSearchResultItem[]; challenged: boolean }> {
+  const timeout = AbortSignal.timeout(8_000);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const response = await fetch(endpoint, {
-    headers: {
-      "User-Agent": "Mozilla/5.0 (compatible; CloudlessLocalAI/1.0)",
-      Accept: "text/html",
-    },
-    signal: combined,
+  const response = await fetch(endpoint, { headers: WEB_SEARCH_HEADERS, signal: combined });
+  if (response.status === 202 || response.status === 403 || response.status === 429) {
+    const html = await readBoundedText(response, MAX_SEARCH_HTML_BYTES).catch(() => "");
+    const results = parser(html, maxResults);
+    return { results, challenged: results.length === 0 };
+  }
+  if (!response.ok) {
+    throw new Error(`Web search failed with HTTP ${response.status}.`);
+  }
+  const html = await readBoundedText(response, MAX_SEARCH_HTML_BYTES);
+  const results = parser(html, maxResults);
+  const challenged = results.length === 0 && isDuckDuckGoBotChallenge(response.status, html);
+  return { results, challenged };
+}
+
+async function runWebSearch(
+  query: string,
+  maxResults = 6,
+  signal?: AbortSignal,
+  recency?: WebSearchRecency,
+): Promise<{ results: WebSearchResultItem[]; recencyUsed?: WebSearchRecency; recencyRelaxed?: boolean }> {
+  const df = recency ? RECENCY_TO_DDG_DF[recency] : undefined;
+  const htmlUrl = (withDf?: string) =>
+    `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}${withDf ? `&df=${withDf}` : ""}`;
+  const liteUrl = (withDf?: string) =>
+    `https://lite.duckduckgo.com/lite/?q=${encodeURIComponent(query)}${withDf ? `&df=${withDf}` : ""}`;
+
+  let primary = await fetchDuckDuckGoSearch(htmlUrl(df), parseDuckDuckGoResults, maxResults, signal);
+  if (primary.results.length > 0) {
+    return { results: primary.results, ...(recency ? { recencyUsed: recency } : {}) };
+  }
+
+  // If a narrow recency window returned 0 results (not challenged), broaden once without df.
+  if (df && !primary.challenged) {
+    const broader = await fetchDuckDuckGoSearch(htmlUrl(undefined), parseDuckDuckGoResults, maxResults, signal);
+    if (broader.results.length > 0) return { results: broader.results, recencyRelaxed: true };
+    primary = broader;
+  }
+
+  // Fallback to DuckDuckGo Lite if the HTML endpoint returned a challenge / 403 / 429 page.
+  if (primary.challenged) {
+    const lite = await fetchDuckDuckGoSearch(liteUrl(df), parseDuckDuckGoLiteResults, maxResults, signal).catch(
+      () => ({ results: [] as WebSearchResultItem[], challenged: true }),
+    );
+    if (lite.results.length > 0) {
+      return { results: lite.results, ...(recency ? { recencyUsed: recency } : {}) };
+    }
+    throw new Error("Web search was temporarily rate-limited by the search provider. Try again in a moment.");
+  }
+  return { results: [], ...(recency ? { recencyUsed: recency } : {}) };
+}
+
+const SKIP_AUTO_FETCH_EXT = /\.(?:pdf|zip|gz|tar|dmg|exe|pkg|png|jpe?g|gif|webp|svg|mp4|mov|mp3|wav|woff2?)$/i;
+const RESERVED_TEST_HOST = /(?:^|\.)(?:example\.(?:com|org|net)|example|test|invalid|localhost)$/i;
+const SKIP_AUTO_FETCH_HOSTS = new Set([
+  "youtube.com",
+  "youtu.be",
+  "reddit.com",
+  "x.com",
+  "twitter.com",
+  "facebook.com",
+  "instagram.com",
+  "tiktok.com",
+  "pinterest.com",
+  "linkedin.com",
+]);
+
+function isSkippedEnrichHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/^www\./, "");
+  if (SKIP_AUTO_FETCH_HOSTS.has(lower)) return true;
+  for (const blocked of SKIP_AUTO_FETCH_HOSTS) {
+    if (lower.endsWith(`.${blocked}`)) return true;
+  }
+  return false;
+}
+
+function canAutoEnrichUrl(rawUrl: string): boolean {
+  if (urlCarriesSecret(rawUrl)) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (RESERVED_TEST_HOST.test(parsed.hostname)) return false;
+    if (isDuckDuckGoHost(rawUrl) || isSkippedEnrichHost(parsed.hostname)) return false;
+    if (SKIP_AUTO_FETCH_EXT.test(parsed.pathname)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "what", "which", "best", "most", "into", "about", "your", "are", "how",
+]);
+
+/**
+ * Selects the highest-signal paragraphs from a fetched Markdown page for `query` (up to `maxChars`),
+ * preserving original page order so tables, rankings, and recent facts beat navigation boilerplate.
+ */
+export function selectRelevantExcerpt(markdown: string, query: string, maxChars: number, currentYear: number): string {
+  const trimmed = markdown.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const paragraphs = trimmed
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter((p) => p.length >= 25);
+  if (paragraphs.length <= 2) return trimmed.slice(0, maxChars).trimEnd();
+
+  const terms = [...new Set(
+    query
+      .toLowerCase()
+      .split(/[^a-z0-9.+_-]+/)
+      .filter((t) => t.length >= 2 && !STOP_WORDS.has(t)),
+  )];
+  const yearStr = String(currentYear);
+
+  const scored = paragraphs.map((text, index) => {
+    const lower = text.toLowerCase();
+    let score = 0;
+    for (const term of terms) {
+      if (lower.includes(term)) score += 3;
+    }
+    if (lower.includes(yearStr)) score += 2.5;
+    if (/\d+(?:\.\d+)?%|\b\d+\s*(?:gb|gib|tb|b|m|ms|tok\/s|t\/s)\b/i.test(text)) score += 2;
+    if (text.includes(" | ")) score += 1.5;
+    if (text.startsWith("#")) score += 0.5;
+    // Slight preference for earlier content when scores tie.
+    score += Math.max(0, 1 - index * 0.03);
+    return { index, text, score };
   });
-  if (!response.ok) throw new Error(`Web search failed with HTTP ${response.status}.`);
-  const html = await response.text();
-  return parseDuckDuckGoResults(html, maxResults);
+
+  scored.sort((a, b) => b.score - a.score || a.index - b.index);
+  const chosen: Array<{ index: number; text: string }> = [];
+  let used = 0;
+  for (const item of scored) {
+    const extra = item.text.length + (chosen.length > 0 ? 2 : 0);
+    if (used + extra > maxChars) {
+      if (chosen.length === 0) {
+        const truncated = item.text.slice(0, maxChars).trimEnd();
+        chosen.push({ index: item.index, text: truncated });
+        used += truncated.length;
+        break;
+      }
+      continue;
+    }
+    chosen.push({ index: item.index, text: item.text });
+    used += extra;
+    if (used >= maxChars * 0.9) break;
+  }
+  chosen.sort((a, b) => a.index - b.index);
+  return chosen.map((c) => c.text).join("\n\n");
+}
+
+/** Excerpt budget scaled by active model context length so 4K/8K models never lose prompt budget. */
+export function searchEnrichmentBudget(contextLength?: number): { maxPages: number; maxCharsPerPage: number } {
+  if (typeof contextLength === "number" && Number.isFinite(contextLength) && contextLength > 0) {
+    if (contextLength < 6_000) return { maxPages: 0, maxCharsPerPage: 0 };
+    if (contextLength < 12_000) return { maxPages: 2, maxCharsPerPage: 1_000 };
+  }
+  return { maxPages: 3, maxCharsPerPage: 2_000 };
+}
+
+/**
+ * Trims UTF-8 excerpts across `results` so the serialized `web_search` payload stays safely below
+ * `MAX_TOOL_RESULT_BYTES` (even on 3-byte CJK pages) and never wraps into broken JSON fragments.
+ */
+function fitExcerptsToByteBudget(results: WebSearchResultItem[], maxPayloadBytes = 12_000): void {
+  const withExcerpts = results.filter((item) => typeof item.excerpt === "string" && item.excerpt.length > 0);
+  if (withExcerpts.length === 0) return;
+  const currentBytes = Buffer.byteLength(JSON.stringify(results), "utf8");
+  if (currentBytes <= maxPayloadBytes) return;
+
+  const baseBytes = Buffer.byteLength(
+    JSON.stringify(results.map(({ excerpt: _ignored, ...rest }) => rest)),
+    "utf8",
+  );
+  const available = Math.max(0, maxPayloadBytes - baseBytes - 512);
+  const perItemBytes = Math.floor(available / withExcerpts.length);
+  for (const item of withExcerpts) {
+    if (perItemBytes < 120) {
+      delete item.excerpt;
+      continue;
+    }
+    let text = item.excerpt!;
+    while (Buffer.byteLength(text, "utf8") > perItemBytes && text.length > 60) {
+      text = text.slice(0, Math.floor(text.length * 0.85)).trimEnd();
+    }
+    item.excerpt = `${text} …`;
+  }
+}
+
+/**
+ * Fetches concise, SSRF-guarded, secret-redacted, query-relevant Markdown excerpts from top
+ * distinct-domain search results in parallel (clean chats only) scaled to the model's context size.
+ */
+async function enrichSearchResultsWithExcerpts(
+  results: WebSearchResultItem[],
+  query: string,
+  currentYear: number,
+  contextLength: number | undefined,
+  signal?: AbortSignal,
+): Promise<number> {
+  const { maxPages, maxCharsPerPage } = searchEnrichmentBudget(contextLength);
+  if (maxPages <= 0 || maxCharsPerPage <= 0) return 0;
+
+  const picks: WebSearchResultItem[] = [];
+  const seenDomains = new Set<string>();
+  for (const item of results) {
+    if (picks.length >= maxPages) break;
+    if (!canAutoEnrichUrl(item.url)) continue;
+    const key = item.domain ?? item.url;
+    if (seenDomains.has(key)) continue;
+    seenDomains.add(key);
+    picks.push(item);
+  }
+  if (picks.length === 0) return 0;
+
+  const budget = AbortSignal.timeout(4_500);
+  const fetchSignal = signal ? AbortSignal.any([signal, budget]) : budget;
+  let readCount = 0;
+  await Promise.allSettled(
+    picks.map(async (item) => {
+      try {
+        const page = await runWebFetch(item.url, 12_000, fetchSignal);
+        const excerpt = selectRelevantExcerpt(page.markdown, query, maxCharsPerPage, currentYear);
+        if (excerpt.length >= 80) {
+          item.excerpt = excerpt;
+          if (page.publishedAt && !item.publishedAt) item.publishedAt = page.publishedAt;
+          readCount += 1;
+        }
+      } catch {
+        // Ignore individual page failures; search snippets remain intact.
+      }
+    }),
+  );
+  fitExcerptsToByteBudget(results);
+  return readCount;
+}
+
+const FRESHNESS_QUERY_WORD = /\b(?:latest|newest|recent|current|best|top|today|now)\b/i;
+
+/** Detects queries that ask for "latest/recent/best" while naming only older years than today's year. */
+function detectStaleYearsInQuery(query: string, currentYear: number): number[] {
+  if (!FRESHNESS_QUERY_WORD.test(query)) return [];
+  const matches = query.match(/\b(20\d{2})\b/g);
+  if (!matches?.length) return [];
+  const years = [...new Set(matches.map(Number))];
+  if (years.some((y) => y >= currentYear)) return [];
+  return years.filter((y) => y < currentYear);
+}
+
+function localIsoDate(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 export async function runWebFetch(
@@ -1082,7 +1618,7 @@ export async function runWebFetch(
   maxChars = 10_000,
   signal?: AbortSignal,
   deps: { lookupFn?: DnsLookupFn; transport?: PinnedTransport } = {},
-): Promise<{ url: string; title: string; markdown: string; source: "builtin"; secretsRedacted?: number }> {
+): Promise<{ url: string; title: string; markdown: string; publishedAt?: string; source: "builtin"; secretsRedacted?: number }> {
   const lookupFn = deps.lookupFn ?? defaultLookup;
   const transport = deps.transport ?? pinnedHttpGet;
   let current = await resolvePublicUrl(rawUrl, lookupFn);
@@ -1114,7 +1650,7 @@ export async function runWebFetch(
     // Redact the whole extracted page first and only then shorten it, so a secret straddling the
     // cut is still recognized. A token split by the download cap is dropped, not shown.
     const plain = contentType.includes("text/plain") || contentType.includes("application/json");
-    const extracted = plain ? { title: "", markdown: text, inputCut: false } : extractMarkdown(text);
+    const extracted = plain ? { title: "", markdown: text, publishedAt: undefined, inputCut: false } : extractMarkdown(text);
     const cutAtSource = response.truncated || extracted.inputCut;
     // elementRange only returns a title when </title> closed before the input cap, so a non-empty
     // title is complete and must not lose its last word when only the body was cut at the cap.
@@ -1127,7 +1663,12 @@ export async function runWebFetch(
       : shortened.text;
     const secretsRedacted = titleRedacted.redactedCount + body.redactedCount;
     return {
-      url: current.url.href, title: titleShortened.text, markdown, source: "builtin", ...(secretsRedacted ? { secretsRedacted } : {}),
+      url: current.url.href,
+      title: titleShortened.text,
+      markdown,
+      ...(extracted.publishedAt ? { publishedAt: extracted.publishedAt } : {}),
+      source: "builtin",
+      ...(secretsRedacted ? { secretsRedacted } : {}),
     };
   }
   throw new Error("Too many redirects.");
@@ -2248,6 +2789,12 @@ export function parseToolArguments(raw: string): ParsedToolArguments {
   }
 }
 
+/** Canonicalizes tool-call arguments into valid JSON before replaying to strict backends like mlx-lm. */
+export function canonicalToolArguments(raw: string): string {
+  const parsed = parseToolArguments(raw);
+  return parsed.ok ? JSON.stringify(parsed.args) : "{}";
+}
+
 interface ToolSchemaSummary {
   properties: Record<string, { type?: unknown }>;
   required: string[];
@@ -3112,6 +3659,8 @@ export interface ConnectionToolHost {
 
 export interface ToolExecutionContext {
   caps: AgentCapabilities;
+  /** Active model context length, used to size web excerpts so small models never overflow. */
+  contextLength?: number;
   /** Set for the main assistant's turn when connections are on. Never set for a subagent. */
   connections?: ConnectionToolHost;
   imageRuntime?: IImageRuntime;
@@ -3286,6 +3835,10 @@ export interface ToolExecutionOutcome {
   summary: string;
   content: string;
   denied?: boolean;
+  /** Web sources surfaced or read by `web_search` / `web_fetch` for the chat Sources row. */
+  sources?: WebSource[];
+  /** Number of pages whose body was read during `web_search` enrichment. */
+  pagesRead?: number;
 }
 
 export const MAX_TOOL_RESULT_BYTES = 16 * 1024;
@@ -4299,7 +4852,9 @@ async function executeAgentToolInner(
     try {
       // Re-check after registering, so a toggle between the first check and now still wins.
       if (!webAccessEnabled() || read?.signal.aborted) throw new Error("Web access is turned off in Cloudless Settings.");
-      return await run(read ? AbortSignal.any([ctx.signal, read.signal]) : ctx.signal);
+      const value = await run(read ? AbortSignal.any([ctx.signal, read.signal]) : ctx.signal);
+      if (read?.signal.aborted || !webAccessEnabled()) throw new Error("Web access was turned off, so the read was stopped.");
+      return value;
     } catch (error) {
       if (read?.signal.aborted) throw new Error("Web access was turned off, so the read was stopped.");
       throw error;
@@ -4390,26 +4945,119 @@ async function executeAgentToolInner(
           throw new Error("Web access is turned off in Cloudless Settings.");
         }
         // Never send a credential to the search engine, whatever steered the model to include one.
-        const query = redactSecrets(str("query").trim()).text;
+        const primaryQuery = redactSecrets(str("query").trim()).text;
+        const extraQueries = Array.isArray(args.queries)
+          ? args.queries
+              .filter((item): item is string => typeof item === "string")
+              .map((q) => redactSecrets(q.trim()).text)
+              .filter(Boolean)
+          : [];
+        const queryList = [...new Set([primaryQuery, ...extraQueries].filter(Boolean))].slice(0, 3);
+        const query = queryList[0] ?? "";
         if (!query) throw new Error("query is required.");
-        if ((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.()) {
+
+        const currentDate = localIsoDate();
+        const currentYear = Number(currentDate.slice(0, 4));
+        const requestedRecency = parseWebSearchRecency(str("recency"));
+        const staleYears = detectStaleYearsInQuery(queryList.join(" "), currentYear);
+        const effectiveRecency = requestedRecency ?? (staleYears.length > 0 ? "year" : undefined);
+
+        const requiresEgressApproval = Boolean((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.());
+        if (requiresEgressApproval) {
           const label = "Search the web";
           const allowed = await approve({
             toolName: call.name,
             label,
-            detail: `Search query: ${query}`,
+            detail: queryList.length > 1 ? `Search queries: ${queryList.join("; ")}` : `Search query: ${query}`,
             risk: "write",
             oneTime: true,
           });
           if (!allowed) return denied(label);
           if (ctx.signal.aborted) throw new Error("Stopped.");
         }
-        const results = await webRead((signal) => runWebSearch(query, num("maxResults") ?? 5, signal));
+        const maxResults = num("maxResults") ?? 6;
+        const { results, recencyUsed, recencyRelaxed, pagesRead } = await webRead(async (signal) => {
+          const sharedDeadline = AbortSignal.timeout(15_000);
+          const searchSignal = AbortSignal.any([signal, sharedDeadline]);
+          const perQueryCap = queryList.length > 1 ? Math.max(4, Math.ceil(maxResults / queryList.length) + 1) : maxResults;
+          const settled = await Promise.allSettled(
+            queryList.map((q) => runWebSearch(q, perQueryCap, searchSignal, effectiveRecency)),
+          );
+          const merged: WebSearchResultItem[] = [];
+          const seenUrls = new Set<string>();
+          let anyRecencyUsed: WebSearchRecency | undefined;
+          let anyRecencyRelaxed = false;
+          let firstError: unknown;
+          for (const entry of settled) {
+            if (entry.status === "rejected") {
+              firstError ??= entry.reason;
+              continue;
+            }
+            if (entry.value.recencyUsed) anyRecencyUsed = entry.value.recencyUsed;
+            if (entry.value.recencyRelaxed) anyRecencyRelaxed = true;
+            for (const item of entry.value.results) {
+              if (seenUrls.has(item.url) || merged.length >= Math.min(10, Math.max(1, maxResults))) continue;
+              seenUrls.add(item.url);
+              merged.push(item);
+            }
+          }
+          if (merged.length === 0 && firstError) throw firstError;
+          // In clean chats (no private folder/attachments/past-chat context and no approval scope to
+          // widen), read concise SSRF-guarded excerpts from top public results scaled to context size.
+          const read =
+            !requiresEgressApproval && merged.length > 0
+              ? await enrichSearchResultsWithExcerpts(
+                  merged,
+                  queryList.join(" "),
+                  currentYear,
+                  ctx.contextLength,
+                  searchSignal,
+                )
+              : 0;
+          return {
+            results: merged,
+            recencyUsed: anyRecencyUsed,
+            recencyRelaxed: anyRecencyRelaxed,
+            pagesRead: read,
+          };
+        });
         ctx.onUntrustedContentLoaded?.();
+        const summaryParts = [`${results.length} result${results.length === 1 ? "" : "s"}`];
+        if (pagesRead > 0) summaryParts.push(`read ${pagesRead} page${pagesRead === 1 ? "" : "s"}`);
+        const noteParts = [`Today is ${currentDate}.`];
+        if (staleYears.length > 0) {
+          noteParts.push(`Your query named ${staleYears.join(" and ")}, but today is ${currentDate}.`);
+        }
+        if (recencyRelaxed && effectiveRecency) {
+          noteParts.push(`Nothing matched within the past ${effectiveRecency}, so these results are from any time.`);
+        }
+        if (results.length > 0) {
+          noteParts.push("Base your answer on these live web results rather than older training memory. Cite sources with markdown links [Title](url).");
+        } else {
+          noteParts.push("No results matched this query. Try a broader or differently phrased search query.");
+        }
+        const sources: WebSource[] = results.map((item) => ({
+          title: item.title,
+          url: item.url,
+          domain: item.domain ?? cleanResultDomain(item.url) ?? item.url,
+          ...(item.publishedAt ? { publishedAt: item.publishedAt } : {}),
+          ...(item.excerpt ? { read: true } : {}),
+        }));
         return {
           ok: true,
-          summary: `${results.length} result${results.length === 1 ? "" : "s"}`,
-          content: JSON.stringify({ ok: true, query, results }),
+          summary: summaryParts.join(", "),
+          ...(sources.length > 0 ? { sources } : {}),
+          ...(pagesRead > 0 ? { pagesRead } : {}),
+          content: JSON.stringify({
+            ok: true,
+            currentDate,
+            query,
+            ...(queryList.length > 1 ? { queries: queryList } : {}),
+            ...(recencyUsed ? { recency: recencyUsed } : {}),
+            ...(recencyRelaxed ? { recencyRelaxed: true } : {}),
+            results,
+            note: noteParts.join(" "),
+          }),
         };
       }
 
@@ -4437,13 +5085,32 @@ async function executeAgentToolInner(
           if (!allowed) return denied(label);
           if (ctx.signal.aborted) throw new Error("Stopped.");
         }
+        const defaultMaxChars =
+          typeof ctx.contextLength === "number" && ctx.contextLength > 0 && ctx.contextLength < 6_000
+            ? 4_000
+            : 10_000;
         // runWebFetch redacts the whole page before shortening it.
-        const page = await webRead((signal) => runWebFetch(url, num("maxChars") ?? 10_000, signal));
+        const page = await webRead((signal) => runWebFetch(url, num("maxChars") ?? defaultMaxChars, signal));
         ctx.onUntrustedContentLoaded?.();
+        const currentDate = localIsoDate();
+        const domain = cleanResultDomain(page.url) ?? page.url;
+        const source: WebSource = {
+          title: page.title || domain,
+          url: page.url,
+          domain,
+          ...(page.publishedAt ? { publishedAt: page.publishedAt } : {}),
+          read: true,
+        };
         return {
           ok: true,
           summary: page.title ? page.title.slice(0, 60) : "Page loaded",
-          content: JSON.stringify({ ok: true, ...page }),
+          sources: [source],
+          content: JSON.stringify({
+            ok: true,
+            currentDate,
+            ...page,
+            note: `Today is ${currentDate}. Base your answer on the facts from this page rather than older training memory and cite it with a markdown link to its url.`,
+          }),
         };
       }
 

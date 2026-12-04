@@ -72,6 +72,7 @@ import {
   licenseNotices,
   matchesModelFilter,
   type ModelFilter,
+  modelErrorLabel,
   modelFitLabel,
   modelLabel,
   modelLicense,
@@ -168,7 +169,7 @@ function ModelRow({
     statusText = `Paused at ${percentLabel(downloadFraction(model))}`;
   } else if (model.status === "queued") statusText = "Up next";
   else if (model.status === "error") {
-    statusText = <span className="text-destructive-foreground">The download didn't finish</span>;
+    statusText = <span className="text-destructive-foreground">{modelErrorLabel(model.error)}</span>;
   } else if (fitLabel) statusText = fitLabel;
 
   const meta: ReactNode =

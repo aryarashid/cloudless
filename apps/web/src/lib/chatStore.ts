@@ -17,6 +17,7 @@ import type {
   ToolApprovalRequest,
   ToolGroup,
   UseWorkflowStep,
+  WebSource,
 } from "@cloudless/shared";
 import { useSyncExternalStore } from "react";
 
@@ -45,6 +46,10 @@ export interface ToolActivityItem {
   tail?: string;
   /** Only on the line that says a workflow is in use: which one, and where it came from. */
   workflow?: UseWorkflowStep;
+  /** Web pages found or read by this step. */
+  sources?: WebSource[];
+  /** Number of pages whose bodies were read during a search step. */
+  pagesRead?: number;
 }
 
 /** Where a picture is in its making. */
@@ -556,6 +561,8 @@ function savedStep(item: ToolActivityItem): RunToolEvent {
     ...(item.summary ? { summary: item.summary } : {}),
     startedAt: item.startedAt ?? 0,
     ...(item.workflow ? { workflow: item.workflow } : {}),
+    ...(item.sources?.length ? { sources: item.sources } : {}),
+    ...(item.pagesRead ? { pagesRead: item.pagesRead } : {}),
   };
 }
 
@@ -905,10 +912,21 @@ async function deliver(
       case "tool_result": {
         const current = getSession(conversationId).stream;
         if (current) {
+          const sources = Array.isArray(event.sources) && event.sources.length > 0 ? event.sources : undefined;
+          const pagesRead =
+            typeof event.pagesRead === "number" && Number.isFinite(event.pagesRead) && event.pagesRead > 0
+              ? Math.floor(event.pagesRead)
+              : undefined;
           patchStream(conversationId, {
             toolEvents: current.toolEvents.map((entry) =>
               entry.id === event.id
-                ? { ...entry, status: event.ok ? "done" : "error", summary: event.summary }
+                ? {
+                    ...entry,
+                    status: event.ok ? "done" : "error",
+                    summary: event.summary,
+                    ...(sources ? { sources } : {}),
+                    ...(pagesRead ? { pagesRead } : {}),
+                  }
                 : entry,
             ),
           });

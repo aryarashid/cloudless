@@ -883,6 +883,8 @@ export class MlxRuntime extends EventEmitter {
           stream: true,
           stream_options: { include_usage: true },
           temperature: options.temperature ?? 0.7,
+          top_p: 0.95,
+          top_k: 64,
           max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
           ...(typeof options.enableThinking === "boolean"

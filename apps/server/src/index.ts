@@ -77,6 +77,7 @@ async function main(): Promise<void> {
   runtime.mlx.setStorageManager?.(storageManager);
   modelManager.setUsageSource(storageManager);
   modelManager.setStorageManager(storageManager);
+  modelManager.setCatalogRefresher(() => catalogSync.refresh());
   let server: ReturnType<typeof createApiServer> | undefined;
   let connectionManager: ConnectionManager | undefined;
   let setup: ISetupOrchestrator | undefined;

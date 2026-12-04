@@ -1,4 +1,4 @@
-import type { PlanStep, RunCheck, RunFileChange, SubagentUpdate } from "@cloudless/shared";
+import type { PlanStep, RunCheck, RunFileChange, SubagentUpdate, WebSource } from "@cloudless/shared";
 import {
   AlertCircleIcon,
   BookmarkIcon,
@@ -6,15 +6,17 @@ import {
   ChevronRightIcon,
   CircleIcon,
   FoldVerticalIcon,
+  GlobeIcon,
   MinusIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { use, useEffect, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "~/components/ui/collapsible";
 import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import type { ContextCompaction, MemoryEvent, RunUndoResult } from "~/lib/chatStore";
+import { ConfirmLinksContext, replyLinkHandlers } from "~/lib/externalLinks";
 import { memorySnippet } from "~/lib/memory";
 import { ROLE_LABEL } from "~/lib/models";
 import {
@@ -589,5 +591,45 @@ export function MemoryChips({
         <MemoryChip event={event} key={event.eventId} onUndo={onUndo} />
       ))}
     </ul>
+  );
+}
+
+/** Web sources consulted for a reply, shown as quiet clickable chips that open in the person's browser. */
+export function SourcesRow({
+  sources,
+  className,
+}: {
+  sources: readonly WebSource[];
+  className?: string;
+}) {
+  const confirmFirst = use(ConfirmLinksContext);
+  if (sources.length === 0) return null;
+
+  return (
+    <div className={cn("mt-3 flex flex-wrap items-center gap-1.5", className)}>
+      <span className="me-0.5 text-[11px] font-medium text-secondary-label">Sources</span>
+      <ul aria-label="Sources" className="flex flex-wrap items-center gap-1.5">
+        {sources.map((source) => {
+          const tooltip = source.publishedAt
+            ? `${source.title} (${source.publishedAt}) - ${source.url}`
+            : `${source.title} - ${source.url}`;
+          return (
+            <li className="min-w-0 max-w-full" key={source.url}>
+              <a
+                className="flex h-6 max-w-52 items-center gap-1.5 rounded-full border px-2 text-[11px] text-secondary-label leading-none outline-none transition-colors duration-150 hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                href={source.url}
+                {...replyLinkHandlers(source.url, true, confirmFirst)}
+                rel="noreferrer noopener"
+                target="_blank"
+                title={tooltip}
+              >
+                <GlobeIcon aria-hidden="true" className="size-3 shrink-0 opacity-75" />
+                <span className="min-w-0 truncate">{source.domain}</span>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }

@@ -16,7 +16,7 @@ import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engine
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { createApiServer, createRuntimeScheduler, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, parseImageHeader } from "../routes/api.js";
 import { buildCapabilityGuidance } from "../runtime/agentTools.js";
-import { buildLayeredSystemPrompt, routingHintFrom } from "../runtime/agentOrchestrator.js";
+import { buildLayeredSystemPrompt, formatCurrentDateLine, routingHintFrom } from "../runtime/agentOrchestrator.js";
 import { SYSTEM_GUIDANCE } from "../runtime/promptRouter.js";
 import { CloudlessDatabase } from "../storage/database.js";
 
@@ -363,6 +363,7 @@ const guidanceFor = (surface: "chat" | "make") => buildCapabilityGuidance(defaul
 const systemPromptFor = (intent: keyof typeof SYSTEM_GUIDANCE, customInstructions = "") => ({
   role: "system",
   content: buildLayeredSystemPrompt({
+    currentDate: formatCurrentDateLine(),
     capabilityGuidance: guidanceFor(intent === "coding" ? "make" : "chat"), customInstructions,
     routingHint: routingHintFrom(SYSTEM_GUIDANCE[intent]),
   }),

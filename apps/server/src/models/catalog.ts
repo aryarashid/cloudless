@@ -21,7 +21,7 @@ export { DISK_HEADROOM_BYTES, ENGINE_MARGIN_BYTES, rankCatalogForHardware, rankM
 export type { RankedModel, RankingOptions };
 
 /** ISO date of the bundled catalog snapshot, used to compare against cached/remote manifests. */
-export const BUNDLED_CATALOG_UPDATED_AT = "2026-12-03";
+export const BUNDLED_CATALOG_UPDATED_AT = "2026-12-04";
 
 const ROLE_LABELS: Record<ModelRole, string> = {
   fast: "Fast",
@@ -895,15 +895,15 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     parameterLabel: "35B (3B active)",
     minRamGB: 48,
     recommendedRamGB: 64,
-    sizeBytes: 36007915136,
-    hfRepo: "ggml-org/Qwen4-35B-A3B-GGUF",
+    sizeBytes: 36078191840,
+    hfRepo: "lmstudio-community/Qwen4-35B-A3B-GGUF",
     hfFile: "Qwen4-35B-A3B-Q4_K_M.gguf",
-    hfRevision: "139730111990ae9f6dee8c4660d15a3b7a127c95",
-    sha256: "064e8f1ca0dd253ca8e6ee0120824aec43c005163654e69f7f770bf640197dea",
+    hfRevision: "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+    sha256: "f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b",
     mmproj: {
       hfFile: "mmproj-Qwen4-35B-A3B-BF16.gguf",
-      sizeBytes: 902822368,
-      sha256: "1beaf1fe78ba5a6adfbcf3dd58e40997562f015bb1c126253d55fd11f4d186ab",
+      sizeBytes: 902821984,
+      sha256: "af28c20c2a8a0f2f1779f0bef109178724cac9c6c257e17d2e178c217c55e26a",
     },
     ranking: { quality: 95, coding: 94, reasoning: 95, activeParamsB: 3, releasedAt: "2026-12-03", minLlamaBuild: 12969, defaultEligible: true },
   }),
@@ -985,10 +985,49 @@ export function getModelDefinition(id: string): ModelDefinition | undefined {
   return activeCatalogById.get(id);
 }
 
+/** Returns the immutable bundled definition for a model id, if it shipped in MODEL_CATALOG. */
+export function getBundledModelDefinition(id: string): ModelDefinition | undefined {
+  return BUNDLED_CATALOG_BY_ID.get(id);
+}
+
+/** Repo owners trusted to supply healed/updated artifact pins for bundled model ids. */
+const TRUSTED_BUNDLED_ARTIFACT_OWNERS = new Set([
+  "ggml-org",
+  "lmstudio-community",
+  "unsloth",
+  "bartowski",
+  "qwen",
+  "google",
+  "openai",
+  "mistralai",
+  "deepseek-ai",
+  "nvidia",
+  "microsoft",
+  "nousresearch",
+  "poolside",
+  "openbmb",
+  "prism-ml",
+  "jetbrains",
+  "recursivesi",
+  "xiaomimimo",
+  "deepreinforce-ai",
+  "zai-org",
+  "thinkingmachines",
+]);
+
+function repoOwner(hfRepo: string): string {
+  return (hfRepo.split("/")[0] ?? "").trim().toLowerCase();
+}
+
 /**
  * Applies a validated overlay of models and optional MLX specs on top of the
  * bundled catalog. Never drops a bundled model; preserves catalog ordering with
  * newly added remote models appended cleanly.
+ *
+ * Verified remote manifests from trusted repo owners may update pinned artifact
+ * revisions/URLs/hashes on bundled models so broken upstream Hugging Face commits
+ * can be healed without shipping a new app binary. `ModelManager` preserves
+ * already-installed on-disk artifact identities across live refreshes and restarts.
  */
 export function applyCatalogOverlay(
   models: readonly ModelDefinition[],
@@ -999,21 +1038,26 @@ export function applyCatalogOverlay(
   for (const model of MODEL_CATALOG) merged.set(model.id, model);
   for (const incoming of models) {
     const bundled = BUNDLED_CATALOG_BY_ID.get(incoming.id);
-    // Bundled models keep their verified on-disk artifact identity across remote refreshes so a
-    // manifest can update ranking/copy metadata without ever renaming or swapping bundled weights.
-    const effective: ModelDefinition = bundled
-      ? {
-          ...incoming,
-          hfRepo: bundled.hfRepo,
-          hfRevision: bundled.hfRevision,
-          hfFile: bundled.hfFile,
-          downloadUrl: bundled.downloadUrl,
-          sha256: bundled.sha256,
-          sizeBytes: bundled.sizeBytes,
-          ...(bundled.mmproj ? { mmproj: bundled.mmproj } : {}),
-        }
-      : incoming;
-    merged.set(incoming.id, effective);
+    if (bundled) {
+      const owner = repoOwner(incoming.hfRepo);
+      const bundledOwner = repoOwner(bundled.hfRepo);
+      const trustedArtifactOwner = owner === bundledOwner || TRUSTED_BUNDLED_ARTIFACT_OWNERS.has(owner);
+      const effective: ModelDefinition = trustedArtifactOwner
+        ? incoming
+        : {
+            ...incoming,
+            hfRepo: bundled.hfRepo,
+            hfRevision: bundled.hfRevision,
+            hfFile: bundled.hfFile,
+            downloadUrl: bundled.downloadUrl,
+            sha256: bundled.sha256,
+            sizeBytes: bundled.sizeBytes,
+            ...(bundled.mmproj ? { mmproj: bundled.mmproj } : {}),
+          };
+      merged.set(incoming.id, effective);
+    } else {
+      merged.set(incoming.id, incoming);
+    }
   }
   const addedIds: string[] = [];
   const updatedIds: string[] = [];

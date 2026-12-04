@@ -6,6 +6,7 @@ import {
   type RunCheck,
   type RunFileChange,
   type UseWorkflowStep,
+  type WebSource,
 } from "@cloudless/shared";
 
 import { notUsedLine, SHORTENED_NOTE, sourceLabel } from "./foundWorkflows";
@@ -27,6 +28,10 @@ export interface ActivityStep {
   status?: "running" | "done" | "error";
   /** Only on the line that says a workflow is in use: which one, and where it came from. */
   workflow?: UseWorkflowStep;
+  /** Web pages found or read by this step. */
+  sources?: readonly WebSource[];
+  /** Number of pages whose bodies were read during a search step. */
+  pagesRead?: number;
 }
 
 export const KEEP_GOING_PROMPT = "Keep going.";
@@ -80,6 +85,7 @@ const GROUPS: readonly Group[] = [
 
 /** What the model's own look at a workflow says, and what a workflow line says when its name is not known. */
 const WORKFLOW_GROUP = GROUPS.find((entry) => entry.matches("load_workflow"))!;
+const WEB_FETCH_GROUP = GROUPS.find((entry) => entry.matches("web_fetch"))!;
 
 const failed = (step: Pick<ActivityStep, "ok" | "status">) => step.ok === false || step.status === "error";
 
@@ -182,6 +188,9 @@ export function toolSummary(steps: readonly ActivityStep[], total: number = coun
     } else {
       counts.set(group, ((counts.get(group) as number | undefined) ?? 0) + 1);
     }
+    if (step.name === "web_search" && typeof step.pagesRead === "number" && step.pagesRead > 0) {
+      counts.set(WEB_FETCH_GROUP, ((counts.get(WEB_FETCH_GROUP) as number | undefined) ?? 0) + step.pagesRead);
+    }
   }
   // A workflow that is named is said once, however the reply came to it.
   if (namedWorkflow) counts.delete(WORKFLOW_GROUP);
@@ -211,6 +220,36 @@ function workflowLineText(step: Pick<ActivityStep, "label" | "workflow">): strin
     : `Following a workflow found on this computer: ${title}`;
 }
 
+function hostOf(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.hostname.replace(/^www\./i, "") || null;
+  } catch {
+    return null;
+  }
+}
+
+/** Unique, safe web sources from a reply's steps, with pages whose bodies were read first. */
+export function collectSources(steps: readonly ActivityStep[], limit = 6): WebSource[] {
+  const byUrl = new Map<string, WebSource>();
+  for (const step of steps) {
+    for (const source of step.sources ?? []) {
+      if (!/^https?:\/\//i.test(source.url)) continue;
+      const existing = byUrl.get(source.url);
+      if (!existing) {
+        byUrl.set(source.url, source);
+      } else if (source.read && !existing.read) {
+        byUrl.set(source.url, { ...existing, ...source, read: true });
+      }
+    }
+  }
+  const all = [...byUrl.values()];
+  const read = all.filter((item) => item.read);
+  const rest = all.filter((item) => !item.read);
+  return [...read, ...rest].slice(0, limit);
+}
+
 /** The step under way, the way a person would say it: "Reading app.ts", "Running pnpm test". */
 export function liveToolText(
   step: Pick<ActivityStep, "name" | "label" | "detail" | "workflow" | "ok" | "status">,
@@ -235,6 +274,10 @@ export function liveToolText(
       return detail ? `Searching the folder for ${detail}` : "Searching the folder";
     case "web_search":
       return detail ? `Searching the web for ${detail}` : "Searching the web";
+    case "web_fetch": {
+      const host = detail ? hostOf(detail) : null;
+      return host ? `Reading ${host}` : "Reading a webpage";
+    }
     default:
       return step.label?.trim() || "Working";
   }

@@ -19,6 +19,11 @@ import {
   isMlxUnloadable,
   MLX_UNLOADABLE_MODEL_IDS,
 } from "../models/catalog.js";
+import {
+  measureOrphanedMlxSharedBlobs,
+  mlxRepoEffectiveBytes,
+  pruneOrphanedMlxSharedBlobs,
+} from "./mlxCache.js";
 import { smartBudgetGB } from "./storageBudget.js";
 
 export { smartBudgetGB };
@@ -363,9 +368,11 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       0,
       totalUsedBytes - modelsBytes - imageModelsBytes - generatedImagesBytes - enginesBytes - dbBytes,
     );
+    const orphanedMlxBytes = await measureOrphanedMlxSharedBlobs(path.join(mlxCacheDir, "hub"));
     const reclaimableBytes =
       sum(partFiles.filter((file) => !activeParts.has(path.resolve(file.path)) && now - file.mtimeMs > STALE_PART_MS)) +
-      sum(logFiles.filter((file) => ROTATED_LOG.test(file.name)));
+      sum(logFiles.filter((file) => ROTATED_LOG.test(file.name))) +
+      orphanedMlxBytes;
 
     const budgetGB =
       options.budgetGB && options.budgetGB > 0
@@ -636,6 +643,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
           if (repo) keepMlxDirs.add(`models--${repo.replace(/\//g, "--")}`);
         }
       }
+      const deletedMlxRepoDirs = new Set<string>();
       try {
         const entries = await readdir(mlxHubDir, { withFileTypes: true });
         for (const entry of entries) {
@@ -646,6 +654,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
           try {
             const bytes = sum(await listFiles(full, 8));
             await rm(full, { recursive: true, force: true });
+            deletedMlxRepoDirs.add(entry.name);
             freedBytes += bytes;
             removedFiles += 1;
           } catch {
@@ -654,6 +663,17 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         }
       } catch {
         // no mlx-cache/hub yet
+      }
+      // Newer huggingface_hub stores MLX safetensors in shared `hub/blobs/<2hex>/<hash>`
+      // files symlinked from `models--<repo>/blobs/*`. Prune any blobs whose repos are gone,
+      // skipping while any model is actively loading so we never race an in-flight snapshot download.
+      const anyModelLoading = this.modelManager.getModels().some((model) => model.isLoading);
+      if (!anyModelLoading) {
+        const prunedBlobs = await pruneOrphanedMlxSharedBlobs(mlxHubDir, {
+          deletedRepoDirNames: deletedMlxRepoDirs,
+        });
+        freedBytes += prunedBlobs.freedBytes;
+        removedFiles += prunedBlobs.removedFiles;
       }
     }
 
@@ -757,8 +777,8 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       if (mmprojFile) evictable += await sizeOf(path.join(this.paths.modelsDir, mmprojFile));
       const mlxRepo = getMlxRepoForModel(candidate.id);
       if (mlxRepo) {
-        const mlxRepoDir = path.join(this.paths.dataDir, "mlx-cache", "hub", `models--${mlxRepo.replace(/\//g, "--")}`);
-        evictable += sum(await listFiles(mlxRepoDir, 8));
+        const mlxHubDir = path.join(this.paths.dataDir, "mlx-cache", "hub");
+        evictable += await mlxRepoEffectiveBytes(mlxHubDir, `models--${mlxRepo.replace(/\//g, "--")}`);
       }
     }
     const usedAfter = Math.max(0, before.totalUsedBytes - evictable);

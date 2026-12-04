@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,7 +117,7 @@ describe("Qwen 4 and expanded catalog", () => {
     const qwen4 = getModelDefinition("qwen4-35b-a3b");
     expect(qwen4).toBeDefined();
     expect(qwen4!.family).toBe("Qwen");
-    expect(qwen4!.hfRepo).toBe("ggml-org/Qwen4-35B-A3B-GGUF");
+    expect(qwen4!.hfRepo).toBe("lmstudio-community/Qwen4-35B-A3B-GGUF");
     expect(qwen4!.hfRevision).toMatch(/^[a-f0-9]{40}$/);
     expect(qwen4!.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(qwen4!.mmproj).toBeDefined();
@@ -624,5 +624,303 @@ describe("dynamic catalog validation and sync", () => {
     const fallback = applyCatalogOverlay([makeFakeModel("remote-only-keep")]);
     expect(fallback.updatedIds).toEqual([base.id]);
     expect(getModelDefinition(base.id)?.tagline).toBe(base.tagline);
+  });
+
+  it("allows verified remote manifests to heal bundled artifact revisions while preserving already-installed bundled files across restart", async () => {
+    const dir = await makeTempDir("cloudless-cat-heal-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    await mkdir(paths.modelsDir, { recursive: true });
+    const hw = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+    const base = MODEL_CATALOG.find((m) => m.id === "qwen3.5-0.8b")!;
+
+    // Remote manifest updates hfRepo, hfRevision, and hfFile for a bundled model.
+    const newRepo = "lmstudio-community/Qwen3.5-0.8B-GGUF";
+    const newRev = "1111111111111111111111111111111111111111";
+    const newFile = "Qwen3.5-0.8B-Q4_K_M-healed.gguf";
+    const healed: ModelDefinition = {
+      ...base,
+      hfRepo: newRepo,
+      hfRevision: newRev,
+      hfFile: newFile,
+      downloadUrl: `https://huggingface.co/${newRepo}/resolve/${newRev}/${newFile}`,
+      sha256: "b".repeat(64),
+      sizeBytes: base.sizeBytes + 4096,
+      mmproj: undefined,
+    };
+    const applied = applyCatalogOverlay([healed]);
+    expect(applied.updatedIds).toEqual([base.id]);
+    expect(getModelDefinition(base.id)?.hfRepo).toBe(newRepo);
+    expect(getModelDefinition(base.id)?.hfRevision).toBe(newRev);
+    expect(getModelDefinition(base.id)?.downloadUrl).toBe(healed.downloadUrl);
+
+    // Uninstalled machine picks up the healed download URL.
+    const freshManager = new ModelManager(paths, hw);
+    await freshManager.initialize();
+    expect(freshManager.getModel(base.id)?.status).toBe("not_installed");
+    expect(freshManager.getModel(base.id)?.definition.downloadUrl).toBe(healed.downloadUrl);
+
+    // Machine that ALREADY installed the bundled file before the refresh still detects it on restart.
+    const bundledFile = path.join(paths.modelsDir, base.hfFile);
+    const handle = await open(bundledFile, "w");
+    try {
+      await handle.write(Buffer.from("GGUF", "ascii"));
+      await handle.truncate(base.sizeBytes);
+    } finally {
+      await handle.close();
+    }
+    const restartedManager = new ModelManager(paths, hw);
+    await restartedManager.initialize();
+    const restored = restartedManager.getModel(base.id)!;
+    expect(restored.status).toBe("installed");
+    expect(restored.localPath).toBe(bundledFile);
+    expect(restored.definition.hfFile).toBe(base.hfFile);
+  });
+
+  it("auto-refreshes the catalog once when a model download hits HTTP 404 and recovers with the new URL", async () => {
+    const dir = await makeTempDir("cloudless-cat-404-heal-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    await mkdir(paths.modelsDir, { recursive: true });
+    const hw = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+
+    const payload = Buffer.concat([Buffer.from("GGUF", "ascii"), Buffer.alloc(1020, 0x42)]);
+    const { createHash } = await import("node:crypto");
+    const payloadSha = createHash("sha256").update(payload).digest("hex");
+
+    const oldRev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const newRev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const brokenModel = makeFakeModel("heal-me", {
+      hfRepo: "ggml-org/HealMe-GGUF",
+      hfRevision: oldRev,
+      hfFile: "HealMe-Q4_K_M.gguf",
+      downloadUrl: `https://huggingface.co/ggml-org/HealMe-GGUF/resolve/${oldRev}/HealMe-Q4_K_M.gguf`,
+      sizeBytes: payload.length,
+      sha256: payloadSha,
+    });
+    const fixedModel: ModelDefinition = {
+      ...brokenModel,
+      hfRepo: "lmstudio-community/HealMe-GGUF",
+      hfRevision: newRev,
+      downloadUrl: `https://huggingface.co/lmstudio-community/HealMe-GGUF/resolve/${newRev}/HealMe-Q4_K_M.gguf`,
+    };
+    applyCatalogOverlay([brokenModel]);
+
+    const manager = new ModelManager(paths, hw);
+    await manager.initialize();
+    const refresher = vi.fn(async () => {
+      applyCatalogOverlay([fixedModel]);
+    });
+    manager.setCatalogRefresher(refresher);
+
+    const seenUrls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      seenUrls.push(url);
+      if (url === brokenModel.downloadUrl) {
+        return new Response("Not Found", { status: 404 });
+      }
+      if (url === fixedModel.downloadUrl) {
+        return new Response(new Uint8Array(payload), {
+          status: 200,
+          headers: { "Content-Length": String(payload.length), "Content-Type": "application/octet-stream" },
+        });
+      }
+      return new Response("Unexpected", { status: 500 });
+    });
+
+    try {
+      const done = new Promise<ModelState>((resolve) => {
+        manager.on("model_update", (state: ModelState) => {
+          if (state.definition.id === brokenModel.id && (state.status === "installed" || state.status === "error")) {
+            resolve(state);
+          }
+        });
+      });
+      await manager.startDownload(brokenModel.id);
+      const terminal = await done;
+      expect(refresher).toHaveBeenCalledTimes(1);
+      expect(seenUrls).toEqual([brokenModel.downloadUrl, fixedModel.downloadUrl]);
+      expect(terminal.status).toBe("installed");
+      expect(terminal.error).toBeNull();
+      expect(terminal.definition.hfRepo).toBe("lmstudio-community/HealMe-GGUF");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("discards stale .part files on mismatch or legacy Qwen 4 pre-sidecar partials", async () => {
+    const dir = await makeTempDir("cloudless-part-sidecar-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    await mkdir(paths.modelsDir, { recursive: true });
+    const hw = makeHardware({ totalMemoryGB: 64, freeDiskGB: 500 });
+
+    const qwen4 = MODEL_CATALOG.find((m) => m.id === "qwen4-35b-a3b")!;
+    const qwen4Part = path.join(paths.modelsDir, `${qwen4.hfFile}.part`);
+    await writeFile(qwen4Part, Buffer.from("GGUFstale-bytes-from-v260"));
+
+    const swift = MODEL_CATALOG.find((m) => m.id === "qwen3.5-2b")!;
+    const swiftPart = path.join(paths.modelsDir, `${swift.hfFile}.part`);
+    await writeFile(swiftPart, Buffer.from("GGUFpartial-bytes"));
+    await writeFile(
+      `${swiftPart}.json`,
+      JSON.stringify({ downloadUrl: "https://huggingface.co/old/repo/resolve/abc/old.gguf", sha256: "0".repeat(64), sizeBytes: 123 }),
+    );
+
+    const manager = new ModelManager(paths, hw);
+    await manager.initialize();
+
+    await expect(stat(qwen4Part)).rejects.toThrow();
+    await expect(stat(swiftPart)).rejects.toThrow();
+    await expect(stat(`${swiftPart}.json`)).rejects.toThrow();
+    expect(manager.getModel(qwen4.id)?.downloadedBytes).toBe(0);
+    expect(manager.getModel(swift.id)?.downloadedBytes).toBe(0);
+  });
+
+  it("self-heals a 404 vision projector download by refreshing the catalog once", async () => {
+    const dir = await makeTempDir("cloudless-mmproj-heal-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    await mkdir(paths.modelsDir, { recursive: true });
+    const hw = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+
+    const mmprojBytes = Buffer.concat([Buffer.from("GGUF", "ascii"), Buffer.alloc(512, 0x33)]);
+    const { createHash } = await import("node:crypto");
+    const mmprojSha = createHash("sha256").update(mmprojBytes).digest("hex");
+
+    const oldRev = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const newRev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const base = makeFakeModel("vision-heal", {
+      hfRepo: "ggml-org/VisionHeal-GGUF",
+      hfRevision: oldRev,
+      hfFile: "VisionHeal-Q4_K_M.gguf",
+      downloadUrl: `https://huggingface.co/ggml-org/VisionHeal-GGUF/resolve/${oldRev}/VisionHeal-Q4_K_M.gguf`,
+      sizeBytes: 1024,
+      mmproj: {
+        hfFile: "mmproj-VisionHeal.gguf",
+        downloadUrl: `https://huggingface.co/ggml-org/VisionHeal-GGUF/resolve/${oldRev}/mmproj-VisionHeal.gguf`,
+        sizeBytes: mmprojBytes.length,
+        sha256: mmprojSha,
+      },
+    });
+    const fixed: ModelDefinition = {
+      ...base,
+      hfRepo: "lmstudio-community/VisionHeal-GGUF",
+      hfRevision: newRev,
+      mmproj: {
+        hfFile: "mmproj-VisionHeal.gguf",
+        downloadUrl: `https://huggingface.co/lmstudio-community/VisionHeal-GGUF/resolve/${newRev}/mmproj-VisionHeal.gguf`,
+        sizeBytes: mmprojBytes.length,
+        sha256: mmprojSha,
+      },
+    };
+    await writeFile(path.join(paths.modelsDir, base.hfFile), Buffer.concat([Buffer.from("GGUF", "ascii"), Buffer.alloc(1020)]));
+    applyCatalogOverlay([base]);
+
+    const manager = new ModelManager(paths, hw);
+    await manager.initialize();
+    const refresher = vi.fn(async () => {
+      applyCatalogOverlay([fixed]);
+    });
+    manager.setCatalogRefresher(refresher);
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === base.mmproj!.downloadUrl) return new Response("Not Found", { status: 404 });
+      if (url === fixed.mmproj!.downloadUrl) {
+        return new Response(new Uint8Array(mmprojBytes), {
+          status: 200,
+          headers: { "Content-Length": String(mmprojBytes.length) },
+        });
+      }
+      return new Response("Unexpected", { status: 500 });
+    });
+
+    try {
+      const localPath = await manager.ensureMmproj(base.id);
+      expect(refresher).toHaveBeenCalledTimes(1);
+      expect(localPath).toBe(manager.getMmprojPath(base.id));
+      expect(localPath).toContain(fixed.mmproj!.hfFile);
+      expect(manager.getModel(base.id)?.visionReady).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("preserves installed bundled artifacts when a trusted overlay increases sizeBytes under the same filename", async () => {
+    const dir = await makeTempDir("cloudless-same-name-resize-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    await mkdir(paths.modelsDir, { recursive: true });
+    const hw = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+    const base = MODEL_CATALOG.find((m) => m.id === "qwen3.5-0.8b")!;
+    const installedFile = path.join(paths.modelsDir, base.hfFile);
+    const fh = await open(installedFile, "w");
+    try {
+      await fh.write(Buffer.from("GGUF", "ascii"));
+      await fh.truncate(base.sizeBytes);
+    } finally {
+      await fh.close();
+    }
+
+    // Trusted overlay keeps the exact same hfFile but replaces it with a much larger artifact.
+    const largerOverlay: ModelDefinition = {
+      ...base,
+      hfRevision: "2222222222222222222222222222222222222222",
+      downloadUrl: `https://huggingface.co/${base.hfRepo}/resolve/2222222222222222222222222222222222222222/${base.hfFile}`,
+      sizeBytes: base.sizeBytes * 2,
+      sha256: "2".repeat(64),
+    };
+    applyCatalogOverlay([largerOverlay]);
+
+    const manager = new ModelManager(paths, hw);
+    await manager.initialize();
+
+    const state = manager.getModel(base.id);
+    expect(state?.status).toBe("installed");
+    expect(state?.localPath).toBe(installedFile);
+    expect(state?.definition.sizeBytes).toBe(base.sizeBytes);
+    await expect(stat(installedFile)).resolves.toBeDefined();
   });
 });

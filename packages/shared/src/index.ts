@@ -442,6 +442,15 @@ export interface RunFileChange {
   undoToken?: string;
 }
 
+export interface WebSource {
+  title: string;
+  url: string;
+  domain: string;
+  publishedAt?: string;
+  /** True when Cloudless read the page body (via web_fetch or search enrichment). */
+  read?: boolean;
+}
+
 export interface RunToolEvent {
   id: string;
   name: string;
@@ -455,6 +464,10 @@ export interface RunToolEvent {
   endedAt?: number;
   /** Set only on a `use_workflow` step: which workflow, and where it came from. Never the workflow's text. */
   workflow?: UseWorkflowStep;
+  /** Web sources returned or read by this step (`web_search` / `web_fetch`), used for the Sources row. */
+  sources?: WebSource[];
+  /** Count of web pages whose content was read during a `web_search` enrichment pass. */
+  pagesRead?: number;
 }
 
 /**
@@ -1056,7 +1069,16 @@ export type ChatStreamEvent =
   | { type: "model_ready"; modelId: string }
   /** `workflow` is set only when `name` is `USE_WORKFLOW_STEP`. That step is sent by the server, not asked for by the model. */
   | { type: "tool_call"; id: string; name: string; label: string; detail?: string; workflow?: UseWorkflowStep }
-  | { type: "tool_result"; id: string; name: string; label: string; ok: boolean; summary?: string }
+  | {
+      type: "tool_result";
+      id: string;
+      name: string;
+      label: string;
+      ok: boolean;
+      summary?: string;
+      sources?: WebSource[];
+      pagesRead?: number;
+    }
   | { type: "approval_required"; approval: ToolApprovalRequest }
   | { type: "approval_resolved"; approvalId: string; decision: ToolApprovalDecision }
   | { type: "run_started"; runId: string; surface: AgentSurface }

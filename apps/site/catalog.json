@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-03",
+  "updatedAt": "2026-12-04",
   "models": [
     {
       "id": "qwen3.5-0.8b",
@@ -1187,11 +1187,11 @@
       "parameterLabel": "35B (3B active)",
       "minRamGB": 48,
       "recommendedRamGB": 64,
-      "sizeBytes": 36007915136,
-      "hfRepo": "ggml-org/Qwen4-35B-A3B-GGUF",
+      "sizeBytes": 36078191840,
+      "hfRepo": "lmstudio-community/Qwen4-35B-A3B-GGUF",
       "hfFile": "Qwen4-35B-A3B-Q4_K_M.gguf",
-      "hfRevision": "139730111990ae9f6dee8c4660d15a3b7a127c95",
-      "sha256": "064e8f1ca0dd253ca8e6ee0120824aec43c005163654e69f7f770bf640197dea",
+      "hfRevision": "bfb8d610311d828f233e15a756c7e99210ec1bf2",
+      "sha256": "f471cd0986419792f35f7f8459f710490375c91eec7960a3a72bbde8fd50b88b",
       "ranking": {
         "quality": 95,
         "coding": 94,
@@ -1203,12 +1203,12 @@
       },
       "roleLabel": "Smart",
       "quantization": "Q4_K_M",
-      "downloadUrl": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/139730111990ae9f6dee8c4660d15a3b7a127c95/Qwen4-35B-A3B-Q4_K_M.gguf",
+      "downloadUrl": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF/resolve/bfb8d610311d828f233e15a756c7e99210ec1bf2/Qwen4-35B-A3B-Q4_K_M.gguf",
       "mmproj": {
         "hfFile": "mmproj-Qwen4-35B-A3B-BF16.gguf",
-        "sizeBytes": 902822368,
-        "sha256": "1beaf1fe78ba5a6adfbcf3dd58e40997562f015bb1c126253d55fd11f4d186ab",
-        "downloadUrl": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/139730111990ae9f6dee8c4660d15a3b7a127c95/mmproj-Qwen4-35B-A3B-BF16.gguf"
+        "sizeBytes": 902821984,
+        "sha256": "af28c20c2a8a0f2f1779f0bef109178724cac9c6c257e17d2e178c217c55e26a",
+        "downloadUrl": "https://huggingface.co/lmstudio-community/Qwen4-35B-A3B-GGUF/resolve/bfb8d610311d828f233e15a756c7e99210ec1bf2/mmproj-Qwen4-35B-A3B-BF16.gguf"
       }
     },
     {

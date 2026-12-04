@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createReadStream, createWriteStream, rmSync } from "node:fs";
-import { mkdir, open, readdir, rename, rm, stat, truncate, type FileHandle } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, rm, stat, truncate, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -12,12 +12,14 @@ import type { CloudlessPaths, IModelManager, IStorageManager } from "../engineTy
 import { getFreeDiskBytes } from "../hardware/profiler.js";
 import {
   getActiveCatalog,
+  getBundledModelDefinition,
   getMlxRepoForModel,
   getMmprojLocalFileName,
   getModelDefinition,
   rankActiveCatalogForHardware,
   recommendModelsForHardware,
 } from "./catalog.js";
+import { pruneOrphanedMlxSharedBlobs } from "../storage/mlxCache.js";
 
 const GB = 1024 ** 3;
 const PROGRESS_THROTTLE_MS = 150;
@@ -27,6 +29,67 @@ const MAX_NETWORK_RETRIES = 4;
 /** No bytes for this long (headers included) counts as a dropped connection. */
 const STALL_TIMEOUT_MS = 45_000;
 const USER_AGENT = "Cloudless/1.0 (local model downloader)";
+/**
+ * Bundled models whose upstream artifact SHA changed while keeping the same `hfFile`.
+ * A legacy `.part` file without a `.part.json` sidecar from an earlier version must be
+ * discarded instead of spliced with the new artifact.
+ */
+const LEGACY_PART_SHA_CHANGED = new Set<string>(["qwen4-35b-a3b"]);
+
+interface PartSidecarMeta {
+  downloadUrl: string;
+  sha256?: string;
+  sizeBytes: number;
+}
+
+function partMetaPath(partPath: string): string {
+  return `${partPath}.json`;
+}
+
+async function readPartMeta(partPath: string): Promise<PartSidecarMeta | null> {
+  try {
+    const raw = JSON.parse(await readFile(partMetaPath(partPath), "utf8")) as Partial<PartSidecarMeta>;
+    if (typeof raw?.downloadUrl === "string" && typeof raw.sizeBytes === "number" && Number.isFinite(raw.sizeBytes)) {
+      return {
+        downloadUrl: raw.downloadUrl,
+        ...(typeof raw.sha256 === "string" ? { sha256: raw.sha256.toLowerCase() } : {}),
+        sizeBytes: raw.sizeBytes,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function writePartMeta(partPath: string, meta: PartSidecarMeta): Promise<void> {
+  const payload: PartSidecarMeta = {
+    downloadUrl: meta.downloadUrl,
+    ...(meta.sha256 ? { sha256: meta.sha256.toLowerCase() } : {}),
+    sizeBytes: meta.sizeBytes,
+  };
+  await writeFile(partMetaPath(partPath), JSON.stringify(payload), "utf8").catch(() => undefined);
+}
+
+function matchesPartMeta(
+  meta: PartSidecarMeta | null,
+  expected: PartSidecarMeta,
+  modelId: string,
+): boolean {
+  if (!meta) {
+    // Keep pre-sidecar paused downloads unless this model's artifact hash changed under the same filename.
+    return !LEGACY_PART_SHA_CHANGED.has(modelId);
+  }
+  if (meta.downloadUrl !== expected.downloadUrl) return false;
+  if (meta.sizeBytes !== expected.sizeBytes) return false;
+  if (expected.sha256 && meta.sha256 && meta.sha256 !== expected.sha256.toLowerCase()) return false;
+  return true;
+}
+
+async function removePartWithMeta(partPath: string): Promise<void> {
+  await rm(partPath, { force: true }).catch(() => undefined);
+  await rm(partMetaPath(partPath), { force: true }).catch(() => undefined);
+}
 
 type StopMode = "pause" | "cancel";
 
@@ -48,6 +111,38 @@ class DownloadCancelled extends Error {
 }
 
 class FatalDownloadError extends Error {}
+
+class MissingArtifactError extends FatalDownloadError {
+  constructor(readonly status: number) {
+    super(`Download server replied ${status}`);
+  }
+}
+
+class RetryAfterError extends Error {
+  constructor(
+    message: string,
+    readonly retryAfterMs: number,
+  ) {
+    super(message);
+  }
+}
+
+function parseRetryAfterMs(header: string | null): number | null {
+  if (!header) return null;
+  const trimmed = header.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(30_000, Math.max(1_000, seconds * 1_000));
+    }
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    if (delta > 0) return Math.min(30_000, Math.max(1_000, delta));
+  }
+  return null;
+}
 
 export class ModelBusyError extends Error {}
 
@@ -143,11 +238,17 @@ export class ModelManager extends EventEmitter implements IModelManager {
     IStorageManager,
     "ensureSpaceForDownload" | "reserveDownloadBytes" | "releaseDownloadBytes"
   > | null = null;
+  /** Optional hook to force-refresh the live catalog when a pinned HF URL returns 404/410. */
+  private catalogRefresher: (() => Promise<unknown>) | null = null;
 
   setStorageManager(
     manager: Pick<IStorageManager, "ensureSpaceForDownload" | "reserveDownloadBytes" | "releaseDownloadBytes">,
   ): void {
     this.storageManager = manager;
+  }
+
+  setCatalogRefresher(refresher: (() => Promise<unknown>) | null): void {
+    this.catalogRefresher = refresher;
   }
 
   constructor(
@@ -236,11 +337,44 @@ export class ModelManager extends EventEmitter implements IModelManager {
     let bytesOnDisk = 0;
 
     for (const state of this.states.values()) {
-      const { definition } = state;
-      const finalPath = this.finalPath(definition);
-      const partPath = this.partPath(definition);
-      const finalBytes = present.has(definition.hfFile) ? await fileSize(finalPath) : 0;
+      let definition = state.definition;
+      let finalPath = this.finalPath(definition);
+      let partPath = this.partPath(definition);
+      let finalBytes = present.has(definition.hfFile) ? await fileSize(finalPath) : 0;
       let partBytes = present.has(`${definition.hfFile}.part`) ? await fileSize(partPath) : 0;
+      // If a remote catalog refresh renamed or resized a bundled model's artifact, preserve any
+      // valid bundled file already on disk so restarts never orphan or delete an installed model.
+      if (finalBytes < definition.sizeBytes * INSTALLED_MIN_RATIO && !this.downloads.has(definition.id)) {
+        const bundled = getBundledModelDefinition(definition.id);
+        if (
+          bundled &&
+          (bundled.hfFile !== definition.hfFile || bundled.sizeBytes < definition.sizeBytes) &&
+          present.has(bundled.hfFile)
+        ) {
+          const bundledFinalPath = this.finalPath(bundled);
+          const bundledBytes = await fileSize(bundledFinalPath);
+          if (
+            bundledBytes >= bundled.sizeBytes * INSTALLED_MIN_RATIO &&
+            (await verifyGgufHeader(bundledFinalPath))
+          ) {
+            definition = {
+              ...definition,
+              hfRepo: bundled.hfRepo,
+              hfRevision: bundled.hfRevision,
+              hfFile: bundled.hfFile,
+              downloadUrl: bundled.downloadUrl,
+              sha256: bundled.sha256,
+              sizeBytes: bundled.sizeBytes,
+              ...(bundled.mmproj ? { mmproj: bundled.mmproj } : {}),
+            };
+            state.definition = definition;
+            finalPath = bundledFinalPath;
+            partPath = this.partPath(definition);
+            finalBytes = bundledBytes;
+            partBytes = 0;
+          }
+        }
+      }
       const mmprojName = getMmprojLocalFileName(definition);
       const mmprojPath = this.mmprojFinalPath(definition);
       let visionReady = false;
@@ -281,10 +415,18 @@ export class ModelManager extends EventEmitter implements IModelManager {
         // Truncated, or not a GGUF at all (an HTML error page, say). Never load it.
         await rm(finalPath, { force: true });
       }
-      if (partBytes > 0 && !(await verifyGgufHeader(partPath))) {
-        // Resuming would append gigabytes to garbage. Start that model over.
-        await rm(partPath, { force: true });
-        partBytes = 0;
+      if (partBytes > 0) {
+        const meta = await readPartMeta(partPath);
+        const compatible = matchesPartMeta(
+          meta,
+          { downloadUrl: definition.downloadUrl, sha256: definition.sha256, sizeBytes: definition.sizeBytes },
+          definition.id,
+        );
+        if (!compatible || !(await verifyGgufHeader(partPath))) {
+          // Resuming across a changed artifact or corrupted header would splice/append garbage. Start over.
+          await removePartWithMeta(partPath);
+          partBytes = 0;
+        }
       }
       bytesOnDisk += partBytes;
       Object.assign(state, {
@@ -391,7 +533,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
             downloadUrl: existing.definition.downloadUrl,
             sha256: existing.definition.sha256,
             sizeBytes: existing.definition.sizeBytes,
-            ...(existing.visionReady || existing.definition.mmproj
+            ...((existing.visionReady || this.mmprojDownloads.has(definition.id)) && existing.definition.mmproj
               ? { mmproj: existing.definition.mmproj }
               : {}),
           };
@@ -562,7 +704,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     let inFlight = this.mmprojDownloads.get(modelId);
     if (!inFlight) {
       const controller = new AbortController();
-      const promise = this.downloadMmproj(state, finalPath, partPath, controller.signal, keep).finally(() => {
+      const promise = this.runMmprojDownload(state, controller.signal, keep).finally(() => {
         if (this.mmprojDownloads.get(modelId)?.controller === controller) {
           this.mmprojDownloads.delete(modelId);
         }
@@ -589,6 +731,55 @@ export class ModelManager extends EventEmitter implements IModelManager {
     });
   }
 
+  /** Runs vision projector download with 404/410 catalog self-healing and transient retry backoff. */
+  private async runMmprojDownload(
+    state: ModelState,
+    signal: AbortSignal,
+    keep: readonly string[] = [],
+  ): Promise<string | null> {
+    let attempt = 0;
+    let retriedAfterCatalogRefresh = false;
+    for (;;) {
+      if (signal.aborted) throw new DownloadCancelled();
+      const finalPath = this.mmprojFinalPath(state.definition);
+      const partPath = this.mmprojPartPath(state.definition);
+      if (!finalPath || !partPath || !state.definition.mmproj) return null;
+      try {
+        return await this.downloadMmproj(state, finalPath, partPath, signal, keep);
+      } catch (error) {
+        if (signal.aborted || error instanceof DownloadCancelled) throw new DownloadCancelled();
+        if (error instanceof MissingArtifactError && !retriedAfterCatalogRefresh && this.catalogRefresher) {
+          retriedAfterCatalogRefresh = true;
+          const prevUrl = state.definition.mmproj.downloadUrl;
+          const prevPart = partPath;
+          try {
+            await this.catalogRefresher();
+          } catch {
+            // Fall through to error if offline or refresh fails.
+          }
+          if (signal.aborted) throw new DownloadCancelled();
+          const refreshed = getModelDefinition(state.definition.id)?.mmproj;
+          if (refreshed && refreshed.downloadUrl !== prevUrl) {
+            await removePartWithMeta(prevPart);
+            state.definition = { ...state.definition, mmproj: refreshed };
+            attempt = 0;
+            continue;
+          }
+        }
+        attempt += 1;
+        const diskFull = (error as { code?: string } | null)?.code === "ENOSPC";
+        if (error instanceof FatalDownloadError || diskFull || attempt > MAX_NETWORK_RETRIES) {
+          throw error;
+        }
+        const backoffMs =
+          error instanceof RetryAfterError
+            ? error.retryAfterMs
+            : Math.min(1000 * 2 ** (attempt - 1), 15000);
+        await sleep(backoffMs, signal);
+      }
+    }
+  }
+
   private async downloadMmproj(
     state: ModelState,
     finalPath: string,
@@ -603,8 +794,16 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
     const reservationId = `mmproj:${definition.id}`;
     const existingPart = await fileSize(partPath);
-    if (existingPart > 0 && !(await verifyGgufHeader(partPath))) {
-      await rm(partPath, { force: true });
+    if (existingPart > 0) {
+      const meta = await readPartMeta(partPath);
+      const compatible = matchesPartMeta(
+        meta,
+        { downloadUrl: mmproj.downloadUrl, sha256: mmproj.sha256, sizeBytes: mmproj.sizeBytes },
+        definition.id,
+      );
+      if (!compatible || !(await verifyGgufHeader(partPath))) {
+        await removePartWithMeta(partPath);
+      }
     }
     const offset = await fileSize(partPath);
     const needed = Math.max(0, mmproj.sizeBytes - offset);
@@ -616,7 +815,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         reservationId,
       });
       if (!space.ok) {
-        throw new Error(
+        throw new FatalDownloadError(
           space.message ?? `Not enough space to download the vision projector for ${definition.displayName}.`,
         );
       }
@@ -643,13 +842,22 @@ export class ModelManager extends EventEmitter implements IModelManager {
       if (response.status === 416) {
         await response.body?.cancel().catch(() => undefined);
         if (offset < mmproj.sizeBytes * INSTALLED_MIN_RATIO) {
-          await rm(partPath, { force: true });
+          await removePartWithMeta(partPath);
           throw new Error("Vision projector partial file mismatch; please retry.");
         }
       } else {
         if (response.status !== 200 && response.status !== 206) {
           await response.body?.cancel().catch(() => undefined);
-          throw new Error(`Vision projector download failed (${response.status})`);
+          if (response.status === 404 || response.status === 410) {
+            throw new MissingArtifactError(response.status);
+          }
+          const err = `Vision projector download failed (${response.status})`;
+          if (response.status === 429) {
+            const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+            if (retryAfterMs !== null) throw new RetryAfterError(err, retryAfterMs);
+          }
+          const fatal = response.status === 401 || response.status === 403;
+          throw fatal ? new FatalDownloadError(err) : new Error(err);
         }
         if (!response.body) throw new Error("Vision projector download returned no data");
         if (/text\/html/i.test(response.headers.get("content-type") ?? "")) {
@@ -662,13 +870,18 @@ export class ModelManager extends EventEmitter implements IModelManager {
           const range = parseContentRange(response.headers.get("content-range"));
           if (range.start !== offset) {
             await response.body.cancel().catch(() => undefined);
-            await rm(partPath, { force: true });
+            await removePartWithMeta(partPath);
             throw new Error("Vision projector download range mismatch");
           }
         } else {
           if (resumeOffset > 0) await truncate(partPath, 0).catch(() => undefined);
           resumeOffset = 0;
         }
+        await writePartMeta(partPath, {
+          downloadUrl: mmproj.downloadUrl,
+          sha256: mmproj.sha256,
+          sizeBytes: mmproj.sizeBytes,
+        });
 
         let downloaded = resumeOffset;
         let lastReserveAt = Date.now();
@@ -695,16 +908,17 @@ export class ModelManager extends EventEmitter implements IModelManager {
       clearTimeout(stallTimer);
       const written = await fileSize(partPath);
       if (written < mmproj.sizeBytes * INSTALLED_MIN_RATIO || !(await verifyGgufHeader(partPath))) {
-        await rm(partPath, { force: true });
-        throw new Error("The downloaded vision projector is incomplete or invalid.");
+        await removePartWithMeta(partPath);
+        throw new FatalDownloadError("The downloaded vision projector is incomplete or invalid.");
       }
       const actualSha = await sha256File(partPath, signal);
       if (actualSha !== mmproj.sha256.toLowerCase()) {
-        await rm(partPath, { force: true });
-        throw new Error("The downloaded vision projector failed its SHA-256 integrity check.");
+        await removePartWithMeta(partPath);
+        throw new FatalDownloadError("The downloaded vision projector failed its SHA-256 integrity check.");
       }
       if (signal.aborted) throw new DownloadCancelled();
       await rename(partPath, finalPath);
+      await rm(partMetaPath(partPath), { force: true }).catch(() => undefined);
       this.update(state, { visionReady: true });
       return finalPath;
     } finally {
@@ -805,7 +1019,9 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const state = this.states.get(modelId);
     if (!state || state.status === "installed" || !state.downloadedBytes) return;
     // Remove the paused file before another request can start resuming it.
-    rmSync(this.partPath(state.definition), { force: true });
+    const pausedPart = this.partPath(state.definition);
+    rmSync(pausedPart, { force: true });
+    rmSync(partMetaPath(pausedPart), { force: true });
     const latestDefinition = getModelDefinition(modelId);
     if (latestDefinition) state.definition = latestDefinition;
     this.update(state, {
@@ -848,15 +1064,30 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const mmprojPart = this.mmprojPartPath(state.definition);
     // Only ever touch our own files inside the models folder.
     const modelsDir = path.resolve(this.paths.modelsDir) + path.sep;
-    for (const target of [state.localPath, finalPath, partPath, mmprojFinal, mmprojPart]) {
+    for (const target of [
+      state.localPath,
+      finalPath,
+      partPath,
+      partMetaPath(partPath),
+      mmprojFinal,
+      mmprojPart,
+      mmprojPart ? partMetaPath(mmprojPart) : null,
+    ]) {
       if (target && path.resolve(target).startsWith(modelsDir)) await rm(target, { force: true });
     }
     const mlxRepo = getMlxRepoForModel(modelId);
     if (mlxRepo) {
       const mlxHubDir = path.resolve(this.paths.dataDir, "mlx-cache", "hub");
-      const mlxRepoDir = path.resolve(mlxHubDir, `models--${mlxRepo.replace(/\//g, "--")}`);
+      const repoDirName = `models--${mlxRepo.replace(/\//g, "--")}`;
+      const mlxRepoDir = path.resolve(mlxHubDir, repoDirName);
       if (mlxRepoDir.startsWith(mlxHubDir + path.sep)) {
         await rm(mlxRepoDir, { recursive: true, force: true }).catch(() => undefined);
+        const anyModelLoading = [...this.states.values()].some((s) => s.isLoading);
+        if (!anyModelLoading) {
+          await pruneOrphanedMlxSharedBlobs(mlxHubDir, {
+            deletedRepoDirNames: new Set([repoDirName]),
+          }).catch(() => undefined);
+        }
       }
     }
     const latestDefinition = getModelDefinition(modelId);
@@ -881,13 +1112,13 @@ export class ModelManager extends EventEmitter implements IModelManager {
     state: ModelState,
     download: ActiveDownload,
   ): Promise<Partial<ModelState>> {
-    const { definition } = state;
     const { signal } = download.controller;
-    const partPath = this.partPath(definition);
     let attempt = 0;
-    let lastPartBytes = await fileSize(partPath);
+    let retriedAfterCatalogRefresh = false;
+    let lastPartBytes = await fileSize(this.partPath(state.definition));
     for (;;) {
       if (signal.aborted) return this.stoppedPatch(state, download);
+      const partPath = this.partPath(state.definition);
       try {
         const finalPath = await this.downloadOnce(state, signal, download.makeRoom);
         return {
@@ -902,6 +1133,35 @@ export class ModelManager extends EventEmitter implements IModelManager {
         if (signal.aborted || error instanceof DownloadCancelled) {
           return this.stoppedPatch(state, download);
         }
+        // If an upstream Hugging Face commit moved or disappeared (404/410), try one
+        // live catalog refresh so a newly published verified manifest can heal the download.
+        if (error instanceof MissingArtifactError && !retriedAfterCatalogRefresh && this.catalogRefresher) {
+          retriedAfterCatalogRefresh = true;
+          const prevUrl = state.definition.downloadUrl;
+          const prevPartPath = partPath;
+          try {
+            await this.catalogRefresher();
+          } catch {
+            // Fall through to normal error reporting when offline or refresh fails.
+          }
+          if (signal.aborted) return this.stoppedPatch(state, download);
+          const refreshed = getModelDefinition(state.definition.id);
+          if (refreshed && refreshed.downloadUrl !== prevUrl) {
+            await removePartWithMeta(prevPartPath);
+            state.definition = refreshed;
+            this.update(state, {
+              downloadedBytes: 0,
+              totalBytes: refreshed.sizeBytes,
+              progress: 0,
+              speedBytesPerSec: 0,
+              etaSeconds: null,
+              error: null,
+            });
+            attempt = 0;
+            lastPartBytes = 0;
+            continue;
+          }
+        }
         // A drop after real progress starts a fresh retry budget, so a long
         // download on a flaky connection keeps going.
         const partBytes = await fileSize(partPath);
@@ -914,7 +1174,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
           return {
             status: "error",
             downloadedBytes: partBytes,
-            progress: partialProgress(partBytes, state.totalBytes || definition.sizeBytes),
+            progress: partialProgress(partBytes, state.totalBytes || state.definition.sizeBytes),
             speedBytesPerSec: 0,
             etaSeconds: null,
             error: friendlyError(diskFull ? "ENOSPC" : message),
@@ -922,8 +1182,12 @@ export class ModelManager extends EventEmitter implements IModelManager {
         }
         // Transient failure: wait and resume from the partial file.
         this.update(state, { speedBytesPerSec: 0, etaSeconds: null });
+        const backoffMs =
+          error instanceof RetryAfterError
+            ? error.retryAfterMs
+            : Math.min(1000 * 2 ** (attempt - 1), 15000);
         try {
-          await sleep(Math.min(1000 * 2 ** (attempt - 1), 15000), signal);
+          await sleep(backoffMs, signal);
         } catch {
           // aborted while waiting; handled at the top of the loop
         }
@@ -947,7 +1211,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         return { ...idle, downloadedBytes: bytes, totalBytes: total, progress: partialProgress(bytes, total) };
       }
     }
-    await rm(partPath, { force: true });
+    await removePartWithMeta(partPath);
     return { ...idle, downloadedBytes: 0, totalBytes: definition.sizeBytes, progress: 0 };
   }
 
@@ -1000,6 +1264,18 @@ export class ModelManager extends EventEmitter implements IModelManager {
     };
     try {
       let offset = await fileSize(partPath);
+      if (offset > 0) {
+        const meta = await readPartMeta(partPath);
+        const compatible = matchesPartMeta(
+          meta,
+          { downloadUrl: definition.downloadUrl, sha256: definition.sha256, sizeBytes: definition.sizeBytes },
+          definition.id,
+        );
+        if (!compatible || !(await verifyGgufHeader(partPath))) {
+          await removePartWithMeta(partPath);
+          offset = 0;
+        }
+      }
       const estimatedRemaining = Math.max(0, definition.sizeBytes - offset);
       // Enforce storage budget and disk headroom before opening any remote download connection.
       await checkSpace(estimatedRemaining);
@@ -1027,8 +1303,15 @@ export class ModelManager extends EventEmitter implements IModelManager {
       }
       if (response.status !== 200 && response.status !== 206) {
         await response.body?.cancel().catch(() => undefined);
-        const fatal = response.status === 404 || response.status === 401 || response.status === 403;
+        if (response.status === 404 || response.status === 410) {
+          throw new MissingArtifactError(response.status);
+        }
         const err = `Download server replied ${response.status}`;
+        if (response.status === 429) {
+          const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+          if (retryAfterMs !== null) throw new RetryAfterError(err, retryAfterMs);
+        }
+        const fatal = response.status === 401 || response.status === 403;
         throw fatal ? new FatalDownloadError(err) : new Error(err);
       }
       if (!response.body) throw new Error("Download returned no data");
@@ -1042,7 +1325,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         const range = parseContentRange(response.headers.get("content-range"));
         if (range.start !== offset) {
           await response.body.cancel().catch(() => undefined);
-          await rm(partPath, { force: true });
+          await removePartWithMeta(partPath);
           throw new Error("Download restarted after a range mismatch");
         }
         totalBytes = range.total ?? offset + Number(response.headers.get("content-length") ?? 0);
@@ -1052,6 +1335,11 @@ export class ModelManager extends EventEmitter implements IModelManager {
         offset = 0;
         totalBytes = Number(response.headers.get("content-length") ?? 0);
       }
+      await writePartMeta(partPath, {
+        downloadUrl: definition.downloadUrl,
+        sha256: definition.sha256,
+        sizeBytes: definition.sizeBytes,
+      });
       if (!totalBytes || totalBytes < offset) totalBytes = definition.sizeBytes;
 
       const remaining = Math.max(0, totalBytes - offset);
@@ -1157,11 +1445,11 @@ export class ModelManager extends EventEmitter implements IModelManager {
       etaSeconds: null,
     });
     if (size < state.definition.sizeBytes * INSTALLED_MIN_RATIO) {
-      await rm(partPath, { force: true });
+      await removePartWithMeta(partPath);
       throw new FatalDownloadError("The downloaded file looks incomplete. Please try again.");
     }
     if (!(await verifyGgufHeader(partPath))) {
-      await rm(partPath, { force: true });
+      await removePartWithMeta(partPath);
       throw new FatalDownloadError(
         "The downloaded file isn't a valid model. Please try the download again.",
       );
@@ -1169,7 +1457,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     if (state.definition.sha256) {
       const actual = await sha256File(partPath, signal);
       if (actual !== state.definition.sha256.toLowerCase()) {
-        await rm(partPath, { force: true });
+        await removePartWithMeta(partPath);
         throw new FatalDownloadError(
           "The downloaded model failed its integrity check (SHA-256 mismatch). Please try again.",
         );
@@ -1177,6 +1465,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     }
     if (signal.aborted) throw new DownloadCancelled();
     await rename(partPath, finalPath);
+    await rm(partMetaPath(partPath), { force: true }).catch(() => undefined);
   }
 
   private update(state: ModelState, patch: Partial<ModelState>, throttle = false): void {
@@ -1203,6 +1492,15 @@ function friendlyError(message: string): string {
   if (/ENOSPC/i.test(message)) return "Your disk is full. Free up some space and try again.";
   if (/ENOTFOUND|EAI_AGAIN|ECONNREFUSED|fetch failed|network/i.test(message)) {
     return "Couldn't reach the download server. Check your internet connection and try again.";
+  }
+  if (/replied (404|410)\b/i.test(message)) {
+    return "This model file moved or is temporarily unavailable. Check for updates and try again.";
+  }
+  if (/replied 429\b/i.test(message)) {
+    return "The download server is busy right now. Wait a moment and try again.";
+  }
+  if (/replied 5\d\d\b/i.test(message)) {
+    return "The download server ran into a temporary problem. Please try again.";
   }
   return message;
 }

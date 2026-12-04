@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { ModelsTab } from "../../components/settings/SettingsModal";
-import { fitsThisComputer, matchesModelFilter, modelFitLabel, otherModels } from "../models";
+import { fitsThisComputer, matchesModelFilter, modelErrorLabel, modelFitLabel, otherModels } from "../models";
 
 const JARGON = /workbench|cloudless-chart|subagent|swarm|tool call|inference|llama\.cpp|gguf|\bmlx\b/i;
 
@@ -208,5 +208,67 @@ describe("model ranking and filtering helpers", () => {
     );
     expect(offlineHtml).toContain("Web access is off in This computer");
     expect(offlineHtml).not.toMatch(JARGON);
+  });
+
+  it("shows actionable, jargon-free download error reasons in Settings", () => {
+    const samples = [
+      ["This download needs 33.6 GB, which exceeds your 80 GB storage limit.", "storage limit"],
+      ["Your disk is full. Free up some space and try again.", "disk space"],
+      ["Download server replied 404", "temporarily unavailable"],
+      ["Download server replied 429", "busy right now"],
+      ["Couldn't reach the download server. Check your internet connection.", "connection dropped"],
+      ["The downloaded model failed its integrity check (SHA-256 mismatch).", "incomplete"],
+      [null, "The download didn't finish"],
+    ] as const;
+
+    for (const [raw, expected] of samples) {
+      const label = modelErrorLabel(raw);
+      expect(label.toLowerCase()).toContain(expected.toLowerCase());
+      expect(label).not.toMatch(JARGON);
+      expect(label).not.toMatch(/404|429|sha-?256|enospc/i);
+    }
+
+    const failed = makeModel("qwen4-35b-a3b", { recommended: true, role: "smart", score: 95 });
+    failed.status = "error";
+    failed.error = "This download needs 33.6 GB, which exceeds your 80 GB storage limit (12 GB left).";
+    const setup = {
+      phase: "ready",
+      activeModelId: null,
+      recommendedModelIds: ["qwen4-35b-a3b"],
+      backgroundDownloadsActive: false,
+      backgroundDownloadsPaused: false,
+      hardware: { totalMemoryGB: 128, gpuAcceleration: "metal", isAppleSilicon: true },
+    } as unknown as SetupStatus;
+    const acceleration: AccelerationInfo = {
+      activeEngine: "mlx",
+      backend: "mlx",
+      label: "Apple MLX",
+      detail: "Native Apple silicon",
+      mlxAvailable: true,
+      canInstallMlx: false,
+      preference: "auto",
+    };
+    const noop = () => undefined;
+    const html = renderToStaticMarkup(
+      createElement(ModelsTab, {
+        setup,
+        models: [failed],
+        imageModels: [],
+        acceleration,
+        catalog: null,
+        webAccessEnabled: true,
+        onDownload: noop,
+        onCancel: noop,
+        onDelete: noop,
+        onRerunSetup: noop,
+        onPauseDownloads: noop,
+        onResumeDownloads: noop,
+        onRefreshCatalog: noop,
+        onOpenStorage: noop,
+        onOpenComputer: noop,
+      }),
+    );
+    expect(html).toContain("Not enough room in your storage limit");
+    expect(html).not.toMatch(JARGON);
   });
 });
