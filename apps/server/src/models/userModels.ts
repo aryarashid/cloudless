@@ -39,6 +39,7 @@ const COMFORT_CONTEXT = 16_384;
 /** Leave this much disk free after a copy or download. */
 const DISK_HEADROOM_BYTES = 2 * GiB;
 const REGISTRY_FILE = "user-models.json";
+const BACKUP_SUFFIX = ".backup";
 const MAX_USER_MODELS = 200;
 const HF_ORIGIN = "https://huggingface.co";
 const HF_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/;
@@ -568,35 +569,65 @@ export function isValidUserDefinition(value: unknown): value is ModelDefinition 
   return true;
 }
 
-export async function loadUserModels(dataDir: string): Promise<ModelDefinition[]> {
+/** The saved list's entries, or null when the file is missing, unreadable or damaged. */
+async function readRegistry(file: string): Promise<{ entries: unknown[] } | { missing: true } | null> {
   let raw: string;
   try {
-    raw = await readFile(path.join(dataDir, REGISTRY_FILE), "utf8");
-  } catch {
-    return [];
+    raw = await readFile(file, "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? { missing: true } : null;
   }
   try {
-    const parsed = JSON.parse(raw) as { models?: unknown };
-    const models = Array.isArray(parsed.models) ? parsed.models : [];
-    const valid = models.filter(isValidUserDefinition).slice(0, MAX_USER_MODELS);
-    // Always back to Custom with no ranking that lets Auto or setup pick it.
-    return valid.map((model) => ({ ...model, family: "Custom" as const, ranking: { ...model.ranking, quality: 50, activeParamsB: model.ranking?.activeParamsB ?? 1, defaultEligible: false } }));
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { models?: unknown }).models)) return null;
+    return { entries: (parsed as { models: unknown[] }).models };
   } catch {
-    console.error("Cloudless couldn't read its list of added models.");
-    return [];
+    return null;
   }
 }
 
-async function saveUserModels(dataDir: string, models: readonly ModelDefinition[]): Promise<void> {
+/**
+ * Reads the list of added models. Each save also writes a backup copy, so a list cut short by a
+ * crash or otherwise damaged is read from the backup instead of coming back empty, which would let
+ * the next add or remove overwrite it and forget every model the person added.
+ */
+export async function loadUserModels(dataDir: string): Promise<ModelDefinition[]> {
   const target = path.join(dataDir, REGISTRY_FILE);
+  let saved = await readRegistry(target);
+  if (saved && "missing" in saved) return [];
+  if (!saved) {
+    const backup = await readRegistry(`${target}${BACKUP_SUFFIX}`);
+    if (backup && "entries" in backup) {
+      console.error("Cloudless couldn't read its list of added models, so it used the backup copy.");
+      saved = backup;
+    } else {
+      console.error("Cloudless couldn't read its list of added models.");
+      return [];
+    }
+  }
+  const valid = saved.entries.filter(isValidUserDefinition).slice(0, MAX_USER_MODELS);
+  // Always back to Custom with no ranking that lets Auto or setup pick it.
+  return valid.map((model) => ({ ...model, family: "Custom" as const, ranking: { ...model.ranking, quality: 50, activeParamsB: model.ranking?.activeParamsB ?? 1, defaultEligible: false } }));
+}
+
+/** Writes `content` to `target` in one step, flushed to disk before it replaces the old file. */
+async function replaceFile(target: string, content: string): Promise<void> {
   const temp = `${target}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temp, `${JSON.stringify({ version: 1, models }, null, 2)}\n`, "utf8");
+    await writeFile(temp, content, { encoding: "utf8", flush: true });
     await rename(temp, target);
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined);
     throw error;
   }
+}
+
+async function saveUserModels(dataDir: string, models: readonly ModelDefinition[]): Promise<void> {
+  const target = path.join(dataDir, REGISTRY_FILE);
+  const content = `${JSON.stringify({ version: 1, models }, null, 2)}\n`;
+  // Backup first: if a crash damages either file part way, the other still holds a whole list.
+  await replaceFile(`${target}${BACKUP_SUFFIX}`, content);
+  await replaceFile(target, content);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -378,6 +378,28 @@ describe("UserModelService with a file", () => {
     expect(restarted.getModel(modelId)).toMatchObject({ status: "installed", localPath: join(paths.modelsDir, `${modelId}.gguf`) });
   });
 
+  it("keeps added models when the saved list is damaged, and a later add doesn't wipe them", async () => {
+    const { dir, paths, service } = await setup(16);
+    const first = await service.add({ path: await modelFile(dir, "first.gguf", chatModelHeader()) });
+    const second = await service.add({ path: await modelFile(dir, "second.gguf", chatModelHeader(), 4 * 1024 ** 2) });
+    // A crash part way through a save can leave the file cut short.
+    const registry = join(paths.dataDir, "user-models.json");
+    const saved = await readFile(registry, "utf8");
+    await writeFile(registry, saved.slice(0, Math.floor(saved.length / 2)));
+
+    resetCatalogOverlay();
+    expect(await UserModelService.loadIntoCatalog(paths.dataDir)).toBe(2);
+    const restarted = new ModelManager(paths, hardware(16));
+    await restarted.initialize();
+    for (const { modelId } of [first, second]) expect(restarted.getModel(modelId)?.status).toBe("installed");
+
+    const after = new UserModelService({ dataDir: paths.dataDir, modelsDir: paths.modelsDir, hardware: hardware(16), manager: restarted });
+    const third = await after.add({ path: await modelFile(dir, "third.gguf", chatModelHeader(), 5 * 1024 ** 2) });
+    expect((await loadUserModels(paths.dataDir)).map((model) => model.id).sort()).toEqual(
+      [first.modelId, second.modelId, third.modelId].sort(),
+    );
+  });
+
   it("falls back to a full copy where the disk can't clone, and leaves nothing behind when the copy fails", async () => {
     const { dir, paths, manager } = await setup(16);
     const source = await modelFile(dir, "tiny.gguf", chatModelHeader());
