@@ -74,6 +74,19 @@ Each release publishes a `SHA256SUMS.txt` manifest covering its desktop and Andr
 
 Packaged desktop builds schedule a quiet update check about 15 seconds after the window opens, if the updater is idle. You can also use Check for Updates in the app menu or in Settings > This computer. Checking does not download or install an update. Start the download yourself, then choose to install and restart; when in-app updating is unavailable, Cloudless points you to GitHub Releases.
 
+### Where your data lives, and how to remove it
+
+On Mac, Windows, and Linux, Cloudless keeps your chats, memory, downloaded models, pictures, and its engine in one folder named `.cloudless` in your home folder:
+
+- **macOS and Linux:** `~/.cloudless`
+- **Windows:** `%USERPROFILE%\.cloudless`
+
+Models take most of the space. On an Apple silicon Mac the recommended set alone is about 6 to 32 GiB, depending on memory. To free space while you keep using Cloudless, remove models in **Settings > Storage**. To see the files, choose **Open folder** next to **Models folder** in **Settings > This computer**.
+
+Uninstalling Cloudless does not delete this folder. To remove everything, quit Cloudless, delete the app, then delete the `.cloudless` folder. Window size and a few display settings sit in a small separate folder: `~/Library/Application Support/Cloudless` on macOS, `%APPDATA%\Cloudless` on Windows, and `~/.config/Cloudless` on Linux.
+
+On Android, chats and models stay inside the app's private storage, and uninstalling the app removes them.
+
 ## Development
 
 Requires Node.js 22.16+ (CI uses 24) and `pnpm` for Desktop/Web, Xcode 16+ for iOS (`apps/ios`), and JDK 17 + Android SDK for Android (`apps/android`).
