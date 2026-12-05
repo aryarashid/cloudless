@@ -393,27 +393,27 @@
             <h2 id="models-title">Three models, picked for your computer</h2>
           </div>
           <div class="split-body">
-            <p class="lead">Cloudless checks your computer and recommends up to three models for Fast, Balanced, and Smart. The current release, v2.5.0, picks from 27 models; the catalog on main has 34. Each model downloads when it is needed.</p>
+            <p class="lead">Cloudless checks your computer and recommends up to three models for Fast, Balanced, and Smart. As of v2.6.1 it ranks all 34 models in the catalog for your memory, GPU memory, and free disk space. Each model downloads when it is needed.</p>
             <p>On a fresh setup, it prepares the engine, downloads the first recommended model, and warms it up before opening chat. Other recommended models can download in the background.</p>
           </div>
         </div>
 
         <!-- A horizon with one stop per row of the table below. Choosing a stop raises the sun over it and lights
              that row. Shown only with scripts on, since app.js does the lighting. The stops sit at their share of
-             45 GB on wide screens and evenly on narrow ones. -->
+             48 GB on wide screens and evenly on narrow ones. -->
         <fieldset class="pick" data-pick>
           <legend class="sr-only">Memory</legend>
           <div class="pick-track">
             <span class="pick-sky" aria-hidden="true"><span class="pick-sun"></span></span>
-            <label class="pick-stop" style="--at: 0.1778; --even: 0.25"><input type="radio" name="memory" value="0"><span class="pick-name">8 GB</span></label>
-            <label class="pick-stop" style="--at: 0.3111; --even: 0.5"><input type="radio" name="memory" value="1"><span class="pick-name">14 GB</span></label>
-            <label class="pick-stop" style="--at: 0.5333; --even: 0.75"><input type="radio" name="memory" value="2"><span class="pick-name">24 GB</span></label>
-            <label class="pick-stop" style="--at: 1; --even: 1"><input type="radio" name="memory" value="3"><span class="pick-name">45 GB</span></label>
+            <label class="pick-stop" style="--at: 0.1667; --even: 0.25"><input type="radio" name="memory" value="0"><span class="pick-name">8 GB</span></label>
+            <label class="pick-stop" style="--at: 0.3333; --even: 0.5"><input type="radio" name="memory" value="1"><span class="pick-name">16 GB</span></label>
+            <label class="pick-stop" style="--at: 0.5; --even: 0.75"><input type="radio" name="memory" value="2"><span class="pick-name">24 GB</span></label>
+            <label class="pick-stop" style="--at: 1; --even: 1"><input type="radio" name="memory" value="3"><span class="pick-name">48 GB</span></label>
           </div>
         </fieldset>
 
         <table class="tiers">
-          <caption class="sr-only">The three models set up for each amount of memory, with each download size</caption>
+          <caption class="sr-only">The three models v2.6.1 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with each download size</caption>
           <thead>
             <tr>
               <th scope="col" class="tiers-mem">Memory</th>
@@ -425,44 +425,44 @@
           </thead>
           <tbody>
             <tr>
-              <th scope="row"><span class="mem">8 GB</span> <span class="mem-up">and up</span></th>
+              <th scope="row"><span class="mem">8 GB</span></th>
               <td data-label="Fast"><span class="model">Qwen 3.5 Mini</span> <span class="size">0.50 GiB</span></td>
-              <td data-label="Balanced"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
+              <td data-label="Balanced"><span class="model">Gemma 4 Light</span> <span class="size">2.89 GiB</span></td>
               <td data-label="Smart"><span class="model">Qwen 3.5 Everyday</span> <span class="size">2.55 GiB</span></td>
-              <td class="total" data-label="Download"><span class="total-num">4.24 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 15.25%"><i style="--part: 0.50"></i><i style="--part: 1.19"></i><i style="--part: 2.55"></i></span></span></td>
+              <td class="total" data-label="Download"><span class="total-num">5.94 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 18.31%"><i style="--part: 0.50"></i><i style="--part: 2.89"></i><i style="--part: 2.55"></i></span></span></td>
             </tr>
             <tr>
-              <th scope="row"><span class="mem">14 GB</span> <span class="mem-up">and up</span></th>
+              <th scope="row"><span class="mem">16 GB</span></th>
               <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
               <td data-label="Balanced"><span class="model">Gemma 4 Everyday</span> <span class="size">4.64 GiB</span></td>
               <td data-label="Smart"><span class="model">Qwen 3.5 Plus</span> <span class="size">5.29 GiB</span></td>
-              <td class="total" data-label="Download"><span class="total-num">11.12 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 40%"><i style="--part: 1.19"></i><i style="--part: 4.64"></i><i style="--part: 5.29"></i></span></span></td>
+              <td class="total" data-label="Download"><span class="total-num">11.12 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 34.27%"><i style="--part: 1.19"></i><i style="--part: 4.64"></i><i style="--part: 5.29"></i></span></span></td>
             </tr>
             <tr>
-              <th scope="row"><span class="mem">24 GB</span> <span class="mem-up">and up</span></th>
+              <th scope="row"><span class="mem">24 GB</span></th>
               <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
-              <td data-label="Balanced"><span class="model">OpenAI <span class="nowrap">gpt-oss</span> 20B</span> <span class="size">10.83 GiB</span></td>
-              <td data-label="Smart"><span class="model">Gemma 4 Fast Pro</span> <span class="size">15.78 GiB</span></td>
-              <td class="total" data-label="Download"><span class="total-num">27.80 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 100%"><i style="--part: 1.19"></i><i style="--part: 10.83"></i><i style="--part: 15.78"></i></span></span></td>
+              <td data-label="Balanced"><span class="model">Gemma 4 Everyday</span> <span class="size">4.64 GiB</span></td>
+              <td data-label="Smart"><span class="model">OpenAI <span class="nowrap">gpt-oss</span> 20B</span> <span class="size">10.83 GiB</span></td>
+              <td class="total" data-label="Download"><span class="total-num">16.65 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 51.31%"><i style="--part: 1.19"></i><i style="--part: 4.64"></i><i style="--part: 10.83"></i></span></span></td>
             </tr>
             <tr>
-              <th scope="row"><span class="mem">45 GB</span> <span class="mem-up">and up</span></th>
+              <th scope="row"><span class="mem">48 GB</span></th>
               <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
-              <td data-label="Balanced"><span class="model">OpenAI <span class="nowrap">gpt-oss</span> 20B</span> <span class="size">10.83 GiB</span></td>
+              <td data-label="Balanced"><span class="model">Gemma 4 Fast Pro</span> <span class="size">15.78 GiB</span></td>
               <td data-label="Smart"><span class="model">Inkling 2 Mini</span> <span class="size">15.47 GiB</span></td>
-              <td class="total" data-label="Download"><span class="total-num">27.49 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 98.88%"><i style="--part: 1.19"></i><i style="--part: 10.83"></i><i style="--part: 15.47"></i></span></span></td>
+              <td class="total" data-label="Download"><span class="total-num">32.45 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 100%"><i style="--part: 1.19"></i><i style="--part: 15.78"></i><i style="--part: 15.47"></i></span></span></td>
             </tr>
           </tbody>
         </table>
-        <p class="table-note">Default sets in v2.5.0. Sizes are in GiB. Totals leave out vision files and optional MLX copies. Builds from main rank models for each computer and can pick differently.</p>
+        <p class="table-note">What v2.6.1 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit. Other computers and less free space can get a different set. Sizes are in GiB. Totals leave out vision files and optional MLX copies.</p>
 
         <div class="split split--notes">
           <div class="split-head">
-            <p class="takeaway">Cloudless picks the largest set that fits your memory, your free disk space and your storage limit.</p>
+            <p class="takeaway">Cloudless picks the best-ranked set that fits your memory, your free disk space and your storage limit.</p>
           </div>
           <div class="split-body">
             <ul class="facts">
-              <li>Cloudless recommends up to three models based on memory, free disk space, and your storage limit. It tries a full set from your tier, then smaller tiers, and can recommend two models or one if a full set does not fit. With enough disk space, 4 GB of memory qualifies for one model and 6 GB for two. The two largest default sets can need around 80 GiB of initially free space under Automatic on a fresh setup; this is an example, not a fixed disk requirement.</li>
+              <li>Cloudless recommends up to three models based on memory, free disk space, and your storage limit. It picks the highest-ranked set that fits, then steps down to a smaller set, two models, or one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB; with less, Cloudless picks smaller models. With about 160 GiB free, 64 GB of memory gets Qwen 4 35B A3B as Smart.</li>
               <li>Every newly downloaded GGUF weight is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash; Apple MLX weights are pinned to immutable <span class="nowrap">40-character</span> commits.</li>
             </ul>
           </div>
@@ -473,7 +473,7 @@
             <summary><span>All 34 models in the catalog</span></summary>
             <div class="table-scroll">
               <table class="table table--catalog">
-                <caption class="sr-only">All 34 models in the catalog on main, with catalog minimum memory, model-file size, and photo support. Release v2.5.0 includes 27 of them.</caption>
+                <caption class="sr-only">All 34 models in the v2.6.1 catalog, with catalog minimum memory, model-file size, and photo support</caption>
                 <thead>
                   <tr>
                     <th scope="col">Model</th>
@@ -521,7 +521,7 @@
                 </tbody>
               </table>
             </div>
-            <p class="aside">This table shows the catalog on main. The current release, v2.5.0, includes 27 of these models. It does not include Microsoft <span class="nowrap">Phi-4</span> Mini, Ornith 1.0 9B, Xiaomi MiMo 2.6 9B, Recursive Flint 1.1, Qwen 4 35B A3B, Qwen 3 Coder Next 80B, or OpenAI <span class="nowrap">gpt-oss</span> 120B. Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. ‘Needs’ is Cloudless’s catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. In v2.5.0, the 45 GB set’s Balanced and Smart models are <span class="nowrap">text-only</span>; choose an installed vision-capable model in <span class="nowrap">Settings &gt; Models</span> for photos. Models have their own licenses.</p>
+            <p class="aside">This table shows the catalog in v2.6.1. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. ‘Needs’ is Cloudless’s catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
           </details>
           <details class="more">
             <summary><span>How models are picked and run</span></summary>
@@ -573,7 +573,7 @@
               </div>
               <div>
                 <dt>Attached files</dt>
-                <dd>Release v2.5.0 includes 14 models with vision support; the catalog on main has 17. You can attach up to five files per message. Images can be up to 2 MB each and 8 MB together after any resizing. PDF, Word, and Excel files can be up to 10 MB each; Cloudless extracts their text. Plain text and code files have a 250 KB limit.</dd>
+                <dd>17 of the 34 models in v2.6.1 read photos and screenshots. You can attach up to five files per message. Images can be up to 2 MB each and 8 MB together after any resizing. PDF, Word, and Excel files can be up to 10 MB each; Cloudless extracts their text. Plain text and code files have a 250 KB limit.</dd>
               </div>
               <div>
                 <dt>Local API</dt>
@@ -645,7 +645,7 @@
             <tr>
               <th scope="row">Model list check</th>
               <td data-label="Goes to"><span class="host">aryarashid.github.io</span></td>
-              <td data-label="When">Builds from main only, not v2.5.0: in the background when web access is on, or when you choose Check for new models</td>
+              <td data-label="When">In the background when web access is on, or when you choose Check for new models</td>
             </tr>
             <tr>
               <th scope="row">Update check</th>
@@ -665,7 +665,7 @@
             <tr>
               <th scope="row">Speech model or package</th>
               <td data-label="Goes to"><span class="host">huggingface.co</span>, or PyPI through uv</td>
-              <td data-label="When">First use of dictation</td>
+              <td data-label="When">First use of dictation, then in the background for a more accurate model when the computer has the memory and disk space for one</td>
             </tr>
             <tr>
               <th scope="row">MLX package and model copies</th>
@@ -721,13 +721,13 @@
                 <tr>
                   <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
                   <td class="req">macOS 13.3 or later, Apple Silicon</td>
-                  <td class="sign">Configured for signing and notarization</td>
+                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
                   <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <span class="arch">Intel</span></th>
                   <td class="req">macOS 13.3 or later, x86_64 (no image generation)</td>
-                  <td class="sign">Configured for signing and notarization</td>
+                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
                   <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg</span><span class="sr-only"> for macOS on Intel</span></a></td>
                 </tr>
                 <tr>
@@ -744,8 +744,8 @@
                 </tr>
                 <tr>
                   <th scope="row">Android <span class="arch">ARM64</span></th>
-                  <td class="req">Android 10 or later, 4 GB+ RAM, <span class="nowrap">.apk file.</span> You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
-                  <td class="sign">Configured for release signing</td>
+                  <td class="req">Android 10 or later, 4 GB+ RAM, <span class="nowrap">signed .apk.</span> You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
+                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg><span class="nowrap">Release-signed</span></td>
                   <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk</span><span class="sr-only"> for Android</span></a></td>
                 </tr>
                 <tr>
@@ -761,7 +761,7 @@
               <summary><span>Signing, notarization, first launch, and <span class="nowrap">SHA-256</span> verification</span></summary>
               <div class="verify-body">
                 <div class="verify-intro">
-                  <p>macOS release builds are configured for Apple Developer ID signing, notarization, and stapling so Gatekeeper can verify Cloudless.app and in-app update checks can run when signing is valid. Android APKs are configured to be signed with Cloudless's release upload key, and each GitHub Release includes a SHA256SUMS.txt manifest for the macOS, Windows, Linux, and Android installer packages.</p>
+                  <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a SHA256SUMS.txt manifest for the macOS, Windows, Linux, and Android installer packages.</p>
                   <p>Cloudless checks for updates by itself. It never downloads or installs one without a click.</p>
                 </div>
                 <div class="verify-steps">
@@ -805,7 +805,7 @@
           <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
           <li><a href="https://github.com/aryarashid/cloudless/releases">All releases</a></li>
           <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License</a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/blob/v2.5.0/THIRD_PARTY_NOTICES.md">Model licences</a></li>
+          <li><a href="https://github.com/aryarashid/cloudless/blob/v2.6.1/THIRD_PARTY_NOTICES.md">Model licences</a></li>
         </ul>
       </nav>
     </div>
