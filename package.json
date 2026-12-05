@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "description": "Cloudless — Private, dead-simple local AI desktop app built on open-source T3 Code",
+  "description": "Cloudless: private local AI desktop app built on open-source T3 Code",
   "license": "MIT",
   "scripts": {
     "dev": "node scripts/dev.mjs",

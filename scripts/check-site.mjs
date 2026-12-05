@@ -115,11 +115,58 @@ if (!cardUrl.startsWith(siteUrl)) {
   }
 }
 
-// README: local files exist, and every direct download link names the same release.
+/** Strips fenced code blocks (``` or ~~~) so headings and links inside examples are ignored. */
+function stripFencedCodeBlocks(markdown) {
+  const out = [];
+  let fence = null;
+  for (const line of markdown.split(/\r?\n/)) {
+    const open = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+    if (!fence) {
+      if (open) {
+        fence = { ch: open[1][0], len: open[1].length };
+        continue;
+      }
+      out.push(line);
+    } else if (new RegExp(`^\\s{0,3}${fence.ch}{${fence.len},}\\s*$`).test(line)) {
+      fence = null;
+    }
+  }
+  return out.join("\n");
+}
+
+/** GitHub-compatible heading slugs, including -1/-2 suffixes for duplicate headings. */
+function markdownHeadingSlugs(markdown) {
+  const slugs = new Set();
+  const seen = new Map();
+  for (const [, heading] of markdown.matchAll(/^#{1,6}\s+(.+)$/gm)) {
+    const base = heading
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s-]/gu, "")
+      .replace(/\s+/g, "-");
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    slugs.add(count === 0 ? base : `${base}-${count}`);
+  }
+  return slugs;
+}
+
+// README: local files and internal heading anchors exist, and every direct download link names the same release.
 const readme = read("README.md");
-for (const [, target] of readme.matchAll(/\]\(([^)\s]+)\)/g)) {
-  if (/^(https?:|mailto:|#)/.test(target)) continue;
+const readmeOutsideFences = stripFencedCodeBlocks(readme);
+const readmeHeadingSlugs = markdownHeadingSlugs(readmeOutsideFences);
+for (const [, target] of readmeOutsideFences.matchAll(/\]\(([^)\s]+)\)/g)) {
+  if (/^(https?:|mailto:)/.test(target)) continue;
+  if (target.startsWith("#")) {
+    if (!readmeHeadingSlugs.has(target.slice(1))) {
+      problems.push(`README.md: links to ${target}, which does not match any heading`);
+    }
+    continue;
+  }
   if (!existsSync(path.join(root, target.split("#")[0]))) problems.push(`README.md: links to ${target}, which does not exist`);
+}
+if (!readmeHeadingSlugs.has("troubleshooting")) {
+  problems.push("README.md: missing ## Troubleshooting section");
 }
 const releaseTags = new Set([...readme.matchAll(/releases\/download\/(v[\d.]+)\/Cloudless-([\d.]+)-/g)].map(([, tagName, version]) => {
   if (tagName !== `v${version}`) problems.push(`README.md: ${tagName} download link names a ${version} file`);
@@ -147,6 +194,9 @@ if (!jsonLdRaw) {
     if (typeof jsonLd.softwareRequirements !== "string" || !jsonLd.softwareRequirements.trim()) {
       problems.push("index.html: JSON-LD missing softwareRequirements");
     }
+    if (jsonLd.softwareHelp?.["@type"] !== "WebPage" || jsonLd.softwareHelp?.url !== "https://github.com/aryarashid/cloudless#troubleshooting") {
+      problems.push('index.html: JSON-LD softwareHelp must be a WebPage pointing to https://github.com/aryarashid/cloudless#troubleshooting');
+    }
     if ("aggregateRating" in jsonLd || "review" in jsonLd) {
       problems.push("index.html: JSON-LD must not include unverified aggregateRating or review fields");
     }
@@ -156,9 +206,18 @@ if (!jsonLdRaw) {
   }
 }
 
-// Landmarks, skip link, and reduced-motion scroll guardrails on the home page.
+// Landmarks, skip link, keyboard-scrollable table region, and reduced-motion scroll guardrails on the home page.
 if (!/<a[^>]*class="skip"[^>]*href="#main"/.test(index) || !/<main[^>]*id="main"[^>]*tabindex="-1"/.test(index)) {
   problems.push("index.html: skip link must target <main id=\"main\" tabindex=\"-1\">");
+}
+const scrollRegionTag = index.match(/<div\b[^>]*\sclass="(?:[^"]*\s)?table-scroll(?:\s[^"]*)?"[^>]*>/)?.[0] ?? "";
+if (
+  !scrollRegionTag ||
+  !/\s+tabindex="0"(?=[\s>])/.test(scrollRegionTag) ||
+  !/\s+role="region"(?=[\s>])/.test(scrollRegionTag) ||
+  !/\s+aria-label="[^"]+"(?=[\s>])/.test(scrollRegionTag)
+) {
+  problems.push('index.html: .table-scroll must include tabindex="0", role="region", and aria-label for keyboard scrolling');
 }
 const navLabels = [...index.matchAll(/<nav\b[^>]*aria-label="([^"]+)"/g)].map((match) => match[1]);
 if (navLabels.length !== new Set(navLabels).size) {
@@ -205,14 +264,23 @@ for (const [file, text] of [["README.md", readme], ["apps/site/index.html", inde
   for (const claim of androidClaims) if (claim !== androidVersion) problems.push(`${file}: says Android ${claim} or later, but the build needs Android ${androidVersion}`);
 }
 
-// The data folder the README and the site name must be the one the server really uses.
+// The data folder and preferred desktop server port the README and the site name must match the codebase.
 const dataFolder = read("apps/server/src/paths.ts").match(/os\.homedir\(\),\s*"([^"]+)"\)\)/)?.[1];
 if (!dataFolder) problems.push("apps/server/src/paths.ts: no default data folder found");
 for (const [file, text, wanted] of [
-  ["README.md", readme, [`~/${dataFolder}`, `%USERPROFILE%\\${dataFolder}`]],
+  ["README.md", readme, [`~/${dataFolder}`, `%USERPROFILE%\\${dataFolder}`, "CLOUDLESS_DATA_DIR"]],
   ["apps/site/index.html", index, [`<code>${dataFolder}</code> in your home folder`]],
 ]) {
   for (const phrase of wanted) if (!text.includes(phrase)) problems.push(`${file}: does not say ${phrase}, where Cloudless keeps its data`);
+}
+const preferredPort = read("apps/desktop/src/serverPort.ts").match(/preferredServerPort\s*=\s*(\d+)/)?.[1];
+if (!preferredPort) {
+  problems.push("apps/desktop/src/serverPort.ts: no preferredServerPort found");
+} else {
+  const localApiUrl = `http://127.0.0.1:${preferredPort}/v1`;
+  for (const [file, text] of [["README.md", readme], ["apps/site/index.html", index]]) {
+    if (!text.includes(localApiUrl)) problems.push(`${file}: does not document preferred Local API URL ${localApiUrl}`);
+  }
 }
 
 if (problems.length) {

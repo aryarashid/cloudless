@@ -113,6 +113,10 @@ describe("public site metadata", () => {
     expect(jsonLd.downloadUrl).toMatch(/^https:\/\/github\.com\/aryarashid\/cloudless\/releases\b/);
     expect(jsonLd.screenshot).toBe(meta(html, "og:image"));
     expect(jsonLd.releaseNotes).toBe("https://github.com/aryarashid/cloudless/releases/latest");
+    expect(jsonLd.softwareHelp).toEqual({
+      "@type": "WebPage",
+      url: "https://github.com/aryarashid/cloudless#troubleshooting",
+    });
     expect(jsonLd.sameAs).toBe("https://github.com/aryarashid/cloudless");
     expect(typeof jsonLd.softwareRequirements).toBe("string");
     expect(jsonLd.softwareRequirements).toContain("macOS 13.3");
@@ -163,6 +167,57 @@ describe("public site metadata", () => {
       expect(link).toContain('aria-hidden="true"');
       expect(link).not.toContain('role="img"');
     }
+
+    const scrollRegion = html.match(/<div\b[^>]*\sclass="(?:[^"]*\s)?table-scroll(?:\s[^"]*)?"[^>]*>/)?.[0] ?? "";
+    expect(scrollRegion).toMatch(/\s+tabindex="0"(?=[\s>])/);
+    expect(scrollRegion).toMatch(/\s+role="region"(?=[\s>])/);
+    expect(scrollRegion).toMatch(/\s+aria-label="[^"]+"(?=[\s>])/);
+  });
+
+  it("keeps README troubleshooting, internal anchors, and Local API port aligned with the codebase", () => {
+    const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+    const portSource = readFileSync(path.join(repoRoot, "apps/desktop/src/serverPort.ts"), "utf8");
+    const preferredPort = portSource.match(/preferredServerPort\s*=\s*(\d+)/)?.[1];
+    expect(preferredPort).toBeTruthy();
+
+    const outsideFences: string[] = [];
+    let fence: { ch: string; len: number } | null = null;
+    for (const line of readme.split(/\r?\n/)) {
+      const open = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+      if (!fence) {
+        if (open) {
+          fence = { ch: open[1]![0]!, len: open[1]!.length };
+          continue;
+        }
+        outsideFences.push(line);
+      } else if (new RegExp(`^\\s{0,3}${fence.ch}{${fence.len},}\\s*$`).test(line)) {
+        fence = null;
+      }
+    }
+    const prose = outsideFences.join("\n");
+
+    const headingSlugs = new Set<string>();
+    const seen = new Map<string, number>();
+    for (const [, heading] of prose.matchAll(/^#{1,6}\s+(.+)$/gm)) {
+      const base = heading!
+        .trim()
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}\s-]/gu, "")
+        .replace(/\s+/g, "-");
+      const count = seen.get(base) ?? 0;
+      seen.set(base, count + 1);
+      headingSlugs.add(count === 0 ? base : `${base}-${count}`);
+    }
+    expect(headingSlugs.has("troubleshooting")).toBe(true);
+    for (const [, anchor] of prose.matchAll(/\]\(#([^)\s]+)\)/g)) {
+      expect(headingSlugs.has(anchor!), `README anchor #${anchor}`).toBe(true);
+    }
+
+    const localApiUrl = `http://127.0.0.1:${preferredPort}/v1`;
+    expect(readme).toContain(localApiUrl);
+    expect(readme).toContain("CLOUDLESS_DATA_DIR");
+    expect(readme).toContain("llama-server.log");
+    expect(html).toContain(localApiUrl);
   });
 
   it("gates scroll-driven progress animations on prefers-reduced-motion", () => {
