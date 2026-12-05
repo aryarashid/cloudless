@@ -757,6 +757,24 @@ function sameSurface(a: SurfaceState | null, b: SurfaceState): boolean {
   return a.groups.every((group) => b.groups.includes(group));
 }
 
+/** True when `markdown` contains at least one closed fenced block (matching `parseFences` in the web app). */
+function hasClosedFencedBlock(markdown: string): boolean {
+  let openMarker: string | null = null;
+  for (const rawLine of markdown.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (openMarker) {
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      if (closing && closing[0] === openMarker[0] && closing.length >= openMarker.length) return true;
+      continue;
+    }
+    const match = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\n]*)$/.exec(line);
+    if (match?.[1] && !(match[1].startsWith("`") && match[2]?.includes("`"))) {
+      openMarker = match[1];
+    }
+  }
+  return false;
+}
+
 export function createApiServer({
   db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, catalogSync, apiToken, browserPreview, deviceBridge,
   speechRuntime, runtimeScheduler, foundWorkflows, connections: connectionStore, connectionManager, userModels,
@@ -2533,7 +2551,7 @@ export function createApiServer({
           // step, not the finished reply. Keep the round's prose when it already contains a complete
           // fenced code/HTML artifact (for example alongside verify_html, browser_open, or remember)
           // so Workbench artifacts are never dropped.
-          const keepRoundContent = /^```[^\n]*\n[\s\S]*?\n```(?:\s|$)/m.test(roundResult.content);
+          const keepRoundContent = hasClosedFencedBlock(roundResult.content);
           if (!keepRoundContent) resetRoundContent();
 
           rawLoopMessages = [

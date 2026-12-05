@@ -3031,27 +3031,32 @@ describe("untrusted-input gates", () => {
       await h2.close();
     }
 
-    // 3) Completed fenced HTML artifacts emitted alongside validation or metadata tools (verify_html, remember) are preserved.
-    const h3 = await startHarness(async (_opts, onChunk, n) => {
-      if (n === 1) {
-        const html = "```html index.html\n<!doctype html><html><head><title>Hi</title></head><body>Hi</body></html>\n```";
-        onChunk({ type: "content", delta: html });
-        return result(html, {
-          toolCalls: [{ id: "v1", name: "verify_html", arguments: JSON.stringify({ html: "<!doctype html><html><head><title>Hi</title></head><body>Hi</body></html>" }) }],
-        });
+    // 3) Completed fenced HTML artifacts emitted alongside validation or metadata tools (verify_html, remember) are preserved,
+    // including tilde and indented fences supported by the web artifact parser.
+    for (const html of [
+      "```html index.html\n<!doctype html><html><head><title>Hi</title></head><body>Hi</body></html>\n```",
+      "  ~~~html index.html\n<!doctype html><html><head><title>Hi</title></head><body>Hi</body></html>\n  ~~~",
+    ]) {
+      const h3 = await startHarness(async (_opts, onChunk, n) => {
+        if (n === 1) {
+          onChunk({ type: "content", delta: html });
+          return result(html, {
+            toolCalls: [{ id: "v1", name: "verify_html", arguments: JSON.stringify({ html: "<!doctype html><html><head><title>Hi</title></head><body>Hi</body></html>" }) }],
+          });
+        }
+        onChunk({ type: "content", delta: "The page passed validation." });
+        return result("The page passed validation.");
+      });
+      try {
+        const id = await h3.conversation();
+        const events = await readEvents(await h3.post(`/api/conversations/${id}/messages`, { content: "make an html page and check it" }));
+        expect(events.some((e) => e.type === "content_reset")).toBe(false);
+        const done = events.find((e) => e.type === "done") as { message: { content: string } };
+        expect(done.message.content).toContain("index.html");
+        expect(done.message.content).toContain("The page passed validation.");
+      } finally {
+        await h3.close();
       }
-      onChunk({ type: "content", delta: "The page passed validation." });
-      return result("The page passed validation.");
-    });
-    try {
-      const id = await h3.conversation();
-      const events = await readEvents(await h3.post(`/api/conversations/${id}/messages`, { content: "make an html page and check it" }));
-      expect(events.some((e) => e.type === "content_reset")).toBe(false);
-      const done = events.find((e) => e.type === "done") as { message: { content: string } };
-      expect(done.message.content).toContain("```html index.html");
-      expect(done.message.content).toContain("The page passed validation.");
-    } finally {
-      await h3.close();
     }
   });
 });
