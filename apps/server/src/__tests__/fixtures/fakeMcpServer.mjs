@@ -20,7 +20,7 @@
 //                          refuses with them, and `tell_settings` carries them in its description
 //   --pid-file PATH        writes its process id there
 //   --log-file PATH        appends one line of JSON for each message it reads
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -128,6 +128,9 @@ async function callTool(id, params) {
     case "big": return words("x".repeat(Number(input.size) || 100000));
     case "hang": return undefined;
     case "crash": return process.exit(1);
+    // Not listed, so the paging tests keep their counts. A broken server: its output is gone, but
+    // it stays up for as long as its input is open.
+    case "close_output": return closeSync(1);
     case "long_line":
       process.stdout.write(`${"y".repeat(Number(input.size) || 5000000)}\n`);
       return words("after the long line");
