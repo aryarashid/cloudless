@@ -11,6 +11,7 @@ import type {
   ModelLicense,
   ModelRole,
 } from "@cloudless/shared";
+import type { IStorageManager } from "../engineTypes.js";
 import { effectiveContextLength, getFreeDiskBytes } from "../hardware/profiler.js";
 import { getUserModels, isUserModelId, setUserModels, USER_MODEL_ID_PREFIX } from "./catalog.js";
 import { fileByteSource, GgufError, httpByteSource, quantizationLabel, readGgufMetadata, type GgufMetadata } from "./gguf.js";
@@ -587,6 +588,7 @@ export class UserModelService {
       modelsDir: string;
       hardware: HardwareProfile;
       manager: UserModelManagerHooks;
+      storageManager?: Pick<IStorageManager, "ensureSpaceForDownload"> & { releaseDownloadBytes(id: string): void };
       fetchImpl?: typeof fetch;
       /** For tests: stands in for fs.copyFile. */
       copyFileImpl?: (source: string, target: string, mode?: number) => Promise<void>;
@@ -645,8 +647,25 @@ export class UserModelService {
     this.busy.add(definition.id);
     try {
       if (definition.source === "user-file") {
-        await this.copyIntoModels(prepared.sourcePath!, definition);
-        await this.register(definition);
+        const sourcePath = prepared.sourcePath!;
+        const storage = this.options.storageManager;
+        const reservationId = `import:${randomUUID()}`;
+        try {
+          // A file already at its final path is already counted in storage usage.
+          if (storage && path.resolve(sourcePath) !== path.resolve(this.options.modelsDir, definition.hfFile)) {
+            const space = await storage.ensureSpaceForDownload(definition.sizeBytes, { reservationId, budgetOnly: true });
+            if (!space.ok) {
+              throw new CustomModelError(
+                space.message?.replace(/^This download/, "This import") ?? "Not enough space to import this model. Raise your storage limit or remove a model in Settings > Storage.",
+                507,
+              );
+            }
+          }
+          await this.copyIntoModels(sourcePath, definition);
+          await this.register(definition);
+        } finally {
+          storage?.releaseDownloadBytes(reservationId);
+        }
       } else {
         await this.register(definition);
         await this.options.manager.startDownload(definition.id);

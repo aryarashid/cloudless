@@ -192,6 +192,61 @@ async function setup(totalMemoryGB = 16) {
   return { dir, paths, manager, service };
 }
 
+describe("Local import storage admission", () => {
+  async function fixture(budgetMiB: number, copyFileImpl: typeof copyFile) {
+    const { paths, manager } = await setup();
+    const sourceDir = await tempDir("cloudless-import-source-");
+    const storageManager = new StorageManager(paths, hardware(16), {
+      modelManager: manager,
+      getSettings: () => ({ budgetGB: budgetMiB / 1024, autoCleanupEnabled: false }),
+    });
+    const service = new UserModelService({
+      ...paths, hardware: hardware(16), manager, storageManager, copyFileImpl,
+    });
+    const first = await modelFile(sourceDir, "first.gguf", chatModelHeader());
+    const second = await modelFile(sourceDir, "second.gguf", chatModelHeader(), 4 * 1024 ** 2);
+    return { service, first, second };
+  }
+
+  it("rejects an over-budget import before copying", async () => {
+    const copy = vi.fn(copyFile);
+    const { service, first } = await fixture(2, copy);
+    await expect(service.add({ path: first })).rejects.toMatchObject({ status: 507, message: expect.stringContaining("storage limit") });
+    expect(copy).not.toHaveBeenCalled();
+  });
+
+  it("counts a concurrent import reservation before the copy writes any bytes", async () => {
+    let markStarted!: () => void;
+    let resume!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const paused = new Promise<void>((resolve) => { resume = resolve; });
+    const { service, first, second } = await fixture(6, async (from, to) => {
+      markStarted();
+      await paused;
+      await copyFile(from, to);
+    });
+    const pending = service.add({ path: first });
+    try {
+      await Promise.race([started, pending]);
+      await expect(service.add({ path: second })).rejects.toMatchObject({ status: 507 });
+    } finally {
+      resume();
+      await pending;
+    }
+  });
+
+  it("releases the reservation after a copy failure", async () => {
+    let fail = true;
+    const { service, first, second } = await fixture(6, async (from, to) => {
+      if (fail) throw new Error("copy failed");
+      await copyFile(from, to);
+    });
+    await expect(service.add({ path: first })).rejects.toThrow(/couldn't copy/);
+    fail = false;
+    await expect(service.add({ path: second })).resolves.toMatchObject({ modelId: expect.any(String) });
+  });
+});
+
 describe("UserModelService with a file", () => {
   it("copies the file in, installs it with a fitted context, and remembers it", async () => {
     const { dir, paths, manager, service } = await setup(16);

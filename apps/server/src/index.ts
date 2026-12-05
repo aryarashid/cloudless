@@ -90,6 +90,7 @@ async function main(): Promise<void> {
     modelsDir: paths.modelsDir,
     hardware,
     manager: modelManager,
+    storageManager,
     isNetworkAllowed: () => db.getSettings().webAccessEnabled !== false,
   });
   syncCatalogModels = () => {
