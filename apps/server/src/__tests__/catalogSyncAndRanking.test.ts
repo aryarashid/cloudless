@@ -880,6 +880,75 @@ describe("dynamic catalog validation and sync", () => {
     }
   });
 
+  it("resumes a vision projector download that ends early instead of throwing its bytes away", async () => {
+    const dir = await makeTempDir("cloudless-mmproj-resume-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    await mkdir(paths.modelsDir, { recursive: true });
+    const hw = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+
+    const mmprojBytes = Buffer.concat([Buffer.from("GGUF", "ascii"), Buffer.alloc(4092, 0x44)]);
+    const { createHash } = await import("node:crypto");
+    const mmprojSha = createHash("sha256").update(mmprojBytes).digest("hex");
+    const rev = "cccccccccccccccccccccccccccccccccccccccc";
+    const model = makeFakeModel("vision-resume", {
+      hfRepo: "ggml-org/VisionResume-GGUF",
+      hfRevision: rev,
+      hfFile: "VisionResume-Q4_K_M.gguf",
+      downloadUrl: `https://huggingface.co/ggml-org/VisionResume-GGUF/resolve/${rev}/VisionResume-Q4_K_M.gguf`,
+      sizeBytes: 1024,
+      mmproj: {
+        hfFile: "mmproj-VisionResume.gguf",
+        downloadUrl: `https://huggingface.co/ggml-org/VisionResume-GGUF/resolve/${rev}/mmproj-VisionResume.gguf`,
+        sizeBytes: mmprojBytes.length,
+        sha256: mmprojSha,
+      },
+    });
+    await writeFile(path.join(paths.modelsDir, model.hfFile), Buffer.concat([Buffer.from("GGUF", "ascii"), Buffer.alloc(1020)]));
+    applyCatalogOverlay([model]);
+
+    const manager = new ModelManager(paths, hw);
+    manager.maxRetryBackoffMs = 0;
+    await manager.initialize();
+
+    // Like a connection that drops, or a server that caps each reply: the first answer
+    // ends cleanly after the first chunk, and the rest arrives on a ranged request.
+    const chunk = 1000;
+    const ranges: Array<string | null> = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      const range = new Headers(init?.headers).get("range");
+      ranges.push(range);
+      const start = range ? Number(/bytes=(\d+)-/.exec(range)![1]) : 0;
+      const end = Math.min(start + chunk, mmprojBytes.length);
+      return new Response(new Uint8Array(mmprojBytes.subarray(start, end)), {
+        status: range ? 206 : 200,
+        headers: {
+          "Content-Length": String(end - start),
+          ...(range ? { "Content-Range": `bytes ${start}-${end - 1}/${mmprojBytes.length}` } : {}),
+        },
+      });
+    });
+
+    try {
+      const localPath = await manager.ensureMmproj(model.id);
+      expect(localPath).toBe(manager.getMmprojPath(model.id));
+      expect(await readFile(localPath!)).toEqual(mmprojBytes);
+      expect(manager.getModel(model.id)?.visionReady).toBe(true);
+      // Every retry picked up from the last byte on disk; nothing was fetched twice.
+      expect(ranges).toEqual([null, "bytes=1000-", "bytes=2000-", "bytes=3000-", "bytes=4000-"]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("preserves installed bundled artifacts when a trusted overlay increases sizeBytes under the same filename", async () => {
     const dir = await makeTempDir("cloudless-same-name-resize-");
     const paths = {
