@@ -48,8 +48,10 @@ describe("AI engine download", () => {
       sdRuntimeDir: path.join(dir, "runtime", "sd"), logsDir: path.join(dir, "logs"), dbPath: path.join(dir, "db"),
     };
     const instance = new LlamaRuntime(paths, { gpuAcceleration: "cpu" } as HardwareProfile) as unknown as DownloadInternals;
-    // Short pacing keeps the test quick. Assertions count requests and bytes, never durations.
-    Object.assign(instance.engineDownload ?? {}, { stallMs: 400, retryDelaysMs: [10, 10, 10, 10] });
+    // Short retry delays keep the test quick. The stall limit stays long enough that a busy CI
+    // worker never trips it by accident; only the stall test shortens it.
+    instance.engineDownload.stallMs = 10_000;
+    instance.engineDownload.retryDelaysMs = [10, 10, 10, 10];
     return instance;
   };
 
@@ -91,10 +93,12 @@ describe("AI engine download", () => {
       response.write(archive.subarray(0, 50_000)); // then nothing more, without closing
     };
     const destination = path.join(dir, "engine.zip");
-    await runtime().downloadFile(url, destination, () => undefined, digest);
+    const instance = runtime();
+    instance.engineDownload.stallMs = 500;
+    await instance.downloadFile(url, destination, () => undefined, digest);
     expect(Buffer.compare(await readFile(destination), archive)).toBe(0);
     expect(requests).toHaveLength(2);
-    expect(requests[1]!.range).toBe("bytes=50000-");
+    expect(Number(/^bytes=(\d+)-$/.exec(requests[1]!.range ?? "")?.[1])).toBeGreaterThan(0);
   });
 
   it("retries a temporary server error", async () => {

@@ -1071,19 +1071,20 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     // A drop or stall resumes from the bytes already on disk instead of failing the build.
     const { retryDelaysMs } = this.engineDownload;
     let failuresWithoutProgress = 0;
-    let receivedAny = false;
+    // The most bytes ever on disk in this call. Only a new high-water mark resets the budget, so a
+    // server that ignores Range and drops at varying points cannot keep the loop going forever.
+    let mostBytes = 0;
     let total = 0;
     for (;;) {
-      const before = await sizeOnDisk(destination);
       try {
         total = await this.downloadFileAttempt(url, destination, onProgress, total);
         break;
       } catch (error) {
         const after = await sizeOnDisk(destination);
-        failuresWithoutProgress = after > before ? 0 : failuresWithoutProgress + 1;
-        receivedAny ||= after > 0;
+        failuresWithoutProgress = after > mostBytes ? 0 : failuresWithoutProgress + 1;
+        mostBytes = Math.max(mostBytes, after);
         // Before the first byte, allow one quick retry only, so being offline is not a long wait.
-        const budget = receivedAny ? retryDelaysMs.length : Math.min(1, retryDelaysMs.length);
+        const budget = mostBytes > 0 ? retryDelaysMs.length : Math.min(1, retryDelaysMs.length);
         if (!isRetryableEngineDownloadError(error) || failuresWithoutProgress > budget) {
           await rm(destination, { force: true }).catch(() => undefined);
           throw error;
