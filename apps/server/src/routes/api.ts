@@ -2362,6 +2362,7 @@ export function createApiServer({
           return projectInstructionsLoaded
             || savedMessages.some((message) => Boolean(message.attachments?.length))
             || taint.untrustedContext
+            || taint.pastChatsAccessed
             || taint.connectionOutput
             || Boolean(db.getConversation(id)?.foundWorkflowUsed);
         },

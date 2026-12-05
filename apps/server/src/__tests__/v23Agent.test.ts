@@ -1477,6 +1477,17 @@ describe("local computer access without a linked folder", () => {
     });
     expect(approvals).toEqual([{ toolName: "local_read_file", detail: file }]);
     expect(events.find((event) => event.type === "tool_result")).toMatchObject({ ok: false });
+
+    // Past-chat access also gates subsequent local reads behind explicit approval.
+    const pastChat = db.createConversation(modelId);
+    db.markConversationTaint(pastChat.id, { pastChatsAccessed: true });
+    const pastApprovals: string[] = [];
+    await streamChat(await send(pastChat.id, `Read ${file}`), async (event) => {
+      if (event.type !== "approval_required") return;
+      pastApprovals.push(event.approval.toolName);
+      await json(`/api/conversations/${pastChat.id}/approvals/${event.approval.id}`, "POST", { decision: "deny" });
+    });
+    expect(pastApprovals).toEqual(["local_read_file"]);
   });
 
   it("never offers local computer tools to unprivileged sessions without a desktop token", async () => {

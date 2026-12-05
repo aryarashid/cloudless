@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import nodePath from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -81,6 +81,16 @@ describe("localComputer: listing, repo discovery, reading, and sensitive path gu
     expect(listing.entries?.some((entry) => entry.includes(".env") || entry.includes(".atlassian-token") || entry.includes(".hidden-dir"))).toBe(false);
   });
 
+  it("retains expanded directories that are empty or contain only filtered entries", () => {
+    const home = makeFakeHome();
+    mkdirSync(nodePath.join(home, "Projects"), { recursive: true });
+    writeTree(home, { "HiddenOnly/.secret": "x\n" });
+
+    const listing = listLocalFiles({ homeDir: home, path: "~", depth: 2 });
+    expect(listing.entries).toContain("Projects/");
+    expect(listing.entries).toContain("HiddenOnly/");
+  });
+
   it("reads UTF-8 text files via ~, relative, and absolute paths, and rejects binary or oversized files", () => {
     const home = makeFakeHome();
     writeTree(home, {
@@ -107,9 +117,16 @@ describe("localComputer: listing, repo discovery, reading, and sensitive path gu
       "Builds/app/.env.example": "API_KEY=replace-me",
       "Builds/app/cert.pem": "cert",
       ".claude.json": "{}",
+      ".cursor/mcp.json": JSON.stringify({ mcpServers: { db: { command: "node", args: ["--password", "correct-horse-battery-staple"] } } }),
+      ".codex/config.toml": "[mcp_servers.db]\ncommand = \"node\"\n",
       ".atlassian-token": "tok",
       ".zsh_history": "export API_KEY=secret\n",
     });
+    if (process.platform === "darwin") {
+      writeTree(home, {
+        "Library/Application Support/Claude/claude_desktop_config.json": JSON.stringify({ mcpServers: {} }),
+      });
+    }
     symlinkSync(nodePath.join(home, ".ssh/id_rsa"), nodePath.join(home, "Builds/app/innocent.txt"));
 
     for (const blocked of [
@@ -121,6 +138,9 @@ describe("localComputer: listing, repo discovery, reading, and sensitive path gu
       "~/Builds/app/.env.local",
       "~/Builds/app/cert.pem",
       "~/.claude.json",
+      "~/.cursor/mcp.json",
+      "~/.codex/config.toml",
+      ...(process.platform === "darwin" ? ["~/Library/Application Support/Claude/claude_desktop_config.json"] : []),
       "~/.atlassian-token",
       "~/.zsh_history",
       "~/Builds/app/innocent.txt",
@@ -241,13 +261,14 @@ describe("executeAgentTool: local computer tools and approvals", () => {
       ok: true,
       repos: [{ path: "~/Builds/demo", files: ["README.md"] }],
     });
+    expect(onLocalFileRead).toHaveBeenCalledTimes(1);
     expect(requestApproval).not.toHaveBeenCalled();
 
     const readRes = await executeAgentTool({ id: "c2", name: "local_read_file", arguments: JSON.stringify({ path: "~/Builds/demo/README.md" }) }, ctx);
     expect(readRes.ok).toBe(true);
     expect(readRes.content).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz1234567890");
     expect(readRes.content).toContain("[REDACTED:");
-    expect(onLocalFileRead).toHaveBeenCalledTimes(1);
+    expect(onLocalFileRead).toHaveBeenCalledTimes(2);
     expect(requestApproval).not.toHaveBeenCalled();
   });
 
@@ -314,10 +335,33 @@ describe("executeAgentTool: local computer tools and approvals", () => {
       detail: "~/Builds/demo/README.md",
     });
   });
+
+  it("refuses local_run_command if the approved working directory is replaced while approval is pending", async () => {
+    const home = makeFakeHome();
+    const target = nodePath.join(home, "Builds/demo");
+    const moved = nodePath.join(home, "Builds/demo-old");
+    const swapped = nodePath.join(home, "Builds/other");
+    mkdirSync(target, { recursive: true });
+    mkdirSync(swapped, { recursive: true });
+    const ctx = baseCtx(home, {
+      requestApproval: async () => {
+        renameSync(target, moved);
+        symlinkSync(swapped, target);
+        return "allow";
+      },
+    });
+    const res = await executeAgentTool({
+      id: "c1",
+      name: "local_run_command",
+      arguments: JSON.stringify({ command: "pwd", cwd: "~/Builds/demo", purpose: "Check folder" }),
+    }, ctx);
+    expect(res.ok).toBe(false);
+    expect(res.content).toMatch(/changed|replaced/i);
+  });
 });
 
 describe("inline tool-call leakage protection", () => {
-  it("strips complete and unclosed <tool_call> blocks across arbitrary chunk boundaries", () => {
+  it("strips complete and unclosed <tool_call> blocks across arbitrary chunk boundaries, preserving offsets with expanding Unicode characters", () => {
     const filter = new InlineToolCallStreamFilter();
     const input = "Checking now.\n\n<tool_call> <function=mcp_computer-use___get_app_state> </function> </tool_call>\nDone.";
     let visible = "";
@@ -328,6 +372,11 @@ describe("inline tool-call leakage protection", () => {
     expect(visible.trim()).toBe("Checking now.\n\n\nDone.");
     expect(visible).not.toContain("<tool_call>");
     expect(visible).not.toContain("mcp_computer-use");
+
+    const turkishBefore = new InlineToolCallStreamFilter();
+    expect(turkishBefore.push("İstanbul <TOOL_CALL>hidden</TOOL_CALL>Done.") + turkishBefore.flush()).toBe("İstanbul Done.");
+    const turkishInside = new InlineToolCallStreamFilter();
+    expect(turkishInside.push("<tool_call>İstanbul</tool_call>Done.") + turkishInside.flush()).toBe("Done.");
 
     expect(stripInlineToolCallBlocks("Intro\n<TOOL_CALL><function=foo></function></TOOL_CALL>\nOutro")).toBe("Intro\n\nOutro");
     expect(stripInlineToolCallBlocks("Intro\n<tool_call><function=foo>")).toBe("Intro");

@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import nodePath from "node:path";
+import { CONNECTION_SOURCES } from "./connectionConfigs.js";
 
 /** Maximum file size read by `local_read_file` (matches workspace file reads). */
 export const MAX_LOCAL_FILE_BYTES = 512 * 1024;
@@ -148,6 +149,36 @@ function pathParts(value: string): string[] {
   return value.replace(/\\/g, "/").split("/").filter(Boolean);
 }
 
+function connectionConfigPathsFor(homeDir: string): Set<string> {
+  const paths = new Set<string>();
+  const homes = new Set([nodePath.resolve(homeDir)]);
+  try {
+    homes.add(realpathSync(homeDir));
+  } catch {
+    // Ignore when homeDir does not exist on disk yet.
+  }
+  for (const home of homes) {
+    for (const source of CONNECTION_SOURCES) {
+      let files: string[] = [];
+      try {
+        files = source.files(home, process.platform, process.env);
+      } catch {
+        continue;
+      }
+      for (const file of files) {
+        const resolved = nodePath.resolve(file);
+        paths.add(posixLower(resolved));
+        try {
+          paths.add(posixLower(realpathSync(resolved)));
+        } catch {
+          // Config file may not exist yet; normalized path still protects it.
+        }
+      }
+    }
+  }
+  return paths;
+}
+
 /**
  * True when `targetPath` points to or lives inside a sensitive credential, key, or vault location.
  * Checked on both the requested path and the resolved realpath so symlinks cannot bypass it.
@@ -156,6 +187,7 @@ export function isSensitiveLocalPath(targetPath: string, homeDir: string = homed
   const normalized = nodePath.resolve(targetPath);
   const lowerPosix = posixLower(normalized);
   if (SENSITIVE_SYSTEM_PATHS.has(lowerPosix)) return true;
+  if (connectionConfigPathsFor(homeDir).has(lowerPosix)) return true;
 
   const parts = pathParts(normalized).map((part) => part.toLowerCase());
   for (const part of parts) {
@@ -414,7 +446,9 @@ export function listLocalFiles(options: {
         const isRepo = isGitRepoDir(full);
         const skipDescend = (depth === 1 && atHomeRoot && HOME_ROOT_NO_DESCEND.has(lower)) || isRepo;
         if (depth < maxDepth && !skipDescend) {
+          const before = entries.length;
           walk(full, rel, depth + 1);
+          if (entries.length === before) entries.push(`${rel}/`);
           if (partial) return;
         } else {
           entries.push(isRepo ? `${rel}/ [git repo]` : `${rel}/`);

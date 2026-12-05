@@ -198,11 +198,21 @@ export function stripInlineToolCallBlocks(content: string): string {
 
 const TOOL_CALL_OPEN = "<tool_call>";
 const TOOL_CALL_CLOSE = "</tool_call>";
+const TOOL_CALL_OPEN_RE = /<tool_call>/i;
+const TOOL_CALL_CLOSE_RE = /<\/tool_call>/i;
+
+function asciiEqualsIgnoreCase(text: string, offset: number, marker: string, length: number): boolean {
+  for (let i = 0; i < length; i++) {
+    let ch = text.charCodeAt(offset + i);
+    if (ch >= 65 && ch <= 90) ch += 32;
+    if (ch !== marker.charCodeAt(i)) return false;
+  }
+  return true;
+}
 
 function partialSuffixLength(text: string, marker: string): number {
-  const lower = text.toLowerCase();
-  for (let k = Math.min(marker.length - 1, lower.length); k > 0; k--) {
-    if (lower.endsWith(marker.slice(0, k))) return k;
+  for (let k = Math.min(marker.length - 1, text.length); k > 0; k--) {
+    if (asciiEqualsIgnoreCase(text, text.length - k, marker, k)) return k;
   }
   return 0;
 }
@@ -221,21 +231,20 @@ export class InlineToolCallStreamFilter {
     this.buffer += delta;
     let out = "";
     while (this.buffer) {
-      const lower = this.buffer.toLowerCase();
       if (this.inside) {
-        const end = lower.indexOf(TOOL_CALL_CLOSE);
-        if (end === -1) {
+        const closeMatch = TOOL_CALL_CLOSE_RE.exec(this.buffer);
+        if (!closeMatch) {
           this.buffer = this.buffer.slice(Math.max(0, this.buffer.length - (TOOL_CALL_CLOSE.length - 1)));
           return out;
         }
-        this.buffer = this.buffer.slice(end + TOOL_CALL_CLOSE.length);
+        this.buffer = this.buffer.slice(closeMatch.index + TOOL_CALL_CLOSE.length);
         this.inside = false;
         continue;
       }
-      const start = lower.indexOf(TOOL_CALL_OPEN);
-      if (start !== -1) {
-        out += this.buffer.slice(0, start);
-        this.buffer = this.buffer.slice(start + TOOL_CALL_OPEN.length);
+      const openMatch = TOOL_CALL_OPEN_RE.exec(this.buffer);
+      if (openMatch) {
+        out += this.buffer.slice(0, openMatch.index);
+        this.buffer = this.buffer.slice(openMatch.index + TOOL_CALL_OPEN.length);
         this.inside = true;
         continue;
       }
@@ -5565,6 +5574,7 @@ async function executeAgentToolInner(
           reposOnly,
           ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
         });
+        ctx.onLocalFileRead?.();
         if (reposOnly) {
           const repos = (listing.repos ?? []).map((repo) => ({
             path: redactSecrets(repo.path).text,
@@ -5678,9 +5688,10 @@ async function executeAgentToolInner(
           Math.max(1, Math.round(num("timeoutSeconds") ?? TOOL_COMMAND_DEFAULT_TIMEOUT_S)),
         );
         const cwd = resolveLocalCommandCwd(str("cwd") || undefined, ctx.homeDir);
+        const pinnedCwd = pinWorkspaceRoot(cwd.path);
         const scanRoots = await workflowRoots();
-        const namedPaths = scanRoots.length ? await realPathsOf(pathsNamedInCommand(command, { cwd: cwd.path })) : undefined;
-        const risk = classifyCommandRisk(command, { cwd: cwd.path, workflowRoots: scanRoots, ...(namedPaths ? { realPaths: namedPaths } : {}) });
+        const namedPaths = scanRoots.length ? await realPathsOf(pathsNamedInCommand(command, { cwd: pinnedCwd.path })) : undefined;
+        const risk = classifyCommandRisk(command, { cwd: pinnedCwd.path, workflowRoots: scanRoots, ...(namedPaths ? { realPaths: namedPaths } : {}) });
         const allowed = await approve({
           toolName: call.name,
           label: "Run command",
@@ -5696,7 +5707,8 @@ async function executeAgentToolInner(
         });
         if (!allowed) return denied("Run command");
         if (ctx.signal.aborted) throw new Error("Stopped.");
-        const res = await runWorkspaceCommand(cwd.path, command, ctx.signal, timeoutSeconds * 1000, {
+        const verifiedCwd = verifyWorkspaceRoot(pinnedCwd);
+        const res = await runWorkspaceCommand(verifiedCwd.path, command, ctx.signal, timeoutSeconds * 1000, {
           ...(ctx.onCommandProgress ? { onProgress: ctx.onCommandProgress } : {}),
         });
         ctx.onLocalFileRead?.();
