@@ -27,6 +27,7 @@ import type {
 } from "../engineTypes.js";
 import {
   applyWorkspaceEdit,
+  type FileSnapshotStore,
   listWorkspaceFilePaths,
   listWorkspaceFiles,
   NOT_A_FOLDER,
@@ -377,9 +378,9 @@ function allToolDefinitions(caps: AgentCapabilities): ToolDefinition[] {
     }, ["prompt"]));
   }
 
-  tools.push(fn("verify_html", "Check a complete HTML page before showing it: script syntax, element ids, local images and broken links.", {
-    html: { type: "string", description: "The full HTML source." },
-  }, ["html"]));
+  tools.push(fn("verify_html", "Check a complete HTML page before showing it: script syntax, element ids, local images and broken links. Omit html (or pass \"latest\") to check the latest HTML block already written in this chat.", {
+    html: { type: "string", description: "The full HTML source, or omit to check the latest HTML block in this chat." },
+  }));
 
   if (caps.webAccessEnabled) {
     tools.push(
@@ -1745,6 +1746,12 @@ export interface HtmlVerificationResult {
   summary: string;
 }
 
+/** Unwraps an accidental markdown code fence around HTML passed as a tool argument. */
+function stripHtmlFence(html: string): string {
+  const match = /^\s*```(?:html|htm|svg)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```\s*$/i.exec(html);
+  return match ? match[1]! : html;
+}
+
 /** True when text is empty or plain placeholder words without any HTML tag markup. */
 function isPlaceholderHtml(html: string): boolean {
   const trimmed = html.trim();
@@ -1760,9 +1767,10 @@ const CLASSIC_SCRIPT_TYPES = new Set([
 ]);
 
 export function verifyHtmlDocument(
-  html: string,
+  rawHtml: string,
   hasLocalImage: (imageId: string) => boolean = () => true,
 ): HtmlVerificationResult {
+  const html = stripHtmlFence(rawHtml);
   const issues: string[] = [];
   const warnings: string[] = [];
 
@@ -1771,6 +1779,13 @@ export function verifyHtmlDocument(
   }
   if (isPlaceholderHtml(html)) {
     return { ok: false, issues: [PLACEHOLDER_HTML_ERROR], warnings, summary: "Placeholder text, not HTML." };
+  }
+
+  // 0. Catch truncated documents where an inline <script> tag was opened and never closed.
+  const openScripts = (html.match(/<script\b(?![^>]*\/>)[^>]*>/gi) ?? []).length;
+  const closeScripts = (html.match(/<\/script\s*>/gi) ?? []).length;
+  if (openScripts > closeScripts) {
+    issues.push("HTML appears truncated: a <script> tag was opened without a matching </script> closing tag.");
   }
 
   // 1. Check inline <script> syntax without executing code.
@@ -2810,23 +2825,94 @@ function dropTrailingCommas(text: string): string {
   return out;
 }
 
+/**
+ * Repairs common JSON formatting slips emitted by local models when embedding code/HTML/regexes
+ * inside tool arguments: raw newlines/tabs/control chars inside strings and invalid backslash
+ * escapes such as `\s`, `\d`, `\w`, `\.`, or `\'` from embedded JavaScript.
+ */
+function repairLocalModelJson(text: string): string {
+  let out = "";
+  let inString = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (!inString) {
+      if (ch === "\"") inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "\"") {
+      inString = false;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "\\") {
+      const next = text[i + 1];
+      if (next === undefined) {
+        out += "\\\\";
+        i += 1;
+        continue;
+      }
+      if (next === "\"" || next === "\\" || next === "/" || next === "b" || next === "f" || next === "n" || next === "r" || next === "t") {
+        out += ch + next;
+        i += 2;
+        continue;
+      }
+      if (next === "u" && /^[0-9a-fA-F]{4}/.test(text.slice(i + 2, i + 6))) {
+        out += text.slice(i, i + 6);
+        i += 6;
+        continue;
+      }
+      // Invalid escape (e.g. \s, \d, \w, \' in JS regexes inside an HTML string): escape the slash.
+      out += "\\\\";
+      i += 1;
+      continue;
+    }
+    const code = ch.charCodeAt(0);
+    if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "\t") out += "\\t";
+    else if (code < 0x20) out += `\\u${code.toString(16).padStart(4, "0")}`;
+    else out += ch;
+    i += 1;
+  }
+  return dropTrailingCommas(out);
+}
+
+/** Extracts the first outermost `{...}` JSON object substring when prose wraps the payload. */
+function extractOuterJsonObject(text: string): string | null {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  if (start === 0 && end === text.length - 1) return null;
+  return text.slice(start, end + 1);
+}
+
 /** A code fence wrapped around the whole argument text. */
 const ARGUMENT_FENCE = /^\s*```[\w-]*[ \t]*\n?([\s\S]*?)\n?[ \t]*```\s*$/;
 
 export type ParsedToolArguments = { ok: true; args: Record<string, unknown> } | { ok: false; error: string };
 
 /**
- * Reads a tool call's JSON arguments. Strict JSON first. Only when that fails, a lenient pass drops
- * a code fence around the whole text and trailing commas outside strings, then tries again. An
- * object sent as a JSON string is unwrapped once.
+ * Reads a tool call's JSON arguments. Strict JSON first. Only when that fails, lenient passes drop
+ * a surrounding code fence and trailing commas, then repair raw newlines and invalid JS escapes
+ * inside string values (common when local models pass HTML or code in tool arguments). An object
+ * sent as a JSON string is unwrapped once.
  */
 export function parseToolArguments(raw: string): ParsedToolArguments {
   const asObject = (value: unknown): Record<string, unknown> | null => {
     if (typeof value === "string") {
+      const inner = value;
       try {
-        value = JSON.parse(value) as unknown;
+        value = JSON.parse(inner) as unknown;
       } catch {
-        return null;
+        try {
+          value = JSON.parse(repairLocalModelJson(inner)) as unknown;
+        } catch {
+          return null;
+        }
       }
     }
     return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -2837,15 +2923,58 @@ export function parseToolArguments(raw: string): ParsedToolArguments {
     const parsed = asObject(JSON.parse(text));
     return parsed ? { ok: true, args: parsed } : notObject;
   } catch {
-    /* Try the lenient pass. */
+    /* Try the lenient passes. */
   }
   const fenced = ARGUMENT_FENCE.exec(text);
-  const lenient = dropTrailingCommas((fenced ? fenced[1]! : text).trim());
-  try {
-    const parsed = asObject(JSON.parse(lenient || "{}"));
-    return parsed ? { ok: true, args: parsed } : notObject;
-  } catch {
-    return { ok: false, error: "The arguments are not valid JSON." };
+  const unwrapped = (fenced ? fenced[1]! : text).trim();
+  const candidates = [
+    dropTrailingCommas(unwrapped),
+    repairLocalModelJson(unwrapped),
+  ];
+  const outer = extractOuterJsonObject(unwrapped);
+  if (outer) {
+    candidates.push(dropTrailingCommas(outer), repairLocalModelJson(outer));
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = asObject(JSON.parse(candidate || "{}"));
+      return parsed ? { ok: true, args: parsed } : notObject;
+    } catch {
+      /* Try next repair candidate. */
+    }
+  }
+  return { ok: false, error: "The arguments are not valid JSON." };
+}
+
+/** Common parameter name aliases emitted by local models mapped to canonical schema keys. */
+const ARGUMENT_ALIAS_GROUPS: readonly (readonly [canonical: string, aliases: readonly string[]])[] = [
+  ["html", ["code", "content", "document", "html_content", "source", "markup"]],
+  ["path", ["file_path", "filepath", "filePath", "file", "target_path"]],
+  ["command", ["cmd", "shell_command"]],
+  ["query", ["q", "search_query", "pattern"]],
+  ["url", ["href", "link", "uri"]],
+  ["oldText", ["old_text", "old_string", "search", "find"]],
+  ["newText", ["new_text", "new_string", "replace", "replacement"]],
+];
+
+/**
+ * Normalizes common parameter aliases when the canonical key is in the tool's schema and absent
+ * from `args`, and the alias itself is not a distinct schema property for that tool.
+ */
+function normalizeArgumentAliases(args: Record<string, unknown>, schema: ToolSchemaSummary | null): void {
+  if (!schema) return;
+  const props = schema.properties;
+  for (const [canonical, aliases] of ARGUMENT_ALIAS_GROUPS) {
+    if (!(canonical in props)) continue;
+    if (args[canonical] !== undefined && args[canonical] !== null) continue;
+    for (const alias of aliases) {
+      if (alias in props) continue;
+      if (args[alias] !== undefined && args[alias] !== null) {
+        args[canonical] = args[alias];
+        delete args[alias];
+        break;
+      }
+    }
   }
 }
 
@@ -3781,6 +3910,10 @@ export interface ToolExecutionContext {
     detail: string;
   }) => void;
   onImageGenerated?: (image: GeneratedImage) => void;
+  /** Durable store for pre-edit file snapshots so undo survives restarts. */
+  snapshotStore?: FileSnapshotStore;
+  /** Returns the latest HTML code block written in this turn or conversation, if any. */
+  getLatestHtmlArtifact?: () => string | null;
   /** Personal memory store. Writes go to storage at once; the running chat keeps its frozen snapshot. */
   memory?: MemoryToolStore;
   /** Live memory setting. Checked when `remember` runs and again right before it writes. */
@@ -4762,9 +4895,11 @@ async function executeAgentToolInner(
     if (!ctx.connections) return failed("Not available here", `Tool "${call.name}" is not available here.`);
     return ctx.connections.call(call.name, args);
   }
-  const mistyped = coerceTypedArguments(args, toolSchema(call.name));
+  const schema = toolSchema(call.name);
+  normalizeArgumentAliases(args, schema);
+  const mistyped = coerceTypedArguments(args, schema);
   if (mistyped) return failed("Invalid arguments", `${mistyped} ${describeParameters(call.name)}`);
-  const missing = (toolSchema(call.name)?.required ?? []).filter((key) => args[key] === undefined || args[key] === null);
+  const missing = (schema?.required ?? []).filter((key) => args[key] === undefined || args[key] === null);
   if (missing.length) {
     return failed("Missing arguments", `Missing: ${missing.join(", ")}. ${describeParameters(call.name)}`);
   }
@@ -5006,7 +5141,10 @@ async function executeAgentToolInner(
       }
 
       case "verify_html": {
-        const html = str("html");
+        const rawHtml = str("html").trim();
+        const html = (!rawHtml || /^latest$/i.test(rawHtml))
+          ? (ctx.getLatestHtmlArtifact?.() ?? "")
+          : stripHtmlFence(str("html"));
         const report = verifyHtmlDocument(html, (id) => Boolean(ctx.imageRuntime?.getImagePath(id)));
         return {
           ok: report.ok,
@@ -5391,7 +5529,7 @@ async function executeAgentToolInner(
         if (ctx.signal.aborted) throw new Error("Stopped.");
         const target = recheckWorkspace(root);
         // Applied only if the file still holds what the user saw in the diff.
-        const result = await applyWorkspaceEdit(target.path, rel, plan.content, { expectedPrevious: before });
+        const result = await applyWorkspaceEdit(target.path, rel, plan.content, { expectedPrevious: before, snapshotStore: ctx.snapshotStore });
         safeNotify(ctx.onFileChanged, { path: result.path, action: "edited" as const, ...(result.undoToken ? { undoToken: result.undoToken } : {}) });
         const region = changedRegion(before, plan.content);
         const after = redactLines(plan.content).lines.map(displayLine);
@@ -5456,7 +5594,7 @@ async function executeAgentToolInner(
         if (!allowed) return denied(`Write ${rel}`);
         if (ctx.signal.aborted) throw new Error("Stopped.");
         const target = recheckWorkspace(root);
-        const result = await applyWorkspaceEdit(target.path, rel, content, { expectedPrevious: previous });
+        const result = await applyWorkspaceEdit(target.path, rel, content, { expectedPrevious: previous, snapshotStore: ctx.snapshotStore });
         safeNotify(ctx.onFileChanged, {
           path: result.path, action: result.created ? "created" as const : "edited" as const,
           ...(result.undoToken ? { undoToken: result.undoToken } : {}),
@@ -5764,7 +5902,10 @@ async function executeAgentToolInner(
 
       case "browser_open": {
         const url = str("url").trim();
-        const html = str("html");
+        const rawHtml = str("html");
+        const html = !url && (!rawHtml.trim() || /^latest$/i.test(rawHtml.trim()))
+          ? (ctx.getLatestHtmlArtifact?.() ?? "")
+          : stripHtmlFence(rawHtml);
         if (!url && !html.trim()) throw new Error("url or html is required.");
         if (html.trim() && isPlaceholderHtml(html)) throw new Error(PLACEHOLDER_HTML_ERROR);
         if (!html.trim() && url) {

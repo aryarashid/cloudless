@@ -285,9 +285,16 @@ function MemoryList({
             </div>
           ) : (
             <div className="group/entry flex items-start gap-2 py-2 ps-3.5 pe-2" key={entry.id}>
-              <p className="min-w-0 flex-1 select-text whitespace-pre-wrap py-0.5 text-foreground text-sm leading-relaxed [overflow-wrap:anywhere]">
-                {entry.content}
-              </p>
+              <div className="min-w-0 flex-1 py-0.5">
+                <p className="select-text whitespace-pre-wrap text-foreground text-sm leading-relaxed [overflow-wrap:anywhere]">
+                  {entry.content}
+                </p>
+                {entry.source === "learned" && (
+                  <span className="mt-1 inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-secondary-label">
+                    Learned
+                  </span>
+                )}
+              </div>
               <div className="flex shrink-0 items-center opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/entry:opacity-100">
                 <IconButton
                   disabled={busy}
@@ -408,10 +415,11 @@ export function MemorySection({
 
   // The setting is the switch itself. Until it has been set, what the server reports stands.
   const enabled = settings.memoryEnabled ?? snapshot?.enabled ?? true;
+  const autoLearn = settings.autoLearnEnabled !== false;
 
   return (
     <div className="space-y-7">
-      <Card>
+      <Card className="divide-y">
         <label className="flex cursor-pointer items-center gap-3 px-3.5 py-3">
           <span className="min-w-0 flex-1">
             <span className="block text-foreground text-sm">Remember between chats</span>
@@ -422,6 +430,18 @@ export function MemorySection({
           </span>
           <Switch checked={enabled} onCheckedChange={(checked) => void onUpdate({ memoryEnabled: checked })} />
         </label>
+        {enabled && (
+          <label className="flex cursor-pointer items-center gap-3 px-3.5 py-3">
+            <span className="min-w-0 flex-1">
+              <span className="block text-foreground text-sm">Learn from finished tasks when idle</span>
+              <span className="block text-pretty text-muted-foreground text-xs leading-relaxed">
+                After a multi-step task finishes and Cloudless is idle, it can note short habits or project
+                details on this computer.
+              </span>
+            </span>
+            <Switch checked={autoLearn} onCheckedChange={(checked) => void onUpdate({ autoLearnEnabled: checked })} />
+          </label>
+        )}
       </Card>
 
       {snapshot ? (

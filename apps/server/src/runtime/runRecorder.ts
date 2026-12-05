@@ -317,6 +317,7 @@ export function sanitizeRunRecord(input: RunRecord, options: { redact?: boolean 
     lastCheck: cleanCheck(value.lastCheck, redact),
     // Only set when a model helped, so older records and most turns carry no list at all.
     ...(modelUses.length ? { modelUses } : {}),
+    ...(count(value.steers) > 0 ? { steers: count(value.steers) } : {}),
   };
 }
 
@@ -345,6 +346,7 @@ export function applyRunPatch(current: RunRecord, patch: RunPatch, now = Date.no
   if (Array.isArray(input.files)) next.files = input.files as RunFileChange[];
   if (input.lastCheck === null || isObject(input.lastCheck)) next.lastCheck = input.lastCheck as RunCheck | null;
   if (Array.isArray(input.modelUses)) next.modelUses = input.modelUses as ModelUse[];
+  if (typeof input.steers === "number" && Number.isFinite(input.steers) && input.steers >= 0) next.steers = input.steers;
   next.updatedAt = Math.max(now, finite(current.updatedAt, 0));
   return sanitizeRunRecord(next);
 }
@@ -548,6 +550,9 @@ export class RunRecorder {
         }
         return true;
       }
+      case "steer_applied":
+        record.steers = (record.steers ?? 0) + 1;
+        return true;
       default:
         return false;
     }
@@ -559,6 +564,7 @@ export class RunRecorder {
       rounds: record.rounds, toolCount: record.toolCount, tools: record.tools, plan: record.plan, subagents: record.subagents,
       compaction: record.compaction, memoryEvents: record.memoryEvents, files: record.files, lastCheck: record.lastCheck,
       ...(record.modelUses ? { modelUses: record.modelUses } : {}),
+      ...(record.steers ? { steers: record.steers } : {}),
     };
   }
 

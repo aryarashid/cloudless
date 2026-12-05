@@ -44,6 +44,7 @@ export function VisualFrame({
   const [height, setHeight] = useState(STARTING_HEIGHT);
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
   const [frameError, setFrameError] = useState<string | null>(null);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   // Built once per piece of code. A theme change is sent to the running page, not rebuilt into a
@@ -60,6 +61,7 @@ export function VisualFrame({
     let active = true;
     setFrameSrc(null);
     setFrameError(null);
+    setRuntimeError(null);
     void fetch(resolveApiUrl("/api/visual-frame"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -112,6 +114,7 @@ export function VisualFrame({
       if (!message) return;
       if (message.type === "ready") postTheme();
       else if (message.type === "height" && fit === "content") setHeight(clampFrameHeight(message.height));
+      else if (message.type === "error" && message.message.trim()) setRuntimeError(message.message.trim());
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
@@ -143,18 +146,37 @@ export function VisualFrame({
   }
 
   return (
-    <iframe
-      className={cn(
-        "block w-full border-0 bg-card",
-        fit === "content" ? "transition-[height] duration-200 ease-snap" : "h-full",
-        className,
+    <div className={cn("relative w-full", fit === "fill" && "flex h-full flex-col")}>
+      <iframe
+        className={cn(
+          "block w-full border-0 bg-card",
+          fit === "content" ? "transition-[height] duration-200 ease-snap" : "min-h-0 flex-1",
+          className,
+        )}
+        ref={frame}
+        referrerPolicy="no-referrer"
+        sandbox="allow-scripts"
+        src={frameSrc ?? undefined}
+        style={fit === "content" ? { height } : undefined}
+        title={title}
+      />
+      {runtimeError && (
+        <div
+          className="flex items-center justify-between gap-2 border-t border-destructive/20 bg-destructive/6 px-3 py-1.5 text-xs"
+          role="status"
+        >
+          <p className="min-w-0 flex-1 truncate text-destructive-foreground" title={runtimeError}>
+            Preview script error: {runtimeError}
+          </p>
+          <button
+            className="shrink-0 rounded px-1.5 py-0.5 font-medium text-muted-foreground hover:bg-foreground/8 hover:text-foreground"
+            onClick={() => setRuntimeError(null)}
+            type="button"
+          >
+            Dismiss
+          </button>
+        </div>
       )}
-      ref={frame}
-      referrerPolicy="no-referrer"
-      sandbox="allow-scripts"
-      src={frameSrc ?? undefined}
-      style={fit === "content" ? { height } : undefined}
-      title={title}
-    />
+    </div>
   );
 }

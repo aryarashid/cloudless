@@ -154,6 +154,21 @@ function bridgeScript(fit: "content" | "fill"): string {
 var CHANNEL=${JSON.stringify(FRAME_CHANNEL)},MAX=${FRAME_MAX_HEIGHT},FIT=${JSON.stringify(fit)};
 var root=document.documentElement,last=-1,queued=false;
 function send(message){message.channel=CHANNEL;try{parent.postMessage(message,"*")}catch(e){}}
+function makeMemoryStorage(){
+  var map=Object.create(null);
+  return {
+    get length(){return Object.keys(map).length},
+    key:function(i){return Object.keys(map)[i]||null},
+    getItem:function(k){var s=String(k);return Object.prototype.hasOwnProperty.call(map,s)?map[s]:null},
+    setItem:function(k,v){map[String(k)]=String(v)},
+    removeItem:function(k){delete map[String(k)]},
+    clear:function(){map=Object.create(null)}
+  };
+}
+["localStorage","sessionStorage"].forEach(function(name){
+  try{var s=window[name];if(s){s.getItem("__cloudless_probe__");return}}catch(e){}
+  try{Object.defineProperty(window,name,{value:makeMemoryStorage(),configurable:true})}catch(e){}
+});
 function measure(){
   queued=false;
   var body=document.body;if(!body)return;
@@ -192,6 +207,11 @@ document.addEventListener("click",function(event){
   }
 },true);
 window.addEventListener("error",function(event){send({type:"error",message:String(event&&event.message||"")})});
+window.addEventListener("unhandledrejection",function(event){
+  var reason=event&&event.reason;
+  var msg=reason&&reason.message?reason.message:String(reason||"Unhandled error");
+  send({type:"error",message:msg});
+});
 send({type:"ready"});
 })();`;
 }

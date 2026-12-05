@@ -6,8 +6,8 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   CONNECTION_ID_PATTERN, FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_SOURCES, MAX_HIDDEN_CONNECTION_IDS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS,
   type AgentSurface, type AppSettings, type AttachedWorkflow, type AttachedWorkflowState, type ChatAttachment, type ChatMessage,
-  type Conversation, type FoundWorkflowSource, type GeneratedImage, type MemoryCategory, type MemoryEntry, type MemorySnapshot,
-  type RunRecord, type SavedWorkflow, type SurfaceState, type ToolGroup,
+  type Conversation, type FoundWorkflowSource, type GeneratedImage, type MemoryCategory, type MemoryEntry, type MemorySnapshot, type MemorySource,
+  type QueuedFollowUp, type RunRecord, type SavedWorkflow, type SurfaceState, type ToolGroup,
 } from "@cloudless/shared";
 import { MAX_MEMORY_ENTRY_CHARS, MEMORY_LIMITS, MemoryValidationError } from "../runtime/memoryGuard.js";
 import { applyRunPatch, isAgentSurface, runHoldsWork, sanitizeRunRecord, type RunPatch } from "../runtime/runRecorder.js";
@@ -27,6 +27,7 @@ const defaultSettings: StoredSettings = {
   localApiEnabled: false,
   webAccessEnabled: true,
   memoryEnabled: true,
+  autoLearnEnabled: true,
   temperature: 0.7,
   storageBudgetGB: 0,
   autoCleanupEnabled: true,
@@ -114,6 +115,24 @@ type ConversationPatch = Partial<Pick<Conversation, "title" | "modelId" | "pinne
 type StoredMessage = ChatMessage & { clientMessageId?: string | null };
 type NewMessage = Pick<ChatMessage, "conversationId" | "role" | "content"> &
   Partial<Omit<ChatMessage, "conversationId" | "role" | "content">>;
+/** Durable pre-edit file snapshot so "Undo these changes" survives app restarts. */
+export interface FileSnapshotRecord {
+  token: string;
+  root: string;
+  rootDev: number;
+  rootIno: number;
+  path: string;
+  previous: string | null;
+  mode: number;
+  appliedHash: string;
+  createdAt: number;
+}
+
+/** Maximum durable file undo snapshots kept on disk (oldest pruned automatically). */
+export const MAX_FILE_SNAPSHOTS = 250;
+/** Maximum queued follow-up messages per conversation. */
+export const MAX_QUEUED_PER_CONVERSATION = 20;
+
 type JsonStore = {
   conversations: StoredConversation[];
   messages: StoredMessage[];
@@ -123,6 +142,8 @@ type JsonStore = {
   runs: RunRecord[];
   commandGrants: StoredCommandGrant[];
   connectionGrants: StoredConnectionGrant[];
+  queuedMessages?: QueuedFollowUp[];
+  fileSnapshots?: FileSnapshotRecord[];
 };
 
 export class StoreValidationError extends Error {
@@ -171,6 +192,7 @@ function normalizeSettings(settings?: Partial<AppSettings>): StoredSettings {
     ...defaultSettings, ...rest, inferenceEngine, dismissedModelIds: Array.isArray(ids) ? [...ids] : [],
     imageModelId: typeof settings?.imageModelId === "string" && settings.imageModelId ? settings.imageModelId : null,
     foundWorkflowsEnabled: settings?.foundWorkflowsEnabled !== false,
+    autoLearnEnabled: settings?.autoLearnEnabled !== false,
     hiddenWorkflowIds: uniqueStrings(settings?.hiddenWorkflowIds, isWorkflowId).slice(0, MAX_HIDDEN_WORKFLOW_IDS),
     connectionsEnabled: settings?.connectionsEnabled !== false,
     hiddenConnectionIds: uniqueStrings(settings?.hiddenConnectionIds, isConnectionId).slice(0, MAX_HIDDEN_CONNECTION_IDS),
@@ -547,6 +569,8 @@ export class CloudlessDatabase {
         runs: Array.isArray(data.runs) ? data.runs : [],
         commandGrants: Array.isArray(data.commandGrants) ? data.commandGrants : [],
         connectionGrants: Array.isArray(data.connectionGrants) ? data.connectionGrants : [],
+        queuedMessages: Array.isArray(data.queuedMessages) ? data.queuedMessages : [],
+        fileSnapshots: Array.isArray(data.fileSnapshots) ? data.fileSnapshots : [],
       };
       return;
     }
@@ -602,6 +626,34 @@ export class CloudlessDatabase {
         CREATE TABLE IF NOT EXISTS connection_grants (
           config_hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS queued_messages (
+          id TEXT PRIMARY KEY,
+          conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+          client_message_id TEXT NOT NULL,
+          content TEXT NOT NULL,
+          attachments TEXT,
+          model_id TEXT,
+          mode TEXT,
+          position INTEGER NOT NULL,
+          status TEXT NOT NULL CHECK (status IN ('queued', 'held')),
+          error TEXT,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS queued_messages_conv_pos ON queued_messages(conversation_id, position, created_at);
+        CREATE UNIQUE INDEX IF NOT EXISTS queued_messages_conv_client ON queued_messages(conversation_id, client_message_id);
+        CREATE TABLE IF NOT EXISTS file_snapshots (
+          token TEXT PRIMARY KEY,
+          root TEXT NOT NULL,
+          root_dev INTEGER NOT NULL,
+          root_ino INTEGER NOT NULL,
+          path TEXT NOT NULL,
+          previous TEXT,
+          mode INTEGER NOT NULL,
+          applied_hash TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS file_snapshots_created ON file_snapshots(created_at);
         `);
         const columns = this.sqlite!.prepare("PRAGMA table_info(messages)").all();
         if (!columns.some((column) => column.name === "attachments")) {
@@ -639,6 +691,18 @@ export class CloudlessDatabase {
         ];
         for (const [name, type] of added) {
           if (!conversationColumns.has(name)) this.sqlite!.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type}`);
+        }
+        const memoryColumns = new Set(this.sqlite!.prepare("PRAGMA table_info(memories)").all()
+          .map((column) => column.name as string));
+        if (!memoryColumns.has("source")) this.sqlite!.exec("ALTER TABLE memories ADD COLUMN source TEXT");
+        if (!memoryColumns.has("source_conversation_id")) {
+          this.sqlite!.exec("ALTER TABLE memories ADD COLUMN source_conversation_id TEXT");
+        }
+        const workflowColumns = new Set(this.sqlite!.prepare("PRAGMA table_info(workflows)").all()
+          .map((column) => column.name as string));
+        if (!workflowColumns.has("last_used_at")) this.sqlite!.exec("ALTER TABLE workflows ADD COLUMN last_used_at INTEGER");
+        if (!workflowColumns.has("use_count")) {
+          this.sqlite!.exec("ALTER TABLE workflows ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0");
         }
         this.sqlite!.prepare("INSERT OR IGNORE INTO settings VALUES (1, ?)").run(JSON.stringify(defaultSettings));
       });
@@ -1191,6 +1255,7 @@ export class CloudlessDatabase {
         conversations: this.state.conversations.filter((item) => item.id !== id),
         messages: this.state.messages.filter((item) => item.conversationId !== id),
         runs: this.state.runs.filter((run) => run.conversationId !== id),
+        queuedMessages: (this.state.queuedMessages ?? []).filter((item) => item.conversationId !== id),
       });
     }
   }
@@ -1567,8 +1632,23 @@ export class CloudlessDatabase {
 
   listMemories(): MemoryEntry[] {
     if (this.sqlite) {
-      return (this.sqlite.prepare("SELECT id, category, content, createdAt, updatedAt FROM memories ORDER BY createdAt, rowid")
-        .all() as unknown as MemoryEntry[]).map((row) => ({ ...row, createdAt: Number(row.createdAt), updatedAt: Number(row.updatedAt) }));
+      const rows = this.sqlite.prepare(
+        "SELECT id, category, content, createdAt, updatedAt, source, source_conversation_id FROM memories ORDER BY createdAt, rowid",
+      ).all() as Array<{
+        id: string; category: MemoryCategory; content: string; createdAt: number; updatedAt: number;
+        source?: string | null; source_conversation_id?: string | null;
+      }>;
+      return rows.map((row) => ({
+        id: row.id,
+        category: row.category,
+        content: row.content,
+        createdAt: Number(row.createdAt),
+        updatedAt: Number(row.updatedAt),
+        ...(row.source === "user" || row.source === "assistant" || row.source === "learned" ? { source: row.source } : {}),
+        ...(typeof row.source_conversation_id === "string" && row.source_conversation_id
+          ? { sourceConversationId: row.source_conversation_id }
+          : {}),
+      }));
     }
     return this.state.memories.map((entry) => ({ ...entry }));
   }
@@ -1606,14 +1686,29 @@ export class CloudlessDatabase {
     }
   }
 
-  addMemory(category: MemoryCategory, content: string): MemoryEntry {
+  addMemory(
+    category: MemoryCategory,
+    content: string,
+    options?: { source?: MemorySource; sourceConversationId?: string | null },
+  ): MemoryEntry {
     this.checkMemoryRoom(category, content);
     const now = Date.now();
-    const entry: MemoryEntry = { id: `mem_${randomUUID().replaceAll("-", "").slice(0, 20)}`, category, content, createdAt: now, updatedAt: now };
+    const source = options?.source;
+    const sourceConversationId = options?.sourceConversationId ?? null;
+    const entry: MemoryEntry = {
+      id: `mem_${randomUUID().replaceAll("-", "").slice(0, 20)}`,
+      category,
+      content,
+      createdAt: now,
+      updatedAt: now,
+      ...(source ? { source } : {}),
+      ...(sourceConversationId ? { sourceConversationId } : {}),
+    };
     if (this.sqlite) {
       this.transaction(() => {
-        this.sqlite!.prepare("INSERT INTO memories (id, category, content, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)")
-          .run(entry.id, entry.category, entry.content, entry.createdAt, entry.updatedAt);
+        this.sqlite!.prepare(
+          "INSERT INTO memories (id, category, content, createdAt, updatedAt, source, source_conversation_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ).run(entry.id, entry.category, entry.content, entry.createdAt, entry.updatedAt, source ?? null, sourceConversationId);
         this.clearSqliteMemorySnapshots();
       });
     } else {
@@ -1922,10 +2017,42 @@ export class CloudlessDatabase {
 
   listWorkflows(): SavedWorkflow[] {
     if (this.sqlite) {
-      return (this.sqlite.prepare("SELECT id, name, description, instructions, createdAt, updatedAt FROM workflows ORDER BY createdAt, rowid")
-        .all() as unknown as SavedWorkflow[]).map((row) => ({ ...row, createdAt: Number(row.createdAt), updatedAt: Number(row.updatedAt) }));
+      const rows = this.sqlite.prepare(
+        "SELECT id, name, description, instructions, createdAt, updatedAt, last_used_at, use_count FROM workflows ORDER BY createdAt, rowid",
+      ).all() as Array<{
+        id: string; name: string; description: string; instructions: string; createdAt: number; updatedAt: number;
+        last_used_at?: number | null; use_count?: number | null;
+      }>;
+      return rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        description: row.description,
+        instructions: row.instructions,
+        createdAt: Number(row.createdAt),
+        updatedAt: Number(row.updatedAt),
+        ...(typeof row.last_used_at === "number" ? { lastUsedAt: Number(row.last_used_at) } : {}),
+        ...(typeof row.use_count === "number" && row.use_count > 0 ? { useCount: Number(row.use_count) } : {}),
+      }));
     }
     return this.state.workflows.map((workflow) => ({ ...workflow }));
+  }
+
+  /** Notes that a saved workflow was used in a chat, so freshness and popularity stay accurate. */
+  recordWorkflowUsed(id: string): void {
+    const now = Date.now();
+    if (this.sqlite) {
+      this.sqlite.prepare("UPDATE workflows SET last_used_at = ?, use_count = coalesce(use_count, 0) + 1 WHERE id = ?")
+        .run(now, id);
+    } else {
+      const found = this.state.workflows.some((item) => item.id === id);
+      if (!found) return;
+      this.writeJson({
+        ...this.state,
+        workflows: this.state.workflows.map((item) =>
+          item.id === id ? { ...item, lastUsedAt: now, useCount: (item.useCount ?? 0) + 1 } : item,
+        ),
+      });
+    }
   }
 
   getWorkflow(id: string): SavedWorkflow | undefined {
@@ -1979,6 +2106,235 @@ export class CloudlessDatabase {
     if (this.sqlite) this.sqlite.prepare("DELETE FROM workflows WHERE id = ?").run(id);
     else this.writeJson({ ...this.state, workflows: this.state.workflows.filter((item) => item.id !== id) });
     return true;
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Server-side follow-up queue (T3 QueuedRunOrder pattern)                */
+  /* ---------------------------------------------------------------------- */
+
+  listQueuedMessages(conversationId: string): QueuedFollowUp[] {
+    if (this.sqlite) {
+      const rows = this.sqlite.prepare(
+        `SELECT id, conversation_id, client_message_id, content, attachments, model_id, mode, position, status, error, created_at, updated_at
+         FROM queued_messages WHERE conversation_id = ? ORDER BY position ASC, created_at ASC`,
+      ).all(conversationId) as Array<{
+        id: string; conversation_id: string; client_message_id: string; content: string;
+        attachments: string | null; model_id: string | null; mode: string | null;
+        position: number; status: "queued" | "held"; error: string | null; created_at: number; updated_at: number;
+      }>;
+      return rows.map((row) => ({
+        id: row.id,
+        conversationId: row.conversation_id,
+        clientMessageId: row.client_message_id,
+        content: row.content,
+        attachments: parseStoredList<ChatAttachment>(row.attachments, "queued files", row.id),
+        modelId: row.model_id ?? null,
+        mode: row.mode === "image" ? "image" : null,
+        position: Number(row.position),
+        status: row.status === "held" ? "held" : "queued",
+        error: row.error ?? null,
+        createdAt: Number(row.created_at),
+        updatedAt: Number(row.updated_at),
+      }));
+    }
+    return (this.state.queuedMessages ?? [])
+      .filter((item) => item.conversationId === conversationId)
+      .sort((a, b) => a.position - b.position || a.createdAt - b.createdAt)
+      .map((item) => ({ ...item, attachments: item.attachments ? item.attachments.map((file) => ({ ...file })) : null }));
+  }
+
+  getQueuedMessage(conversationId: string, queueId: string): QueuedFollowUp | undefined {
+    return this.listQueuedMessages(conversationId).find((item) => item.id === queueId);
+  }
+
+  countQueuedMessages(conversationId: string): number {
+    if (this.sqlite) {
+      const row = this.sqlite.prepare("SELECT count(*) AS n FROM queued_messages WHERE conversation_id = ?")
+        .get(conversationId) as { n: number };
+      return Number(row.n);
+    }
+    return (this.state.queuedMessages ?? []).filter((item) => item.conversationId === conversationId).length;
+  }
+
+  enqueueMessage(input: {
+    conversationId: string;
+    content: string;
+    attachments?: ChatAttachment[] | null;
+    modelId?: string | null;
+    mode?: "image" | null;
+    clientMessageId?: string;
+    status?: "queued" | "held";
+  }): QueuedFollowUp {
+    const clientMessageId = input.clientMessageId?.trim() || randomUUID();
+    const existingList = this.listQueuedMessages(input.conversationId);
+    const duplicate = existingList.find((item) => item.clientMessageId === clientMessageId);
+    if (duplicate) return duplicate;
+    if (existingList.length >= MAX_QUEUED_PER_CONVERSATION) {
+      throw new StoreValidationError(409, `You can queue up to ${MAX_QUEUED_PER_CONVERSATION} follow-up messages per chat.`);
+    }
+    const now = Date.now();
+    const position = existingList.reduce((max, item) => Math.max(max, item.position), 0) + 1;
+    const item: QueuedFollowUp = {
+      id: `q_${randomUUID().replaceAll("-", "").slice(0, 16)}`,
+      conversationId: input.conversationId,
+      clientMessageId,
+      content: input.content,
+      attachments: input.attachments?.length ? input.attachments : null,
+      modelId: input.modelId ?? null,
+      mode: input.mode === "image" ? "image" : null,
+      position,
+      status: input.status === "held" ? "held" : "queued",
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (this.sqlite) {
+      this.sqlite.prepare(
+        `INSERT INTO queued_messages
+         (id, conversation_id, client_message_id, content, attachments, model_id, mode, position, status, error, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        item.id, item.conversationId, item.clientMessageId, item.content,
+        item.attachments ? JSON.stringify(item.attachments) : null,
+        item.modelId ?? null, item.mode ?? null, item.position, item.status, null, item.createdAt, item.updatedAt,
+      );
+    } else {
+      this.writeJson({ ...this.state, queuedMessages: [...(this.state.queuedMessages ?? []), item] });
+    }
+    return { ...item };
+  }
+
+  updateQueuedMessage(
+    conversationId: string,
+    queueId: string,
+    patch: { content?: string; status?: "queued" | "held"; error?: string | null },
+  ): QueuedFollowUp | undefined {
+    const current = this.getQueuedMessage(conversationId, queueId);
+    if (!current) return undefined;
+    const next: QueuedFollowUp = {
+      ...current,
+      ...(patch.content !== undefined ? { content: patch.content } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.error !== undefined ? { error: patch.error } : {}),
+      updatedAt: Date.now(),
+    };
+    if (this.sqlite) {
+      this.sqlite.prepare(
+        "UPDATE queued_messages SET content = ?, status = ?, error = ?, updated_at = ? WHERE id = ? AND conversation_id = ?",
+      ).run(next.content, next.status, next.error ?? null, next.updatedAt, queueId, conversationId);
+    } else {
+      this.writeJson({
+        ...this.state,
+        queuedMessages: (this.state.queuedMessages ?? []).map((item) =>
+          item.id === queueId && item.conversationId === conversationId ? next : item,
+        ),
+      });
+    }
+    return next;
+  }
+
+  deleteQueuedMessage(conversationId: string, queueId: string): boolean {
+    if (this.sqlite) {
+      return Number(this.sqlite.prepare("DELETE FROM queued_messages WHERE id = ? AND conversation_id = ?")
+        .run(queueId, conversationId).changes) > 0;
+    }
+    const before = this.state.queuedMessages ?? [];
+    const after = before.filter((item) => !(item.id === queueId && item.conversationId === conversationId));
+    if (after.length === before.length) return false;
+    this.writeJson({ ...this.state, queuedMessages: after });
+    return true;
+  }
+
+  /** Atomically pops the oldest runnable (`status === "queued"`) follow-up for a conversation. */
+  popNextQueuedMessage(conversationId: string): QueuedFollowUp | undefined {
+    const next = this.listQueuedMessages(conversationId).find((item) => item.status === "queued");
+    if (!next) return undefined;
+    return this.deleteQueuedMessage(conversationId, next.id) ? next : undefined;
+  }
+
+  /** Marks all queued follow-ups as held (e.g. after a user Stop or failure) so they wait for the user. */
+  holdQueuedMessages(conversationId: string): QueuedFollowUp[] {
+    const now = Date.now();
+    if (this.sqlite) {
+      this.sqlite.prepare("UPDATE queued_messages SET status = 'held', updated_at = ? WHERE conversation_id = ? AND status = 'queued'")
+        .run(now, conversationId);
+    } else {
+      const list = this.state.queuedMessages ?? [];
+      if (list.some((item) => item.conversationId === conversationId && item.status === "queued")) {
+        this.writeJson({
+          ...this.state,
+          queuedMessages: list.map((item) =>
+            item.conversationId === conversationId && item.status === "queued"
+              ? { ...item, status: "held" as const, updatedAt: now }
+              : item,
+          ),
+        });
+      }
+    }
+    return this.listQueuedMessages(conversationId);
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Durable file undo snapshots (survives app restarts)                    */
+  /* ---------------------------------------------------------------------- */
+
+  saveFileSnapshot(snapshot: Omit<FileSnapshotRecord, "createdAt">): void {
+    const now = Date.now();
+    const record: FileSnapshotRecord = { ...snapshot, createdAt: now };
+    if (this.sqlite) {
+      this.transaction(() => {
+        this.sqlite!.prepare(
+          `INSERT OR REPLACE INTO file_snapshots (token, root, root_dev, root_ino, path, previous, mode, applied_hash, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        ).run(
+          record.token, record.root, record.rootDev, record.rootIno, record.path,
+          record.previous, record.mode, record.appliedHash, record.createdAt,
+        );
+        this.sqlite!.prepare(
+          `DELETE FROM file_snapshots WHERE token NOT IN (
+             SELECT token FROM file_snapshots ORDER BY created_at DESC, rowid DESC LIMIT ?
+           )`,
+        ).run(MAX_FILE_SNAPSHOTS);
+      });
+    } else {
+      const next = [...(this.state.fileSnapshots ?? []).filter((item) => item.token !== record.token), record];
+      if (next.length > MAX_FILE_SNAPSHOTS) next.splice(0, next.length - MAX_FILE_SNAPSHOTS);
+      this.writeJson({ ...this.state, fileSnapshots: next });
+    }
+  }
+
+  getFileSnapshot(token: string): FileSnapshotRecord | undefined {
+    if (this.sqlite) {
+      const row = this.sqlite.prepare(
+        "SELECT token, root, root_dev, root_ino, path, previous, mode, applied_hash, created_at FROM file_snapshots WHERE token = ?",
+      ).get(token) as {
+        token: string; root: string; root_dev: number; root_ino: number; path: string;
+        previous: string | null; mode: number; applied_hash: string; created_at: number;
+      } | undefined;
+      if (!row) return undefined;
+      return {
+        token: row.token,
+        root: row.root,
+        rootDev: Number(row.root_dev),
+        rootIno: Number(row.root_ino),
+        path: row.path,
+        previous: row.previous,
+        mode: Number(row.mode),
+        appliedHash: row.applied_hash,
+        createdAt: Number(row.created_at),
+      };
+    }
+    return (this.state.fileSnapshots ?? []).find((item) => item.token === token);
+  }
+
+  deleteFileSnapshot(token: string): void {
+    if (this.sqlite) {
+      this.sqlite.prepare("DELETE FROM file_snapshots WHERE token = ?").run(token);
+    } else {
+      const current = this.state.fileSnapshots ?? [];
+      if (!current.some((item) => item.token === token)) return;
+      this.writeJson({ ...this.state, fileSnapshots: current.filter((item) => item.token !== token) });
+    }
   }
 
   getSettings(): StoredSettings {

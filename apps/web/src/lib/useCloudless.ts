@@ -15,6 +15,7 @@ import type {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, readVisionAvailable, subscribeToEvents } from "./api";
+import { setConversationRunActive } from "./chatStore";
 import { showError } from "./toast";
 import { errorMessage } from "./utils";
 
@@ -136,6 +137,11 @@ export function useCloudless() {
           break;
         case "catalog_update":
           if (event.catalog) setCatalog(event.catalog);
+          break;
+        case "conversation_run_state":
+          if (typeof event.conversationId === "string" && event.conversationId) {
+            setConversationRunActive(event.conversationId, Boolean(event.active));
+          }
           break;
         default:
           break;

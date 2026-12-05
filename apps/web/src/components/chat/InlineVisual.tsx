@@ -49,12 +49,15 @@ export const InlineVisual = memo(function InlineVisual({
   language,
   title: givenTitle,
   pending = false,
+  incomplete = false,
 }: {
   code: string;
   language: string;
   title?: string | null;
   /** The block is still being written, so there is nothing whole to run yet. */
   pending?: boolean;
+  /** The reply ended before this code block closed, so parts of it may be cut off. */
+  incomplete?: boolean;
 }) {
   const [mode, setMode] = useState<Mode>("visual");
   const [expanded, setExpanded] = useState(false);
@@ -107,6 +110,12 @@ export const InlineVisual = memo(function InlineVisual({
           </HeaderAction>
         </div>
       </figcaption>
+
+      {incomplete && (
+        <div className="border-t border-warning/25 bg-warning/8 px-3 py-1.5 text-warning-foreground text-xs" role="status">
+          This preview was cut off before it finished. Ask to continue or switch to Code to inspect it.
+        </div>
+      )}
 
       {mode === "visual" ? (
         <VisualFrame code={code} kind={kind} title={title} />

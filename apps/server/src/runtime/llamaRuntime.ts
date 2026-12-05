@@ -1320,7 +1320,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       throw error;
     }
     const tier = this.hardware.tier;
-    const ctx = effectiveContextLength(contextLength, tier);
+    const ctx = effectiveContextLength(contextLength, tier, process.env, this.hardware.totalMemoryGB);
     const args = [
       "--model",
       modelPath,

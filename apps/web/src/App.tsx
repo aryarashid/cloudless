@@ -57,12 +57,13 @@ import {
 import {
   askAgainRequest,
   editedQuestionWasImage,
+  enqueueServerFollowUp,
   forgetConversation,
   isStreaming,
   loadConversation,
   primeConversation,
-  queueMessage,
   sendMessage,
+  steerMessage,
   stopGeneration,
   useChatSession,
   useStreamingConversationIds,
@@ -348,11 +349,22 @@ export function App() {
       surfaceHints: hints,
       hooks: sendHooks(),
     };
-    // A message written during a reply waits for it, and goes out the moment the reply finishes.
+    // While a reply is running: steer it in place by default, or queue for after when requested (or in image mode).
     if (isStreaming(conversationId)) {
-      const result = queueMessage(conversationId, text, turn);
-      if (!result.queued) showToast(result.reason);
-      return result.queued;
+      if (options?.delivery === "queue" || turn.mode === "image") {
+        const queued = await enqueueServerFollowUp(conversationId, text, turn);
+        if (!queued.ok) {
+          showToast(queued.error);
+          return false;
+        }
+        return true;
+      }
+      const steered = await steerMessage(conversationId, text, turn);
+      if (!steered.ok) {
+        showToast(steered.error);
+        return false;
+      }
+      return true;
     }
     void sendMessage(conversationId, text, turn);
     return true;

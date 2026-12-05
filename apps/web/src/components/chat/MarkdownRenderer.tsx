@@ -41,9 +41,11 @@ interface RenderState {
    * the last block is known to be closed.
    */
   openFrom: number | null;
+  /** When settled (not streaming), true if the final fence never closed. */
+  unclosedFrom: number | null;
 }
 
-const SETTLED: RenderState = { streaming: false, openFrom: null };
+const SETTLED: RenderState = { streaming: false, openFrom: null, unclosedFrom: null };
 const RenderContext = createContext<RenderState>(SETTLED);
 
 // ───────────────────────────────── Code block ─────────────────────────────────
@@ -110,6 +112,7 @@ function Fence({ node, children }: { node?: Element; children?: ReactNode }) {
 
   const end = node?.position?.end.offset;
   const growing = state.streaming && state.openFrom !== null && (end === undefined || end >= state.openFrom);
+  const incomplete = !state.streaming && state.unclosedFrom !== null && (end === undefined || end >= state.unclosedFrom);
 
   if (isChartLanguage(info.language) || isChartJsonBlock(info.language, code, growing)) {
     // A chart is described as data and drawn by the app. If the data cannot be read, it is shown as it was written.
@@ -122,7 +125,7 @@ function Fence({ node, children }: { node?: Element; children?: ReactNode }) {
     );
   }
   if (isInlineVisual(info.language, code) || (growing && /^(cloudless-viz|viz|svg)$/.test(info.language))) {
-    return <InlineVisual code={code} language={info.language} pending={growing} title={info.title} />;
+    return <InlineVisual code={code} incomplete={incomplete} language={info.language} pending={growing} title={info.title} />;
   }
   return <CodeBlock code={code} filename={info.filename} language={info.language} settled={!state.streaming} />;
 }
@@ -276,11 +279,13 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   );
   const tailText = split ? split.tail : content;
   const state = useMemo<RenderState>(() => {
-    if (!streaming) return SETTLED;
     const length = tailText.trimEnd().length;
     const last = tailText.includes("```") || tailText.includes("~~~") ? parseFences(tailText).at(-1) : undefined;
+    if (!streaming) {
+      return last && !last.closed ? { streaming: false, openFrom: null, unclosedFrom: length } : SETTLED;
+    }
     const closedAtEnd = last?.closed === true && /(?:`{3,}|~{3,})[ \t]*$/.test(tailText.trimEnd());
-    return { streaming: true, openFrom: closedAtEnd ? null : length };
+    return { streaming: true, openFrom: closedAtEnd ? null : length, unclosedFrom: null };
   }, [tailText, streaming]);
 
   return (

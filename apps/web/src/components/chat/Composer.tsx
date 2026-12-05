@@ -1,6 +1,7 @@
-import type { ChatAttachment } from "@cloudless/shared";
+import type { ChatAttachment, PendingSteer, QueuedFollowUp } from "@cloudless/shared";
 import {
   ArrowUpIcon,
+  ClockIcon,
   FileTextIcon,
   MicIcon,
   PaletteIcon,
@@ -75,6 +76,8 @@ export interface ComposerHandle {
 export interface SendOptions {
   /** Paint a picture from the text instead of answering it. */
   mode?: "image";
+  /** While a reply is running: guide it in place (default) or queue it for after. */
+  delivery?: "steer" | "queue";
 }
 
 export interface ComposerProps {
@@ -88,7 +91,7 @@ export interface ComposerProps {
     options?: SendOptions,
   ) => Promise<boolean | void> | boolean | void;
   onStop: () => void;
-  /** A reply is being written. Stop is offered, and anything sent now waits for the reply to finish. */
+  /** A reply is being written. Stop is offered, and sending steers the reply by default. */
   streaming: boolean;
   stopping?: boolean;
   /** No model is ready to answer yet. Typing still works. */
@@ -108,6 +111,16 @@ export interface ComposerProps {
   onSendQueued?: () => void;
   /** Takes the waiting message out of the queue and hands it back, to be edited or dropped. */
   onTakeQueued?: () => QueuedMessage | null;
+  /** Mid-turn steering notes waiting for the active step to finish before pivoting. */
+  pendingSteers?: readonly PendingSteer[];
+  /** Cancels a pending mid-turn steering note before it is applied. */
+  onCancelSteer?: (steerId: string) => void;
+  /** Durable server-side follow-ups queued to send after the current reply finishes. */
+  serverQueue?: readonly QueuedFollowUp[];
+  /** Promotes a queued follow-up to guide the active reply right now (or send now if idle). */
+  onPromoteServerQueued?: (queueId: string) => void;
+  /** Removes a queued follow-up from the server queue. */
+  onRemoveServerQueued?: (queueId: string) => void;
 }
 
 const CHIP_REMOVE =
@@ -228,7 +241,100 @@ function QueuedPill({
   );
 }
 
-/** The message box: grows with the text, Enter sends, Shift+Enter adds a line. */
+/** A steering note waiting for the active step to finish before pivoting the reply. */
+function PendingSteerPill({
+  steer,
+  onCancel,
+}: {
+  steer: PendingSteer;
+  onCancel?: () => void;
+}) {
+  const text = steer.content.replace(/\s+/g, " ").trim();
+  const files = steer.attachments?.length ?? 0;
+  const fileNote = files === 1 ? (steer.attachments?.[0]?.name ?? "1 file") : `${files} files`;
+  return (
+    <div aria-label="Guiding next step" className="mb-1.5 animate-rise" role="group">
+      <div className="flex h-8 items-center gap-1.5 rounded-[0.625rem] border border-primary/25 bg-primary-soft/55 ps-3 pe-1 text-xs">
+        <p className="flex min-w-0 flex-1 items-baseline gap-1.5">
+          <span className="shrink-0 font-medium text-primary">Guiding next step:</span>
+          <span className="min-w-0 truncate text-foreground" title={text || fileNote}>
+            {text || fileNote}
+          </span>
+          {text && files > 0 && <span className="shrink-0 text-secondary-label tabular-nums">+ {fileNote}</span>}
+        </p>
+        {onCancel && (
+          <button
+            className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")}
+            onClick={onCancel}
+            type="button"
+          >
+            Cancel
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** One durable follow-up waiting in the server queue. */
+function ServerQueuedRow({
+  item,
+  streaming,
+  canSend,
+  onPromote,
+  onEdit,
+  onCancel,
+}: {
+  item: QueuedFollowUp;
+  streaming: boolean;
+  canSend: boolean;
+  onPromote?: () => void;
+  onEdit: () => void;
+  onCancel?: () => void;
+}) {
+  const text = item.content.replace(/\s+/g, " ").trim();
+  const files = item.attachments?.length ?? 0;
+  const fileNote = files === 1 ? (item.attachments?.[0]?.name ?? "1 file") : `${files} files`;
+  const held = item.status === "held" || !streaming;
+  return (
+    <div aria-label="Queued follow-up" className="mb-1.5 animate-rise" role="group">
+      <div className="flex h-8 items-center gap-1.5 rounded-[0.625rem] border bg-card/75 ps-3 pe-1 text-xs">
+        <p className="flex min-w-0 flex-1 items-baseline gap-1.5">
+          <span className="shrink-0 text-secondary-label">{held ? "Held:" : "Up next:"}</span>
+          <span className="min-w-0 truncate text-foreground" title={text || fileNote}>
+            {text || fileNote}
+          </span>
+          {text && files > 0 && <span className="shrink-0 text-secondary-label tabular-nums">+ {fileNote}</span>}
+          {item.mode === "image" && <span className="shrink-0 text-secondary-label">as an image</span>}
+        </p>
+        {onPromote && (streaming ? item.mode !== "image" : true) && (
+          <button
+            className={cn(PILL_ACTION, "text-primary")}
+            disabled={!canSend}
+            onClick={onPromote}
+            type="button"
+          >
+            {streaming ? "Guide now" : "Send"}
+          </button>
+        )}
+        <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onEdit} type="button">
+          Edit
+        </button>
+        {onCancel && (
+          <button
+            className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")}
+            onClick={onCancel}
+            type="button"
+          >
+            Cancel
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The message box: grows with the text, Enter sends (or guides during a reply), Shift+Enter adds a line. */
 export function Composer({
   ref,
   conversationKey = NEW_CHAT_DRAFT_KEY,
@@ -245,6 +351,11 @@ export function Composer({
   queued = null,
   onSendQueued,
   onTakeQueued,
+  pendingSteers = [],
+  onCancelSteer,
+  serverQueue = [],
+  onPromoteServerQueued,
+  onRemoveServerQueued,
 }: ComposerProps) {
   const [value, setValue] = useState(() => loadDraftText(conversationKey));
   // On for one message: the next one is an ordinary reply again unless it is switched back on.
@@ -369,6 +480,20 @@ export function Composer({
     });
   };
 
+  const editServerQueued = (item: QueuedFollowUp) => {
+    onRemoveServerQueued?.(item.id);
+    dictation.cancel();
+    updateValue([item.content, value].filter((part) => part.trim()).join("\n\n"));
+    if (item.attachments?.length) attach(draftKeyRef.current, item.attachments, true);
+    if (item.mode === "image") setImageChoice(true);
+    window.requestAnimationFrame(() => {
+      const element = field.current;
+      if (!element) return;
+      element.focus();
+      element.setSelectionRange(element.value.length, element.value.length);
+    });
+  };
+
   const toggleDictation = () => {
     if (dictation.listening) dictation.stop();
     else if (dictation.starting) dictation.cancel();
@@ -379,7 +504,7 @@ export function Composer({
     field.current?.focus();
   };
 
-  const submit = async () => {
+  const submit = async (requestedDelivery?: "steer" | "queue") => {
     const submitKey = draftKeyRef.current;
     // Asked of the count itself, not of the last render: Enter can follow a drop within one frame.
     if (!ready || draftReadsInFlight(submitKey) > 0) return;
@@ -394,13 +519,25 @@ export function Composer({
     }
     dictation.cancel();
     const asImage = imageMode;
+    const delivery: "steer" | "queue" | undefined = streaming
+      ? asImage
+        ? "queue"
+        : (requestedDelivery ?? "steer")
+      : undefined;
     clearDraft(submitKey);
     setValue("");
     setAttachments([]);
     setImageChoice(false);
     setSending(true);
     try {
-      const accepted = await onSend(text, files, asImage ? { mode: "image" } : undefined);
+      const sendOptions: SendOptions | undefined =
+        asImage || delivery
+          ? {
+              ...(asImage ? { mode: "image" as const } : {}),
+              ...(delivery ? { delivery } : {}),
+            }
+          : undefined;
+      const accepted = await onSend(text, files, sendOptions);
       // Put everything back if nothing was sent, unless the person has started a new draft.
       if (accepted === false) {
         if (!loadDraftText(submitKey)) saveDraftText(submitKey, text);
@@ -416,9 +553,10 @@ export function Composer({
     }
   };
 
+  const primaryStreamingLabel = imageMode ? "Paint when this reply finishes" : "Guide this reply";
   const sendButton = (
     <button
-      aria-label={streaming ? "Send when this reply finishes" : "Send"}
+      aria-label={streaming ? primaryStreamingLabel : "Send"}
       className={cn(
         "flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
         ready
@@ -433,8 +571,43 @@ export function Composer({
     </button>
   );
 
+  const queueAfterButton = (
+    <button
+      aria-label="Send when this reply finishes"
+      className={cn(
+        "flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+        ready
+          ? "text-muted-foreground hover:bg-accent hover:text-foreground active:scale-[0.96]"
+          : "text-muted-foreground/45",
+      )}
+      disabled={!ready}
+      onClick={() => void submit("queue")}
+      type="button"
+    >
+      <ClockIcon aria-hidden="true" className="size-3.5" />
+    </button>
+  );
+
   return (
     <div className="app-no-drag">
+      {pendingSteers.map((steer) => (
+        <PendingSteerPill
+          key={steer.id}
+          onCancel={onCancelSteer ? () => onCancelSteer(steer.id) : undefined}
+          steer={steer}
+        />
+      ))}
+      {serverQueue.map((item) => (
+        <ServerQueuedRow
+          canSend={canSend}
+          item={item}
+          key={item.id}
+          onCancel={onRemoveServerQueued ? () => onRemoveServerQueued(item.id) : undefined}
+          onEdit={() => editServerQueued(item)}
+          onPromote={onPromoteServerQueued ? () => onPromoteServerQueued(item.id) : undefined}
+          streaming={streaming}
+        />
+      ))}
       {/* A message on its way is already shown in the conversation, so it is not listed twice. */}
       {queued && !queued.sending && (
         <QueuedPill
@@ -494,7 +667,7 @@ export function Composer({
           // Enter confirms a suggestion while composing in an input method, so leave it alone then.
           if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
           event.preventDefault();
-          void submit();
+          void submit(streaming && event.altKey ? "queue" : undefined);
         }}
         onPaste={(event) => {
           // A file copied in Finder or Explorer attaches. Very long text pastes become a tidy file chip.
@@ -656,15 +829,33 @@ export function Composer({
             </TooltipPopup>
           </Tooltip>
         )}
-        {/* During a reply, Send appears beside Stop only once there is something to queue. */}
+        {/* During a reply, Send guides this reply by default, with a quiet option to queue for after. */}
         {!streaming ? (
           sendButton
         ) : (
           hasDraft && (
-            <Tooltip>
-              <TooltipTrigger render={sendButton} />
-              <TooltipPopup side="top">Send when this reply finishes</TooltipPopup>
-            </Tooltip>
+            <>
+              {!imageMode && (
+                <Tooltip>
+                  <TooltipTrigger render={queueAfterButton} />
+                  <TooltipPopup side="top">
+                    <span className="flex items-center gap-2">
+                      Send after this reply
+                      <kbd className="-me-1 font-medium font-sans text-[11px] text-muted-foreground">⌥Enter</kbd>
+                    </span>
+                  </TooltipPopup>
+                </Tooltip>
+              )}
+              <Tooltip>
+                <TooltipTrigger render={sendButton} />
+                <TooltipPopup side="top">
+                  <span className="flex items-center gap-2">
+                    {primaryStreamingLabel}
+                    <kbd className="-me-1 font-medium font-sans text-[11px] text-muted-foreground">Enter</kbd>
+                  </span>
+                </TooltipPopup>
+              </Tooltip>
+            </>
           )
         )}
         </div>

@@ -596,7 +596,7 @@ export class MlxRuntime extends EventEmitter {
         this.setModelState(null, null);
         throw error;
       }
-      const maxTokens = effectiveContextLength(contextLength, this.hardware.tier);
+      const maxTokens = effectiveContextLength(contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB);
       const args = [
         ...command.args,
         "--model",
@@ -899,7 +899,7 @@ export class MlxRuntime extends EventEmitter {
           temperature: options.temperature ?? 0.7,
           top_p: 0.95,
           top_k: 64,
-          max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier),
+          max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
           ...(typeof options.enableThinking === "boolean"
             ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }

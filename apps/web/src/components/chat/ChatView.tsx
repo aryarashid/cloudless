@@ -22,9 +22,12 @@ import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
 import type { ApprovalDecision, ChatSession, MemoryEvent, RunUndoResult } from "~/lib/chatStore";
 import {
   answerClarification,
+  cancelPendingSteer,
   canRetryImageRun,
+  deleteServerFollowUp,
   failureReason,
   isLocalMessage,
+  promoteServerFollowUp,
   resolveApproval,
   sendQueued,
   takeQueued,
@@ -706,15 +709,26 @@ export function ChatView({
           conversationKey={conversationId ?? NEW_CHAT_DRAFT_KEY}
           imageAvailable={imageAvailable}
           modelSelector={modelSelector}
+          onCancelSteer={(steerId) => {
+            if (conversationId) void cancelPendingSteer(conversationId, steerId);
+          }}
+          onPromoteServerQueued={(queueId) => {
+            if (conversationId) void promoteServerFollowUp(conversationId, queueId);
+          }}
+          onRemoveServerQueued={(queueId) => {
+            if (conversationId) void deleteServerFollowUp(conversationId, queueId);
+          }}
           onSend={onSend}
           onSendQueued={() => {
             if (conversationId) sendQueued(conversationId);
           }}
           onStop={onStop}
           onTakeQueued={() => (conversationId ? takeQueued(conversationId) : null)}
-          placeholder={empty ? "Ask anything" : "Reply"}
+          pendingSteers={stream?.pendingSteers}
+          placeholder={empty ? "Ask anything" : streaming ? "Guide this reply" : "Reply"}
           queued={session.queued}
           ref={composer}
+          serverQueue={session.serverQueue}
           stopping={stream?.stopping}
           streaming={streaming}
           visionAvailable={visionAvailable}

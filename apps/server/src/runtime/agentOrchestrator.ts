@@ -167,7 +167,14 @@ export function trimMessagesToContext(
   const lastUser = body.findLastIndex((message) => message.role === "user");
   const activeStart = lastUser === -1 ? 0 : lastUser;
   const active = groupMessages(body.slice(activeStart)).flat();
-  const earlier = groupMessages(body.slice(0, activeStart));
+  const rawEarlier = body.slice(0, activeStart);
+  const rawTotalCost = (system ? messageTokenCost(system) : 0) +
+    rawEarlier.reduce((sum, m) => sum + messageTokenCost(m), 0) +
+    active.reduce((sum, m) => sum + messageTokenCost(m), 0);
+  // Before dropping whole earlier turns, fold bulky superseded code/HTML drafts from older assistant
+  // replies so multi-turn app/game iteration keeps recent context and leaves generous output headroom.
+  const prunedEarlier = rawTotalCost > budget ? pruneSupersededCodeBlocks(rawEarlier).messages : rawEarlier;
+  const earlier = groupMessages(prunedEarlier);
 
   let systemCost = system ? messageTokenCost(system) : 0;
   const cost = (list: readonly ChatCompletionInputMessage[]) => list.reduce((sum, m) => sum + messageTokenCost(m), 0);
@@ -313,6 +320,50 @@ export function pruneOldToolResults(
     pruned += 1;
     savedChars += message.content.length - stub.length;
     return { ...message, content: stub };
+  });
+  return { messages: out, pruned, savedChars };
+}
+
+/** Minimum fenced code block size (chars) eligible for superseded-draft pruning. */
+const PRUNE_CODE_BLOCK_MIN_CHARS = 3_000;
+const FENCED_CODE_BLOCK_RE = /```([\w.-]*)(?:[^\n]*)\n([\s\S]*?)```/g;
+
+/**
+ * Replaces bulky fenced code/HTML blocks in earlier assistant messages with a compact stub whenever
+ * a newer assistant message also contains a fenced code block. Keeps the latest code draft intact
+ * while reclaiming tens of thousands of characters from superseded game/app versions.
+ */
+export function pruneSupersededCodeBlocks(
+  messages: readonly ChatCompletionInputMessage[],
+  minBlockChars = PRUNE_CODE_BLOCK_MIN_CHARS,
+): { messages: ChatCompletionInputMessage[]; pruned: number; savedChars: number } {
+  const codeAssistantIndices: number[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i]!;
+    if (m.role !== "assistant" || typeof m.content !== "string") continue;
+    if (m.content.length >= minBlockChars && m.content.includes("```")) {
+      codeAssistantIndices.push(i);
+    }
+  }
+  if (codeAssistantIndices.length <= 1) return { messages: [...messages], pruned: 0, savedChars: 0 };
+  // Keep the most recent bulky code draft intact; fold older superseded drafts.
+  const latestCodeIndex = codeAssistantIndices.at(-1)!;
+  let pruned = 0;
+  let savedChars = 0;
+  const out = messages.map((message, index) => {
+    if (index >= latestCodeIndex || message.role !== "assistant" || typeof message.content !== "string") return message;
+    if (message.content.length < minBlockChars || !message.content.includes("```")) return message;
+    let changed = false;
+    const replaced = message.content.replace(FENCED_CODE_BLOCK_RE, (full, lang: string, body: string) => {
+      if (full.length < minBlockChars) return full;
+      changed = true;
+      pruned += 1;
+      const label = lang.trim() || "code";
+      const stub = `[Earlier ${label} block omitted (${body.length} chars); see the newer version later in this chat]`;
+      savedChars += full.length - stub.length;
+      return stub;
+    });
+    return changed ? { ...message, content: replaced } : message;
   });
   return { messages: out, pruned, savedChars };
 }

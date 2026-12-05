@@ -16,6 +16,10 @@ const CONTEXT_CAP_BY_TIER: Record<HardwareTier, number> = {
   workstation: 32768,
 };
 
+/** High-memory workstations (64 GB+ unified memory) can comfortably run 64K context windows. */
+const HIGH_MEMORY_WORKSTATION_GB = 60;
+const HIGH_MEMORY_WORKSTATION_CONTEXT_CAP = 65536;
+
 /**
  * A development-only cap in tokens, from CLOUDLESS_DEV_CONTEXT_CAP, so a large computer can stand in
  * for a small one. Only a whole number above zero counts. The desktop app sets CLOUDLESS_PACKAGED=1
@@ -28,11 +32,20 @@ function devContextCap(env: NodeJS.ProcessEnv): number {
 }
 
 /**
- * The context window a model gets on this computer: its own length, capped by the tier and, in
- * development, by CLOUDLESS_DEV_CONTEXT_CAP. The cap can only lower the result, never below 2048.
+ * The context window a model gets on this computer: its own length, capped by the tier (with extra
+ * headroom on 64 GB+ workstations) and, in development, by CLOUDLESS_DEV_CONTEXT_CAP. The cap can
+ * only lower the result, never below 2048.
  */
-export function effectiveContextLength(contextLength: number, tier: HardwareTier, env: NodeJS.ProcessEnv = process.env): number {
-  return Math.max(2048, Math.min(contextLength, CONTEXT_CAP_BY_TIER[tier], devContextCap(env)));
+export function effectiveContextLength(
+  contextLength: number,
+  tier: HardwareTier,
+  env: NodeJS.ProcessEnv = process.env,
+  totalMemoryGB?: number,
+): number {
+  const tierCap = tier === "workstation" && typeof totalMemoryGB === "number" && totalMemoryGB >= HIGH_MEMORY_WORKSTATION_GB
+    ? HIGH_MEMORY_WORKSTATION_CONTEXT_CAP
+    : CONTEXT_CAP_BY_TIER[tier];
+  return Math.max(2048, Math.min(contextLength, tierCap, devContextCap(env)));
 }
 
 const TIER_LABELS: Record<HardwareTier, string> = {

@@ -16,16 +16,20 @@ import type {
   FoundWorkflowsResponse,
   HardwareProfile,
   ImageModelState,
+  LiveRunSnapshot,
   MemoryCategory,
   MemoryEntry,
   MemorySnapshot,
+  MemorySource,
   ModelState,
+  QueuedFollowUp,
   RunRecord,
   SavedWorkflow,
   ServerEvent,
   SetupStatus,
   SimulatorDevice,
   SpeechStatus,
+  SteerResponse,
   StorageCleanupResult,
   StorageSummary,
   ToolApprovalDecision,
@@ -549,6 +553,9 @@ function memoryEntries(value: unknown, category: MemoryCategory): MemoryEntry[] 
     const record = asRecord(entry);
     if (!record || typeof record.id !== "string" || !record.id || typeof record.content !== "string") return [];
     const createdAt = typeof record.createdAt === "number" ? record.createdAt : 0;
+    const source = record.source;
+    const validSource: MemorySource | undefined =
+      source === "user" || source === "assistant" || source === "learned" ? source : undefined;
     return [
       {
         id: record.id,
@@ -556,6 +563,10 @@ function memoryEntries(value: unknown, category: MemoryCategory): MemoryEntry[] 
         content: record.content,
         createdAt,
         updatedAt: typeof record.updatedAt === "number" ? record.updatedAt : createdAt,
+        ...(validSource ? { source: validSource } : {}),
+        ...(typeof record.sourceConversationId === "string"
+          ? { sourceConversationId: record.sourceConversationId }
+          : {}),
       },
     ];
   });
@@ -793,7 +804,12 @@ export const api = {
   ): Promise<void> => {
     const response = await open(`/api/conversations/${id(conversationId)}/messages`, {
       method: "POST",
-      headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
+      headers: {
+        Accept: "text/event-stream",
+        "Content-Type": "application/json",
+        // Detached execution keeps turns alive across view switches and reloads.
+        "X-Cloudless-Detached": "1",
+      },
       body: JSON.stringify(body),
       signal,
     });
@@ -803,6 +819,85 @@ export const api = {
       if (event) onEvent(event);
     });
   },
+
+  /** Returns the current live run snapshot and server-side follow-up queue for one conversation. */
+  getLiveRun: (conversationId: string, signal?: AbortSignal) =>
+    request<LiveRunSnapshot>(`/api/conversations/${id(conversationId)}/live`, { signal }),
+
+  /**
+   * Reattaches to a detached live run's SSE stream starting after `afterSeq`.
+   * Resolves to `false` when the server replies 204 (the run already finished).
+   */
+  streamLiveRun: async (
+    conversationId: string,
+    afterSeq: number,
+    onEvent: (event: ChatStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<boolean> => {
+    const query = afterSeq > 0 ? `?afterSeq=${encodeURIComponent(afterSeq)}` : "";
+    const response = await open(`/api/conversations/${id(conversationId)}/stream${query}`, {
+      headers: { Accept: "text/event-stream" },
+      signal,
+    });
+    if (response.status === 204) return false;
+    await readSse(response, (message) => {
+      const event = parseEvent<ChatStreamEvent>(message, (type) => CHAT_EVENT_KEYS[type] ?? null);
+      if (event) onEvent(event);
+    });
+    return true;
+  },
+
+  /** Sends mid-turn steering guidance to a live run without killing active tools. */
+  steerConversation: (
+    conversationId: string,
+    body: { content: string; attachments?: ChatAttachment[]; clientMessageId?: string },
+  ) =>
+    request<SteerResponse>(`/api/conversations/${id(conversationId)}/steer`, {
+      method: "POST",
+      body,
+    }),
+
+  /** Withdraws an unconsumed steering ticket before the model acts on it. */
+  withdrawSteer: (conversationId: string, steerId: string) =>
+    request<{ ok: true; cancelled: boolean }>(
+      `/api/conversations/${id(conversationId)}/steer/${id(steerId)}`,
+      { method: "DELETE" },
+    ),
+
+  /** Lists durable server-side follow-up messages waiting for this conversation. */
+  listQueue: (conversationId: string, signal?: AbortSignal) =>
+    request<{ queue: QueuedFollowUp[] }>(`/api/conversations/${id(conversationId)}/queue`, { signal }),
+
+  /** Adds a durable follow-up message to send automatically once the current reply finishes. */
+  enqueueFollowUp: (
+    conversationId: string,
+    body: { content: string; attachments?: ChatAttachment[]; mode?: "image"; modelId?: string },
+  ) =>
+    request<{ item: QueuedFollowUp; queue: QueuedFollowUp[] }>(
+      `/api/conversations/${id(conversationId)}/queue`,
+      { method: "POST", body },
+    ),
+
+  /** Updates the text of a queued follow-up message. */
+  updateQueuedFollowUp: (conversationId: string, queueId: string, content: string) =>
+    request<{ item: QueuedFollowUp; queue: QueuedFollowUp[] }>(
+      `/api/conversations/${id(conversationId)}/queue/${id(queueId)}`,
+      { method: "PATCH", body: { content } },
+    ),
+
+  /** Removes a queued follow-up message. */
+  deleteQueuedFollowUp: (conversationId: string, queueId: string) =>
+    request<{ ok: true; queue: QueuedFollowUp[] }>(
+      `/api/conversations/${id(conversationId)}/queue/${id(queueId)}`,
+      { method: "DELETE" },
+    ),
+
+  /** Promotes a queued follow-up message to immediate mid-turn steering. */
+  promoteQueuedToSteer: (conversationId: string, queueId: string) =>
+    request<SteerResponse & { queue: QueuedFollowUp[] }>(
+      `/api/conversations/${id(conversationId)}/queue/${id(queueId)}/steer`,
+      { method: "POST", body: {} },
+    ),
 
   // Images
   listImageModels: async (signal?: AbortSignal) =>
