@@ -7,7 +7,7 @@ import {
 } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { constants as fsConstants, createWriteStream, type WriteStream } from "node:fs";
+import { constants as fsConstants, createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { access, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { effectiveContextLength, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
@@ -500,6 +500,27 @@ interface EngineMarker {
 /** A build that downloaded and checked out but cannot run on this computer. Fetching it again won't help. */
 class EngineRejected extends Error {}
 
+/** A download failure that another attempt can fix: a drop, a stall or a busy server. */
+class EngineDownloadRetryable extends Error {}
+
+/** Filesystem failures that retrying the network cannot fix. */
+const FATAL_FILE_ERRORS = new Set(["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS", "EISDIR", "ENOTDIR"]);
+
+function isRetryableEngineDownloadError(error: unknown): boolean {
+  if (error instanceof EngineDownloadRetryable) return true;
+  if (!(error instanceof Error)) return false;
+  if (FATAL_FILE_ERRORS.has((error as { code?: string }).code ?? "")) return false;
+  // Plain Errors are our own fatal ones (HTTP 4xx, rate limits). Network failures come
+  // from fetch and the body stream as TypeError("fetch failed") or "terminated".
+  return error instanceof TypeError || /terminated|ECONNRESET|ETIMEDOUT|EPIPE|socket|other side closed/i.test(
+    `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}`,
+  );
+}
+
+async function sizeOnDisk(file: string): Promise<number> {
+  return stat(file).then((info) => info.size, () => 0);
+}
+
 /** Names the pinned builds for a ladder, so a change to either is seen. */
 function pinKey(ladder: readonly string[], plans: readonly ReleaseAssetPlan[]): string {
   return `${ladder.join("|")}@${plans.map((plan) => `${plan.tag}:${plan.main.name}`).join(",")}`;
@@ -698,6 +719,12 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   /** Backend of the managed build that passed the probe, when known. */
   private installedBackend: GpuBackend | null = null;
   private readonly probes = new ProbeProcesses();
+  /**
+   * Engine download pacing. A connection with no new bytes for `stallMs` is dropped and resumed.
+   * Attempts that receive nothing use `retryDelaysMs`; a download that has not received a byte
+   * yet gets only the first entry, so an offline start still fails quickly.
+   */
+  private readonly engineDownload = { stallMs: 60_000, retryDelaysMs: [1_000, 3_000, 10_000, 30_000] };
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -1040,40 +1067,115 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     onProgress: (fraction: number) => void,
     expectedSha256?: string,
   ): Promise<void> {
-    const response = await fetch(url, {
-      headers: { "User-Agent": USER_AGENT },
-      redirect: "follow",
-      signal: AbortSignal.timeout(15 * 60 * 1000),
-    });
-    if (!response.ok || !response.body) {
-      if (response.status === 403 || response.status === 429) {
-        throw new Error("GitHub rate-limited the engine download. Wait a few minutes and try again.");
+    // A slow link is fine as long as bytes keep arriving: there is no cap on the whole transfer.
+    // A drop or stall resumes from the bytes already on disk instead of failing the build.
+    const { retryDelaysMs } = this.engineDownload;
+    let failuresWithoutProgress = 0;
+    // The most bytes ever on disk in this call. Only a new high-water mark resets the budget, so a
+    // server that ignores Range and drops at varying points cannot keep the loop going forever.
+    let mostBytes = 0;
+    let total = 0;
+    for (;;) {
+      try {
+        total = await this.downloadFileAttempt(url, destination, onProgress, total);
+        break;
+      } catch (error) {
+        const after = await sizeOnDisk(destination);
+        failuresWithoutProgress = after > mostBytes ? 0 : failuresWithoutProgress + 1;
+        mostBytes = Math.max(mostBytes, after);
+        // Before the first byte, allow one quick retry only, so being offline is not a long wait.
+        const budget = mostBytes > 0 ? retryDelaysMs.length : Math.min(1, retryDelaysMs.length);
+        if (!isRetryableEngineDownloadError(error) || failuresWithoutProgress > budget) {
+          await rm(destination, { force: true }).catch(() => undefined);
+          throw error;
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        this.writeLog(`[${new Date().toISOString()}] engine download interrupted at ${after} bytes (${message}); resuming\n`);
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[Math.max(0, failuresWithoutProgress - 1)]));
       }
-      throw new Error(`Engine download failed (${response.status})`);
     }
-    const total = Number(response.headers.get("content-length") ?? 0);
-    let received = 0;
-    let lastReport = 0;
-    const hash = expectedSha256 ? createHash("sha256") : null;
-    const body = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
-    body.on("data", (chunk: Buffer) => {
-      hash?.update(chunk);
-      received += chunk.length;
-      const now = Date.now();
-      if (total > 0 && now - lastReport > 150) {
-        lastReport = now;
-        onProgress(Math.min(received / total, 1));
-      }
-    });
-    await pipeline(body, createWriteStream(destination));
-    if (hash && expectedSha256) {
-      const actual = hash.digest("hex");
-      if (actual !== expectedSha256.toLowerCase()) {
+    if (expectedSha256) {
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(destination)) hash.update(chunk as Buffer);
+      if (hash.digest("hex") !== expectedSha256.toLowerCase()) {
         await rm(destination, { force: true }).catch(() => undefined);
         throw new Error("The downloaded AI engine failed its integrity check (SHA-256 mismatch).");
       }
     }
     onProgress(1);
+  }
+
+  /** One HTTP request, resuming from the bytes in `destination`. Resolves with the full size, or 0 if unknown. */
+  private async downloadFileAttempt(
+    url: string,
+    destination: string,
+    onProgress: (fraction: number) => void,
+    knownTotal: number,
+  ): Promise<number> {
+    let offset = await sizeOnDisk(destination);
+    const stall = new AbortController();
+    let stallTimer: NodeJS.Timeout | undefined;
+    const armStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => stall.abort(), this.engineDownload.stallMs);
+    };
+    armStall();
+    try {
+      const headers: Record<string, string> = { "User-Agent": USER_AGENT };
+      if (offset > 0) headers.Range = `bytes=${offset}-`;
+      const response = await fetch(url, { headers, redirect: "follow", signal: stall.signal });
+      if (response.status === 416) {
+        // The bytes on disk do not fit the file the server has. Start over.
+        await response.body?.cancel().catch(() => undefined);
+        await rm(destination, { force: true });
+        throw new EngineDownloadRetryable("The engine download restarted after a size mismatch");
+      }
+      if (!response.ok || !response.body) {
+        await response.body?.cancel().catch(() => undefined);
+        if (response.status === 403 || response.status === 429) {
+          throw new Error("GitHub rate-limited the engine download. Wait a few minutes and try again.");
+        }
+        const message = `Engine download failed (${response.status})`;
+        if (response.status >= 500 || response.status === 408) throw new EngineDownloadRetryable(message);
+        throw new Error(message);
+      }
+      let total: number;
+      if (response.status === 206) {
+        const range = /^bytes (\d+)-\d+\/(\d+|\*)$/i.exec(response.headers.get("content-range")?.trim() ?? "");
+        if (!range || Number(range[1]) !== offset) {
+          await response.body.cancel().catch(() => undefined);
+          await rm(destination, { force: true });
+          throw new EngineDownloadRetryable("The engine download restarted after a range mismatch");
+        }
+        total = range[2] === "*" ? knownTotal : Number(range[2]);
+      } else {
+        // A full reply: the server ignored the Range header, or there was nothing to resume.
+        offset = 0;
+        total = Number(response.headers.get("content-length") ?? 0);
+      }
+      let received = offset;
+      let lastReport = 0;
+      const body = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
+      body.on("data", (chunk: Buffer) => {
+        armStall();
+        received += chunk.length;
+        const now = Date.now();
+        if (total > 0 && now - lastReport > 150) {
+          lastReport = now;
+          onProgress(Math.min(received / total, 1));
+        }
+      });
+      await pipeline(body, createWriteStream(destination, { flags: offset > 0 ? "a" : "w" }));
+      if (total > 0 && received < total) {
+        throw new EngineDownloadRetryable(`The engine download ended early at ${received} of ${total} bytes`);
+      }
+      return total;
+    } catch (error) {
+      if (stall.signal.aborted) throw new EngineDownloadRetryable("The engine download stalled");
+      throw error;
+    } finally {
+      clearTimeout(stallTimer);
+    }
   }
 
   /* ----------------------------- model server ---------------------------- */
