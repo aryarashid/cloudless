@@ -156,6 +156,35 @@ describe("CloudlessDatabase", () => {
     expect(db.listMessages(a.id)).toEqual([]);
   });
 
+  it("still opens a chat when one message's stored files, pictures or questions are damaged", () => {
+    const chat = db.createConversation(modelId);
+    const first = db.addMessage(message(chat.id, "first", "Before", 1));
+    db.addMessage(message(chat.id, "damaged", "Keep this text", 2));
+    db.addMessage(message(chat.id, "valid-shape", "Not a list", 3));
+    const last = db.addMessage(message(chat.id, "last", "After", 4));
+    const handle = new DatabaseSync(paths.dbPath);
+    try {
+      // Cut-off JSON on one message, and valid JSON of the wrong shape on another.
+      handle.prepare("UPDATE messages SET attachments = ?, images = ?, clarifications = ? WHERE id = ?")
+        .run('[{"name":"notes.txt","si', "{not json", '[{"question"', "damaged");
+      handle.prepare("UPDATE messages SET attachments = ?, images = ?, clarifications = ? WHERE id = ?")
+        .run('{"name":"notes.txt"}', "42", '"text"', "valid-shape");
+    } finally {
+      handle.close();
+    }
+    const messages = db.listMessages(chat.id);
+    expect(messages.map(item => item.id)).toEqual(["first", "damaged", "valid-shape", "last"]);
+    expect(messages[0]).toEqual(first);
+    expect(messages[3]).toEqual(last);
+    for (const damaged of [messages[1]!, messages[2]!]) {
+      expect(damaged.attachments).toBeNull();
+      expect(damaged.images).toBeNull();
+      expect(damaged).not.toHaveProperty("clarifications");
+    }
+    expect(messages[1]!.content).toBe("Keep this text");
+    expect(db.getMessage(chat.id, "damaged")).toMatchObject({ content: "Keep this text", attachments: null, images: null });
+  });
+
   it("preserves separate settings patches across database reopen", () => {
     const defaults = db.getSettings();
     expect(defaults.localApiEnabled).toBe(false);

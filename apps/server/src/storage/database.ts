@@ -359,12 +359,29 @@ function fromConversationRow(row: unknown): Conversation {
   }, Number(value.messageCount), value.lastMessagePreview);
 }
 
+/**
+ * A message's stored list (files, pictures or questions), or null when it is missing or damaged.
+ * One damaged value then costs that list only, never the message or the rest of the chat.
+ */
+function parseStoredList<T>(raw: string | null | undefined, field: string, messageId: string): T[] | null {
+  if (!raw) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (Array.isArray(value) && value.every(isRecord)) return value as T[];
+  } catch {
+    // Reported below.
+  }
+  console.error(`Cloudless could not read the ${field} saved with message ${messageId}.`);
+  return null;
+}
+
 function fromMessageRow({ attachments, images, clarifications, aborted, client_message_id: _clientId, ...row }: MessageRow): ChatMessage {
+  const asked = parseStoredList<NonNullable<ChatMessage["clarifications"]>[number]>(clarifications, "questions", row.id);
   return {
     ...row, aborted: Boolean(aborted),
-    attachments: attachments === null ? null : JSON.parse(attachments) as ChatAttachment[],
-    images: images === null ? null : JSON.parse(images) as GeneratedImage[],
-    ...(clarifications ? { clarifications: JSON.parse(clarifications) as ChatMessage["clarifications"] } : {}),
+    attachments: parseStoredList<ChatAttachment>(attachments, "files", row.id),
+    images: parseStoredList<GeneratedImage>(images, "pictures", row.id),
+    ...(asked ? { clarifications: asked } : {}),
   };
 }
 
