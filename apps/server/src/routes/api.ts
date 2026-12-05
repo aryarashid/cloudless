@@ -3516,6 +3516,7 @@ export function createApiServer({
               content: ticket.content,
               attachments: persisted ?? null,
               clientMessageId: ticket.clientMessageId,
+              bypassLimit: true,
             });
             if (holdError !== undefined) {
               db.updateQueuedMessage(id, item.id, { status: "held", error: holdError || null });

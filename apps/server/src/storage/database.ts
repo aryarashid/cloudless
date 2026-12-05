@@ -2187,12 +2187,14 @@ export class CloudlessDatabase {
     mode?: "image" | null;
     clientMessageId?: string;
     status?: "queued" | "held";
+    /** Internal recovery path for already-acknowledged steers so they are never lost even when the user queue is full. */
+    bypassLimit?: boolean;
   }): QueuedFollowUp {
     const clientMessageId = input.clientMessageId?.trim() || randomUUID();
     const existingList = this.listQueuedMessages(input.conversationId);
     const duplicate = existingList.find((item) => item.clientMessageId === clientMessageId);
     if (duplicate) return duplicate;
-    if (existingList.length >= MAX_QUEUED_PER_CONVERSATION) {
+    if (!input.bypassLimit && existingList.length >= MAX_QUEUED_PER_CONVERSATION) {
       throw new StoreValidationError(409, `You can queue up to ${MAX_QUEUED_PER_CONVERSATION} follow-up messages per chat.`);
     }
     const now = Date.now();
