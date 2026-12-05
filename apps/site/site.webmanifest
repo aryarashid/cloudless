@@ -5,6 +5,7 @@
   "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
   "lang": "en",
   "dir": "ltr",
+  "categories": ["utilities", "productivity", "developer tools"],
   "start_url": "./",
   "scope": "./",
   "display": "browser",

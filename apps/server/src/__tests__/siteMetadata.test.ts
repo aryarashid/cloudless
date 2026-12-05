@@ -132,6 +132,13 @@ describe("public site metadata", () => {
     expect(jsonLd.isAccessibleForFree).toBe(true);
     expect(jsonLd.inLanguage).toBe("en");
     expect(jsonLd["@id"]).toBe(`${SITE_URL}#software`);
+    const sitemapLastmod = readSite("sitemap.xml").match(/<lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod>/)?.[1];
+    expect(jsonLd.mainEntityOfPage).toEqual({
+      "@type": "WebPage",
+      "@id": `${SITE_URL}#webpage`,
+      url: SITE_URL,
+      dateModified: sitemapLastmod,
+    });
     expect(jsonLd.author).toEqual({
       "@type": "Person",
       name: "Arya Rashid",
@@ -179,6 +186,7 @@ describe("public site metadata", () => {
       description?: string;
       lang?: string;
       dir?: string;
+      categories?: string[];
       icons: Array<{ src: string; type?: string; sizes?: string; purpose?: string }>;
     };
     expect(manifest.id).toBe(SITE_PATH);
@@ -186,6 +194,7 @@ describe("public site metadata", () => {
     expect(manifest.short_name).toBe("Cloudless");
     expect(manifest.lang).toBe("en");
     expect(manifest.dir).toBe("ltr");
+    expect(manifest.categories).toEqual(expect.arrayContaining(["utilities", "productivity"]));
     expect(manifest.description).toBe(meta(html, "description"));
     expect(manifest.icons.length).toBeGreaterThanOrEqual(2);
     for (const icon of manifest.icons) {
@@ -369,7 +378,23 @@ describe("public site metadata", () => {
     expect(forcedColorsBlock).toContain(".switch");
     expect(forcedColorsBlock).toContain(".pick-sun");
     expect(forcedColorsBlock).toContain(".tiers tbody tr.is-lit");
-    expect(forcedColorsBlock).toContain(".bar i");
+    expect(forcedColorsBlock).toContain(".bar i,");
+    expect(forcedColorsBlock).toContain(".bar i:nth-child(n)");
+    expect(forcedColorsBlock).toContain(".js .masthead:not(.is-scrolled)");
+    expect(forcedColorsBlock).toContain("html:not(.js) .masthead");
+    expect(forcedColorsBlock).toContain(".rung-dot");
+    expect(forcedColorsBlock).toContain(":focus-visible,");
+
+    expect(css).toContain(".menu:not([open]) .menu-panel");
+    const menuPanelCss = css.match(/(?:^|\n)\.menu-panel\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(menuPanelCss).toContain("overflow-y: auto");
+    expect(menuPanelCss).toContain("--mast-actual");
+    const cmdCss = css.match(/(?:^|\n)\.cmd\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(cmdCss).toContain("flex-wrap: wrap");
+    const catalogCss = css.match(/(?:^|\n)\.table--catalog\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(catalogCss).toContain("min-width: 40rem");
+    expect(css).toContain("@container (max-width: 44rem)");
+    expect(css).toContain("@container (max-width: 17rem)");
 
     expect(html).toContain('<noscript><p class="noscript-note">');
     expect(html).toContain('All releases<span class="sr-only"> (on GitHub)</span>');
@@ -378,7 +403,30 @@ describe("public site metadata", () => {
     expect(html).toContain('for iPhone and iPad on GitHub</span>');
 
     expect(appJs).toMatch(/addEventListener\("focusin",\s*event\s*=>/);
+    expect(appJs).toContain("syncControls(value === \"twilight\")");
     expect(skyJs).toMatch(/reduce\.addEventListener\?\.\("change"/);
+    expect(skyJs).toContain('const night = (state.heading || root.dataset.theme) === "twilight";');
+  });
+
+  it("documents post-v2.6.1 PR #78 and PR #79 focus restoration, 320px reflow, steer recovery, startup queue holding, and detached reconnect", () => {
+    const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+    const roadmap = readFileSync(path.join(repoRoot, "docs/ROADMAP.md"), "utf8");
+    const database = readFileSync(path.join(repoRoot, "apps/server/src/storage/database.ts"), "utf8");
+    const composer = readFileSync(path.join(repoRoot, "apps/web/src/components/chat/Composer.tsx"), "utf8");
+
+    expect(database).toContain("holdAllQueuedMessages");
+    expect(composer).toContain('"Held:"');
+    expect(readme).toMatch(/cancels stale pending approval or clarification prompts/i);
+    expect(readme).toMatch(/placed on hold \(\*\*Held\*\*\) at startup/i);
+    expect(readme).toMatch(/clearing stale disconnect errors and avoiding duplicate partial replies/i);
+    expect(readme).toMatch(/keeps keyboard focus in place/i);
+    expect(readme).toMatch(/reflow cleanly down to 320px width/i);
+    expect(html).toMatch(/cancelling stale pending approval or clarification prompts/i);
+    expect(html).toMatch(/pre-crash queued follow-ups start Held on restart/i);
+    expect(html).toMatch(/clears stale disconnect errors and avoids duplicate partial replies/i);
+    expect(html).toMatch(/keeps keyboard focus in place/i);
+    expect(html).toMatch(/reflow down to 320px width/i);
+    expect(roadmap).toContain("PRs #76, #78, and #79");
   });
 
   it("documents post-v2.6.1 steer-first guidance, follow-up queue, durable undo, and idle learning", () => {

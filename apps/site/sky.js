@@ -471,18 +471,21 @@ void main() {
   }
 
   function go(value) {
+    if (state.drag) return false;
     if (reduce.matches || !visible || document.hidden) {
       settle();
       return false;
     }
     endIntro();
     state.heading = value;
+    label();
+    theme.syncControls?.(value === "twilight");
     moveTo(rest(value), CHANGE_MS, true, crossing);
     return true;
   }
 
   function label() {
-    const night = root.dataset.theme === "twilight";
+    const night = (state.heading || root.dataset.theme) === "twilight";
     control.setAttribute("aria-checked", String(night));
     if (hint) {
       hint.textContent = night
@@ -515,6 +518,7 @@ void main() {
   }).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
 
   function toggle() {
+    if (state.drag) return;
     const now = state.heading || root.dataset.theme;
     const value = now === "daylight" ? "twilight" : "daylight";
     theme.save(value);
@@ -533,7 +537,11 @@ void main() {
     if (themeAt(state.sun) !== root.dataset.theme) theme.apply(themeAt(state.sun));
     // A change the grab cut short was saved when it began. Save the side the sun is on now instead, so a
     // reload shows what the page shows.
-    if (cutShort) theme.save(root.dataset.theme);
+    if (cutShort) {
+      theme.save(root.dataset.theme);
+      label();
+      theme.syncControls?.(root.dataset.theme === "twilight");
+    }
     const bottom = sky.getBoundingClientRect().bottom;
     state.drag = { id: event.pointerId, y0: event.clientY, grab: event.clientY - (bottom - state.sun * sunR), moved: false };
     try { control.setPointerCapture(event.pointerId); } catch { /* the drag still works while over the sun */ }
@@ -561,8 +569,11 @@ void main() {
     const drag = state.drag;
     if (!drag || event.pointerId !== drag.id) return;
     state.drag = null;
+    state.heading = null;
     control.classList.remove("is-dragging");
     if (drag.moved) suppressClick = event.type === "pointerup";
+    label();
+    theme.syncControls?.(root.dataset.theme === "twilight");
     // Back to the resting place on this side of the horizon, so the page only ever rests in two states.
     moveTo(rest(root.dataset.theme), 900, false, sunrise);
   }
@@ -579,7 +590,7 @@ void main() {
 
   control.addEventListener("keydown", event => {
     const want = { ArrowUp: "daylight", ArrowRight: "daylight", ArrowDown: "twilight", ArrowLeft: "twilight" }[event.key];
-    if (!want) return;
+    if (!want || state.drag) return;
     event.preventDefault();
     if ((state.heading || root.dataset.theme) !== want) toggle();
   });

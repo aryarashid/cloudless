@@ -687,13 +687,21 @@ html:not(.js) .masthead .btn--quiet {
   background: var(--surface);
 }
 
-/* The panel hangs from the bottom of the top bar and spans it. */
+/* The panel hangs from the bottom of the top bar, spans it, and scrolls internally on short viewports. */
+.menu:not([open]) .menu-panel {
+  display: none;
+}
+
 .menu-panel {
   position: absolute;
   top: 100%;
   left: 0;
   right: 0;
   display: grid;
+  max-height: calc(100vh - var(--mast-actual, calc(var(--mast-h) + var(--safe-t))));
+  max-height: calc(100dvh - var(--mast-actual, calc(var(--mast-h) + var(--safe-t))));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px max(var(--gutter), var(--safe-r)) calc(20px + var(--safe-b)) max(var(--gutter), var(--safe-l));
   border-bottom: 1px solid var(--line);
   background: var(--bg);
@@ -1435,26 +1443,21 @@ html:not(.js) .masthead .btn--quiet {
   --in-l: calc(var(--r) * 1.6);
   --in-r: 1.75rem;
   position: relative;
-  height: calc(var(--sky) + max(48px, 3.25rem));
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
+  gap: 8px;
+  min-height: calc(var(--sky) + max(48px, 3.25rem));
   container-type: inline-size;
 }
 
-/* The horizon, at the weight of the closing band's. */
-.pick-track::before {
-  content: "";
-  position: absolute;
-  top: calc(var(--sky) - 1px);
-  left: 0;
-  right: 0;
-  height: 2px;
-  background: var(--ink);
-}
-
-/* The sky above the rule clips the waiting sun, so only its crown shows. */
+/* The sky above the rule clips the waiting sun, so only its crown shows, and carries the horizon rule. */
 .pick-sky {
   position: absolute;
   inset: 0 0 auto;
-  height: calc(var(--sky) - 1px);
+  height: calc(var(--sky) + 1px);
+  border-bottom: 2px solid var(--ink);
   overflow: hidden;
   pointer-events: none;
 }
@@ -1859,6 +1862,7 @@ html:not(.js) .masthead .btn--quiet {
 }
 
 .table--catalog {
+  min-width: 40rem;
   max-width: 60rem;
   margin-top: 4px;
   font-size: 0.875rem;
@@ -2047,12 +2051,13 @@ html:not(.js) .masthead .btn--quiet {
   line-height: 1.55;
 }
 
-/* The command and its Copy button, which appears once app.js knows the clipboard is there. The command only
-   breaks at spaces, and Copy stays beside it. */
+/* The command and its Copy button, which appears once app.js knows the clipboard is there. Wraps cleanly on
+   narrow screens and at 200% text scaling so long commands never collide with Copy. */
 .cmd {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0 8px;
+  gap: 6px 8px;
   margin-top: 16px;
   padding: 6px;
   border-radius: var(--r-control);
@@ -2060,10 +2065,15 @@ html:not(.js) .masthead .btn--quiet {
 }
 
 .cmd pre {
-  flex: 1 1 auto;
+  flex: 1 1 11rem;
   min-width: 0;
   padding: 10px;
   background: none;
+}
+
+.cmd pre .nowrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .cmd .copy {
@@ -2720,6 +2730,11 @@ html:not(.js) .masthead .btn--quiet {
     display: block;
   }
 
+  .tiers,
+  .table--stack {
+    container-type: inline-size;
+  }
+
   .tiers thead,
   .table--stack thead {
     position: absolute;
@@ -3020,6 +3035,16 @@ html:not(.js) .masthead .btn--quiet {
 }
 
 @media (max-width: 560px) {
+  :root {
+    --sky-h: clamp(max(340px, 26rem), 46vh, max(560px, 38rem));
+  }
+
+  @supports (height: 1svh) {
+    :root {
+      --sky-h: clamp(max(340px, 26rem), 46svh, max(560px, 38rem));
+    }
+  }
+
   .hero-note {
     min-height: 3em;
   }
@@ -3029,7 +3054,11 @@ html:not(.js) .masthead .btn--quiet {
     --in-r: max(22px, 1.75rem);
   }
 
-  /* The role column gives way so the catalog fits without a sideways scroll. Each role moves under its model. */
+  /* The role column moves under each model so the table stays compact, while min-width keeps columns readable inside .table-scroll. */
+  .table--catalog {
+    min-width: 21.5rem;
+  }
+
   .table--catalog th:nth-child(2),
   .table--catalog td:nth-child(2) {
     display: none;
@@ -3099,6 +3128,76 @@ html:not(.js) .masthead .btn--quiet {
 
 }
 
+/* Container-based reflow for 200% text scaling on tablet and mobile: switch memory picker to even stops when tight,
+   reflow stops into a wrapping row when four inline labels cannot fit, and stack table labels above values so narrow
+   cells never crush or overflow horizontally. */
+@container (max-width: 44rem) {
+  .pick-stop {
+    left: calc(var(--in-l) + (100% - var(--in-l) - var(--in-r)) * var(--even));
+  }
+
+  .pick-sun {
+    --sun-at: var(--sun-even, 0);
+  }
+}
+
+@container (max-width: 17rem) {
+  .pick-sky {
+    display: none;
+  }
+
+  .pick-stop {
+    position: static;
+    flex: 1 1 auto;
+    flex-direction: row;
+    justify-content: center;
+    gap: 6px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 6px 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-control);
+    background: var(--bg);
+    translate: none;
+  }
+
+  .pick-stop::before {
+    flex: none;
+    margin: 0;
+  }
+
+  .tiers td[data-label],
+  .tiers .total,
+  .table--stack tbody td,
+  .table--stack tbody td.num {
+    padding-left: 0;
+  }
+
+  .tiers td[data-label] {
+    flex-direction: column;
+    align-items: flex-start;
+    row-gap: 2px;
+  }
+
+  .tiers td[data-label]::before,
+  .table--stack tbody td::before {
+    position: static;
+    display: block;
+    margin-bottom: 2px;
+  }
+
+  .tiers td.total {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px 12px;
+  }
+
+  .tiers .bar {
+    width: 100%;
+    max-width: none;
+  }
+}
+
 /* Forced colors (Windows High Contrast): keep interactive boundaries, switches, horizon rules, picker markers,
    download bars, and lit rows visible when backgrounds and box-shadows are stripped. */
 @media (forced-colors: active) {
@@ -3111,6 +3210,21 @@ html:not(.js) .masthead .btn--quiet {
     --brass: currentColor;
   }
 
+  .rung-dot {
+    --bg: Canvas;
+    color: CanvasText;
+  }
+
+  .sign-dot,
+  .key {
+    color: CanvasText;
+  }
+
+  .takeaway::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
   .sky-sun circle:last-of-type {
     forced-color-adjust: none;
     fill: ButtonFace;
@@ -3119,6 +3233,8 @@ html:not(.js) .masthead .btn--quiet {
   }
 
   .masthead,
+  .js .masthead:not(.is-scrolled),
+  html:not(.js) .masthead,
   .menu-panel {
     background: Canvas;
     border-bottom: 1px solid CanvasText;
@@ -3176,15 +3292,15 @@ html:not(.js) .masthead .btn--quiet {
     border-top: 1px solid CanvasText;
   }
 
-  .pick-track::before {
-    background: none;
-    border-top: 2px solid CanvasText;
+  .pick-sky {
+    border-bottom-color: CanvasText;
   }
 
   .pick-sun {
     forced-color-adjust: none;
     border: 2px solid CanvasText;
     background: Highlight;
+    box-shadow: none;
   }
 
   .pick-stop::before {
@@ -3208,7 +3324,8 @@ html:not(.js) .masthead .btn--quiet {
     background: Canvas;
   }
 
-  .bar i {
+  .bar i,
+  .bar i:nth-child(n) {
     forced-color-adjust: none;
     background: Highlight;
   }
@@ -3217,6 +3334,11 @@ html:not(.js) .masthead .btn--quiet {
   .panel--card,
   .band-inner {
     border: 1px solid CanvasText;
+  }
+
+  :focus-visible,
+  .pick-stop input:focus-visible + .pick-name {
+    outline-color: Highlight;
   }
 
   .sun:focus-visible::before {
