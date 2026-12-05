@@ -562,7 +562,12 @@ export function isValidUserDefinition(value: unknown): value is ModelDefinition 
   if (model.source === "user-link") {
     if (typeof model.downloadUrl !== "string" || !model.downloadUrl.startsWith(`${HF_ORIGIN}/`)) return false;
     if (typeof model.sha256 !== "string" || !SHA256_RE.test(model.sha256)) return false;
-    if (model.mmproj && !(model.mmproj.downloadUrl.startsWith(`${HF_ORIGIN}/`) && SHA256_RE.test(model.mmproj.sha256))) return false;
+    const projector = model.mmproj as Partial<NonNullable<ModelDefinition["mmproj"]>> | null | undefined;
+    if (projector !== undefined && projector !== null) {
+      if (typeof projector !== "object") return false;
+      if (typeof projector.downloadUrl !== "string" || !projector.downloadUrl.startsWith(`${HF_ORIGIN}/`)) return false;
+      if (typeof projector.sha256 !== "string" || !SHA256_RE.test(projector.sha256)) return false;
+    }
   } else if (model.mmproj) {
     return false;
   }
@@ -605,9 +610,19 @@ export async function loadUserModels(dataDir: string): Promise<ModelDefinition[]
       return [];
     }
   }
-  const valid = saved.entries.filter(isValidUserDefinition).slice(0, MAX_USER_MODELS);
-  // Always back to Custom with no ranking that lets Auto or setup pick it.
-  return valid.map((model) => ({ ...model, family: "Custom" as const, ranking: { ...model.ranking, quality: 50, activeParamsB: model.ranking?.activeParamsB ?? 1, defaultEligible: false } }));
+  // One odd entry is skipped, never allowed to stop the server from starting.
+  const models: ModelDefinition[] = [];
+  for (const entry of saved.entries) {
+    if (models.length >= MAX_USER_MODELS) break;
+    try {
+      if (!isValidUserDefinition(entry)) continue;
+      // Always back to Custom with no ranking that lets Auto or setup pick it.
+      models.push({ ...entry, family: "Custom" as const, ranking: { ...entry.ranking, quality: 50, activeParamsB: entry.ranking?.activeParamsB ?? 1, defaultEligible: false } });
+    } catch {
+      continue;
+    }
+  }
+  return models;
 }
 
 /** Writes `content` to `target` in one step, flushed to disk before it replaces the old file. */

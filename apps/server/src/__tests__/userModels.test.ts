@@ -644,6 +644,22 @@ describe("catalog", () => {
     expect((await loadUserModels(dir)).map((model) => model.id)).toEqual(["user-ok-0123456789"]);
     expect(JSON.parse(await readFile(join(dir, "user-models.json"), "utf8")).models).toHaveLength(3);
   });
+
+  it("skips a link entry whose projector details are damaged, and still starts", async () => {
+    const dir = await tempDir("cloudless-registry-");
+    const link = (id: string, mmproj: unknown) => ({
+      ...userDefinition(id), source: "user-link", hfFile: `${id}.gguf`,
+      downloadUrl: "https://huggingface.co/org/repo/resolve/abc/model.gguf", sha256: "a".repeat(64), mmproj,
+    });
+    await writeFile(join(dir, "user-models.json"), JSON.stringify({ version: 1, models: [
+      link("user-empty-0123456789", {}),
+      link("user-text-0123456789", "mmproj.gguf"),
+      link("user-badsha-0123456789", { downloadUrl: "https://huggingface.co/org/repo/resolve/abc/mmproj.gguf", sha256: 7 }),
+      userDefinition("user-ok-0123456789"),
+    ] }));
+    await expect(UserModelService.loadIntoCatalog(dir)).resolves.toBe(1);
+    expect((await loadUserModels(dir)).map((model) => model.id)).toEqual(["user-ok-0123456789"]);
+  });
 });
 
 describe("Auto", () => {
