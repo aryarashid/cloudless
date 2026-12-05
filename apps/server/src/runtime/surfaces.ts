@@ -9,11 +9,14 @@ import type { AgentCapabilities } from "./agentTools.js";
  */
 
 /** Groups in the order they are stored and shown. */
-const GROUP_ORDER: readonly ToolGroup[] = ["browser", "device", "research"];
+const GROUP_ORDER: readonly ToolGroup[] = ["browser", "device", "research", "computer"];
 
 export const WORKSPACE_TOOL_NAMES: readonly string[] = [
   "workspace_list_files", "workspace_read_file", "workspace_search", "workspace_edit_file", "workspace_write_file",
   "workspace_run_command", "read_output",
+];
+export const LOCAL_COMPUTER_TOOL_NAMES: readonly string[] = [
+  "local_list_files", "local_read_file", "local_run_command", "read_output",
 ];
 export const BROWSER_TOOL_NAMES: readonly string[] = [
   "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_evaluate", "browser_resize",
@@ -48,6 +51,19 @@ const RESEARCH_TEXT: readonly RegExp[] = [
   /\bdeep[\s-]+dive\b/i,
 ];
 
+/** Text about local files, folders, repos, paths, or commands on this computer. */
+const COMPUTER_TEXT: readonly RegExp[] = [
+  /(?:^|[\s"'`(])(?:~(?:\/|$)|\/(?:Users|home|tmp|var|opt|etc|Applications|Volumes)\b|[A-Za-z]:\\)/,
+  /\b(?:git\s+(?:repos?|repositories|status|log|branch(?:es)?|config|diff|remotes?)|local\s+(?:repos?|repositories|projects?|codebases?|folders?|files?|director(?:y|ies)|git)|(?:repos?|repositories)\s+(?:(?:i|we)\s+have\s+|stored\s+|saved\s+|on\s+)?(?:locally|here|on\s+(?:my|this))|(?:my|list|find|scan|check|summarize|show|what)\s+(?:all\s+|the\s+|my\s+)?(?:local\s+)?(?:repos?|repositories))\b/i,
+  /\b(?:on|in|from)\s+(?:this|my)\s+(?:computer|mac|macbook|machine|laptop|desktop|pc|system|drive|hard\s+drive|disk|home\s+(?:folder|directory))\b/i,
+  /\b(?:my|this)\s+(?:home\s+(?:folder|directory)|Desktop|Downloads|Documents|Applications|Builds|Developer)\b/,
+  /\b(?:Desktop|Downloads|Documents|Builds|Developer)\s+(?:folder|directory)\b/i,
+  /\b(?:list|find|search|scan|read|open|check|inspect|summarize|show|what(?:'s| is)\s+in)\s+(?:the\s+|my\s+|all\s+)?(?:local\s+)?(?:files?|folders?|director(?:y|ies)|codebases?)\b/i,
+  /\b(?:what|which)\s+(?:projects?|apps?|programs?|packages?|tools?|files?|folders?|repos?|repositories)\s+(?:do\s+i\s+have|are\s+(?:on|in|installed))\b/i,
+  /\b(?:shell\s+command|terminal\s+command|run\s+(?:a\s+)?(?:shell|terminal|bash|zsh|command|script)|disk\s+space|free\s+(?:disk\s+)?space|storage\s+usage|running\s+(?:processes|services|on\s+port)|listening\s+on\s+port|\bport\s+\d{2,5}\b|installed\s+(?:packages?|versions?|apps?|tools?|clis?)|(?:node|python|python3|ruby|go|rust|cargo|java|git|docker|brew|npm|pnpm|yarn|bun|ffmpeg|swift|xcode)\s+version)\b/i,
+  /\b(?:check|what(?:'s| is))\s+(?:my\s+)?(?:cpu|ram|memory\s+usage|disk\s+usage|uptime|hostname|os\s+version|macos\s+version|git\s+config)\b/i,
+];
+
 function isToolGroup(value: unknown): value is ToolGroup {
   return typeof value === "string" && (GROUP_ORDER as readonly string[]).includes(value);
 }
@@ -80,6 +96,7 @@ export function decideSurfaceState(input: {
   if (BROWSER_TEXT.some((pattern) => pattern.test(text))) groups.add("browser");
   if (DEVICE_TEXT.some((pattern) => pattern.test(text))) groups.add("device");
   if (input.intent === "reasoning" || RESEARCH_TEXT.some((pattern) => pattern.test(text))) groups.add("research");
+  if (COMPUTER_TEXT.some((pattern) => pattern.test(text))) groups.add("computer");
   return { surface, groups: GROUP_ORDER.filter((group) => groups.has(group)) };
 }
 
@@ -97,6 +114,7 @@ export function toolNamesForSurface(caps: AgentCapabilities, state: SurfaceState
   if (surface === "make") add("verify_html");
   if (caps.webAccessEnabled) add("web_search", "web_fetch");
   if (caps.workspacePath && surface === "project") add(...WORKSPACE_TOOL_NAMES);
+  if (caps.localComputerAvailable && surface !== "project" && groups.has("computer")) add(...LOCAL_COMPUTER_TOOL_NAMES);
   if (caps.browserPreviewAvailable && (surface === "make" || groups.has("browser"))) add(...BROWSER_TOOL_NAMES);
   if (caps.deviceBridgeAvailable && groups.has("device")) add(...DEVICE_TOOL_NAMES);
   if (caps.memoryAvailable) add("remember");

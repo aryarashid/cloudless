@@ -215,3 +215,16 @@ it("counts a reply's steps without the workflow line", () => {
   expect(toolSummary(steps)).toBe("Used your steps: Weekly update, read 1 file, ran 1 command");
   expect(toolSummary(steps, stepTotal(steps, 6))).toBe("Used your steps: Weekly update, read 1 file, ran 1 command, 4 more steps");
 });
+
+it("summarizes local computer steps cleanly without tool names", () => {
+  const steps = [
+    { name: "local_list_files", label: "Scanning for local repositories", detail: "~" },
+    { name: "local_read_file", detail: "~/Builds/cloudless/README.md" },
+    { name: "local_read_file", detail: "~/Builds/pulsar/README.md" },
+    { name: "local_run_command", detail: "git status" },
+  ];
+  expect(liveToolText(steps[0]!)).toBe("Scanning for local repositories");
+  expect(liveToolText(steps[1]!)).toBe("Reading README.md");
+  expect(liveToolText(steps[3]!)).toBe("Running git status");
+  expect(toolSummary(steps)).toBe("Looked through your files, read 2 files, ran 1 command");
+});

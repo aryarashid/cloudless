@@ -889,7 +889,7 @@ export function createApiServer({
       risk: prompt.risk,
       ...(prompt.title ? { title: prompt.title } : {}),
       ...(prompt.purpose ? { purpose: prompt.purpose } : {}),
-      ...(prompt.workspace ? { workspacePath: prompt.workspace.path } : {}),
+      ...(prompt.workspace ? { workspacePath: prompt.workspace.path } : prompt.folderPath ? { workspacePath: prompt.folderPath } : {}),
       ...(prompt.fullContent === undefined ? {} : { fullContent: prompt.fullContent }),
       ...(prompt.contentKind ? { contentKind: prompt.contentKind } : {}),
       ...(canAlwaysAllow ? { canAlwaysAllow: true } : {}),
@@ -1875,11 +1875,14 @@ export function createApiServer({
        * A folder that was linked during any turn still counts after it is unlinked (the taint latch above).
        * The one place this is worked out: the workflow picker and every approval rule read it.
        */
-      const hasUntrustedContext = () =>
-        projectInstructionsLoaded ||
-        Boolean(db.getConversation(id)?.workspacePath) ||
-        savedMessages.some((message) => Boolean(message.attachments?.length)) ||
-        db.getConversationTaint(id).untrustedContext;
+      const hasUntrustedContext = () => {
+        const taint = db.getConversationTaint(id);
+        return projectInstructionsLoaded ||
+          Boolean(db.getConversation(id)?.workspacePath) ||
+          savedMessages.some((message) => Boolean(message.attachments?.length)) ||
+          taint.untrustedContext ||
+          taint.localFilesRead;
+      };
       const memoryEnabled = settings.memoryEnabled !== false;
       // Memory is frozen on the first turn it is on, so the prompt prefix stays stable. While memory
       // is off nothing is captured, so turning it on later never resurrects an old snapshot.
@@ -1898,6 +1901,7 @@ export function createApiServer({
         imageAvailable: Boolean(imageRuntime),
         webAccessEnabled: settings.webAccessEnabled !== false,
         workspacePath: linkedWorkspace,
+        localComputerAvailable: privileged,
         browserPreviewAvailable: privileged && Boolean(browserPreview),
         deviceBridgeAvailable: privileged && Boolean(deviceBridge),
         subagentsAvailable: true,
@@ -2351,6 +2355,17 @@ export function createApiServer({
           const taint = db.getConversationTaint(id);
           return hasUntrustedContext() || taint.pastChatsAccessed || taint.connectionOutput;
         },
+        // External untrusted content (web pages, attachments, connections, found workflows, or
+        // project instructions) gates unlinked local file inspection behind explicit approval.
+        localReadRequiresApproval: () => {
+          const taint = db.getConversationTaint(id);
+          return projectInstructionsLoaded
+            || savedMessages.some((message) => Boolean(message.attachments?.length))
+            || taint.untrustedContext
+            || taint.connectionOutput
+            || Boolean(db.getConversation(id)?.foundWorkflowUsed);
+        },
+        onLocalFileRead: () => db.markConversationTaint(id, { localFilesRead: true }),
         onUntrustedContentLoaded: () => db.markConversationTaint(id, { untrustedContext: true }),
         onPastChatsAccessed: () => db.markConversationTaint(id, { pastChatsAccessed: true }),
         searchPastChats: (query, limit) => db.searchMessages(query, { excludeConversationId: id, limit }),
@@ -2385,7 +2400,9 @@ export function createApiServer({
         temperature: settings.temperature,
       };
       // Steps this turn may take. Running out pauses the turn so the user can say "keep going".
-      const roundBudget = ROUND_BUDGET[surfaceState.surface];
+      const roundBudget = surfaceState.surface === "chat" && surfaceState.groups.includes("computer")
+        ? 20
+        : ROUND_BUDGET[surfaceState.surface];
       let budgetReached = false;
       let lastRoundFingerprint: string | null = null;
       let stagnantRepeatRounds = 0;
@@ -2444,6 +2461,7 @@ export function createApiServer({
             ...(mmprojPath ? { mmprojPath } : {}),
             messages: messages.map((message) => closePictureFence(message, fences)),
             ...(roundTools ? { tools: roundTools } : {}),
+            ...(round > 0 || tools.length > 0 ? { stripInlineToolCalls: true } : {}),
             temperature: settings.temperature, enableThinking, signal,
             onModelLoading: () => send({ type: "model_loading", modelId, modelName: model.definition.displayName }),
             onModelReady: () => send({ type: "model_ready", modelId }),
@@ -2569,10 +2587,11 @@ export function createApiServer({
 
           let roundSuccesses = 0;
           const roundParts: string[] = [];
-          const canRunWebParallel = toolCalls.length > 1
-            && !toolContext.webEgressRequiresApproval?.()
-            && toolCalls.every((call) => call.name === "web_search" || call.name === "web_fetch");
-          if (canRunWebParallel) {
+          const canRunReadOnlyParallel = toolCalls.length > 1 && (
+            (!toolContext.webEgressRequiresApproval?.() && toolCalls.every((call) => call.name === "web_search" || call.name === "web_fetch"))
+            || (!toolContext.localReadRequiresApproval?.() && toolCalls.every((call) => call.name === "local_list_files" || call.name === "local_read_file"))
+          );
+          if (canRunReadOnlyParallel) {
             const described = toolCalls.map((call) => ({
               call,
               desc: connectionTurn?.describe(call) ?? describeToolCall(call, { workspacePath: linkedWorkspace }),
@@ -3178,7 +3197,7 @@ export function createApiServer({
       // The approval stays pending, so the user can still allow it once or deny it.
       if (decision === "allow_session" && pending.oneTime) {
         // A high-risk write is not a command, so it gets the plain line.
-        throw new HttpError(400, pending.highRisk && pending.toolName === "workspace_run_command"
+        throw new HttpError(400, pending.highRisk && (pending.toolName === "workspace_run_command" || pending.toolName === "local_run_command")
           ? "High-risk commands must be approved one at a time."
           : "This action must be approved one at a time.");
       }

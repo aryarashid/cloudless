@@ -1404,7 +1404,7 @@ describe("tool result cap", () => {
 /* ------------------------------------------------------------------------ */
 
 const ALL_CAPS: AgentCapabilities = {
-  imageAvailable: true, webAccessEnabled: true, workspacePath: "/tmp/project", browserPreviewAvailable: true,
+  imageAvailable: true, webAccessEnabled: true, workspacePath: "/tmp/project", localComputerAvailable: true, browserPreviewAvailable: true,
   deviceBridgeAvailable: true, subagentsAvailable: true, memoryAvailable: true, pastChatsAvailable: true,
   workflowsAvailable: true, planAvailable: true, clarifyAvailable: true,
 };
@@ -1416,7 +1416,7 @@ const WORKSPACE_TOOLS = [
   "workspace_list_files", "workspace_read_file", "workspace_search", "workspace_edit_file", "workspace_write_file",
   "workspace_run_command", "read_output",
 ];
-const ALL_GROUP_SETS: ToolGroup[][] = [[], ["browser"], ["device"], ["research"], ["browser", "device", "research"]];
+const ALL_GROUP_SETS: ToolGroup[][] = [[], ["browser"], ["device"], ["research"], ["computer"], ["browser", "device", "research", "computer"]];
 const ALL_STATES: SurfaceState[] = (["chat", "make", "project"] as const).flatMap((surface) => ALL_GROUP_SETS.map((groups) => ({ surface, groups })));
 
 function surfaceFor(input: Partial<Parameters<typeof decideSurfaceState>[0]> = {}): SurfaceState {
@@ -1624,12 +1624,15 @@ describe("surfaces: guidance", () => {
     }
   });
 
-  it("tells chat and make that a folder can be linked, and tells a project how to work", () => {
+  it("tells chat and make about local files and folders, and tells a project how to work", () => {
     for (const surface of ["chat", "make"] as const) {
-      const guidance = buildCapabilityGuidance(DESKTOP_CHAT_CAPS, { surface, groups: [] });
-      expect(guidance).toMatch(/link a folder/i);
-      expect(guidance).toMatch(/unrelated connections/i);
-      expect(guidance).toMatch(/one question/i);
+      const desktopGuidance = buildCapabilityGuidance(DESKTOP_CHAT_CAPS, { surface, groups: [] });
+      expect(desktopGuidance).toMatch(/connect a folder/i);
+      expect(desktopGuidance).toMatch(/unrelated connections/i);
+      expect(desktopGuidance).toMatch(/one question/i);
+      const unprivilegedGuidance = buildCapabilityGuidance({ ...DESKTOP_CHAT_CAPS, localComputerAvailable: false }, { surface, groups: [] });
+      expect(unprivilegedGuidance).toMatch(/link a folder/i);
+      expect(unprivilegedGuidance).toMatch(/unrelated connections/i);
     }
     const project = buildCapabilityGuidance(ALL_CAPS, { surface: "project", groups: [] });
     expect(project).not.toMatch(/link a folder/i);

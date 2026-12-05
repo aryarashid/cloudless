@@ -30,6 +30,7 @@ import {
   flattenImageParts,
   InlineToolCallStreamFilter,
   messagesHaveImages,
+  stripInlineToolCallBlocks,
   ToolCallAccumulator,
   type ToolCallDeltaChunk,
 } from "./agentTools.js";
@@ -1478,7 +1479,12 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     const toolAcc = new ToolCallAccumulator();
     // Raw content including any inline <tool_call> blocks; `content` holds only what was shown.
     let rawContent = "";
-    const toolFilter = options.tools?.length ? new InlineToolCallStreamFilter() : null;
+    const filterInlineToolCalls = Boolean(
+      options.tools?.length
+        || options.stripInlineToolCalls
+        || options.messages.some((message) => message.role === "tool" || Boolean(message.tool_calls?.length)),
+    );
+    const toolFilter = filterInlineToolCalls ? new InlineToolCallStreamFilter() : null;
 
     const finish = (): StreamCompletionResult => {
       const end = Date.now();
@@ -1490,12 +1496,15 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       }
       let finalContent = content.trim();
       let toolCalls = toolAcc.finish();
-      if (toolCalls.length === 0 && options.tools?.length && rawContent.includes("<tool_call>")) {
+      if (toolCalls.length === 0 && options.tools?.length && /<tool_call>/i.test(rawContent)) {
         const fallback = extractInlineToolCalls(rawContent.trim());
         if (fallback.toolCalls.length > 0) {
           finalContent = fallback.cleanedContent;
           toolCalls = fallback.toolCalls;
         }
+      }
+      if (filterInlineToolCalls && /<tool_call>/i.test(finalContent)) {
+        finalContent = stripInlineToolCallBlocks(finalContent);
       }
       return {
         engine: "llama",

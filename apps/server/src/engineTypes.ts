@@ -71,6 +71,8 @@ export interface StreamCompletionOptions {
   contextLength: number;
   messages: ChatCompletionInputMessage[];
   tools?: ToolDefinition[];
+  /** Strip inline `<tool_call>...</tool_call>` markup from visible output even when no tools are offered (for example on a final round after tool calls). */
+  stripInlineToolCalls?: boolean;
   temperature?: number;
   maxTokens?: number;
   enableThinking?: boolean;

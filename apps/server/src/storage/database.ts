@@ -102,6 +102,7 @@ type StoredConversation = Omit<Conversation, "messageCount" | "lastMessagePrevie
   untrustedContext?: boolean;
   pastChatsAccessed?: boolean;
   connectionOutput?: boolean;
+  localFilesRead?: boolean;
   /** The chat's workflow state. Read through `readAttachedState`, because an older or edited file can hold anything. */
   attachedWorkflow?: unknown;
 };
@@ -267,7 +268,7 @@ type RunRow = {
   started_at: number; updated_at: number; record: string;
 };
 
-const TOOL_GROUPS = new Set<ToolGroup>(["browser", "device", "research"]);
+const TOOL_GROUPS = new Set<ToolGroup>(["browser", "device", "research", "computer"]);
 
 /** A surface state with known values only, or null. */
 function cleanSurfaceState(value: unknown): SurfaceState | null {
@@ -615,6 +616,7 @@ export class CloudlessDatabase {
           ["attached_workflow", "TEXT"],
           ["found_workflow_used", "INTEGER NOT NULL DEFAULT 0"],
           ["connection_output", "INTEGER NOT NULL DEFAULT 0"],
+          ["local_files_read", "INTEGER NOT NULL DEFAULT 0"],
         ];
         for (const [name, type] of added) {
           if (!conversationColumns.has(name)) this.sqlite!.exec(`ALTER TABLE conversations ADD COLUMN ${name} ${type}`);
@@ -1116,14 +1118,15 @@ export class CloudlessDatabase {
    * `connectionOutput`: a connection's answer is in the chat. That is somebody else's text, so memory
    * writes, past chats and web reads ask first, but it does not make the connection itself ask again.
    */
-  getConversationTaint(id: string): { untrustedContext: boolean; pastChatsAccessed: boolean; connectionOutput: boolean } {
+  getConversationTaint(id: string): { untrustedContext: boolean; pastChatsAccessed: boolean; connectionOutput: boolean; localFilesRead: boolean } {
     if (this.sqlite) {
-      const row = this.sqlite.prepare("SELECT untrusted_context, past_chats_accessed, connection_output FROM conversations WHERE id = ?")
-        .get(id) as { untrusted_context?: number | null; past_chats_accessed?: number | null; connection_output?: number | null } | undefined;
+      const row = this.sqlite.prepare("SELECT untrusted_context, past_chats_accessed, connection_output, local_files_read FROM conversations WHERE id = ?")
+        .get(id) as { untrusted_context?: number | null; past_chats_accessed?: number | null; connection_output?: number | null; local_files_read?: number | null } | undefined;
       return {
         untrustedContext: Boolean(row?.untrusted_context),
         pastChatsAccessed: Boolean(row?.past_chats_accessed),
         connectionOutput: Boolean(row?.connection_output),
+        localFilesRead: Boolean(row?.local_files_read),
       };
     }
     const found = this.state.conversations.find((item) => item.id === id);
@@ -1131,25 +1134,32 @@ export class CloudlessDatabase {
       untrustedContext: Boolean(found?.untrustedContext),
       pastChatsAccessed: Boolean(found?.pastChatsAccessed),
       connectionOutput: Boolean(found?.connectionOutput),
+      localFilesRead: Boolean(found?.localFilesRead),
     };
   }
 
   /** Monotonically sets the provenance flags without touching updatedAt. */
-  markConversationTaint(id: string, patch: { untrustedContext?: boolean; pastChatsAccessed?: boolean; connectionOutput?: boolean }): void {
+  markConversationTaint(id: string, patch: { untrustedContext?: boolean; pastChatsAccessed?: boolean; connectionOutput?: boolean; localFilesRead?: boolean }): void {
     const current = this.getConversationTaint(id);
     const nextUntrusted = current.untrustedContext || Boolean(patch.untrustedContext);
     const nextPastChats = current.pastChatsAccessed || Boolean(patch.pastChatsAccessed);
     const nextConnection = current.connectionOutput || Boolean(patch.connectionOutput);
-    if (nextUntrusted === current.untrustedContext && nextPastChats === current.pastChatsAccessed && nextConnection === current.connectionOutput) return;
+    const nextLocalRead = current.localFilesRead || Boolean(patch.localFilesRead);
+    if (
+      nextUntrusted === current.untrustedContext
+      && nextPastChats === current.pastChatsAccessed
+      && nextConnection === current.connectionOutput
+      && nextLocalRead === current.localFilesRead
+    ) return;
     if (this.sqlite) {
-      this.sqlite.prepare("UPDATE conversations SET untrusted_context = ?, past_chats_accessed = ?, connection_output = ? WHERE id = ?")
-        .run(Number(nextUntrusted), Number(nextPastChats), Number(nextConnection), id);
+      this.sqlite.prepare("UPDATE conversations SET untrusted_context = ?, past_chats_accessed = ?, connection_output = ?, local_files_read = ? WHERE id = ?")
+        .run(Number(nextUntrusted), Number(nextPastChats), Number(nextConnection), Number(nextLocalRead), id);
       return;
     }
     this.writeJson({
       ...this.state,
       conversations: this.state.conversations.map((item) => item.id === id
-        ? { ...item, untrustedContext: nextUntrusted, pastChatsAccessed: nextPastChats, connectionOutput: nextConnection } : item),
+        ? { ...item, untrustedContext: nextUntrusted, pastChatsAccessed: nextPastChats, connectionOutput: nextConnection, localFilesRead: nextLocalRead } : item),
     });
   }
 

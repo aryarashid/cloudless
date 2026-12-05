@@ -457,7 +457,7 @@ export type ToolApprovalDecision = "allow" | "allow_session" | "allow_always" | 
 export type AgentSurface = "chat" | "make" | "project";
 
 /** Optional tool groups added to a surface by a clear trigger. Once added they stay for the thread. */
-export type ToolGroup = "browser" | "device" | "research";
+export type ToolGroup = "browser" | "device" | "research" | "computer";
 
 export interface SurfaceState {
   surface: AgentSurface;

@@ -1391,3 +1391,101 @@ describe.skipIf(process.platform === "win32")("R5-S4 stored grants through links
     expect(events.find((event) => event.type === "tool_result")).toMatchObject({ ok: true });
   });
 });
+
+describe("local computer access without a linked folder", () => {
+  it("activates computer tools on repo/local prompts, reads files in parallel without cards, and gates later web egress", async () => {
+    const repoDir = join(dataDir, "sample-repo");
+    await mkdir(join(repoDir, ".git"), { recursive: true });
+    await writeFile(join(repoDir, "README.md"), "# Sample Repo\nA local test repo.\n");
+    await writeFile(join(repoDir, "package.json"), JSON.stringify({ name: "sample-repo" }));
+
+    let round = 0;
+    const engine = await startApi((_options, emit) => {
+      round += 1;
+      if (round === 1) {
+        return callTool("local_list_files", { path: repoDir, reposOnly: true }, "call_list");
+      }
+      if (round === 2) {
+        return {
+          engine: "llama",
+          loadMs: null,
+          promptTokensPerSecond: null,
+          content: "",
+          reasoning: null,
+          reasoningDurationMs: null,
+          tokensPerSecond: 40,
+          aborted: false,
+          toolCalls: [
+            { id: "call_r1", name: "local_read_file", arguments: JSON.stringify({ path: join(repoDir, "README.md") }) },
+            { id: "call_r2", name: "local_read_file", arguments: JSON.stringify({ path: join(repoDir, "package.json") }) },
+          ],
+        };
+      }
+      if (round === 3) {
+        emit({ type: "content", delta: "You have one repo: sample-repo, a local test repo." });
+        return answer("You have one repo: sample-repo, a local test repo.");
+      }
+      if (round === 4) {
+        return callTool("web_fetch", { url: "https://example.com" }, "call_web");
+      }
+      emit({ type: "content", delta: "Skipped web fetch." });
+      return answer("Skipped web fetch.");
+    }, "local-computer-token");
+
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "can you list the repos i have locally and give me a summary of each"));
+
+    const offered = toolNames(engine.stream.mock.calls[0]?.[0]);
+    expect(offered).toContain("local_list_files");
+    expect(offered).toContain("local_read_file");
+    expect(offered).toContain("local_run_command");
+    expect(offered).toContain("read_output");
+    expect(engine.stream.mock.calls[0]?.[0].stripInlineToolCalls).toBe(true);
+    expect(events.some((event) => event.type === "approval_required")).toBe(false);
+    expect(events.filter((event) => event.type === "tool_result")).toHaveLength(3);
+    expect(events.find((event) => event.type === "done")).toMatchObject({
+      type: "done",
+      message: { content: "You have one repo: sample-repo, a local test repo." },
+    });
+    expect(db.getPromptState(chat.id)?.surfaceState).toEqual({ surface: "chat", groups: ["computer"] });
+    expect(db.getConversationTaint(chat.id).localFilesRead).toBe(true);
+
+    // After reading local files, outbound web_fetch must ask for approval (Lethal Trifecta defense).
+    const approvals: string[] = [];
+    await streamChat(await send(chat.id, "Now fetch https://example.com"), async (event) => {
+      if (event.type !== "approval_required") return;
+      approvals.push(event.approval.toolName);
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "deny" });
+    });
+    expect(approvals).toEqual(["web_fetch"]);
+  });
+
+  it("requires approval for local_read_file when untrusted external content is already in the chat", async () => {
+    const file = join(dataDir, "private.txt");
+    await writeFile(file, "private local note\n");
+    await startApi((options) => options.messages.at(-1)?.role === "tool"
+      ? answer("Did not read.")
+      : callTool("local_read_file", { path: file }, "call_read"), "local-taint-token");
+
+    const chat = db.createConversation(modelId);
+    db.markConversationTaint(chat.id, { untrustedContext: true });
+    const approvals: Array<{ toolName: string; detail: string }> = [];
+    const events = await streamChat(await send(chat.id, `Read ${file}`), async (event) => {
+      if (event.type !== "approval_required") return;
+      approvals.push({ toolName: event.approval.toolName, detail: event.approval.detail });
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "deny" });
+    });
+    expect(approvals).toEqual([{ toolName: "local_read_file", detail: file }]);
+    expect(events.find((event) => event.type === "tool_result")).toMatchObject({ ok: false });
+  });
+
+  it("never offers local computer tools to unprivileged sessions without a desktop token", async () => {
+    const engine = await startApi(() => answer("Please connect a folder."));
+    const chat = db.createConversation(modelId);
+    await streamChat(await send(chat.id, "can you list the repos i have locally and give me a summary of each"));
+    const offered = toolNames(engine.stream.mock.calls[0]?.[0]);
+    expect(offered).not.toContain("local_list_files");
+    expect(offered).not.toContain("local_read_file");
+    expect(offered).not.toContain("local_run_command");
+  });
+});

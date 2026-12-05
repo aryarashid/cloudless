@@ -49,6 +49,8 @@ interface ApprovalKind {
 const KIND_BY_TOOL: Record<string, ApprovalKind> = {
   remember: { Icon: BookmarkIcon, whole: "full note", note: "This changes what Cloudless remembers.", layout: "detail" },
   search_past_chats: { Icon: SearchIcon, whole: "full details", note: "This reads your earlier chats.", layout: "detail" },
+  local_list_files: { Icon: FolderIcon, whole: "full path", note: "This lists files on your computer.", layout: "detail" },
+  local_read_file: { Icon: FolderIcon, whole: "full path", note: "This reads a file on your computer.", layout: "detail" },
   web_search: { Icon: SearchIcon, whole: "full query", note: "This sends a search query to the web.", layout: "detail" },
   web_fetch: { Icon: SearchIcon, whole: "full address", note: "This fetches a page from the web.", layout: "detail" },
   browser_open: { Icon: GlobeIcon, whole: "full address", note: "This opens a page that can reach the internet.", layout: "detail" },
