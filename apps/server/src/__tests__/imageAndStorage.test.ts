@@ -372,6 +372,8 @@ describe("StorageManager", () => {
     const models = new FakeModelManager([
       chatModel("a", chatA, { isActive: true }),
       chatModel("busy", null, { status: "downloading" }),
+      // A paused download of a model still in the catalog: its fresh partial is kept for Resume.
+      chatModel("fresh", null, { downloadedBytes: 200 }),
     ]);
     const images = new FakeImageRuntime();
     images.inFlight.add(inflight);
@@ -414,6 +416,33 @@ describe("StorageManager", () => {
     // Aggressive: every idle partial goes, the one being written stays.
     await manager.runHygiene({ aggressive: true, budgetGB: 20 });
     expect((await readdir(paths.modelsDir)).sort()).toEqual(["a.gguf", "busy.gguf.part"]);
+  });
+
+  it("drops partials no model owns and stray resume notes at once, keeps a resumable one", async () => {
+    const paths = await tempPaths();
+    // A catalog update renamed this file, so no model can resume it: it goes now, not in a week.
+    await writeFile(join(paths.modelsDir, "renamed-old.gguf.part"), Buffer.alloc(400));
+    await writeFile(join(paths.modelsDir, "renamed-old.gguf.part.json"), "{}");
+    // A paused or failed download of a current model keeps its partial and its resume note.
+    await writeFile(join(paths.modelsDir, "paused.gguf.part"), Buffer.alloc(300));
+    await writeFile(join(paths.modelsDir, "paused.gguf.part.json"), "{}");
+    // A resume note whose partial is already gone.
+    await writeFile(join(paths.modelsDir, "gone.gguf.part.json"), "{}");
+    // The download being written right now: its note may land before its first byte.
+    await writeFile(join(paths.modelsDir, "busy.gguf.part.json"), "{}");
+
+    const models = new FakeModelManager([
+      chatModel("paused", null, { downloadedBytes: 300 }),
+      chatModel("busy", null, { status: "downloading" }),
+    ]);
+    const manager = new StorageManager(paths, hardware(16), { modelManager: models as unknown as IModelManager });
+    await manager.initialize();
+    const before = await manager.getSummary({ budgetGB: 20 });
+    expect(before.reclaimableBytes).toBe(400);
+
+    const result = await manager.runHygiene({});
+    expect((await readdir(paths.modelsDir)).sort()).toEqual(["busy.gguf.part.json", "paused.gguf.part", "paused.gguf.part.json"]);
+    expect(result.freedBytes).toBe(400 + 2 + 2);
   });
 
   it("evicts least-recently-used models over budget, never the active or last chat model", async () => {

@@ -27,6 +27,16 @@ export function createKeepAwakeSync(bridge: () => KeepAwakeBridge | undefined): 
   };
 }
 
+const DOWNLOADING = new Set<string>(["queued", "downloading", "verifying"]);
+
+/**
+ * True while any model file is downloading or being checked. A large model can take hours on a home
+ * connection, and if the computer sleeps the connection drops and the download stalls.
+ */
+export function anyDownloadActive(...groups: ReadonlyArray<ReadonlyArray<{ status: string }>>): boolean {
+  return groups.some((group) => group.some((item) => DOWNLOADING.has(item.status)));
+}
+
 const syncKeepAwake = createKeepAwakeSync(() => (typeof window === "undefined" ? undefined : window.cloudless));
 
 /** Keeps the computer awake while `active` is true, and lets it sleep again when this unmounts. */
