@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +9,7 @@ import { ModelManager } from "../models/manager.js";
 import { loadUserModels, parseHuggingFaceLink, planMemory, UserModelService } from "../models/userModels.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { routePrompt } from "../runtime/promptRouter.js";
+import { StorageManager } from "../storage/storageManager.js";
 
 vi.mock("../hardware/profiler.js", async (original) => ({
   ...(await original<typeof import("../hardware/profiler.js")>()),
@@ -215,6 +216,74 @@ describe("UserModelService with a file", () => {
     // Adding the same file again is a no-op that returns the same model.
     expect((await service.inspect({ path: source })).existingModelId).toBe(modelId);
     expect((await service.add({ path: source })).modelId).toBe(modelId);
+  });
+
+  it("keeps both concurrent adds and both concurrent removals in the saved registry and catalog", async () => {
+    const { dir, paths, manager, service } = await setup();
+    const files = await Promise.all(
+      ["old-one", "old-two", "new-one", "new-two"].map((name) => modelFile(dir, `${name}.gguf`, chatModelHeader())),
+    );
+    const oldOne = await service.add({ path: files[0] });
+    const oldTwo = await service.add({ path: files[1] });
+    await manager.deleteModel(oldOne.modelId);
+    await manager.deleteModel(oldTwo.modelId);
+    const [, , newOne, newTwo] = await Promise.all([
+      service.forget(oldOne.modelId),
+      service.forget(oldTwo.modelId),
+      service.add({ path: files[2] }),
+      service.add({ path: files[3] }),
+    ]);
+    expect((await loadUserModels(paths.dataDir)).map((model) => model.id).sort()).toEqual(
+      [newOne.modelId, newTwo.modelId].sort(),
+    );
+    for (const { modelId } of [oldOne, oldTwo]) {
+      expect(getModelDefinition(modelId)).toBeUndefined();
+      expect(manager.getModel(modelId)).toBeUndefined();
+    }
+    for (const { modelId } of [newOne, newTwo]) {
+      expect(manager.getModel(modelId)?.status).toBe("installed");
+    }
+  });
+
+  it("cleans abandoned imports but leaves an active import alone during aggressive cleanup", async () => {
+    const { dir, paths, manager } = await setup();
+    const source = await modelFile(dir, "tiny.gguf", chatModelHeader());
+    const abandoned = join(paths.modelsDir, "abandoned.gguf.importing");
+    await writeFile(abandoned, "partial");
+    const storage = new StorageManager(paths, hardware(16), { modelManager: manager });
+    const service = new UserModelService({
+      dataDir: paths.dataDir,
+      modelsDir: paths.modelsDir,
+      hardware: hardware(16),
+      manager,
+      copyFileImpl: async (from, to, mode) => {
+        if (mode) throw new Error("clone unavailable");
+        await writeFile(to, "partial");
+        await storage.runHygiene({ aggressive: true });
+        await expect(stat(abandoned)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await readFile(to, "utf8")).toBe("partial");
+        await copyFile(from, to);
+      },
+    });
+    const { modelId } = await service.add({ path: source });
+    expect(manager.getModel(modelId)?.status).toBe("installed");
+  });
+
+  it("distinguishes same-name, same-size files with identical headers but different weights", async () => {
+    const { dir, manager, service } = await setup();
+    const header = chatModelHeader();
+    const first = await modelFile(dir, "checkpoint.gguf", header);
+    const second = join(await tempDir("cloudless-other-checkpoint-"), "checkpoint.gguf");
+    const other = await readFile(first);
+    other[other.length - 1] = 1;
+    await writeFile(second, other);
+
+    const a = await service.add({ path: first });
+    expect((await service.inspect({ path: first })).existingModelId).toBe(a.modelId);
+    expect((await service.inspect({ path: second })).existingModelId).toBeNull();
+    const b = await service.add({ path: second });
+    expect(b.modelId).not.toBe(a.modelId);
+    expect(manager.getModel(b.modelId)?.status).toBe("installed");
   });
 
   it("is still installed after a restart", async () => {

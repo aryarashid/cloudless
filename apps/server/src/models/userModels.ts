@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -14,11 +14,12 @@ import type {
 import { effectiveContextLength, getFreeDiskBytes } from "../hardware/profiler.js";
 import { getUserModels, isUserModelId, setUserModels, USER_MODEL_ID_PREFIX } from "./catalog.js";
 import { fileByteSource, GgufError, httpByteSource, quantizationLabel, readGgufMetadata, type GgufMetadata } from "./gguf.js";
+import { activeModelImports } from "./activeModelImports.js";
 import { inferActiveParamsB, rankModelForHardware } from "./ranker.js";
 
 /**
  * Models a person adds themselves: a .gguf file already on their computer, or a Hugging Face link.
- * Cloudless reads the model's header (never the weights) to learn its shape, works out how much
+ * Cloudless reads the model's header to learn its shape, works out how much
  * memory it needs and the longest context that fits this computer, and only then copies or
  * downloads it. Added models live in `user-models.json` and join the active catalog with a
  * `user-` id, so the remote manifest can never replace them.
@@ -271,16 +272,23 @@ async function inspectLocalFile(filePath: string, hardware: HardwareProfile, exi
   if (info.size < 1024 * 1024) throw new CustomModelError("That file is too small to be a model.");
   const { source, close } = await fileByteSource(sourcePath);
   let meta: GgufMetadata;
+  const fingerprint = createHash("sha256");
   try {
     meta = await readGgufMetadata(source);
+    // Bound local inspection I/O to three small samples, including the weight data.
+    const length = 64 * 1024;
+    for (const offset of [0, Math.floor((info.size - length) / 2), info.size - length]) {
+      const bytes = await source(offset, length);
+      if (bytes.length !== length) throw new CustomModelError("The file changed while Cloudless was reading it. Try again.");
+      fingerprint.update(bytes);
+    }
   } catch (error) {
-    throw new CustomModelError(error instanceof GgufError ? error.message : "Cloudless couldn't read that file.");
+    throw new CustomModelError(error instanceof GgufError || error instanceof CustomModelError ? error.message : "Cloudless couldn't read that file.");
   } finally {
     await close().catch(() => undefined);
   }
   const fileName = path.basename(sourcePath);
-  // Same file contents (name and size) give the same id, so adding it twice is caught.
-  const key = `file:${fileName}:${info.size}`;
+  const key = `file:${fileName}:${info.size}:${fingerprint.digest("hex")}`;
   const id = `${USER_MODEL_ID_PREFIX}${slug(plainName(meta, fileName)).slice(0, 40)}-${shortHash(key)}`;
   const prepared = buildPrepared({
     source: "user-file",
@@ -548,9 +556,14 @@ export async function loadUserModels(dataDir: string): Promise<ModelDefinition[]
 
 async function saveUserModels(dataDir: string, models: readonly ModelDefinition[]): Promise<void> {
   const target = path.join(dataDir, REGISTRY_FILE);
-  const temp = `${target}.${process.pid}.tmp`;
-  await writeFile(temp, `${JSON.stringify({ version: 1, models }, null, 2)}\n`, "utf8");
-  await rename(temp, target);
+  const temp = `${target}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temp, `${JSON.stringify({ version: 1, models }, null, 2)}\n`, "utf8");
+    await rename(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -561,6 +574,9 @@ export interface UserModelManagerHooks {
   startDownload(modelId: string): Promise<unknown>;
   getModel(modelId: string): { status: string } | undefined;
 }
+
+// The active catalog is process-wide, so all service instances share the mutation queue.
+let registryWrites = Promise.resolve();
 
 export class UserModelService {
   private readonly busy = new Set<string>();
@@ -644,19 +660,28 @@ export class UserModelService {
   /** Forgets an added model after its files are deleted. Does nothing for catalog models. */
   async forget(modelId: string): Promise<void> {
     if (!isUserModelId(modelId)) return;
-    const remaining = getUserModels().filter((model) => model.id !== modelId);
-    if (remaining.length === getUserModels().length) return;
-    await saveUserModels(this.options.dataDir, remaining);
-    setUserModels(remaining);
-    await this.options.manager.syncCatalog();
+    await this.updateRegistry((models) => {
+      const remaining = models.filter((model) => model.id !== modelId);
+      return remaining.length === models.length ? models : remaining;
+    });
   }
 
-  private async register(definition: ModelDefinition): Promise<void> {
-    const next = [...getUserModels().filter((model) => model.id !== definition.id), definition];
-    await mkdir(this.options.dataDir, { recursive: true });
-    await saveUserModels(this.options.dataDir, next);
-    setUserModels(next);
-    await this.options.manager.syncCatalog();
+  private register(definition: ModelDefinition): Promise<void> {
+    return this.updateRegistry((models) => [...models.filter((model) => model.id !== definition.id), definition]);
+  }
+
+  private updateRegistry(update: (models: readonly ModelDefinition[]) => readonly ModelDefinition[]): Promise<void> {
+    const run = registryWrites.then(async () => {
+      const current = getUserModels();
+      const next = update(current);
+      if (next === current) return;
+      await mkdir(this.options.dataDir, { recursive: true });
+      await saveUserModels(this.options.dataDir, next);
+      setUserModels(next);
+      await this.options.manager.syncCatalog();
+    });
+    registryWrites = run.catch(() => undefined);
+    return run;
   }
 
   /**
@@ -670,9 +695,9 @@ export class UserModelService {
     if (path.dirname(target) !== modelsDir) throw new CustomModelError("Cloudless couldn't make a safe file name for this model.");
     if (path.resolve(sourcePath) === target) return;
     await mkdir(modelsDir, { recursive: true });
-    const temp = `${target}.importing`;
+    const temp = `${target}.${randomUUID()}.importing`;
     const copy = this.options.copyFileImpl ?? copyFile;
-    await rm(temp, { force: true });
+    activeModelImports.add(temp);
     try {
       try {
         await copy(sourcePath, temp, fsConstants.COPYFILE_FICLONE_FORCE);
@@ -693,6 +718,8 @@ export class UserModelService {
       await rm(temp, { force: true }).catch(() => undefined);
       if (error instanceof CustomModelError) throw error;
       throw new CustomModelError("Cloudless couldn't copy that file into its models folder.", 500);
+    } finally {
+      activeModelImports.delete(temp);
     }
   }
 }

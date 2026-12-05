@@ -11,6 +11,7 @@ import type {
 } from "@cloudless/shared";
 import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
+import { activeModelImports } from "../models/activeModelImports.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
 import {
   getActiveCatalog,
@@ -592,11 +593,11 @@ export class StorageManager extends EventEmitter implements IStorageManager {
           else imagePartsRemoved = true;
         }
       }
-      // A model file copy that stopped part way (the app quit while adding a model). Copies take
-      // minutes at most, so one untouched for an hour is dead.
+      // Remove abandoned imports, but never remove a copy this process is still writing.
       if (kind === "chat") {
         for (const file of files) {
-          if (file.name.endsWith(".importing") && (aggressive || now - file.mtimeMs > 60 * 60_000)) await remove(file, dir);
+          if (!file.name.endsWith(".importing") || activeModelImports.has(path.resolve(file.path))) continue;
+          if (aggressive || now - file.mtimeMs > 60 * 60_000) await remove(file, dir);
         }
       }
       // A resume note is only useful next to its `.part`. Drop it with the `.part`, or when the `.part` is gone.
