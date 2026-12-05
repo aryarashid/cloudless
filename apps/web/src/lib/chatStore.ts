@@ -285,10 +285,18 @@ const flushTimers = new Map<string, number>();
 
 const streamingListeners = new Set<() => void>();
 const serverActiveIds = new Set<string>();
+const streamGenerations = new Map<string, number>();
+const pendingAutoAttach = new Map<string, { hooks?: SendHooks; afterController: AbortController }>();
 const reattachRetries = new Map<string, number>();
 const MAX_REATTACH_RETRIES = 5;
 const REATTACH_RETRY_DELAY_MS = 500;
 let streamingSnapshot = "";
+
+function nextStreamGeneration(conversationId: string): number {
+  const next = (streamGenerations.get(conversationId) ?? 0) + 1;
+  streamGenerations.set(conversationId, next);
+  return next;
+}
 
 function refreshStreamingSnapshot(): void {
   const active = new Set<string>(serverActiveIds);
@@ -301,13 +309,57 @@ function refreshStreamingSnapshot(): void {
   for (const listener of streamingListeners) listener();
 }
 
+/**
+ * Attaches to a newly started server run when idle, or defers one attach until the *preceding*
+ * local stream finishes draining. If `/api/events` already started attaching a newer stream while
+ * the HTTP request was in flight (`streamGenBefore` advanced), does nothing so a failing new run
+ * never triggers a redundant 204 reattach that clears its error banner.
+ */
+function scheduleAutoAttach(
+  conversationId: string,
+  options: { hooks?: SendHooks; streamGenBefore: number; controllerBefore: AbortController | null },
+): void {
+  const streamGenNow = streamGenerations.get(conversationId) ?? 0;
+  if (streamGenNow !== options.streamGenBefore) return;
+  const session = getSession(conversationId);
+  const currentController = controllers.get(conversationId) ?? null;
+  if (!session.stream && !currentController) {
+    pendingAutoAttach.delete(conversationId);
+    void attachToLiveStream(conversationId, null, options.hooks);
+    return;
+  }
+  if (options.controllerBefore && currentController === options.controllerBefore) {
+    pendingAutoAttach.set(conversationId, {
+      hooks: options.hooks,
+      afterController: options.controllerBefore,
+    });
+  }
+}
+
 /** Reattaches to a server-active run if the previous stream just closed while a follow-up started. */
-function maybeAttachPendingServerRun(conversationId: string, hooks?: SendHooks): void {
-  if (!serverActiveIds.has(conversationId)) return;
+function maybeAttachPendingServerRun(
+  conversationId: string,
+  hooks?: SendHooks,
+  completedController?: AbortController,
+): void {
+  const pending = pendingAutoAttach.get(conversationId);
+  const matchesCompleted = Boolean(pending && (!completedController || pending.afterController === completedController));
+  if (!serverActiveIds.has(conversationId) && !matchesCompleted) return;
   window.setTimeout(() => {
+    const currentPending = pendingAutoAttach.get(conversationId);
+    const hasPending = Boolean(
+      currentPending && (!completedController || currentPending.afterController === completedController),
+    );
+    const attachHooks = hasPending ? (currentPending?.hooks ?? hooks) : hooks;
+    if (hasPending) pendingAutoAttach.delete(conversationId);
     const session = sessions.get(conversationId);
-    if (serverActiveIds.has(conversationId) && session?.loaded && !session.stream && !controllers.has(conversationId)) {
-      void attachToLiveStream(conversationId, null, hooks);
+    if (
+      session &&
+      (hasPending || (serverActiveIds.has(conversationId) && session.loaded)) &&
+      !session.stream &&
+      !controllers.has(conversationId)
+    ) {
+      void attachToLiveStream(conversationId, null, attachHooks);
     }
   }, 0);
 }
@@ -774,7 +826,15 @@ export function forgetConversation(conversationId: string): void {
   turnCounts.delete(conversationId);
   controllers.get(conversationId)?.abort();
   controllers.delete(conversationId);
+  const timer = flushTimers.get(conversationId);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    flushTimers.delete(conversationId);
+  }
   pendingText.delete(conversationId);
+  reattachRetries.delete(conversationId);
+  pendingAutoAttach.delete(conversationId);
+  streamGenerations.delete(conversationId);
   if (serverActiveIds.delete(conversationId)) refreshStreamingSnapshot();
   if (sessions.has(conversationId)) {
     setSession(conversationId, { ...EMPTY_SESSION });
@@ -876,6 +936,7 @@ async function deliver(
   cancelHistoryLoad(conversationId);
   const controller = new AbortController();
   controllers.set(conversationId, controller);
+  nextStreamGeneration(conversationId);
   turnCounts.set(conversationId, turnCount(conversationId) + 1);
 
   const attachments = options.attachments?.length ? options.attachments : undefined;
@@ -1386,11 +1447,13 @@ async function deliver(
 
   // Only a reply that finished on its own carries on to the queued message. After a stop, a
   // failure or a dropped link it stays where it is, for the person to send, edit or cancel.
-  if (outcome.finished && !outcome.stopped && !outcome.failure && getSession(conversationId).queued) {
+  if (pendingAutoAttach.get(conversationId)?.afterController === controller) {
+    maybeAttachPendingServerRun(conversationId, options.hooks, controller);
+  } else if (outcome.finished && !outcome.stopped && !outcome.failure && getSession(conversationId).queued) {
     // A task of its own, so the finished reply is on screen before the next question goes out.
     window.setTimeout(() => sendQueued(conversationId), 0);
   } else if (outcome.finished && !outcome.stopped) {
-    maybeAttachPendingServerRun(conversationId, options.hooks);
+    maybeAttachPendingServerRun(conversationId, options.hooks, controller);
   }
 }
 
@@ -1743,11 +1806,19 @@ async function reconcile(conversationId: string, hooks?: SendHooks): Promise<voi
     if (!unchanged) return;
     const saved = messages.filter((message) => message.role !== "system");
     const localOnly = current.messages.some(isLocalMessage);
+    const savedLast = saved.at(-1);
+    const currentLast = current.messages.at(-1);
+    const recoveredCompletedReply =
+      Boolean(savedLast && savedLast.role === "assistant" && !savedLast.aborted) &&
+      (currentLast?.id !== savedLast!.id || currentLast?.aborted === true);
+    // Preserve failedEdit banners and unaccepted-send errors if another window changed the chat.
+    const clearRecoveredError = !current.failedEdit && (Boolean(live?.active) || recoveredCompletedReply);
     if (saved.length >= current.messages.length || !localOnly) {
       setSession(conversationId, {
         messages: saved,
-        failedRunGuard: guardAfterReload(current, saved),
+        failedRunGuard: clearRecoveredError ? null : guardAfterReload(current, saved),
         serverQueue: Array.isArray(queued) ? queued : [],
+        ...(clearRecoveredError ? { error: null, failedImage: null } : {}),
       });
       keepReplacedMemory(conversationId);
       // The saved copy of a cut-short reply can carry what it did. A dropped link is not the app
@@ -1887,7 +1958,20 @@ export async function attachToLiveStream(
   if (getSession(conversationId).stream || controllers.has(conversationId)) return;
   const controller = new AbortController();
   controllers.set(conversationId, controller);
+  nextStreamGeneration(conversationId);
+  // Drop any trailing local partial assistant placeholder left by a mid-stream disconnect before
+  // replaying from seq=0, so replayed tokens and the final saved reply never appear twice.
+  const existingMessages = getSession(conversationId).messages;
+  let cleanedMessages = existingMessages;
+  while (
+    cleanedMessages.length > 0 &&
+    isLocalMessage(cleanedMessages[cleanedMessages.length - 1]!) &&
+    cleanedMessages[cleanedMessages.length - 1]!.role === "assistant"
+  ) {
+    cleanedMessages = cleanedMessages.slice(0, -1);
+  }
   setSession(conversationId, {
+    ...(cleanedMessages !== existingMessages ? { messages: cleanedMessages } : {}),
     error: null,
     orphanRun: null,
     ...(live?.queued ? { serverQueue: live.queued } : {}),
@@ -1937,7 +2021,12 @@ export async function attachToLiveStream(
       case "user_message": {
         const current = getSession(conversationId).messages;
         if (!current.some((m) => m.id === event.message.id)) {
-          setSession(conversationId, { messages: [...current, event.message] });
+          const localIndex = current.findLastIndex((m) => m.role === "user" && isLocalMessage(m));
+          const next =
+            localIndex !== -1 && localIndex === current.length - 1
+              ? [...current.slice(0, localIndex), event.message]
+              : [...current, event.message];
+          setSession(conversationId, { messages: next });
         }
         break;
       }
@@ -2250,10 +2339,12 @@ export async function attachToLiveStream(
     reattachRetries.delete(conversationId);
   }
   hooks?.onSettled?.(conversationId);
-  if (outcome.finished && !outcome.stopped && !outcome.failure && getSession(conversationId).queued) {
+  if (pendingAutoAttach.get(conversationId)?.afterController === controller) {
+    maybeAttachPendingServerRun(conversationId, hooks, controller);
+  } else if (outcome.finished && !outcome.stopped && !outcome.failure && getSession(conversationId).queued) {
     window.setTimeout(() => sendQueued(conversationId), 0);
   } else if (outcome.finished) {
-    maybeAttachPendingServerRun(conversationId, hooks);
+    maybeAttachPendingServerRun(conversationId, hooks, controller);
   }
 }
 
@@ -2313,6 +2404,8 @@ export async function enqueueServerFollowUp(
   content: string,
   options: SendOptions = {},
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  const streamGenBefore = streamGenerations.get(conversationId) ?? 0;
+  const controllerBefore = controllers.get(conversationId) ?? null;
   try {
     const res = await api.enqueueFollowUp(conversationId, {
       content,
@@ -2321,6 +2414,9 @@ export async function enqueueServerFollowUp(
       ...(options.modelId ? { modelId: options.modelId } : {}),
     });
     setSession(conversationId, { serverQueue: res.queue });
+    if (res.started) {
+      scheduleAutoAttach(conversationId, { hooks: options.hooks, streamGenBefore, controllerBefore });
+    }
     return { ok: true };
   } catch (error) {
     return { ok: false, error: errorMessage(error, "Could not queue that message.") };
@@ -2359,11 +2455,13 @@ export async function promoteServerFollowUp(
   queueId: string,
   hooks?: SendHooks,
 ): Promise<boolean> {
+  const streamGenBefore = streamGenerations.get(conversationId) ?? 0;
+  const controllerBefore = controllers.get(conversationId) ?? null;
   try {
     const res = await api.promoteQueuedToSteer(conversationId, queueId);
     setSession(conversationId, { serverQueue: res.queue });
-    if (res.delivery === "idle" && !getSession(conversationId).stream) {
-      void attachToLiveStream(conversationId, null, hooks);
+    if (res.delivery === "idle") {
+      scheduleAutoAttach(conversationId, { hooks, streamGenBefore, controllerBefore });
     }
     return true;
   } catch {

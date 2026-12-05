@@ -873,7 +873,7 @@ export const api = {
     conversationId: string,
     body: { content: string; attachments?: ChatAttachment[]; mode?: "image"; modelId?: string },
   ) =>
-    request<{ item: QueuedFollowUp; queue: QueuedFollowUp[] }>(
+    request<{ item: QueuedFollowUp; queue: QueuedFollowUp[]; started?: boolean }>(
       `/api/conversations/${id(conversationId)}/queue`,
       { method: "POST", body },
     ),
