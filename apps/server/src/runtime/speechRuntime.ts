@@ -674,8 +674,6 @@ export class SpeechRuntime implements ISpeechRuntime {
         if (response.status >= 500 || response.status === 408) throw new DownloadRetryable(message);
         throw new Error(message);
       }
-      // The size the server says the whole file has, when it says one.
-      let announced: number | null = null;
       if (response.status === 206) {
         const range = /^bytes (\d+)-\d+\/(\d+|\*)$/i.exec(response.headers.get("content-range")?.trim() ?? "");
         if (!range || Number(range[1]) !== offset) {
@@ -683,12 +681,9 @@ export class SpeechRuntime implements ISpeechRuntime {
           await rm(partPath, { force: true });
           throw new DownloadRetryable("The voice model download restarted after a range mismatch.");
         }
-        if (range[2] !== "*") announced = Number(range[2]);
       } else {
         // A full reply: the server ignored the Range header, or there was nothing to resume.
         offset = 0;
-        const length = Number(response.headers.get("content-length") ?? "");
-        if (Number.isFinite(length) && length > 0) announced = length;
       }
       let received = offset;
       const body = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
@@ -701,7 +696,9 @@ export class SpeechRuntime implements ISpeechRuntime {
         }
       });
       await pipeline(body, createWriteStream(partPath, { flags: offset > 0 ? "a" : "w" }), { signal: paused });
-      if (announced !== null && received < Math.min(announced, model.sizeBytes)) {
+      // The pinned size says when the file is whole, so a reply that ends early without saying its
+      // length still resumes instead of failing the checksum.
+      if (received < model.sizeBytes) {
         throw new DownloadRetryable(`The voice model download ended early at ${received} bytes.`);
       }
     } catch (error) {

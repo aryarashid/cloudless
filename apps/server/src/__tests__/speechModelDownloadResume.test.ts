@@ -180,6 +180,28 @@ describe("Voice model download", () => {
     expect((await readFile(path.join(modelDir, floor.fileName))).equals(FLOOR_BYTES)).toBe(true);
   });
 
+  it("resumes a reply that ends early without saying its length", async () => {
+    const floor = model("floor", FLOOR_BYTES, 0);
+    const { speech, modelDir } = await runtime([floor]);
+    const cut = 70_000;
+    handler = (request, response, index) => {
+      if (index > 0) {
+        // A 206 that gives no total size.
+        const start = Number(/^bytes=(\d+)-$/.exec(request.headers.range ?? "")?.[1] ?? 0);
+        response.writeHead(206, { "Content-Range": `bytes ${start}-${FLOOR_BYTES.length - 1}/*` });
+        response.end(FLOOR_BYTES.subarray(start));
+        return;
+      }
+      // No Content-Length, so the reply ends cleanly when the server closes it.
+      response.writeHead(200, { Connection: "close" });
+      response.end(FLOOR_BYTES.subarray(0, cut));
+    };
+
+    expect((await speech.transcribeWav(wav())).model).toBe("floor");
+    expect(requests.map((request) => request.range)).toEqual([undefined, `bytes=${cut}-`]);
+    expect((await readFile(path.join(modelDir, floor.fileName))).equals(FLOOR_BYTES)).toBe(true);
+  });
+
   it("does not retry a file that fails its SHA-256 check, and keeps nothing", async () => {
     const floor = model("floor", FLOOR_BYTES, 0);
     const { speech, modelDir } = await runtime([floor]);
