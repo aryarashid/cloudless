@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HardwareProfile, ModelDefinition, ModelState } from "@cloudless/shared";
 import { applyCatalogOverlay, getActiveCatalog, getModelDefinition, MODEL_CATALOG, resetCatalogOverlay, setUserModels } from "../models/catalog.js";
-import { GgufError, readGgufMetadata } from "../models/gguf.js";
+import { GgufError, httpByteSource, readGgufMetadata } from "../models/gguf.js";
 import { ModelManager } from "../models/manager.js";
 import { loadUserModels, parseHuggingFaceLink, planMemory, UserModelService } from "../models/userModels.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
@@ -121,6 +121,12 @@ describe("readGgufMetadata", () => {
     expect(meta.headCountKv).toBe(5);
   });
 
+  it("won't download a whole model when the server ignores the byte range", async () => {
+    const fetchImpl = (async () =>
+      new Response(new Uint8Array(16), { status: 200, headers: { "content-length": String(20 * GiB) } })) as unknown as typeof fetch;
+    await expect(readGgufMetadata(httpByteSource("https://huggingface.co/a/b/resolve/c/d.gguf", {}, fetchImpl))).rejects.toThrow(/part of a file/);
+  });
+
   it("refuses files that are not GGUF or stop part way", async () => {
     await expect(readGgufMetadata(bufferSource(ggufHeader({}, "<htm")))).rejects.toBeInstanceOf(GgufError);
     const whole = chatModelHeader();
@@ -209,6 +215,54 @@ describe("UserModelService with a file", () => {
     // Adding the same file again is a no-op that returns the same model.
     expect((await service.inspect({ path: source })).existingModelId).toBe(modelId);
     expect((await service.add({ path: source })).modelId).toBe(modelId);
+  });
+
+  it("is still installed after a restart", async () => {
+    const { dir, paths, service } = await setup(16);
+    const { modelId } = await service.add({ path: await modelFile(dir, "tiny.gguf", chatModelHeader()) });
+    resetCatalogOverlay();
+    expect(getModelDefinition(modelId)).toBeUndefined();
+    expect(await UserModelService.loadIntoCatalog(paths.dataDir)).toBe(1);
+    const restarted = new ModelManager(paths, hardware(16));
+    await restarted.initialize();
+    expect(restarted.getModel(modelId)).toMatchObject({ status: "installed", localPath: join(paths.modelsDir, `${modelId}.gguf`) });
+  });
+
+  it("falls back to a full copy where the disk can't clone, and leaves nothing behind when the copy fails", async () => {
+    const { dir, paths, manager } = await setup(16);
+    const source = await modelFile(dir, "tiny.gguf", chatModelHeader());
+    const { copyFile } = await import("node:fs/promises");
+    const modes: Array<number | undefined> = [];
+    const service = new UserModelService({
+      dataDir: paths.dataDir,
+      modelsDir: paths.modelsDir,
+      hardware: hardware(16),
+      manager,
+      copyFileImpl: async (from, to, mode) => {
+        modes.push(mode);
+        if (mode) throw Object.assign(new Error("clone not supported"), { code: "ENOTSUP" });
+        await copyFile(from, to);
+      },
+    });
+    const { modelId } = await service.add({ path: source });
+    expect(modes).toEqual([expect.any(Number), undefined]);
+    expect(manager.getModel(modelId)?.status).toBe("installed");
+
+    const failing = new UserModelService({
+      dataDir: paths.dataDir,
+      modelsDir: paths.modelsDir,
+      hardware: hardware(16),
+      manager,
+      copyFileImpl: async (_from, to) => {
+        await writeFile(to, "half");
+        throw new Error("disk went away");
+      },
+    });
+    const other = await modelFile(dir, "other.gguf", chatModelHeader(), 4 * 1024 * 1024);
+    await expect(failing.add({ path: other })).rejects.toThrow(/couldn't copy/);
+    const { readdir } = await import("node:fs/promises");
+    expect((await readdir(paths.modelsDir)).filter((name) => name.endsWith(".importing"))).toEqual([]);
+    expect((await loadUserModels(paths.dataDir)).map((model) => model.id)).toEqual([modelId]);
   });
 
   it("refuses projector files, split pieces and models too big for the computer", async () => {

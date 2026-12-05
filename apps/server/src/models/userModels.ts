@@ -32,6 +32,7 @@ const RUNTIME_OVERHEAD_GB = 0.8;
 /** Context windows Cloudless tries, longest first. llamaRuntime still caps these per hardware tier. */
 const CONTEXT_LADDER = [32_768, 16_384, 8_192, 4_096, 2_048] as const;
 const BASELINE_CONTEXT = 4_096;
+const SMALLEST_CONTEXT = 2_048;
 const COMFORT_CONTEXT = 16_384;
 /** Leave this much disk free after a copy or download. */
 const DISK_HEADROOM_BYTES = 2 * GiB;
@@ -92,7 +93,8 @@ export function planMemory(
   return {
     contextLength,
     needGB: round(needAt(contextLength ?? BASELINE_CONTEXT)),
-    minRamGB: Math.max(2, Math.ceil(needAt(Math.min(BASELINE_CONTEXT, native)) / USABLE_MEMORY_SHARE)),
+    // The smallest context Cloudless would run with, so "fits" here and the ranker's memory check agree.
+    minRamGB: Math.max(2, Math.ceil(needAt(Math.min(SMALLEST_CONTEXT, native)) / USABLE_MEMORY_SHARE)),
     recommendedRamGB: Math.max(4, Math.ceil(needAt(Math.min(COMFORT_CONTEXT, native)) / 0.6)),
   };
 }
@@ -212,8 +214,9 @@ function buildPrepared(input: {
   };
   const rank = rankModelForHardware(definition, hardware);
   if (plan.contextLength === null || rank.fit === "too_large") {
+    const total = Math.round(hardware.totalMemoryGB);
     reasons.push(
-      `It needs about ${plan.needGB} GB of memory to run and this computer has ${Math.round(hardware.totalMemoryGB)} GB. Try a smaller version (fewer parameters or a lower quantization such as Q4_K_M).`,
+      `It needs about ${plan.needGB} GB of memory. This computer has ${total} GB, and Cloudless keeps about a quarter of that free for the system and your other apps, which leaves ${Math.floor(total * USABLE_MEMORY_SHARE)} GB for a model. Try a smaller version (fewer parameters, or a lower quantization such as Q4_K_M).`,
     );
   }
   const existing = input.existing.find((model) => model.id === input.id) ?? null;
@@ -569,6 +572,8 @@ export class UserModelService {
       hardware: HardwareProfile;
       manager: UserModelManagerHooks;
       fetchImpl?: typeof fetch;
+      /** For tests: stands in for fs.copyFile. */
+      copyFileImpl?: (source: string, target: string, mode?: number) => Promise<void>;
       isNetworkAllowed?: () => boolean;
     },
   ) {}
@@ -666,10 +671,11 @@ export class UserModelService {
     if (path.resolve(sourcePath) === target) return;
     await mkdir(modelsDir, { recursive: true });
     const temp = `${target}.importing`;
+    const copy = this.options.copyFileImpl ?? copyFile;
     await rm(temp, { force: true });
     try {
       try {
-        await copyFile(sourcePath, temp, fsConstants.COPYFILE_FICLONE_FORCE);
+        await copy(sourcePath, temp, fsConstants.COPYFILE_FICLONE_FORCE);
       } catch {
         const freeBytes = await getFreeDiskBytes(modelsDir).catch(() => 0);
         if (freeBytes < definition.sizeBytes + DISK_HEADROOM_BYTES) {
@@ -678,7 +684,7 @@ export class UserModelService {
             507,
           );
         }
-        await copyFile(sourcePath, temp);
+        await copy(sourcePath, temp);
       }
       const copied = await stat(temp);
       if (copied.size !== definition.sizeBytes) throw new CustomModelError("The file changed while Cloudless was copying it. Try again.");

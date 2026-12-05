@@ -1348,7 +1348,11 @@ export function createApiServer({
 
   /** Maps fast/balanced/smart to an installed model; falls back to the parent's own model. */
   function resolveTierModel(tier: ModelRole | undefined, parent: ModelState & { localPath: string }): ResolvedSubagentModel {
-    const picked = pickHelperModel(tier, installedWithPath(), parent);
+    // Helpers come from the tested catalog. A model the person added helps only when it is the one
+    // they are chatting with, or when nothing else is installed.
+    const installed = installedWithPath();
+    const curated = installed.filter((m) => !m.definition.source || m.definition.id === parent.definition.id);
+    const picked = pickHelperModel(tier, curated.length > 0 ? curated : installed, parent);
     return toResolved(picked.model, picked.tier);
   }
 
@@ -3345,6 +3349,8 @@ export function createApiServer({
     if ((route === "/api/models/custom/inspect" || route === "/api/models/custom/add") && method === "POST") {
       if (!userModels) throw new HttpError(404, "Adding your own models isn't available here.");
       const body = await readBody(req);
+      // Reading a file by its path on this computer is a host capability, like a linked folder.
+      if (typeof body.path === "string" && body.path && !privileged) throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
       const request: CustomModelRequest = {
         ...(typeof body.path === "string" ? { path: body.path } : {}),
         ...(typeof body.url === "string" ? { url: body.url } : {}),

@@ -321,6 +321,12 @@ export function httpByteSource(
       await response.body?.cancel().catch(() => undefined);
       throw new GgufError(`The download server replied ${response.status} while reading the model's header.`);
     }
+    // A server that ignores Range sends the whole file. Never buffer a model's weights to read its header.
+    const declared = Number(response.headers.get("content-length") ?? "0");
+    if (response.status === 200 && (!Number.isFinite(declared) || declared === 0 || declared > MAX_HEADER_BYTES)) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new GgufError("The download server doesn't allow reading part of a file, so Cloudless can't check the model first.");
+    }
     const body = Buffer.from(await response.arrayBuffer());
     // A server that ignores Range sends the whole file from byte 0.
     return response.status === 200 ? body.subarray(offset, offset + span) : body;
