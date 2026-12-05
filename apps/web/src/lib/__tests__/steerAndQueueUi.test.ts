@@ -865,4 +865,84 @@ describe("chatStore detached reattach, steer fallback, and visualFrame storage s
     expect(session.messages.filter((m) => m.role === "assistant")).toHaveLength(1);
     expect(session.messages.at(-1)?.id).toBe("m_assistant_final");
   });
+
+  it("does not schedule a redundant attach or clear an OOM error when /api/events attaches before the queue response arrives", async () => {
+    primeConversation(chatId);
+    const runStream = openSse();
+    let streamCalls = 0;
+    let resolveQueuePost!: (response: Response) => void;
+    const queuePostDeferred = new Promise<Response>((resolve) => {
+      resolveQueuePost = resolve;
+    });
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/api/conversations/${chatId}/queue`) && init?.method === "POST") {
+        return queuePostDeferred;
+      }
+      if (url.includes(`/api/conversations/${chatId}/stream`)) {
+        streamCalls += 1;
+        if (streamCalls === 1) return runStream.response;
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith(`/api/conversations/${chatId}`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            conversation: { id: chatId, title: "Chat", modelId: "fast", createdAt: 1, updatedAt: 10 },
+            messages: [],
+            queued: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(`/api/conversations/${chatId}/activity`)) {
+        return new Response(JSON.stringify({ runs: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const enqueuePromise = enqueueServerFollowUp(chatId, "Trigger OOM", { modelId: "fast" });
+    await settle();
+
+    // /api/events announces the auto-started run BEFORE POST /queue's HTTP response lands.
+    setConversationRunActive(chatId, true);
+    await settle();
+    expect(streamCalls).toBe(1);
+    expect(readSession(chatId).stream).not.toBeNull();
+
+    // Now the HTTP response arrives with started=true. It must recognize this run is already attached.
+    resolveQueuePost(
+      new Response(
+        JSON.stringify({
+          item: {
+            id: "q_oom",
+            conversationId: chatId,
+            clientMessageId: "c_oom",
+            content: "Trigger OOM",
+            attachments: null,
+            modelId: "fast",
+            mode: null,
+            position: 1,
+            status: "queued",
+            error: null,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+          queue: [],
+          started: true,
+        }),
+        { status: 201, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    expect(await enqueuePromise).toEqual({ ok: true });
+
+    // The newly attached turn fails with OOM and the server announces idle.
+    runStream.emit({ type: "error", error: "The local model ran out of memory." });
+    runStream.close();
+    setConversationRunActive(chatId, false);
+    await settle();
+
+    expect(streamCalls).toBe(1);
+    expect(readSession(chatId).error).toBe("The local model ran out of memory.");
+  });
 });

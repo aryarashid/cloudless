@@ -10,6 +10,7 @@ import type {
   LiveRunSnapshot,
   PendingSteer,
   QueuedFollowUp,
+  RunStatus,
   ToolApprovalRequest,
 } from "@cloudless/shared";
 
@@ -145,6 +146,8 @@ export class ActiveTask {
   runId: string | null = null;
   surface: AgentSurface = "chat";
   phase: TaskPhase = "preparing";
+  /** Final run outcome recorded when the task releases its slot (done, stopped, failed, paused, interrupted). */
+  finalStatus: RunStatus | null = null;
   private roundController: AbortController | null = null;
   private waitInterrupt: (() => void) | null = null;
   private finished = false;
@@ -442,9 +445,10 @@ export class ActiveTask {
     }
   }
 
-  markFinished(): void {
+  markFinished(status?: RunStatus): void {
     if (this.finished) return;
     this.finished = true;
+    if (status !== undefined) this.finalStatus = status;
     this.roundController?.abort("finished");
     this.roundController = null;
     this.waitInterrupt = null;
@@ -508,8 +512,8 @@ export class TaskRunner {
   }
 
   /** Releases the slot only if `task` is still the registered instance (ABA-safe). */
-  release(task: ActiveTask): void {
-    task.markFinished();
+  release(task: ActiveTask, status?: RunStatus): void {
+    task.markFinished(status);
     if (this.tasks.get(task.conversationId) === task) {
       this.tasks.delete(task.conversationId);
     }

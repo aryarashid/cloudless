@@ -1779,7 +1779,7 @@ export function createApiServer({
     id: string,
     body: JsonObject,
     options: { detached: boolean; res?: ServerResponse; reusableImageUrls?: ReadonlySet<string> },
-  ): { ready: Promise<void>; done: Promise<void>; getSseClosed: () => Promise<void> | null } {
+  ): { ready: Promise<void>; done: Promise<void>; getSseClosed: () => Promise<void> | null; getTask: () => ActiveTask | null } {
     const { detached, res, reusableImageUrls: extraReusableImageUrls } = options;
     let resolveReady!: () => void;
     let rejectReady!: (error: unknown) => void;
@@ -1800,6 +1800,7 @@ export function createApiServer({
     void ready.catch(() => {});
 
     let sseHandle: { unsubscribe: () => void; closed: Promise<void> } | null = null;
+    let claimedTask: ActiveTask | null = null;
 
     const done = (async () => {
       let conversation: Conversation;
@@ -1811,6 +1812,7 @@ export function createApiServer({
         // disconnect reaches them. The claim is released in `finally`, including on validation errors.
         task = taskRunner.claim(id, { detached });
         if (!task) throw new HttpError(409, "This conversation is already generating.");
+        claimedTask = task;
       } catch (err) {
         rejectReady(err);
         throw err;
@@ -1884,7 +1886,7 @@ export function createApiServer({
       const releaseTask = () => {
         if (turnReleased) return;
         turnReleased = true;
-        taskRunner.release(task);
+        taskRunner.release(task, finalRunStatus);
         broadcastRunState(id);
       };
       try {
@@ -1963,6 +1965,7 @@ export function createApiServer({
             }
             send({ type: "user_message", message: withoutImageData(replay) });
             send({ type: "done", message: withoutImageData(existingReply ?? replay) });
+            finalRunStatus = "done";
             return;
           }
         }
@@ -3540,6 +3543,48 @@ export function createApiServer({
           if (finishedStatus === "done") {
             crashGuard.recordSuccess(id);
             if (leftoverSteers.length > 0) {
+              const startQueuedIfIdle = (watchedTask: ActiveTask | null | undefined) => {
+                if (closing || !db.getConversation(id) || taskRunner.has(id)) return;
+                if (watchedTask?.isFinished && watchedTask.finalStatus !== "done") {
+                  // The follow-up/active task was stopped, paused, or failed while remaining steers
+                  // persisted their attachments: hold them instead of auto-starting.
+                  db.holdQueuedMessages(id);
+                  return;
+                }
+                if (crashGuard.isTripped(id)) return;
+                const nextQueued = db.peekNextQueuedMessage(id);
+                if (!nextQueued) return;
+                const queuedImageUrls = new Set(
+                  (nextQueued.attachments ?? [])
+                    .map((file) => file.imageUrl)
+                    .filter((url): url is string => typeof url === "string"),
+                );
+                const nextTurn = startConversationTurn(
+                  id,
+                  {
+                    content: nextQueued.content,
+                    ...(nextQueued.attachments?.length ? { attachments: nextQueued.attachments } : {}),
+                    ...(nextQueued.modelId ? { modelId: nextQueued.modelId } : {}),
+                    ...(nextQueued.mode ? { mode: nextQueued.mode } : {}),
+                    clientMessageId: nextQueued.clientMessageId,
+                  },
+                  { detached: true, reusableImageUrls: queuedImageUrls },
+                );
+                activeDetachedTurns.add(nextTurn.done);
+                void nextTurn.done.catch(() => {}).finally(() => activeDetachedTurns.delete(nextTurn.done));
+                void nextTurn.ready.then(
+                  () => {
+                    db.deleteQueuedMessage(id, nextQueued.id);
+                    const remaining = sanitizeQueuedList(db.listQueuedMessages(id));
+                    taskRunner.get(id)?.emit({ type: "queue_updated", queued: remaining });
+                    broadcastRunState(id);
+                  },
+                  (err) => {
+                    db.updateQueuedMessage(id, nextQueued.id, { status: "held", error: errorMessage(err) });
+                    broadcastRunState(id);
+                  },
+                );
+              };
               if (!taskRunner.has(id)) {
                 const firstSteer = leftoverSteers[0]!;
                 const remainingSteers = leftoverSteers.slice(1);
@@ -3559,6 +3604,7 @@ export function createApiServer({
                   },
                   { detached: true, reusableImageUrls: steerImageUrls },
                 );
+                const followUpTask = followUp.getTask();
                 activeDetachedTurns.add(followUp.done);
                 void followUp.done.catch(() => {}).finally(() => activeDetachedTurns.delete(followUp.done));
                 void followUp.ready.catch(async (err) => {
@@ -3571,6 +3617,9 @@ export function createApiServer({
                   for (const extra of remainingSteers) {
                     await persistAndEnqueueSteer(extra);
                   }
+                  // If firstSteer already finished while remainingSteers persisted attachments,
+                  // either start the next queued steer (if it completed) or hold (if stopped/failed).
+                  startQueuedIfIdle(followUpTask);
                   const queue = sanitizeQueuedList(db.listQueuedMessages(id));
                   taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
                   broadcastRunState(id);
@@ -3578,9 +3627,11 @@ export function createApiServer({
               } else {
                 // Another turn already claimed this conversation (e.g. during title generation after
                 // releaseTask()): preserve every acknowledged steer in the durable follow-up queue.
+                const activeBeforePersist = taskRunner.get(id);
                 for (const steer of leftoverSteers) {
                   await persistAndEnqueueSteer(steer);
                 }
+                startQueuedIfIdle(activeBeforePersist);
                 const queue = sanitizeQueuedList(db.listQueuedMessages(id));
                 taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
                 broadcastRunState(id);
@@ -3655,12 +3706,14 @@ export function createApiServer({
       ready,
       done,
       getSseClosed: () => sseHandle?.closed ?? null,
+      getTask: () => claimedTask,
     };
   }
 
   /**
-   * Persists a follow-up in the durable queue and starts it immediately if the active turn finished
-   * before (or while) attachment persistence completed, so queued messages never get stranded idle.
+   * Persists a follow-up in the durable queue and starts it immediately if the conversation became
+   * idle after a successful turn (or was already idle), while holding it if the preceding turn was
+   * stopped, paused, or failed during async attachment persistence.
    */
   async function enqueueFollowUpAndMaybeStart(
     id: string,
@@ -3670,6 +3723,7 @@ export function createApiServer({
       modelId: string | null;
       mode?: "image";
       clientMessageId?: string;
+      precedingTask?: ActiveTask;
     },
   ): Promise<{ item: QueuedFollowUp; queue: QueuedFollowUp[]; started?: boolean }> {
     if (input.modelId !== null && input.modelId !== "auto") requireInstalled(selectedModel(input.modelId));
@@ -3696,6 +3750,19 @@ export function createApiServer({
       const keptUrls = new Set((item.attachments ?? []).map((f) => f.imageUrl).filter((u): u is string => Boolean(u)));
       const unused = attachments.filter((f) => f.imageUrl && !keptUrls.has(f.imageUrl));
       if (unused.length) await deleteAttachmentFiles([{ attachments: unused }]);
+    }
+    // If the active turn that was running when this request arrived ended via Stop, failure, or
+    // pause while attachments were persisting, hold this follow-up instead of starting it.
+    if (
+      input.precedingTask &&
+      input.precedingTask.isFinished &&
+      input.precedingTask.finalStatus !== "done" &&
+      !taskRunner.has(id)
+    ) {
+      const heldItem = db.updateQueuedMessage(id, item.id, { status: "held" }) ?? { ...item, status: "held" as const };
+      const queue = sanitizeQueuedList(db.listQueuedMessages(id));
+      broadcastRunState(id);
+      return { item: sanitizeQueuedFollowUp(heldItem), queue };
     }
     const existingQueue = db.listQueuedMessages(id);
     const hasHeld = existingQueue.some((entry) => entry.status === "held");
@@ -3771,6 +3838,7 @@ export function createApiServer({
           modelId,
           mode,
           clientMessageId,
+          precedingTask: existing,
         });
         return json(
           res,
@@ -4636,12 +4704,14 @@ export function createApiServer({
           const mode = optionalString(body, "mode") === "image" ? "image" : undefined;
           const modelId = optionalString(body, "modelId") ?? null;
           const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
+          const precedingTask = taskRunner.get(id);
           const enqueued = await enqueueFollowUpAndMaybeStart(id, {
             content,
             rawAttachments,
             modelId,
             mode,
             clientMessageId,
+            precedingTask,
           });
           return json(res, enqueued, 201);
         }

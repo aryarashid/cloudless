@@ -1106,4 +1106,145 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     expect(db.listQueuedMessages(chat.id)).toHaveLength(0);
     expect(db.listMessages(chat.id).some((m) => m.content.includes("Turn 2 drained after race"))).toBe(true);
   });
+
+  it("rechecks and drains remaining leftover steers when the first leftover steer finishes during image persistence", async () => {
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/b2QAAAAASUVORK5CYII=";
+    const pngDataUrl = `data:image/png;base64,${pngBase64}`;
+    let imageStarted!: () => void;
+    let releaseImage!: () => void;
+    const waitImageStarted = new Promise<void>((resolve) => { imageStarted = resolve; });
+    const waitImageDone = new Promise<void>((resolve) => { releaseImage = resolve; });
+    const answeredPrompts: string[] = [];
+
+    const fakeImageRuntime = Object.assign(new EventEmitter(), {
+      getModels: () => [],
+      getImagePath: () => null,
+      deleteImageFile: async () => {},
+      releaseImageHolds: () => {},
+      generateImage: async ({ prompt }: { prompt: string }) => {
+        imageStarted();
+        await waitImageDone;
+        return {
+          id: "img_multi_leftover",
+          prompt,
+          modelId: "test-img",
+          modelName: "Test Image",
+          width: 512,
+          height: 512,
+          createdAt: Date.now(),
+        };
+      },
+    }) as unknown as IImageRuntime;
+
+    await start(
+      async (opts, onChunk) => {
+        const lastUser = opts.messages.findLast((m) => m.role === "user");
+        const text = typeof lastUser?.content === "string"
+          ? lastUser.content
+          : Array.isArray(lastUser?.content)
+            ? lastUser.content.map((p) => (p.type === "text" ? p.text : "")).join(" ")
+            : "";
+        answeredPrompts.push(text);
+        onChunk({ type: "content", delta: `Handled: ${text}` });
+        return okResult(`Handled: ${text}`);
+      },
+      { supportsVision: true, imageRuntime: fakeImageRuntime },
+    );
+
+    const chat = db.createConversation(modelId);
+    const turn1Promise = req(
+      `/api/conversations/${chat.id}/messages`,
+      "POST",
+      { content: "Draw a lighthouse", mode: "image" },
+      { "X-Cloudless-Detached": "1" },
+    );
+    await waitImageStarted;
+
+    // Two steers arrive while the image turn is running: steer 1 has no disk I/O (finishes fast)
+    // while steer 2 has an image attachment requiring async disk persistence.
+    expect((await req(`/api/conversations/${chat.id}/steer`, "POST", { content: "First leftover steer" })).status).toBe(200);
+    expect((await req(`/api/conversations/${chat.id}/steer`, "POST", {
+      content: "Second leftover steer with image",
+      attachments: [{ name: "ref.png", content: "", size: 68, kind: "image", dataUrl: pngDataUrl }],
+    })).status).toBe(200);
+
+    releaseImage();
+    await readSseEvents(await turn1Promise);
+
+    for (let i = 0; i < 40; i++) {
+      if (
+        db.listQueuedMessages(chat.id).length === 0 &&
+        answeredPrompts.some((p) => p.includes("Second leftover steer with image"))
+      ) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    expect(db.listQueuedMessages(chat.id)).toHaveLength(0);
+    expect(answeredPrompts.some((p) => p.includes("First leftover steer"))).toBe(true);
+    expect(answeredPrompts.some((p) => p.includes("Second leftover steer with image"))).toBe(true);
+  });
+
+  it("holds a delivery=queue /messages follow-up if the active turn is stopped during async image persistence", async () => {
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/b2QAAAAASUVORK5CYII=";
+    const pngDataUrl = `data:image/png;base64,${pngBase64}`;
+    let turn1Started!: () => void;
+    const waitTurn1Started = new Promise<void>((resolve) => { turn1Started = resolve; });
+    let modelCalls = 0;
+
+    const deps = await start(
+      async (opts, onChunk) => {
+        modelCalls += 1;
+        if (modelCalls === 1) {
+          turn1Started();
+          await new Promise<void>((resolve) => {
+            if (opts.signal?.aborted) resolve();
+            else opts.signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return okResult("", { aborted: true });
+        }
+        onChunk({ type: "content", delta: "Should never auto-start after Stop" });
+        return okResult("Should never auto-start after Stop");
+      },
+      { supportsVision: true },
+    );
+
+    const chat = db.createConversation(modelId);
+    const turn1Promise = req(
+      `/api/conversations/${chat.id}/messages`,
+      "POST",
+      { content: "Turn to be stopped" },
+      { "X-Cloudless-Detached": "1" },
+    );
+    await waitTurn1Started;
+
+    // Trigger Stop right as delivery="queue" passes visionAvailable() and begins persistImageAttachments().
+    // Turn 1's finalizer finishes and holds the empty queue before the image finishes writing to disk.
+    const runtimeWithVision = deps.runtime as ILlamaRuntime & { supportsVision?: () => boolean };
+    let stopFired = false;
+    runtimeWithVision.supportsVision = () => {
+      if (!stopFired) {
+        stopFired = true;
+        void req(`/api/conversations/${chat.id}/stop`, "POST");
+      }
+      return true;
+    };
+
+    const queueRes = await req(`/api/conversations/${chat.id}/messages`, "POST", {
+      content: "Do not auto-start after Stop",
+      delivery: "queue",
+      attachments: [{ name: "shot.png", content: "", size: 68, kind: "image", dataUrl: pngDataUrl }],
+    });
+    expect(queueRes.status).toBe(202);
+    const queueJson = (await queueRes.json()) as { ok: boolean; started?: boolean; item: QueuedFollowUp; queued: QueuedFollowUp[] };
+    await readSseEvents(await turn1Promise);
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(queueJson.started).not.toBe(true);
+    expect(modelCalls).toBe(1);
+    const queued = db.listQueuedMessages(chat.id);
+    expect(queued).toHaveLength(1);
+    expect(queued[0]?.status).toBe("held");
+  });
 });
