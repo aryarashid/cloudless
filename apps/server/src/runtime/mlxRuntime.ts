@@ -675,6 +675,11 @@ export class MlxRuntime extends EventEmitter {
         loadAbort.abort();
       }
       this.setModelState(modelId, null);
+    } catch (error) {
+      // Any exit before the server is ready (including a Stop that lands while the old server is
+      // still shutting down) must not leave this model shown as loading.
+      if (this.loadingModelId === modelId) this.setModelState(null, null);
+      throw error;
     } finally {
       if (this.activeLoadAbort === stopAbort) this.activeLoadAbort = null;
       if (reservedMlx) this.storageManager?.releaseDownloadBytes?.(reservationId);
