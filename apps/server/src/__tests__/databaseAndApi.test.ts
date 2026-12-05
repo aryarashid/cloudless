@@ -185,6 +185,38 @@ describe("CloudlessDatabase", () => {
     expect(db.getMessage(chat.id, "damaged")).toMatchObject({ content: "Keep this text", attachments: null, images: null });
   });
 
+  it("reports pictures in use as unknown, never as unused, when one message's saved list is damaged", () => {
+    const chat = db.createConversation(modelId);
+    const picture = (id: string) => ({
+      id, prompt: "p", url: `/api/images/${id}`, width: 1, height: 1, modelId: "m", modelName: "M", durationMs: 1, createdAt: 1,
+    });
+    const attached = "/api/images/attach_" + "a".repeat(32);
+    db.addMessage({ ...message(chat.id, "healthy", "Fine", 1), images: [picture("kept")], attachments: [{ name: "a.png", size: 1, content: "", imageUrl: attached }] });
+    expect(db.listReferencedImageIds()).toEqual(new Set(["kept"]));
+    expect(db.referencedAttachmentUrls([attached, "/api/images/attach_" + "b".repeat(32)])).toEqual(new Set([attached]));
+    db.addMessage(message(chat.id, "damaged", "Keep this text", 2));
+    const other = "/api/images/attach_" + "c".repeat(32);
+    // Cut off mid-id, wrong shapes, and a list with a hole or an entry with no id.
+    for (const [images, attachments] of <Array<[string, string]>>[
+      ['[{"id":"lost-pic', `[{"name":"b.png","imageUrl":"${other.slice(0, 30)}`],
+      // Cut off before the image link, so only the JSON check can find it.
+      ['[{"id":"lost-pic', '[{"name":"b.png","imag'],
+      ["42", `{"imageUrl":"${other}"}`],
+      ["{}", `[null,{"imageUrl":"${other}"}]`],
+      ['[{"prompt":"no id"}]', `"${other}"`],
+    ]) {
+      const handle = new DatabaseSync(paths.dbPath);
+      try {
+        handle.prepare("UPDATE messages SET images = ?, attachments = ? WHERE id = ?").run(images, attachments, "damaged");
+      } finally {
+        handle.close();
+      }
+      expect(db.listReferencedImageIds()).toBeNull();
+      // Any file the damaged message might show counts as in use.
+      expect(db.referencedAttachmentUrls([attached, other])).toEqual(new Set([attached, other]));
+    }
+  });
+
   it("preserves separate settings patches across database reopen", () => {
     const defaults = db.getSettings();
     expect(defaults.localApiEnabled).toBe(false);
@@ -1021,6 +1053,67 @@ describe("v3 HTTP contracts", () => {
     });
     await expect(stat(log)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await json("/api/storage/cleanup", "POST", {})).toMatchObject({ freedBytes: 0, removedFiles: 0 });
+  });
+
+  it("still cleans up when one message's saved pictures are damaged, and removes no picture", async () => {
+    const engine = fakeEngine(dataDir);
+    const storage = new StorageManager(paths, hardware, { modelManager: engine.modelManager });
+    await startApi(engine, { storageManager: storage });
+    const picture = (id: string) => ({
+      id, prompt: "p", url: `/api/images/${id}`, width: 1, height: 1, modelId: "m", modelName: "M", durationMs: 1, createdAt: 1,
+    });
+    const kept = db.createConversation(modelId, "Damaged");
+    db.addMessage({ ...message(kept.id, "damaged", "Keep this text", 1), images: [picture("damaged-pic")] });
+    const pngPath = (id: string) => join(paths.imagesDir, `${id}.png`);
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    for (const id of ["damaged-pic", "true-orphan"]) {
+      await writeFile(pngPath(id), "png");
+      await utimes(pngPath(id), old, old);
+    }
+    const handle = new DatabaseSync(paths.dbPath);
+    try {
+      handle.prepare("UPDATE messages SET images = ? WHERE id = ?").run('[{"id":"damaged-p', "damaged");
+    } finally {
+      handle.close();
+    }
+    const exists = (file: string) => stat(file).then(() => true, () => false);
+
+    // Cleanup runs, but with one list unreadable no picture counts as unused.
+    expect(await json("/api/storage/cleanup", "POST", { aggressive: true })).toMatchObject({ removedFiles: 0 });
+    expect(await exists(pngPath("damaged-pic"))).toBe(true);
+    expect(await exists(pngPath("true-orphan"))).toBe(true);
+    // Once the list reads again, unused pictures go and used ones stay, as before.
+    const repaired = new DatabaseSync(paths.dbPath);
+    try {
+      repaired.prepare("UPDATE messages SET images = ? WHERE id = ?").run(JSON.stringify([picture("damaged-pic")]), "damaged");
+    } finally {
+      repaired.close();
+    }
+    expect(await json("/api/storage/cleanup", "POST", { aggressive: true })).toMatchObject({ removedFiles: 1 });
+    expect(await exists(pngPath("damaged-pic"))).toBe(true);
+    expect(await exists(pngPath("true-orphan"))).toBe(false);
+  });
+
+  it("still deletes a chat with pictures when another message's saved pictures are damaged, and keeps its files", async () => {
+    const deleteImageFile = vi.fn(async () => undefined);
+    await startApi(fakeEngine(dataDir), { imageRuntime: { getModels: () => [], deleteImageFile } as never });
+    const picture = (id: string) => ({
+      id, prompt: "p", url: `/api/images/${id}`, width: 1, height: 1, modelId: "m", modelName: "M", durationMs: 1, createdAt: 1,
+    });
+    const kept = db.createConversation(modelId, "Damaged");
+    db.addMessage({ ...message(kept.id, "damaged", "Keep this text", 1), images: [picture("damaged-pic")] });
+    const doomed = db.createConversation(modelId, "Doomed");
+    db.addMessage({ ...message(doomed.id, "doomed-msg", "Bye", 2), images: [picture("doomed-pic")] });
+    const handle = new DatabaseSync(paths.dbPath);
+    try {
+      handle.prepare("UPDATE messages SET images = ? WHERE id = ?").run('[{"id":"damaged-p', "damaged");
+    } finally {
+      handle.close();
+    }
+    // The delete succeeds; its picture files wait for a cleanup that can read every message.
+    expect(await json(`/api/conversations/${doomed.id}`, "DELETE")).toEqual({ ok: true });
+    expect(db.getConversation(doomed.id)).toBeUndefined();
+    expect(deleteImageFile).not.toHaveBeenCalled();
   });
 
   it("keeps an old storage scan from overwriting a newer settings event", async () => {
