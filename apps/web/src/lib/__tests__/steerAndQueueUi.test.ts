@@ -11,6 +11,7 @@ import {
   forgetConversation,
   loadConversation,
   primeConversation,
+  reconcileActiveServerRuns,
   setConversationRunActive,
   steerMessage,
   useChatSession,
@@ -323,8 +324,12 @@ describe("chatStore detached reattach, steer fallback, and visualFrame storage s
 
     setConversationRunActive("other-chat", true);
     expect(readStreamingIds().has("other-chat")).toBe(true);
-    setConversationRunActive("other-chat", false);
+    // Reconnect snapshot clears conversations that finished while disconnected.
+    reconcileActiveServerRuns(["still-running"]);
     expect(readStreamingIds().has("other-chat")).toBe(false);
+    expect(readStreamingIds().has("still-running")).toBe(true);
+    reconcileActiveServerRuns([]);
+    expect(readStreamingIds().size).toBe(0);
   });
 
   it("defers idle steering fallback until an open local stream finishes instead of dropping the message", async () => {

@@ -1175,6 +1175,7 @@ export type ServerEvent =
   | { type: "storage_update"; summary: StorageSummary }
   | { type: "acceleration_update"; acceleration: AccelerationInfo }
   | { type: "conversation_run_state"; conversationId: string; active: boolean; runId: string | null; queuedCount: number }
+  | { type: "active_runs_snapshot"; activeConversationIds: string[] }
   | { type: "memory_learned"; conversationId: string; entry: MemoryEntry }
   | { type: "heartbeat"; timestamp: number };
 

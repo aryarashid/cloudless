@@ -75,7 +75,7 @@ export function shouldReviewTurn(digest: TurnLearningDigest): boolean {
 /** Builds a compact, secret-redacted prompt summarizing what happened in the finished turn. */
 export function buildLearningPrompt(digest: TurnLearningDigest, existingMemories: readonly MemoryEntry[]): string {
   const lines: string[] = [];
-  if (digest.workspaceName) lines.push(`Project folder: ${digest.workspaceName}`);
+  if (digest.workspaceName) lines.push(`Project folder: ${redactSecrets(digest.workspaceName.slice(0, 120)).text}`);
   lines.push(`User request: ${redactSecrets(digest.userPrompt.slice(0, 400)).text}`);
   if (digest.steers.length > 0) {
     lines.push("Mid-turn user guidance:");
@@ -84,15 +84,19 @@ export function buildLearningPrompt(digest: TurnLearningDigest, existingMemories
     }
   }
   if (digest.run.files.length > 0) {
-    const names = [...new Set(digest.run.files.map((f) => f.path))].slice(0, 8);
+    const names = [...new Set(digest.run.files.map((f) => redactSecrets(f.path).text))].slice(0, 8);
     lines.push(`Files changed: ${names.join(", ")}`);
   }
   if (digest.run.lastCheck) {
-    lines.push(`Check run: ${digest.run.lastCheck.command} (${digest.run.lastCheck.outcome})`);
+    lines.push(`Check run: ${redactSecrets(digest.run.lastCheck.command.slice(0, 160)).text} (${digest.run.lastCheck.outcome})`);
   }
   const failures = digest.run.tools.filter((t) => t.ok === false).slice(0, 3);
   if (failures.length > 0) {
-    lines.push(`Issues hit earlier: ${failures.map((t) => `${t.label}${t.summary ? ` (${t.summary})` : ""}`).join("; ")}`);
+    lines.push(
+      `Issues hit earlier: ${failures
+        .map((t) => `${t.label}${t.summary ? ` (${redactSecrets(t.summary.slice(0, 140)).text})` : ""}`)
+        .join("; ")}`,
+    );
   }
   if (digest.assistantSummary.trim()) {
     lines.push(`Outcome: ${redactSecrets(digest.assistantSummary.slice(0, 400)).text}`);
@@ -132,10 +136,13 @@ export function parseLearnedCandidates(raw: string, existing: readonly MemoryEnt
     const record = item as Record<string, unknown>;
     const category: MemoryCategory = record.category === "preferences" ? "preferences" : "notes";
     if (typeof record.content !== "string") continue;
-    const cleaned = normalizeMemoryContent(redactSecrets(record.content).text);
+    // Screen RAW content before normalization or redaction so secrets and multiline role injections
+    // cannot slip past isPromptInjectionMemory().
+    if (isPromptInjectionMemory(record.content)) continue;
+    if (redactSecrets(record.content).redactedCount > 0) continue;
+    const cleaned = normalizeMemoryContent(record.content);
     if (cleaned.length < MIN_NOTE_CHARS || cleaned.length > MAX_NOTE_CHARS) continue;
-    // Reject if memory guard flags injection or secrets.
-    if (isPromptInjectionMemory(cleaned)) continue;
+    if (/\[REDACTED(?::[^\]]+)?\]/i.test(cleaned)) continue;
     const norm = normalizeForDedup(cleaned);
     if (!norm) continue;
     const isDup =

@@ -505,6 +505,55 @@ function withoutImageData(message: ChatMessage): ChatMessage {
   return { ...message, attachments: message.attachments.map(({ dataUrl: _dataUrl, seenText: _seenText, ...file }) => file) };
 }
 
+/** Strips raw base64 image payloads and internal seenText from queued follow-up responses/events. */
+function sanitizeQueuedFollowUp(item: QueuedFollowUp): QueuedFollowUp {
+  if (!item.attachments?.some((file) => file.dataUrl || file.seenText !== undefined)) return item;
+  return { ...item, attachments: item.attachments.map(({ dataUrl: _dataUrl, seenText: _seenText, ...file }) => file) };
+}
+
+function sanitizeQueuedList(items: QueuedFollowUp[]): QueuedFollowUp[] {
+  return items.map(sanitizeQueuedFollowUp);
+}
+
+function validateClientMessageId(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (!/^[A-Za-z0-9._:-]{1,128}$/.test(trimmed)) {
+    throw new HttpError(400, "clientMessageId must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
+  }
+  return trimmed;
+}
+
+/**
+ * Merges consecutive user messages when rebuilding inference history (e.g. after a mid-turn steer
+ * persisted a second user message before the turn's assistant reply) so strict alternating chat
+ * templates (Llama/Gemma/Mistral/etc.) always see valid user/assistant alternation.
+ */
+function coalesceAdjacentUserMessages(messages: ChatCompletionInputMessage[]): ChatCompletionInputMessage[] {
+  const out: ChatCompletionInputMessage[] = [];
+  for (const msg of messages) {
+    const prev = out.at(-1);
+    if (msg.role === "user" && prev?.role === "user") {
+      if (typeof prev.content === "string" && typeof msg.content === "string") {
+        const joined = [prev.content, msg.content].filter((part) => part.trim()).join("\n\n");
+        out[out.length - 1] = { role: "user", content: joined };
+      } else {
+        const prevParts = typeof prev.content === "string"
+          ? (prev.content ? [{ type: "text" as const, text: prev.content }] : [])
+          : (prev.content ?? []);
+        const nextParts = typeof msg.content === "string"
+          ? (msg.content ? [{ type: "text" as const, text: msg.content }] : [])
+          : (msg.content ?? []);
+        const sep = prevParts.length > 0 && nextParts.length > 0 ? [{ type: "text" as const, text: "\n\n" }] : [];
+        out[out.length - 1] = { role: "user", content: [...prevParts, ...sep, ...nextParts] };
+      }
+      continue;
+    }
+    out.push(msg);
+  }
+  return out;
+}
+
 function escapeText(value: string): string {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
@@ -1669,8 +1718,11 @@ export function createApiServer({
     trackStream(res);
     let timer: NodeJS.Timeout | undefined;
     if (options.keepAlive !== false) {
+      const keepAliveFrame = ": keep-alive\n\n";
       timer = setInterval(() => {
-        if (!res.destroyed && !res.writableEnded) res.write(": keep-alive\n\n");
+        if (!res.destroyed && !res.writableEnded && res.writableLength + keepAliveFrame.length <= maxSseBufferBytes) {
+          res.write(keepAliveFrame);
+        }
       }, chatKeepAliveMs);
       timer.unref();
     }
@@ -1725,7 +1777,12 @@ export function createApiServer({
       sendSse(res, { type: "acceleration_update", acceleration: router.getAccelerationInfo() } satisfies ServerEvent);
     }
     sendSse(res, { type: "catalog_update", catalog: getCatalogStatus() } satisfies ServerEvent);
-    for (const active of taskRunner.listActive()) {
+    const activeTasks = taskRunner.listActive();
+    sendSse(res, {
+      type: "active_runs_snapshot",
+      activeConversationIds: activeTasks.map((active) => active.conversationId),
+    } satisfies ServerEvent);
+    for (const active of activeTasks) {
       sendSse(res, {
         type: "conversation_run_state",
         conversationId: active.conversationId,
@@ -1782,6 +1839,8 @@ export function createApiServer({
       controllers.add(controller);
       learningQueue.noteTurnStarted();
       let sseStarted = false;
+      /** True once validation and admission succeeded (even when `res` is omitted for detached follow-ups). */
+      let turnAdmitted = false;
       /** Sees every event of this turn before it is streamed (the run recorder, once the turn has a run). */
       let observeEvent: ((event: ChatStreamEvent) => void) | null = null;
       const send = (event: ChatStreamEvent) => {
@@ -1896,8 +1955,10 @@ export function createApiServer({
             if (res) {
               sseStarted = true;
               sseHandle = attachSseToTask(res, task, 0, { abortTaskOnClose: !detached, keepAlive: false, includeSeq: detached });
+              turnAdmitted = true;
               resolveReady();
             } else {
+              turnAdmitted = true;
               resolveReady();
             }
             send({ type: "user_message", message: withoutImageData(replay) });
@@ -2035,6 +2096,7 @@ export function createApiServer({
           sseStarted = true;
           sseHandle = attachSseToTask(res, task, 0, { abortTaskOnClose: !detached, includeSeq: detached });
         }
+        turnAdmitted = true;
         resolveReady();
         broadcastRunState(id);
         send({ type: "user_message", message: withoutImageData(userMessage) });
@@ -2306,16 +2368,17 @@ export function createApiServer({
       if (vision && !relay && latestUserIndex !== -1) {
         historyMessages[latestUserIndex] = await withImageData(historyMessages[latestUserIndex]!, turnImageData);
       }
-      let rawMessages: ChatCompletionInputMessage[] = historyMessages
-        .map((message, index) => {
+      let rawMessages: ChatCompletionInputMessage[] = coalesceAdjacentUserMessages(
+        historyMessages.map((message, index) => {
           const sendsPictures = vision && !relay && index === latestUserIndex;
           // Saved picture text stands in for every picture a model that can see is not shown on this
           // turn, and for every picture when the model cannot see.
           const shown = sendsPictures && Boolean(model.definition.mmproj);
           return { role: message.role, content: promptContent(message, sendsPictures, shown ? undefined : contextLength) };
-        });
+        }),
+      );
       // Taken before any trimming, so a block cut later can be told from a message that quotes the tag.
-      const fences = pictureFences(rawMessages);
+      let fences = pictureFences(rawMessages);
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);
       // Stable layer, then context, then the volatile routing hint. The summary and plan follow.
       const promptParts = {
@@ -2702,14 +2765,23 @@ export function createApiServer({
         if (tickets.length === 0) return false;
         const steerImageData = new Map<string, string>();
         for (const ticket of tickets) {
+          if (closing || signal.aborted || !db.getConversation(id)) return false;
           let storedAttachments = ticket.attachments;
           if (storedAttachments?.length) {
             storedAttachments = await persistImageAttachments(storedAttachments, steerImageData);
+            if (storedAttachments?.length) {
+              uncommittedFiles = [...uncommittedFiles, ...storedAttachments];
+            }
+            if (closing || signal.aborted || !db.getConversation(id)) return false;
           }
           let savedSteer = db.addMessage(
             { conversationId: id, content: ticket.content, attachments: storedAttachments, role: "user", modelId },
             ticket.clientMessageId ? { clientMessageId: ticket.clientMessageId } : {},
           );
+          if (storedAttachments?.length) {
+            const committedSet = new Set(storedAttachments);
+            uncommittedFiles = uncommittedFiles.filter((file) => !committedSet.has(file));
+          }
           savedMessages.push(savedSteer);
           // Mark untrusted BEFORE exposing any steered file/image to the model so every approval
           // boundary (memory, past chats, local reads, web egress, and idle learning) holds immediately.
@@ -2770,7 +2842,10 @@ export function createApiServer({
                   db.updateMessageAttachments(id, savedSteer.id, described, storedAttachments ?? null);
                   savedSteer = { ...savedSteer, attachments: described };
                   savedMessages[savedMessages.length - 1] = savedSteer;
+                  fences = [...fences, ...pictureFences([{ role: "user", content: promptContent(savedSteer, false, contextLength) }])];
                 }
+              } else if (offline) {
+                throw new Error(PICTURE_OFFLINE);
               }
             }
           }
@@ -3292,7 +3367,7 @@ export function createApiServer({
       }
       } catch (error) {
         const finished = finishRun(signal.aborted ? abortStatus() : "failed", signal.aborted ? {} : { error: errorMessage(error) });
-        if (!sseStarted) {
+        if (!turnAdmitted) {
           rejectReady(error);
           return;
         }
@@ -3326,19 +3401,41 @@ export function createApiServer({
           if (finishedStatus === "done") {
             crashGuard.recordSuccess(id);
             if (leftoverSteers.length > 0 && !taskRunner.has(id)) {
-              const mergedText = leftoverSteers.map((t) => t.content).filter(Boolean).join("\n\n");
-              const mergedFiles = leftoverSteers.flatMap((t) => t.attachments ?? []);
+              const firstSteer = leftoverSteers[0]!;
+              const remainingSteers = leftoverSteers.slice(1);
+              for (const extra of remainingSteers) {
+                try {
+                  db.enqueueMessage({
+                    conversationId: id,
+                    content: extra.content,
+                    attachments: extra.attachments ?? null,
+                    clientMessageId: extra.clientMessageId,
+                  });
+                } catch { /* ignore if queue limit reached */ }
+              }
               const followUp = startConversationTurn(
                 id,
                 {
-                  content: mergedText,
-                  ...(mergedFiles.length ? { attachments: mergedFiles } : {}),
-                  ...(leftoverSteers[0]?.clientMessageId ? { clientMessageId: leftoverSteers[0].clientMessageId } : {}),
+                  content: firstSteer.content,
+                  ...(firstSteer.attachments?.length ? { attachments: firstSteer.attachments } : {}),
+                  ...(firstSteer.clientMessageId ? { clientMessageId: firstSteer.clientMessageId } : {}),
                 },
                 { detached: true },
               );
               activeDetachedTurns.add(followUp.done);
               void followUp.done.catch(() => {}).finally(() => activeDetachedTurns.delete(followUp.done));
+              void followUp.ready.catch((err) => {
+                try {
+                  const held = db.enqueueMessage({
+                    conversationId: id,
+                    content: firstSteer.content,
+                    attachments: firstSteer.attachments ?? null,
+                    clientMessageId: firstSteer.clientMessageId,
+                  });
+                  db.updateQueuedMessage(id, held.id, { status: "held", error: errorMessage(err) });
+                  broadcastRunState(id);
+                } catch { /* ignore if chat deleted */ }
+              });
             } else if (!taskRunner.has(id) && !crashGuard.isTripped(id)) {
               const nextQueued = db.peekNextQueuedMessage(id);
               if (nextQueued) {
@@ -3360,7 +3457,7 @@ export function createApiServer({
                 void followUp.ready.then(
                   () => {
                     db.deleteQueuedMessage(id, nextQueued.id);
-                    const remaining = db.listQueuedMessages(id);
+                    const remaining = sanitizeQueuedList(db.listQueuedMessages(id));
                     taskRunner.get(id)?.emit({ type: "queue_updated", queued: remaining });
                     broadcastRunState(id);
                   },
@@ -3417,7 +3514,7 @@ export function createApiServer({
         const attachments = readAttachments(body);
         if (!input.trim() && !attachments?.length) throw new HttpError(400, "A message is required.");
         if (attachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
-        const clientMessageId = optionalString(body, "clientMessageId");
+        const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
         const steered = existing.steer({ content: input, attachments, clientMessageId });
         if (steered) {
           return json(res, { ok: true, delivery: steered.delivery, steerId: steered.steer.id });
@@ -3428,18 +3525,19 @@ export function createApiServer({
         if (!input.trim() && !attachments?.length) throw new HttpError(400, "A message is required.");
         if (attachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
         const mode = optionalString(body, "mode");
+        const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
         const queuedItem = db.enqueueMessage({
           conversationId: id,
           content: input,
           attachments: attachments ?? null,
           modelId: optionalString(body, "modelId") ?? null,
           mode: mode === "image" ? "image" : null,
-          clientMessageId: optionalString(body, "clientMessageId"),
+          clientMessageId,
         });
-        const queue = db.listQueuedMessages(id);
+        const queue = sanitizeQueuedList(db.listQueuedMessages(id));
         existing.emit({ type: "queue_updated", queued: queue });
         broadcastRunState(id);
-        return json(res, { ok: true, delivery: "queued", item: queuedItem, queued: queue }, 202);
+        return json(res, { ok: true, delivery: "queued", item: sanitizeQueuedFollowUp(queuedItem), queued: queue }, 202);
       } else {
         throw new HttpError(409, "This conversation is already generating.");
       }
@@ -3447,7 +3545,7 @@ export function createApiServer({
     const detached = req.headers["x-cloudless-detached"] === "1" || optionalBoolean(body, "detached") === true;
     const started = startConversationTurn(id, body, { detached, res });
     activeDetachedTurns.add(started.done);
-    void started.done.finally(() => activeDetachedTurns.delete(started.done));
+    void started.done.catch(() => {}).finally(() => activeDetachedTurns.delete(started.done));
     await started.ready;
     const sseClosed = started.getSseClosed();
     if (detached && sseClosed) {
@@ -3929,6 +4027,9 @@ export function createApiServer({
       return json(res, { ok: true, acceleration });
     }
     if (route === "/api/system/engine/mlx/install" && method === "POST") {
+      if (db.getSettings().webAccessEnabled === false) {
+        throw new HttpError(403, "Offline mode is on. Turn web access back on before installing Apple MLX.");
+      }
       const router = runtime as Partial<Pick<AdaptiveInferenceRouter, "enableMlx" | "getAccelerationInfo">>;
       if (!router.enableMlx || !router.getAccelerationInfo) {
         throw new HttpError(503, "Apple MLX setup is unavailable.");
@@ -4133,25 +4234,28 @@ export function createApiServer({
         if (!content) throw new HttpError(400, "content is required.");
         const updated = db.updateQueuedMessage(id, queueId, { content });
         if (!updated) throw new HttpError(404, "Queued message not found.");
-        const queue = db.listQueuedMessages(id);
+        const queue = sanitizeQueuedList(db.listQueuedMessages(id));
         taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
-        return json(res, { item: updated, queue });
+        return json(res, { item: sanitizeQueuedFollowUp(updated), queue });
       }
       if (method === "DELETE" && !subAction) {
         if (!db.deleteQueuedMessage(id, queueId)) throw new HttpError(404, "Queued message not found.");
-        const queue = db.listQueuedMessages(id);
+        const queue = sanitizeQueuedList(db.listQueuedMessages(id));
         taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
         return json(res, { ok: true, queue });
       }
       if (method === "POST" && subAction === "steer") {
         const item = db.getQueuedMessage(id, queueId);
         if (!item) throw new HttpError(404, "Queued message not found.");
+        if (item.attachments?.some((file) => file.kind === "image") && !visionAvailable()) {
+          throw new HttpError(422, NO_VISION_MESSAGE);
+        }
         const active = taskRunner.get(id);
         if (active) {
           const result = active.steer({ content: item.content, attachments: item.attachments ?? undefined });
           if (result) {
             db.deleteQueuedMessage(id, queueId);
-            const queue = db.listQueuedMessages(id);
+            const queue = sanitizeQueuedList(db.listQueuedMessages(id));
             active.emit({ type: "queue_updated", queued: queue });
             return json(res, { ok: true, delivery: result.delivery, steerId: result.steer.id, queue } satisfies SteerResponse & { queue: QueuedFollowUp[] });
           }
@@ -4177,7 +4281,7 @@ export function createApiServer({
           throw err;
         }
         db.deleteQueuedMessage(id, queueId);
-        const queue = db.listQueuedMessages(id);
+        const queue = sanitizeQueuedList(db.listQueuedMessages(id));
         taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
         broadcastRunState(id);
         return json(res, { ok: true, delivery: "idle", queue } satisfies SteerResponse & { queue: QueuedFollowUp[] });
@@ -4195,7 +4299,7 @@ export function createApiServer({
       }
       if (method === "GET" && action === "live") {
         getConversation(id);
-        const queued = db.listQueuedMessages(id);
+        const queued = sanitizeQueuedList(db.listQueuedMessages(id));
         const active = taskRunner.get(id);
         const snapshot: LiveRunSnapshot = active
           ? active.snapshot(queued)
@@ -4224,7 +4328,11 @@ export function createApiServer({
         const sse = attachSseToTask(res, active, afterSeq, { abortTaskOnClose: false, includeSeq: true });
         if (sse) {
           await new Promise<void>((resolveStream) => {
+            let settled = false;
             const finish = () => {
+              if (settled) return;
+              settled = true;
+              res.off("close", finish);
               sse.unsubscribe();
               resolveStream();
             };
@@ -4244,7 +4352,7 @@ export function createApiServer({
         const attachments = readAttachments(body);
         if (!content && !attachments?.length) throw new HttpError(400, "Message content or attachments are required.");
         if (attachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
-        const clientMessageId = optionalString(body, "clientMessageId")?.trim() || undefined;
+        const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
         const active = taskRunner.get(id);
         if (!active) {
           return json(res, { ok: true, delivery: "idle" } satisfies SteerResponse);
@@ -4257,7 +4365,7 @@ export function createApiServer({
       }
       if (action === "queue") {
         getConversation(id);
-        if (method === "GET") return json(res, { queue: db.listQueuedMessages(id) });
+        if (method === "GET") return json(res, { queue: sanitizeQueuedList(db.listQueuedMessages(id)) });
         if (method === "POST") {
           const body = await readBody(req);
           const content = optionalString(body, "content")?.trim() ?? "";
@@ -4267,10 +4375,45 @@ export function createApiServer({
           const mode = optionalString(body, "mode") === "image" ? "image" : undefined;
           const modelId = optionalString(body, "modelId") ?? null;
           if (modelId !== null && modelId !== "auto") requireInstalled(selectedModel(modelId));
-          const item = db.enqueueMessage({ conversationId: id, content, attachments, mode, modelId });
-          const queue = db.listQueuedMessages(id);
+          const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
+          const item = db.enqueueMessage({ conversationId: id, content, attachments, mode, modelId, clientMessageId });
+          // If the preceding turn already finished before this queue request arrived, start it
+          // immediately (as long as nothing is held ahead of it and the crash guard is not tripped)
+          // so "Send after this reply" never gets stranded waiting for a finished task.
+          const existingQueue = db.listQueuedMessages(id);
+          const hasHeld = existingQueue.some((entry) => entry.status === "held");
+          if (!taskRunner.has(id) && !hasHeld && !crashGuard.isTripped(id) && existingQueue[0]?.id === item.id) {
+            const started = startConversationTurn(
+              id,
+              {
+                content: item.content,
+                ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+                ...(item.modelId ? { modelId: item.modelId } : {}),
+                ...(item.mode ? { mode: item.mode } : {}),
+                clientMessageId: item.clientMessageId,
+              },
+              { detached: true },
+            );
+            activeDetachedTurns.add(started.done);
+            void started.done.catch(() => {}).finally(() => activeDetachedTurns.delete(started.done));
+            try {
+              await started.ready;
+              db.deleteQueuedMessage(id, item.id);
+              const queue = sanitizeQueuedList(db.listQueuedMessages(id));
+              taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
+              broadcastRunState(id);
+              return json(res, { item: sanitizeQueuedFollowUp(item), queue, started: true }, 201);
+            } catch (err) {
+              db.updateQueuedMessage(id, item.id, { status: "held", error: errorMessage(err) });
+              broadcastRunState(id);
+              const queue = sanitizeQueuedList(db.listQueuedMessages(id));
+              return json(res, { item: sanitizeQueuedFollowUp(db.getQueuedMessage(id, item.id) ?? item), queue, started: false }, 201);
+            }
+          }
+          const queue = sanitizeQueuedList(existingQueue);
           taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
-          return json(res, { item, queue }, 201);
+          broadcastRunState(id);
+          return json(res, { item: sanitizeQueuedFollowUp(item), queue }, 201);
         }
       }
       if (method === "POST" && action === "stop") {
@@ -4284,7 +4427,7 @@ export function createApiServer({
           getConversation(id);
           // Older rows may still hold base64 images: move them to files first. Reloads never ship base64.
           await migrateLegacyImages(id).catch((error) => console.error("Cloudless could not migrate legacy images:", errorMessage(error)));
-          const queued = db.listQueuedMessages(id);
+          const queued = sanitizeQueuedList(db.listQueuedMessages(id));
           const active = taskRunner.get(id);
           return json(res, {
             conversation: getConversation(id),

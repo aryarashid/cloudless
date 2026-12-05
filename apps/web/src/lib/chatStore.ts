@@ -324,6 +324,32 @@ export function setConversationRunActive(conversationId: string, active: boolean
   }
 }
 
+/**
+ * Replaces the known server-active run set with an authoritative snapshot sent when `/api/events`
+ * connects or reconnects, clearing any runs that finished while disconnected.
+ */
+export function reconcileActiveServerRuns(activeConversationIds: readonly string[]): void {
+  const next = new Set(activeConversationIds.filter((id) => typeof id === "string" && id.length > 0));
+  let changed = next.size !== serverActiveIds.size;
+  if (!changed) {
+    for (const id of next) {
+      if (!serverActiveIds.has(id)) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  serverActiveIds.clear();
+  for (const id of next) serverActiveIds.add(id);
+  if (changed) refreshStreamingSnapshot();
+  for (const id of next) {
+    const session = sessions.get(id);
+    if (session?.loaded && !session.stream && !controllers.has(id)) {
+      void attachToLiveStream(id);
+    }
+  }
+}
+
 let localCounter = 0;
 const localId = () => `${LOCAL_PREFIX}${Date.now().toString(36)}-${(localCounter += 1)}`;
 
@@ -1112,17 +1138,26 @@ async function deliver(
       case "memory_updated": {
         const current = getSession(conversationId).stream;
         if (current && event.entry?.id && typeof event.entry.content === "string") {
-          patchStream(conversationId, {
-            memoryEvents: [
-              ...current.memoryEvents,
-              {
-                eventId: newMemoryEventId(),
-                action: event.action === "patch" || event.action === "remove" ? event.action : "add",
-                entry: event.entry,
-                ...(typeof event.previousContent === "string" ? { previousContent: event.previousContent } : {}),
-              },
-            ],
-          });
+          const action = event.action === "patch" || event.action === "remove" ? event.action : "add";
+          const alreadySeen = current.memoryEvents.some(
+            (existing) =>
+              existing.entry.id === event.entry.id
+              && existing.action === action
+              && existing.entry.updatedAt === event.entry.updatedAt,
+          );
+          if (!alreadySeen) {
+            patchStream(conversationId, {
+              memoryEvents: [
+                ...current.memoryEvents,
+                {
+                  eventId: newMemoryEventId(),
+                  action,
+                  entry: event.entry,
+                  ...(typeof event.previousContent === "string" ? { previousContent: event.previousContent } : {}),
+                },
+              ],
+            });
+          }
         }
         break;
       }
@@ -1883,6 +1918,9 @@ export async function attachToLiveStream(
       case "tool_call": {
         flushText(conversationId);
         const workflow = isWorkflowLine(event) ? readWorkflowStep(event.workflow) : undefined;
+        if (usedFoundWorkflow({ name: event.name, workflow }) && !getSession(conversationId).foundWorkflowUsed) {
+          setSession(conversationId, { foundWorkflowUsed: true });
+        }
         const current = getSession(conversationId).stream;
         if (current) {
           const item: ToolActivityItem = {
@@ -2019,17 +2057,26 @@ export async function attachToLiveStream(
       case "memory_updated": {
         const current = getSession(conversationId).stream;
         if (current && event.entry?.id && typeof event.entry.content === "string") {
-          patchStream(conversationId, {
-            memoryEvents: [
-              ...current.memoryEvents,
-              {
-                eventId: newMemoryEventId(),
-                action: event.action === "patch" || event.action === "remove" ? event.action : "add",
-                entry: event.entry,
-                ...(typeof event.previousContent === "string" ? { previousContent: event.previousContent } : {}),
-              },
-            ],
-          });
+          const action = event.action === "patch" || event.action === "remove" ? event.action : "add";
+          const alreadySeen = current.memoryEvents.some(
+            (existing) =>
+              existing.entry.id === event.entry.id
+              && existing.action === action
+              && existing.entry.updatedAt === event.entry.updatedAt,
+          );
+          if (!alreadySeen) {
+            patchStream(conversationId, {
+              memoryEvents: [
+                ...current.memoryEvents,
+                {
+                  eventId: newMemoryEventId(),
+                  action,
+                  entry: event.entry,
+                  ...(typeof event.previousContent === "string" ? { previousContent: event.previousContent } : {}),
+                },
+              ],
+            });
+          }
         }
         break;
       }

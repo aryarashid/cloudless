@@ -15,7 +15,7 @@ import type {
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api, readVisionAvailable, subscribeToEvents } from "./api";
-import { setConversationRunActive } from "./chatStore";
+import { reconcileActiveServerRuns, setConversationRunActive } from "./chatStore";
 import { showError } from "./toast";
 import { errorMessage } from "./utils";
 
@@ -141,6 +141,11 @@ export function useCloudless() {
         case "conversation_run_state":
           if (typeof event.conversationId === "string" && event.conversationId) {
             setConversationRunActive(event.conversationId, Boolean(event.active));
+          }
+          break;
+        case "active_runs_snapshot":
+          if (Array.isArray(event.activeConversationIds)) {
+            reconcileActiveServerRuns(event.activeConversationIds);
           }
           break;
         default:

@@ -130,6 +130,10 @@ export interface FileSnapshotRecord {
 
 /** Maximum durable file undo snapshots kept on disk (oldest pruned automatically). */
 export const MAX_FILE_SNAPSHOTS = 250;
+/** Maximum total bytes stored across durable file undo snapshots (oldest pruned automatically). */
+export const MAX_FILE_SNAPSHOT_TOTAL_BYTES = 24 * 1024 * 1024;
+/** Maximum age of durable file undo snapshots before hygiene prunes them (7 days). */
+export const FILE_SNAPSHOT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Maximum queued follow-up messages per conversation. */
 export const MAX_QUEUED_PER_CONVERSATION = 20;
 
@@ -2286,6 +2290,7 @@ export class CloudlessDatabase {
   saveFileSnapshot(snapshot: Omit<FileSnapshotRecord, "createdAt">): void {
     const now = Date.now();
     const record: FileSnapshotRecord = { ...snapshot, createdAt: now };
+    const cutoff = now - FILE_SNAPSHOT_TTL_MS;
     if (this.sqlite) {
       this.transaction(() => {
         this.sqlite!.prepare(
@@ -2295,16 +2300,44 @@ export class CloudlessDatabase {
           record.token, record.root, record.rootDev, record.rootIno, record.path,
           record.previous, record.mode, record.appliedHash, record.createdAt,
         );
+        this.sqlite!.prepare("DELETE FROM file_snapshots WHERE created_at < ?").run(cutoff);
         this.sqlite!.prepare(
           `DELETE FROM file_snapshots WHERE token NOT IN (
              SELECT token FROM file_snapshots ORDER BY created_at DESC, rowid DESC LIMIT ?
            )`,
         ).run(MAX_FILE_SNAPSHOTS);
+        // Enforce total byte cap by dropping oldest snapshots once cumulative size exceeds budget.
+        const rows = this.sqlite!.prepare(
+          "SELECT token, COALESCE(LENGTH(CAST(previous AS BLOB)), 0) AS bytes FROM file_snapshots ORDER BY created_at DESC, rowid DESC",
+        ).all() as Array<{ token: string; bytes: number }>;
+        let totalBytes = 0;
+        const evict: string[] = [];
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i]!;
+          totalBytes += Number(row.bytes) || 0;
+          if (i > 0 && totalBytes > MAX_FILE_SNAPSHOT_TOTAL_BYTES) {
+            evict.push(row.token);
+          }
+        }
+        if (evict.length > 0) {
+          const del = this.sqlite!.prepare("DELETE FROM file_snapshots WHERE token = ?");
+          for (const token of evict) del.run(token);
+        }
       });
     } else {
-      const next = [...(this.state.fileSnapshots ?? []).filter((item) => item.token !== record.token), record];
+      const next = [...(this.state.fileSnapshots ?? []).filter((item) => item.token !== record.token && item.createdAt >= cutoff), record];
       if (next.length > MAX_FILE_SNAPSHOTS) next.splice(0, next.length - MAX_FILE_SNAPSHOTS);
-      this.writeJson({ ...this.state, fileSnapshots: next });
+      let totalBytes = 0;
+      const keptReversed: FileSnapshotRecord[] = [];
+      for (let i = next.length - 1; i >= 0; i--) {
+        const entry = next[i]!;
+        const bytes = entry.previous ? Buffer.byteLength(entry.previous, "utf8") : 0;
+        totalBytes += bytes;
+        if (keptReversed.length === 0 || totalBytes <= MAX_FILE_SNAPSHOT_TOTAL_BYTES) {
+          keptReversed.push(entry);
+        }
+      }
+      this.writeJson({ ...this.state, fileSnapshots: keptReversed.reverse() });
     }
   }
 
