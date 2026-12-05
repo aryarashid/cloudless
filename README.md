@@ -24,7 +24,9 @@ Cloudless is a free, open-source, private AI desktop app that runs on the comput
 
    Newer builds, checksums, and other formats are on [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest).
 2. **Install and open it.** On a Mac, drag Cloudless to Applications. On Windows, the installer is not code-signed yet, so if SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**. Details for each platform are under [Install](#install).
-3. **Let setup pick your first model.** Cloudless checks your memory and disk space, prepares the engine, and downloads the Fast model first. On Apple silicon with plenty of free disk space that model is 0.50 GiB on an 8 GB Mac and 1.19 GiB with 16 GB or more. Chat opens once it is ready. The Balanced and Smart models keep downloading in the background, and you can pause them.
+3. **Get your first model.**
+   - **Mac, Windows, and Linux:** setup runs on its own. Cloudless checks your memory and disk space, prepares the engine, and downloads the Fast model first. On Apple silicon with plenty of free disk space that model is 0.50 GiB on an 8 GB Mac and 1.19 GiB with 16 GB or more. Chat opens once it is ready. The Balanced and Smart models keep downloading in the background, and you can pause them.
+   - **Android:** nothing downloads on its own. The new conversation screen shows a model recommended for your phone's memory. Tap **Download** on that card to get it. Other models are under **All models**.
 4. **Type your first message.** Leave the model picker on **Auto** and Cloudless chooses the right installed model for each request.
 
 You do not need an account, an API key, or a terminal.
