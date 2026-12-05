@@ -137,3 +137,55 @@ describe("a recommended download setup starts in the background", () => {
     expect(out.error).toMatch(/exceeds your 16\.0 GB storage limit/);
   });
 });
+
+describe("a download the person cancels while it waits for room", () => {
+  it("removes no model for it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cloudless-recevict-"));
+    dirs.push(dir);
+    vi.stubEnv("CLOUDLESS_DATA_DIR", dir);
+    const paths = resolveCloudlessPaths();
+    await ensureCloudlessDirs(paths);
+    for (const [id, ageDays] of Object.entries(OWN_MODEL_USED_LAST.installed)) {
+      const definition = MODEL_CATALOG.find((model) => model.id === id)!;
+      await sparse(join(paths.modelsDir, definition.hfFile), definition.sizeBytes, ageDays, "GGUF");
+    }
+    await sparse(
+      join(paths.dataDir, "mlx-cache", "hub", "models--mlx-community--Qwen3.5-2B-4bit", "snapshots", "r", "model.safetensors"),
+      3 * GiB, 10,
+    );
+    const manager = new ModelManager(paths, hardware, () => LIMIT_GB);
+    const storage = new StorageManager(paths, hardware, {
+      modelManager: manager,
+      getSettings: () => ({ budgetGB: LIMIT_GB, autoCleanupEnabled: true }),
+    });
+    await Promise.all([manager.initialize(), storage.initialize()]);
+    manager.setUsageSource(storage);
+    storage.recordModelUsed("gemma4-e2b");
+    manager.markActive("qwen3.5-2b");
+    // Another download's admission is still running, so this one waits in line.
+    let releaseQueue!: () => void;
+    const queue = new Promise<void>((resolve) => { releaseQueue = resolve; });
+    let reachedAdmission!: () => void;
+    const waiting = new Promise<void>((resolve) => { reachedAdmission = resolve; });
+    manager.setStorageManager({
+      ensureSpaceForDownload: async (bytes, options) => {
+        reachedAdmission();
+        await queue;
+        return storage.ensureSpaceForDownload(bytes, options);
+      },
+      reserveDownloadBytes: (id, bytes) => storage.reserveDownloadBytes(id, bytes),
+      releaseDownloadBytes: (id) => storage.releaseDownloadBytes(id),
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("gone", { status: 404 })));
+    const installedBefore = manager.getInstalledModels().map((m) => m.definition.id).sort();
+
+    await manager.startDownload("qwen3.5-9b");
+    await waiting;
+    const cancelled = manager.cancelDownload("qwen3.5-9b");
+    releaseQueue();
+    await cancelled;
+
+    expect(manager.getInstalledModels().map((m) => m.definition.id).sort()).toEqual(installedBefore);
+    expect(manager.getModel("qwen3.5-9b")?.status).toBe("not_installed");
+  });
+});

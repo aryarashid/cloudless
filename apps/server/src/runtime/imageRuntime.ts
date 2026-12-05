@@ -1461,7 +1461,9 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         const space = await this.storageManager.ensureSpaceForDownload(remaining, {
           protectedModelIds: new Set([definition.id]),
           reservationId,
+          signal,
         });
+        if (signal.aborted) throw abortError("Download stopped");
         if (!space.ok) {
           throw new FatalDownloadError(
             space.message ?? `Not enough disk space for ${definition.displayName} (${formatBytes(remaining)}).`,
@@ -1578,7 +1580,9 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         const space = await this.storageManager.ensureSpaceForDownload(needed, {
           protectedModelIds: new Set([definition.id]),
           reservationId: `image:${definition.id}`,
+          signal,
         });
+        if (signal.aborted) throw abortError("Download stopped");
         if (!space.ok) {
           throw new FatalDownloadError(
             space.message ?? `Not enough disk space for ${definition.displayName} (${formatBytes(needed)}).`,

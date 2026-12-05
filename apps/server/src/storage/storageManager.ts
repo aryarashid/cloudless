@@ -85,6 +85,8 @@ interface FileEntry {
 type HygieneOptions = NonNullable<Parameters<IStorageManager["runHygiene"]>[0]> & {
   reserveBytes?: number;
   budgetOnly?: boolean;
+  /** Stops removing models once the download they make room for is stopped. */
+  signal?: AbortSignal;
 };
 type SummaryOptions = NonNullable<Parameters<IStorageManager["getSummary"]>[0]>;
 
@@ -752,6 +754,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         let freeOnPaper = before.freeDiskBytes;
         for (const candidate of candidates) {
           if (overBy <= 0 && diskShort <= 0) break;
+          if (options.signal?.aborted) break;
           try {
             if (candidate.kind === "chat_model") {
               // Re-check right before deleting: never the active, loading, projector-busy, or last chat model.
@@ -937,6 +940,9 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       if (input.reservationId) this.reserveDownloadBytes(input.reservationId, requested);
       return { ok: true, freedBytes };
     };
+    // A download stopped while it waited in line needs no room, and no model is removed for it.
+    const stopped = (freedBytes: number) => ({ ok: false, freedBytes, message: "The download was stopped." });
+    if (input.signal?.aborted) return stopped(0);
 
     let free = await getFreeDiskBytes(this.paths.dataDir);
     let budget = await fitsBudget();
@@ -953,6 +959,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
 
     if ((!input.budgetOnly && free > 0 && free < neededDisk) || !budget.ok) {
       if (options.autoCleanupEnabled) {
+        if (input.signal?.aborted) return stopped(freedBytes);
         const deep = await this.runHygiene({
           ...options,
           aggressive: true,
@@ -960,6 +967,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
           budgetOnly: input.budgetOnly,
         });
         freedBytes += deep.freedBytes;
+        if (input.signal?.aborted) return stopped(freedBytes);
         free = await getFreeDiskBytes(this.paths.dataDir);
         budget = await fitsBudget();
         neededDisk = budget.effectiveRequired + SYSTEM_HEADROOM_BYTES;

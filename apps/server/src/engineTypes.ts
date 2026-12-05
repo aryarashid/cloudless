@@ -219,6 +219,8 @@ export interface IStorageManager extends EventEmitter {
       reservationId?: string;
       /** Local imports check physical space only if cloning fails. */
       budgetOnly?: boolean;
+      /** The download's own stop signal. Once it fires, no model is removed to make room. */
+      signal?: AbortSignal;
     },
   ): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
   reserveDownloadBytes?(id: string, bytes: number): void;

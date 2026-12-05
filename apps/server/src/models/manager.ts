@@ -907,6 +907,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
           // `keep` is the model that answers once this one has looked. It is not loaded yet.
           protectedModelIds: new Set([...this.modelsKeptFor(state), ...getKeep()]),
           reservationId,
+          signal,
         });
         if (signal.aborted) throw new DownloadCancelled();
         if (!space.ok) {
@@ -1358,6 +1359,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         const space = await this.storageManager.ensureSpaceForDownload(needed, {
           protectedModelIds: this.modelsKeptFor(state),
           reservationId,
+          signal,
           // Left unset, the person's auto-clean setting decides.
           ...(makeRoom ? {} : { autoCleanupEnabled: false }),
         });

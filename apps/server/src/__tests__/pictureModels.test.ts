@@ -244,6 +244,39 @@ describe("multi-file picture models: download", () => {
     expect(asked[0]).toBe(4096 + 2048);
   });
 
+  it("tells the space check when the person stops the download, so nothing is removed for it", async () => {
+    const paths = await tempPaths();
+    serveFiles();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let admissionSignal: AbortSignal | undefined;
+    let reachedAdmission!: () => void;
+    const waiting = new Promise<void>((resolve) => { reachedAdmission = resolve; });
+    const storage = {
+      ensureSpaceForDownload: vi.fn(async (_bytes: number, options?: { signal?: AbortSignal }) => {
+        admissionSignal = options?.signal;
+        reachedAdmission();
+        await gate;
+        // As the real check does: a stopped download is refused and removes nothing.
+        return options?.signal?.aborted ? { ok: false, freedBytes: 0, message: "The download was stopped." } : { ok: true, freedBytes: 0 };
+      }),
+      releaseDownloadBytes: vi.fn(),
+      reserveDownloadBytes: vi.fn(),
+      recordModelUsed: vi.fn(),
+      getLastUsedAt: () => null,
+    } as unknown as IStorageManager;
+    const runtime = new ImageRuntime(paths, hardware(16), { catalog: [PIC], storageManager: storage });
+    const stop = new AbortController();
+    const download = runtime.ensureImageModel("pic", undefined, stop.signal);
+    await waiting;
+    stop.abort();
+    await expect(download).rejects.toThrow(/stopped/i);
+    release();
+    await vi.waitFor(() => expect(runtime.getModels().find((m) => m.definition.id === "pic")?.status).toBe("not_installed"));
+    expect(admissionSignal?.aborted).toBe(true);
+    expect(runtime.getModels().find((m) => m.definition.id === "pic")?.error ?? null).toBeNull();
+  });
+
   it("downloads files sent without a Content-Length", async () => {
     const paths = await tempPaths();
     const { requests } = serveFiles({}, { chunked: true });
