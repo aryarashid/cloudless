@@ -382,6 +382,23 @@ function parseStoredList<T>(raw: string | null | undefined, field: string, messa
   return null;
 }
 
+/**
+ * Reads one stored list for a cleanup scan: the entries, or null when the value is not a readable
+ * list of records. A cleanup that gets null must assume the row still uses anything, and delete nothing.
+ */
+function readCleanupList(value: unknown): Record<string, unknown>[] | null {
+  if (value == null) return [];
+  let parsed = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  return Array.isArray(parsed) && parsed.every(isRecord) ? parsed : null;
+}
+
 function fromMessageRow({ attachments, images, clarifications, aborted, client_message_id: _clientId, ...row }: MessageRow): ChatMessage {
   const asked = parseStoredList<NonNullable<ChatMessage["clarifications"]>[number]>(clarifications, "questions", row.id);
   return {
@@ -505,6 +522,8 @@ export class CloudlessDatabase {
   private fts = false;
   /** Damaged saved settings are reported once, not on every read. */
   private settingsDamageReported = false;
+  /** A message list that picture cleanup cannot read is reported once, not on every scan. */
+  private cleanupDamageReported = false;
 
   constructor(dbPath: string) {
     this.jsonPath = dbPath === ":memory:" ? dbPath : `${dbPath}.json`;
@@ -1347,20 +1366,28 @@ export class CloudlessDatabase {
     return true;
   }
 
-  /** Which of these stored image URLs (/api/images/attach_...) some message still references. */
+  /**
+   * Which of these stored image URLs (/api/images/attach_...) some message still references. A
+   * message whose files cannot be read might reference any of them, so then all of them count.
+   */
   referencedAttachmentUrls(imageUrls: Iterable<string>): Set<string> {
     const wanted = new Set(imageUrls);
     const found = new Set<string>();
     if (!wanted.size) return found;
-    const visit = (attachments: readonly ChatAttachment[] | null | undefined) => {
-      for (const file of attachments ?? []) if (file.imageUrl && wanted.has(file.imageUrl)) found.add(file.imageUrl);
+    const visit = (stored: unknown): boolean => {
+      const attachments = readCleanupList(stored);
+      if (!attachments) return false;
+      for (const { imageUrl } of attachments) if (typeof imageUrl === "string" && wanted.has(imageUrl)) found.add(imageUrl);
+      return true;
     };
-    if (this.sqlite) {
-      for (const row of this.sqlite.prepare("SELECT attachments FROM messages WHERE instr(attachments, '/api/images/attach_') > 0").iterate()) {
-        visit(JSON.parse(row.attachments as string) as ChatAttachment[]);
+    // A list that is not valid JSON is read too: it may have been cut off before its image link.
+    const rows = this.storedColumn("attachments",
+      "instr(attachments, '/api/images/attach_') > 0 OR (attachments IS NOT NULL AND NOT json_valid(attachments))");
+    for (const stored of rows) {
+      if (!visit(stored)) {
+        this.reportCleanupDamage();
+        return wanted;
       }
-    } else {
-      for (const message of this.state.messages) visit(message.attachments);
     }
     return found;
   }
@@ -1975,18 +2002,38 @@ export class CloudlessDatabase {
     return normalizeSettings(settings);
   }
 
-  listReferencedImageIds(): Set<string> {
+  /**
+   * The ids of the generated pictures some message still shows, or null when a message's picture
+   * list cannot be read. Null means "unknown": cleanup then removes no picture at all, so a damaged
+   * row never makes a picture it uses look unused, and never blocks a download or a chat delete.
+   */
+  listReferencedImageIds(): Set<string> | null {
     const ids = new Set<string>();
-    if (this.sqlite) {
-      for (const row of this.sqlite.prepare("SELECT images FROM messages WHERE images IS NOT NULL").iterate()) {
-        for (const { id } of JSON.parse(row.images as string) as GeneratedImage[]) ids.add(id);
+    const rows = this.storedColumn("images", "images IS NOT NULL");
+    for (const stored of rows) {
+      const images = readCleanupList(stored);
+      if (!images || images.some((image) => typeof image.id !== "string")) {
+        this.reportCleanupDamage();
+        return null;
       }
-    } else {
-      for (const message of this.state.messages) {
-        for (const { id } of message.images ?? []) ids.add(id);
-      }
+      for (const { id } of images) ids.add(id as string);
     }
     return ids;
+  }
+
+  /** One stored list per message, read a row at a time so large legacy rows are never all in memory. */
+  private *storedColumn(column: "attachments" | "images", where: string): Generator<unknown> {
+    if (!this.sqlite) {
+      for (const message of this.state.messages) yield message[column];
+      return;
+    }
+    for (const row of this.sqlite.prepare(`SELECT ${column} FROM messages WHERE ${where}`).iterate()) yield row[column];
+  }
+
+  private reportCleanupDamage(): void {
+    if (this.cleanupDamageReported) return;
+    this.cleanupDamageReported = true;
+    console.error("Cloudless could not read the files or pictures saved with a message. It is keeping every picture until that is fixed.");
   }
 
   checkpointWal(): void {

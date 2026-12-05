@@ -1437,7 +1437,7 @@ export function createApiServer({
         }
       }
       return storage.runHygiene({
-        ...storageSettings(), aggressive, protectedModelIds, referencedImageIds: db.listReferencedImageIds(),
+        ...storageSettings(), aggressive, protectedModelIds, referencedImageIds: db.listReferencedImageIds() ?? undefined,
       });
     });
   }
@@ -3508,7 +3508,8 @@ export function createApiServer({
           db.deleteConversation(id);
           await deleteAttachmentFiles(deletedMessages);
           if (imageRuntime && imageIds.size) {
-            const referenced = db.listReferencedImageIds();
+            // Unknown (another message is damaged) keeps these pictures; the chat is still deleted.
+            const referenced = db.listReferencedImageIds() ?? imageIds;
             const results = await Promise.allSettled([...imageIds].filter((imageId) => !referenced.has(imageId))
               .map((imageId) => imageRuntime.deleteImageFile(imageId)));
             if (results.some((result) => result.status === "rejected")) {

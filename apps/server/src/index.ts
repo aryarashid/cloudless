@@ -65,7 +65,8 @@ async function main(): Promise<void> {
       requiredBytes: number, options?: Parameters<StorageManager["ensureSpaceForDownload"]>[1],
     ) {
       return super.ensureSpaceForDownload(requiredBytes, {
-        referencedImageIds: db.listReferencedImageIds(), ...options,
+        // Unknown (a damaged message) leaves every picture in place rather than failing the download.
+        referencedImageIds: db.listReferencedImageIds() ?? undefined, ...options,
       });
     }
   }(paths, hardware, {
