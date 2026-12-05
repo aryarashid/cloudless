@@ -133,6 +133,9 @@ function setupMenu() {
   document.addEventListener("click", event => {
     if (menu.open && !menu.contains(event.target)) menu.open = false;
   });
+  document.addEventListener("focusin", event => {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
 }
 
 // Installer sizes in decimal units, as the visitor's own file manager shows them on macOS and Linux.

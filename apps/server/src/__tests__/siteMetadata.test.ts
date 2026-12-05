@@ -129,11 +129,18 @@ describe("public site metadata", () => {
     expect(jsonLd.softwareVersion).toBe(releaseVersion);
     expect(jsonLd.isAccessibleForFree).toBe(true);
     expect(jsonLd.inLanguage).toBe("en");
+    expect(jsonLd["@id"]).toBe(`${SITE_URL}#software`);
     expect(jsonLd.author).toEqual({
       "@type": "Person",
       name: "Arya Rashid",
       url: "https://github.com/aryarashid",
     });
+    expect(jsonLd.publisher).toEqual(jsonLd.author);
+    expect(jsonLd.applicationSubCategory).toBe("Local AI Assistant");
+    expect(jsonLd.memoryRequirements).toBe("4 GB RAM or more");
+    expect(jsonLd.installUrl).toBe("https://github.com/aryarashid/cloudless/releases/latest");
+    expect(typeof jsonLd.permissions).toBe("string");
+    expect(jsonLd.permissions).toContain("No account required");
     expect(Array.isArray(jsonLd.featureList)).toBe(true);
     expect((jsonLd.featureList as string[]).length).toBeGreaterThanOrEqual(4);
     expect((jsonLd.offers as Record<string, unknown> | undefined)?.price).toBe(0);
@@ -149,19 +156,27 @@ describe("public site metadata", () => {
     expect(robots).toContain(`Sitemap: ${SITE_URL}sitemap.xml`);
 
     expect(linkHref(html, "manifest")).toBe("./site.webmanifest");
+    expect(html).toContain('<link rel="apple-touch-icon" href="./apple-touch-icon.png" sizes="180x180">');
     const manifest = JSON.parse(readSite("site.webmanifest")) as {
+      id?: string;
       name: string;
       short_name: string;
       description?: string;
-      icons: Array<{ src: string; type?: string; sizes?: string }>;
+      lang?: string;
+      dir?: string;
+      icons: Array<{ src: string; type?: string; sizes?: string; purpose?: string }>;
     };
+    expect(manifest.id).toBe(SITE_PATH);
     expect(manifest.name).toBe("Cloudless");
     expect(manifest.short_name).toBe("Cloudless");
+    expect(manifest.lang).toBe("en");
+    expect(manifest.dir).toBe("ltr");
     expect(manifest.description).toBe(meta(html, "description"));
     expect(manifest.icons.length).toBeGreaterThanOrEqual(2);
     for (const icon of manifest.icons) {
       const file = siteFile(icon.src)!;
       expect(existsSync(path.join(siteDir, file)), `manifest icon ${icon.src}`).toBe(true);
+      expect(icon.purpose).toBe("any");
     }
 
     for (const scriptFile of ["app.js", "sky.js"]) {
@@ -286,11 +301,19 @@ describe("public site metadata", () => {
       expect(contrast(twilightSkyNote, stop), `Twilight --sky-note vs ${stop}`).toBeGreaterThanOrEqual(4.5);
     }
 
-    // Active mobile dark-theme switch thumb must contrast >= 3:1 against its track.
+    // Active and inactive mobile dark-theme switch states must both contrast >= 3:1 (WCAG 1.4.11).
+    const switchTrack = blockFor(".switch");
+    expect(switchTrack).toContain("background: var(--switch-off)");
     const switchActiveThumb = blockFor('.menu-theme[aria-pressed="true"] .switch::after');
     expect(switchActiveThumb).toContain("background: var(--bg)");
+    const daylightBlock = blockFor(":root");
+    const daylightBg = daylightBlock.match(/--bg:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    const daylightSwitchOff = daylightBlock.match(/--switch-off:\s*(#[0-9A-Fa-f]{6})/)![1]!;
     const twilightBg = twilightBlock.match(/--bg:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    const twilightSwitchOff = twilightBlock.match(/--switch-off:\s*(#[0-9A-Fa-f]{6})/)![1]!;
     const twilightLink = twilightBlock.match(/--link:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    expect(contrast(daylightSwitchOff, daylightBg)).toBeGreaterThanOrEqual(3);
+    expect(contrast(twilightSwitchOff, twilightBg)).toBeGreaterThanOrEqual(3);
     expect(contrast(twilightBg, twilightLink)).toBeGreaterThanOrEqual(3);
 
     // Hero sun switch needs a dual-ring focus indicator so its outline keeps >= 3:1 contrast over the twilight horizon and sun disc.
@@ -298,12 +321,46 @@ describe("public site metadata", () => {
     expect(sunFocus).toContain("outline: 2px solid var(--focus)");
     expect(sunFocus).toContain("outline-offset: 2px");
     expect(sunFocus).toContain("box-shadow: 0 0 0 2px var(--bg)");
-    const daylightBlock = blockFor(":root");
-    const daylightBg = daylightBlock.match(/--bg:\s*(#[0-9A-Fa-f]{6})/)![1]!;
     const daylightFocus = daylightBlock.match(/--focus:\s*(#[0-9A-Fa-f]{6})/)![1]!;
     const twilightFocus = twilightBlock.match(/--focus:\s*(#[0-9A-Fa-f]{6})/)![1]!;
     expect(contrast(daylightFocus, daylightBg)).toBeGreaterThanOrEqual(3);
     expect(contrast(twilightFocus, twilightBg)).toBeGreaterThanOrEqual(3);
+  });
+
+  it("supports safe-area insets, forced-colors mode, focus-leaving menu close, and live reduced-motion updates", () => {
+    const css = readSite("styles.css");
+    const appJs = readSite("app.js");
+    const skyJs = readSite("sky.js");
+
+    expect(meta(html, "viewport")).toContain("viewport-fit=cover");
+    for (const inset of ["safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left"]) {
+      expect(css).toContain(`env(${inset}, 0px)`);
+    }
+
+    const forcedColorsStart = css.indexOf("@media (forced-colors: active)");
+    expect(forcedColorsStart).toBeGreaterThan(-1);
+    const forcedColorsBlock = css.slice(forcedColorsStart);
+    expect(forcedColorsBlock).toContain(".btn,");
+    expect(forcedColorsBlock).toContain(".switch");
+    expect(forcedColorsBlock).toContain(".pick-sun");
+    expect(forcedColorsBlock).toContain(".tiers tbody tr.is-lit");
+    expect(forcedColorsBlock).toContain(".bar i");
+
+    expect(appJs).toMatch(/addEventListener\("focusin",\s*event\s*=>/);
+    expect(skyJs).toMatch(/reduce\.addEventListener\?\.\("change"/);
+  });
+
+  it("documents post-v2.6.1 MLX Stop recovery, vision download cancellation, and shared picture-engine progress", () => {
+    const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+    const backendRouter = readFileSync(path.join(repoRoot, "apps/server/src/runtime/backendRouter.ts"), "utf8");
+    expect(backendRouter).toContain("CLOUDLESS_DISABLE_AUTO_MLX");
+    expect(readme).toContain("CLOUDLESS_DISABLE_AUTO_MLX=1");
+    expect(readme).toContain("Engine preference");
+    expect(readme).toMatch(/stopping during an Apple MLX model switch also clears the loading indicator/i);
+    expect(readme).toMatch(/cancelling a turn while a vision projector downloads stops promptly/i);
+    expect(readme).toMatch(/every picture request waiting on the first-time `stable-diffusion\.cpp` engine install receives live progress/i);
+    expect(html).toMatch(/pressing Stop during an MLX model switch clears the loading state/i);
+    expect(html).toMatch(/every waiting picture request receives live install progress/i);
   });
 
   it("wires accessible live-region feedback for the memory picker and copy buttons", () => {
@@ -391,6 +448,11 @@ describe("public site 404 page", () => {
     expect(html).toContain(`href="${SITE_PATH}#releases"`);
     expect(readSite("index.html")).toMatch(/id="releases"/);
     expect(linkHref(html, "manifest")).toBe(`${SITE_PATH}site.webmanifest`);
+    expect(html).toContain(`<link rel="apple-touch-icon" href="${SITE_PATH}apple-touch-icon.png" sizes="180x180">`);
+    expect(meta(html, "viewport")).toContain("viewport-fit=cover");
+    expect(html).toContain("min-height: 100svh");
+    expect(html).toContain("env(safe-area-inset-top, 0px)");
+    expect(html).toContain("@media (forced-colors: active)");
     expect(html).toContain("--focus: #184687");
     expect(html).toContain("outline: 2px solid var(--focus)");
   });

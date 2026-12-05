@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Cloudless: Private local AI for your computer</title>
   <meta name="description" content="Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.">
   <meta name="color-scheme" content="light dark">
@@ -29,15 +29,20 @@
     {
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
+      "@id": "https://aryarashid.github.io/cloudless/#software",
       "name": "Cloudless",
       "url": "https://aryarashid.github.io/cloudless/",
       "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
       "inLanguage": "en",
       "author": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
+      "publisher": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
       "applicationCategory": "UtilitiesApplication",
+      "applicationSubCategory": "Local AI Assistant",
       "softwareVersion": "2.6.1",
       "operatingSystem": ["macOS", "Windows", "Linux", "Android"],
+      "memoryRequirements": "4 GB RAM or more",
       "softwareRequirements": "macOS 13.3 or later, Windows 10 or 11 (64-bit), Linux (x86_64), or Android 10 or later (ARM64, 4 GB RAM or more)",
+      "permissions": "No account required. Runs locally; optional internet access for model downloads, web search, and update checks.",
       "featureList": [
         "Offline local AI chat with open-weight models",
         "Interactive in-chat charts with data table view and SVG export",
@@ -49,6 +54,7 @@
       "image": "https://aryarashid.github.io/cloudless/screenshots/social-card.png",
       "screenshot": "https://aryarashid.github.io/cloudless/screenshots/social-card.png",
       "downloadUrl": "https://github.com/aryarashid/cloudless/releases/latest",
+      "installUrl": "https://github.com/aryarashid/cloudless/releases/latest",
       "releaseNotes": "https://github.com/aryarashid/cloudless/releases/latest",
       "softwareHelp": {"@type": "WebPage", "url": "https://github.com/aryarashid/cloudless#troubleshooting"},
       "sameAs": "https://github.com/aryarashid/cloudless",
@@ -58,7 +64,7 @@
     }
   </script>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" sizes="180x180">
   <link rel="manifest" href="./site.webmanifest">
   <link rel="preload" href="./fonts/jost-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
@@ -565,7 +571,7 @@
           </details>
           <details class="more">
             <summary><span>How models are picked and run</span></summary>
-            <p class="more-intro">Auto uses rules to pick an installed model without a separate routing-model call. It prefers Fast for plain chat without a linked folder, but can keep the previous model on a simple follow-up or choose another installed model that fits the request. Choose an installed model directly to override Auto; if that model is no longer installed, Cloudless returns to Auto. On Apple silicon, Cloudless can use MLX for compatible models when MLX is available. Otherwise it uses llama.cpp.</p>
+            <p class="more-intro">Auto uses rules to pick an installed model without a separate routing-model call. It prefers Fast for plain chat without a linked folder, but can keep the previous model on a simple follow-up or choose another installed model that fits the request. Choose an installed model directly to override Auto; if that model is no longer installed, Cloudless returns to Auto. On Apple silicon, Cloudless can use MLX for compatible models when MLX is available, and in source builds after v2.6.1 pressing Stop during an MLX model switch clears the loading state right away. Otherwise it uses llama.cpp.</p>
             <table class="table table--stack table--engines">
               <caption class="sr-only">The engine and acceleration on each kind of computer</caption>
               <thead>
@@ -609,7 +615,7 @@
             <dl class="grid-list grid-list--three">
               <div>
                 <dt>Pictures</dt>
-                <dd>Cloudless makes pictures on your computer using <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request needs to download it. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
+                <dd>Cloudless makes pictures on your computer using <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request needs to download it (in source builds after v2.6.1, engine downloads resume after drops and every waiting picture request receives live install progress). On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
               </div>
               <div>
                 <dt>Attached files</dt>
@@ -802,7 +808,7 @@
               <div class="verify-body">
                 <div class="verify-intro">
                   <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a SHA256SUMS.txt manifest for the macOS, Windows, Linux, and Android installer packages.</p>
-                  <p>Cloudless checks for updates by itself. It never downloads or installs one without a click. Managed GGUF chat models, vision projectors, and picture models resume from partial files on disk after drops or stalls and check their <span class="nowrap">SHA-256</span> hash before loading (engine and managed <code>whisper-cli</code> dictation resume landed after v2.6.1). For startup, dictation, or port issues, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
+                  <p>Cloudless checks for updates by itself. It never downloads or installs one without a click. Managed GGUF chat models, vision projectors, and picture models resume from partial files on disk after drops or stalls and check their <span class="nowrap">SHA-256</span> hash before loading (engine and managed <code>whisper-cli</code> dictation resume, prompt cancellation of vision projector downloads, clean MLX Stop recovery, and shared picture-engine install progress landed after v2.6.1). For startup, dictation, or port issues, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
                 </div>
                 <div class="verify-steps">
                   <div class="step">

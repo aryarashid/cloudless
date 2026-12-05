@@ -53,6 +53,13 @@ for (const page of ["apps/site/index.html", "apps/site/404.html"]) {
   for (const icon of ["icon", "apple-touch-icon", "manifest"]) {
     if (!tag(html, "rel", icon, "href")) problems.push(`${page}: has no <link rel="${icon}">`);
   }
+  if (tag(html, "rel", "apple-touch-icon", "sizes") !== "180x180") {
+    problems.push(`${page}: <link rel="apple-touch-icon"> must declare sizes="180x180"`);
+  }
+  const viewport = tag(html, "name", "viewport", "content") ?? "";
+  if (!viewport.includes("viewport-fit=cover")) {
+    problems.push(`${page}: viewport meta must include viewport-fit=cover for safe-area insets`);
+  }
 }
 
 // robots.txt and site.webmanifest must exist, stay valid, and point at real site files.
@@ -75,9 +82,12 @@ if (!existsSync(manifestPath)) {
     if (!manifest.name || !Array.isArray(manifest.icons) || !manifest.icons.length) {
       problems.push("site.webmanifest: missing name or icons");
     } else {
+      if (manifest.id !== "/cloudless/") problems.push('site.webmanifest: id must be "/cloudless/"');
+      if (manifest.lang !== "en" || manifest.dir !== "ltr") problems.push('site.webmanifest: must set lang "en" and dir "ltr"');
       for (const icon of manifest.icons) {
         const iconFile = sitePath(icon.src, site);
         if (!iconFile || !existsSync(iconFile)) problems.push(`site.webmanifest: icon ${icon.src} is missing`);
+        if (!icon.purpose) problems.push(`site.webmanifest: icon ${icon.src} is missing purpose`);
       }
     }
   } catch (error) {
@@ -227,6 +237,24 @@ if (!jsonLdRaw) {
     if (jsonLd.author?.["@type"] !== "Person" || !jsonLd.author?.name || !jsonLd.author?.url) {
       problems.push("index.html: JSON-LD author must be a Person with name and url");
     }
+    if (jsonLd["@id"] !== `${siteUrl}#software`) {
+      problems.push(`index.html: JSON-LD @id must be ${siteUrl}#software`);
+    }
+    if (jsonLd.publisher?.["@type"] !== "Person" || jsonLd.publisher?.name !== jsonLd.author?.name) {
+      problems.push("index.html: JSON-LD publisher must match author");
+    }
+    if (typeof jsonLd.applicationSubCategory !== "string" || !jsonLd.applicationSubCategory.trim()) {
+      problems.push("index.html: JSON-LD missing applicationSubCategory");
+    }
+    if (typeof jsonLd.memoryRequirements !== "string" || !jsonLd.memoryRequirements.includes("4 GB")) {
+      problems.push("index.html: JSON-LD memoryRequirements must mention 4 GB");
+    }
+    if (jsonLd.installUrl !== "https://github.com/aryarashid/cloudless/releases/latest") {
+      problems.push("index.html: JSON-LD installUrl must point to GitHub latest release");
+    }
+    if (typeof jsonLd.permissions !== "string" || !jsonLd.permissions.trim()) {
+      problems.push("index.html: JSON-LD missing permissions summary");
+    }
     if (!Array.isArray(jsonLd.featureList) || jsonLd.featureList.length < 4) {
       problems.push("index.html: JSON-LD featureList must list Cloudless's core capabilities");
     }
@@ -265,14 +293,44 @@ const sunFocusBlock = siteCss.match(/(?:^|\n)\.sun:focus-visible::before\s*\{([^
 if (!sunFocusBlock.includes("box-shadow: 0 0 0 2px var(--bg)") || !sunFocusBlock.includes("outline: 2px solid var(--focus)")) {
   problems.push("styles.css: .sun:focus-visible::before must use a dual focus ring (outline + box-shadow with var(--bg)) for WCAG 3:1 contrast over the twilight sky");
 }
+if (!siteCss.includes("@media (forced-colors: active)")) {
+  problems.push("styles.css: missing @media (forced-colors: active) support for Windows High Contrast mode");
+}
+if (!read("apps/site/404.html").includes("@media (forced-colors: active)")) {
+  problems.push("404.html: missing @media (forced-colors: active) support for Windows High Contrast mode");
+}
+for (const inset of ["safe-area-inset-top", "safe-area-inset-right", "safe-area-inset-bottom", "safe-area-inset-left"]) {
+  if (!siteCss.includes(inset)) problems.push(`styles.css: missing env(${inset})`);
+  if (!read("apps/site/404.html").includes(inset)) problems.push(`404.html: missing env(${inset})`);
+}
+const siteAppJs = read("apps/site/app.js");
+if (!/addEventListener\(\s*["']focusin["']/.test(siteAppJs)) {
+  problems.push("app.js: mobile menu must close on focusin outside the menu so focus is not obscured");
+}
+const siteSkyJs = read("apps/site/sky.js");
+if (!/reduce\.addEventListener\?\.\(\s*["']change["']/.test(siteSkyJs)) {
+  problems.push("sky.js: must respond to live prefers-reduced-motion changes");
+}
+if (!siteCss.includes("--switch-off:")) {
+  problems.push("styles.css: missing --switch-off high-contrast token for unchecked mobile theme switch");
+}
 
 // Keep user-facing docs and site copy free of em dashes.
 for (const [file, text] of [["README.md", readme], ["apps/site/index.html", index], ["apps/site/404.html", read("apps/site/404.html")]]) {
   if (text.includes("—")) problems.push(`${file}: contains an em dash`);
 }
 
-// Web search & page reader, Local API, taint rules, and no-sync clarity.
+// Web search & page reader, Local API, taint rules, no-sync, and recent reliability clarity.
 const indexText = index.replace(/<[^>]+>/g, "").replace(/&gt;/g, ">");
+if (!readme.includes("CLOUDLESS_DISABLE_AUTO_MLX")) {
+  problems.push("README.md: missing CLOUDLESS_DISABLE_AUTO_MLX troubleshooting note");
+}
+if (!/MLX[\s\S]*?loading/i.test(readme) || !/MLX[\s\S]*?Stop/i.test(indexText)) {
+  problems.push("README.md / index.html: missing MLX Stop loading-state recovery note");
+}
+if (!/waiting[\s\S]*?progress/i.test(readme) || !/waiting picture request[\s\S]*?progress/i.test(indexText)) {
+  problems.push("README.md / index.html: missing shared picture-engine install progress note");
+}
 if (!readme.includes("Settings > This computer > Advanced")) {
   problems.push("README.md: missing Settings > This computer > Advanced path for Advanced settings");
 }

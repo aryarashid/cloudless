@@ -621,6 +621,14 @@ void main() {
     if (document.hidden) settle();
     else request();
   });
+  reduce.addEventListener?.("change", () => {
+    if (!reduce.matches) return;
+    endIntro();
+    settle();
+    clearTimeout(timer);
+    state.lift = (state.lifted.hover || state.lifted.focus) && !state.drag ? LIFT : 0;
+    request();
+  });
 
   canvas.addEventListener("webglcontextlost", event => {
     event.preventDefault();
