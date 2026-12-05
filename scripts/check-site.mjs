@@ -1,0 +1,105 @@
+// Checks the public website and README for broken local links and share metadata that has drifted.
+// Runs offline with no dependencies: node scripts/check-site.mjs
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const site = path.join(root, "apps/site");
+const siteUrl = "https://aryarashid.github.io/cloudless/";
+const problems = [];
+const read = (file) => readFileSync(path.join(root, file), "utf8");
+
+/** Value of the first <meta>/<link> whose attribute matches, or undefined. */
+function tag(html, attr, value, field) {
+  const match = html.match(new RegExp(`<(?:meta|link)[^>]*${attr}="${value}"[^>]*>`));
+  return match?.[0].match(new RegExp(`${field}="([^"]*)"`))?.[1];
+}
+
+/** Every href and src (srcset entries included) in an HTML page that points at a file on this site. */
+function localRefs(html) {
+  const refs = [];
+  for (const [, name, value] of html.matchAll(/\s(href|src|srcset)="([^"]+)"/g)) {
+    if (value.startsWith("data:")) continue; // Inline images hold commas, so they must not be split as a srcset.
+    const parts = name === "srcset" ? value.split(",").map((entry) => entry.trim().split(/\s+/)[0]) : [value];
+    for (const ref of parts) {
+      if (!ref || /^(https?:|mailto:|data:|#)/.test(ref)) continue;
+      refs.push(ref.split("#")[0].split("?")[0]);
+    }
+  }
+  return refs;
+}
+
+function sitePath(ref, pageDir) {
+  if (ref.startsWith("/cloudless/")) return path.join(site, ref.slice("/cloudless/".length));
+  if (ref.startsWith("/")) return null; // Outside the site; GitHub Pages would 404.
+  return path.join(pageDir, ref);
+}
+
+for (const page of ["apps/site/index.html", "apps/site/404.html"]) {
+  const html = read(page);
+  const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
+  for (const ref of localRefs(html)) {
+    if (ref === "" || ref === "/cloudless/") continue;
+    const file = sitePath(ref, path.dirname(path.join(root, page)));
+    if (!file || !existsSync(file) || (ref.endsWith("/") && !existsSync(path.join(file, "index.html")))) {
+      problems.push(`${page}: links to ${ref}, which is not in apps/site`);
+    }
+  }
+  for (const [, anchor] of html.matchAll(/\shref="#([^"]+)"/g)) {
+    if (!ids.has(anchor)) problems.push(`${page}: links to #${anchor}, which no element has as its id`);
+  }
+  for (const icon of ["icon", "apple-touch-icon"]) {
+    if (!tag(html, "rel", icon, "href")) problems.push(`${page}: has no <link rel="${icon}">`);
+  }
+}
+
+// The home page's canonical address, share card and sitemap must agree.
+const index = read("apps/site/index.html");
+const canonical = tag(index, "rel", "canonical", "href");
+if (canonical !== siteUrl) problems.push(`index.html: canonical is ${canonical}, expected ${siteUrl}`);
+if (tag(index, "property", "og:url", "content") !== canonical) problems.push("index.html: og:url differs from the canonical link");
+if (!read("apps/site/sitemap.xml").includes(`<loc>${canonical}</loc>`)) problems.push("sitemap.xml: does not list the canonical address");
+for (const [attr, name] of [["property", "og:title"], ["property", "og:description"], ["property", "og:image"], ["property", "og:image:alt"], ["name", "twitter:card"], ["name", "twitter:image"], ["name", "description"]]) {
+  if (!tag(index, attr, name, "content")) problems.push(`index.html: missing ${name}`);
+}
+
+// The share card must be a real 1200x630 PNG on this site, and every image tag must point at the same file.
+const cardUrl = tag(index, "property", "og:image", "content") ?? "";
+if (tag(index, "name", "twitter:image", "content") !== cardUrl) problems.push("index.html: twitter:image differs from og:image");
+if (!cardUrl.startsWith(siteUrl)) {
+  problems.push(`index.html: og:image ${cardUrl} is not on ${siteUrl}`);
+} else {
+  const cardFile = path.join(site, cardUrl.slice(siteUrl.length));
+  if (!existsSync(cardFile)) {
+    problems.push(`index.html: og:image file ${path.relative(root, cardFile)} is missing`);
+  } else {
+    const png = readFileSync(cardFile);
+    const isPng = png.subarray(1, 4).toString("latin1") === "PNG";
+    const width = isPng ? png.readUInt32BE(16) : 0;
+    const height = isPng ? png.readUInt32BE(20) : 0;
+    const declared = [tag(index, "property", "og:image:width", "content"), tag(index, "property", "og:image:height", "content")];
+    if (!isPng) problems.push("social card is not a PNG");
+    else if (String(width) !== declared[0] || String(height) !== declared[1]) {
+      problems.push(`social card is ${width}x${height}, but og:image:width/height say ${declared.join("x")}`);
+    }
+  }
+}
+
+// README: local files exist, and every direct download link names the same release.
+const readme = read("README.md");
+for (const [, target] of readme.matchAll(/\]\(([^)\s]+)\)/g)) {
+  if (/^(https?:|mailto:|#)/.test(target)) continue;
+  if (!existsSync(path.join(root, target.split("#")[0]))) problems.push(`README.md: links to ${target}, which does not exist`);
+}
+const releaseTags = new Set([...readme.matchAll(/releases\/download\/(v[\d.]+)\/Cloudless-([\d.]+)-/g)].map(([, tagName, version]) => {
+  if (tagName !== `v${version}`) problems.push(`README.md: ${tagName} download link names a ${version} file`);
+  return tagName;
+}));
+if (releaseTags.size > 1) problems.push(`README.md: download links mix releases ${[...releaseTags].join(", ")}`);
+
+if (problems.length) {
+  console.error(`Site check found ${problems.length} problem(s):\n- ${problems.join("\n- ")}`);
+  process.exit(1);
+}
+console.log("Site check passed: local links, icons, canonical address, share card and README downloads agree.");

@@ -22,7 +22,7 @@ GPT Astra). It also draws on T3 Code (our upstream) and Hermes Agent by Nous Res
 6. **The interface leaks jargon.** Empty tabs, "Diff", status letters, engine names, and activity
    that disappeared after each reply.
 
-## v2.3 (this release)
+## v2.3 (shipped in v2.3.0)
 
 | Item | What changes for the person |
 |---|---|
