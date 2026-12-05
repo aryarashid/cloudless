@@ -15,6 +15,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
   type Ref,
 } from "react";
@@ -115,13 +116,13 @@ export interface ComposerProps {
   /** Mid-turn steering notes waiting for the active step to finish before pivoting. */
   pendingSteers?: readonly PendingSteer[];
   /** Cancels a pending mid-turn steering note before it is applied. */
-  onCancelSteer?: (steerId: string) => void;
+  onCancelSteer?: (steerId: string) => Promise<boolean | void> | boolean | void;
   /** Durable server-side follow-ups queued to send after the current reply finishes. */
   serverQueue?: readonly QueuedFollowUp[];
   /** Promotes a queued follow-up to guide the active reply right now (or send now if idle). */
-  onPromoteServerQueued?: (queueId: string) => void;
+  onPromoteServerQueued?: (queueId: string) => Promise<boolean | void> | boolean | void;
   /** Removes a queued follow-up from the server queue. */
-  onRemoveServerQueued?: (queueId: string) => void;
+  onRemoveServerQueued?: (queueId: string) => Promise<boolean | void> | boolean | void;
 }
 
 const CHIP_REMOVE =
@@ -204,8 +205,8 @@ function QueuedPill({
   const failed = held && Boolean(queued.error);
   return (
     <div aria-label="Queued message" className="mb-1.5 animate-rise" role="group">
-      <div className="flex h-8 items-center gap-1.5 rounded-[0.625rem] border bg-card/75 ps-3 pe-1 text-xs">
-        <p className="flex min-w-0 flex-1 items-baseline gap-1.5">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-[0.625rem] border bg-card/75 py-1 ps-3 pe-1 text-xs">
+        <p className="flex min-w-[min(10rem,100%)] flex-1 items-baseline gap-1.5">
           <span className="shrink-0 text-secondary-label">{failed ? "Not sent:" : "Queued:"}</span>
           <span className="min-w-0 truncate text-foreground" title={text || fileNote}>
             {text || fileNote}
@@ -220,17 +221,19 @@ function QueuedPill({
               : "Your message is queued. It sends when this reply finishes."}
           </span>
         )}
-        {held && (
-          <button className={cn(PILL_ACTION, "text-primary")} disabled={!canSend} onClick={onSend} type="button">
-            {failed ? "Try again" : "Send"}
+        <div className="ms-auto flex shrink-0 items-center gap-0.5">
+          {held && (
+            <button className={cn(PILL_ACTION, "text-primary")} disabled={!canSend} onClick={onSend} type="button">
+              {failed ? "Try again" : "Send"}
+            </button>
+          )}
+          <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onEdit} type="button">
+            Edit
           </button>
-        )}
-        <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onEdit} type="button">
-          Edit
-        </button>
-        <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onCancel} type="button">
-          Cancel
-        </button>
+          <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onCancel} type="button">
+            Cancel
+          </button>
+        </div>
       </div>
       {failed && (
         <p aria-live="polite" className="mt-1 px-3 text-[11px] leading-4">
@@ -248,15 +251,15 @@ function PendingSteerPill({
   onCancel,
 }: {
   steer: PendingSteer;
-  onCancel?: () => void;
+  onCancel?: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const text = steer.content.replace(/\s+/g, " ").trim();
   const files = steer.attachments?.length ?? 0;
   const fileNote = files === 1 ? (steer.attachments?.[0]?.name ?? "1 file") : `${files} files`;
   return (
     <div aria-label="Guiding next step" className="mb-1.5 animate-rise" role="group">
-      <div className="flex h-8 items-center gap-1.5 rounded-[0.625rem] border border-primary/25 bg-primary-soft/55 ps-3 pe-1 text-xs">
-        <p className="flex min-w-0 flex-1 items-baseline gap-1.5">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-[0.625rem] border border-primary/25 bg-primary-soft/55 py-1 ps-3 pe-1 text-xs">
+        <p className="flex min-w-[min(10rem,100%)] flex-1 items-baseline gap-1.5">
           <span className="shrink-0 font-medium text-primary">Guiding next step:</span>
           <span className="min-w-0 truncate text-foreground" title={text || fileNote}>
             {text || fileNote}
@@ -264,13 +267,16 @@ function PendingSteerPill({
           {text && files > 0 && <span className="shrink-0 text-secondary-label tabular-nums">+ {fileNote}</span>}
         </p>
         {onCancel && (
-          <button
-            className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")}
-            onClick={onCancel}
-            type="button"
-          >
-            Cancel
-          </button>
+          <div className="ms-auto flex shrink-0 items-center gap-0.5">
+            <button
+              className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")}
+              data-steer-cancel={steer.id}
+              onClick={onCancel}
+              type="button"
+            >
+              Cancel
+            </button>
+          </div>
         )}
       </div>
     </div>
@@ -289,9 +295,9 @@ function ServerQueuedRow({
   item: QueuedFollowUp;
   streaming: boolean;
   canSend: boolean;
-  onPromote?: () => void;
+  onPromote?: (event: MouseEvent<HTMLButtonElement>) => void;
   onEdit: () => void;
-  onCancel?: () => void;
+  onCancel?: (event: MouseEvent<HTMLButtonElement>) => void;
 }) {
   const text = item.content.replace(/\s+/g, " ").trim();
   const files = item.attachments?.length ?? 0;
@@ -299,8 +305,8 @@ function ServerQueuedRow({
   const held = item.status === "held" || !streaming;
   return (
     <div aria-label="Queued follow-up" className="mb-1.5 animate-rise" role="group">
-      <div className="flex h-8 items-center gap-1.5 rounded-[0.625rem] border bg-card/75 ps-3 pe-1 text-xs">
-        <p className="flex min-w-0 flex-1 items-baseline gap-1.5">
+      <div className="flex min-h-8 flex-wrap items-center gap-x-1.5 gap-y-1 rounded-[0.625rem] border bg-card/75 py-1 ps-3 pe-1 text-xs">
+        <p className="flex min-w-[min(10rem,100%)] flex-1 items-baseline gap-1.5">
           <span className="shrink-0 text-secondary-label">{held ? "Held:" : "Up next:"}</span>
           <span className="min-w-0 truncate text-foreground" title={text || fileNote}>
             {text || fileNote}
@@ -308,32 +314,52 @@ function ServerQueuedRow({
           {text && files > 0 && <span className="shrink-0 text-secondary-label tabular-nums">+ {fileNote}</span>}
           {item.mode === "image" && <span className="shrink-0 text-secondary-label">as an image</span>}
         </p>
-        {onPromote && (streaming ? item.mode !== "image" : true) && (
-          <button
-            className={cn(PILL_ACTION, "text-primary")}
-            disabled={!canSend}
-            onClick={onPromote}
-            type="button"
-          >
-            {streaming ? "Guide now" : "Send"}
+        <div className="ms-auto flex shrink-0 items-center gap-0.5">
+          {onPromote && (streaming ? item.mode !== "image" : true) && (
+            <button
+              className={cn(PILL_ACTION, "text-primary")}
+              disabled={!canSend}
+              onClick={onPromote}
+              type="button"
+            >
+              {streaming ? "Guide now" : "Send"}
+            </button>
+          )}
+          <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onEdit} type="button">
+            Edit
           </button>
-        )}
-        <button className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")} onClick={onEdit} type="button">
-          Edit
-        </button>
-        {onCancel && (
-          <button
-            className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")}
-            onClick={onCancel}
-            type="button"
-          >
-            Cancel
-          </button>
-        )}
+          {onCancel && (
+            <button
+              className={cn(PILL_ACTION, "text-muted-foreground hover:text-foreground")}
+              data-queue-cancel={item.id}
+              onClick={onCancel}
+              type="button"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
 }
+
+/** True when focus is still on the disappearing pill or fell to the page, false if the user moved on. */
+function needsComposerFocusRecovery(origin: Element | null, row: Element | null): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return true;
+  if (active === origin) return true;
+  if (row?.contains(active)) return true;
+  return false;
+}
+
+type PendingQueueFocus = {
+  kind: "steer-cancel" | "queue-cancel" | "queue-promote";
+  id: string;
+  fallbackId: string | null;
+  origin: Element | null;
+  row: Element | null;
+};
 
 /** The message box: grows with the text, Enter sends (or guides during a reply), Shift+Enter adds a line. */
 export function Composer({
@@ -368,8 +394,10 @@ export function Composer({
   // the next render and where it follows a draft that moves to another chat. This only asks for a
   // fresh render when a read begins or ends.
   const [, readsChanged] = useState(0);
+  const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const pendingQueueFocus = useRef<PendingQueueFocus | null>(null);
   const draftKeyRef = useRef(conversationKey);
   draftKeyRef.current = conversationKey;
   const visionRef = useRef(visionAvailable);
@@ -398,10 +426,99 @@ export function Composer({
   useEffect(() => {
     if (loadedKey.current === conversationKey) return;
     loadedKey.current = conversationKey;
+    pendingQueueFocus.current = null;
     setValue(loadDraftText(conversationKey));
     setAttachments(loadDraftAttachments(conversationKey));
     setImageChoice(false);
   }, [conversationKey]);
+
+  // Clear any armed queue/steer focus recovery as soon as focus intentionally moves outside that pill.
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const pending = pendingQueueFocus.current;
+      if (!pending) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || target === pending.origin || pending.row?.contains(target)) return;
+      pendingQueueFocus.current = null;
+    };
+    document.addEventListener("focusin", onFocusIn);
+    return () => document.removeEventListener("focusin", onFocusIn);
+  }, []);
+
+  /** Arms focus recovery when the clicked pill itself holds focus, and disarms if the action rejects/returns false. */
+  const runQueueRowAction = (
+    event: MouseEvent<HTMLButtonElement>,
+    kind: PendingQueueFocus["kind"],
+    id: string,
+    fallbackId: string | null,
+    action: () => Promise<boolean | void> | boolean | void,
+  ) => {
+    const button = event.currentTarget;
+    const row = button.closest('[role="group"]');
+    const hadFocus = Boolean(row?.contains(document.activeElement));
+    if (hadFocus) {
+      pendingQueueFocus.current = { kind, id, fallbackId, origin: button, row };
+    }
+    const clearIfStillArmed = () => {
+      if (pendingQueueFocus.current?.id === id && pendingQueueFocus.current.kind === kind) {
+        pendingQueueFocus.current = null;
+      }
+    };
+    try {
+      const result = action();
+      if (result === false) {
+        clearIfStillArmed();
+      } else if (result && typeof (result as Promise<boolean | void>).then === "function") {
+        void (result as Promise<boolean | void>).then(
+          (ok) => {
+            if (ok === false) clearIfStillArmed();
+          },
+          clearIfStillArmed,
+        );
+      }
+    } catch (error) {
+      clearIfStillArmed();
+      throw error;
+    }
+  };
+
+  // Cancelling or promoting a steering note or queued follow-up removes the focused button.
+  // Restore focus to the neighbouring pill or the message box once that row is gone, unless
+  // the person moved focus elsewhere while an async request was running.
+  useLayoutEffect(() => {
+    const pending = pendingQueueFocus.current;
+    if (!pending) return;
+    const stillPresent =
+      pending.kind === "steer-cancel"
+        ? pendingSteers.some((item) => item.id === pending.id)
+        : serverQueue.some((item) => item.id === pending.id);
+    if (stillPresent) {
+      if (!needsComposerFocusRecovery(pending.origin, pending.row)) {
+        pendingQueueFocus.current = null;
+      }
+      return;
+    }
+    pendingQueueFocus.current = null;
+    if (!needsComposerFocusRecovery(pending.origin, pending.row)) return;
+    if (pending.kind === "steer-cancel" && pending.fallbackId) {
+      const target = [...(root.current?.querySelectorAll<HTMLButtonElement>("[data-steer-cancel]") ?? [])].find(
+        (button) => button.dataset.steerCancel === pending.fallbackId,
+      );
+      if (target) {
+        target.focus();
+        return;
+      }
+    } else if (pending.kind === "queue-cancel" && pending.fallbackId) {
+      const target = [...(root.current?.querySelectorAll<HTMLButtonElement>("[data-queue-cancel]") ?? [])].find(
+        (button) => button.dataset.queueCancel === pending.fallbackId,
+      );
+      if (target) {
+        target.focus();
+        return;
+      }
+    }
+    field.current?.focus();
+  }, [pendingSteers, serverQueue]);
 
   const updateValue = (next: string) => {
     setValue(next);
@@ -591,7 +708,7 @@ export function Composer({
     <button
       aria-label={streaming ? primaryStreamingLabel : "Send"}
       className={cn(
-        "flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
+        "flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-transparent outline-none transition-[background-color,color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card",
         ready
           ? "bg-primary text-primary-foreground hover:bg-primary-hover active:scale-[0.96]"
           : "bg-foreground/7 text-muted-foreground/65",
@@ -608,7 +725,7 @@ export function Composer({
     <button
       aria-label="Send when this reply finishes"
       className={cn(
-        "flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+        "flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-transparent outline-none transition-[background-color,color,scale] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
         ready
           ? "text-muted-foreground hover:bg-accent hover:text-foreground active:scale-[0.96]"
           : "text-muted-foreground/45",
@@ -622,22 +739,49 @@ export function Composer({
   );
 
   return (
-    <div className="app-no-drag">
-      {pendingSteers.map((steer) => (
+    <div className="app-no-drag" ref={root}>
+      {pendingSteers.map((steer, index) => (
         <PendingSteerPill
           key={steer.id}
-          onCancel={onCancelSteer ? () => onCancelSteer(steer.id) : undefined}
+          onCancel={
+            onCancelSteer
+              ? (event) =>
+                  runQueueRowAction(
+                    event,
+                    "steer-cancel",
+                    steer.id,
+                    pendingSteers[index + 1]?.id ?? pendingSteers[index - 1]?.id ?? null,
+                    () => onCancelSteer(steer.id),
+                  )
+              : undefined
+          }
           steer={steer}
         />
       ))}
-      {serverQueue.map((item) => (
+      {serverQueue.map((item, index) => (
         <ServerQueuedRow
           canSend={canSend}
           item={item}
           key={item.id}
-          onCancel={onRemoveServerQueued ? () => onRemoveServerQueued(item.id) : undefined}
+          onCancel={
+            onRemoveServerQueued
+              ? (event) =>
+                  runQueueRowAction(
+                    event,
+                    "queue-cancel",
+                    item.id,
+                    serverQueue[index + 1]?.id ?? serverQueue[index - 1]?.id ?? null,
+                    () => onRemoveServerQueued(item.id),
+                  )
+              : undefined
+          }
           onEdit={() => editServerQueued(item)}
-          onPromote={onPromoteServerQueued ? () => onPromoteServerQueued(item.id) : undefined}
+          onPromote={
+            onPromoteServerQueued
+              ? (event) =>
+                  runQueueRowAction(event, "queue-promote", item.id, null, () => onPromoteServerQueued(item.id))
+              : undefined
+          }
           streaming={streaming}
         />
       ))}
@@ -738,8 +882,11 @@ export function Composer({
         type="file"
       />
 
-      <div className="flex items-center justify-between gap-2 px-2 pt-1 pb-2">
-        <div className="flex min-w-0 items-center gap-0.5">
+      <div
+        className="flex items-center justify-between gap-2 px-2 pt-1 pb-2 narrow:flex-wrap narrow:gap-y-1.5"
+        data-slot="composer-toolbar"
+      >
+        <div className="flex min-w-0 items-center gap-0.5 narrow:max-w-full narrow:flex-wrap">
           <IconButton
             className="rounded-[6px] before:rounded-[6px] active:scale-[0.96]"
             disabled={full}
@@ -796,7 +943,7 @@ export function Composer({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="ms-auto flex shrink-0 items-center gap-1">
           {dictation.support !== "none" && (
             <Tooltip>
               <TooltipTrigger
@@ -848,7 +995,7 @@ export function Composer({
           <Tooltip>
             <TooltipTrigger
               aria-label="Stop"
-              className="flex size-7 shrink-0 items-center justify-center rounded-[6px] bg-foreground text-background outline-none transition-[scale,opacity] duration-150 hover:opacity-85 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-50"
+              className="flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-transparent bg-foreground text-background outline-none transition-[scale,opacity] duration-150 hover:opacity-85 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-50"
               disabled={stopping}
               onClick={onStop}
             >

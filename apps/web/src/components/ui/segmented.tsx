@@ -47,6 +47,7 @@ export function Segmented<Value extends string>({
   const focusable = checked < 0 ? 0 : checked;
 
   const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
     const next = radioKeyTarget(event.key, index, options.length);
     const target = next === null ? undefined : options[next];
     if (next === null || !target) return;
@@ -65,6 +66,7 @@ export function Segmented<Value extends string>({
         "inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-foreground/[0.055] p-0.5",
         className,
       )}
+      data-slot="segmented"
       role="radiogroup"
     >
       {options.map((option, index) => {

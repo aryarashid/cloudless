@@ -724,15 +724,15 @@ export function ChatView({
           conversationKey={conversationId ?? NEW_CHAT_DRAFT_KEY}
           imageAvailable={imageAvailable}
           modelSelector={modelSelector}
-          onCancelSteer={(steerId) => {
-            if (conversationId) void cancelPendingSteer(conversationId, steerId);
-          }}
-          onPromoteServerQueued={(queueId) => {
-            if (conversationId) void promoteServerFollowUp(conversationId, queueId);
-          }}
-          onRemoveServerQueued={(queueId) => {
-            if (conversationId) void deleteServerFollowUp(conversationId, queueId);
-          }}
+          onCancelSteer={(steerId) =>
+            conversationId ? cancelPendingSteer(conversationId, steerId) : false
+          }
+          onPromoteServerQueued={(queueId) =>
+            conversationId ? promoteServerFollowUp(conversationId, queueId) : false
+          }
+          onRemoveServerQueued={(queueId) =>
+            conversationId ? deleteServerFollowUp(conversationId, queueId) : false
+          }
           onSend={onSend}
           onSendQueued={() => {
             if (conversationId) sendQueued(conversationId);
