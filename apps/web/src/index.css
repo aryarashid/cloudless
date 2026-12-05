@@ -54,7 +54,8 @@
   --muted-foreground: #555961;
   /* 4.5:1 or better on the canvas, the sidebar and quiet wells: it sets 11 to 12px text. */
   --secondary-label: #686d76;
-  --placeholder: #8e939c;
+  /* Hint text in empty fields is still text: 4.5:1 or better, even in the sidebar's search well. */
+  --placeholder: #646971;
   --contrast-muted-foreground: #3f434a;
   --accent: rgb(17 18 20 / 4.5%);
   --accent-foreground: #111214;
@@ -160,7 +161,7 @@
   --muted: #18181b;
   --muted-foreground: #9a9ea8;
   --secondary-label: #858a95;
-  --placeholder: #626772;
+  --placeholder: #858a95;
   --contrast-muted-foreground: #b4b8c2;
   --accent: rgb(255 255 255 / 6%);
   --accent-foreground: #f2f2f4;
