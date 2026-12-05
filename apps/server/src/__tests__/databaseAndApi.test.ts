@@ -194,6 +194,31 @@ describe("CloudlessDatabase", () => {
     db = new CloudlessDatabase(paths.dbPath);
     expect(db.getSettings()).toEqual({ ...defaults, theme: "dark", temperature: 0.25, systemPrompt: "Be concise." });
   });
+
+  it("still opens when the saved settings are damaged, with web access and auto cleanup off", () => {
+    const defaults = db.getSettings();
+    db.close();
+    // Cut-off JSON, and valid JSON of the wrong shape.
+    for (const damaged of ['{"theme":"dark","webAccessEnabled":fa', "[]", '"dark"', "null", "42"]) {
+      const handle = new DatabaseSync(paths.dbPath);
+      try {
+        handle.prepare("UPDATE settings SET value = ? WHERE id = 1").run(damaged);
+      } finally {
+        handle.close();
+      }
+      db = new CloudlessDatabase(paths.dbPath);
+      const settings = db.getSettings();
+      // Fail safe: a person who had turned these off must not find them silently back on.
+      expect(settings).toEqual({ ...defaults, webAccessEnabled: false, autoCleanupEnabled: false });
+      // A change from Settings writes a clean row, so the damage does not outlive the next save.
+      expect(db.updateSettings({ theme: "light" })).toMatchObject({ theme: "light", webAccessEnabled: false });
+      db.close();
+      db = new CloudlessDatabase(paths.dbPath);
+      expect(db.getSettings()).toEqual({ ...defaults, theme: "light", webAccessEnabled: false, autoCleanupEnabled: false });
+      db.close();
+    }
+    db = new CloudlessDatabase(paths.dbPath);
+  });
 });
 
 const IMAGE_FIXTURES = {
