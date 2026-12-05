@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, open, rm, utimes } from "node:fs/promises";
+import { mkdir, mkdtemp, open, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -187,5 +187,28 @@ describe("a download the person cancels while it waits for room", () => {
 
     expect(manager.getInstalledModels().map((m) => m.definition.id).sort()).toEqual(installedBefore);
     expect(manager.getModel("qwen3.5-9b")?.status).toBe("not_installed");
+  });
+});
+
+describe("a deep cleanup for a download that was stopped while it waited in line", () => {
+  it("removes nothing, not even another download's paused part file", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "cloudless-recevict-"));
+    dirs.push(dir);
+    vi.stubEnv("CLOUDLESS_DATA_DIR", dir);
+    const paths = resolveCloudlessPaths();
+    await ensureCloudlessDirs(paths);
+    const paused = join(paths.modelsDir, "paused-model.gguf.part");
+    await sparse(paused, 1024 ** 2, 30, "GGUF");
+    const manager = new ModelManager(paths, hardware, () => LIMIT_GB);
+    const storage = new StorageManager(paths, hardware, {
+      modelManager: manager,
+      getSettings: () => ({ budgetGB: LIMIT_GB, autoCleanupEnabled: true }),
+    });
+    await Promise.all([manager.initialize(), storage.initialize()]);
+    const stopped = new AbortController();
+    stopped.abort();
+    const result = await storage.runHygiene({ aggressive: true, reserveBytes: 64 * GiB, signal: stopped.signal });
+    expect(result.removedFiles).toBe(0);
+    await expect(stat(paused)).resolves.toBeTruthy();
   });
 });

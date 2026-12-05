@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { forgetConversation, primeConversation, sendMessage, stopGeneration, useChatSession } from "../chatStore";
+import { forgetConversation, loadConversation, primeConversation, sendMessage, stopGeneration, useChatSession } from "../chatStore";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -115,4 +115,31 @@ describe("a reply the person stopped that is still winding down on the server", 
     stopGeneration(chatId);
     expect(stopRequests).toBe(1);
   }, 10_000);
+
+  it("is not carried over to a newer run that started before the app reattached", async () => {
+    const live = openSse();
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.endsWith(`/api/conversations/${chatId}`)) {
+        return json({
+          conversation: { id: chatId, title: "Chat", modelId: "fast", createdAt: 1, updatedAt: 1 },
+          messages: [],
+          live: {
+            active: true, runId: "run_stopped", surface: "chat", startedAt: 1, seq: 4, stopping: true,
+            pendingApprovals: [], pendingClarify: null, pendingSteers: [], queued: [],
+          },
+          queued: [],
+        });
+      }
+      if (url.includes(`/api/conversations/${chatId}/activity`)) return json({ runs: [] });
+      if (url.includes(`/api/conversations/${chatId}/stream`)) return live.response;
+      return json({});
+    }));
+
+    await loadConversation(chatId);
+    await vi.waitFor(() => expect(readSession(chatId).stream?.stopping).toBe(true));
+    // By the time the stream connected, the stopped run had ended and another window started a new one.
+    live.emit({ type: "run_started", runId: "run_newer", surface: "chat" });
+    await vi.waitFor(() => expect(readSession(chatId).stream?.runId).toBe("run_newer"));
+    expect(readSession(chatId).stream?.stopping).toBe(false);
+  });
 });

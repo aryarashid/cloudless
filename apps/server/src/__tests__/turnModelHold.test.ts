@@ -162,6 +162,9 @@ describe("a chat waiting for the AI engine", () => {
     await vi.waitFor(() => expect(manager.getModel("qwen3.5-9b")?.status).toBe("error"), { timeout: 15_000 });
 
     expect(manager.getModel("gemma4-e4b")?.status).toBe("installed");
+    // Auto-clean leaves the held model alone, but the person can still remove it from Storage.
+    const held = (await storage.getSummary()).items.find((item) => item.id === "gemma4-e4b");
+    expect(held?.deletable).toBe(true);
     releaseEngine();
     const body = await reply;
     expect(body).toContain("\"type\":\"done\"");

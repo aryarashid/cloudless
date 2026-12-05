@@ -561,6 +561,10 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   private async doHygiene(input: HygieneOptions): Promise<StorageCleanupResult> {
     if (!this.initialized) await this.initialize();
     const options = this.resolve(input);
+    // The download this cleanup made room for was stopped while it waited in line: remove nothing.
+    if (options.signal?.aborted) {
+      return { freedBytes: 0, removedFiles: 0, evictedModelIds: [], summary: await this.getSummary(options) };
+    }
     const now = Date.now();
     const aggressive = options.aggressive === true;
     let freedBytes = 0;
@@ -733,6 +737,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         const busy = new Set([
           ...(this.imageRuntime?.getBusyModelIds?.() ?? []),
           ...(this.modelManager.getBusyModelIds?.() ?? []),
+          ...(this.modelManager.getTurnHeldModelIds?.() ?? []),
         ]);
         const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
         const candidates = await this.evictionCandidates(protectedIds);
@@ -764,7 +769,8 @@ export class StorageManager extends EventEmitter implements IStorageManager {
                 live.isActive ||
                 live.isLoading ||
                 live.status !== "installed" ||
-                this.modelManager.getBusyModelIds?.().has(candidate.id)
+                this.modelManager.getBusyModelIds?.().has(candidate.id) ||
+                this.modelManager.getTurnHeldModelIds?.().has(candidate.id)
               ) {
                 continue;
               }

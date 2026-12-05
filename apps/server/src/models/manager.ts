@@ -727,9 +727,14 @@ export class ModelManager extends EventEmitter implements IModelManager {
     };
   }
 
-  /** Model IDs with an active download, or held by a chat turn, that must not be evicted. */
+  /** Models a chat turn holds. Auto-clean leaves them alone; the person can still remove one. */
+  getTurnHeldModelIds(): ReadonlySet<string> {
+    return new Set(this.turnHolds.keys());
+  }
+
+  /** Model IDs with an active weight or vision-projector download that must not be evicted. */
   getBusyModelIds(): ReadonlySet<string> {
-    const busy = new Set<string>([...this.downloads.keys(), ...this.mmprojDownloads.keys(), ...this.turnHolds.keys()]);
+    const busy = new Set<string>([...this.downloads.keys(), ...this.mmprojDownloads.keys()]);
     for (const active of this.mmprojDownloads.values()) {
       if (!active.waiterKeeps) continue;
       for (const keepList of active.waiterKeeps) {
