@@ -217,3 +217,32 @@ it("keeps focus in the new workflow editor if the user starts one while a delete
   await settle();
   expect(document.activeElement).toBe(input);
 });
+
+it("keeps focus on another row if the user moves on while saving a workflow", async () => {
+  const { api } = await import("~/lib/api");
+  let finishUpdate!: () => void;
+  vi.mocked(api.updateWorkflow).mockImplementationOnce(
+    (id: string, patch: Partial<SavedWorkflow>) =>
+      new Promise((resolve) => {
+        finishUpdate = () => {
+          saved = saved.map((item) => (item.id === id ? { ...item, ...patch } : item));
+          resolve(saved.find((item) => item.id === id) ?? null);
+        };
+      }),
+  );
+
+  await mount([workflow("a", "Alpha"), workflow("b", "Beta")], true);
+  await openEditorFor("Alpha");
+  await typeName("Alpha two");
+  const saveButton = button("Save changes");
+  saveButton.focus();
+  await act(async () => saveButton.click());
+
+  const betaRow = row("Beta");
+  await press(betaRow);
+  expect(document.activeElement).toBe(betaRow);
+
+  await act(async () => finishUpdate());
+  await settle();
+  expect(document.activeElement).toBe(betaRow);
+});

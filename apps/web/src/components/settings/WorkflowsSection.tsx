@@ -28,13 +28,18 @@ function focusAfterDelete(workflows: SavedWorkflow[], workflowId: string): strin
 }
 
 /**
- * True when focus is still on the deleted workflow (or has fallen to the page or dialog),
- * false when the person explicitly moved focus to another control while the delete ran.
+ * True when focus is still on the disappearing control (or has fallen to the page or dialog),
+ * false when the person explicitly moved focus to another control while an async request ran.
  */
-function needsDeleteFocusRecovery(origin: Element | null, workflowId: string): boolean {
+function needsFocusRecovery(
+  origin: Element | null,
+  container: Element | null,
+  workflowId?: string,
+): boolean {
   const active = document.activeElement;
   if (!active || active === document.body || active === document.documentElement) return true;
   if (active === origin) return true;
+  if (container?.contains(active)) return true;
   if (
     active.getAttribute("role") === "dialog" ||
     active.getAttribute("data-slot") === "dialog-popup" ||
@@ -42,8 +47,10 @@ function needsDeleteFocusRecovery(origin: Element | null, workflowId: string): b
   ) {
     return true;
   }
-  if (document.getElementById(`workflow-${workflowId}`)?.contains(active)) return true;
-  if (active instanceof HTMLElement && active.dataset.workflowFocus === rowKey(workflowId)) return true;
+  if (workflowId) {
+    if (document.getElementById(`workflow-${workflowId}`)?.contains(active)) return true;
+    if (active instanceof HTMLElement && active.dataset.workflowFocus === rowKey(workflowId)) return true;
+  }
   return false;
 }
 
@@ -82,6 +89,7 @@ function WorkflowEditor({
   return (
     <div
       className="px-3.5 py-3"
+      data-workflow-editor=""
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
         // Only the form closes. Settings stays open.
@@ -142,9 +150,9 @@ export function WorkflowsSection({
     (find(key) ?? find(NEW_BUTTON))?.focus();
   });
 
-  /** Closes the editor and puts focus back where it came from. */
-  const closeEditor = (focusKey: string) => {
-    refocus.current = focusKey;
+  /** Closes the editor and puts focus back where it came from unless the person moved on. */
+  const closeEditor = (focusKey: string, restoreFocus = true) => {
+    if (restoreFocus) refocus.current = focusKey;
     setEditing(null);
   };
 
@@ -169,15 +177,19 @@ export function WorkflowsSection({
   }, [load]);
 
   const create = async (draft: WorkflowDraft) => {
+    const origin = document.activeElement;
+    const editor = origin?.closest("[data-workflow-editor]") ?? null;
     const created = await api.createWorkflow(draft);
     await load();
-    closeEditor(created ? rowKey(created.id) : NEW_BUTTON);
+    closeEditor(created ? rowKey(created.id) : NEW_BUTTON, needsFocusRecovery(origin, editor));
   };
 
   const update = async (workflow: SavedWorkflow, draft: WorkflowDraft) => {
+    const origin = document.activeElement;
+    const editor = origin?.closest("[data-workflow-editor]") ?? null;
     await api.updateWorkflow(workflow.id, draft);
     await load();
-    closeEditor(rowKey(workflow.id));
+    closeEditor(rowKey(workflow.id), needsFocusRecovery(origin, editor));
   };
 
   const remove = async (workflow: SavedWorkflow) => {
@@ -204,7 +216,7 @@ export function WorkflowsSection({
     } catch (error) {
       showError(errorMessage(error, "That workflow couldn't be deleted. Try again."));
     } finally {
-      if (needsDeleteFocusRecovery(origin, workflow.id)) {
+      if (needsFocusRecovery(origin, null, workflow.id)) {
         refocus.current = focusKey;
       }
       setRemoving(null);
