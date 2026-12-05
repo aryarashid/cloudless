@@ -652,6 +652,11 @@ export class UserModelService {
   async inspect(request: CustomModelRequest, signal?: AbortSignal): Promise<CustomModelInspection> {
     const prepared = await this.prepare(request, signal);
     const inspection = { ...prepared.inspection };
+    if (inspection.source === "user-file" && inspection.existingModelId &&
+      this.options.manager.getModel(inspection.existingModelId)?.status !== "installed") {
+      // Keep registry identity in prepare/add, but let the import form offer recovery.
+      inspection.existingModelId = null;
+    }
     if (inspection.ok) {
       const freeBytes = await getFreeDiskBytes(this.options.modelsDir).catch(() => Number.POSITIVE_INFINITY);
       const needed = inspection.sizeBytes + (prepared.definition?.mmproj?.sizeBytes ?? 0);

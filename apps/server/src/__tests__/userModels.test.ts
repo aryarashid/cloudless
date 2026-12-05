@@ -438,15 +438,29 @@ describe("UserModelService with a file", () => {
     expect(await loadUserModels(paths.dataDir)).toEqual([]);
   });
 
-  it("won't try to download a file model whose copy is gone", async () => {
-    const { dir, paths, manager, service } = await setup(16);
-    const { modelId } = await service.add({ path: await modelFile(dir, "tiny.gguf", chatModelHeader()) });
-    await rm(join(paths.modelsDir, `${modelId}.gguf`));
+  it("restores a missing file model by re-adding the original", async () => {
+    const { dir, paths, service } = await setup(16);
+    const request = { path: await modelFile(dir, "tiny.gguf", chatModelHeader()) };
+    const { modelId } = await service.add(request);
+    const managedPath = join(paths.modelsDir, `${modelId}.gguf`);
+    await rm(managedPath);
+
     const fresh = new ModelManager(paths, hardware(16));
     await fresh.initialize();
+    const recovery = new UserModelService({
+      dataDir: paths.dataDir,
+      modelsDir: paths.modelsDir,
+      hardware: hardware(16),
+      manager: fresh,
+    });
+
     expect(fresh.getModel(modelId)?.status).toBe("not_installed");
     await expect(fresh.startDownload(modelId)).rejects.toThrow(/Add it again/);
-    expect(manager).toBeTruthy();
+    expect(await recovery.inspect(request)).toMatchObject({ ok: true, existingModelId: null });
+    expect((await recovery.add(request)).modelId).toBe(modelId);
+    expect(fresh.getModel(modelId)).toMatchObject({ status: "installed", localPath: managedPath });
+    expect((await recovery.inspect(request)).existingModelId).toBe(modelId);
+    expect((await loadUserModels(paths.dataDir)).map((model) => model.id)).toEqual([modelId]);
   });
 });
 

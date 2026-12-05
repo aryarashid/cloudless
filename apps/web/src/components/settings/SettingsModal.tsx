@@ -160,7 +160,7 @@ function ModelRow({
   const installed = isInstalled(model);
   const busy = isInProgress(model);
   const role = modelRole(model);
-  /** A model added from a file whose copy is gone: it can only be removed, then added again. */
+  /** A model added from a file whose copy is gone: it can be restored from the original file. */
   const fileGone = definition.source === "user-file" && !installed && !busy;
   const fullName = definition.displayName || definition.shortName;
   const fitLabel = modelFitLabel(model, memoryGB);
@@ -168,7 +168,7 @@ function ModelRow({
   const size = modelSizeLabel(model);
   let statusText: ReactNode = null;
   if (installed) statusText = "On this computer";
-  else if (fileGone) statusText = "The file's copy is gone. Remove it and add it again.";
+  else if (fileGone) statusText = "The file’s copy is gone. Choose the original under Add your own model.";
   else if (paused && !busy && model.downloadedBytes > 0 && model.status !== "error") {
     statusText = `Paused at ${percentLabel(downloadFraction(model))}`;
   } else if (model.status === "queued") statusText = "Up next";
