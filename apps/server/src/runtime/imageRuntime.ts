@@ -1574,12 +1574,16 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
           await reserveForRestart();
           throw new Error("Download restarted after a range mismatch");
         }
-        totalBytes = range.total ?? offset + Number(response.headers.get("content-length") ?? 0);
+        const length = response.headers.get("content-length");
+        // No total and no length (a chunked reply): the pinned size is the only size there is.
+        totalBytes = range.total ?? (length === null ? file.sizeBytes : offset + Number(length));
       } else {
         const hadPartial = offset > 0;
         if (hadPartial) await truncate(partPath, 0).catch(() => undefined);
         offset = 0;
-        totalBytes = Number(response.headers.get("content-length") ?? 0);
+        // A chunked reply has no Content-Length. Expect the pinned size; the size and SHA-256 checks still judge the bytes.
+        const length = response.headers.get("content-length");
+        totalBytes = length === null ? file.sizeBytes : Number(length);
         if (hadPartial) {
           try {
             await reserveForRestart();
@@ -1623,6 +1627,11 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
       const counter = new Transform({
         transform: (chunk: Buffer, _encoding, callback) => {
           armStall();
+          // Without a Content-Length nothing else stops a server that sends more than the file holds.
+          if (downloaded + chunk.length > file.sizeBytes) {
+            callback(new FatalDownloadError("The download server sent more data than the image model holds."));
+            return;
+          }
           downloaded += chunk.length;
           windowBytes += chunk.length;
           const now = Date.now();
