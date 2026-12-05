@@ -482,6 +482,8 @@ export function Composer({
   };
 
   const editServerQueued = async (item: QueuedFollowUp) => {
+    const originKey = draftKeyRef.current;
+    const removeQueued = onRemoveServerQueued;
     // Hydrate persisted queued images into data URLs before removing the queued item from the server,
     // so editing a follow-up with a picture keeps the image bytes intact and resubmits cleanly.
     let restoredAttachments = item.attachments ?? [];
@@ -508,12 +510,16 @@ export function Composer({
         return;
       }
     }
-    onRemoveServerQueued?.(item.id);
+    removeQueued?.(item.id);
+    const mergedText = [item.content, loadDraftText(originKey)].filter((part) => part.trim()).join("\n\n");
+    saveDraftText(originKey, mergedText);
+    if (restoredAttachments.length) attach(originKey, restoredAttachments, true);
+    if (draftKeyRef.current !== originKey) return;
     dictation.cancel();
-    updateValue([item.content, value].filter((part) => part.trim()).join("\n\n"));
-    if (restoredAttachments.length) attach(draftKeyRef.current, restoredAttachments, true);
+    setValue(mergedText);
     if (item.mode === "image") setImageChoice(true);
     window.requestAnimationFrame(() => {
+      if (draftKeyRef.current !== originKey) return;
       const element = field.current;
       if (!element) return;
       element.focus();
