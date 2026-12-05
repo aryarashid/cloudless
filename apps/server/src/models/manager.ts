@@ -862,7 +862,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
       });
       if (response.status === 416) {
         await response.body?.cancel().catch(() => undefined);
-        if (offset < mmproj.sizeBytes * INSTALLED_MIN_RATIO) {
+        // The server says the `.part` already covers the file. Only an exact match can be checked.
+        if (offset !== mmproj.sizeBytes) {
           await removePartWithMeta(partPath);
           throw new Error("Vision projector partial file mismatch; please retry.");
         }
@@ -928,7 +929,16 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
       clearTimeout(stallTimer);
       const written = await fileSize(partPath);
-      if (written < mmproj.sizeBytes * INSTALLED_MIN_RATIO || !(await verifyGgufHeader(partPath))) {
+      // A transfer that ends early (a dropped connection or a server that caps each reply) keeps
+      // its `.part` and is retried from that byte, as the model download does.
+      if (written < mmproj.sizeBytes) {
+        throw new Error(`Vision projector connection dropped at ${formatBytes(written)} of ${formatBytes(mmproj.sizeBytes)}`);
+      }
+      if (written > mmproj.sizeBytes) {
+        await removePartWithMeta(partPath);
+        throw new Error("Downloaded vision projector was larger than expected; restarting");
+      }
+      if (!(await verifyGgufHeader(partPath))) {
         await removePartWithMeta(partPath);
         throw new FatalDownloadError("The downloaded vision projector is incomplete or invalid.");
       }
