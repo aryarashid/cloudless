@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Page not found · Cloudless</title>
   <meta name="description" content="This page does not exist. Go to the Cloudless home page to download the free, private AI app for your computer.">
   <!-- GitHub Pages serves this file for every missing path, at any depth, so links are root-absolute
@@ -12,7 +12,7 @@
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
   <link rel="icon" type="image/svg+xml" href="/cloudless/favicon.svg">
-  <link rel="apple-touch-icon" href="/cloudless/apple-touch-icon.png">
+  <link rel="apple-touch-icon" href="/cloudless/apple-touch-icon.png" sizes="180x180">
   <link rel="manifest" href="/cloudless/site.webmanifest">
   <style>
     :root {
@@ -39,9 +39,10 @@
     html, body { margin: 0; background: var(--bg); color: var(--ink); }
     body {
       min-height: 100vh;
+      min-height: 100svh;
       display: grid;
       place-items: center;
-      padding: 32px 16px;
+      padding: max(32px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(32px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
       font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
     main { width: 100%; max-width: 32rem; text-align: center; }
@@ -71,6 +72,9 @@
       padding: 10px 8px;
     }
     a:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+    @media (forced-colors: active) {
+      .button { border: 1px solid ButtonText; }
+    }
   </style>
 </head>
 <body>
