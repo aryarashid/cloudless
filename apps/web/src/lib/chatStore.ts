@@ -337,7 +337,11 @@ export function setConversationRunActive(conversationId: string, active: boolean
  */
 export function reconcileActiveServerRuns(activeConversationIds: readonly string[]): void {
   const next = new Set(activeConversationIds.filter((id) => typeof id === "string" && id.length > 0));
-  let changed = next.size !== serverActiveIds.size;
+  const removed: string[] = [];
+  for (const id of serverActiveIds) {
+    if (!next.has(id)) removed.push(id);
+  }
+  let changed = removed.length > 0 || next.size !== serverActiveIds.size;
   if (!changed) {
     for (const id of next) {
       if (!serverActiveIds.has(id)) {
@@ -353,6 +357,13 @@ export function reconcileActiveServerRuns(activeConversationIds: readonly string
     const session = sessions.get(id);
     if (session?.loaded && !session.stream && !controllers.has(id)) {
       void attachToLiveStream(id);
+    }
+  }
+  for (const id of removed) {
+    const session = sessions.get(id);
+    if (session?.loaded && !session.stream && !controllers.has(id)) {
+      reattachRetries.delete(id);
+      void reconcile(id);
     }
   }
 }

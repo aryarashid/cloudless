@@ -3423,7 +3423,11 @@ export function createApiServer({
         // Saved images are now referenced by their message; unsaved ones are ordinary orphans.
         if (turnImages.length) imageRuntime?.releaseImageHolds?.(turnImages.map((image) => image.id));
         const finishedStatus = getFinalRunStatus();
-        const leftoverSteers = finishedStatus === "done" ? task.drainPendingSteers() : [];
+        // Keep unapplied steers on done, failure, or pause so acknowledged guidance is never dropped;
+        // an explicit user Stop already cancelled pending steers in task.stop("user").
+        const leftoverSteers = finishedStatus === "done" || finishedStatus === "failed" || finishedStatus === "paused"
+          ? task.drainPendingSteers()
+          : [];
         try {
           if (uncommittedFiles.length) await deleteAttachmentFiles([{ attachments: uncommittedFiles } as ChatMessage]);
         } finally {
@@ -3435,6 +3439,27 @@ export function createApiServer({
           if (res && sseStarted && !res.destroyed && !res.writableEnded) res.end();
         }
         // Post-turn orchestration: leftover steers -> server follow-up queue -> idle learning review.
+        const persistAndEnqueueSteer = async (
+          ticket: (typeof leftoverSteers)[number],
+          holdError?: string,
+        ): Promise<void> => {
+          const persisted = ticket.attachments?.length
+            ? await persistImageAttachments(ticket.attachments, new Map())
+            : undefined;
+          try {
+            const item = db.enqueueMessage({
+              conversationId: id,
+              content: ticket.content,
+              attachments: persisted ?? null,
+              clientMessageId: ticket.clientMessageId,
+            });
+            if (holdError !== undefined) {
+              db.updateQueuedMessage(id, item.id, { status: "held", error: holdError || null });
+            }
+          } catch {
+            if (persisted?.length) await deleteAttachmentFiles([{ attachments: persisted }]);
+          }
+        };
         if (!closing && db.getConversation(id)) {
           if (finishedStatus === "done") {
             crashGuard.recordSuccess(id);
@@ -3442,14 +3467,7 @@ export function createApiServer({
               const firstSteer = leftoverSteers[0]!;
               const remainingSteers = leftoverSteers.slice(1);
               for (const extra of remainingSteers) {
-                try {
-                  db.enqueueMessage({
-                    conversationId: id,
-                    content: extra.content,
-                    attachments: extra.attachments ?? null,
-                    clientMessageId: extra.clientMessageId,
-                  });
-                } catch { /* ignore if queue limit reached */ }
+                await persistAndEnqueueSteer(extra);
               }
               const steerImageUrls = new Set(
                 (firstSteer.attachments ?? [])
@@ -3467,17 +3485,9 @@ export function createApiServer({
               );
               activeDetachedTurns.add(followUp.done);
               void followUp.done.catch(() => {}).finally(() => activeDetachedTurns.delete(followUp.done));
-              void followUp.ready.catch((err) => {
-                try {
-                  const held = db.enqueueMessage({
-                    conversationId: id,
-                    content: firstSteer.content,
-                    attachments: firstSteer.attachments ?? null,
-                    clientMessageId: firstSteer.clientMessageId,
-                  });
-                  db.updateQueuedMessage(id, held.id, { status: "held", error: errorMessage(err) });
-                  broadcastRunState(id);
-                } catch { /* ignore if chat deleted */ }
+              void followUp.ready.catch(async (err) => {
+                await persistAndEnqueueSteer(firstSteer, errorMessage(err));
+                broadcastRunState(id);
               });
             } else if (!taskRunner.has(id) && !crashGuard.isTripped(id)) {
               const nextQueued = db.peekNextQueuedMessage(id);
@@ -3531,10 +3541,14 @@ export function createApiServer({
             }
           } else {
             if (finishedStatus === "failed") crashGuard.recordFailure(id);
+            // Retain any unapplied steers from a failed or paused turn as held follow-ups so nothing is lost.
+            for (const unapplied of leftoverSteers) {
+              await persistAndEnqueueSteer(unapplied, "");
+            }
             // Hold queued follow-ups after Stop, failure or pause so nothing sends unexpectedly.
             try {
               const held = db.holdQueuedMessages(id);
-              if (held.length > 0) broadcastRunState(id);
+              if (held.length > 0 || leftoverSteers.length > 0) broadcastRunState(id);
             } catch { /* ignore if chat deleted */ }
           }
         }
