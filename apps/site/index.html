@@ -41,6 +41,7 @@
       "softwareVersion": "2.6.1",
       "operatingSystem": ["macOS", "Windows", "Linux", "Android"],
       "memoryRequirements": "4 GB RAM or more",
+      "storageRequirements": "About 6 GiB to 32 GiB for recommended desktop models (more free space under Automatic storage limits)",
       "softwareRequirements": "macOS 13.3 or later, Windows 10 or 11 (64-bit), Linux (x86_64), or Android 10 or later (ARM64, 4 GB RAM or more)",
       "permissions": "No account required. Runs locally; optional internet access for model downloads, web search, and update checks.",
       "featureList": [
@@ -48,6 +49,7 @@
         "Interactive in-chat charts with data table view and SVG export",
         "Local image generation with stable-diffusion.cpp",
         "Sandboxed live HTML preview and folder-linked coding workbench with approval cards",
+        "Optional local memory with per-save undo and full-text search across past chats",
         "Local photo vision and voice dictation",
         "Optional OpenAI-compatible Local API"
       ],
@@ -60,7 +62,20 @@
       "sameAs": "https://github.com/aryarashid/cloudless",
       "license": "https://github.com/aryarashid/cloudless/blob/main/LICENSE",
       "isAccessibleForFree": true,
-      "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD", "availability": "https://schema.org/InStock"}
+      "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD", "availability": "https://schema.org/InStock", "url": "https://github.com/aryarashid/cloudless/releases/latest"}
+    }
+  </script>
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      "@id": "https://aryarashid.github.io/cloudless/#website",
+      "url": "https://aryarashid.github.io/cloudless/",
+      "name": "Cloudless",
+      "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
+      "inLanguage": "en",
+      "publisher": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
+      "mainEntity": {"@id": "https://aryarashid.github.io/cloudless/#software"}
     }
   </script>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
@@ -325,6 +340,7 @@
             <p class="lead">Ask for a page or a small app. Cloudless writes the code and runs it in a live preview.</p>
             <ul class="facts">
               <li>The preview runs in a sandboxed frame that cannot load anything from the network, so no CDN scripts, web fonts, or remote images.</li>
+              <li>In source builds after v2.6.1 (coming in the next release), long HTML replies automatically continue if they hit the output limit, run an in-app HTML check with one repair pass, and provide an in-memory storage shim and inline error strip inside the sandboxed preview.</li>
             </ul>
           </div>
         </div>
@@ -356,8 +372,8 @@
             <p>Cloudless can search and read the files, change exact lines, write files, and run commands. In a folder that uses Git, the Changes tab lists what changed. In source builds after v2.6.1 (coming in the next release), even an unlinked desktop chat can list local folders, find git repositories, and read <span class="nowrap">non-sensitive</span> text files on this computer while blocking credential paths such as <code>.ssh</code>, <code>.aws</code>, and <code>.env</code> (asking first if external content is already in the chat).</p>
             <ul class="facts">
               <li>A command can run for up to 10 minutes. Cloudless says how it ended, for example Finished, Failed, Timed out or Stopped.</li>
-              <li>Undo these changes reverses a turn's file changes, during the current session.</li>
-              <li>Work stops when the window closes. Open the app again and Continue restarts the turn from its record.</li>
+              <li>Undo these changes reverses a turn's file changes (during the current session in v2.6.1; in source builds after v2.6.1, file snapshots persist on disk so Undo survives restarts).</li>
+              <li>In v2.6.1, work stops when the window closes and Continue restarts the turn from its record. In source builds after v2.6.1, active turns stay with the local server across view switches and reloads, pressing <code>Enter</code> while Cloudless is replying guides the turn in place, and <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up for after.</li>
             </ul>
           </div>
         </div>
@@ -450,9 +466,9 @@
           <legend class="sr-only">Highlight recommended models by memory</legend>
           <div class="pick-track">
             <span class="pick-sky" aria-hidden="true"><span class="pick-sun"></span></span>
-            <label class="pick-stop" style="--at: 0.1667; --even: 0.25"><input type="radio" name="memory" value="0"><span class="pick-name">8 GB</span></label>
-            <label class="pick-stop" style="--at: 0.3333; --even: 0.5"><input type="radio" name="memory" value="1"><span class="pick-name">16 GB</span></label>
-            <label class="pick-stop" style="--at: 0.5; --even: 0.75"><input type="radio" name="memory" value="2"><span class="pick-name">24 GB</span></label>
+            <label class="pick-stop" style="--at: 0.1667; --even: 0.16"><input type="radio" name="memory" value="0"><span class="pick-name">8 GB</span></label>
+            <label class="pick-stop" style="--at: 0.3333; --even: 0.44"><input type="radio" name="memory" value="1"><span class="pick-name">16 GB</span></label>
+            <label class="pick-stop" style="--at: 0.5; --even: 0.72"><input type="radio" name="memory" value="2"><span class="pick-name">24 GB</span></label>
             <label class="pick-stop" style="--at: 1; --even: 1"><input type="radio" name="memory" value="3"><span class="pick-name">48 GB</span></label>
           </div>
         </fieldset>
@@ -648,6 +664,7 @@
           <ul class="facts">
             <li><span class="nowrap">Settings &gt; Memory</span> shows both lists. Turn off Remember between chats to stop it.</li>
             <li>In a chat with a linked folder, local files read on this computer, an attachment, past-chat results, or web content, saving a memory asks first.</li>
+            <li>In source builds after v2.6.1 (coming in the next release), <span class="nowrap">Settings &gt; Memory</span> also includes an optional Learn from finished tasks when idle switch that reviews untainted completed multi-step tasks locally on the already-loaded model, cancels immediately if you start a new message, and labels those notes as Learned.</li>
           </ul>
         </div>
       </div>
@@ -743,6 +760,7 @@
           <div class="band-ground">
             <h2 id="releases-title">Download Cloudless</h2>
             <p>Choose your platform below. On GitHub, look under Assets for the installer listed in the table. First setup on desktop needs internet access to download the engine and a model.</p>
+            <noscript><p class="noscript-note">JavaScript is off: download links open GitHub Releases directly, and the page follows your system light or dark theme.</p></noscript>
             <div class="actions">
               <a class="btn btn--primary" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
                 <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
@@ -798,7 +816,7 @@
                   <th scope="row">iPhone &amp; iPad</th>
                   <td class="req">iOS 17 or later, native SwiftUI + Metal (build from source in Xcode)</td>
                   <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>No build published</td>
-                  <td class="file"><a class="dl" href="https://github.com/aryarashid/cloudless/tree/main/apps/ios"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">View the source</span><span class="sr-only"> for iPhone and iPad</span></a></td>
+                  <td class="file"><a class="dl" href="https://github.com/aryarashid/cloudless/tree/main/apps/ios"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">View the source</span><span class="sr-only"> for iPhone and iPad on GitHub</span></a></td>
                 </tr>
               </tbody>
             </table>
@@ -849,9 +867,9 @@
         </ul>
         <ul>
           <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/releases">All releases</a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License</a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/blob/v2.6.1/THIRD_PARTY_NOTICES.md">Model licences</a></li>
+          <li><a href="https://github.com/aryarashid/cloudless/releases">All releases<span class="sr-only"> (on GitHub)</span></a></li>
+          <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License<span class="sr-only"> (on GitHub)</span></a></li>
+          <li><a href="https://github.com/aryarashid/cloudless/blob/v2.6.1/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
         </ul>
       </nav>
     </div>

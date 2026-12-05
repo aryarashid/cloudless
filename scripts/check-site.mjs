@@ -110,6 +110,7 @@ const canonical = tag(index, "rel", "canonical", "href");
 if (canonical !== siteUrl) problems.push(`index.html: canonical is ${canonical}, expected ${siteUrl}`);
 if (tag(index, "property", "og:url", "content") !== canonical) problems.push("index.html: og:url differs from the canonical link");
 if (!read("apps/site/sitemap.xml").includes(`<loc>${canonical}</loc>`)) problems.push("sitemap.xml: does not list the canonical address");
+if (!/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/.test(read("apps/site/sitemap.xml"))) problems.push("sitemap.xml: missing <lastmod> date");
 for (const [attr, name] of [["property", "og:title"], ["property", "og:description"], ["property", "og:image"], ["property", "og:image:alt"], ["name", "twitter:card"], ["name", "twitter:image"], ["name", "description"], ["name", "color-scheme"]]) {
   if (!tag(index, attr, name, "content")) problems.push(`index.html: missing ${name}`);
 }
@@ -199,17 +200,20 @@ const releaseTags = new Set([...readme.matchAll(/releases\/download\/(v[\d.]+)\/
 }));
 if (releaseTags.size > 1) problems.push(`README.md: download links mix releases ${[...releaseTags].join(", ")}`);
 
-// JSON-LD SoftwareApplication metadata must stay valid and match README's release version and share card.
-const jsonLdRaw = index.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1];
-if (!jsonLdRaw) {
+// JSON-LD SoftwareApplication and WebSite metadata must stay valid and match README's release version and share card.
+const jsonLdMatches = [...index.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)];
+if (!jsonLdMatches.length) {
   problems.push("index.html: missing JSON-LD structured data");
 } else {
-  let jsonLd = null;
-  try {
-    jsonLd = JSON.parse(jsonLdRaw);
-  } catch (error) {
-    problems.push(`index.html: invalid JSON-LD (${error instanceof Error ? error.message : String(error)})`);
+  const parsedJsonLd = [];
+  for (let i = 0; i < jsonLdMatches.length; i++) {
+    try {
+      parsedJsonLd.push(JSON.parse(jsonLdMatches[i][1]));
+    } catch (error) {
+      problems.push(`index.html: invalid JSON-LD block #${i + 1} (${error instanceof Error ? error.message : String(error)})`);
+    }
   }
+  const jsonLd = parsedJsonLd[0] ?? null;
   if (jsonLd) {
     if (jsonLd.screenshot !== cardUrl) problems.push("index.html: JSON-LD screenshot differs from og:image");
     const readmeTag = [...releaseTags][0];
@@ -231,6 +235,9 @@ if (!jsonLdRaw) {
     if (jsonLd.offers?.availability !== "https://schema.org/InStock") {
       problems.push("index.html: JSON-LD offers.availability must be https://schema.org/InStock");
     }
+    if (jsonLd.offers?.url !== "https://github.com/aryarashid/cloudless/releases/latest") {
+      problems.push("index.html: JSON-LD offers.url must point to GitHub latest release");
+    }
     if (jsonLd.inLanguage !== "en") {
       problems.push('index.html: JSON-LD inLanguage must be "en"');
     }
@@ -249,6 +256,9 @@ if (!jsonLdRaw) {
     if (typeof jsonLd.memoryRequirements !== "string" || !jsonLd.memoryRequirements.includes("4 GB")) {
       problems.push("index.html: JSON-LD memoryRequirements must mention 4 GB");
     }
+    if (typeof jsonLd.storageRequirements !== "string" || !jsonLd.storageRequirements.trim()) {
+      problems.push("index.html: JSON-LD missing storageRequirements");
+    }
     if (jsonLd.installUrl !== "https://github.com/aryarashid/cloudless/releases/latest") {
       problems.push("index.html: JSON-LD installUrl must point to GitHub latest release");
     }
@@ -258,6 +268,10 @@ if (!jsonLdRaw) {
     if (!Array.isArray(jsonLd.featureList) || jsonLd.featureList.length < 4) {
       problems.push("index.html: JSON-LD featureList must list Cloudless's core capabilities");
     }
+  }
+  const websiteLd = parsedJsonLd.find((entry) => entry?.["@type"] === "WebSite");
+  if (!websiteLd || websiteLd["@id"] !== `${siteUrl}#website` || websiteLd.url !== siteUrl || websiteLd.mainEntity?.["@id"] !== `${siteUrl}#software`) {
+    problems.push(`index.html: missing WebSite JSON-LD block linking ${siteUrl}#website to ${siteUrl}#software`);
   }
 }
 
@@ -295,6 +309,14 @@ if (!sunFocusBlock.includes("box-shadow: 0 0 0 2px var(--bg)") || !sunFocusBlock
 }
 if (!siteCss.includes("@media (forced-colors: active)")) {
   problems.push("styles.css: missing @media (forced-colors: active) support for Windows High Contrast mode");
+} else {
+  const forcedCss = siteCss.slice(siteCss.indexOf("@media (forced-colors: active)"));
+  if (!forcedCss.includes(".sky-canvas")) {
+    problems.push("styles.css: @media (forced-colors: active) must hide .sky-canvas so forced CanvasText stays readable");
+  }
+}
+if (!index.includes("<noscript>")) {
+  problems.push("index.html: missing <noscript> fallback note for visitors with JavaScript disabled");
 }
 if (!read("apps/site/404.html").includes("@media (forced-colors: active)")) {
   problems.push("404.html: missing @media (forced-colors: active) support for Windows High Contrast mode");
@@ -348,6 +370,12 @@ if (!/does not sync[\s\S]*?across devices/i.test(readme)) {
 }
 if (!/do not sync across devices/i.test(indexText)) {
   problems.push("apps/site/index.html: missing clear note that data does not sync across devices");
+}
+if (!readme.includes("Learn from finished tasks when idle") || !indexText.includes("Learn from finished tasks when idle")) {
+  problems.push("README.md / index.html: missing post-v2.6.1 idle learning toggle documentation");
+}
+if (!readme.includes("Alt+Enter") || !indexText.includes("Alt+Enter")) {
+  problems.push("README.md / index.html: missing post-v2.6.1 mid-turn steer / Alt+Enter follow-up queue documentation");
 }
 
 // The oldest macOS, Android, and iOS versions the builds accept must match what the README and the site tell people.
