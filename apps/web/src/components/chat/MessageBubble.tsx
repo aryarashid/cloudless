@@ -308,17 +308,30 @@ function UserMessage({
 }) {
   const [editing, setEditing] = useState(false);
   const files = message.attachments ?? [];
-  // A reply that starts while the editor is open closes it: the conversation has moved on.
-  const open = editing && Boolean(onEdit);
+  const editButton = useRef<HTMLButtonElement>(null);
+  // Set when Cancel or Escape closes the editor, so focus goes back to the button that opened it.
+  const refocusEdit = useRef(false);
+  // A reply that starts while the editor is open closes it: the conversation has moved on. It stays
+  // closed, so it cannot come back when the reply ends and take the focus from the message box.
+  if (editing && !onEdit) setEditing(false);
+
+  useLayoutEffect(() => {
+    if (editing || !refocusEdit.current) return;
+    refocusEdit.current = false;
+    editButton.current?.focus({ preventScroll: true });
+  }, [editing]);
 
   return (
     <div className="group/message flex flex-col items-end">
       {files.length > 0 && <AttachmentPills files={files} />}
-      {open ? (
+      {editing ? (
         <MessageEditor
           canBeEmpty={files.length > 0}
           initial={message.content}
-          onCancel={() => setEditing(false)}
+          onCancel={() => {
+            refocusEdit.current = true;
+            setEditing(false);
+          }}
           onSave={(text) => {
             setEditing(false);
             onEdit?.(message, text);
@@ -336,6 +349,7 @@ function UserMessage({
               <IconButton
                 label="Edit message"
                 onClick={() => setEditing(true)}
+                ref={editButton}
                 size="icon-xs"
                 variant="ghost-muted"
               >
