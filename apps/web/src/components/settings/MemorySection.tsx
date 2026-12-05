@@ -1,6 +1,6 @@
 import type { AppSettings, MemoryCategory, MemoryEntry, MemorySnapshot } from "@cloudless/shared";
 import { PencilIcon, PlusIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 
 import { Button } from "~/components/ui/button";
 import { IconButton } from "~/components/ui/icon-button";
@@ -15,6 +15,41 @@ import { cn, errorMessage } from "~/lib/utils";
 import { Card } from "./pieces";
 
 const DRAFT_MAX_HEIGHT = 160;
+const ADD_BUTTON = "add";
+const DRAFT_FIELD = "draft";
+const entryFocusKey = (id: string) => `entry:${id}`;
+
+/** The neighbour entry to focus after removing one, falling back to any remaining entry or Add. */
+function focusAfterMemoryRemove(
+  shown: readonly MemoryEntry[],
+  all: readonly MemoryEntry[],
+  entryId: string,
+): string {
+  const index = shown.findIndex((entry) => entry.id === entryId);
+  const neighbour = index !== -1 ? (shown[index + 1] ?? shown[index - 1]) : undefined;
+  if (neighbour) return entryFocusKey(neighbour.id);
+  const remaining = all.find((entry) => entry.id !== entryId);
+  return remaining ? entryFocusKey(remaining.id) : ADD_BUTTON;
+}
+
+/**
+ * True when focus is still on the disappearing control (or fell to the page or dialog),
+ * false when the person explicitly moved focus elsewhere while an async request ran.
+ */
+function needsMemoryFocusRecovery(origin: Element | null, container: Element | null): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return true;
+  if (active === origin) return true;
+  if (container?.contains(active)) return true;
+  if (
+    active.getAttribute("role") === "dialog" ||
+    active.getAttribute("data-slot") === "dialog-popup" ||
+    active.hasAttribute("data-base-ui-focus-guard")
+  ) {
+    return true;
+  }
+  return false;
+}
 
 /** A small box for writing one memory. Return saves, Escape puts it away. */
 function MemoryDraft({
@@ -62,7 +97,7 @@ function MemoryDraft({
   }, [value]);
 
   return (
-    <div className="px-3.5 py-2.5">
+    <div className="px-3.5 py-2.5" data-memory-editor="">
       <textarea
         aria-invalid={over || undefined}
         aria-label={label}
@@ -140,6 +175,31 @@ function MemoryList({
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState<MemoryFilter>("all");
+  const section = useRef<HTMLElement>(null);
+  /**
+   * The control to focus after the next render. Closing the inline editor or removing an entry
+   * unmounts the focused control, which would otherwise drop keyboard focus to the dialog or page.
+   */
+  const refocus = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    const key = refocus.current;
+    if (!key) return;
+    refocus.current = null;
+    if (key === DRAFT_FIELD) {
+      const draftField = section.current?.querySelector<HTMLTextAreaElement>("[data-memory-editor] textarea");
+      if (draftField && !draftField.disabled) {
+        draftField.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const targets = [...(section.current?.querySelectorAll<HTMLElement>("[data-memory-focus]") ?? [])].filter(
+      (target) => !target.hasAttribute("disabled"),
+    );
+    const find = (wanted: string) => targets.find((target) => target.dataset.memoryFocus === wanted);
+    (find(key) ?? find(ADD_BUTTON) ?? targets[0])?.focus();
+  });
+
   // The filter is offered only while there is something learned to review. Once the last learned
   // entry is removed the list shows everything again, so the view is never left empty.
   const learnedCount = entries.reduce((count, entry) => count + (entry.source === "learned" ? 1 : 0), 0);
@@ -157,66 +217,102 @@ function MemoryList({
           (entry) => entry.source === "learned" || (editing?.kind === "entry" && editing.id === entry.id),
         );
 
-  const close = () => {
+  const close = (focusKey?: string, restoreFocus = true) => {
+    if (restoreFocus && focusKey) refocus.current = focusKey;
     setEditing(null);
     setDraft("");
   };
 
-  const run = async (change: () => Promise<void>, failure: string): Promise<"ok" | "conflict" | "error"> => {
+  const run = async (
+    change: () => Promise<void>,
+    failure: string,
+    after?: (result: "ok" | "conflict" | "error") => string | null,
+  ): Promise<"ok" | "conflict" | "error"> => {
     setBusy(true);
+    let outcome: "ok" | "conflict" | "error" = "error";
     try {
       await change();
       await onChanged();
+      outcome = "ok";
       return "ok";
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         await onChanged().catch(() => {});
         showError(errorMessage(error, failure));
+        outcome = "conflict";
         return "conflict";
       }
       showError(errorMessage(error, failure));
+      outcome = "error";
       return "error";
     } finally {
+      const nextFocus = after?.(outcome);
+      if (nextFocus) refocus.current = nextFocus;
       setBusy(false);
     }
   };
 
   const save = async (text: string) => {
+    const origin = document.activeElement;
+    const editor = origin?.closest("[data-memory-editor]") ?? null;
     if (editing?.kind === "entry") {
+      const targetId = editing.id;
       // Always send the revision pinned when editing started, never the refreshed entry's timestamp.
       const result = await run(
-        () => api.updateMemory(editing.id, text, editing.baseUpdatedAt),
+        () => api.updateMemory(targetId, text, editing.baseUpdatedAt),
         "That couldn't be saved. Try again.",
+        (outcome) => (outcome === "error" && needsMemoryFocusRecovery(origin, editor) ? DRAFT_FIELD : null),
       );
-      if (result === "ok") close();
+      if (result === "ok") close(entryFocusKey(targetId), needsMemoryFocusRecovery(origin, editor));
       else if (result === "conflict") setEditing((current) => (current?.kind === "entry" ? { ...current, conflict: true } : current));
       return;
     }
-    const result = await run(() => api.addMemory(category, text), "That couldn't be saved. Try again.");
-    if (result === "ok") close();
+    const result = await run(
+      () => api.addMemory(category, text),
+      "That couldn't be saved. Try again.",
+      (outcome) => (outcome === "error" && needsMemoryFocusRecovery(origin, editor) ? DRAFT_FIELD : null),
+    );
+    if (result === "ok") close(ADD_BUTTON, needsMemoryFocusRecovery(origin, editor));
   };
 
   const overwriteWithMine = async () => {
     if (editing?.kind !== "entry" || !edited) return;
     const text = draft.trim();
     if (!text || meter.over) return;
+    const origin = document.activeElement;
+    const editor = origin?.closest("[data-memory-editor]") ?? null;
+    const targetId = edited.id;
     const result = await run(
-      () => api.updateMemory(edited.id, text, edited.updatedAt),
+      () => api.updateMemory(targetId, text, edited.updatedAt),
       "That couldn't be saved. Try again.",
+      (outcome) => (outcome === "error" && needsMemoryFocusRecovery(origin, editor) ? DRAFT_FIELD : null),
     );
-    if (result === "ok") close();
+    if (result === "ok") close(entryFocusKey(targetId), needsMemoryFocusRecovery(origin, editor));
     else if (result === "conflict") setEditing((current) => (current?.kind === "entry" ? { ...current, conflict: true } : current));
   };
 
   const saveConflictAsNew = async () => {
     const text = draft.trim();
     if (!text || meter.over) return;
+    const origin = document.activeElement;
+    const container = origin?.closest("[data-memory-conflict]") ?? null;
     const result = await run(() => api.addMemory(category, text), "That couldn't be saved. Try again.");
-    if (result === "ok") close();
+    if (result === "ok") close(ADD_BUTTON, needsMemoryFocusRecovery(origin, container));
   };
 
-  const remove = async (entry: MemoryEntry) => {
-    const result = await run(() => api.deleteMemory(entry.id, entry.updatedAt), "That couldn't be removed. Try again.");
+  const remove = async (entry: MemoryEntry, event: MouseEvent<HTMLButtonElement>) => {
+    const button = event.currentTarget;
+    const row = button.closest("[data-memory-row]");
+    const hadFocus = Boolean(row?.contains(document.activeElement));
+    const nextFocus = focusAfterMemoryRemove(shown, entries, entry.id);
+    const result = await run(
+      () => api.deleteMemory(entry.id, entry.updatedAt),
+      "That couldn't be removed. Try again.",
+      (outcome) => {
+        if (!hadFocus || !needsMemoryFocusRecovery(button, row)) return null;
+        return outcome === "ok" ? nextFocus : entryFocusKey(entry.id);
+      },
+    );
     if (result !== "ok") return;
     showToast("Removed from memory", {
       action: {
@@ -231,7 +327,7 @@ function MemoryList({
   };
 
   return (
-    <section>
+    <section ref={section}>
       <div className="mb-2 flex items-baseline justify-between gap-3">
         <div className="min-w-0">
           <h3 className="font-semibold text-foreground text-sm">{title}</h3>
@@ -264,7 +360,7 @@ function MemoryList({
       <Card className="divide-y">
         {shown.map((entry) =>
           editing?.kind === "entry" && editing.id === entry.id ? (
-            <div key={entry.id}>
+            <div data-memory-editor="" key={entry.id}>
               {hasConflict && (
                 <div className="mx-3.5 mt-2.5 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-xs">
                   <p className="font-medium text-warning-foreground">Changed elsewhere since you started editing.</p>
@@ -306,14 +402,14 @@ function MemoryList({
                 initial={editing.baseContent}
                 key={`${entry.id}:${editing.baseUpdatedAt}`}
                 label={`Edit: ${editing.baseContent}`}
-                onCancel={close}
+                onCancel={() => close(entryFocusKey(entry.id))}
                 onChange={setDraft}
                 onSave={(text) => void save(text)}
                 over={meter.over}
               />
             </div>
           ) : (
-            <div className="group/entry flex items-start gap-2 py-2 ps-3.5 pe-2" key={entry.id}>
+            <div className="group/entry flex items-start gap-2 py-2 ps-3.5 pe-2" data-memory-row={entry.id} key={entry.id}>
               <div className="min-w-0 flex-1 py-0.5">
                 <p className="select-text whitespace-pre-wrap text-foreground text-sm leading-relaxed [overflow-wrap:anywhere]">
                   {entry.content}
@@ -324,8 +420,9 @@ function MemoryList({
                   </span>
                 )}
               </div>
-              <div className="flex shrink-0 items-center opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/entry:opacity-100">
+              <div className="flex shrink-0 items-center opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/entry:opacity-100 pointer-coarse:opacity-100">
                 <IconButton
+                  data-memory-focus={entryFocusKey(entry.id)}
                   disabled={busy}
                   label="Edit"
                   onClick={() => {
@@ -346,7 +443,7 @@ function MemoryList({
                 <IconButton
                   disabled={busy}
                   label="Remove"
-                  onClick={() => void remove(entry)}
+                  onClick={(event) => void remove(entry, event)}
                   size="icon-xs"
                   variant="ghost-destructive"
                 >
@@ -357,7 +454,7 @@ function MemoryList({
           ),
         )}
         {editing?.kind === "entry" && !edited && (
-          <div className="px-3.5 py-2.5 text-xs">
+          <div className="px-3.5 py-2.5 text-xs" data-memory-conflict="">
             <div className="rounded-lg border border-warning/30 bg-warning/8 px-3 py-2">
               <p className="font-medium text-warning-foreground">This memory was removed elsewhere.</p>
               <p className="mt-1 whitespace-pre-wrap text-muted-foreground [overflow-wrap:anywhere]">
@@ -367,7 +464,7 @@ function MemoryList({
                 <Button disabled={busy || !draft.trim() || meter.over} onClick={() => void saveConflictAsNew()} size="xs" variant="secondary">
                   Save as new
                 </Button>
-                <Button disabled={busy} onClick={close} size="xs" variant="ghost">
+                <Button disabled={busy} onClick={() => close(ADD_BUTTON)} size="xs" variant="ghost">
                   Discard
                 </Button>
               </div>
@@ -378,7 +475,7 @@ function MemoryList({
           <MemoryDraft
             busy={busy}
             label={`Add to ${title}`}
-            onCancel={close}
+            onCancel={() => close(ADD_BUTTON)}
             onChange={setDraft}
             onSave={(text) => void save(text)}
             over={meter.over}
@@ -387,6 +484,7 @@ function MemoryList({
         ) : (
           <button
             className="flex h-9 w-full items-center gap-2 px-3.5 text-left text-muted-foreground text-sm outline-none transition-colors duration-150 hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60"
+            data-memory-focus={ADD_BUTTON}
             disabled={busy || meter.used >= meter.limit}
             onClick={() => {
               // What is added by hand is not a learned entry, so it would not appear under Learned.

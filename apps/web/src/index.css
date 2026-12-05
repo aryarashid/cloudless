@@ -1022,3 +1022,86 @@ body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
   .wordmark-rise .wordmark-letters, .sky-wash, .sun-glow { opacity: 1; }
   .sunrise-mark .sunrise-halo { opacity: 0; }
 }
+
+/* Windows High Contrast strips fills and box-shadows; restore focus rings, switches and active states. */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px !important;
+  }
+
+  [role="tab"]:focus-visible,
+  [data-slot="segmented"] [role="radio"]:focus-visible {
+    outline-offset: -2px !important;
+  }
+
+  [data-slot="switch"] {
+    forced-color-adjust: none;
+    border: 1px solid ButtonText;
+    background: Canvas;
+  }
+
+  [data-slot="switch"][data-checked] {
+    border-color: Highlight;
+    background: Highlight;
+  }
+
+  [data-slot="switch"][data-disabled] {
+    border-color: GrayText;
+    background: Canvas;
+  }
+
+  [data-slot="switch-thumb"] {
+    forced-color-adjust: none;
+    border: 1px solid ButtonText;
+    background: ButtonText;
+  }
+
+  [data-slot="switch"][data-checked] [data-slot="switch-thumb"] {
+    border-color: HighlightText;
+    background: HighlightText;
+  }
+
+  [data-slot="switch"][data-disabled] [data-slot="switch-thumb"] {
+    border-color: GrayText;
+    background: GrayText;
+  }
+
+  [data-slot="segmented"] {
+    border: 1px solid ButtonBorder;
+  }
+
+  [data-slot="segmented"] [role="radio"][aria-checked="true"],
+  [role="tab"][aria-selected="true"],
+  button[aria-pressed="true"],
+  [role="listbox"] [role="option"][aria-selected="true"] {
+    forced-color-adjust: none;
+    border: 1px solid Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  [data-slot="segmented"] [role="radio"][aria-checked="true"] :is(span, svg),
+  [role="tab"][aria-selected="true"] :is(span, svg),
+  button[aria-pressed="true"] :is(span, svg),
+  [role="listbox"] [role="option"][aria-selected="true"] :is(span, svg, kbd) {
+    color: HighlightText;
+  }
+
+  /* Contrasting inner focus ring on Highlight-filled controls so focus is never Highlight-on-Highlight. */
+  [data-slot="segmented"] [role="radio"][aria-checked="true"]:focus-visible,
+  [role="tab"][aria-selected="true"]:focus-visible,
+  button[aria-pressed="true"]:focus-visible {
+    outline: 2px solid HighlightText !important;
+    outline-offset: -3px !important;
+  }
+
+  [role="radiogroup"]:not([data-slot="segmented"]) [role="radio"][aria-checked="true"] {
+    border: 2px solid Highlight;
+  }
+
+  [role="radiogroup"]:not([data-slot="segmented"]) [role="radio"]:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: -4px !important;
+  }
+}

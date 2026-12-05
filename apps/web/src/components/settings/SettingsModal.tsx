@@ -42,7 +42,7 @@ import {
   WorkflowIcon,
   ZapIcon,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 
 import { RoleGlyph } from "~/components/brand/CloudlessMark";
 import {
@@ -100,6 +100,7 @@ import {
   usedBytes,
 } from "~/lib/storage";
 import { showError, showToast, type ToastOptions } from "~/lib/toast";
+import { radioKeyTarget } from "~/lib/radioKeys";
 import { updateStatusLine } from "~/lib/updates";
 import { cn, copyText, desktopBridge, errorMessage, isDesktop } from "~/lib/utils";
 
@@ -287,9 +288,36 @@ function PictureModels({
   const fitting = imageModels.filter((model) => model.fitsThisComputer !== false);
   const automatic = imageModels.find((model) => model.recommended);
   const selected = fitting.some((model) => model.definition.id === chosenId) ? chosenId : null;
+  const optionIds: readonly (string | null)[] = [null, ...fitting.map((model) => model.definition.id)];
+  const checkedIndex = optionIds.indexOf(selected);
+  const focusableIndex = checkedIndex < 0 ? 0 : checkedIndex;
   const [saving, setSaving] = useState<string | null>(null);
+  const groupRef = useRef<HTMLUListElement>(null);
+  const pendingFocus = useRef(false);
+
+  useLayoutEffect(() => {
+    if (saving !== null || !pendingFocus.current) return;
+    pendingFocus.current = false;
+    const active = document.activeElement;
+    if (
+      active &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      !groupRef.current?.contains(active) &&
+      active.getAttribute("role") !== "dialog" &&
+      active.getAttribute("data-slot") !== "dialog-popup" &&
+      !active.hasAttribute("data-base-ui-focus-guard")
+    ) {
+      return;
+    }
+    groupRef.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[focusableIndex]?.focus();
+  }, [saving, focusableIndex]);
+
   const choose = async (modelId: string | null) => {
     if (!onChoose || modelId === selected) return;
+    if (groupRef.current?.contains(document.activeElement)) {
+      pendingFocus.current = true;
+    }
     setSaving(modelId ?? "auto");
     try {
       await onChoose(modelId);
@@ -297,18 +325,40 @@ function PictureModels({
       setSaving(null);
     }
   };
+
+  const onRadioKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || !onChoose || saving !== null) return;
+    const next = radioKeyTarget(event.key, index, optionIds.length);
+    if (next === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    groupRef.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+    const targetId = optionIds[next] ?? null;
+    if (targetId !== selected) void choose(targetId);
+  };
+
   // The details line holds a link, so it sits beside the button, not inside it.
-  const option = (key: string, active: boolean, onClick: () => void, children: ReactNode, icon: ReactNode, details?: ReactNode) => (
-    <li key={key}>
+  const option = (
+    key: string,
+    index: number,
+    active: boolean,
+    onClick: () => void,
+    children: ReactNode,
+    icon: ReactNode,
+    details?: ReactNode,
+  ) => (
+    <li key={key} role="none">
       <button
         aria-checked={active}
         className={cn(
-          "flex w-full items-center gap-3 px-3.5 py-3 text-left outline-none transition-colors duration-150 focus-visible:bg-foreground/5 narrow:gap-2.5",
+          "flex w-full items-center gap-3 px-3.5 py-3 text-left outline-none transition-colors duration-150 focus-visible:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset narrow:gap-2.5",
           onChoose ? "hover:bg-foreground/3" : "cursor-default",
         )}
         disabled={!onChoose || saving !== null}
         onClick={onClick}
+        onKeyDown={(event) => onRadioKeyDown(event, index)}
         role="radio"
+        tabIndex={index === focusableIndex ? 0 : -1}
         type="button"
       >
         {icon}
@@ -339,9 +389,10 @@ function PictureModels({
         title="Pictures"
       />
       <Card>
-        <ul aria-label="Picture model" className="divide-y" role="radiogroup">
+        <ul aria-label="Picture model" className="divide-y" ref={groupRef} role="radiogroup">
           {option(
             "auto",
+            0,
             selected === null,
             () => void choose(null),
             <>
@@ -354,9 +405,10 @@ function PictureModels({
             </>,
             glyph(automatic?.status === "installed"),
           )}
-          {fitting.map((model) =>
+          {fitting.map((model, idx) =>
             option(
               model.definition.id,
+              idx + 1,
               selected === model.definition.id,
               () => void choose(model.definition.id),
               <>
@@ -1286,12 +1338,26 @@ export function AppearanceTab({
   settings: AppSettings;
   onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
 }) {
+  const checkedIndex = THEMES.findIndex((theme) => theme.id === settings.theme);
+  const focusableIndex = checkedIndex < 0 ? 0 : checkedIndex;
+
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const next = radioKeyTarget(event.key, index, THEMES.length);
+    const target = next === null ? undefined : THEMES[next];
+    if (next === null || !target) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+    if (target.id !== settings.theme) void onUpdate({ theme: target.id });
+  };
+
   return (
     <div className="space-y-7">
       <section>
         <SectionHeading title="Theme" />
         <div aria-label="Theme" className="grid grid-cols-3 gap-2.5" role="radiogroup">
-          {THEMES.map((theme) => {
+          {THEMES.map((theme, index) => {
             const active = settings.theme === theme.id;
             return (
               <button
@@ -1302,7 +1368,9 @@ export function AppearanceTab({
                 )}
                 key={theme.id}
                 onClick={() => void onUpdate({ theme: theme.id })}
+                onKeyDown={(event) => onKeyDown(event, index)}
                 role="radio"
+                tabIndex={index === focusableIndex ? 0 : -1}
                 type="button"
               >
                 <ThemePreview theme={theme.id} />
@@ -1911,7 +1979,7 @@ export function SettingsModal({
           value={tab}
         >
           <div className="flex w-48 shrink-0 flex-col border-r bg-sidebar px-2.5 py-4 narrow:w-full narrow:border-r-0 narrow:border-b narrow:px-3 narrow:pt-3 narrow:pb-2.5">
-            <DialogTitle className="px-2.5 pb-3 font-semibold text-[0.9375rem] text-foreground leading-none tracking-[-0.02em] narrow:px-1 narrow:pb-2.5">
+            <DialogTitle className="px-2.5 pb-3 font-semibold text-[0.9375rem] text-foreground leading-none tracking-[-0.02em] narrow:px-1 narrow:pe-9 narrow:pb-2.5">
               Settings
             </DialogTitle>
             <DialogDescription className="sr-only">
