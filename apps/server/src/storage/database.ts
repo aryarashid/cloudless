@@ -1413,8 +1413,15 @@ export class CloudlessDatabase {
       aborted: input.aborted ?? false,
     };
     const now = Date.now();
+    // A chat is ordered by time. When the computer's clock moves back, a new message would sort
+    // above the older ones, and editing it would delete them. It is never older than the chat's newest.
+    const notBefore = (newest: number | null | undefined) => {
+      if (input.createdAt === undefined && typeof newest === "number" && newest > message.createdAt) message.createdAt = newest;
+    };
     if (this.sqlite) {
       this.transaction(() => {
+        notBefore((this.sqlite!.prepare("SELECT max(createdAt) AS newest FROM messages WHERE conversationId = ?")
+          .get(message.conversationId) as { newest: number | null } | undefined)?.newest);
         this.sqlite!.prepare(`INSERT INTO messages
           (id, conversationId, role, content, reasoning, reasoningDurationMs, modelId, createdAt, tokensPerSecond, aborted, attachments, images,
             clarifications, client_message_id)
@@ -1432,6 +1439,7 @@ export class CloudlessDatabase {
         throw new Error("Conversation not found.");
       }
       if (this.state.messages.some((item) => item.id === message.id)) throw new Error("Message ID already exists.");
+      for (const item of this.state.messages) if (item.conversationId === message.conversationId) notBefore(item.createdAt);
       this.writeJson({
         ...this.state,
         conversations: this.state.conversations.map((item) =>
