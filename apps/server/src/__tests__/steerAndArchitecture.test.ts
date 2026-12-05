@@ -865,4 +865,52 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     expect(done?.message.content).toContain("function startGame()");
     expect(done?.message.content).not.toContain("function beginGame()");
   });
+
+  it("allows X-Cloudless-Detached in CORS preflight and refreshes tool surface when steering requests local files", async () => {
+    let round1Started!: () => void;
+    const waitRound1 = new Promise<void>((resolve) => { round1Started = resolve; });
+    const seenToolNames: string[][] = [];
+
+    await start(async (opts, onChunk, index) => {
+      seenToolNames.push((opts.tools ?? []).map((t) => t.function.name));
+      if (index === 0) {
+        onChunk({ type: "content", delta: "Starting plain chat..." });
+        round1Started();
+        await new Promise<void>((_resolve, reject) => {
+          if (opts.signal?.aborted) reject(new DOMException("Aborted", "AbortError"));
+          else opts.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+        return okResult("", { aborted: true });
+      }
+      onChunk({ type: "content", delta: "Ready with local file tools." });
+      return okResult("Ready with local file tools.");
+    });
+
+    // 1. CORS preflight for local dev origin allows X-Cloudless-Detached.
+    const preflight = await fetch(`${base}/api/conversations/test/messages`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "http://127.0.0.1:5173",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type, x-cloudless-detached",
+      },
+    });
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-headers")).toContain("X-Cloudless-Detached");
+
+    // 2. Steering a plain chat to read a local file unlocks local_read_file on the next round.
+    const chat = db.createConversation(modelId);
+    const streamPromise = req(
+      `/api/conversations/${chat.id}/messages`,
+      "POST",
+      { content: "Explain why the sky is blue" },
+      { "X-Cloudless-Detached": "1" },
+    );
+    await waitRound1;
+    const steerRes = await req(`/api/conversations/${chat.id}/steer`, "POST", { content: "Read /tmp/notes.txt instead" });
+    expect(steerRes.status).toBe(200);
+    await readSseEvents(await streamPromise);
+    expect(seenToolNames[0]).not.toContain("local_read_file");
+    expect(seenToolNames[1]).toContain("local_read_file");
+  });
 });

@@ -710,7 +710,7 @@ function applyCors(req: IncomingMessage, res: ServerResponse, allowDevOrigins: b
   }
   res.setHeader("Access-Control-Allow-Origin", origin);
   res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, POST, PATCH, DELETE, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cloudless-Token");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cloudless-Token, X-Cloudless-Detached");
   res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
 }
 
@@ -2253,7 +2253,7 @@ export function createApiServer({
         // never drops back to chat, so the tool list (the start of the cached prompt) rarely changes.
         // A project becomes make while its folder is unlinked, and project again when relinked.
         const previousSurface = promptState?.surfaceState ?? null;
-        const surfaceState = decideSurfaceState({
+        let surfaceState = decideSurfaceState({
           previous: previousSurface,
           hasWorkspace: Boolean(linkedWorkspace),
           intent: routed.intent,
@@ -2263,7 +2263,7 @@ export function createApiServer({
         });
         if (!sameSurface(previousSurface, surfaceState)) db.setPromptSnapshots(id, { surfaceState });
         const allowedToolNames = toolNamesForSurface(caps, surfaceState);
-        const baseTools = [...buildToolDefinitions(caps, surfaceState), ...buildOrchestratorToolDefinitions(allowedToolNames)];
+        let baseTools = [...buildToolDefinitions(caps, surfaceState), ...buildOrchestratorToolDefinitions(allowedToolNames)];
         /** The turn's tools. A connection that is turned on adds its tools to the end, within its budget. */
         let tools = baseTools;
         // The project brief is built once per conversation and folder, then frozen like memory, so
@@ -2779,7 +2779,39 @@ export function createApiServer({
           if (storedAttachments?.length) {
             db.markConversationTaint(id, { untrustedContext: true });
           }
-          if (ticket.content.trim()) steersApplied.push(ticket.content.trim());
+          if (ticket.content.trim()) {
+            steersApplied.push(ticket.content.trim());
+            // Refresh the tool surface if the new steering guidance asks for capabilities not yet active
+            // (for example, steering a plain chat to read a local file or open the preview browser).
+            const nextSurface = decideSurfaceState({
+              previous: surfaceState,
+              hasWorkspace: Boolean(linkedWorkspace),
+              intent: routed.intent,
+              content: ticket.content,
+              previousAssistantHadCode: previousAssistantHadCode || hasClosedFencedBlock(partialContent),
+            });
+            if (!sameSurface(surfaceState, nextSurface)) {
+              surfaceState = nextSurface;
+              db.setPromptSnapshots(id, { surfaceState });
+              for (const name of toolNamesForSurface(caps, surfaceState)) allowedToolNames.add(name);
+              baseTools = [...buildToolDefinitions(caps, surfaceState), ...buildOrchestratorToolDefinitions(allowedToolNames)];
+              tools = connectionTurn ? [...baseTools, ...connectionTurn.toolDefinitions()] : baseTools;
+              baseToolReserve = baseTools.length > 0 ? estimateTokens(JSON.stringify(baseTools)) + 256 : 0;
+              toolReserve = tools.length > 0 ? estimateTokens(JSON.stringify(tools)) + 256 : 0;
+              orchestrator.surface = surfaceState;
+              if (surfaceState.surface === "chat" && surfaceState.groups.includes("computer")) {
+                roundBudget = Math.max(roundBudget, 20);
+              }
+              const updatedGuidance = buildCapabilityGuidance(caps, surfaceState);
+              if (rawLoopMessages[0]?.role === "system" && typeof rawLoopMessages[0].content === "string") {
+                const updatedSystem = rawLoopMessages[0].content.includes(promptParts.capabilityGuidance)
+                  ? rawLoopMessages[0].content.replace(promptParts.capabilityGuidance, updatedGuidance)
+                  : `${rawLoopMessages[0].content}\n\n${updatedGuidance}`;
+                rawLoopMessages = [{ ...rawLoopMessages[0], content: updatedSystem }, ...rawLoopMessages.slice(1)];
+              }
+              promptParts.capabilityGuidance = updatedGuidance;
+            }
+          }
           send({ type: "steer_applied", steerId: ticket.id, message: withoutImageData(savedSteer), mode: steerMode });
           // Ensure valid role alternation if the last loop message was already a user message (e.g. round-0 redirect).
           const lastLoop = rawLoopMessages.at(-1);
