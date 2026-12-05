@@ -49,8 +49,37 @@ for (const page of ["apps/site/index.html", "apps/site/404.html"]) {
   for (const [, anchor] of html.matchAll(/\shref="#([^"]+)"/g)) {
     if (!ids.has(anchor)) problems.push(`${page}: links to #${anchor}, which no element has as its id`);
   }
-  for (const icon of ["icon", "apple-touch-icon"]) {
+  for (const icon of ["icon", "apple-touch-icon", "manifest"]) {
     if (!tag(html, "rel", icon, "href")) problems.push(`${page}: has no <link rel="${icon}">`);
+  }
+}
+
+// robots.txt and site.webmanifest must exist, stay valid, and point at real site files.
+const robotsPath = path.join(site, "robots.txt");
+if (!existsSync(robotsPath)) {
+  problems.push("apps/site/robots.txt is missing");
+} else {
+  const robots = read("apps/site/robots.txt");
+  if (!robots.includes(`Sitemap: ${siteUrl}sitemap.xml`)) {
+    problems.push(`robots.txt: missing Sitemap: ${siteUrl}sitemap.xml`);
+  }
+}
+const manifestPath = path.join(site, "site.webmanifest");
+if (!existsSync(manifestPath)) {
+  problems.push("apps/site/site.webmanifest is missing");
+} else {
+  try {
+    const manifest = JSON.parse(read("apps/site/site.webmanifest"));
+    if (!manifest.name || !Array.isArray(manifest.icons) || !manifest.icons.length) {
+      problems.push("site.webmanifest: missing name or icons");
+    } else {
+      for (const icon of manifest.icons) {
+        const iconFile = sitePath(icon.src, site);
+        if (!iconFile || !existsSync(iconFile)) problems.push(`site.webmanifest: icon ${icon.src} is missing`);
+      }
+    }
+  } catch (error) {
+    problems.push(`site.webmanifest: invalid JSON (${error instanceof Error ? error.message : String(error)})`);
   }
 }
 
@@ -118,7 +147,26 @@ if (!jsonLdRaw) {
     if (typeof jsonLd.softwareRequirements !== "string" || !jsonLd.softwareRequirements.trim()) {
       problems.push("index.html: JSON-LD missing softwareRequirements");
     }
+    if ("aggregateRating" in jsonLd || "review" in jsonLd) {
+      problems.push("index.html: JSON-LD must not include unverified aggregateRating or review fields");
+    }
+    if (jsonLd.isAccessibleForFree !== true || Number(jsonLd.offers?.price) !== 0) {
+      problems.push("index.html: JSON-LD must honestly declare Cloudless as free (isAccessibleForFree: true, offers.price: 0)");
+    }
   }
+}
+
+// Landmarks, skip link, and reduced-motion scroll guardrails on the home page.
+if (!/<a[^>]*class="skip"[^>]*href="#main"/.test(index) || !/<main[^>]*id="main"[^>]*tabindex="-1"/.test(index)) {
+  problems.push("index.html: skip link must target <main id=\"main\" tabindex=\"-1\">");
+}
+const navLabels = [...index.matchAll(/<nav\b[^>]*aria-label="([^"]+)"/g)].map((match) => match[1]);
+if (navLabels.length !== new Set(navLabels).size) {
+  problems.push(`index.html: duplicate <nav aria-label> values (${navLabels.join(", ")})`);
+}
+const siteCss = read("apps/site/styles.css");
+if (/@supports\s*\(animation-timeline:\s*scroll\(\)\)\s*\{\s*\.progress-sun\b/.test(siteCss)) {
+  problems.push("styles.css: .progress-sun scroll animation must be gated on prefers-reduced-motion: no-preference");
 }
 
 // Keep user-facing docs and site copy free of em dashes.
@@ -133,6 +181,12 @@ if (!readme.includes("Settings > This computer > Advanced")) {
 }
 if (!indexText.includes("Settings > This computer > Advanced")) {
   problems.push("apps/site/index.html: missing Settings > This computer > Advanced path for Advanced settings");
+}
+if (!readme.includes("local files read on this computer")) {
+  problems.push("README.md: missing local files read approval note matching api.ts taint rules");
+}
+if (!indexText.includes("local files read on this computer")) {
+  problems.push("apps/site/index.html: missing local files read approval note matching api.ts taint rules");
 }
 
 // The oldest macOS and Android versions the builds accept must match what the README and the site tell people.

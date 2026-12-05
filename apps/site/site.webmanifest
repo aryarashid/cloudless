@@ -1,0 +1,22 @@
+{
+  "name": "Cloudless",
+  "short_name": "Cloudless",
+  "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "browser",
+  "background_color": "#FFFFFF",
+  "theme_color": "#111113",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

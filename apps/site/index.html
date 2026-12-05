@@ -47,6 +47,7 @@
   </script>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <link rel="manifest" href="./site.webmanifest">
   <link rel="preload" href="./fonts/jost-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
   <script>
@@ -150,8 +151,8 @@
 
   <header class="masthead">
     <div class="wrap masthead-inner">
-      <a class="brand" href="#top">
-        <svg class="wordmark" role="img" aria-label="Cloudless" width="101" height="19"><use href="#i-wordmark"/></svg>
+      <a class="brand" href="#top" aria-label="Cloudless">
+        <svg class="wordmark" aria-hidden="true" focusable="false" width="101" height="19"><use href="#i-wordmark"/></svg>
       </a>
       <nav class="nav" aria-label="Main">
         <a href="#interface">App</a>
@@ -173,7 +174,7 @@
           <summary class="menu-button" aria-label="Menu">
             <svg class="icon" width="22" height="22" aria-hidden="true"><use href="#i-menu"/></svg>
           </summary>
-          <nav class="menu-panel" aria-label="Main">
+          <nav class="menu-panel" aria-label="Mobile menu">
             <a href="#interface">App</a>
             <a href="#models">Models</a>
             <a href="#privacy">Privacy</a>
@@ -188,7 +189,7 @@
     <span class="progress" aria-hidden="true"><span class="progress-sun"></span></span>
   </header>
 
-  <main id="main">
+  <main id="main" tabindex="-1">
     <section class="hero" aria-labelledby="hero-title">
       <!-- The sky stays put while the page below the horizon scrolls up over it. Without scripts or WebGL it is
            the still: a CSS gradient and this SVG sun. sky.js draws the live sky on the canvas over it. -->
@@ -627,7 +628,7 @@
           <p>When it saves something, the chat says so, with Undo beside it.</p>
           <ul class="facts">
             <li><span class="nowrap">Settings &gt; Memory</span> shows both lists. Turn off Remember between chats to stop it.</li>
-            <li>In a chat with a linked folder, an attachment, past-chat results, or web content, saving a memory asks first.</li>
+            <li>In a chat with a linked folder, local files read on this computer, an attachment, past-chat results, or web content, saving a memory asks first.</li>
           </ul>
         </div>
       </div>
@@ -645,7 +646,7 @@
         </div>
         <div class="pair">
           <p>Cloudless uses a local inference runtime and downloads <span class="nowrap">open-weight</span> models directly from pinned Hugging Face commits, verifying every newly downloaded GGUF and image weight against its <span class="nowrap">SHA-256</span> digest before it loads. Chats, memory, models, and pictures stay in one folder, <code>.cloudless</code> in your home folder. Uninstalling the app leaves that folder in place, so delete it too to remove everything. On Android, uninstalling the app removes its chats and models.</p>
-          <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in <span class="nowrap">Settings &gt; This computer</span> &gt; Advanced to stop web searches and page loads during chat.</p>
+          <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in <span class="nowrap">Settings &gt; This computer</span> &gt; Advanced to stop web searches and page loads during chat.</p>
         </div>
 
         <table class="table table--stack table--leaves">
@@ -816,8 +817,8 @@
   <footer class="footer">
     <div class="wrap footer-inner">
       <div class="footer-brand">
-        <a class="brand" href="#top">
-          <svg class="wordmark" role="img" aria-label="Cloudless" width="101" height="19"><use href="#i-wordmark"/></svg>
+        <a class="brand" href="#top" aria-label="Cloudless, back to top">
+          <svg class="wordmark" aria-hidden="true" focusable="false" width="101" height="19"><use href="#i-wordmark"/></svg>
         </a>
       </div>
       <nav class="footer-nav" aria-label="Footer">

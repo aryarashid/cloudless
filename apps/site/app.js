@@ -301,19 +301,21 @@ function setupMasthead() {
 }
 
 // The reading sun on the top bar's rule. CSS moves it where scroll-driven animation is supported. Elsewhere this
-// sets its place from a passive scroll listener, once per frame at most.
+// sets its place from a passive scroll listener, once per frame at most. Stopped when motion is reduced.
 function setupProgress() {
   const bar = document.querySelector(".progress");
-  if (!bar || window.CSS?.supports?.("animation-timeline: scroll()")) return;
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  if (!bar || reduce.matches || window.CSS?.supports?.("animation-timeline: scroll()")) return;
   let queued = false;
   function update() {
     queued = false;
+    if (reduce.matches) return;
     const max = document.documentElement.scrollHeight - window.innerHeight;
     const share = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
     bar.style.setProperty("--progress", share.toFixed(4));
   }
   const queue = () => {
-    if (queued) return;
+    if (queued || reduce.matches) return;
     queued = true;
     requestAnimationFrame(update);
   };
