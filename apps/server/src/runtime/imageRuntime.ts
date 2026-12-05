@@ -80,6 +80,12 @@ function pinnedSdDigest(name: string): string {
 const PROGRESS_THROTTLE_MS = 150;
 const STALL_TIMEOUT_MS = 45_000;
 const MAX_NETWORK_RETRIES = 4;
+/**
+ * How long a picture model download keeps retrying without a single new byte. Long enough to ride
+ * out a Wi-Fi reconnect after the computer wakes or a router restart, as chat model downloads do.
+ */
+const NETWORK_RETRY_WINDOW_MS = 10 * 60_000;
+const MAX_RETRY_BACKOFF_MS = 30_000;
 const DISK_SAFETY_BYTES = 512 * 1024 ** 2;
 const LOG_ROTATE_BYTES = 5 * 1024 ** 2;
 /** RAM below this: unload the chat model before generating so the two never compete. */
@@ -1141,6 +1147,13 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
    * yet gets only the first entry, so an offline start still fails quickly.
    */
   private readonly engineDownload = { stallMs: STALL_TIMEOUT_MS, retryDelaysMs: [1_000, 3_000, 10_000, 30_000] };
+  /**
+   * Picture model download pacing. Once bytes have arrived, a dropped connection is retried with
+   * growing waits and the download gives up only after a few tries and `retryWindowMs` with no new
+   * bytes. Before the first byte it gives up after a few tries, so a picture asked for offline
+   * still falls back to an installed model quickly.
+   */
+  private readonly modelDownload = { retryWindowMs: NETWORK_RETRY_WINDOW_MS, maxRetryBackoffMs: MAX_RETRY_BACKOFF_MS };
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -1454,6 +1467,9 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
         }
       }
 
+      // Set once this run has received bytes. Only then is a long outage worth waiting out.
+      let receivedBytes = false;
+      let lastProgressAt = Date.now();
       for (const file of definition.files) {
         if (await this.fileInPlace(file)) continue;
         const partPath = this.partPath(file);
@@ -1463,19 +1479,31 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
           if (signal.aborted) throw abortError("Download stopped");
           try {
             await this.downloadOnce(state, file, signal, report);
+            receivedBytes = true;
+            lastProgressAt = Date.now();
             break;
           } catch (error) {
             if (signal.aborted || isAbortError(error)) throw abortError("Download stopped");
             const partBytes = await fileSize(partPath);
-            if (partBytes > lastPartBytes) attempt = 0;
+            if (partBytes > lastPartBytes) {
+              attempt = 0;
+              receivedBytes = true;
+              lastProgressAt = Date.now();
+            }
             lastPartBytes = partBytes;
             attempt += 1;
             const diskFull = (error as { code?: string } | null)?.code === "ENOSPC";
-            if (error instanceof FatalDownloadError || diskFull || attempt > MAX_NETWORK_RETRIES) {
+            // Give up on a dropped connection only after a few tries and a stretch with no new bytes,
+            // so a short outage (Wi-Fi reconnecting after sleep) does not end a long download.
+            const retriesExhausted =
+              attempt > MAX_NETWORK_RETRIES &&
+              (!receivedBytes || Date.now() - lastProgressAt >= this.modelDownload.retryWindowMs);
+            if (error instanceof FatalDownloadError || diskFull || retriesExhausted) {
               throw diskFull ? new FatalDownloadError("ENOSPC") : error;
             }
             this.update(state, { speedBytesPerSec: 0, etaSeconds: null });
-            await waitMs(Math.min(1000 * 2 ** (attempt - 1), 15_000), signal).catch(() => undefined);
+            const backoffMs = Math.min(1000 * 2 ** Math.min(attempt - 1, 10), this.modelDownload.maxRetryBackoffMs);
+            await waitMs(backoffMs, signal).catch(() => undefined);
           }
         }
       }
