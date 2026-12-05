@@ -517,7 +517,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
   async syncCatalog(): Promise<void> {
     const catalog = getActiveCatalog();
     const activeIds = new Set(catalog.map((d) => d.id));
-    const added: ModelState[] = [];
+    const toScan: ModelState[] = [];
     let changed = false;
     for (const [id, state] of this.states) {
       if (!activeIds.has(id) && state.status === "not_installed" && !this.downloads.has(id) && !state.downloadedBytes) {
@@ -530,7 +530,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
       if (!existing) {
         const fresh = this.createInitialState(definition);
         this.states.set(definition.id, fresh);
-        added.push(fresh);
+        toScan.push(fresh);
         changed = true;
       } else if (existing.definition !== definition && !this.downloads.has(definition.id)) {
         const hasLocalArtifact = existing.status === "installed" || existing.downloadedBytes > 0;
@@ -552,12 +552,16 @@ export class ModelManager extends EventEmitter implements IModelManager {
         } else {
           existing.definition = definition;
           existing.totalBytes = definition.sizeBytes;
+          // Re-import can restore the file for an already registered model.
+          if (definition.source === "user-file" && existing.status === "not_installed") {
+            toScan.push(existing);
+          }
         }
         changed = true;
       }
     }
 
-    if (added.length > 0 && this.initialized) {
+    if (toScan.length > 0 && this.initialized) {
       let entries: string[] = [];
       try {
         entries = await readdir(this.paths.modelsDir);
@@ -565,7 +569,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         entries = [];
       }
       const present = new Set(entries);
-      for (const state of added) {
+      for (const state of toScan) {
         const { definition } = state;
         const finalPath = this.finalPath(definition);
         const finalBytes = present.has(definition.hfFile) ? await fileSize(finalPath) : 0;
