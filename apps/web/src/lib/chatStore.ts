@@ -1736,7 +1736,7 @@ async function reconcile(conversationId: string, hooks?: SendHooks): Promise<voi
       setSession(conversationId, {
         messages: saved,
         failedRunGuard: guardAfterReload(current, saved),
-        ...(Array.isArray(queued) ? { serverQueue: queued } : {}),
+        serverQueue: Array.isArray(queued) ? queued : [],
       });
       keepReplacedMemory(conversationId);
       // The saved copy of a cut-short reply can carry what it did. A dropped link is not the app

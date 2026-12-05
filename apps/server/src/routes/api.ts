@@ -1809,6 +1809,21 @@ export function createApiServer({
       }
       const controller = task.turnController;
       const { signal } = controller;
+      // For non-detached HTTP turns, register disconnect cancellation immediately after claiming
+      // so a client disconnecting during pre-SSE async work (such as attachment persistence) aborts
+      // cleanly before saving the question or starting inference.
+      const onPreSseClose = res && !detached
+        ? () => {
+            if (!res.writableFinished) task.stop("disconnect");
+          }
+        : null;
+      if (res && onPreSseClose) {
+        if (res.destroyed || res.closed || res.writableEnded) {
+          task.stop("disconnect");
+        } else {
+          res.once("close", onPreSseClose);
+        }
+      }
       controllers.add(controller);
       learningQueue.noteTurnStarted();
       let sseStarted = false;
@@ -3412,6 +3427,7 @@ export function createApiServer({
         try {
           if (uncommittedFiles.length) await deleteAttachmentFiles([{ attachments: uncommittedFiles } as ChatMessage]);
         } finally {
+          if (res && onPreSseClose) res.off("close", onPreSseClose);
           controllers.delete(controller);
           releaseTask();
           learningQueue.noteTurnFinished();
@@ -3559,14 +3575,20 @@ export function createApiServer({
         const mode = optionalString(body, "mode");
         const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
         const attachments = rawAttachments?.length ? await persistImageAttachments(rawAttachments, new Map()) : undefined;
-        const queuedItem = db.enqueueMessage({
-          conversationId: id,
-          content: input,
-          attachments: attachments ?? null,
-          modelId: optionalString(body, "modelId") ?? null,
-          mode: mode === "image" ? "image" : null,
-          clientMessageId,
-        });
+        let queuedItem: QueuedFollowUp;
+        try {
+          queuedItem = db.enqueueMessage({
+            conversationId: id,
+            content: input,
+            attachments: attachments ?? null,
+            modelId: optionalString(body, "modelId") ?? null,
+            mode: mode === "image" ? "image" : null,
+            clientMessageId,
+          });
+        } catch (err) {
+          if (attachments?.length) await deleteAttachmentFiles([{ attachments }]);
+          throw err;
+        }
         const queue = sanitizeQueuedList(db.listQueuedMessages(id));
         existing.emit({ type: "queue_updated", queued: queue });
         broadcastRunState(id);
@@ -4417,7 +4439,13 @@ export function createApiServer({
           if (modelId !== null && modelId !== "auto") requireInstalled(selectedModel(modelId));
           const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
           const attachments = rawAttachments?.length ? await persistImageAttachments(rawAttachments, new Map()) : undefined;
-          const item = db.enqueueMessage({ conversationId: id, content, attachments, mode, modelId, clientMessageId });
+          let item: QueuedFollowUp;
+          try {
+            item = db.enqueueMessage({ conversationId: id, content, attachments, mode, modelId, clientMessageId });
+          } catch (err) {
+            if (attachments?.length) await deleteAttachmentFiles([{ attachments }]);
+            throw err;
+          }
           // If the preceding turn already finished before this queue request arrived, start it
           // immediately (as long as nothing is held ahead of it and the crash guard is not tripped)
           // so "Send after this reply" never gets stranded waiting for a finished task.
