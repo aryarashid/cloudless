@@ -807,6 +807,23 @@ function parseContentRange(header: string | null): { start: number | null; total
 
 class FatalDownloadError extends Error {}
 
+/** An engine download failure that another attempt can fix: a drop, a stall or a busy server. */
+class EngineDownloadRetryable extends Error {}
+
+/** Filesystem failures that retrying the network cannot fix. */
+const FATAL_FILE_ERRORS = new Set(["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS", "EISDIR", "ENOTDIR"]);
+
+function isRetryableEngineDownloadError(error: unknown): boolean {
+  if (error instanceof EngineDownloadRetryable) return true;
+  if (!(error instanceof Error) || error instanceof SdVerificationError) return false;
+  if (FATAL_FILE_ERRORS.has((error as { code?: string }).code ?? "")) return false;
+  // Plain Errors are our own fatal ones (HTTP 4xx, rate limits). Network failures come
+  // from fetch and the body stream as TypeError("fetch failed") or "terminated".
+  return error instanceof TypeError || /terminated|ECONNRESET|ETIMEDOUT|EPIPE|socket|other side closed/i.test(
+    `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}`,
+  );
+}
+
 /** The model could not be downloaded, or this engine cannot run it. Nothing was generated. */
 class ModelUnavailableError extends Error {
   constructor(
@@ -1118,6 +1135,12 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
   private logStream: WriteStream | null = null;
   /** The model chosen in Settings. Null: the automatic pick. */
   private chosenModelId: string | null = null;
+  /**
+   * Engine download pacing. A connection with no new bytes for `stallMs` is dropped and resumed.
+   * Attempts that receive nothing use `retryDelaysMs`; a download that has not received a byte
+   * yet gets only the first entry, so an offline start still fails quickly.
+   */
+  private readonly engineDownload = { stallMs: STALL_TIMEOUT_MS, retryDelaysMs: [1_000, 3_000, 10_000, 30_000] };
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -1921,6 +1944,12 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     }
   }
 
+  /**
+   * Downloads one engine archive and checks its pinned SHA-256. A slow link is fine as long as
+   * bytes keep arriving: there is no cap on the whole transfer. A drop, a stall or a 5xx resumes
+   * from the bytes already on disk. A 4xx, a disk error or a wrong hash fails at once, and
+   * nothing is left behind on any failure.
+   */
   private async downloadEngine(
     url: string,
     destination: string,
@@ -1928,35 +1957,114 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
     expectedSha256: string,
   ): Promise<void> {
     if (!/^[a-f0-9]{64}$/.test(expectedSha256)) throw new SdVerificationError();
-    const response = await fetch(url, {
-      headers: { "User-Agent": USER_AGENT },
-      redirect: "follow",
-      signal: AbortSignal.timeout(15 * 60 * 1000),
-    });
-    if (!response.ok || !response.body) throw new Error(`Engine download failed (${response.status})`);
-    const total = Number(response.headers.get("content-length") ?? 0);
-    let received = 0;
-    let lastReport = 0;
-    const hash = createHash("sha256");
-    const body = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
-    body.on("data", (chunk: Buffer) => {
-      hash.update(chunk);
-      received += chunk.length;
-      const now = Date.now();
-      if (total > 0 && now - lastReport > PROGRESS_THROTTLE_MS) {
-        lastReport = now;
-        onProgress(Math.min(received / total, 1));
-      }
-    });
+    const { retryDelaysMs } = this.engineDownload;
     try {
-      await pipeline(body, createWriteStream(destination));
-      if (total > 0 && received !== total) throw new Error("The image engine download was cut short.");
+      // Only this call's bytes may be resumed.
+      await rm(destination, { force: true });
+      let failuresWithoutProgress = 0;
+      // The most bytes ever on disk in this call. Only a new high-water mark resets the budget, so a
+      // server that ignores Range and drops at the same point cannot keep the loop going forever.
+      let mostBytes = 0;
+      let total = 0;
+      for (;;) {
+        try {
+          total = await this.downloadEngineAttempt(url, destination, onProgress, total);
+          break;
+        } catch (error) {
+          const after = await fileSize(destination);
+          failuresWithoutProgress = after > mostBytes ? 0 : failuresWithoutProgress + 1;
+          mostBytes = Math.max(mostBytes, after);
+          // Before the first byte, allow one quick retry only, so being offline is not a long wait
+          // multiplied by every build on the ladder.
+          const budget = mostBytes > 0 ? retryDelaysMs.length : Math.min(1, retryDelaysMs.length);
+          if (!isRetryableEngineDownloadError(error) || failuresWithoutProgress > budget) throw error;
+          const message = error instanceof Error ? error.message : String(error);
+          this.writeLog(`[${new Date().toISOString()}] image engine download interrupted at ${after} bytes (${message}); resuming\n`);
+          await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[Math.max(0, failuresWithoutProgress - 1)]));
+        }
+      }
+      // Hash the file on disk: a resumed download arrives in more than one stream.
+      const hash = createHash("sha256");
+      for await (const chunk of createReadStream(destination)) hash.update(chunk as Buffer);
       if (hash.digest("hex") !== expectedSha256) throw new SdVerificationError();
     } catch (error) {
-      await rm(destination, { force: true });
+      await rm(destination, { force: true }).catch(() => undefined);
       throw error;
     }
     onProgress(1);
+  }
+
+  /** One HTTP request, resuming from the bytes in `destination`. Resolves with the full size, or 0 if unknown. */
+  private async downloadEngineAttempt(
+    url: string,
+    destination: string,
+    onProgress: (fraction: number) => void,
+    knownTotal: number,
+  ): Promise<number> {
+    let offset = await fileSize(destination);
+    const stall = new AbortController();
+    let stallTimer: NodeJS.Timeout | undefined;
+    const armStall = () => {
+      clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => stall.abort(), this.engineDownload.stallMs);
+    };
+    armStall();
+    try {
+      const headers: Record<string, string> = { "User-Agent": USER_AGENT };
+      if (offset > 0) headers.Range = `bytes=${offset}-`;
+      const response = await fetch(url, { headers, redirect: "follow", signal: stall.signal });
+      if (response.status === 416) {
+        // The bytes on disk do not fit the file the server has. Start over.
+        await response.body?.cancel().catch(() => undefined);
+        await rm(destination, { force: true });
+        throw new EngineDownloadRetryable("The image engine download restarted after a size mismatch");
+      }
+      if (!response.ok || !response.body) {
+        await response.body?.cancel().catch(() => undefined);
+        if (response.status === 403 || response.status === 429) {
+          throw new Error("GitHub rate-limited the image engine download. Wait a few minutes and try again.");
+        }
+        const message = `Engine download failed (${response.status})`;
+        if (response.status >= 500 || response.status === 408) throw new EngineDownloadRetryable(message);
+        throw new Error(message);
+      }
+      let total: number;
+      if (response.status === 206) {
+        const range = parseContentRange(response.headers.get("content-range"));
+        if (range.start !== offset) {
+          await response.body.cancel().catch(() => undefined);
+          await rm(destination, { force: true });
+          throw new EngineDownloadRetryable("The image engine download restarted after a range mismatch");
+        }
+        total = range.total ?? knownTotal;
+      } else {
+        // A full reply: the server ignored the Range header, or there was nothing to resume.
+        offset = 0;
+        total = Number(response.headers.get("content-length") ?? 0);
+      }
+      let received = offset;
+      let lastReport = 0;
+      const body = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
+      body.on("data", (chunk: Buffer) => {
+        armStall();
+        received += chunk.length;
+        const now = Date.now();
+        if (total > 0 && now - lastReport > PROGRESS_THROTTLE_MS) {
+          lastReport = now;
+          onProgress(Math.min(received / total, 1));
+        }
+      });
+      await pipeline(body, createWriteStream(destination, { flags: offset > 0 ? "a" : "w" }));
+      if (total > 0 && received < total) {
+        throw new EngineDownloadRetryable(`The image engine download ended early at ${received} of ${total} bytes`);
+      }
+      return total;
+    } catch (error) {
+      if (stall.signal.aborted) throw new EngineDownloadRetryable("The image engine download stalled");
+      throw error;
+    } finally {
+      clearTimeout(stallTimer);
+    }
   }
 
   private setSdProgress(progress: number): void {
