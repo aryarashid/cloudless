@@ -1993,7 +1993,8 @@ export async function attachToLiveStream(
       planSteps: [],
       pendingClarify: live?.pendingClarify ?? null,
       memoryEvents: [],
-      stopping: false,
+      // A run stopped before this attach is still finishing. Stop is not offered for it again.
+      stopping: live?.stopping === true,
       runId: live?.runId ?? null,
       run: null,
       pendingSteers: live?.pendingSteers ? [...live.pendingSteers] : [],

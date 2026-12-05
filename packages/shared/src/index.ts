@@ -638,6 +638,8 @@ export interface LiveRunSnapshot {
   startedAt: number | null;
   /** Highest event sequence number emitted by the active run so far. */
   seq: number;
+  /** The run was stopped and is still finishing. Older servers leave this out. */
+  stopping?: boolean;
   pendingApprovals: ToolApprovalRequest[];
   pendingClarify: ClarifyQuestionRequest | null;
   pendingSteers: PendingSteer[];

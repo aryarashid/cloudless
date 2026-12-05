@@ -333,3 +333,20 @@ describe("adaptive router during redirects", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 });
+
+describe("live run snapshot after a stop", () => {
+  it("says the run is stopping until it finishes, and a steer does not", () => {
+    const task = liveTask();
+    expect(task.snapshot([]).stopping).toBe(false);
+    // A steer interrupts one round. It is not a stop.
+    const round = task.beginModelRound();
+    expect(task.steer({ content: "Shorter, please" })?.delivery).toBe("redirected");
+    expect(task.wasRedirectedBySteer(round.controller)).toBe(true);
+    round.release();
+    expect(task.snapshot([]).stopping).toBe(false);
+    task.stop("user");
+    expect(task.snapshot([])).toMatchObject({ active: true, stopping: true });
+    task.markFinished();
+    expect(task.snapshot([]).active).toBe(false);
+  });
+});
