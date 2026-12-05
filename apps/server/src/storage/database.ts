@@ -2304,6 +2304,27 @@ export class CloudlessDatabase {
     return this.listQueuedMessages(conversationId);
   }
 
+  /** At startup: follow-ups left queued when the app last quit are held so they never surprise-send after a restart. */
+  holdAllQueuedMessages(): number {
+    const now = Date.now();
+    if (this.sqlite) {
+      return Number(
+        this.sqlite.prepare("UPDATE queued_messages SET status = 'held', updated_at = ? WHERE status = 'queued'")
+          .run(now).changes,
+      );
+    }
+    const list = this.state.queuedMessages ?? [];
+    const queuedCount = list.filter((item) => item.status === "queued").length;
+    if (queuedCount === 0) return 0;
+    this.writeJson({
+      ...this.state,
+      queuedMessages: list.map((item) =>
+        item.status === "queued" ? { ...item, status: "held" as const, updatedAt: now } : item,
+      ),
+    });
+    return queuedCount;
+  }
+
   /* ---------------------------------------------------------------------- */
   /* Durable file undo snapshots (survives app restarts)                    */
   /* ---------------------------------------------------------------------- */

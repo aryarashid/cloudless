@@ -8,10 +8,13 @@ import { Composer, type ComposerProps } from "../../components/chat/Composer";
 import { TooltipProvider } from "../../components/ui/tooltip";
 import {
   cancelPendingSteer,
+  enqueueServerFollowUp,
   forgetConversation,
   loadConversation,
   primeConversation,
+  promoteServerFollowUp,
   reconcileActiveServerRuns,
+  sendMessage,
   setConversationRunActive,
   steerMessage,
   useChatSession,
@@ -487,5 +490,379 @@ describe("chatStore detached reattach, steer fallback, and visualFrame storage s
     const session = readSession(chatId);
     expect(session.stream).toBeNull();
     expect(session.messages.some((m) => m.id === "m_after_reconnect")).toBe(true);
+  });
+
+  it("attaches to the live stream when enqueueServerFollowUp auto-starts on an idle server turn", async () => {
+    primeConversation(chatId);
+    const liveStream = openSse();
+    let streamAttached = 0;
+    const finalMsg: ChatMessage = {
+      id: "m_auto_started",
+      conversationId: chatId,
+      role: "assistant",
+      content: "Auto-started follow-up answer",
+      attachments: null,
+      createdAt: 40,
+      reasoning: null,
+      reasoningDurationMs: null,
+      modelId: "fast",
+      tokensPerSecond: 30,
+      aborted: false,
+    };
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/api/conversations/${chatId}/queue`) && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            item: {
+              id: "q_auto",
+              conversationId: chatId,
+              clientMessageId: "c_auto",
+              content: "Run right away",
+              attachments: null,
+              modelId: "fast",
+              mode: null,
+              position: 1,
+              status: "queued",
+              error: null,
+              createdAt: 1,
+              updatedAt: 1,
+            },
+            queue: [],
+            started: true,
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(`/api/conversations/${chatId}/stream`)) {
+        streamAttached += 1;
+        return liveStream.response;
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await enqueueServerFollowUp(chatId, "Run right away", { modelId: "fast" });
+    expect(res).toEqual({ ok: true });
+    await settle();
+
+    expect(streamAttached).toBe(1);
+    expect(readSession(chatId).stream).not.toBeNull();
+
+    liveStream.emit({ type: "content_delta", delta: "Auto-started follow-up answer" });
+    liveStream.emit({ type: "done", message: finalMsg });
+    liveStream.close();
+    await settle();
+
+    const session = readSession(chatId);
+    expect(session.stream).toBeNull();
+    expect(session.messages.some((m) => m.id === "m_auto_started")).toBe(true);
+  });
+
+  it("attaches to a promoted idle follow-up once an open local stream finishes draining", async () => {
+    const firstStream = openSse();
+    const secondStream = openSse();
+    let streamCalls = 0;
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/api/conversations/${chatId}`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            conversation: { id: chatId, title: "Live", modelId: "fast", createdAt: 1, updatedAt: 1 },
+            messages: [],
+            live: {
+              active: true,
+              runId: "run_first",
+              surface: "chat",
+              startedAt: 1,
+              seq: 1,
+              pendingApprovals: [],
+              pendingClarify: null,
+              pendingSteers: [],
+              queued: [],
+            },
+            queued: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(`/api/conversations/${chatId}/stream`)) {
+        streamCalls += 1;
+        return streamCalls === 1 ? firstStream.response : secondStream.response;
+      }
+      if (url.endsWith(`/api/conversations/${chatId}/queue/q_1/steer`) && init?.method === "POST") {
+        return new Response(JSON.stringify({ ok: true, delivery: "idle", queue: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loadConversation(chatId);
+    await settle();
+    expect(streamCalls).toBe(1);
+
+    // Promote returns delivery="idle" while firstStream is still draining its final frames.
+    expect(await promoteServerFollowUp(chatId, "q_1")).toBe(true);
+    firstStream.emit({
+      type: "done",
+      message: {
+        id: "m_turn1",
+        conversationId: chatId,
+        role: "assistant",
+        content: "Turn 1 done",
+        attachments: null,
+        createdAt: 10,
+        reasoning: null,
+        reasoningDurationMs: null,
+        modelId: "fast",
+        tokensPerSecond: 20,
+        aborted: false,
+      },
+    });
+    firstStream.close();
+    await settle();
+
+    expect(streamCalls).toBe(2);
+    secondStream.emit({
+      type: "done",
+      message: {
+        id: "m_turn2",
+        conversationId: chatId,
+        role: "assistant",
+        content: "Promoted turn done",
+        attachments: null,
+        createdAt: 20,
+        reasoning: null,
+        reasoningDurationMs: null,
+        modelId: "fast",
+        tokensPerSecond: 20,
+        aborted: false,
+      },
+    });
+    secondStream.close();
+    await settle();
+
+    expect(readSession(chatId).messages.some((m) => m.id === "m_turn2")).toBe(true);
+  });
+
+  it("clears the dropped-stream error banner when reconcile recovers a completed detached reply", async () => {
+    primeConversation(chatId);
+    const droppedStream = openSse();
+    const userMsg: ChatMessage = {
+      id: "m_user_1",
+      conversationId: chatId,
+      role: "user",
+      content: "Will finish after disconnect",
+      attachments: null,
+      createdAt: 10,
+      reasoning: null,
+      reasoningDurationMs: null,
+      modelId: "fast",
+      tokensPerSecond: null,
+      aborted: false,
+    };
+    const completedReply: ChatMessage = {
+      id: "m_assistant_1",
+      conversationId: chatId,
+      role: "assistant",
+      content: "Finished cleanly on the server",
+      attachments: null,
+      createdAt: 20,
+      reasoning: null,
+      reasoningDurationMs: null,
+      modelId: "fast",
+      tokensPerSecond: 24,
+      aborted: false,
+    };
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/api/conversations/${chatId}/messages`) && init?.method === "POST") {
+        return droppedStream.response;
+      }
+      if (url.endsWith(`/api/conversations/${chatId}`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            conversation: { id: chatId, title: "Chat", modelId: "fast", createdAt: 1, updatedAt: 20 },
+            messages: [userMsg, completedReply],
+            queued: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(`/api/conversations/${chatId}/activity`)) {
+        return new Response(JSON.stringify({ runs: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const sending = sendMessage(chatId, "Will finish after disconnect", { modelId: "fast" });
+    await settle();
+    // Connection drops before any assistant tokens arrive; server finishes the detached turn anyway.
+    droppedStream.emit({ type: "user_message", message: userMsg });
+    droppedStream.close();
+    await sending;
+    await settle();
+
+    const session = readSession(chatId);
+    expect(session.messages.some((m) => m.id === "m_assistant_1")).toBe(true);
+    expect(session.error).toBeNull();
+  });
+
+  it("keeps the error banner when reconcile finds an aborted partial reply from a real failure", async () => {
+    primeConversation(chatId);
+    const failedStream = openSse();
+    const userMsg: ChatMessage = {
+      id: "m_user_fail",
+      conversationId: chatId,
+      role: "user",
+      content: "Trigger engine error",
+      attachments: null,
+      createdAt: 10,
+      reasoning: null,
+      reasoningDurationMs: null,
+      modelId: "fast",
+      tokensPerSecond: null,
+      aborted: false,
+    };
+    const abortedPartial: ChatMessage = {
+      id: "m_assistant_fail",
+      conversationId: chatId,
+      role: "assistant",
+      content: "Half-written before crash",
+      attachments: null,
+      createdAt: 20,
+      reasoning: null,
+      reasoningDurationMs: null,
+      modelId: "fast",
+      tokensPerSecond: null,
+      aborted: true,
+    };
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/api/conversations/${chatId}/messages`) && init?.method === "POST") {
+        return failedStream.response;
+      }
+      if (url.endsWith(`/api/conversations/${chatId}`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            conversation: { id: chatId, title: "Chat", modelId: "fast", createdAt: 1, updatedAt: 20 },
+            messages: [userMsg, abortedPartial],
+            queued: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(`/api/conversations/${chatId}/activity`)) {
+        return new Response(JSON.stringify({ runs: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const sending = sendMessage(chatId, "Trigger engine error", { modelId: "fast" });
+    await settle();
+    failedStream.emit({ type: "user_message", message: userMsg });
+    failedStream.emit({ type: "error", error: "The local model ran out of memory." });
+    failedStream.close();
+    await sending;
+    await settle();
+
+    const session = readSession(chatId);
+    expect(session.messages.some((m) => m.id === "m_assistant_fail")).toBe(true);
+    expect(session.error).toBe("The local model ran out of memory.");
+  });
+
+  it("drops stale local partial assistant placeholders when reattaching after a mid-stream disconnect", async () => {
+    primeConversation(chatId);
+    const firstStream = openSse();
+    const reattachStream = openSse();
+    const userMsg: ChatMessage = {
+      id: "m_user_partial",
+      conversationId: chatId,
+      role: "user",
+      content: "Write a response",
+      attachments: null,
+      createdAt: 10,
+      reasoning: null,
+      reasoningDurationMs: null,
+      modelId: "fast",
+      tokensPerSecond: null,
+      aborted: false,
+    };
+    const finalReply: ChatMessage = {
+      id: "m_assistant_final",
+      conversationId: chatId,
+      role: "assistant",
+      content: "Part 1 and Part 2.",
+      attachments: null,
+      createdAt: 20,
+      reasoning: null,
+      reasoningDurationMs: null,
+      modelId: "fast",
+      tokensPerSecond: 25,
+      aborted: false,
+    };
+
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/api/conversations/${chatId}/messages`) && init?.method === "POST") {
+        return firstStream.response;
+      }
+      if (url.endsWith(`/api/conversations/${chatId}`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            conversation: { id: chatId, title: "Chat", modelId: "fast", createdAt: 1, updatedAt: 10 },
+            messages: [userMsg],
+            live: {
+              active: true,
+              runId: "run_partial",
+              surface: "chat",
+              startedAt: 10,
+              seq: 2,
+              pendingApprovals: [],
+              pendingClarify: null,
+              pendingSteers: [],
+              queued: [],
+            },
+            queued: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(`/api/conversations/${chatId}/stream`)) {
+        return reattachStream.response;
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const sending = sendMessage(chatId, "Write a response", { modelId: "fast" });
+    await settle();
+    firstStream.emit({ type: "user_message", message: userMsg });
+    firstStream.emit({ type: "content_delta", delta: "Part 1 " });
+    // Wait for flushText interval (40ms) then drop the connection mid-reply.
+    await new Promise((r) => setTimeout(r, 60));
+    firstStream.close();
+    await sending;
+
+    // Wait for reconcile's 500ms reattach timer.
+    await new Promise((r) => setTimeout(r, 600));
+    expect(readSession(chatId).stream).not.toBeNull();
+    // Stale local partial placeholder must be cleared before replay/done so the reply never duplicates.
+    expect(readSession(chatId).messages.filter((m) => m.role === "assistant")).toHaveLength(0);
+
+    reattachStream.emit({ type: "user_message", message: userMsg });
+    reattachStream.emit({ type: "content_delta", delta: "Part 1 and Part 2." });
+    reattachStream.emit({ type: "done", message: finalReply });
+    reattachStream.close();
+    await settle();
+
+    const session = readSession(chatId);
+    expect(session.stream).toBeNull();
+    expect(session.messages.filter((m) => m.role === "assistant")).toHaveLength(1);
+    expect(session.messages.at(-1)?.id).toBe("m_assistant_final");
   });
 });

@@ -23,6 +23,7 @@ import { executeAgentTool, parseToolArguments, verifyHtmlDocument } from "../run
 import { ConversationCrashGuard, TurnLoopGuard } from "../runtime/loopGuard.js";
 import { LearningIdleQueue, parseLearnedCandidates, shouldReviewTurn } from "../runtime/learningLoop.js";
 import type {
+  IImageRuntime,
   ILlamaRuntime,
   IModelManager,
   ISetupOrchestrator,
@@ -113,7 +114,13 @@ function okResult(content: string, extra: Partial<StreamCompletionResult> = {}):
   };
 }
 
-function makeDeps(handler: StreamHandler) {
+interface StartExtras {
+  supportsVision?: boolean;
+  imageRuntime?: IImageRuntime;
+  generateQuickTitle?: ILlamaRuntime["generateQuickTitle"];
+}
+
+function makeDeps(handler: StreamHandler, extras: StartExtras = {}) {
   let calls = 0;
   const seen: StreamOptions[] = [];
   const stream = vi.fn(async (options: StreamOptions, onChunk: (chunk: { type: "content" | "reasoning"; delta: string }) => void) => {
@@ -139,9 +146,10 @@ function makeDeps(handler: StreamHandler) {
     getRuntimeInfo: () => runtimeInfo,
     getActiveModelId: () => modelId,
     getLoadingModelId: () => null,
+    ...(extras.supportsVision ? { supportsVision: () => true } : {}),
     ensureModelLoaded: async () => {},
     streamChatCompletion: stream,
-    generateQuickTitle: async () => null,
+    generateQuickTitle: extras.generateQuickTitle ?? (async () => null),
     stop: async () => {},
   });
   const setupStatus: SetupStatus = {
@@ -223,14 +231,15 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     }
   });
 
-  async function start(handler: StreamHandler) {
-    const deps = makeDeps(handler);
+  async function start(handler: StreamHandler, extras: StartExtras = {}) {
+    const deps = makeDeps(handler, extras);
     server = createApiServer({
       db,
       hardware,
       modelManager: deps.modelManager,
       runtime: deps.runtime,
       setup: deps.setup,
+      ...(extras.imageRuntime ? { imageRuntime: extras.imageRuntime } : {}),
       paths,
       apiToken: "test-token",
     });
@@ -912,5 +921,189 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     await readSseEvents(await streamPromise);
     expect(seenToolNames[0]).not.toContain("local_read_file");
     expect(seenToolNames[1]).toContain("local_read_file");
+  });
+
+  it("does not deadlock on a stale approval card when a mid-turn steer arrives before the tool prompts", async () => {
+    const workspaceDir = await mkdtemp(join(tmpdir(), "cloudless-steer-approval-"));
+    try {
+      let subagentRunning!: () => void;
+      let releaseSubagent!: () => void;
+      const waitSubagent = new Promise<void>((resolve) => { subagentRunning = resolve; });
+      const waitSteerSent = new Promise<void>((resolve) => { releaseSubagent = resolve; });
+
+      await start(async (_opts, onChunk, index) => {
+        if (index === 0) {
+          return okResult("", {
+            toolCalls: [{
+              id: "call_sub_1",
+              name: "delegate_subagent",
+              arguments: JSON.stringify({ role: "editor", task: "Write hello.txt", readOnly: false }),
+            }],
+          });
+        }
+        if (index === 1) {
+          // Subagent round 0: pause while main task is in phase="tools", then request a write that needs approval.
+          subagentRunning();
+          await waitSteerSent;
+          return okResult("", {
+            toolCalls: [{
+              id: "call_write_1",
+              name: "workspace_write_file",
+              arguments: JSON.stringify({ path: "hello.txt", content: "stale edit" }),
+            }],
+          });
+        }
+        if (index === 2) {
+          // Subagent finishes after the stale write is immediately declined without hanging.
+          return okResult("Skipped edit because approval was declined.");
+        }
+        onChunk({ type: "content", delta: "Pivoted cleanly without writing." });
+        return okResult("Pivoted cleanly without writing.");
+      });
+
+      const chat = db.createConversation(modelId);
+      const linkRes = await req(`/api/conversations/${chat.id}/workspace`, "POST", { path: workspaceDir });
+      expect(linkRes.status).toBe(200);
+
+      const streamPromise = req(
+        `/api/conversations/${chat.id}/messages`,
+        "POST",
+        { content: "Delegate writing hello.txt to a helper" },
+        { "X-Cloudless-Detached": "1" },
+      );
+
+      await waitSubagent;
+      // User steers while the subagent is running (before workspace_write_file calls requestApproval).
+      const steerRes = await req(`/api/conversations/${chat.id}/steer`, "POST", {
+        content: "Never mind, do not edit any files, just summarize.",
+      });
+      expect(steerRes.status).toBe(200);
+      expect(((await steerRes.json()) as { delivery: string }).delivery).toBe("next_step");
+      releaseSubagent();
+
+      // Guard against an indefinite approval deadlock so a failing run reports cleanly.
+      let timedOut = false;
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        void req(`/api/conversations/${chat.id}/stop`, "POST").catch(() => {});
+      }, 1500);
+      const events = await readSseEvents(await streamPromise);
+      clearTimeout(timeout);
+
+      expect(timedOut).toBe(false);
+      expect(events.some((e) => e.type === "approval_required")).toBe(false);
+      const done = events.find((e): e is Extract<ChatStreamEvent, { type: "done" }> => e.type === "done");
+      expect(done?.message.content).toContain("Pivoted cleanly without writing.");
+    } finally {
+      await rm(workspaceDir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds pre-crash queued follow-ups on server startup so a new turn after restart does not surprise-run them", async () => {
+    const chat = db.createConversation(modelId);
+    // Simulate a follow-up that was left in status="queued" when the previous server crashed/hard-exited.
+    const preCrash = db.enqueueMessage({
+      conversationId: chat.id,
+      content: "Stale pre-crash follow-up that should stay held",
+    });
+    expect(preCrash.status).toBe("queued");
+
+    const answeredPrompts: string[] = [];
+    await start(async (opts, onChunk) => {
+      const lastUser = opts.messages.findLast((m) => m.role === "user");
+      const text = typeof lastUser?.content === "string" ? lastUser.content : "";
+      answeredPrompts.push(text);
+      onChunk({ type: "content", delta: `Reply to: ${text}` });
+      return okResult(`Reply to: ${text}`);
+    });
+
+    // Startup recovery must mark pre-crash queued items as held, matching graceful Stop/shutdown behavior.
+    const afterRestart = db.listQueuedMessages(chat.id);
+    expect(afterRestart).toHaveLength(1);
+    expect(afterRestart[0]?.status).toBe("held");
+
+    // Completing a fresh turn after restart must NOT auto-send the stale pre-crash follow-up.
+    const events = await readSseEvents(
+      await req(`/api/conversations/${chat.id}/messages`, "POST", { content: "Fresh post-restart question" }),
+    );
+    expect(events.some((e) => e.type === "done")).toBe(true);
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(answeredPrompts).toEqual(["Fresh post-restart question"]);
+    expect(db.listQueuedMessages(chat.id)[0]?.status).toBe("held");
+
+    // Explicit user promotion still runs the held follow-up on demand.
+    const promoteRes = await req(`/api/conversations/${chat.id}/queue/${preCrash.id}/steer`, "POST");
+    expect(promoteRes.status).toBe(200);
+    for (let i = 0; i < 40; i++) {
+      if (answeredPrompts.includes("Stale pre-crash follow-up that should stay held")) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(answeredPrompts).toContain("Stale pre-crash follow-up that should stay held");
+  });
+
+  it("auto-starts a delivery=queue /messages follow-up when the active turn finishes during async image persistence", async () => {
+    const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/b2QAAAAASUVORK5CYII=";
+    const pngDataUrl = `data:image/png;base64,${pngBase64}`;
+    let turn1Started!: () => void;
+    let releaseTurn1!: () => void;
+    const waitTurn1Started = new Promise<void>((resolve) => { turn1Started = resolve; });
+    const waitTurn1Release = new Promise<void>((resolve) => { releaseTurn1 = resolve; });
+
+    const deps = await start(
+      async (_opts, onChunk, index) => {
+        if (index === 0) {
+          turn1Started();
+          await waitTurn1Release;
+          onChunk({ type: "content", delta: "Turn 1 done" });
+          return okResult("Turn 1 done");
+        }
+        onChunk({ type: "content", delta: "Turn 2 drained after race" });
+        return okResult("Turn 2 drained after race");
+      },
+      { supportsVision: true },
+    );
+
+    const chat = db.createConversation(modelId);
+    const turn1Promise = req(
+      `/api/conversations/${chat.id}/messages`,
+      "POST",
+      { content: "First turn" },
+      { "X-Cloudless-Detached": "1" },
+    );
+    await waitTurn1Started;
+
+    // Trigger Turn 1 completion right as delivery="queue" passes visionAvailable() and awaits
+    // persistImageAttachments(), so Turn 1 releases before db.enqueueMessage() inserts the row.
+    const runtimeWithVision = deps.runtime as ILlamaRuntime & { supportsVision?: () => boolean };
+    let released = false;
+    runtimeWithVision.supportsVision = () => {
+      if (!released) {
+        released = true;
+        releaseTurn1();
+      }
+      return true;
+    };
+
+    const queueRes = await req(`/api/conversations/${chat.id}/messages`, "POST", {
+      content: "Queued with image",
+      delivery: "queue",
+      attachments: [{ name: "shot.png", content: "", size: 68, kind: "image", dataUrl: pngDataUrl }],
+    });
+    expect(queueRes.status).toBe(202);
+    const queueJson = (await queueRes.json()) as { ok: boolean; delivery: string; started?: boolean; queued: QueuedFollowUp[] };
+    expect(queueJson.started).toBe(true);
+    expect(queueJson.queued).toHaveLength(0);
+    await readSseEvents(await turn1Promise);
+
+    for (let i = 0; i < 40; i++) {
+      if (db.listMessages(chat.id).some((m) => m.role === "assistant" && m.content.includes("Turn 2 drained after race"))) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    expect(db.listQueuedMessages(chat.id)).toHaveLength(0);
+    expect(db.listMessages(chat.id).some((m) => m.content.includes("Turn 2 drained after race"))).toBe(true);
   });
 });

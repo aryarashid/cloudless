@@ -935,9 +935,11 @@ export function createApiServer({
   const activePlans = new Map<string, PlanStep[]>();
   /** Long tool output kept in memory so the model can page through it with read_output. */
   const outputStore = new OutputStore();
-  // A turn still marked running was cut off when the app last quit. Its record stays, marked interrupted.
+  // A turn still marked running was cut off when the app last quit. Its record stays, marked interrupted,
+  // and any queued follow-ups from before the crash are held so they never surprise-send on restart.
   try {
     db.markRunningRunsInterrupted();
+    db.holdAllQueuedMessages();
   } catch (error) {
     console.error("Cloudless could not update unfinished runs:", errorMessage(error));
   }
@@ -964,6 +966,7 @@ export function createApiServer({
     send: (event: ChatStreamEvent) => void,
     task?: ActiveTask,
   ): Promise<ApprovalDecision> {
+    if (signal.aborted || closing || task?.hasPendingSteer()) return Promise.resolve("deny");
     const scope = prompt.workspace?.key ?? "";
     const highRisk = prompt.highRisk === true;
     const oneTime = isOneTimeApproval(prompt);
@@ -979,7 +982,6 @@ export function createApiServer({
     const canAlwaysAllow = Boolean(prompt.canAlwaysAllow && !highRisk && command && prompt.workspace && !foundInUse);
     // A command the user chose to always allow in this exact folder runs without a card.
     if (canAlwaysAllow && db.hasCommandGrant(prompt.workspace!.key, command!)) return Promise.resolve("allow");
-    if (signal.aborted || closing) return Promise.resolve("deny");
     const approval: ToolApprovalRequest = {
       id: `appr_${randomBytes(12).toString("hex")}`,
       conversationId,
@@ -1071,6 +1073,7 @@ export function createApiServer({
     task?: ActiveTask,
   ): Promise<string> {
     if (signal.aborted || closing) return Promise.reject(new Error("Stopped."));
+    if (task?.hasPendingSteer()) return Promise.reject(new Error("The user sent new guidance instead of answering this question."));
     const request: ClarifyQuestionRequest = {
       id: `clar_${randomBytes(12).toString("hex")}`,
       conversationId,
@@ -2773,8 +2776,9 @@ export function createApiServer({
           let storedAttachments = ticket.attachments;
           if (storedAttachments?.length) {
             storedAttachments = await persistImageAttachments(storedAttachments, steerImageData);
-            if (storedAttachments?.length) {
-              uncommittedFiles = [...uncommittedFiles, ...storedAttachments];
+            const newlyPersisted = storedAttachments?.filter((file) => steerImageData.has(file.imageUrl ?? "")) ?? [];
+            if (newlyPersisted.length) {
+              uncommittedFiles = [...uncommittedFiles, ...newlyPersisted];
             }
             if (closing || signal.aborted || !db.getConversation(id)) {
               task.requeueSteersFront(tickets.slice(index));
@@ -3489,7 +3493,14 @@ export function createApiServer({
         ];
         try {
           const toDelete: Array<Pick<ChatMessage, "attachments">> = [];
-          if (uncommittedFiles.length) toDelete.push({ attachments: uncommittedFiles });
+          const leftoverUrls = new Set(
+            leftoverSteers
+              .flatMap((ticket) => ticket.attachments ?? [])
+              .map((file) => file.imageUrl)
+              .filter((url): url is string => typeof url === "string"),
+          );
+          const safeUncommitted = uncommittedFiles.filter((file) => !file.imageUrl || !leftoverUrls.has(file.imageUrl));
+          if (safeUncommitted.length) toDelete.push({ attachments: safeUncommitted });
           for (const ticket of discardedSteers) {
             if (ticket.attachments?.length) toDelete.push({ attachments: ticket.attachments });
           }
@@ -3528,32 +3539,52 @@ export function createApiServer({
         if (!closing && db.getConversation(id)) {
           if (finishedStatus === "done") {
             crashGuard.recordSuccess(id);
-            if (leftoverSteers.length > 0 && !taskRunner.has(id)) {
-              const firstSteer = leftoverSteers[0]!;
-              const remainingSteers = leftoverSteers.slice(1);
-              for (const extra of remainingSteers) {
-                await persistAndEnqueueSteer(extra);
-              }
-              const steerImageUrls = new Set(
-                (firstSteer.attachments ?? [])
-                  .map((file) => file.imageUrl)
-                  .filter((url): url is string => typeof url === "string"),
-              );
-              const followUp = startConversationTurn(
-                id,
-                {
-                  content: firstSteer.content,
-                  ...(firstSteer.attachments?.length ? { attachments: firstSteer.attachments } : {}),
-                  ...(firstSteer.clientMessageId ? { clientMessageId: firstSteer.clientMessageId } : {}),
-                },
-                { detached: true, reusableImageUrls: steerImageUrls },
-              );
-              activeDetachedTurns.add(followUp.done);
-              void followUp.done.catch(() => {}).finally(() => activeDetachedTurns.delete(followUp.done));
-              void followUp.ready.catch(async (err) => {
-                await persistAndEnqueueSteer(firstSteer, errorMessage(err));
+            if (leftoverSteers.length > 0) {
+              if (!taskRunner.has(id)) {
+                const firstSteer = leftoverSteers[0]!;
+                const remainingSteers = leftoverSteers.slice(1);
+                const steerImageUrls = new Set(
+                  (firstSteer.attachments ?? [])
+                    .map((file) => file.imageUrl)
+                    .filter((url): url is string => typeof url === "string"),
+                );
+                // Claim the conversation slot synchronously before persisting any remaining steers
+                // so another request cannot race in ahead of firstSteer.
+                const followUp = startConversationTurn(
+                  id,
+                  {
+                    content: firstSteer.content,
+                    ...(firstSteer.attachments?.length ? { attachments: firstSteer.attachments } : {}),
+                    ...(firstSteer.clientMessageId ? { clientMessageId: firstSteer.clientMessageId } : {}),
+                  },
+                  { detached: true, reusableImageUrls: steerImageUrls },
+                );
+                activeDetachedTurns.add(followUp.done);
+                void followUp.done.catch(() => {}).finally(() => activeDetachedTurns.delete(followUp.done));
+                void followUp.ready.catch(async (err) => {
+                  await persistAndEnqueueSteer(firstSteer, errorMessage(err));
+                  const queue = sanitizeQueuedList(db.listQueuedMessages(id));
+                  taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
+                  broadcastRunState(id);
+                });
+                if (remainingSteers.length > 0) {
+                  for (const extra of remainingSteers) {
+                    await persistAndEnqueueSteer(extra);
+                  }
+                  const queue = sanitizeQueuedList(db.listQueuedMessages(id));
+                  taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
+                  broadcastRunState(id);
+                }
+              } else {
+                // Another turn already claimed this conversation (e.g. during title generation after
+                // releaseTask()): preserve every acknowledged steer in the durable follow-up queue.
+                for (const steer of leftoverSteers) {
+                  await persistAndEnqueueSteer(steer);
+                }
+                const queue = sanitizeQueuedList(db.listQueuedMessages(id));
+                taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
                 broadcastRunState(id);
-              });
+              }
             } else if (!taskRunner.has(id) && !crashGuard.isTripped(id)) {
               const nextQueued = db.peekNextQueuedMessage(id);
               if (nextQueued) {
@@ -3627,6 +3658,86 @@ export function createApiServer({
     };
   }
 
+  /**
+   * Persists a follow-up in the durable queue and starts it immediately if the active turn finished
+   * before (or while) attachment persistence completed, so queued messages never get stranded idle.
+   */
+  async function enqueueFollowUpAndMaybeStart(
+    id: string,
+    input: {
+      content: string;
+      rawAttachments?: ChatAttachment[];
+      modelId: string | null;
+      mode?: "image";
+      clientMessageId?: string;
+    },
+  ): Promise<{ item: QueuedFollowUp; queue: QueuedFollowUp[]; started?: boolean }> {
+    if (input.modelId !== null && input.modelId !== "auto") requireInstalled(selectedModel(input.modelId));
+    const attachments = input.rawAttachments?.length ? await persistImageAttachments(input.rawAttachments, new Map()) : undefined;
+    if (closing || !db.getConversation(id)) {
+      if (attachments?.length) await deleteAttachmentFiles([{ attachments }]);
+      throw closing ? new HttpError(503, "Cloudless is shutting down.") : new HttpError(404, "Conversation not found.");
+    }
+    let item: QueuedFollowUp;
+    try {
+      item = db.enqueueMessage({
+        conversationId: id,
+        content: input.content,
+        attachments: attachments ?? null,
+        mode: input.mode ?? null,
+        modelId: input.modelId,
+        clientMessageId: input.clientMessageId,
+      });
+    } catch (err) {
+      if (attachments?.length) await deleteAttachmentFiles([{ attachments }]);
+      throw err;
+    }
+    if (attachments?.length) {
+      const keptUrls = new Set((item.attachments ?? []).map((f) => f.imageUrl).filter((u): u is string => Boolean(u)));
+      const unused = attachments.filter((f) => f.imageUrl && !keptUrls.has(f.imageUrl));
+      if (unused.length) await deleteAttachmentFiles([{ attachments: unused }]);
+    }
+    const existingQueue = db.listQueuedMessages(id);
+    const hasHeld = existingQueue.some((entry) => entry.status === "held");
+    if (!taskRunner.has(id) && !hasHeld && !crashGuard.isTripped(id) && existingQueue[0]?.id === item.id) {
+      const itemImageUrls = new Set(
+        (item.attachments ?? [])
+          .map((file) => file.imageUrl)
+          .filter((url): url is string => typeof url === "string"),
+      );
+      const started = startConversationTurn(
+        id,
+        {
+          content: item.content,
+          ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+          ...(item.modelId ? { modelId: item.modelId } : {}),
+          ...(item.mode ? { mode: item.mode } : {}),
+          clientMessageId: item.clientMessageId,
+        },
+        { detached: true, reusableImageUrls: itemImageUrls },
+      );
+      activeDetachedTurns.add(started.done);
+      void started.done.catch(() => {}).finally(() => activeDetachedTurns.delete(started.done));
+      try {
+        await started.ready;
+        db.deleteQueuedMessage(id, item.id);
+        const queue = sanitizeQueuedList(db.listQueuedMessages(id));
+        taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
+        broadcastRunState(id);
+        return { item: sanitizeQueuedFollowUp(item), queue, started: true };
+      } catch (err) {
+        db.updateQueuedMessage(id, item.id, { status: "held", error: errorMessage(err) });
+        broadcastRunState(id);
+        const queue = sanitizeQueuedList(db.listQueuedMessages(id));
+        return { item: sanitizeQueuedFollowUp(db.getQueuedMessage(id, item.id) ?? item), queue, started: false };
+      }
+    }
+    const queue = sanitizeQueuedList(existingQueue);
+    taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
+    broadcastRunState(id);
+    return { item: sanitizeQueuedFollowUp(item), queue };
+  }
+
   async function conversationChat(req: IncomingMessage, res: ServerResponse, id: string): Promise<void> {
     const body = await readBody(req);
     getConversation(id);
@@ -3651,32 +3762,27 @@ export function createApiServer({
         const rawAttachments = readAttachments(body);
         if (!input.trim() && !rawAttachments?.length) throw new HttpError(400, "A message is required.");
         if (rawAttachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
-        const mode = optionalString(body, "mode");
+        const mode = optionalString(body, "mode") === "image" ? "image" : undefined;
+        const modelId = optionalString(body, "modelId") ?? null;
         const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
-        const attachments = rawAttachments?.length ? await persistImageAttachments(rawAttachments, new Map()) : undefined;
-        let queuedItem: QueuedFollowUp;
-        try {
-          queuedItem = db.enqueueMessage({
-            conversationId: id,
-            content: input,
-            attachments: attachments ?? null,
-            modelId: optionalString(body, "modelId") ?? null,
-            mode: mode === "image" ? "image" : null,
-            clientMessageId,
-          });
-        } catch (err) {
-          if (attachments?.length) await deleteAttachmentFiles([{ attachments }]);
-          throw err;
-        }
-        if (attachments?.length) {
-          const keptUrls = new Set((queuedItem.attachments ?? []).map((f) => f.imageUrl).filter((u): u is string => Boolean(u)));
-          const unused = attachments.filter((f) => f.imageUrl && !keptUrls.has(f.imageUrl));
-          if (unused.length) await deleteAttachmentFiles([{ attachments: unused }]);
-        }
-        const queue = sanitizeQueuedList(db.listQueuedMessages(id));
-        existing.emit({ type: "queue_updated", queued: queue });
-        broadcastRunState(id);
-        return json(res, { ok: true, delivery: "queued", item: sanitizeQueuedFollowUp(queuedItem), queued: queue }, 202);
+        const enqueued = await enqueueFollowUpAndMaybeStart(id, {
+          content: input,
+          rawAttachments,
+          modelId,
+          mode,
+          clientMessageId,
+        });
+        return json(
+          res,
+          {
+            ok: true,
+            delivery: "queued",
+            item: enqueued.item,
+            queued: enqueued.queue,
+            ...(enqueued.started === undefined ? {} : { started: enqueued.started }),
+          },
+          202,
+        );
       } else {
         throw new HttpError(409, "This conversation is already generating.");
       }
@@ -4430,6 +4536,9 @@ export function createApiServer({
           await promoted.ready;
         } catch (err) {
           db.updateQueuedMessage(id, queueId, { status: "held", error: errorMessage(err) });
+          const heldQueue = sanitizeQueuedList(db.listQueuedMessages(id));
+          taskRunner.get(id)?.emit({ type: "queue_updated", queued: heldQueue });
+          broadcastRunState(id);
           throw err;
         }
         db.deleteQueuedMessage(id, queueId);
@@ -4526,63 +4635,15 @@ export function createApiServer({
           if (rawAttachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
           const mode = optionalString(body, "mode") === "image" ? "image" : undefined;
           const modelId = optionalString(body, "modelId") ?? null;
-          if (modelId !== null && modelId !== "auto") requireInstalled(selectedModel(modelId));
           const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
-          const attachments = rawAttachments?.length ? await persistImageAttachments(rawAttachments, new Map()) : undefined;
-          let item: QueuedFollowUp;
-          try {
-            item = db.enqueueMessage({ conversationId: id, content, attachments, mode, modelId, clientMessageId });
-          } catch (err) {
-            if (attachments?.length) await deleteAttachmentFiles([{ attachments }]);
-            throw err;
-          }
-          if (attachments?.length) {
-            const keptUrls = new Set((item.attachments ?? []).map((f) => f.imageUrl).filter((u): u is string => Boolean(u)));
-            const unused = attachments.filter((f) => f.imageUrl && !keptUrls.has(f.imageUrl));
-            if (unused.length) await deleteAttachmentFiles([{ attachments: unused }]);
-          }
-          // If the preceding turn already finished before this queue request arrived, start it
-          // immediately (as long as nothing is held ahead of it and the crash guard is not tripped)
-          // so "Send after this reply" never gets stranded waiting for a finished task.
-          const existingQueue = db.listQueuedMessages(id);
-          const hasHeld = existingQueue.some((entry) => entry.status === "held");
-          if (!taskRunner.has(id) && !hasHeld && !crashGuard.isTripped(id) && existingQueue[0]?.id === item.id) {
-            const itemImageUrls = new Set(
-              (item.attachments ?? [])
-                .map((file) => file.imageUrl)
-                .filter((url): url is string => typeof url === "string"),
-            );
-            const started = startConversationTurn(
-              id,
-              {
-                content: item.content,
-                ...(item.attachments?.length ? { attachments: item.attachments } : {}),
-                ...(item.modelId ? { modelId: item.modelId } : {}),
-                ...(item.mode ? { mode: item.mode } : {}),
-                clientMessageId: item.clientMessageId,
-              },
-              { detached: true, reusableImageUrls: itemImageUrls },
-            );
-            activeDetachedTurns.add(started.done);
-            void started.done.catch(() => {}).finally(() => activeDetachedTurns.delete(started.done));
-            try {
-              await started.ready;
-              db.deleteQueuedMessage(id, item.id);
-              const queue = sanitizeQueuedList(db.listQueuedMessages(id));
-              taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
-              broadcastRunState(id);
-              return json(res, { item: sanitizeQueuedFollowUp(item), queue, started: true }, 201);
-            } catch (err) {
-              db.updateQueuedMessage(id, item.id, { status: "held", error: errorMessage(err) });
-              broadcastRunState(id);
-              const queue = sanitizeQueuedList(db.listQueuedMessages(id));
-              return json(res, { item: sanitizeQueuedFollowUp(db.getQueuedMessage(id, item.id) ?? item), queue, started: false }, 201);
-            }
-          }
-          const queue = sanitizeQueuedList(existingQueue);
-          taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
-          broadcastRunState(id);
-          return json(res, { item: sanitizeQueuedFollowUp(item), queue }, 201);
+          const enqueued = await enqueueFollowUpAndMaybeStart(id, {
+            content,
+            rawAttachments,
+            modelId,
+            mode,
+            clientMessageId,
+          });
+          return json(res, enqueued, 201);
         }
       }
       if (method === "POST" && action === "stop") {
