@@ -106,6 +106,8 @@ export interface McpClientOptions {
   maxLineBytes?: number;
   /** Called for a notification the program sent, e.g. `notifications/tools/list_changed`. */
   onNotification?: (method: string) => void;
+  /** Called once, when the client closes: the program's output ended, a pipe failed, or `close` was called. */
+  onClose?: () => void;
 }
 
 interface Pending {
@@ -267,6 +269,7 @@ export class McpClient {
     const waiting = [...this.pending.values()];
     this.pending.clear();
     for (const entry of waiting) entry.reject(error);
+    this.options.onClose?.();
   }
 
   private modernParams(params: Record<string, unknown>, version: string): Record<string, unknown> {

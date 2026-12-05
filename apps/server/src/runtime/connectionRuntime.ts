@@ -435,6 +435,12 @@ export class ConnectionManager {
         // The program's tools changed: list them again the next time they are needed.
         if (method === "notifications/tools/list_changed") entry.listing = undefined;
       },
+      // A program whose output ended or whose pipes failed can never answer again, even if it is
+      // still running. It is stopped, so the next call starts a new one instead of failing on it.
+      // A stop already under way, or a program that left, closed the client itself.
+      onClose: () => {
+        if (!entry.hasExited && !entry.controller.signal.aborted) void this.stopEntry(entry);
+      },
     });
     let ended: () => void = () => undefined;
     const entry: Running = {

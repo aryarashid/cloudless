@@ -214,6 +214,19 @@ describe("calling a tool", () => {
     expect(runtime.pids()[0]).not.toBe(pid);
   });
 
+  it("stops a program whose output closed while it kept running, and starts a new one for the next call", async () => {
+    const notes = connection([]);
+    const runtime = start();
+    expect((await runtime.tools(notes)).ok).toBe(true);
+    const [pid] = runtime.pids();
+    expect(await runtime.call(notes, "close_output", {})).toEqual({ ok: false, text: 'The connection "notes" stopped before it answered.' });
+    // The program can no longer answer anything, so it is not kept as the running one.
+    expect(await until(() => !alive(pid!))).toBe(true);
+    expect(await runtime.call(notes, "echo", { text: "again" })).toEqual({ ok: true, text: "again" });
+    expect(runtime.pids()).toHaveLength(1);
+    expect(runtime.pids()[0]).not.toBe(pid);
+  });
+
   it("stops waiting for a program that hangs, tells it so, and stops it", async () => {
     const log = join(scratch, "log");
     const notes = connection(["--log-file", log]);
