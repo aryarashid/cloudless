@@ -334,7 +334,8 @@ describe("bigger model behind a download", () => {
     const { paths, whisperBin, modelDir } = await setup();
     await writeFile(path.join(modelDir, FLOOR.fileName), FLOOR_BYTES);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const { release, calls } = serveModels(Buffer.from("tampered bytes"));
+    // As long as the real file, so it reads as whole and fails only its checksum.
+    const { release, calls } = serveModels(Buffer.from(BIG_BYTES).fill(0x41));
     const runtime = new SpeechRuntime(paths, MAC, { whisperBin, uvBin: null, catalog: [FLOOR, BIG] });
 
     expect((await runtime.transcribeWav(wav(3_200))).model).toBe("floor");
