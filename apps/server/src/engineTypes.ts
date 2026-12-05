@@ -137,8 +137,10 @@ export interface IModelManager extends EventEmitter {
   ensureMmproj?(modelId: string, signal?: AbortSignal, keep?: readonly string[]): Promise<string | null>;
   /** Resolved `.part` file paths currently being written (weights + vision projectors). */
   getActivePartPaths?(): ReadonlySet<string>;
-  /** Model IDs with an active weight or vision-projector download that must not be evicted. */
+  /** Model IDs with an active download, or held by a chat turn, that must not be evicted. */
   getBusyModelIds?(): ReadonlySet<string>;
+  /** Keeps a model from auto-clean for a chat turn. Returns the release. */
+  holdForTurn?(modelId: string): () => void;
 }
 
 export interface ILlamaRuntime extends EventEmitter {

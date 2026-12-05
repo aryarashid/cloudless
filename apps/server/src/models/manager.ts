@@ -259,6 +259,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private ranks = new Map<string, ModelMachineRank>();
   private readonly downloads = new Map<string, ActiveDownload>();
   private readonly mmprojDownloads = new Map<string, ActiveMmprojDownload>();
+  /** How many chat turns are about to use each model. Auto-clean leaves these alone. */
+  private readonly turnHolds = new Map<string, number>();
   /** Models being deleted right now; nothing may start a projector download for them. */
   private readonly deleting = new Set<string>();
   private readonly lastEmit = new Map<string, number>();
@@ -708,9 +710,26 @@ export class ModelManager extends EventEmitter implements IModelManager {
     return active;
   }
 
-  /** Model IDs with an active weight or vision-projector download that must not be evicted. */
+  /**
+   * Keeps `modelId` from auto-clean while a chat turn waits for and uses it. A turn can wait in line
+   * for the engine before the model is loading, so `isLoading` does not cover it yet. Call the
+   * returned function once when the turn ends.
+   */
+  holdForTurn(modelId: string): () => void {
+    this.turnHolds.set(modelId, (this.turnHolds.get(modelId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.turnHolds.get(modelId) ?? 1) - 1;
+      if (left > 0) this.turnHolds.set(modelId, left);
+      else this.turnHolds.delete(modelId);
+    };
+  }
+
+  /** Model IDs with an active download, or held by a chat turn, that must not be evicted. */
   getBusyModelIds(): ReadonlySet<string> {
-    const busy = new Set<string>([...this.downloads.keys(), ...this.mmprojDownloads.keys()]);
+    const busy = new Set<string>([...this.downloads.keys(), ...this.mmprojDownloads.keys(), ...this.turnHolds.keys()]);
     for (const active of this.mmprojDownloads.values()) {
       if (!active.waiterKeeps) continue;
       for (const keepList of active.waiterKeeps) {
