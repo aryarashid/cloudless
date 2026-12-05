@@ -25,7 +25,7 @@ import {
   TabletSmartphoneIcon,
   UnplugIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import { CodeSurface, CopyButton, HeaderAction, languageName, languageOfFile } from "~/components/chat/code";
 import { downloadVisual } from "~/components/chat/InlineVisual";
@@ -49,6 +49,7 @@ import {
 } from "~/lib/artifacts";
 import { changeSummary, diffVersions, parseUnifiedDiff } from "~/lib/diff";
 import { saveFile, saveHtmlFile } from "~/lib/download";
+import { tabKeyTarget } from "~/lib/radioKeys";
 import { showError, showToast } from "~/lib/toast";
 import { cn, desktopBridge, errorMessage, isMac } from "~/lib/utils";
 import {
@@ -108,6 +109,25 @@ export interface WorkbenchProps {
 
 // ─────────────────────────────────── Pieces ───────────────────────────────────
 
+/** Moves focus and the chosen file along the row of file pills when an arrow, Home or End is pressed. */
+export function onFilePillKey(
+  event: Pick<KeyboardEvent<HTMLButtonElement>, "key" | "preventDefault" | "stopPropagation"> & {
+    currentTarget: { parentElement: Pick<HTMLElement, "querySelectorAll"> | null };
+  },
+  index: number,
+  artifacts: readonly Pick<Artifact, "id">[],
+  selectedId: string | undefined,
+  onSelect: (artifactId: string) => void,
+) {
+  const next = tabKeyTarget(event.key, index, artifacts.length);
+  const target = next === null ? undefined : artifacts[next];
+  if (next === null || !target) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  if (target.id !== selectedId) onSelect(target.id);
+}
+
 /** The files the conversation has written, as a row of pills. The newest is last. */
 function FilePills({
   artifacts,
@@ -124,6 +144,11 @@ function FilePills({
     row.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [selectedId]);
 
+  // Like any tab list, the row is one Tab stop: the chosen file. Left, Right, Home and End then move
+  // between files, choosing each one as focus lands on it.
+  const chosen = artifacts.findIndex((artifact) => artifact.id === selectedId);
+  const focusable = chosen < 0 ? 0 : chosen;
+
   return (
     <div
       aria-label="Files"
@@ -131,7 +156,7 @@ function FilePills({
       ref={row}
       role="tablist"
     >
-      {artifacts.map((artifact) => {
+      {artifacts.map((artifact, index) => {
         const active = artifact.id === selectedId;
         return (
           <button
@@ -144,7 +169,9 @@ function FilePills({
             )}
             key={artifact.id}
             onClick={() => onSelect(artifact.id)}
+            onKeyDown={(event) => onFilePillKey(event, index, artifacts, selectedId, onSelect)}
             role="tab"
+            tabIndex={index === focusable ? 0 : -1}
             title={artifact.title}
             type="button"
           >
