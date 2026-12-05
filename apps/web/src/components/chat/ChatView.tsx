@@ -467,6 +467,16 @@ export function ChatView({
     void sendRef.current(prompt, []);
   }, []);
 
+  // Saving an edit closes the editor that has the focus, and a reply starts. The focus goes to the
+  // message box first, as it does after any other send, instead of falling to the page.
+  const editMessage = useCallback(
+    (message: ChatMessage, text: string) => {
+      composer.current?.focus();
+      onEditMessage(message, text);
+    },
+    [onEditMessage],
+  );
+
   const undoChanges = useCallback(
     (messageId: string): Promise<RunUndoResult> =>
       conversationId
@@ -570,7 +580,7 @@ export function ChatView({
                       message={message}
                       modelName={message.role === "assistant" ? nameFor(message) : null}
                       notes={message.role === "assistant" ? session.turnNotes[message.id] : undefined}
-                      onEdit={message.role === "user" && !streaming ? onEditMessage : undefined}
+                      onEdit={message.role === "user" && !streaming ? editMessage : undefined}
                       onRegenerate={
                         message === lastMessage && message.role === "assistant" && !streaming
                           ? onRegenerate
