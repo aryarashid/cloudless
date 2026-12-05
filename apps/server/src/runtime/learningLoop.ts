@@ -107,7 +107,7 @@ export function buildLearningPrompt(digest: TurnLearningDigest, existingMemories
 }
 
 function normalizeForDedup(text: string): string {
-  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return text.normalize("NFKC").toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
 /** Parses and validates JSON output from the idle learning pass, screening every candidate. */

@@ -2676,6 +2676,8 @@ export function createApiServer({
       let usedHtmlSelfRepair = false;
       let continuationCount = 0;
       let seamlessContinuation = false;
+      /** Prefix of `partialContent` before an auto-continued artifact started, so self-repair replaces the whole artifact. */
+      let artifactBaseContent: string | null = null;
       let recoveryNote: string | null = null;
       let lastTps: number | null = null;
       let totalReasoningMs: number | null = null;
@@ -2684,8 +2686,9 @@ export function createApiServer({
       let failure: string | null = null;
 
       /**
-       * Drains any pending mid-turn steers, persists them as real user messages, appends them to
-       * the active loop context with valid role alternation, and resets stagnation guards.
+       * Drains any pending mid-turn steers, persists them as real user messages, updates taint and
+       * vision state for any newly attached files/images, appends them to the active loop context
+       * with valid role alternation, and resets stagnation guards.
        */
       const applyPendingSteers = async (steerMode: "redirect" | "next_step", priorPartial?: string): Promise<boolean> => {
         const tickets = task.drainPendingSteers();
@@ -2696,10 +2699,16 @@ export function createApiServer({
           if (storedAttachments?.length) {
             storedAttachments = await persistImageAttachments(storedAttachments, steerImageData);
           }
-          const savedSteer = db.addMessage(
+          let savedSteer = db.addMessage(
             { conversationId: id, content: ticket.content, attachments: storedAttachments, role: "user", modelId },
             ticket.clientMessageId ? { clientMessageId: ticket.clientMessageId } : {},
           );
+          savedMessages.push(savedSteer);
+          // Mark untrusted BEFORE exposing any steered file/image to the model so every approval
+          // boundary (memory, past chats, local reads, web egress, and idle learning) holds immediately.
+          if (storedAttachments?.length) {
+            db.markConversationTaint(id, { untrustedContext: true });
+          }
           if (ticket.content.trim()) steersApplied.push(ticket.content.trim());
           send({ type: "steer_applied", steerId: ticket.id, message: withoutImageData(savedSteer), mode: steerMode });
           // Ensure valid role alternation if the last loop message was already a user message (e.g. round-0 redirect).
@@ -2710,17 +2719,66 @@ export function createApiServer({
               : "[Pivoting to follow the user's updated guidance.]";
             rawLoopMessages = [...rawLoopMessages, { role: "assistant", content: bridge }];
           }
-          const hydrated = vision && !relay && storedAttachments?.some((f) => f.kind === "image")
+          const steerHasImages = Boolean(storedAttachments?.some((f) => f.kind === "image"));
+          let sendSteerPictures = false;
+          if (steerHasImages && vision) {
+            if (model.definition.mmproj) {
+              if (!mmprojPath) mmprojPath = (await getProjector(model)).path;
+              sendSteerPictures = Boolean(mmprojPath);
+            } else if (hasCapability("see", installedModels)) {
+              const offline = db.getSettings().webAccessEnabled === false;
+              const steerLooker = looker
+                ?? installedModels.find((c) => c.definition.mmproj && (!offline || Boolean(modelManager.getMmprojPath?.(c.definition.id))))
+                ?? null;
+              if (steerLooker) {
+                const stepId = `picture_${ticket.id}`;
+                send({ type: "tool_call", id: stepId, name: LOOK_AT_PICTURE_STEP, label: "Looking at your picture" });
+                const withBytes = await withImageData(savedSteer, steerImageData);
+                const pictures = withBytes.attachments?.filter((file) => file.kind === "image") ?? [];
+                const looked = await lookAtPicture({
+                  model: steerLooker,
+                  contextLength: effectiveContextLength(steerLooker.definition.contextLength, hardware.tier, process.env, hardware.totalMemoryGB),
+                  content: ticket.content,
+                  images: pictures.every((file) => file.dataUrl) ? pictures.map((file) => file.dataUrl!) : [],
+                  surface: surfaceState.surface,
+                  signal,
+                  useRuntime,
+                  getProjector: async () => {
+                    const projector = await getProjector(steerLooker, [model.definition.id]);
+                    if (!projector.path) throw new Error(PICTURE_FAILED);
+                    return { ...projector, path: projector.path };
+                  },
+                  stream: runtime.streamChatCompletion.bind(runtime),
+                  onModelLoading: () => send({ type: "model_loading", modelId: steerLooker.definition.id, modelName: steerLooker.definition.displayName }),
+                  onModelReady: () => send({ type: "model_ready", modelId: steerLooker.definition.id }),
+                });
+                send({ type: "tool_result", id: stepId, name: LOOK_AT_PICTURE_STEP, label: "Looked at your picture", ok: looked.text !== null });
+                if (looked.text !== null) {
+                  let attached = false;
+                  const described = (storedAttachments ?? []).map((file) => {
+                    if (file.kind !== "image" || attached) return file;
+                    attached = true;
+                    return { ...file, seenText: looked.text! };
+                  });
+                  db.updateMessageAttachments(id, savedSteer.id, described, storedAttachments ?? null);
+                  savedSteer = { ...savedSteer, attachments: described };
+                  savedMessages[savedMessages.length - 1] = savedSteer;
+                }
+              }
+            }
+          }
+          const hydrated = sendSteerPictures
             ? await withImageData(savedSteer, steerImageData)
             : savedSteer;
           rawLoopMessages = [
             ...rawLoopMessages,
-            { role: "user", content: promptContent(hydrated, vision && !relay && Boolean(model.definition.mmproj), contextLength) },
+            { role: "user", content: promptContent(hydrated, sendSteerPictures, sendSteerPictures ? undefined : contextLength) },
           ];
         }
         loopGuard.resetOnSteer();
         forceFinalRound = false;
         budgetReached = false;
+        artifactBaseContent = null;
         recoveryNote = "The user just sent new guidance mid-reply. Follow their latest instructions directly without repeating work you already finished.";
         return true;
       };
@@ -2939,6 +2997,7 @@ export function createApiServer({
             // Seamless auto-continuation when the model hits the token ceiling or stops mid-code-block.
             const truncatedByLength = roundResult.finishReason === "length" || hasUnclosedFencedBlock(partialContent);
             if (truncatedByLength && continuationCount < 2 && partialContent.trim().length > 0) {
+              if (continuationCount === 0) artifactBaseContent = contentBeforeRound;
               continuationCount += 1;
               seamlessContinuation = true;
               const tailContext = partialContent.length > 12_000
@@ -2968,10 +3027,18 @@ export function createApiServer({
                 );
                 if (criticalIssues.length > 0) {
                   usedHtmlSelfRepair = true;
-                  resetRoundContent();
+                  // Reset back to the start of the entire artifact (including any prior continuation rounds)
+                  // so the repaired HTML replaces it cleanly without leaving broken/nested fences behind.
+                  const repairBase = artifactBaseContent ?? contentBeforeRound;
+                  const brokenDraft = partialContent.slice(repairBase.length) || roundResult.content;
+                  artifactBaseContent = null;
+                  if (partialContent !== repairBase) {
+                    partialContent = repairBase;
+                    send(repairBase ? { type: "content_reset", content: repairBase } : { type: "content_reset" });
+                  }
                   rawLoopMessages = [
                     ...rawLoopMessages,
-                    { role: "assistant", content: roundResult.content },
+                    { role: "assistant", content: brokenDraft },
                     {
                       role: "user",
                       content: `Before showing this to the user, an automatic check found ${criticalIssues.length === 1 ? "a bug" : "bugs"} in your HTML:\n- ${criticalIssues.join("\n- ")}\n\nFix ${criticalIssues.length === 1 ? "this issue" : "these issues"} and return the complete working HTML in a single fenced \`\`\`html code block. Do not mention the check.`,
@@ -2983,6 +3050,7 @@ export function createApiServer({
                 }
               }
             }
+            artifactBaseContent = null;
             break;
           }
           if (isFinalRound) {
@@ -3265,9 +3333,8 @@ export function createApiServer({
               activeDetachedTurns.add(followUp.done);
               void followUp.done.finally(() => activeDetachedTurns.delete(followUp.done));
             } else if (!taskRunner.has(id) && !crashGuard.isTripped(id)) {
-              const nextQueued = db.popNextQueuedMessage(id);
+              const nextQueued = db.peekNextQueuedMessage(id);
               if (nextQueued) {
-                broadcastRunState(id);
                 const followUp = startConversationTurn(
                   id,
                   {
@@ -3281,6 +3348,20 @@ export function createApiServer({
                 );
                 activeDetachedTurns.add(followUp.done);
                 void followUp.done.finally(() => activeDetachedTurns.delete(followUp.done));
+                // Retain the queued row until the next turn actually accepts it; if admission fails
+                // (e.g. model uninstalled), mark it held with the error so nothing is lost.
+                void followUp.ready.then(
+                  () => {
+                    db.deleteQueuedMessage(id, nextQueued.id);
+                    const remaining = db.listQueuedMessages(id);
+                    taskRunner.get(id)?.emit({ type: "queue_updated", queued: remaining });
+                    broadcastRunState(id);
+                  },
+                  (err) => {
+                    db.updateQueuedMessage(id, nextQueued.id, { status: "held", error: errorMessage(err) });
+                    broadcastRunState(id);
+                  },
+                );
               } else if (finalRunRecord && turnModelId) {
                 const digest: TurnLearningDigest = {
                   conversationId: id,
@@ -4058,17 +4139,17 @@ export function createApiServer({
       if (method === "POST" && subAction === "steer") {
         const item = db.getQueuedMessage(id, queueId);
         if (!item) throw new HttpError(404, "Queued message not found.");
-        db.deleteQueuedMessage(id, queueId);
-        const queue = db.listQueuedMessages(id);
         const active = taskRunner.get(id);
         if (active) {
           const result = active.steer({ content: item.content, attachments: item.attachments ?? undefined });
-          active.emit({ type: "queue_updated", queued: queue });
           if (result) {
+            db.deleteQueuedMessage(id, queueId);
+            const queue = db.listQueuedMessages(id);
+            active.emit({ type: "queue_updated", queued: queue });
             return json(res, { ok: true, delivery: result.delivery, steerId: result.steer.id, queue } satisfies SteerResponse & { queue: QueuedFollowUp[] });
           }
         }
-        // Conversation became idle before promotion: start the promoted message immediately in background.
+        // Conversation became idle before promotion: retain the queued item until the turn accepts it.
         const promoted = startConversationTurn(
           id,
           {
@@ -4076,12 +4157,22 @@ export function createApiServer({
             attachments: item.attachments ?? undefined,
             modelId: item.modelId ?? undefined,
             mode: item.mode,
+            clientMessageId: item.clientMessageId,
           },
           { detached: true },
         );
         activeDetachedTurns.add(promoted.done);
         void promoted.done.finally(() => activeDetachedTurns.delete(promoted.done));
-        await promoted.ready;
+        try {
+          await promoted.ready;
+        } catch (err) {
+          db.updateQueuedMessage(id, queueId, { status: "held", error: errorMessage(err) });
+          throw err;
+        }
+        db.deleteQueuedMessage(id, queueId);
+        const queue = db.listQueuedMessages(id);
+        taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
+        broadcastRunState(id);
         return json(res, { ok: true, delivery: "idle", queue } satisfies SteerResponse & { queue: QueuedFollowUp[] });
       }
     }
@@ -4145,6 +4236,7 @@ export function createApiServer({
         const content = optionalString(body, "content")?.trim() ?? "";
         const attachments = readAttachments(body);
         if (!content && !attachments?.length) throw new HttpError(400, "Message content or attachments are required.");
+        if (attachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
         const clientMessageId = optionalString(body, "clientMessageId")?.trim() || undefined;
         const active = taskRunner.get(id);
         if (!active) {
@@ -4164,8 +4256,10 @@ export function createApiServer({
           const content = optionalString(body, "content")?.trim() ?? "";
           const attachments = readAttachments(body);
           if (!content && !attachments?.length) throw new HttpError(400, "Message content or attachments are required.");
+          if (attachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
           const mode = optionalString(body, "mode") === "image" ? "image" : undefined;
           const modelId = optionalString(body, "modelId") ?? null;
+          if (modelId !== null && modelId !== "auto") requireInstalled(selectedModel(modelId));
           const item = db.enqueueMessage({ conversationId: id, content, attachments, mode, modelId });
           const queue = db.listQueuedMessages(id);
           taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });

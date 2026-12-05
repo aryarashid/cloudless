@@ -2245,9 +2245,14 @@ export class CloudlessDatabase {
     return true;
   }
 
+  /** Returns the oldest runnable (`status === "queued"`) follow-up without deleting it. */
+  peekNextQueuedMessage(conversationId: string): QueuedFollowUp | undefined {
+    return this.listQueuedMessages(conversationId).find((item) => item.status === "queued");
+  }
+
   /** Atomically pops the oldest runnable (`status === "queued"`) follow-up for a conversation. */
   popNextQueuedMessage(conversationId: string): QueuedFollowUp | undefined {
-    const next = this.listQueuedMessages(conversationId).find((item) => item.status === "queued");
+    const next = this.peekNextQueuedMessage(conversationId);
     if (!next) return undefined;
     return this.deleteQueuedMessage(conversationId, next.id) ? next : undefined;
   }

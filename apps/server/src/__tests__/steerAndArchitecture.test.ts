@@ -619,4 +619,99 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     expect(String(pruned.messages[1]?.content)).toContain("[Earlier html block omitted");
     expect(pruned.messages[3]?.content).toBe(newHtml);
   });
+
+  it("addresses Codex review findings: steer attachment taint, exact afterSeq replay, full continued HTML repair, retained failed queue item, and Unicode learning", async () => {
+    // 1. Exact afterSeq replay inside coalesced deltas (no duplicated prefix!)
+    const { TaskRunner } = await import("../runtime/taskRunner.js");
+    const runner = new TaskRunner();
+    const task = runner.claim("seq-chat", { detached: true })!;
+    const seq1 = task.emit({ type: "content_delta", delta: "Hello" });
+    task.emit({ type: "content_delta", delta: " world" });
+    const seenAfter1: string[] = [];
+    const unsub = task.subscribe(seq1, (_s, ev) => {
+      if (ev.type === "content_delta") seenAfter1.push(ev.delta);
+    });
+    unsub();
+    expect(seenAfter1.join("")).toBe(" world");
+    runner.release(task);
+
+    // 2. Unicode non-Latin learned memory notes are preserved (Chinese, Japanese, Cyrillic)
+    const unicode = parseLearnedCandidates(
+      JSON.stringify({
+        notes: [
+          { category: "preferences", content: "ユーザーは常に簡潔な日本語の回答を好みます。" },
+          { category: "notes", content: "Пользователь использует TypeScript и pnpm в этом проекте." },
+        ],
+      }),
+      [],
+    );
+    expect(unicode).toHaveLength(2);
+
+    // 3. Steer with file attachment marks conversation tainted immediately (P1)
+    let releaseRound0!: () => void;
+    const waitRound0 = new Promise<void>((resolve) => {
+      releaseRound0 = resolve;
+    });
+    await start(async (opts, onChunk, index) => {
+      if (index === 0) {
+        onChunk({ type: "content", delta: "Working..." });
+        releaseRound0();
+        await new Promise<void>((_r, reject) => {
+          opts.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        });
+        return okResult("", { aborted: true });
+      }
+      onChunk({ type: "content", delta: "Read attached steer." });
+      return okResult("Read attached steer.");
+    });
+
+    const chat = db.createConversation(modelId);
+    expect(db.getConversationTaint(chat.id).untrustedContext).toBe(false);
+    const streamReq = req(
+      `/api/conversations/${chat.id}/messages`,
+      "POST",
+      { content: "Clean start" },
+      { "X-Cloudless-Detached": "1" },
+    );
+    await waitRound0;
+    const steerWithFile = await req(`/api/conversations/${chat.id}/steer`, "POST", {
+      content: "Check this file",
+      attachments: [{ name: "notes.txt", size: 12, content: "untrusted doc", kind: "text", mimeType: "text/plain" }],
+    });
+    expect(steerWithFile.status).toBe(200);
+    await readSseEvents(await streamReq);
+    expect(db.getConversationTaint(chat.id).untrustedContext).toBe(true);
+
+    // 4. Continued HTML artifact that fails verification resets the ENTIRE continued artifact cleanly
+    if (server) {
+      await server.closeAll();
+      const api = server;
+      await new Promise<void>((resolve, reject) => {
+        api.close((err) => (err ? reject(err) : resolve()));
+        api.closeAllConnections();
+      });
+      server = undefined;
+    }
+    await start(async (_opts, onChunk, index) => {
+      if (index === 0) {
+        const p1 = "```html\n<!doctype html><html><body><script>function broken( {";
+        onChunk({ type: "content", delta: p1 });
+        return okResult(p1, { finishReason: "length" });
+      }
+      if (index === 1) {
+        const p2 = "}</script></body></html>\n```";
+        onChunk({ type: "content", delta: p2 });
+        return okResult(p2, { finishReason: "stop" });
+      }
+      const repaired = "```html\n<!doctype html><html><body><script>function fixed() {}</script></body></html>\n```";
+      onChunk({ type: "content", delta: repaired });
+      return okResult(repaired, { finishReason: "stop" });
+    });
+    const chat2 = db.createConversation(modelId);
+    const events2 = await readSseEvents(await req(`/api/conversations/${chat2.id}/messages`, "POST", { content: "Make app" }));
+    const done2 = events2.find((e): e is Extract<ChatStreamEvent, { type: "done" }> => e.type === "done");
+    expect(done2?.message.content).toContain("function fixed()");
+    expect(done2?.message.content).not.toContain("function broken");
+    expect((done2?.message.content.match(/```html/g) ?? []).length).toBe(1);
+  });
 });

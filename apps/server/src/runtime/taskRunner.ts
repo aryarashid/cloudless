@@ -24,6 +24,8 @@ export interface SteerTicket {
 export interface SequencedEvent {
   seq: number;
   event: ChatStreamEvent;
+  /** Exact per-sequence text pieces for coalesced delta entries so nonzero `afterSeq` never duplicates text. */
+  pieces?: Array<{ seq: number; delta: string }>;
 }
 
 export type TaskEventListener = (seq: number, event: ChatStreamEvent) => void;
@@ -147,13 +149,17 @@ export class ActiveTask {
       if (this.pendingClarify?.id === event.requestId) this.pendingClarify = null;
     }
 
-    // Coalesce adjacent text/reasoning deltas in the replay buffer so long replies stay compact.
+    // Coalesce adjacent text/reasoning deltas in the replay buffer while preserving per-seq boundaries
+    // so reconnecting subscribers with nonzero `afterSeq` only receive unseen suffixes.
     const previous = this.log.at(-1);
     if (
       previous &&
       ((previous.event.type === "content_delta" && event.type === "content_delta") ||
         (previous.event.type === "reasoning_delta" && event.type === "reasoning_delta"))
     ) {
+      const pieces = previous.pieces ?? [{ seq: previous.seq, delta: previous.event.delta }];
+      pieces.push({ seq, delta: event.delta });
+      previous.pieces = pieces;
       previous.seq = seq;
       previous.event = { ...previous.event, delta: previous.event.delta + event.delta } as ChatStreamEvent;
     } else {
@@ -184,12 +190,24 @@ export class ActiveTask {
    */
   subscribe(afterSeq: number, listener: TaskEventListener): () => void {
     for (const entry of this.log) {
-      if (entry.seq > afterSeq) {
-        try {
-          listener(entry.seq, entry.event);
-        } catch {
-          return () => {};
-        }
+      if (entry.seq <= afterSeq) continue;
+      let toEmit = entry.event;
+      if (
+        afterSeq > 0 &&
+        entry.pieces &&
+        (entry.event.type === "content_delta" || entry.event.type === "reasoning_delta")
+      ) {
+        const unseen = entry.pieces
+          .filter((piece) => piece.seq > afterSeq)
+          .map((piece) => piece.delta)
+          .join("");
+        if (!unseen) continue;
+        toEmit = { ...entry.event, delta: unseen } as ChatStreamEvent;
+      }
+      try {
+        listener(entry.seq, toEmit);
+      } catch {
+        return () => {};
       }
     }
     if (this.finished) return () => {};

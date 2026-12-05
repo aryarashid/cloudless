@@ -298,6 +298,17 @@ function refreshStreamingSnapshot(): void {
   for (const listener of streamingListeners) listener();
 }
 
+/** Reattaches to a server-active run if the previous stream just closed while a follow-up started. */
+function maybeAttachPendingServerRun(conversationId: string, hooks?: SendHooks): void {
+  if (!serverActiveIds.has(conversationId)) return;
+  window.setTimeout(() => {
+    const session = sessions.get(conversationId);
+    if (serverActiveIds.has(conversationId) && session?.loaded && !session.stream && !controllers.has(conversationId)) {
+      void attachToLiveStream(conversationId, null, hooks);
+    }
+  }, 0);
+}
+
 /** Updates server-reported live run status (from `/api/events` `conversation_run_state`). */
 export function setConversationRunActive(conversationId: string, active: boolean): void {
   const had = serverActiveIds.has(conversationId);
@@ -1324,6 +1335,8 @@ async function deliver(
   if (outcome.finished && !outcome.stopped && !outcome.failure && getSession(conversationId).queued) {
     // A task of its own, so the finished reply is on screen before the next question goes out.
     window.setTimeout(() => sendQueued(conversationId), 0);
+  } else if (outcome.finished && !outcome.stopped) {
+    maybeAttachPendingServerRun(conversationId, options.hooks);
   }
 }
 
@@ -2148,6 +2161,9 @@ export async function attachToLiveStream(
     }
   }
   hooks?.onSettled?.(conversationId);
+  if (outcome.finished) {
+    maybeAttachPendingServerRun(conversationId, hooks);
+  }
 }
 
 /**
