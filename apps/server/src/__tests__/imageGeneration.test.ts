@@ -491,6 +491,40 @@ describe("ImageRuntime cancellation and holds (v2.2.2)", () => {
     expect(runtime.getBusyModelIds().size).toBe(0);
   });
 
+  it("a request that joins an engine install another request started still sees its progress", async () => {
+    const runtime = new ImageRuntime(paths, hardware(32));
+    // A slow first-time engine download that reports progress through the callback it was given.
+    let report: ((progress: number, detail: string) => void) | undefined;
+    let failInstall: (error: Error) => void = () => {};
+    vi.spyOn(runtime as unknown as { doEnsureSdBinary: (onProgress?: (p: number, d: string) => void) => Promise<string> }, "doEnsureSdBinary")
+      .mockImplementation((onProgress) => {
+        report = onProgress;
+        return new Promise<string>((_, reject) => { failInstall = reject; });
+      });
+
+    // The first request starts the install, then the user stops it.
+    const firstStop = new AbortController();
+    const first = runtime.generateImage({ prompt: "a fox", modelId: "sd-turbo", signal: firstStop.signal })
+      .catch((error: Error) => error.name);
+    await waitFor(async () => report !== undefined);
+    firstStop.abort();
+    expect(await first).toBe("AbortError");
+
+    // A second request arrives while the shared install keeps going.
+    const seen: Array<number | undefined> = [];
+    const second = runtime.generateImage({
+      prompt: "a cat", modelId: "sd-turbo",
+      onStatus: (status) => { if (status.stage === "preparing_engine") seen.push(status.progress); },
+    }).catch((error: Error) => error.message);
+    await new Promise((r) => setTimeout(r, 20));
+
+    report?.(0.5, "Downloading the image engine");
+    expect(seen).toContain(0.5);
+
+    failInstall(new Error("install ended"));
+    expect(await second).toBe("install ended");
+  });
+
   it("does not start painting when Stop arrives while memory is being freed", async () => {
     const controller = new AbortController();
     class StoppingLlama extends FakeLlama {

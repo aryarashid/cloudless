@@ -1132,6 +1132,8 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
   private sdFeatures: SdFeatures | null = null;
   private sdProgress = 0;
   private ensureSdPromise: Promise<string> | null = null;
+  /** Everyone waiting on the shared engine install, so a request that joins it late still sees progress. */
+  private readonly sdInstallListeners = new Set<ProgressFn>();
   private initPromise: Promise<void> | null = null;
   private initialized = false;
   private generationChain: Promise<void> = Promise.resolve();
@@ -1818,8 +1820,18 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
   /** Finds a working sd-cli, downloading the official build when none is present. */
   async ensureSdBinary(onProgress?: ProgressFn): Promise<string> {
     if (this.sdBinary && this.sdFeatures && (await isExecutable(this.sdBinary))) return this.sdBinary;
-    this.ensureSdPromise ??= this.doEnsureSdBinary(onProgress).finally(() => {
+    if (onProgress) this.sdInstallListeners.add(onProgress);
+    this.ensureSdPromise ??= this.doEnsureSdBinary((progress, detail) => {
+      for (const listener of this.sdInstallListeners) {
+        try {
+          listener(progress, detail);
+        } catch {
+          // one waiter's broken listener must not hide progress from the others
+        }
+      }
+    }).finally(() => {
       this.ensureSdPromise = null;
+      this.sdInstallListeners.clear();
     });
     return this.ensureSdPromise;
   }
