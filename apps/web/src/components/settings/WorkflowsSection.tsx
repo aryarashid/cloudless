@@ -1,6 +1,6 @@
 import type { AppSettings, SavedWorkflow } from "@cloudless/shared";
 import { ChevronRightIcon, PencilIcon, PlusIcon, RotateCwIcon, Trash2Icon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
@@ -15,6 +15,44 @@ import { FoundWorkflowsSection } from "./FoundWorkflowsSection";
 import { Card } from "./pieces";
 
 const BLANK: WorkflowDraft = { name: "", description: "", instructions: "" };
+
+/** Where focus goes once the editor closes or a workflow is deleted: a workflow's row, or the New button. */
+const NEW_BUTTON = "new";
+const rowKey = (workflowId: string) => `row:${workflowId}`;
+
+/** The row after the one being deleted, else the one before, else the New button. */
+function focusAfterDelete(workflows: SavedWorkflow[], workflowId: string): string {
+  const index = workflows.findIndex((workflow) => workflow.id === workflowId);
+  const neighbour = workflows[index + 1] ?? workflows[index - 1];
+  return neighbour && index !== -1 ? rowKey(neighbour.id) : NEW_BUTTON;
+}
+
+/**
+ * True when focus is still on the disappearing control (or has fallen to the page or dialog),
+ * false when the person explicitly moved focus to another control while an async request ran.
+ */
+function needsFocusRecovery(
+  origin: Element | null,
+  container: Element | null,
+  workflowId?: string,
+): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return true;
+  if (active === origin) return true;
+  if (container?.contains(active)) return true;
+  if (
+    active.getAttribute("role") === "dialog" ||
+    active.getAttribute("data-slot") === "dialog-popup" ||
+    active.hasAttribute("data-base-ui-focus-guard")
+  ) {
+    return true;
+  }
+  if (workflowId) {
+    if (document.getElementById(`workflow-${workflowId}`)?.contains(active)) return true;
+    if (active instanceof HTMLElement && active.dataset.workflowFocus === rowKey(workflowId)) return true;
+  }
+  return false;
+}
 
 /** The form for a new workflow or one being changed, with its own Save and Cancel. */
 function WorkflowEditor({
@@ -51,6 +89,7 @@ function WorkflowEditor({
   return (
     <div
       className="px-3.5 py-3"
+      data-workflow-editor=""
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
         // Only the form closes. Settings stays open.
@@ -95,6 +134,27 @@ export function WorkflowsSection({
   const [editing, setEditing] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
+  const section = useRef<HTMLDivElement>(null);
+  /**
+   * The control to focus after the next render. Closing the editor or deleting a workflow removes the
+   * control that had focus, which would send a keyboard user back to the top of Settings.
+   */
+  const refocus = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    const key = refocus.current;
+    if (!key) return;
+    refocus.current = null;
+    const targets = [...(section.current?.querySelectorAll<HTMLElement>("[data-workflow-focus]") ?? [])];
+    const find = (wanted: string) => targets.find((target) => target.dataset.workflowFocus === wanted);
+    (find(key) ?? find(NEW_BUTTON))?.focus();
+  });
+
+  /** Closes the editor and puts focus back where it came from unless the person moved on. */
+  const closeEditor = (focusKey: string, restoreFocus = true) => {
+    if (restoreFocus) refocus.current = focusKey;
+    setEditing(null);
+  };
 
   const load = useCallback(async () => {
     request.current?.abort();
@@ -117,22 +177,31 @@ export function WorkflowsSection({
   }, [load]);
 
   const create = async (draft: WorkflowDraft) => {
-    await api.createWorkflow(draft);
+    const origin = document.activeElement;
+    const editor = origin?.closest("[data-workflow-editor]") ?? null;
+    const created = await api.createWorkflow(draft);
     await load();
-    setEditing(null);
+    closeEditor(created ? rowKey(created.id) : NEW_BUTTON, needsFocusRecovery(origin, editor));
   };
 
   const update = async (workflow: SavedWorkflow, draft: WorkflowDraft) => {
+    const origin = document.activeElement;
+    const editor = origin?.closest("[data-workflow-editor]") ?? null;
     await api.updateWorkflow(workflow.id, draft);
     await load();
-    setEditing(null);
+    closeEditor(rowKey(workflow.id), needsFocusRecovery(origin, editor));
   };
 
   const remove = async (workflow: SavedWorkflow) => {
+    const origin = document.activeElement;
     setRemoving(workflow.id);
+    // The Delete button disables itself while it works, so focus has to be put back either way.
+    let focusKey = rowKey(workflow.id);
     try {
+      const after = focusAfterDelete(workflows ?? [], workflow.id);
       await api.deleteWorkflow(workflow.id);
       await load();
+      focusKey = after;
       const { name, description, instructions } = workflow;
       showToast(`Deleted “${name}”`, {
         action: {
@@ -147,6 +216,9 @@ export function WorkflowsSection({
     } catch (error) {
       showError(errorMessage(error, "That workflow couldn't be deleted. Try again."));
     } finally {
+      if (needsFocusRecovery(origin, null, workflow.id)) {
+        refocus.current = focusKey;
+      }
       setRemoving(null);
     }
   };
@@ -168,7 +240,7 @@ export function WorkflowsSection({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" ref={section}>
       <p className="text-pretty text-muted-foreground text-[0.8125rem] leading-relaxed">
         Things you ask for often, saved so Cloudless can do them the same way again. Save one from any chat
         with “Save as workflow”, or write one here.
@@ -185,7 +257,7 @@ export function WorkflowsSection({
               <WorkflowEditor
                 initial={workflow}
                 key={workflow.id}
-                onCancel={() => setEditing(null)}
+                onCancel={() => closeEditor(rowKey(workflow.id))}
                 onSave={(draft) => update(workflow, draft)}
                 saveLabel="Save changes"
               />
@@ -199,6 +271,7 @@ export function WorkflowsSection({
                 aria-controls={open ? panelId : undefined}
                 aria-expanded={open}
                 className="flex w-full items-center gap-2.5 px-3 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+                data-workflow-focus={rowKey(workflow.id)}
                 onClick={() => setOpenId(open ? null : workflow.id)}
                 type="button"
               >
@@ -250,10 +323,16 @@ export function WorkflowsSection({
         })}
 
         {editing === "new" ? (
-          <WorkflowEditor initial={BLANK} onCancel={() => setEditing(null)} onSave={create} saveLabel="Save workflow" />
+          <WorkflowEditor
+            initial={BLANK}
+            onCancel={() => closeEditor(NEW_BUTTON)}
+            onSave={create}
+            saveLabel="Save workflow"
+          />
         ) : (
           <button
             className="flex h-9 w-full items-center gap-2 px-3.5 text-left text-muted-foreground text-sm outline-none transition-colors duration-150 hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+            data-workflow-focus={NEW_BUTTON}
             onClick={() => setEditing("new")}
             type="button"
           >
