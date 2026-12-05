@@ -1845,8 +1845,9 @@ export async function attachToLiveStream(
     },
   });
 
-  const outcome: { finished: boolean; failure: string | null; replyId: string | null } = {
+  const outcome: { finished: boolean; stopped: boolean; failure: string | null; replyId: string | null } = {
     finished: false,
+    stopped: false,
     failure: null,
     replyId: null,
   };
@@ -2110,6 +2111,7 @@ export async function attachToLiveStream(
         flushText(conversationId);
         outcome.finished = true;
         const finished = getSession(conversationId);
+        if (event.message.aborted || finished.stream?.stopping) outcome.stopped = true;
         const painted = finished.stream?.images ?? [];
         const message =
           painted.length > 0 && !event.message.images?.length
@@ -2161,14 +2163,16 @@ export async function attachToLiveStream(
     }
   }
   hooks?.onSettled?.(conversationId);
-  if (outcome.finished) {
+  if (outcome.finished && !outcome.stopped && !outcome.failure && getSession(conversationId).queued) {
+    window.setTimeout(() => sendQueued(conversationId), 0);
+  } else if (outcome.finished) {
     maybeAttachPendingServerRun(conversationId, hooks);
   }
 }
 
 /**
  * Steers an active reply in place. If the reply finished right before the request landed,
- * transparently sends the message as a normal turn so nothing is ever lost.
+ * sends the message as a normal turn once any local stream state finishes settling so nothing is lost.
  */
 export async function steerMessage(
   conversationId: string,
@@ -2183,8 +2187,16 @@ export async function steerMessage(
       clientMessageId,
     });
     if (response.delivery === "idle") {
-      // Turn already finished on the server: send as a normal message immediately.
-      void sendMessage(conversationId, content, options);
+      // Turn already finished on the server. If the browser is still draining the final SSE frames
+      // of that reply, defer until the stream settles instead of hitting deliver()'s active-stream guard.
+      if (getSession(conversationId).stream) {
+        const deferred = queueMessage(conversationId, content, options);
+        if (!deferred.queued) {
+          return { ok: false, error: deferred.reason };
+        }
+      } else {
+        void sendMessage(conversationId, content, options);
+      }
     }
     return { ok: true, delivery: response.delivery };
   } catch (error) {

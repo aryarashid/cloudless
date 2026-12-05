@@ -714,4 +714,64 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     expect(done2?.message.content).not.toContain("function broken");
     expect((done2?.message.content.match(/```html/g) ?? []).length).toBe(1);
   });
+
+  it("promotes an idle text follow-up (mode=null) cleanly and returns 409 without hanging when claim conflicts after stop", async () => {
+    let releaseBlocked!: () => void;
+    let startedBlocked!: () => void;
+    const waitStarted = new Promise<void>((r) => { startedBlocked = r; });
+    const waitRelease = new Promise<void>((r) => { releaseBlocked = r; });
+
+    await start(async (_opts, onChunk, index) => {
+      if (index === 0) {
+        onChunk({ type: "content", delta: "Resumed held text follow-up" });
+        return okResult("Resumed held text follow-up");
+      }
+      startedBlocked();
+      // Deliberately ignore abort briefly so the task stays claimed after /stop while promote-to-steer runs.
+      await waitRelease;
+      return okResult("", { aborted: true });
+    });
+
+    const chat = db.createConversation(modelId);
+    // 1. Enqueue ordinary text follow-up (stored with mode = null) while idle, then promote via /queue/:id/steer.
+    const enq = (await (await req(`/api/conversations/${chat.id}/queue`, "POST", { content: "Resume me" })).json()) as {
+      item: QueuedFollowUp;
+    };
+    expect(enq.item.mode).toBeNull();
+    const promoteIdle = await req(`/api/conversations/${chat.id}/queue/${enq.item.id}/steer`, "POST");
+    expect(promoteIdle.status).toBe(200);
+    const promoteJson = (await promoteIdle.json()) as { ok: boolean; delivery: string; queue: QueuedFollowUp[] };
+    expect(promoteJson.ok).toBe(true);
+    expect(promoteJson.delivery).toBe("idle");
+    expect(promoteJson.queue).toHaveLength(0);
+
+    // Wait for promoted turn to finish and persist its assistant reply.
+    for (let i = 0; i < 40; i++) {
+      const msgs = db.listMessages(chat.id);
+      if (msgs.some((m) => m.role === "assistant" && m.content.includes("Resumed held text follow-up"))) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(db.listMessages(chat.id).some((m) => m.content.includes("Resumed held text follow-up"))).toBe(true);
+
+    // 2. Start a turn, call /stop (so active.steer() returns null while slot is still claimed), then promote a queued item.
+    const blockedStream = req(
+      `/api/conversations/${chat.id}/messages`,
+      "POST",
+      { content: "Long run" },
+      { "X-Cloudless-Detached": "1" },
+    );
+    await waitStarted;
+    const enq2 = (await (await req(`/api/conversations/${chat.id}/queue`, "POST", { content: "Promote during stop" })).json()) as {
+      item: QueuedFollowUp;
+    };
+    await req(`/api/conversations/${chat.id}/stop`, "POST");
+    const conflictRes = await req(`/api/conversations/${chat.id}/queue/${enq2.item.id}/steer`, "POST");
+    expect(conflictRes.status).toBe(409);
+    // Row stays held in queue rather than being dropped or hanging.
+    const remaining = db.listQueuedMessages(chat.id);
+    expect(remaining.some((q) => q.id === enq2.item.id && q.status === "held")).toBe(true);
+
+    releaseBlocked();
+    await readSseEvents(await blockedStream);
+  });
 });

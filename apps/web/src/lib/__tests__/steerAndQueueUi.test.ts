@@ -327,6 +327,84 @@ describe("chatStore detached reattach, steer fallback, and visualFrame storage s
     expect(readStreamingIds().has("other-chat")).toBe(false);
   });
 
+  it("defers idle steering fallback until an open local stream finishes instead of dropping the message", async () => {
+    const firstStream = openSse();
+    const secondStream = openSse();
+    const postedBodies: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/api/conversations/${chatId}`) && (!init?.method || init.method === "GET")) {
+        return new Response(
+          JSON.stringify({
+            conversation: { id: chatId, title: "Live", modelId: "fast", createdAt: 1, updatedAt: 1 },
+            messages: [],
+            live: {
+              active: true,
+              runId: "run_open",
+              surface: "chat",
+              startedAt: Date.now(),
+              seq: 1,
+              pendingApprovals: [],
+              pendingClarify: null,
+              pendingSteers: [],
+              queued: [],
+            },
+            queued: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(`/api/conversations/${chatId}/stream`)) {
+        return firstStream.response;
+      }
+      if (url.endsWith(`/api/conversations/${chatId}/steer`) && init?.method === "POST") {
+        return new Response(JSON.stringify({ ok: true, delivery: "idle" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith(`/api/conversations/${chatId}/messages`) && init?.method === "POST") {
+        postedBodies.push(String(init.body ?? ""));
+        return secondStream.response;
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loadConversation(chatId);
+    await settle();
+    expect(readSession(chatId).stream).not.toBeNull();
+
+    // Server already finished, so /steer returns idle while the browser stream is still open.
+    const res = await steerMessage(chatId, "Do not drop me", { modelId: "fast" });
+    expect(res).toEqual({ ok: true, delivery: "idle" });
+    expect(readSession(chatId).queued?.content).toBe("Do not drop me");
+    expect(postedBodies).toHaveLength(0);
+
+    // Once the first stream settles with `done`, the deferred message sends automatically.
+    firstStream.emit({
+      type: "done",
+      message: {
+        id: "m_1",
+        conversationId: chatId,
+        role: "assistant",
+        content: "First finished",
+        attachments: null,
+        createdAt: 10,
+        reasoning: null,
+        reasoningDurationMs: null,
+        modelId: "fast",
+        tokensPerSecond: 20,
+        aborted: false,
+      },
+    });
+    firstStream.close();
+    await settle();
+
+    expect(postedBodies.some((body) => body.includes("Do not drop me"))).toBe(true);
+    secondStream.close();
+    await settle();
+  });
+
   it("injects an in-memory localStorage/sessionStorage shim and unhandledrejection forwarding into VisualFrame HTML", () => {
     const html = buildFrameDocument("<!doctype html><html><body><button id=\"start\">Start</button></body></html>", {
       kind: "html",

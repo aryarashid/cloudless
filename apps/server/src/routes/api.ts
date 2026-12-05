@@ -1764,12 +1764,19 @@ export function createApiServer({
     let sseHandle: { unsubscribe: () => void; closed: Promise<void> } | null = null;
 
     const done = (async () => {
-      const conversation = getConversation(id);
-      // Claim the conversation before any await. Attachment writes, file cleanup and history edits
-      // all run under this claim, so a second send cannot interleave with them and Stop or a
-      // disconnect reaches them. The claim is released in `finally`, including on validation errors.
-      const task = taskRunner.claim(id, { detached });
-      if (!task) throw new HttpError(409, "This conversation is already generating.");
+      let conversation: Conversation;
+      let task: ActiveTask | null;
+      try {
+        conversation = getConversation(id);
+        // Claim the conversation before any await. Attachment writes, file cleanup and history edits
+        // all run under this claim, so a second send cannot interleave with them and Stop or a
+        // disconnect reaches them. The claim is released in `finally`, including on validation errors.
+        task = taskRunner.claim(id, { detached });
+        if (!task) throw new HttpError(409, "This conversation is already generating.");
+      } catch (err) {
+        rejectReady(err);
+        throw err;
+      }
       const controller = task.turnController;
       const { signal } = controller;
       controllers.add(controller);
@@ -3331,7 +3338,7 @@ export function createApiServer({
                 { detached: true },
               );
               activeDetachedTurns.add(followUp.done);
-              void followUp.done.finally(() => activeDetachedTurns.delete(followUp.done));
+              void followUp.done.catch(() => {}).finally(() => activeDetachedTurns.delete(followUp.done));
             } else if (!taskRunner.has(id) && !crashGuard.isTripped(id)) {
               const nextQueued = db.peekNextQueuedMessage(id);
               if (nextQueued) {
@@ -3347,7 +3354,7 @@ export function createApiServer({
                   { detached: true },
                 );
                 activeDetachedTurns.add(followUp.done);
-                void followUp.done.finally(() => activeDetachedTurns.delete(followUp.done));
+                void followUp.done.catch(() => {}).finally(() => activeDetachedTurns.delete(followUp.done));
                 // Retain the queued row until the next turn actually accepts it; if admission fails
                 // (e.g. model uninstalled), mark it held with the error so nothing is lost.
                 void followUp.ready.then(
@@ -4154,15 +4161,15 @@ export function createApiServer({
           id,
           {
             content: item.content,
-            attachments: item.attachments ?? undefined,
-            modelId: item.modelId ?? undefined,
-            mode: item.mode,
+            ...(item.attachments?.length ? { attachments: item.attachments } : {}),
+            ...(item.modelId ? { modelId: item.modelId } : {}),
+            ...(item.mode ? { mode: item.mode } : {}),
             clientMessageId: item.clientMessageId,
           },
           { detached: true },
         );
         activeDetachedTurns.add(promoted.done);
-        void promoted.done.finally(() => activeDetachedTurns.delete(promoted.done));
+        void promoted.done.catch(() => {}).finally(() => activeDetachedTurns.delete(promoted.done));
         try {
           await promoted.ready;
         } catch (err) {
