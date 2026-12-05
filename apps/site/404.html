@@ -13,12 +13,14 @@
   <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
   <link rel="icon" type="image/svg+xml" href="/cloudless/favicon.svg">
   <link rel="apple-touch-icon" href="/cloudless/apple-touch-icon.png">
+  <link rel="manifest" href="/cloudless/site.webmanifest">
   <style>
     :root {
       --bg: #FFFFFF;
       --ink: #1A1A1C;
       --muted: #5C5C63;
       --brass: #C6811E;
+      --focus: #184687;
       --button-ink: #FFFFFF;
       --button: #1A1A1C;
     }
@@ -28,6 +30,7 @@
         --ink: #F2F2F3;
         --muted: #A3A3AA;
         --brass: #E0A347;
+        --focus: #5E9CF0;
         --button-ink: #111113;
         --button: #F2F2F3;
       }
@@ -48,7 +51,10 @@
     .links { display: flex; flex-wrap: wrap; gap: 12px; justify-content: center; }
     a { color: var(--ink); }
     .button {
-      display: inline-block;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
       padding: 10px 18px;
       border-radius: 999px;
       background: var(--button);
@@ -56,8 +62,15 @@
       text-decoration: none;
       font-weight: 600;
     }
-    .plain { padding: 10px 6px; }
-    a:focus-visible { outline: 2px solid var(--brass); outline-offset: 3px; }
+    .plain {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      min-width: 44px;
+      padding: 10px 8px;
+    }
+    a:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
   </style>
 </head>
 <body>

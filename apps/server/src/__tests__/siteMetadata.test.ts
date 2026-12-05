@@ -122,6 +122,104 @@ describe("public site metadata", () => {
     const releaseVersion = readme.match(/releases\/download\/v([\d.]+)\/Cloudless-/)?.[1];
     expect(releaseVersion).toBeTruthy();
     expect(jsonLd.softwareVersion).toBe(releaseVersion);
+    expect(jsonLd.isAccessibleForFree).toBe(true);
+    expect((jsonLd.offers as Record<string, unknown> | undefined)?.price).toBe(0);
+    expect(jsonLd).not.toHaveProperty("aggregateRating");
+    expect(jsonLd).not.toHaveProperty("review");
+  });
+
+  it("publishes valid robots.txt and site.webmanifest with existing icon files", () => {
+    const robots = readSite("robots.txt");
+    expect(robots).toContain("User-agent: *");
+    expect(robots).toContain(`Sitemap: ${SITE_URL}sitemap.xml`);
+
+    expect(linkHref(html, "manifest")).toBe("./site.webmanifest");
+    const manifest = JSON.parse(readSite("site.webmanifest")) as {
+      name: string;
+      short_name: string;
+      icons: Array<{ src: string; type?: string; sizes?: string }>;
+    };
+    expect(manifest.name).toBe("Cloudless");
+    expect(manifest.short_name).toBe("Cloudless");
+    expect(manifest.icons.length).toBeGreaterThanOrEqual(2);
+    for (const icon of manifest.icons) {
+      const file = siteFile(icon.src)!;
+      expect(existsSync(path.join(siteDir, file)), `manifest icon ${icon.src}`).toBe(true);
+    }
+  });
+
+  it("uses unique nav landmarks, a focusable main skip target, and clean brand link labels", () => {
+    expect(html).toMatch(/<a\s+class="skip"\s+href="#main">/);
+    expect(html).toMatch(/<main\s+id="main"\s+tabindex="-1">/);
+
+    const navLabels = [...html.matchAll(/<nav\b[^>]*aria-label="([^"]+)"/g)].map((m) => m[1]!);
+    expect(navLabels.length).toBeGreaterThanOrEqual(3);
+    expect(new Set(navLabels).size).toBe(navLabels.length);
+
+    const brandLinks = [...html.matchAll(/<a\s+class="brand"[^>]*>[\s\S]*?<\/a>/g)].map((m) => m[0]);
+    expect(brandLinks.length).toBe(2);
+    for (const link of brandLinks) {
+      expect(link).toMatch(/aria-label="Cloudless/);
+      expect(link).toContain('aria-hidden="true"');
+      expect(link).not.toContain('role="img"');
+    }
+  });
+
+  it("gates scroll-driven progress animations on prefers-reduced-motion", () => {
+    const css = readSite("styles.css");
+    const js = readSite("app.js");
+
+    expect(css).toMatch(/@supports\s*\(animation-timeline:\s*scroll\(\)\)\s*\{\s*@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.progress-sun\b/);
+    expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.progress\s*\{\s*display:\s*none;/);
+    expect(js).toMatch(/function setupProgress\(\)\s*\{[\s\S]*?prefers-reduced-motion:\s*reduce/);
+  });
+
+  it("keeps mobile/touch controls at least 44px and preserves WCAG AA contrast on twilight sky and switch", () => {
+    const css = readSite("styles.css");
+    const blockFor = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+      expect(match, `CSS block for ${selector}`).toBeTruthy();
+      return match![1]!;
+    };
+    const px = (block: string, prop: string) => Number(block.match(new RegExp(`\\b${prop}:\\s*(\\d+)px`))?.[1] ?? 0);
+
+    expect(px(blockFor(".brand"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".nav a"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".theme"), "height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".theme"), "width")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".btn--quiet"), "height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".copy"), "height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".footer-nav a"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".footer-nav a"), "min-width")).toBeGreaterThanOrEqual(44);
+
+    // WCAG contrast helper on hex colors.
+    const contrast = (hexA: string, hexB: string) => {
+      const lum = (h: string) => {
+        const n = Number.parseInt(h.slice(1), 16);
+        const chan = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+          const s = v / 255;
+          return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * chan[0]! + 0.7152 * chan[1]! + 0.0722 * chan[2]!;
+      };
+      const [l1, l2] = [lum(hexA), lum(hexB)];
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const twilightBlock = blockFor(':root[data-theme="twilight"]');
+    const twilightSkyNote = twilightBlock.match(/--sky-note:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    const twilightSkyStops = [...twilightBlock.match(/--sky-still:[^;]+/)![0].matchAll(/#[0-9A-Fa-f]{6}/g)].map((m) => m[0]);
+    for (const stop of twilightSkyStops) {
+      expect(contrast(twilightSkyNote, stop), `Twilight --sky-note vs ${stop}`).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Active mobile dark-theme switch thumb must contrast >= 3:1 against its track.
+    const switchActiveThumb = blockFor('.menu-theme[aria-pressed="true"] .switch::after');
+    expect(switchActiveThumb).toContain("background: var(--bg)");
+    const twilightBg = twilightBlock.match(/--bg:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    const twilightLink = twilightBlock.match(/--link:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    expect(contrast(twilightBg, twilightLink)).toBeGreaterThanOrEqual(3);
   });
 
   it("matches the plain chat tool count to surfaces.ts", () => {
@@ -177,5 +275,8 @@ describe("public site 404 page", () => {
     expect(html).toContain(`href="${SITE_PATH}"`);
     expect(html).toContain(`href="${SITE_PATH}#releases"`);
     expect(readSite("index.html")).toMatch(/id="releases"/);
+    expect(linkHref(html, "manifest")).toBe(`${SITE_PATH}site.webmanifest`);
+    expect(html).toContain("--focus: #184687");
+    expect(html).toContain("outline: 2px solid var(--focus)");
   });
 });
