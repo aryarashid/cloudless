@@ -25,7 +25,15 @@ const GB = 1024 ** 3;
 const PROGRESS_THROTTLE_MS = 150;
 const INSTALLED_MIN_RATIO = 0.9;
 const DISK_SAFETY_BYTES = 512 * 1024 ** 2;
+/** Always try at least this many times before giving up on a dropped connection. */
 const MAX_NETWORK_RETRIES = 4;
+/**
+ * How long a download keeps retrying without receiving a single new byte. Long enough to ride out
+ * a Wi-Fi reconnect after the computer wakes, a router restart, or a short outage, so a multi-hour
+ * download does not end in an error because a few quick retries all landed while the network was down.
+ */
+const NETWORK_RETRY_WINDOW_MS = 10 * 60_000;
+const MAX_RETRY_BACKOFF_MS = 30_000;
 /** No bytes for this long (headers included) counts as a dropped connection. */
 const STALL_TIMEOUT_MS = 45_000;
 const USER_AGENT = "Cloudless/1.0 (local model downloader)";
@@ -250,6 +258,10 @@ export class ModelManager extends EventEmitter implements IModelManager {
   setCatalogRefresher(refresher: (() => Promise<unknown>) | null): void {
     this.catalogRefresher = refresher;
   }
+
+  /** Retry timing for dropped connections. Fields so tests can shorten them. */
+  retryWindowMs = NETWORK_RETRY_WINDOW_MS;
+  maxRetryBackoffMs = MAX_RETRY_BACKOFF_MS;
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -739,6 +751,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   ): Promise<string | null> {
     let attempt = 0;
     let retriedAfterCatalogRefresh = false;
+    let lastPartBytes = -1;
+    let lastProgressAt = Date.now();
     for (;;) {
       if (signal.aborted) throw new DownloadCancelled();
       const finalPath = this.mmprojFinalPath(state.definition);
@@ -766,16 +780,18 @@ export class ModelManager extends EventEmitter implements IModelManager {
             continue;
           }
         }
+        const partBytes = await fileSize(partPath);
+        if (partBytes > lastPartBytes) {
+          if (lastPartBytes >= 0) attempt = 0;
+          lastProgressAt = Date.now();
+        }
+        lastPartBytes = partBytes;
         attempt += 1;
         const diskFull = (error as { code?: string } | null)?.code === "ENOSPC";
-        if (error instanceof FatalDownloadError || diskFull || attempt > MAX_NETWORK_RETRIES) {
+        if (error instanceof FatalDownloadError || diskFull || this.retriesExhausted(attempt, lastProgressAt)) {
           throw error;
         }
-        const backoffMs =
-          error instanceof RetryAfterError
-            ? error.retryAfterMs
-            : Math.min(1000 * 2 ** (attempt - 1), 15000);
-        await sleep(backoffMs, signal);
+        await sleep(this.retryBackoffMs(error, attempt), signal);
       }
     }
   }
@@ -1116,6 +1132,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     let attempt = 0;
     let retriedAfterCatalogRefresh = false;
     let lastPartBytes = await fileSize(this.partPath(state.definition));
+    let lastProgressAt = Date.now();
     for (;;) {
       if (signal.aborted) return this.stoppedPatch(state, download);
       const partPath = this.partPath(state.definition);
@@ -1159,18 +1176,22 @@ export class ModelManager extends EventEmitter implements IModelManager {
             });
             attempt = 0;
             lastPartBytes = 0;
+            lastProgressAt = Date.now();
             continue;
           }
         }
         // A drop after real progress starts a fresh retry budget, so a long
         // download on a flaky connection keeps going.
         const partBytes = await fileSize(partPath);
-        if (partBytes > lastPartBytes) attempt = 0;
+        if (partBytes > lastPartBytes) {
+          attempt = 0;
+          lastProgressAt = Date.now();
+        }
         lastPartBytes = partBytes;
         attempt += 1;
         const message = error instanceof Error ? error.message : String(error);
         const diskFull = (error as { code?: string } | null)?.code === "ENOSPC";
-        if (error instanceof FatalDownloadError || diskFull || attempt > MAX_NETWORK_RETRIES) {
+        if (error instanceof FatalDownloadError || diskFull || this.retriesExhausted(attempt, lastProgressAt)) {
           return {
             status: "error",
             downloadedBytes: partBytes,
@@ -1182,17 +1203,26 @@ export class ModelManager extends EventEmitter implements IModelManager {
         }
         // Transient failure: wait and resume from the partial file.
         this.update(state, { speedBytesPerSec: 0, etaSeconds: null });
-        const backoffMs =
-          error instanceof RetryAfterError
-            ? error.retryAfterMs
-            : Math.min(1000 * 2 ** (attempt - 1), 15000);
         try {
-          await sleep(backoffMs, signal);
+          await sleep(this.retryBackoffMs(error, attempt), signal);
         } catch {
           // aborted while waiting; handled at the top of the loop
         }
       }
     }
+  }
+
+  /**
+   * Gives up on a dropped connection only after a few tries and a stretch with no new bytes.
+   * Any progress resets both, so a slow or flaky connection keeps going.
+   */
+  private retriesExhausted(attempt: number, lastProgressAt: number): boolean {
+    return attempt > MAX_NETWORK_RETRIES && Date.now() - lastProgressAt >= this.retryWindowMs;
+  }
+
+  private retryBackoffMs(error: unknown, attempt: number): number {
+    if (error instanceof RetryAfterError) return error.retryAfterMs;
+    return Math.min(1000 * 2 ** Math.min(attempt - 1, 10), this.maxRetryBackoffMs);
   }
 
   /** State after a pause (keep the `.part`) or a cancel (delete it). */

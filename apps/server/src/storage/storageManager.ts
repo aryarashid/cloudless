@@ -369,8 +369,9 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       totalUsedBytes - modelsBytes - imageModelsBytes - generatedImagesBytes - enginesBytes - dbBytes,
     );
     const orphanedMlxBytes = await measureOrphanedMlxSharedBlobs(path.join(mlxCacheDir, "hub"));
+    const isStale = this.stalePartTest(now, activeParts);
     const reclaimableBytes =
-      sum(partFiles.filter((file) => !activeParts.has(path.resolve(file.path)) && now - file.mtimeMs > STALE_PART_MS)) +
+      sum(partFiles.filter(isStale)) +
       sum(logFiles.filter((file) => ROTATED_LOG.test(file.name))) +
       orphanedMlxBytes;
 
@@ -505,6 +506,22 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     return true;
   }
 
+  /**
+   * Which idle `.part` files cleanup may delete: ones untouched for a week, and, right away, chat
+   * partials that no catalog model owns any more (a catalog update renamed the file, say). Those can
+   * never be resumed, so keeping them for a week only holds disk space. A paused or failed download of
+   * a current model keeps its `.part` so Download picks up where it stopped.
+   */
+  private stalePartTest(now: number, activeParts: ReadonlySet<string>): (file: FileEntry) => boolean {
+    const owned = catalogFileNames(this.modelManager.getModels());
+    const modelsRoot = path.resolve(this.paths.modelsDir);
+    return (file) => {
+      if (!file.name.endsWith(".part") || activeParts.has(path.resolve(file.path))) return false;
+      if (now - file.mtimeMs > STALE_PART_MS) return true;
+      return path.dirname(path.resolve(file.path)) === modelsRoot && !owned.has(file.name.slice(0, -".part".length));
+    };
+  }
+
   /** `.part` files a download is writing to right now (weights and vision projectors). */
   private activePartPaths(): Set<string> {
     const active = new Set<string>();
@@ -557,19 +574,31 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       }
     };
 
-    // 1. Partial downloads nobody is writing to.
+    // 1. Partial downloads nobody is writing to, and their resume notes (`.part.json`).
     const activeParts = this.activePartPaths();
+    const isStale = this.stalePartTest(now, activeParts);
     for (const [dir, kind] of [
       [this.paths.modelsDir, "chat"],
       [this.paths.imageModelsDir, "image"],
     ] as const) {
-      for (const file of await listFiles(dir, 0)) {
+      const files = await listFiles(dir, 0);
+      const removedParts = new Set<string>();
+      for (const file of files) {
         if (!file.name.endsWith(".part") || activeParts.has(path.resolve(file.path))) continue;
-        if (!aggressive && now - file.mtimeMs <= STALE_PART_MS) continue;
+        if (!aggressive && !isStale(file)) continue;
         if (await remove(file, dir)) {
+          removedParts.add(file.name);
           if (kind === "chat") chatPartsRemoved = true;
           else imagePartsRemoved = true;
         }
+      }
+      // A resume note is only useful next to its `.part`. Drop it with the `.part`, or when the `.part` is gone.
+      const names = new Set(files.map((file) => file.name));
+      for (const file of files) {
+        if (!file.name.endsWith(".part.json")) continue;
+        const partName = file.name.slice(0, -".json".length);
+        if (activeParts.has(path.resolve(dir, partName))) continue;
+        if (removedParts.has(partName) || !names.has(partName)) await remove(file, dir);
       }
     }
 

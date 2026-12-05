@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 
-import { createKeepAwakeSync } from "../keepAwake";
+import { anyDownloadActive, createKeepAwakeSync } from "../keepAwake";
 
 it("tells the desktop app only when a reply starts or the last one ends", () => {
   const setKeepAwake = vi.fn(() => Promise.resolve());
@@ -41,4 +41,12 @@ it("never lets a failed request break the chat, and tries again next time", asyn
     },
   }));
   expect(() => throwing(true)).not.toThrow();
+});
+
+it("counts a model download as work that keeps the computer awake", () => {
+  expect(anyDownloadActive([{ status: "installed" }], [{ status: "not_installed" }])).toBe(false);
+  expect(anyDownloadActive([{ status: "installed" }, { status: "downloading" }], [])).toBe(true);
+  expect(anyDownloadActive([], [{ status: "verifying" }])).toBe(true);
+  expect(anyDownloadActive([{ status: "queued" }])).toBe(true);
+  expect(anyDownloadActive([{ status: "error" }])).toBe(false);
 });
