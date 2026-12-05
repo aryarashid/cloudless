@@ -1,3 +1,4 @@
+import { UserModelService } from "./models/userModels.js";
 import { once } from "node:events";
 import { homedir } from "node:os";
 import type { SetupStatus } from "@cloudless/shared";
@@ -41,6 +42,9 @@ async function main(): Promise<void> {
     onCatalogChanged: () => syncCatalogModels(),
   });
   await catalogSync.initialize();
+  // Models the person added join the catalog before the manager scans the models folder and before
+  // the first cleanup, so their files are never mistaken for leftovers.
+  await UserModelService.loadIntoCatalog(paths.dataDir);
   const modelManager = new ModelManager(paths, hardware, () => db.getSettings().storageBudgetGB ?? 0);
   const runtime = new AdaptiveInferenceRouter(paths, hardware, {
     preference: savedEnginePreference,
@@ -81,6 +85,13 @@ async function main(): Promise<void> {
   let server: ReturnType<typeof createApiServer> | undefined;
   let connectionManager: ConnectionManager | undefined;
   let setup: ISetupOrchestrator | undefined;
+  const userModels = new UserModelService({
+    dataDir: paths.dataDir,
+    modelsDir: paths.modelsDir,
+    hardware,
+    manager: modelManager,
+    isNetworkAllowed: () => db.getSettings().webAccessEnabled !== false,
+  });
   syncCatalogModels = () => {
     void modelManager.syncCatalog().then(() => setup?.refresh()).catch(() => undefined);
   };
@@ -200,7 +211,7 @@ async function main(): Promise<void> {
     connectionManager = new ConnectionManager();
     server = createApiServer({
       db, hardware, modelManager, runtime, setup, paths, imageRuntime, storageManager, catalogSync,
-      browserPreview, deviceBridge, speechRuntime, runtimeScheduler, foundWorkflows, connections, connectionManager,
+      browserPreview, deviceBridge, speechRuntime, runtimeScheduler, foundWorkflows, connections, connectionManager, userModels,
       webDistDir: process.env.CLOUDLESS_WEB_DIST,
     });
     server.listen(port, host);

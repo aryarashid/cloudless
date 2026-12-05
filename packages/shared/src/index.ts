@@ -158,7 +158,10 @@ export interface ModelDefinition {
     | "Mellum"
     | "MiMo"
     | "Ornith"
-    | "Flint";
+    | "Flint"
+    | "Custom";
+  /** Set on a model the person added themselves: a file from their computer, or a Hugging Face link. */
+  source?: CustomModelSource;
   role: ModelRole;
   roleLabel: string;
   /** Optional intent specialty: when manually installed, Auto prefers this model for matching turns. */
@@ -183,6 +186,50 @@ export interface ModelDefinition {
   license?: ModelLicense;
   /** Curated ranking metadata for machine-aware recommendations and Auto routing. */
   ranking?: ModelRankingProfile;
+}
+
+export type CustomModelSource = "user-file" | "user-link";
+
+/** What Cloudless found when it looked at a model the person wants to add, before anything is copied or downloaded. */
+export interface CustomModelInspection {
+  source: CustomModelSource;
+  /** True when the model can be added on this computer. When false, `reasons` says why. */
+  ok: boolean;
+  reasons: string[];
+  /** Things worth knowing that don't stop it, such as "no chat template". */
+  notes: string[];
+  name: string;
+  /** The file this will use: the picked file's name, or the file chosen from the repo. */
+  fileName: string;
+  /** For a link: the Hugging Face repo and pinned commit. */
+  repo?: string;
+  revision?: string;
+  sizeBytes: number;
+  quantization: string;
+  parameterLabel: string;
+  architecture: string | null;
+  /** The context window Cloudless will use, chosen to fit this computer's memory. */
+  contextLength: number;
+  /** The longest context the model supports. */
+  nativeContextLength: number | null;
+  estimatedMemoryGB: number;
+  fit: ModelFit | null;
+  fitLabel: string | null;
+  speedEstimate: "fast" | "steady" | "slow" | null;
+  supportsReasoning: boolean;
+  /** True when the repo also has a vision add-on, so the model can read pictures. */
+  vision: boolean;
+  /** Other single-file versions in the repo, smallest first, for when the person wants a different one. */
+  alternatives?: { fileName: string; sizeBytes: number; quantization: string; fits: boolean }[];
+  /** Set when this exact model is already added. */
+  existingModelId: string | null;
+}
+
+export interface CustomModelRequest {
+  /** A .gguf file on this computer (absolute path). */
+  path?: string;
+  /** A Hugging Face link or `owner/repo`. */
+  url?: string;
 }
 
 export interface ModelState {
@@ -1144,6 +1191,8 @@ export interface DesktopBridge {
   showItemInFolder: (path: string) => Promise<void>;
   getModelsDir: () => Promise<string>;
   pickFolder?: (options?: FolderPickOptions) => Promise<string | null>;
+  /** Opens a file dialog for a .gguf model. Resolves to the file's path, or null when cancelled. */
+  pickModelFile?: () => Promise<string | null>;
   checkForUpdates?: () => Promise<UpdateState>;
   installUpdate?: () => Promise<void>;
   onUpdateState?: (listener: (state: UpdateState) => void) => () => void;

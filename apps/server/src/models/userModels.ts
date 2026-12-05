@@ -1,0 +1,692 @@
+import { createHash } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
+import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type {
+  CustomModelInspection,
+  CustomModelRequest,
+  CustomModelSource,
+  HardwareProfile,
+  ModelDefinition,
+  ModelLicense,
+  ModelRole,
+} from "@cloudless/shared";
+import { effectiveContextLength, getFreeDiskBytes } from "../hardware/profiler.js";
+import { getUserModels, isUserModelId, setUserModels, USER_MODEL_ID_PREFIX } from "./catalog.js";
+import { fileByteSource, GgufError, httpByteSource, quantizationLabel, readGgufMetadata, type GgufMetadata } from "./gguf.js";
+import { inferActiveParamsB, rankModelForHardware } from "./ranker.js";
+
+/**
+ * Models a person adds themselves: a .gguf file already on their computer, or a Hugging Face link.
+ * Cloudless reads the model's header (never the weights) to learn its shape, works out how much
+ * memory it needs and the longest context that fits this computer, and only then copies or
+ * downloads it. Added models live in `user-models.json` and join the active catalog with a
+ * `user-` id, so the remote manifest can never replace them.
+ */
+
+const GiB = 1024 ** 3;
+/** Share of total memory a model and its context may use. The rest is the OS and other apps. */
+const USABLE_MEMORY_SHARE = 0.75;
+/** Fixed runtime overhead (compute buffers, llama.cpp itself), in GB. */
+const RUNTIME_OVERHEAD_GB = 0.8;
+/** Context windows Cloudless tries, longest first. llamaRuntime still caps these per hardware tier. */
+const CONTEXT_LADDER = [32_768, 16_384, 8_192, 4_096, 2_048] as const;
+const BASELINE_CONTEXT = 4_096;
+const COMFORT_CONTEXT = 16_384;
+/** Leave this much disk free after a copy or download. */
+const DISK_HEADROOM_BYTES = 2 * GiB;
+const REGISTRY_FILE = "user-models.json";
+const MAX_USER_MODELS = 200;
+const HF_ORIGIN = "https://huggingface.co";
+const HF_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,95}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,95}$/;
+const HF_REVISION_RE = /^[A-Za-z0-9][A-Za-z0-9_.\/-]{0,127}$/;
+const SHA1_RE = /^[a-f0-9]{40}$/;
+const SHA256_RE = /^[a-f0-9]{64}$/;
+const SAFE_REPO_PATH_RE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.gguf$/i;
+const USER_FILE_RE = /^user-[a-z0-9-]{1,80}\.gguf$/;
+const SPLIT_FILE_RE = /-\d{5}-of-(\d{5})\.gguf$/i;
+const PROJECTOR_FILE_RE = /(?:^|\/)[^/]*mmproj[^/]*\.gguf$/i;
+/** Architectures that turn text into vectors and cannot chat. */
+const EMBEDDING_ARCHITECTURES = new Set(["bert", "nomic-bert", "nomic-bert-moe", "jina-bert-v2", "t5encoder", "neo-bert", "modern-bert"]);
+/** Quantizations in the order Cloudless prefers them: good quality per GB first. */
+const QUANT_PREFERENCE = ["Q4_K_M", "UD-Q4_K_XL", "Q4_K_XL", "UD-Q4_K_M", "Q4_K_S", "IQ4_XS", "IQ4_NL", "Q4_0", "Q5_K_M", "Q5_K_S", "MXFP4", "Q6_K", "Q8_0", "Q3_K_L", "Q3_K_M", "IQ3_M", "Q3_K_S", "IQ3_XS", "Q2_K", "IQ2_M"];
+
+export interface MemoryPlan {
+  /** The context window to run with, or null when not even the smallest fits. */
+  contextLength: number | null;
+  /** Estimated memory at the chosen context (or at the baseline when nothing fits), in GB. */
+  needGB: number;
+  minRamGB: number;
+  recommendedRamGB: number;
+}
+
+/** Bytes of KV cache per token of context, from the model's attention shape. f16 cache, as llamaRuntime runs it. */
+export function kvBytesPerToken(meta: Pick<GgufMetadata, "blockCount" | "headCount" | "headCountKv" | "keyLength" | "valueLength" | "embeddingLength">): number {
+  const layers = meta.blockCount && meta.blockCount > 0 ? meta.blockCount : 32;
+  const heads = meta.headCount && meta.headCount > 0 ? meta.headCount : 32;
+  const kvHeads = meta.headCountKv && meta.headCountKv > 0 ? meta.headCountKv : heads;
+  const headDim = meta.embeddingLength && meta.embeddingLength > 0 ? meta.embeddingLength / heads : 128;
+  const keyDim = meta.keyLength && meta.keyLength > 0 ? meta.keyLength : headDim;
+  const valueDim = meta.valueLength && meta.valueLength > 0 ? meta.valueLength : headDim;
+  return layers * kvHeads * (keyDim + valueDim) * 2;
+}
+
+/**
+ * Works out the longest context that fits this computer and the memory the model needs.
+ * Estimates err high: hybrid and sliding-window models use less KV cache than this assumes.
+ */
+export function planMemory(
+  meta: Parameters<typeof kvBytesPerToken>[0] & Pick<GgufMetadata, "contextLength">,
+  weightsBytes: number,
+  hardware: Pick<HardwareProfile, "totalMemoryGB">,
+  /** The most context this computer runs any model with (llamaRuntime's tier cap). */
+  maxContext: number = CONTEXT_LADDER[0],
+): MemoryPlan {
+  const native = meta.contextLength && meta.contextLength >= 512 ? meta.contextLength : 8_192;
+  const perToken = kvBytesPerToken(meta);
+  const needAt = (ctx: number) => weightsBytes / GiB + (perToken * Math.min(ctx, native)) / GiB + RUNTIME_OVERHEAD_GB;
+  const usableGB = Math.max(0, hardware.totalMemoryGB || 0) * USABLE_MEMORY_SHARE;
+  const contextLength =
+    CONTEXT_LADDER.map((ctx) => Math.min(ctx, native, Math.max(2_048, maxContext))).find((ctx) => needAt(ctx) <= usableGB) ?? null;
+  const round = (value: number) => Math.round(value * 10) / 10;
+  return {
+    contextLength,
+    needGB: round(needAt(contextLength ?? BASELINE_CONTEXT)),
+    minRamGB: Math.max(2, Math.ceil(needAt(Math.min(BASELINE_CONTEXT, native)) / USABLE_MEMORY_SHARE)),
+    recommendedRamGB: Math.max(4, Math.ceil(needAt(Math.min(COMFORT_CONTEXT, native)) / 0.6)),
+  };
+}
+
+function roleFor(activeParamsB: number): ModelRole {
+  if (activeParamsB <= 4.5) return "fast";
+  if (activeParamsB <= 16) return "balanced";
+  return "smart";
+}
+
+const ROLE_LABELS: Record<ModelRole, string> = { fast: "Fast", balanced: "Balanced", smart: "Smart" };
+
+function slug(value: string): string {
+  return value.toLowerCase().replace(/\.gguf$/i, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "model";
+}
+
+function shortHash(value: string): string {
+  return createHash("sha256").update(value).digest("hex").slice(0, 10);
+}
+
+/**
+ * The name people see. File names are usually the clearest ("Qwen3-4B-Q4_K_M.gguf" gives "Qwen3-4B");
+ * the header's `general.name` is often a training-run label, so it is only a fallback.
+ */
+function plainName(meta: GgufMetadata, fileName: string): string {
+  const quant = quantizationLabel(meta, fileName);
+  let base = fileName.replace(/\.gguf$/i, "");
+  if (quant !== "GGUF") base = base.replace(new RegExp(`[-_.]${quant.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"), "");
+  if (!base.trim()) base = meta.name?.trim() ?? "";
+  return base.replace(/[\u0000-\u001f]/g, "").trim().slice(0, 80) || "Custom model";
+}
+
+function sizeLabelFromBytes(bytes: number): string {
+  // About 0.6 GiB per billion parameters at 4-bit; a guess for files whose header gives no label.
+  return `~${Math.max(0.5, Math.round((bytes / GiB / 0.6) * 10) / 10)}B`;
+}
+
+/** Plain reasons a file can never run as a chat model in Cloudless. Empty when it can. */
+function refusalReasons(meta: GgufMetadata): string[] {
+  const reasons: string[] = [];
+  const type = meta.fileType?.toLowerCase() ?? "";
+  if (type === "mmproj" || meta.architecture === "clip") {
+    reasons.push("This is a vision add-on (a projector file), not a chat model. Pick the main model file instead.");
+  } else if (type === "adapter") {
+    reasons.push("This is a LoRA adapter, not a full model. Cloudless needs the full model file.");
+  } else if (meta.architecture && EMBEDDING_ARCHITECTURES.has(meta.architecture)) {
+    reasons.push("This is an embedding model. It turns text into numbers for search and can't chat.");
+  }
+  if (meta.splitCount && meta.splitCount > 1) {
+    reasons.push(`This model is split into ${meta.splitCount} files. Cloudless needs a single-file version.`);
+  }
+  if (!meta.architecture) reasons.push("The file doesn't say which model architecture it uses, so Cloudless can't run it.");
+  return reasons;
+}
+
+interface Prepared {
+  inspection: CustomModelInspection;
+  definition: ModelDefinition | null;
+}
+
+function buildPrepared(input: {
+  source: CustomModelSource;
+  id: string;
+  meta: GgufMetadata;
+  fileName: string;
+  localFile: string;
+  sizeBytes: number;
+  hardware: HardwareProfile;
+  repo?: { name: string; revision: string; downloadUrl: string; sha256: string; license?: ModelLicense };
+  mmproj?: { hfFile: string; sizeBytes: number; sha256: string; downloadUrl: string };
+  alternatives?: CustomModelInspection["alternatives"];
+  extraReasons?: string[];
+  existing: readonly ModelDefinition[];
+}): Prepared {
+  const { meta, hardware } = input;
+  const reasons = [...refusalReasons(meta), ...(input.extraReasons ?? [])];
+  const notes: string[] = [];
+  const weightsBytes = input.sizeBytes + (input.mmproj?.sizeBytes ?? 0);
+  const plan = planMemory(meta, weightsBytes, hardware, effectiveContextLength(meta.contextLength ?? 8_192, hardware.tier));
+  const name = plainName(meta, input.fileName);
+  const parameterLabel = meta.sizeLabel && meta.sizeLabel.length <= 24 ? meta.sizeLabel : sizeLabelFromBytes(input.sizeBytes);
+  const quantization = quantizationLabel(meta, input.fileName);
+  const supportsReasoning = meta.templateMentionsThinking;
+  if (!meta.hasChatTemplate) notes.push("The file has no chat template, so replies may be formatted oddly.");
+  if (meta.expertCount && meta.expertUsedCount) notes.push(`Mixture of experts: ${meta.expertUsedCount} of ${meta.expertCount} experts run per word, so it's quicker than its size suggests.`);
+  if (plan.contextLength !== null && meta.contextLength && plan.contextLength < meta.contextLength) {
+    notes.push(`Cloudless will give it ${plan.contextLength.toLocaleString("en-US")} tokens of context on this computer (the model supports ${meta.contextLength.toLocaleString("en-US")}).`);
+  }
+
+  const activeParamsB = inferActiveParamsB({ parameterLabel, sizeBytes: input.sizeBytes });
+  const role = roleFor(activeParamsB);
+  const definition: ModelDefinition = {
+    id: input.id,
+    displayName: name,
+    shortName: name.length <= 32 ? name : `${name.slice(0, 31)}…`,
+    family: "Custom",
+    source: input.source,
+    role,
+    roleLabel: ROLE_LABELS[role],
+    tagline: input.source === "user-file" ? "Added from a file on this computer" : `Added from ${input.repo?.name ?? "Hugging Face"}`,
+    description: `${name} (${parameterLabel}, ${quantization}). Added by you, so Cloudless hasn't tested it.`,
+    supportsReasoning,
+    contextLength: plan.contextLength ?? BASELINE_CONTEXT,
+    parameterLabel,
+    minRamGB: plan.minRamGB,
+    recommendedRamGB: plan.recommendedRamGB,
+    sizeBytes: input.sizeBytes,
+    hfRepo: input.repo?.name ?? "local",
+    hfFile: input.localFile,
+    ...(input.repo ? { hfRevision: input.repo.revision, sha256: input.repo.sha256 } : {}),
+    downloadUrl: input.repo?.downloadUrl ?? "",
+    quantization,
+    ...(input.mmproj ? { mmproj: input.mmproj } : {}),
+    ...(input.repo?.license ? { license: input.repo.license } : {}),
+    // Never picked by Auto or setup on its own: the person chooses it.
+    ranking: { quality: 50, activeParamsB, defaultEligible: false },
+  };
+  const rank = rankModelForHardware(definition, hardware);
+  if (plan.contextLength === null || rank.fit === "too_large") {
+    reasons.push(
+      `It needs about ${plan.needGB} GB of memory to run and this computer has ${Math.round(hardware.totalMemoryGB)} GB. Try a smaller version (fewer parameters or a lower quantization such as Q4_K_M).`,
+    );
+  }
+  const existing = input.existing.find((model) => model.id === input.id) ?? null;
+  const inspection: CustomModelInspection = {
+    source: input.source,
+    ok: reasons.length === 0,
+    reasons,
+    notes,
+    name,
+    fileName: input.fileName,
+    ...(input.repo ? { repo: input.repo.name, revision: input.repo.revision } : {}),
+    sizeBytes: input.sizeBytes,
+    quantization,
+    parameterLabel,
+    architecture: meta.architecture,
+    contextLength: definition.contextLength,
+    nativeContextLength: meta.contextLength,
+    estimatedMemoryGB: plan.needGB,
+    fit: reasons.length === 0 ? rank.fit : null,
+    fitLabel: reasons.length === 0 ? rank.fitLabel : null,
+    speedEstimate: reasons.length === 0 ? rank.speedEstimate : null,
+    supportsReasoning,
+    vision: Boolean(input.mmproj),
+    ...(input.alternatives ? { alternatives: input.alternatives } : {}),
+    existingModelId: existing?.id ?? null,
+  };
+  return { inspection, definition: reasons.length === 0 ? definition : null };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Local files
+
+export class CustomModelError extends Error {
+  constructor(message: string, readonly status = 400) {
+    super(message);
+  }
+}
+
+async function inspectLocalFile(filePath: string, hardware: HardwareProfile, existing: readonly ModelDefinition[]): Promise<Prepared & { sourcePath: string }> {
+  if (typeof filePath !== "string" || !path.isAbsolute(filePath) || filePath.includes("\0")) {
+    throw new CustomModelError("Choose a model file on this computer.");
+  }
+  const sourcePath = path.resolve(filePath);
+  if (!/\.gguf$/i.test(sourcePath)) throw new CustomModelError("Cloudless runs GGUF models. Choose a file that ends in .gguf.");
+  let info;
+  try {
+    info = await stat(sourcePath);
+  } catch {
+    throw new CustomModelError("Cloudless can't find that file. It may have been moved or deleted.");
+  }
+  if (!info.isFile()) throw new CustomModelError("That isn't a file. Choose a .gguf model file.");
+  if (info.size < 1024 * 1024) throw new CustomModelError("That file is too small to be a model.");
+  const { source, close } = await fileByteSource(sourcePath);
+  let meta: GgufMetadata;
+  try {
+    meta = await readGgufMetadata(source);
+  } catch (error) {
+    throw new CustomModelError(error instanceof GgufError ? error.message : "Cloudless couldn't read that file.");
+  } finally {
+    await close().catch(() => undefined);
+  }
+  const fileName = path.basename(sourcePath);
+  // Same file contents (name and size) give the same id, so adding it twice is caught.
+  const key = `file:${fileName}:${info.size}`;
+  const id = `${USER_MODEL_ID_PREFIX}${slug(plainName(meta, fileName)).slice(0, 40)}-${shortHash(key)}`;
+  const prepared = buildPrepared({
+    source: "user-file",
+    id,
+    meta,
+    fileName,
+    localFile: `${id}.gguf`,
+    sizeBytes: info.size,
+    hardware,
+    existing,
+  });
+  return { ...prepared, sourcePath };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Hugging Face links
+
+export interface HuggingFaceLink {
+  repo: string;
+  revision: string | null;
+  file: string | null;
+}
+
+/** Reads `owner/repo`, or a huggingface.co link to a repo, a folder, or one file. Null when it isn't one. */
+export function parseHuggingFaceLink(input: string): HuggingFaceLink | null {
+  const text = input.trim();
+  if (!text || text.length > 600) return null;
+  if (HF_REPO_RE.test(text)) return { repo: text, revision: null, file: null };
+  let url: URL;
+  try {
+    url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  const host = url.hostname.toLowerCase();
+  if (host !== "huggingface.co" && host !== "www.huggingface.co" && host !== "hf.co") return null;
+  const parts = url.pathname.split("/").filter(Boolean).map((part) => decodeURIComponent(part));
+  if (parts[0] === "models") parts.shift();
+  if (parts.length < 2) return null;
+  const repo = `${parts[0]}/${parts[1]}`;
+  if (!HF_REPO_RE.test(repo)) return null;
+  const kind = parts[2];
+  if (!kind) return { repo, revision: null, file: null };
+  if (kind !== "blob" && kind !== "resolve" && kind !== "tree") return { repo, revision: null, file: null };
+  const revision = parts[3] ?? null;
+  if (revision !== null && !HF_REVISION_RE.test(revision)) return null;
+  if (parts.some((part) => part === "." || part === ".." || part.includes("/") || part.includes("\\"))) return null;
+  const rest = parts.slice(4).join("/");
+  const file = rest && /\.gguf$/i.test(rest) ? rest : null;
+  if (file && !SAFE_REPO_PATH_RE.test(file)) return null;
+  return { repo, revision, file };
+}
+
+interface RepoFile {
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+async function hfJson(url: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<{ body: unknown; next: string | null }> {
+  let response: Response;
+  try {
+    response = await fetchImpl(url, { headers: { Accept: "application/json" }, ...(signal ? { signal } : {}) });
+  } catch {
+    throw new CustomModelError("Cloudless couldn't reach Hugging Face. Check your internet connection.", 502);
+  }
+  if (response.status === 401 || response.status === 403 || response.status === 404) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new CustomModelError("Hugging Face doesn't have a public model at that link. It may be private, gated, or misspelled.", 404);
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new CustomModelError(`Hugging Face replied ${response.status}. Try again in a moment.`, 502);
+  }
+  const link = response.headers.get("link") ?? "";
+  const next = /<([^>]+)>;\s*rel="next"/.exec(link)?.[1] ?? null;
+  return { body: await response.json(), next: next && next.startsWith(`${HF_ORIGIN}/api/`) ? next : null };
+}
+
+async function listRepoFiles(repo: string, revision: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<RepoFile[]> {
+  const files: RepoFile[] = [];
+  let url: string | null = `${HF_ORIGIN}/api/models/${repo}/tree/${revision}?recursive=true`;
+  for (let page = 0; url && page < 10; page += 1) {
+    const { body, next } = await hfJson(url, fetchImpl, signal);
+    if (!Array.isArray(body)) throw new CustomModelError("Hugging Face sent a file list Cloudless didn't understand.", 502);
+    for (const entry of body as Array<Record<string, unknown>>) {
+      const filePath = typeof entry.path === "string" ? entry.path : "";
+      const lfs = entry.lfs as Record<string, unknown> | undefined;
+      const sha256 = typeof lfs?.oid === "string" ? lfs.oid.toLowerCase() : "";
+      const size = typeof lfs?.size === "number" ? lfs.size : typeof entry.size === "number" ? entry.size : 0;
+      if (entry.type !== "file" || !SAFE_REPO_PATH_RE.test(filePath) || !SHA256_RE.test(sha256) || !(size > 0)) continue;
+      files.push({ path: filePath, size, sha256 });
+    }
+    url = next;
+  }
+  return files;
+}
+
+function encodeRepoPath(filePath: string): string {
+  return filePath.split("/").map(encodeURIComponent).join("/");
+}
+
+function preferenceIndex(label: string): number {
+  const index = QUANT_PREFERENCE.indexOf(label.toUpperCase());
+  return index === -1 ? QUANT_PREFERENCE.length : index;
+}
+
+/** Picks the vision projector most likely to match: F16 first, then BF16, then the smallest. */
+function pickProjector(files: readonly RepoFile[]): RepoFile | null {
+  const projectors = files.filter((file) => PROJECTOR_FILE_RE.test(file.path));
+  if (projectors.length === 0) return null;
+  const rank = (file: RepoFile) => (/f16/i.test(file.path) && !/bf16/i.test(file.path) ? 0 : /bf16/i.test(file.path) ? 1 : 2);
+  return [...projectors].sort((a, b) => rank(a) - rank(b) || a.size - b.size)[0]!;
+}
+
+function licenseFromTags(repo: string, tags: unknown): ModelLicense | undefined {
+  if (!Array.isArray(tags)) return undefined;
+  const tag = tags.find((value): value is string => typeof value === "string" && value.startsWith("license:"));
+  if (!tag) return undefined;
+  const name = tag.slice("license:".length).slice(0, 40);
+  return name ? { name, url: `${HF_ORIGIN}/${repo}` } : undefined;
+}
+
+async function inspectHuggingFaceLink(
+  input: string,
+  hardware: HardwareProfile,
+  existing: readonly ModelDefinition[],
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<Prepared> {
+  const link = parseHuggingFaceLink(input);
+  if (!link) throw new CustomModelError("Paste a Hugging Face link, like huggingface.co/owner/model-GGUF, or owner/model-GGUF.");
+  const infoUrl = link.revision
+    ? `${HF_ORIGIN}/api/models/${link.repo}/revision/${encodeURIComponent(link.revision)}`
+    : `${HF_ORIGIN}/api/models/${link.repo}`;
+  const { body: infoBody } = await hfJson(infoUrl, fetchImpl, signal);
+  const info = (infoBody ?? {}) as Record<string, unknown>;
+  const revision = typeof info.sha === "string" ? info.sha.toLowerCase() : "";
+  if (!SHA1_RE.test(revision)) throw new CustomModelError("Hugging Face didn't say which version of the model to use.", 502);
+  if (info.gated && info.gated !== false) {
+    throw new CustomModelError("This model asks you to accept its terms on Hugging Face first, which Cloudless can't do for you. Try a GGUF copy from another publisher.");
+  }
+  const files = await listRepoFiles(link.repo, revision, fetchImpl, signal);
+  const ggufFiles = files.filter((file) => !PROJECTOR_FILE_RE.test(file.path));
+  if (ggufFiles.length === 0) {
+    throw new CustomModelError("That repo has no GGUF model files. Look for a version of the model whose name ends in -GGUF.");
+  }
+  const singleFiles = ggufFiles.filter((file) => !SPLIT_FILE_RE.test(file.path));
+  const usableGB = hardware.totalMemoryGB * USABLE_MEMORY_SHARE;
+  const roughlyFits = (file: RepoFile) => file.size / GiB + RUNTIME_OVERHEAD_GB + 0.5 <= usableGB;
+
+  let chosen: RepoFile | undefined;
+  const extraReasons: string[] = [];
+  if (link.file) {
+    chosen = files.find((file) => file.path === link.file);
+    if (!chosen) throw new CustomModelError("That file isn't in the repo at that version.");
+  } else {
+    const ordered = [...singleFiles].sort(
+      (a, b) =>
+        preferenceIndex(quantizationLabel({ quantizationType: null }, path.basename(a.path))) -
+          preferenceIndex(quantizationLabel({ quantizationType: null }, path.basename(b.path))) || b.size - a.size,
+    );
+    chosen = ordered.find(roughlyFits) ?? [...singleFiles].sort((a, b) => a.size - b.size)[0];
+    if (!chosen) {
+      throw new CustomModelError("Every version in that repo is split into several files. Cloudless needs a single-file version.");
+    }
+  }
+  if (SPLIT_FILE_RE.test(chosen.path)) {
+    extraReasons.push("This file is one piece of a model split into several files. Cloudless needs a single-file version.");
+  }
+
+  const downloadUrl = `${HF_ORIGIN}/${link.repo}/resolve/${revision}/${encodeRepoPath(chosen.path)}`;
+  let meta: GgufMetadata;
+  try {
+    meta = await readGgufMetadata(httpByteSource(downloadUrl, signal ? { signal } : {}, fetchImpl));
+  } catch (error) {
+    if (error instanceof GgufError) throw new CustomModelError(error.message);
+    throw new CustomModelError("Cloudless couldn't read the model's details from Hugging Face. Check your internet connection.", 502);
+  }
+  const projector = pickProjector(files);
+  const fileName = path.basename(chosen.path);
+  const id = `${USER_MODEL_ID_PREFIX}${slug(plainName(meta, fileName)).slice(0, 40)}-${shortHash(`hf:${link.repo}:${chosen.path}:${chosen.sha256}`)}`;
+  return buildPrepared({
+    source: "user-link",
+    id,
+    meta,
+    fileName,
+    localFile: `${id}.gguf`,
+    sizeBytes: chosen.size,
+    hardware,
+    repo: {
+      name: link.repo,
+      revision,
+      downloadUrl,
+      sha256: chosen.sha256,
+      ...(licenseFromTags(link.repo, info.tags) ? { license: licenseFromTags(link.repo, info.tags)! } : {}),
+    },
+    ...(projector
+      ? {
+          mmproj: {
+            hfFile: path.basename(projector.path),
+            sizeBytes: projector.size,
+            sha256: projector.sha256,
+            downloadUrl: `${HF_ORIGIN}/${link.repo}/resolve/${revision}/${encodeRepoPath(projector.path)}`,
+          },
+        }
+      : {}),
+    alternatives: [...singleFiles]
+      .sort((a, b) => a.size - b.size)
+      .slice(0, 24)
+      .map((file) => ({
+        fileName: file.path,
+        sizeBytes: file.size,
+        quantization: quantizationLabel({ quantizationType: null }, path.basename(file.path)),
+        fits: roughlyFits(file),
+      })),
+    extraReasons,
+    existing,
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Registry
+
+/** Checks a saved definition before trusting it: ids, file names and URLs must be ones Cloudless makes. */
+export function isValidUserDefinition(value: unknown): value is ModelDefinition {
+  const model = value as Partial<ModelDefinition> | null;
+  if (!model || typeof model !== "object") return false;
+  if (typeof model.id !== "string" || !isUserModelId(model.id) || !/^user-[a-z0-9-]{1,80}$/.test(model.id)) return false;
+  if (model.source !== "user-file" && model.source !== "user-link") return false;
+  if (typeof model.hfFile !== "string" || !USER_FILE_RE.test(model.hfFile) || model.hfFile !== `${model.id}.gguf`) return false;
+  if (typeof model.displayName !== "string" || typeof model.shortName !== "string") return false;
+  if (!(typeof model.sizeBytes === "number" && model.sizeBytes > 0)) return false;
+  if (!(typeof model.contextLength === "number" && model.contextLength >= 512)) return false;
+  if (typeof model.minRamGB !== "number" || typeof model.recommendedRamGB !== "number") return false;
+  if (model.source === "user-file" && model.downloadUrl !== "") return false;
+  if (model.source === "user-link") {
+    if (typeof model.downloadUrl !== "string" || !model.downloadUrl.startsWith(`${HF_ORIGIN}/`)) return false;
+    if (typeof model.sha256 !== "string" || !SHA256_RE.test(model.sha256)) return false;
+    if (model.mmproj && !(model.mmproj.downloadUrl.startsWith(`${HF_ORIGIN}/`) && SHA256_RE.test(model.mmproj.sha256))) return false;
+  } else if (model.mmproj) {
+    return false;
+  }
+  return true;
+}
+
+export async function loadUserModels(dataDir: string): Promise<ModelDefinition[]> {
+  let raw: string;
+  try {
+    raw = await readFile(path.join(dataDir, REGISTRY_FILE), "utf8");
+  } catch {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(raw) as { models?: unknown };
+    const models = Array.isArray(parsed.models) ? parsed.models : [];
+    const valid = models.filter(isValidUserDefinition).slice(0, MAX_USER_MODELS);
+    // Always back to Custom with no ranking that lets Auto or setup pick it.
+    return valid.map((model) => ({ ...model, family: "Custom" as const, ranking: { ...model.ranking, quality: 50, activeParamsB: model.ranking?.activeParamsB ?? 1, defaultEligible: false } }));
+  } catch {
+    console.error("Cloudless couldn't read its list of added models.");
+    return [];
+  }
+}
+
+async function saveUserModels(dataDir: string, models: readonly ModelDefinition[]): Promise<void> {
+  const target = path.join(dataDir, REGISTRY_FILE);
+  const temp = `${target}.${process.pid}.tmp`;
+  await writeFile(temp, `${JSON.stringify({ version: 1, models }, null, 2)}\n`, "utf8");
+  await rename(temp, target);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Service
+
+export interface UserModelManagerHooks {
+  syncCatalog(): Promise<void>;
+  startDownload(modelId: string): Promise<unknown>;
+  getModel(modelId: string): { status: string } | undefined;
+}
+
+export class UserModelService {
+  private readonly busy = new Set<string>();
+
+  constructor(
+    private readonly options: {
+      dataDir: string;
+      modelsDir: string;
+      hardware: HardwareProfile;
+      manager: UserModelManagerHooks;
+      fetchImpl?: typeof fetch;
+      isNetworkAllowed?: () => boolean;
+    },
+  ) {}
+
+  /** Loads saved models into the active catalog. Call before the model manager starts. */
+  static async loadIntoCatalog(dataDir: string): Promise<number> {
+    const models = await loadUserModels(dataDir);
+    setUserModels(models);
+    return models.length;
+  }
+
+  private async prepare(request: CustomModelRequest, signal?: AbortSignal): Promise<Prepared & { sourcePath?: string }> {
+    const existing = getUserModels();
+    if (typeof request.path === "string" && request.path) {
+      return inspectLocalFile(request.path, this.options.hardware, existing);
+    }
+    if (typeof request.url === "string" && request.url) {
+      if (this.options.isNetworkAllowed && !this.options.isNetworkAllowed()) {
+        throw new CustomModelError("Web access is turned off in Settings, so Cloudless can't look at a link.");
+      }
+      return inspectHuggingFaceLink(request.url, this.options.hardware, existing, this.options.fetchImpl ?? fetch, signal);
+    }
+    throw new CustomModelError("Choose a model file or paste a Hugging Face link.");
+  }
+
+  async inspect(request: CustomModelRequest, signal?: AbortSignal): Promise<CustomModelInspection> {
+    const prepared = await this.prepare(request, signal);
+    const inspection = { ...prepared.inspection };
+    if (inspection.ok) {
+      const freeBytes = await getFreeDiskBytes(this.options.modelsDir).catch(() => Number.POSITIVE_INFINITY);
+      const needed = inspection.sizeBytes + (prepared.definition?.mmproj?.sizeBytes ?? 0);
+      // A file copy on the same APFS volume is a clone and takes no space, so only links are refused here.
+      if (inspection.source === "user-link" && freeBytes < needed + DISK_HEADROOM_BYTES) {
+        inspection.notes = [...inspection.notes, `This needs about ${(needed / GiB).toFixed(1)} GB of free disk space. Cloudless will clear older models it can make room with, or stop and say so.`];
+      }
+    }
+    return inspection;
+  }
+
+  /** Adds the model: copies the file into Cloudless's models folder, or registers the link and starts the download. */
+  async add(request: CustomModelRequest, signal?: AbortSignal): Promise<{ modelId: string; inspection: CustomModelInspection }> {
+    const prepared = await this.prepare(request, signal);
+    const { inspection, definition } = prepared;
+    if (!definition) throw new CustomModelError(inspection.reasons[0] ?? "This model can't run on this computer.");
+    if (inspection.existingModelId) {
+      const state = this.options.manager.getModel(inspection.existingModelId);
+      if (state?.status === "installed") return { modelId: inspection.existingModelId, inspection };
+    }
+    if (this.busy.has(definition.id)) throw new CustomModelError("Cloudless is already adding this model.", 409);
+    if (getUserModels().length >= MAX_USER_MODELS && !inspection.existingModelId) {
+      throw new CustomModelError("You've added as many models as Cloudless keeps. Remove one first.");
+    }
+    this.busy.add(definition.id);
+    try {
+      if (definition.source === "user-file") {
+        await this.copyIntoModels(prepared.sourcePath!, definition);
+        await this.register(definition);
+      } else {
+        await this.register(definition);
+        await this.options.manager.startDownload(definition.id);
+      }
+      return { modelId: definition.id, inspection };
+    } finally {
+      this.busy.delete(definition.id);
+    }
+  }
+
+  /** Forgets an added model after its files are deleted. Does nothing for catalog models. */
+  async forget(modelId: string): Promise<void> {
+    if (!isUserModelId(modelId)) return;
+    const remaining = getUserModels().filter((model) => model.id !== modelId);
+    if (remaining.length === getUserModels().length) return;
+    await saveUserModels(this.options.dataDir, remaining);
+    setUserModels(remaining);
+    await this.options.manager.syncCatalog();
+  }
+
+  private async register(definition: ModelDefinition): Promise<void> {
+    const next = [...getUserModels().filter((model) => model.id !== definition.id), definition];
+    await mkdir(this.options.dataDir, { recursive: true });
+    await saveUserModels(this.options.dataDir, next);
+    setUserModels(next);
+    await this.options.manager.syncCatalog();
+  }
+
+  /**
+   * Copies a picked file into the models folder under a Cloudless-made name. On APFS the copy is a
+   * clone: instant, and no extra disk space until one side changes. Elsewhere it is a full copy,
+   * so free space is checked first. Never points Cloudless at a file outside its own folder.
+   */
+  private async copyIntoModels(sourcePath: string, definition: ModelDefinition): Promise<void> {
+    const modelsDir = path.resolve(this.options.modelsDir);
+    const target = path.resolve(modelsDir, definition.hfFile);
+    if (path.dirname(target) !== modelsDir) throw new CustomModelError("Cloudless couldn't make a safe file name for this model.");
+    if (path.resolve(sourcePath) === target) return;
+    await mkdir(modelsDir, { recursive: true });
+    const temp = `${target}.importing`;
+    await rm(temp, { force: true });
+    try {
+      try {
+        await copyFile(sourcePath, temp, fsConstants.COPYFILE_FICLONE_FORCE);
+      } catch {
+        const freeBytes = await getFreeDiskBytes(modelsDir).catch(() => 0);
+        if (freeBytes < definition.sizeBytes + DISK_HEADROOM_BYTES) {
+          throw new CustomModelError(
+            `There isn't enough free disk space to copy this model (${(definition.sizeBytes / GiB).toFixed(1)} GB). Free some space and try again.`,
+            507,
+          );
+        }
+        await copyFile(sourcePath, temp);
+      }
+      const copied = await stat(temp);
+      if (copied.size !== definition.sizeBytes) throw new CustomModelError("The file changed while Cloudless was copying it. Try again.");
+      await rename(temp, target);
+    } catch (error) {
+      await rm(temp, { force: true }).catch(() => undefined);
+      if (error instanceof CustomModelError) throw error;
+      throw new CustomModelError("Cloudless couldn't copy that file into its models folder.", 500);
+    }
+  }
+}

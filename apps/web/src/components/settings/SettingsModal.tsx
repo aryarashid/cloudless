@@ -103,6 +103,7 @@ import { showError, showToast, type ToastOptions } from "~/lib/toast";
 import { updateStatusLine } from "~/lib/updates";
 import { cn, copyText, desktopBridge, errorMessage, isDesktop } from "~/lib/utils";
 
+import { CustomModelSection } from "./CustomModelSection";
 import { MemorySection } from "./MemorySection";
 import { Card, SectionHeading } from "./pieces";
 import { WorkflowsSection } from "./WorkflowsSection";
@@ -159,12 +160,15 @@ function ModelRow({
   const installed = isInstalled(model);
   const busy = isInProgress(model);
   const role = modelRole(model);
+  /** A model added from a file whose copy is gone: it can only be removed, then added again. */
+  const fileGone = definition.source === "user-file" && !installed && !busy;
   const fullName = definition.displayName || definition.shortName;
   const fitLabel = modelFitLabel(model, memoryGB);
 
   const size = modelSizeLabel(model);
   let statusText: ReactNode = null;
   if (installed) statusText = "On this computer";
+  else if (fileGone) statusText = "The file's copy is gone. Remove it and add it again.";
   else if (paused && !busy && model.downloadedBytes > 0 && model.status !== "error") {
     statusText = `Paused at ${percentLabel(downloadFraction(model))}`;
   } else if (model.status === "queued") statusText = "Up next";
@@ -227,7 +231,7 @@ function ModelRow({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {installed && (
+          {(installed || fileGone || (definition.source && !busy)) && (
             <Button onClick={() => onRemove(model)} size="sm" variant="ghost-destructive">
               Remove
             </Button>
@@ -237,7 +241,7 @@ function ModelRow({
               Cancel
             </Button>
           )}
-          {!installed && !busy && (
+          {!installed && !busy && !fileGone && (
             <Button onClick={() => onDownload(definition.id)} size="sm" variant="outline">
               {model.status === "error" ? <RotateCwIcon /> : null}
               {model.status === "error"
@@ -561,7 +565,8 @@ export function ModelsTab({
   const [filter, setFilter] = useState<ModelFilter>("all");
   const paused = Boolean(setup.backgroundDownloadsPaused);
   const trio = recommendedModels(models, setup);
-  const library = otherModels(models, setup);
+  const library = otherModels(models, setup).filter((model) => !model.definition.source);
+  const yourModels = models.filter((model) => model.definition.source);
   const memoryGB = setup.hardware?.totalMemoryGB ?? 0;
 
   const filteredLibrary = library.filter((model) => matchesModelFilter(model, filter));
@@ -716,6 +721,21 @@ export function ModelsTab({
         </section>
       )}
 
+      {yourModels.length > 0 && (
+        <section>
+          <SectionHeading description="Models you added. Pick one from the model menu in the message box." title="Your models" />
+          <Card>
+            <ul className="divide-y">
+              {yourModels.map((model) => (
+                <ModelRow key={model.definition.id} model={model} {...rowProps} />
+              ))}
+            </ul>
+          </Card>
+        </section>
+      )}
+
+      <CustomModelSection webAccessEnabled={webAccessEnabled} />
+
       {imageModels.length > 0 && (
         <PictureModels chosenId={imageModelId} imageModels={imageModels} onChoose={onChooseImageModel} />
       )}
@@ -795,7 +815,11 @@ export function ModelsTab({
             </AlertDialogTitle>
             <AlertDialogDescription>
               This frees {pendingRemove ? modelSizeLabel(pendingRemove) : "its space"} on this computer.
-              Your conversations stay, and you can download it again later.
+              {pendingRemove?.definition.source === "user-file"
+                ? " Your conversations stay. The original file stays where it was, so you can add it again."
+                : pendingRemove?.definition.source === "user-link"
+                  ? " Your conversations stay. Paste the link again to get it back."
+                  : " Your conversations stay, and you can download it again later."}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

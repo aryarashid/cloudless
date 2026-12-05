@@ -160,7 +160,8 @@ function parseModelEntry(raw: unknown, currentLlamaBuild: number): ModelDefiniti
   const rec = asRecord(raw);
   if (!rec) return null;
   const id = typeof rec.id === "string" ? rec.id : "";
-  if (!MODEL_ID_RE.test(id)) return null;
+  // "user-" ids belong to models the person added; the manifest may never use them.
+  if (!MODEL_ID_RE.test(id) || id.startsWith("user-")) return null;
   const displayName = nonEmptyString(rec.displayName, 80);
   const shortName = nonEmptyString(rec.shortName, 40);
   const family = rec.family as ModelDefinition["family"];

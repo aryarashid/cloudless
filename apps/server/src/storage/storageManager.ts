@@ -592,6 +592,13 @@ export class StorageManager extends EventEmitter implements IStorageManager {
           else imagePartsRemoved = true;
         }
       }
+      // A model file copy that stopped part way (the app quit while adding a model). Copies take
+      // minutes at most, so one untouched for an hour is dead.
+      if (kind === "chat") {
+        for (const file of files) {
+          if (file.name.endsWith(".importing") && (aggressive || now - file.mtimeMs > 60 * 60_000)) await remove(file, dir);
+        }
+      }
       // A resume note is only useful next to its `.part`. Drop it with the `.part`, or when the `.part` is gone.
       const names = new Set(files.map((file) => file.name));
       for (const file of files) {
@@ -829,7 +836,10 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const chat = this.modelManager
       .getModels()
       .filter((model: ModelState) => model.status === "installed" && model.localPath);
-    const keepableChat = chat.filter((model) => !model.isActive && !model.isLoading && !isProtected(model.definition.id));
+    // A model added from a file can't be fetched again, so only the person removes it.
+    const keepableChat = chat.filter(
+      (model) => !model.isActive && !model.isLoading && !isProtected(model.definition.id) && model.definition.source !== "user-file",
+    );
     const chatCandidates = await Promise.all(
       keepableChat.map(async (model) => ({
         id: model.definition.id,

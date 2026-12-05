@@ -974,6 +974,39 @@ const BUNDLED_CATALOG_BY_ID = new Map(MODEL_CATALOG.map((model) => [model.id, mo
  */
 let activeCatalogList: readonly ModelDefinition[] = MODEL_CATALOG;
 let activeCatalogById: ReadonlyMap<string, ModelDefinition> = BUNDLED_CATALOG_BY_ID;
+/** The curated catalog after any remote overlay, before the person's own models are added. */
+let curatedCatalogById: ReadonlyMap<string, ModelDefinition> = BUNDLED_CATALOG_BY_ID;
+/** Models the person added themselves. Never part of MODEL_CATALOG or the remote manifest. */
+let userModelList: readonly ModelDefinition[] = [];
+
+/** Ids of models a person adds start with this. The remote catalog may never use it. */
+export const USER_MODEL_ID_PREFIX = "user-";
+
+export function isUserModelId(id: string): boolean {
+  return id.startsWith(USER_MODEL_ID_PREFIX);
+}
+
+function rebuildActiveCatalog(): void {
+  if (userModelList.length === 0) {
+    activeCatalogById = curatedCatalogById;
+    activeCatalogList = curatedCatalogById === BUNDLED_CATALOG_BY_ID ? MODEL_CATALOG : Object.freeze([...curatedCatalogById.values()]);
+    return;
+  }
+  const merged = new Map(curatedCatalogById);
+  for (const model of userModelList) if (!merged.has(model.id)) merged.set(model.id, model);
+  activeCatalogById = merged;
+  activeCatalogList = Object.freeze([...merged.values()]);
+}
+
+/** Replaces the person's own models in the active catalog. Ids must start with `user-`. */
+export function setUserModels(models: readonly ModelDefinition[]): void {
+  userModelList = Object.freeze(models.filter((model) => isUserModelId(model.id)));
+  rebuildActiveCatalog();
+}
+
+export function getUserModels(): readonly ModelDefinition[] {
+  return userModelList;
+}
 const dynamicMlxSpecs = new Map<string, MlxModelSpec>();
 const dynamicMlxUnloadable = new Set<string>();
 
@@ -1037,6 +1070,8 @@ export function applyCatalogOverlay(
   const merged = new Map<string, ModelDefinition>();
   for (const model of MODEL_CATALOG) merged.set(model.id, model);
   for (const incoming of models) {
+    // The manifest can never add, replace or shadow a model the person added.
+    if (isUserModelId(incoming.id)) continue;
     const bundled = BUNDLED_CATALOG_BY_ID.get(incoming.id);
     if (bundled) {
       const owner = repoOwner(incoming.hfRepo);
@@ -1059,10 +1094,12 @@ export function applyCatalogOverlay(
       merged.set(incoming.id, incoming);
     }
   }
+  curatedCatalogById = merged;
+  rebuildActiveCatalog();
   const addedIds: string[] = [];
   const updatedIds: string[] = [];
   const removedIds: string[] = [];
-  for (const [id, next] of merged) {
+  for (const [id, next] of activeCatalogById) {
     const prev = previous.get(id);
     if (!prev) {
       addedIds.push(id);
@@ -1071,10 +1108,8 @@ export function applyCatalogOverlay(
     }
   }
   for (const prevId of previous.keys()) {
-    if (!merged.has(prevId)) removedIds.push(prevId);
+    if (!activeCatalogById.has(prevId)) removedIds.push(prevId);
   }
-  activeCatalogList = Object.freeze([...merged.values()]);
-  activeCatalogById = merged;
 
   dynamicMlxSpecs.clear();
   dynamicMlxUnloadable.clear();
@@ -1088,6 +1123,8 @@ export function applyCatalogOverlay(
 
 /** Restores the active catalog to the bundled snapshot. Used in tests. */
 export function resetCatalogOverlay(): void {
+  curatedCatalogById = BUNDLED_CATALOG_BY_ID;
+  userModelList = [];
   activeCatalogList = MODEL_CATALOG;
   activeCatalogById = BUNDLED_CATALOG_BY_ID;
   dynamicMlxSpecs.clear();

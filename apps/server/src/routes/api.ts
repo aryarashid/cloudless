@@ -16,7 +16,7 @@ import { BUNDLED_CATALOG_UPDATED_AT } from "../models/catalog.js";
 import type { CatalogSyncService } from "../models/catalogSync.js";
 import { ModelBusyError } from "../models/manager.js";
 import type {
-  AccelerationInfo, AppSettings, AttachedWorkflow, BrowserPreviewSnapshot, CatalogRefreshResult, CatalogStatus, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, ConnectionsResponse, ConnectionState, Conversation, ConversationActivity, GeneratedImage, HardwareProfile,
+  AccelerationInfo, AppSettings, AttachedWorkflow, BrowserPreviewSnapshot, CatalogRefreshResult, CatalogStatus, CustomModelRequest, ChatAttachment, ChatMessage, ChatStreamEvent, ClarificationRecord, ConnectionsResponse, ConnectionState, Conversation, ConversationActivity, GeneratedImage, HardwareProfile,
   ClarifyOption, ClarifyQuestionRequest, FoundWorkflowReason, FoundWorkflowsResponse, ImageModelState, ModelRole, ModelState, ModelUse, PlanStep, RunRecord, RunStatus, SavedWorkflow, ServerEvent, SpeechStatus,
   StorageCleanupResult, StorageSummary, SurfaceState, ToolApprovalRequest, UseWorkflowStep, WorkspaceInfo,
 } from "@cloudless/shared";
@@ -97,6 +97,7 @@ import { call as lookAtPicture, has as hasCapability, PICTURE_FAILED, PICTURE_OF
 import { InferenceStallError } from "../runtime/llamaRuntime.js";
 import { OutputStore } from "../runtime/outputStore.js";
 import { buildProjectBrief } from "../runtime/projectBrief.js";
+import { CustomModelError, type UserModelService } from "../models/userModels.js";
 import { isBareContinuation, routePrompt } from "../runtime/promptRouter.js";
 import { RunRecorder, runHoldsWork } from "../runtime/runRecorder.js";
 import { decideSurfaceState, toolNamesForSurface } from "../runtime/surfaces.js";
@@ -146,6 +147,8 @@ interface ApiDeps {
    */
   connections?: ConnectionStore;
   connectionManager?: ConnectionManager;
+  /** Models the person adds from a file or a Hugging Face link. Without it, adding is turned off. */
+  userModels?: UserModelService;
 }
 
 /** Runs model work one job at a time, in order. */
@@ -756,7 +759,7 @@ function sameSurface(a: SurfaceState | null, b: SurfaceState): boolean {
 
 export function createApiServer({
   db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, catalogSync, apiToken, browserPreview, deviceBridge,
-  speechRuntime, runtimeScheduler, foundWorkflows, connections: connectionStore, connectionManager,
+  speechRuntime, runtimeScheduler, foundWorkflows, connections: connectionStore, connectionManager, userModels,
 }: ApiDeps): Server & {
   closeAll: () => Promise<void>;
   runStorageHygiene: (aggressive?: boolean) => Promise<StorageCleanupResult>;
@@ -3339,6 +3342,17 @@ export function createApiServer({
         updatedIds: outcome.updatedIds,
       } satisfies CatalogRefreshResult);
     }
+    if ((route === "/api/models/custom/inspect" || route === "/api/models/custom/add") && method === "POST") {
+      if (!userModels) throw new HttpError(404, "Adding your own models isn't available here.");
+      const body = await readBody(req);
+      const request: CustomModelRequest = {
+        ...(typeof body.path === "string" ? { path: body.path } : {}),
+        ...(typeof body.url === "string" ? { url: body.url } : {}),
+      };
+      if (route === "/api/models/custom/inspect") return json(res, await userModels.inspect(request));
+      const added = await userModels.add(request);
+      return json(res, { ...added, model: modelManager.getModel(added.modelId) ?? null });
+    }
     const modelRoute = /^\/api\/models\/([^/]+)(?:\/(download|cancel|activate))?$/.exec(route);
     if (modelRoute?.[1]) {
       const id = modelRoute[1];
@@ -3366,6 +3380,7 @@ export function createApiServer({
           if (id === runtime.getActiveModelId() || id === runtime.getLoadingModelId()) await runtime.stop();
           await modelManager.deleteModel(id);
         });
+        await userModels?.forget(id);
         return json(res, { ok: true });
       }
     }
@@ -3704,7 +3719,7 @@ export function createApiServer({
   const server = createServer({ requestTimeout: 30_000, headersTimeout: 10_000, connectionsCheckingInterval: 5_000 }, (req, res) => {
     const task = handle(req, res).catch((error) => {
       const status = error instanceof HttpError || error instanceof WorkspaceError ||
-          error instanceof MemoryValidationError || error instanceof StoreValidationError ? error.status
+          error instanceof MemoryValidationError || error instanceof StoreValidationError || error instanceof CustomModelError ? error.status
         : error instanceof WorkspaceChangedError || error instanceof ModelBusyError ? 409 : 500;
       if (status === 500 && !res.destroyed) console.error("Cloudless request failed:", errorMessage(error));
       if (res.destroyed || res.writableEnded) return;

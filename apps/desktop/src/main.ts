@@ -524,6 +524,17 @@ function installIpc(): void {
     const result = await dialog.showOpenDialog(window!, folderDialogOptions(options, app.getPath("home")));
     return result.canceled ? null : result.filePaths[0] ?? null;
   });
+  ipcMain.handle("cloudless:pick-model-file", async (event) => {
+    authorized(event);
+    const result = await dialog.showOpenDialog(window!, {
+      title: "Choose a GGUF model file",
+      buttonLabel: "Choose",
+      defaultPath: app.getPath("downloads"),
+      properties: ["openFile"],
+      filters: [{ name: "GGUF models", extensions: ["gguf"] }],
+    });
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
   ipcMain.handle("cloudless:set-keep-awake", (event, active: unknown) => {
     authorized(event);
     keepAwake.set(active === true);
