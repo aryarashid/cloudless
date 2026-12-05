@@ -20,3 +20,13 @@ export function radioKeyTarget(key: string, index: number, count: number): numbe
       return null;
   }
 }
+
+/**
+ * Where a key press moves the selection in a horizontal tab list of `count` tabs, starting from
+ * `index`. Left and Right step and wrap round, Home and End jump to the ends. Up and Down are left
+ * alone, so they still scroll whatever the tabs sit above. Any other key returns null.
+ */
+export function tabKeyTarget(key: string, index: number, count: number): number | null {
+  if (key === "ArrowUp" || key === "ArrowDown") return null;
+  return radioKeyTarget(key, index, count);
+}
