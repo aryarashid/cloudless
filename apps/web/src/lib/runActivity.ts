@@ -57,16 +57,27 @@ interface Group {
 }
 
 const GROUPS: readonly Group[] = [
-  { matches: (name) => name === "workspace_read_file", distinct: true, say: (n) => `read ${plural(n, "file")}` },
+  {
+    matches: (name) => name === "workspace_read_file" || name === "local_read_file",
+    distinct: true,
+    say: (n) => `read ${plural(n, "file")}`,
+  },
   {
     matches: (name) => name === "workspace_write_file" || name === "workspace_edit_file",
     distinct: true,
     say: (n) => `changed ${plural(n, "file")}`,
   },
-  { matches: (name) => name === "workspace_run_command", say: (n) => `ran ${plural(n, "command")}` },
+  {
+    matches: (name) => name === "workspace_run_command" || name === "local_run_command",
+    say: (n) => `ran ${plural(n, "command")}`,
+  },
   {
     matches: (name) => name === "workspace_list_files" || name === "workspace_search",
     say: () => "looked through the folder",
+  },
+  {
+    matches: (name) => name === "local_list_files",
+    say: () => "looked through your files",
   },
   { matches: (name) => name === "web_search", say: (n) => (n === 1 ? "searched the web" : `searched the web ${n} times`) },
   { matches: (name) => name === "web_fetch", say: (n) => `read ${plural(n, "webpage")}` },
@@ -261,15 +272,19 @@ export function liveToolText(
   const detail = step.detail?.trim() ?? "";
   switch (step.name) {
     case "workspace_read_file":
+    case "local_read_file":
       return detail ? `Reading ${baseName(detail)}` : "Reading a file";
     case "workspace_write_file":
       return detail ? `Writing ${baseName(detail)}` : "Writing a file";
     case "workspace_edit_file":
       return detail ? `Editing ${baseName(detail)}` : "Editing a file";
     case "workspace_run_command":
+    case "local_run_command":
       return detail ? `Running ${detail}` : "Running a command";
     case "workspace_list_files":
       return "Looking through the folder";
+    case "local_list_files":
+      return step.label?.trim() || "Looking through your files";
     case "workspace_search":
       return detail ? `Searching the folder for ${detail}` : "Searching the folder";
     case "web_search":

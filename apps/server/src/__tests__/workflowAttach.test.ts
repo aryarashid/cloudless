@@ -499,7 +499,7 @@ describe("a saved workflow named in the message", () => {
     expect(order.indexOf("run_started")).toBeLessThan(events.indexOf(steps[0]!.call));
     expect(events.indexOf(steps[0]!.result!)).toBeLessThan(order.indexOf("content_delta"));
 
-    expect(db.getConversationTaint(chat.id)).toEqual({ untrustedContext: false, pastChatsAccessed: false, connectionOutput: false });
+    expect(db.getConversationTaint(chat.id)).toEqual({ untrustedContext: false, pastChatsAccessed: false, connectionOutput: false, localFilesRead: false });
     const conversation = (await json<{ conversation: { foundWorkflowUsed?: boolean } }>(`/api/conversations/${chat.id}`)).conversation;
     expect(conversation.foundWorkflowUsed).toBeFalsy();
 
@@ -833,7 +833,7 @@ describe("a chat that has read past chats", () => {
     const events = await turn(chat.id, SCHEMA_MESSAGE);
     expect(workflowSteps(events)).toEqual([]);
     expect(systemPrompt(engine, engine.stream.mock.calls.length - 1)).not.toContain(FOUND_HEADER);
-    expect(db.getConversationTaint(chat.id)).toEqual({ untrustedContext: false, pastChatsAccessed: true, connectionOutput: false });
+    expect(db.getConversationTaint(chat.id)).toEqual({ untrustedContext: false, pastChatsAccessed: true, connectionOutput: false, localFilesRead: false });
   });
 });
 

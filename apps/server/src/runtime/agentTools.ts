@@ -47,6 +47,7 @@ import {
 import {
   DEFAULT_READ_LINES, MAX_READ_LINES, READ_BUDGET_BYTES, sliceNumberedLines, splitLines, type OutputStore,
 } from "./outputStore.js";
+import { listLocalFiles, readLocalFile, resolveLocalCommandCwd } from "./localComputer.js";
 import { BROWSER_TOOL_NAMES, DEVICE_TOOL_NAMES, toolNamesForSurface } from "./surfaces.js";
 
 /* ------------------------------------------------------------------------ */
@@ -152,11 +153,11 @@ function parseXmlInlineToolCall(raw: string): { name: string; arguments: string 
  * Tolerates markdown code fences, trailing commas, and `"parameters"` as an alias for `"arguments"`.
  */
 export function extractInlineToolCalls(content: string): { cleanedContent: string; toolCalls: ToolCallRecord[] } {
-  if (!content.includes("<tool_call>")) {
+  if (!/<tool_call>/i.test(content)) {
     return { cleanedContent: content, toolCalls: [] };
   }
   const toolCalls: ToolCallRecord[] = [];
-  const cleaned = content.replace(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g, (match, rawInner: string) => {
+  const cleaned = content.replace(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi, (match, rawInner: string) => {
     try {
       const parsed = parseLooseToolJson(rawInner) as { name?: unknown; arguments?: unknown; parameters?: unknown };
       if (typeof parsed?.name === "string" && parsed.name.trim()) {
@@ -186,12 +187,32 @@ export function extractInlineToolCalls(content: string): { cleanedContent: strin
   return { cleanedContent: cleaned.trim(), toolCalls };
 }
 
+/** Strips any `<tool_call>...</tool_call>` blocks and any trailing unclosed `<tool_call>...` markup. */
+export function stripInlineToolCallBlocks(content: string): string {
+  if (!/<tool_call>/i.test(content)) return content;
+  return content
+    .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
+    .replace(/<tool_call>[\s\S]*$/i, "")
+    .trim();
+}
+
 const TOOL_CALL_OPEN = "<tool_call>";
 const TOOL_CALL_CLOSE = "</tool_call>";
+const TOOL_CALL_OPEN_RE = /<tool_call>/i;
+const TOOL_CALL_CLOSE_RE = /<\/tool_call>/i;
+
+function asciiEqualsIgnoreCase(text: string, offset: number, marker: string, length: number): boolean {
+  for (let i = 0; i < length; i++) {
+    let ch = text.charCodeAt(offset + i);
+    if (ch >= 65 && ch <= 90) ch += 32;
+    if (ch !== marker.charCodeAt(i)) return false;
+  }
+  return true;
+}
 
 function partialSuffixLength(text: string, marker: string): number {
   for (let k = Math.min(marker.length - 1, text.length); k > 0; k--) {
-    if (text.endsWith(marker.slice(0, k))) return k;
+    if (asciiEqualsIgnoreCase(text, text.length - k, marker, k)) return k;
   }
   return 0;
 }
@@ -211,19 +232,19 @@ export class InlineToolCallStreamFilter {
     let out = "";
     while (this.buffer) {
       if (this.inside) {
-        const end = this.buffer.indexOf(TOOL_CALL_CLOSE);
-        if (end === -1) {
+        const closeMatch = TOOL_CALL_CLOSE_RE.exec(this.buffer);
+        if (!closeMatch) {
           this.buffer = this.buffer.slice(Math.max(0, this.buffer.length - (TOOL_CALL_CLOSE.length - 1)));
           return out;
         }
-        this.buffer = this.buffer.slice(end + TOOL_CALL_CLOSE.length);
+        this.buffer = this.buffer.slice(closeMatch.index + TOOL_CALL_CLOSE.length);
         this.inside = false;
         continue;
       }
-      const start = this.buffer.indexOf(TOOL_CALL_OPEN);
-      if (start !== -1) {
-        out += this.buffer.slice(0, start);
-        this.buffer = this.buffer.slice(start + TOOL_CALL_OPEN.length);
+      const openMatch = TOOL_CALL_OPEN_RE.exec(this.buffer);
+      if (openMatch) {
+        out += this.buffer.slice(0, openMatch.index);
+        this.buffer = this.buffer.slice(openMatch.index + TOOL_CALL_OPEN.length);
         this.inside = true;
         continue;
       }
@@ -275,6 +296,8 @@ export interface AgentCapabilities {
   imageAvailable: boolean;
   webAccessEnabled: boolean;
   workspacePath: string | null;
+  /** Local computer inspection and command tools are available in an authenticated desktop session. */
+  localComputerAvailable?: boolean;
   /** An interactive browser preview controller is plugged in. */
   browserPreviewAvailable?: boolean;
   /** An iOS Simulator / Android Emulator bridge is plugged in. */
@@ -307,6 +330,8 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   "workspace_list_files",
   "workspace_read_file",
   "workspace_search",
+  "local_list_files",
+  "local_read_file",
   "read_output",
   "browser_snapshot",
   "device_list",
@@ -319,7 +344,7 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
  * Tools that change the user's files or run commands. They ask the user first, except plain
  * read-only commands that cannot leave the folder.
  */
-export const APPROVAL_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_write_file", "workspace_edit_file", "workspace_run_command"]);
+export const APPROVAL_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_write_file", "workspace_edit_file", "workspace_run_command", "local_run_command"]);
 
 function fn(name: string, description: string, properties: Record<string, unknown>, required: string[] = []): ToolDefinition {
   return {
@@ -402,6 +427,32 @@ function allToolDefinitions(caps: AgentCapabilities): ToolDefinition[] {
         purpose: { type: "string", description: "Why, for the user, such as \"Run the tests\"." },
         timeoutSeconds: { type: "integer", description: "Default 120, max 600." },
       }, ["command"]),
+    );
+  }
+
+  if (caps.localComputerAvailable) {
+    tools.push(
+      fn("local_list_files", "List files and folders on this computer (default: ~). Marks [git repo] folders. Set reposOnly true to scan for local git repositories.", {
+        path: { type: "string", description: "Folder path, e.g. ~ or ~/Builds." },
+        depth: { type: "integer", description: "Levels to expand (1-3, default 2)." },
+        reposOnly: { type: "boolean", description: "Only list git repositories found under path." },
+      }),
+      fn("local_read_file", "Read a text file on this computer with line numbers. Read a long one on with startLine.", {
+        path: { type: "string", description: "File path, e.g. ~/Builds/app/README.md." },
+        startLine: startLineParam,
+        maxLines: maxLinesParam,
+      }, ["path"]),
+      fn("local_run_command", "Run a shell command on this computer (default folder: ~). Asks the user first.", {
+        command: { type: "string" },
+        cwd: { type: "string", description: "Working folder (default: ~)." },
+        purpose: { type: "string", description: "Why, for the user, such as \"Check git status\"." },
+        timeoutSeconds: { type: "integer", description: "Default 120, max 600." },
+      }, ["command"]),
+    );
+  }
+
+  if (caps.workspacePath || caps.localComputerAvailable) {
+    tools.push(
       fn("read_output", "Read more of a long result by its outputId.", {
         id: { type: "string" },
         startLine: startLineParam,
@@ -572,6 +623,11 @@ export function buildCapabilityGuidance(caps: AgentCapabilities, surface?: Surfa
       `- Linked folder: ${caps.workspacePath}. Find things with workspace_list_files and workspace_search, then read with workspace_read_file (startLine for long files). Change files with workspace_edit_file; use workspace_write_file for new files or full rewrites. Check your work with workspace_run_command (tests, build, lint). Edits and most commands ask the user first; if they say no, carry on without that step. A long result has an outputId: read more with read_output.`,
     );
   }
+  if (has.has("local_list_files")) {
+    lines.push(
+      "- Local computer access: inspect files, folders, and repositories directly on this computer with local_list_files (default ~; set reposOnly true to find local git repositories) and local_read_file. Use local_run_command for git or system commands (asks the user first). A long result has an outputId: read more with read_output.",
+    );
+  }
   const browser = BROWSER_TOOL_NAMES.filter((name) => has.has(name));
   if (browser.length) {
     lines.push(
@@ -611,8 +667,12 @@ export function buildCapabilityGuidance(caps: AgentCapabilities, surface?: Surfa
   if (helpers.length) {
     lines.push(`- Helpers: ${helpers.join("; ")}. Each starts fresh, so write complete instructions. You own the final answer.`);
   }
-  if (surface && surface.surface !== "project") {
-    lines.push("- No folder is linked: for local files or repos, ask the user to link a folder in the top bar or side panel instead of trying unrelated connections.");
+  if (surface && surface.surface !== "project" && !has.has("local_list_files")) {
+    lines.push(
+      caps.localComputerAvailable
+        ? "- Local files and repos: when the user asks about files, folders, or repos on this computer, you can inspect them directly, or they can connect a folder in the top bar for project editing. Never try unrelated connections for local files."
+        : "- No folder is linked: for local files or repos, ask the user to link a folder in the top bar or side panel instead of trying unrelated connections.",
+    );
   }
   lines.push("- Never name internal tools to the user, deny listed tools, or narrate your next step.");
   return lines.join("\n");
@@ -2806,7 +2866,7 @@ function toolSchema(name: string): ToolSchemaSummary | null {
   if (!toolSchemas) {
     toolSchemas = new Map();
     const every: AgentCapabilities = {
-      imageAvailable: true, webAccessEnabled: true, workspacePath: "/", browserPreviewAvailable: true, deviceBridgeAvailable: true,
+      imageAvailable: true, webAccessEnabled: true, workspacePath: "/", localComputerAvailable: true, browserPreviewAvailable: true, deviceBridgeAvailable: true,
       memoryAvailable: true, pastChatsAvailable: true, workflowsAvailable: true, planAvailable: true, clarifyAvailable: true,
       connectionNames: ["any"],
     };
@@ -3117,6 +3177,12 @@ function describeToolCallUnredacted(
     }
     case "workspace_run_command":
       return { label: cleanPurpose(shown("purpose"), 80) || "Running a command", detail: short(str("command")) };
+    case "local_list_files":
+      return { label: args.reposOnly === true ? "Scanning for local repositories" : "Looking through your files", detail: short(path || "~") };
+    case "local_read_file":
+      return { label: path ? `Reading ${fileName(path)}` : "Reading a file", detail: path || undefined };
+    case "local_run_command":
+      return { label: cleanPurpose(shown("purpose"), 80) || "Running a command", detail: short(str("command")) };
     case "read_output":
       return { label: "Reading more output" };
     case "browser_open":
@@ -3184,7 +3250,7 @@ export type ApprovalDecision = "allow" | "allow_session" | "allow_always" | "den
  * honored for them. Commands can do anything; memory writes reach every future chat; past-chat
  * reads can expose unrelated private conversations.
  */
-export const ONE_TIME_APPROVAL_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_run_command", "remember", "search_past_chats"]);
+export const ONE_TIME_APPROVAL_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_run_command", "local_run_command", "remember", "search_past_chats"]);
 
 /**
  * The only tools a user may allow for the rest of a chat. Everything else, including any tool that
@@ -3622,6 +3688,8 @@ export interface ApprovalPrompt {
   highRiskReason?: string;
   /** The pinned workspace this approval is for. Grants never carry over to another folder. */
   workspace?: WorkspaceIdentity;
+  /** Optional display folder path for approvals outside a pinned workspace (e.g. `local_run_command`). */
+  folderPath?: string;
   /** The complete proposed file content, so nothing in the change is hidden from the user. */
   fullContent?: string;
   /** Allowed once only: never covered by, or stored as, a session grant. */
@@ -3764,6 +3832,12 @@ export interface ToolExecutionContext {
   onCommandProgress?: (progress: { elapsedMs: number; tail?: string }) => void;
   /** False means `remember` saves at once without a card (the memory chip offers Undo). */
   memoryWritesNeedApproval?: () => boolean;
+  /** Override home directory for local computer tools (defaults to `os.homedir()`). */
+  homeDir?: string;
+  /** True when reading local files outside a linked folder needs one-time approval (external untrusted context in chat). */
+  localReadRequiresApproval?: () => boolean;
+  /** Records that local files or command output were read into this conversation. */
+  onLocalFileRead?: () => void;
   /** Recent chats linked to the same folder, newest first, for `search_past_chats` with no query. */
   listRecentChatsHere?: (limit: number) => Array<{ conversationId: string; title: string; updatedAt: number; preview: string }>;
 }
@@ -4586,6 +4660,7 @@ export async function executeAgentTool(
  */
 const NO_SPILL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "workspace_read_file", "read_output", "workspace_run_command", "workspace_search", "workspace_list_files",
+  "local_list_files", "local_read_file", "local_run_command",
   "load_workflow", "search_past_chats",
 ]);
 const SPILL_HEAD_CHARS = 2_000;
@@ -4598,7 +4673,7 @@ const SPILL_LINE_CHARS = 1_000;
  */
 function canReadOutput(ctx: ToolExecutionContext): boolean {
   return Boolean(ctx.outputStore && ctx.conversationId)
-    && (ctx.allowedTools ? ctx.allowedTools.has("read_output") : Boolean(ctx.caps.workspacePath || ctx.resolveWorkspace));
+    && (ctx.allowedTools ? ctx.allowedTools.has("read_output") : Boolean(ctx.caps.workspacePath || ctx.caps.localComputerAvailable || ctx.resolveWorkspace));
 }
 
 /**
@@ -5465,6 +5540,199 @@ async function executeAgentToolInner(
             outcome: res.outcome,
             exitCode: res.processExitCode,
             durationMs: res.durationMs,
+            outputHead: shown.head,
+            outputTail: shown.tail,
+            ...(shown.omitted
+              ? { note: `${shown.omitted} characters in the middle are not shown.${outputId ? " Read them with read_output." : ""}` }
+              : {}),
+            ...(outputId ? { outputId } : {}),
+            ...(res.secretsRedacted ? { secretsRedacted: res.secretsRedacted } : {}),
+          }),
+        };
+      }
+
+      case "local_list_files": {
+        if (!ctx.caps.localComputerAvailable) throw new Error("Local file access needs an authenticated Cloudless desktop session.");
+        const targetPath = str("path").trim() || "~";
+        const reposOnly = args.reposOnly === true;
+        const depth = num("depth");
+        if (ctx.localReadRequiresApproval?.()) {
+          const allowed = await approve({
+            toolName: call.name,
+            label: reposOnly ? "Scan for local repositories" : "List local files",
+            detail: targetPath,
+            risk: "write",
+            oneTime: true,
+            title: reposOnly ? `Scan ${targetPath} for repositories?` : `List files in ${targetPath}?`,
+          });
+          if (!allowed) return denied("List local files");
+        }
+        if (ctx.signal.aborted) throw new Error("Stopped.");
+        const listing = listLocalFiles({
+          path: targetPath,
+          ...(depth !== undefined ? { depth } : {}),
+          reposOnly,
+          ...(ctx.homeDir ? { homeDir: ctx.homeDir } : {}),
+        });
+        ctx.onLocalFileRead?.();
+        if (reposOnly) {
+          const repos = (listing.repos ?? []).map((repo) => ({
+            path: redactSecrets(repo.path).text,
+            files: repo.files.map((file) => redactSecrets(file).text),
+          }));
+          const notes = [
+            ...(repos.length === 0 ? ["No git repositories were found in this folder."] : []),
+            ...(listing.more > 0 ? [`${listing.more} more repositories are not shown. Pass a subfolder path to see them.`] : []),
+            ...(listing.partial ? ["The scan stopped early because the folder tree is large. Pass a subfolder such as ~/Builds or ~/Projects to see more."] : []),
+          ];
+          return {
+            ok: true,
+            summary: `${listing.total} repositor${listing.total === 1 ? "y" : "ies"}`,
+            content: JSON.stringify({
+              ok: true,
+              path: listing.path,
+              repos,
+              total: listing.total,
+              ...(listing.more > 0 ? { more: listing.more } : {}),
+              ...(notes.length ? { note: notes.join(" ") } : {}),
+            }),
+          };
+        }
+        const entries = (listing.entries ?? []).map((entry) => redactSecrets(entry).text);
+        const notes = [
+          ...(entries.some((entry) => entry.endsWith("/") || entry.endsWith("[git repo]"))
+            ? ["Entries ending in / are folders. Call local_list_files with a subfolder path to look inside."]
+            : []),
+          ...(listing.more > 0 ? [`${listing.more} more entries are not shown. List a subfolder or use a smaller depth.`] : []),
+          ...(listing.partial ? ["The folder is very large, so this list is not complete."] : []),
+        ];
+        return {
+          ok: true,
+          summary: `${listing.total} entr${listing.total === 1 ? "y" : "ies"}`,
+          content: JSON.stringify({
+            ok: true,
+            path: listing.path,
+            entries,
+            total: listing.total,
+            ...(listing.more > 0 ? { more: listing.more } : {}),
+            ...(notes.length ? { note: notes.join(" ") } : {}),
+          }),
+        };
+      }
+
+      case "local_read_file": {
+        if (!ctx.caps.localComputerAvailable) throw new Error("Local file access needs an authenticated Cloudless desktop session.");
+        const targetPath = str("path").trim();
+        if (!targetPath) throw new Error("path is required.");
+        if (ctx.localReadRequiresApproval?.()) {
+          const allowed = await approve({
+            toolName: call.name,
+            label: `Read ${targetPath}`,
+            detail: targetPath,
+            risk: "write",
+            oneTime: true,
+            title: `Read ${targetPath}?`,
+          });
+          if (!allowed) return denied(`Read ${targetPath}`);
+        }
+        if (ctx.signal.aborted) throw new Error("Stopped.");
+        const file = readLocalFile(targetPath, ctx.homeDir);
+        ctx.onLocalFileRead?.();
+        const clean = redactLines(file.content);
+        const view = clean.lines.map(displayLine);
+        const startArg = num("startLine");
+        const maxArg = num("maxLines");
+        if (startArg !== undefined && view.length && Math.floor(startArg) > view.length) {
+          throw new Error(`startLine is past the end: ${file.displayPath} has ${linesWord(view.length)}.`);
+        }
+        const whole = startArg === undefined && maxArg === undefined && view.length <= MAX_READ_LINES
+          ? sliceNumberedLines(view, 1, MAX_READ_LINES, WHOLE_FILE_READ_BYTES)
+          : null;
+        const slice = whole && whole.nextStartLine === undefined
+          ? whole
+          : sliceNumberedLines(view, startArg ?? 1, Math.min(maxArg ?? DEFAULT_READ_LINES, MAX_READ_LINES));
+        const hidden = clean.redactedCount;
+        const partial = slice.nextStartLine !== undefined || slice.startLine > 1;
+        return {
+          ok: true,
+          summary: `${file.displayPath}${partial ? `, lines ${slice.startLine} to ${slice.endLine} of ${view.length}` : ""}${hidden ? `, ${hidden} secret${hidden === 1 ? "" : "s"} hidden` : ""}`,
+          content: JSON.stringify({
+            ok: true,
+            path: file.displayPath,
+            totalLines: view.length,
+            startLine: slice.startLine,
+            endLine: slice.endLine,
+            ...(slice.nextStartLine !== undefined
+              ? { nextStartLine: slice.nextStartLine, note: `More lines follow. Read on with startLine ${slice.nextStartLine}.` }
+              : {}),
+            content: slice.content,
+            ...(hidden ? { secretsRedacted: hidden } : {}),
+          }),
+        };
+      }
+
+      case "local_run_command": {
+        if (!ctx.caps.localComputerAvailable) throw new Error("Local commands need an authenticated Cloudless desktop session.");
+        const command = str("command").trim();
+        if (!command) throw new Error("Command cannot be empty.");
+        if (command.length > MAX_COMMAND_CHARS) throw new Error("Command is too long.");
+        try {
+          assertCommandAllowed(command);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : "That command is blocked for safety.";
+          return failed(reason.includes(". ") ? reason.slice(0, reason.indexOf(". ") + 1) : reason, reason);
+        }
+        const purpose = cleanPurpose(str("purpose"));
+        const timeoutSeconds = Math.min(
+          TOOL_COMMAND_MAX_TIMEOUT_S,
+          Math.max(1, Math.round(num("timeoutSeconds") ?? TOOL_COMMAND_DEFAULT_TIMEOUT_S)),
+        );
+        const cwd = resolveLocalCommandCwd(str("cwd") || undefined, ctx.homeDir);
+        const pinnedCwd = pinWorkspaceRoot(cwd.path);
+        const scanRoots = await workflowRoots();
+        const namedPaths = scanRoots.length ? await realPathsOf(pathsNamedInCommand(command, { cwd: pinnedCwd.path })) : undefined;
+        const risk = classifyCommandRisk(command, { cwd: pinnedCwd.path, workflowRoots: scanRoots, ...(namedPaths ? { realPaths: namedPaths } : {}) });
+        const allowed = await approve({
+          toolName: call.name,
+          label: "Run command",
+          detail: command,
+          risk: "command",
+          folderPath: cwd.display,
+          oneTime: true,
+          command,
+          title: commandTitle(purpose),
+          canAlwaysAllow: false,
+          ...(purpose ? { purpose } : {}),
+          ...(risk.highRisk ? { highRisk: true, highRiskReason: risk.reason } : {}),
+        });
+        if (!allowed) return denied("Run command");
+        if (ctx.signal.aborted) throw new Error("Stopped.");
+        const verifiedCwd = verifyWorkspaceRoot(pinnedCwd);
+        const res = await runWorkspaceCommand(verifiedCwd.path, command, ctx.signal, timeoutSeconds * 1000, {
+          ...(ctx.onCommandProgress ? { onProgress: ctx.onCommandProgress } : {}),
+        });
+        ctx.onLocalFileRead?.();
+        safeNotify(ctx.onCommandFinished, {
+          command: redactSecrets(command).text,
+          kind: classifyCheckKind(command),
+          outcome: res.outcome,
+          exitCode: res.processExitCode,
+          durationMs: res.durationMs,
+          tail: tailChars(res.output, RUN_CHECK_TAIL_CHARS),
+          at: Date.now(),
+        });
+        const shown = headAndTail(res.output, COMMAND_RESULT_HEAD_CHARS, COMMAND_RESULT_TAIL_CHARS);
+        const outputId = shown.omitted > 0 && canReadOutput(ctx) ? ctx.outputStore!.put(ctx.conversationId!, res.output) : undefined;
+        const ok = res.outcome === "exit_ok";
+        return {
+          ok,
+          summary: commandSummary(res.outcome, res.processExitCode, timeoutSeconds),
+          content: JSON.stringify({
+            ok,
+            outcome: res.outcome,
+            exitCode: res.processExitCode,
+            durationMs: res.durationMs,
+            cwd: cwd.display,
             outputHead: shown.head,
             outputTail: shown.tail,
             ...(shown.omitted

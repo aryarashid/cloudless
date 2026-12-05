@@ -799,7 +799,7 @@ describe.each(KINDS)("the workflow stored on a chat (%s)", (kind) => {
     db = new CloudlessDatabase(file);
     expect(flags(db)).toEqual({ [plain.id]: undefined, [own.id]: undefined, [borrowed.id]: true });
     // The untrusted-content latch is a separate flag and is not set here.
-    expect(db.getConversationTaint(borrowed.id)).toEqual({ untrustedContext: false, pastChatsAccessed: false, connectionOutput: false });
+    expect(db.getConversationTaint(borrowed.id)).toEqual({ untrustedContext: false, pastChatsAccessed: false, connectionOutput: false, localFilesRead: false });
   });
 
   it("refuses a workflow it cannot store, and ignores a chat that does not exist", () => {
