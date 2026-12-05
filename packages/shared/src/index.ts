@@ -1155,6 +1155,8 @@ export type ChatStreamEvent =
   | { type: "image_generated"; image: GeneratedImage }
   | { type: "reasoning_delta"; delta: string }
   | { type: "content_delta"; delta: string }
+  /** Drops streamed pre-tool prose from an intermediate round so only the real reply stays visible. */
+  | { type: "content_reset"; content?: string }
   | { type: "title_updated"; conversationId: string; title: string }
   | { type: "done"; message: ChatMessage }
   | { type: "error"; error: string };

@@ -350,6 +350,30 @@ function queueText(conversationId: string, kind: "content" | "reasoning", delta:
   }
 }
 
+function resetContent(conversationId: string, content: string): void {
+  const pending = pendingText.get(conversationId);
+  if (pending) {
+    pending.content = "";
+    if (!pending.reasoning) {
+      pendingText.delete(conversationId);
+      const timer = flushTimers.get(conversationId);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        flushTimers.delete(conversationId);
+      }
+    }
+  }
+  const { stream } = getSession(conversationId);
+  if (!stream) return;
+  const nextPhase: StreamPhase =
+    !content && stream.phase === "writing"
+      ? stream.toolEvents.some((entry) => entry.status === "running")
+        ? "tooling"
+        : "sending"
+      : stream.phase;
+  setSession(conversationId, { stream: { ...stream, content, phase: nextPhase } });
+}
+
 // ─────────────────────────────────── Loading ───────────────────────────────────
 
 function cancelHistoryLoad(conversationId: string): void {
@@ -1067,6 +1091,9 @@ async function deliver(
         break;
       case "content_delta":
         queueText(conversationId, "content", event.delta);
+        break;
+      case "content_reset":
+        resetContent(conversationId, typeof event.content === "string" ? event.content : "");
         break;
       case "title_updated":
         options.hooks?.onTitle?.(event.conversationId || conversationId, event.title);

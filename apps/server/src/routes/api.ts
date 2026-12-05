@@ -2409,6 +2409,12 @@ export function createApiServer({
           if (budgetRound && round > 0) budgetReached = true;
           turnRecorder.countRound();
           const roundTools = isFinalRound || tools.length === 0 ? undefined : tools;
+          const contentBeforeRound = partialContent;
+          const resetRoundContent = () => {
+            if (partialContent === contentBeforeRound) return;
+            partialContent = contentBeforeRound;
+            send(contentBeforeRound ? { type: "content_reset", content: contentBeforeRound } : { type: "content_reset" });
+          };
           let roundContentPrefix = "";
           if (round > 0 && partialContent.trim().length > 0 && !partialContent.endsWith("\n\n")) {
             roundContentPrefix = partialContent.endsWith("\n") ? "\n" : "\n\n";
@@ -2496,11 +2502,13 @@ export function createApiServer({
             const trimmedContent = roundResult.content.trim();
             if (!isFinalRound && round > 0 && !trimmedContent) {
               // Model finished after tool results without writing an answer: run one clean final round.
+              resetRoundContent();
               forceFinalRound = true;
               continue;
             }
             if (!isFinalRound && !usedToolRecovery && roundResult.finishReason === "tool_calls") {
               usedToolRecovery = true;
+              resetRoundContent();
               recoveryNote = "Your last tool call could not be parsed as valid JSON. Retry with valid JSON arguments, or answer directly without tools.";
               continue;
             }
@@ -2510,6 +2518,7 @@ export function createApiServer({
               /\b(?:i'll|i will|let me|going to)\s+(?:search|look\s+up|check|find|fetch|read)\b/i.test(trimmedContent)
             ) {
               usedToolRecovery = true;
+              resetRoundContent();
               rawLoopMessages = [...rawLoopMessages, { role: "assistant", content: roundResult.content }];
               recoveryNote = "You said you would look that up. Call the appropriate tool now instead of stopping.";
               continue;
@@ -2520,11 +2529,18 @@ export function createApiServer({
             break;
           }
 
+          // Pre-tool narration ("Let me check:", "Two quick questions:") belongs to the intermediate
+          // step, not the finished reply. Keep it only when the round wrote a fenced code/HTML block
+          // alongside passive metadata tools like remember or update_plan.
+          const keepRoundContent = roundResult.content.includes("```")
+            && toolCalls.every((tc) => tc.name === "remember" || tc.name === "update_plan");
+          if (!keepRoundContent) resetRoundContent();
+
           rawLoopMessages = [
             ...rawLoopMessages,
             {
               role: "assistant",
-              content: roundResult.content || null,
+              content: keepRoundContent ? (roundResult.content || null) : null,
               tool_calls: toolCalls.map((tc) => ({
                 id: tc.id,
                 type: "function" as const,

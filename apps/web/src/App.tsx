@@ -9,6 +9,7 @@ import type {
 import {
   EllipsisIcon,
   FileDownIcon,
+  FolderOpenIcon,
   GlobeIcon,
   ListChecksIcon,
   PanelLeftIcon,
@@ -524,6 +525,18 @@ export function App() {
     }
   };
 
+  /** Picks a folder directly in the desktop app, or opens the Folder tab where a path can be typed. */
+  const chooseFolder = () => {
+    const pickFolder = desktopBridge()?.pickFolder;
+    if (pickFolder) {
+      void pickFolder()
+        .then((chosen) => (chosen ? connectFolder(chosen) : undefined))
+        .catch(() => showError("The folder picker couldn't be opened."));
+      return;
+    }
+    patchBench(benchKey, { open: true, fresh: false, tab: "folder" });
+  };
+
   const disconnectFolder = () => {
     if (!activeId) return;
     const conversationId = activeId;
@@ -688,6 +701,14 @@ export function App() {
       icon: SunMoonIcon,
       keywords: "toggle theme appearance dark light daylight twilight night day mode",
       run: () => void data.updateSettings({ theme: twilight ? "light" : "dark" }),
+    },
+    {
+      id: "connect-folder",
+      label: workspacePath ? "Change Connected Folder" : "Connect a Folder",
+      icon: FolderOpenIcon,
+      keywords: "link folder directory project workspace files repos",
+      note: workspacePath ? folderName(workspacePath) : undefined,
+      run: chooseFolder,
     },
     {
       id: "toggle-workbench",
@@ -872,6 +893,13 @@ export function App() {
                 Reconnecting
               </span>
             )}
+            {!workspacePath && (
+              <div className="app-no-drag flex shrink-0 items-center">
+                <IconButton label="Connect a folder" onClick={chooseFolder} variant="ghost-muted">
+                  <FolderOpenIcon />
+                </IconButton>
+              </div>
+            )}
             {artifacts.length > 0 || workspacePath || session.preview ? (
               <button
                 aria-label={bench.open ? "Close panel" : bench.fresh ? "Open panel, something new" : "Open panel"}
@@ -924,6 +952,10 @@ export function App() {
                     <EllipsisIcon />
                   </MenuTrigger>
                   <MenuPopup align="end" className="min-w-52" side="bottom">
+                    <MenuItem onClick={chooseFolder}>
+                      <FolderOpenIcon />
+                      {workspacePath ? "Change folder" : "Connect a folder"}
+                    </MenuItem>
                     <MenuItem onClick={() => setSavingWorkflow(true)}>
                       <ListChecksIcon />
                       Save as workflow

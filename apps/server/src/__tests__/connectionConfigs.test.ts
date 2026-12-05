@@ -691,6 +691,55 @@ describe("the places a second look at each app's own pages added", () => {
     expect(list[0]!.launch).toBeUndefined();
   });
 
+  it("skips Codex/ChatGPT Desktop host-coupled helpers like computer-use and node_repl", async () => {
+    await put(join(home, ".codex", "config.toml"), [
+      '[mcp_servers.computer-use]',
+      'command = "./Codex Computer Use.app/Contents/SharedSupport/SkyComputerUseClient.app/Contents/MacOS/SkyComputerUseClient"',
+      'args = ["mcp"]',
+      'cwd = "/Users/someone/.codex/computer-use"',
+      '',
+      '[mcp_servers.node_repl]',
+      'command = "/Applications/ChatGPT.app/Contents/Resources/cua_node/bin/node_repl"',
+      'args = []',
+      'env_vars = ["BROWSER_USE_ACCESS_EXECUTOR_ID", "BROWSER_USE_ACCESS_PIPE_PATH"]',
+      '',
+      '[mcp_servers.custom_sky]',
+      'command = "/usr/local/bin/helper"',
+      'env_vars = ["SKY_CUA_SESSION_ID"]',
+      '',
+      '[mcp_servers.resend]',
+      'command = "npx"',
+      'args = ["-y", "resend-mcp"]',
+      '',
+    ].join("\n"));
+    const list = await found();
+    expect(rows(list)).toEqual([["resend", ["Codex"], "stdio", "npx (resend-mcp)"]]);
+  });
+
+  it("splits Cursor's single-string command with inline arguments when args is empty, without breaking paths with spaces", async () => {
+    await put(join(home, ".cursor", "mcp.json"), {
+      mcpServers: {
+        Stripe: { command: "npx -y @stripe/mcp --tools=all", args: [] },
+        GitHub: { command: "docker run -i --rm -e TOKEN ghcr.io/github/github-mcp-server" },
+        Quoted: { command: 'node --title "hello world" server.js', args: [] },
+        SpacedPath: { command: "/Applications/My App/mcp-server", args: [] },
+        Pipeline: { command: "npx foo && bar", args: [] },
+      },
+    });
+    const list = await found();
+    const byName = new Map(list.map((item) => [item.name, item]));
+    expect(byName.get("Stripe")?.program).toBe("npx (@stripe/mcp)");
+    expect(byName.get("Stripe")?.launch).toMatchObject({ command: "npx", args: ["-y", "@stripe/mcp", "--tools=all"] });
+    expect(byName.get("GitHub")?.program).toBe("docker");
+    expect(byName.get("GitHub")?.launch).toMatchObject({
+      command: "docker",
+      args: ["run", "-i", "--rm", "-e", "TOKEN", "ghcr.io/github/github-mcp-server"],
+    });
+    expect(byName.get("Quoted")?.launch).toMatchObject({ command: "node", args: ["--title", "hello world", "server.js"] });
+    expect(byName.get("SpacedPath")?.launch).toMatchObject({ command: "/Applications/My App/mcp-server", args: [] });
+    expect(byName.get("Pipeline")?.launch).toMatchObject({ command: "npx foo && bar", args: [] });
+  });
+
   it("leaves out what Gemini's own settings exclude, and lists a tcp entry as remote", async () => {
     const servers = { one: { command: "one-server" }, two: { command: "two-server" }, socket: { tcp: "localhost:9000" } };
     await put(join(home, ".gemini", "settings.json"), { mcp: { excluded: ["two"] }, mcpServers: servers });

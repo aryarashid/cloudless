@@ -1626,7 +1626,10 @@ describe("surfaces: guidance", () => {
 
   it("tells chat and make that a folder can be linked, and tells a project how to work", () => {
     for (const surface of ["chat", "make"] as const) {
-      expect(buildCapabilityGuidance(DESKTOP_CHAT_CAPS, { surface, groups: [] })).toMatch(/link a folder/i);
+      const guidance = buildCapabilityGuidance(DESKTOP_CHAT_CAPS, { surface, groups: [] });
+      expect(guidance).toMatch(/link a folder/i);
+      expect(guidance).toMatch(/unrelated connections/i);
+      expect(guidance).toMatch(/one question/i);
     }
     const project = buildCapabilityGuidance(ALL_CAPS, { surface: "project", groups: [] });
     expect(project).not.toMatch(/link a folder/i);

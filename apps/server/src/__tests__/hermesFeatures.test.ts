@@ -2971,4 +2971,87 @@ describe("untrusted-input gates", () => {
     expect(secretUrl.ok).toBe(false);
     expect(egressPrompts).toHaveLength(beforeSecretCount);
   });
+
+  it("drops intermediate pre-tool narration and tool-recovery drafts via content_reset while preserving fenced artifacts", async () => {
+    // 1) Multi-round tool calls with pre-tool narration ("Two quick questions:", "Let me do that:")
+    const h = await startHarness(async (_opts, onChunk, n) => {
+      if (n === 1) {
+        onChunk({ type: "content", delta: "I don't have a folder linked. Two quick questions:" });
+        return result("I don't have a folder linked. Two quick questions:", {
+          toolCalls: [{
+            id: "q1",
+            name: "ask_user",
+            arguments: JSON.stringify({ question: "Link a folder?", options: ["Yes", "No"] }),
+          }],
+        });
+      }
+      if (n === 2) {
+        onChunk({ type: "content", delta: "Let me check your past chats:" });
+        return result("Let me check your past chats:", {
+          toolCalls: [{ id: "s1", name: "search_past_chats", arguments: JSON.stringify({ query: "repos" }) }],
+        });
+      }
+      onChunk({ type: "content", delta: "Connect a folder from the top bar so I can list your local repos." });
+      return result("Connect a folder from the top bar so I can list your local repos.");
+    });
+    try {
+      const id = await h.conversation();
+      const events = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "list my local repos" }), async (event) => {
+        if (event.type === "clarify_required") {
+          await h.post(`/api/conversations/${id}/clarify/${event.request.id}`, { answer: "No" });
+        }
+      });
+      const resets = events.filter((e) => e.type === "content_reset");
+      expect(resets).toHaveLength(2);
+      const done = events.find((e) => e.type === "done") as { message: { content: string } };
+      expect(done.message.content).toBe("Connect a folder from the top bar so I can list your local repos.");
+      // Discarded pre-tool narration is omitted from subsequent rounds so the model writes a complete final reply.
+      const toolAssistants = (h.calls[2]?.messages ?? []).filter((m) => m.role === "assistant" && m.tool_calls?.length);
+      expect(toolAssistants.map((m) => m.content)).toEqual([null, null]);
+    } finally {
+      await h.close();
+    }
+
+    // 2) Promise-without-tool recovery resets the round-0 announcement so only the final answer is saved.
+    const h2 = await startHarness(async (_opts, onChunk, n) => {
+      if (n === 1) {
+        onChunk({ type: "content", delta: "Let me check that for you." });
+        return result("Let me check that for you.");
+      }
+      onChunk({ type: "content", delta: "Here is the real answer." });
+      return result("Here is the real answer.");
+    });
+    try {
+      const id = await h2.conversation();
+      const events = await readEvents(await h2.post(`/api/conversations/${id}/messages`, { content: "check my notes" }));
+      expect(events.some((e) => e.type === "content_reset")).toBe(true);
+      const done = events.find((e) => e.type === "done") as { message: { content: string } };
+      expect(done.message.content).toBe("Here is the real answer.");
+    } finally {
+      await h2.close();
+    }
+
+    // 3) Fenced code/HTML emitted alongside a passive metadata tool (remember) is preserved.
+    const h3 = await startHarness(async (_opts, onChunk, n) => {
+      if (n === 1) {
+        const html = "```html index.html\n<!doctype html><html><body>Hi</body></html>\n```";
+        onChunk({ type: "content", delta: html });
+        return result(html, {
+          toolCalls: [{ id: "m1", name: "remember", arguments: JSON.stringify({ action: "add", category: "preferences", content: "Likes clean HTML" }) }],
+        });
+      }
+      onChunk({ type: "content", delta: "Saved your preference." });
+      return result("Saved your preference.");
+    });
+    try {
+      const id = await h3.conversation();
+      const events = await readEvents(await h3.post(`/api/conversations/${id}/messages`, { content: "make a page and remember I like clean HTML" }));
+      expect(events.some((e) => e.type === "content_reset")).toBe(false);
+      const done = events.find((e) => e.type === "done") as { message: { content: string } };
+      expect(done.message.content).toContain("```html index.html");
+      expect(done.message.content).toContain("Saved your preference.");
+    } finally {
+      await h3.close();
+    }
+  });
 });

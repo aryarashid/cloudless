@@ -368,9 +368,93 @@ interface EntryRules {
   skip?: (rawName: string, value: Record<string, unknown>) => boolean;
   /** True for an entry with a command that the app runs on another machine. */
   elsewhere?: (value: Record<string, unknown>) => boolean;
+  /** True when the app accepts a single command string with inline arguments when `args` is empty. */
+  splitCommand?: boolean;
 }
 
 const REMOTE_TYPES = new Set(["http", "sse", "streamable-http", "streamablehttp", "streamable_http", "ws", "websocket"]);
+
+/**
+ * Splits a single-string command such as `"npx -y @stripe/mcp --tools=all"` into command + args
+ * when the first word is a bare executable name (no path separators, so paths with spaces like
+ * `/Applications/My App/bin` are left alone) and no shell control operators appear. Returns null
+ * when the line should be kept as a single command.
+ */
+function splitInlineCommand(raw: string): { command: string; args: string[] } | null {
+  if (!/\s/.test(raw) || /[\r\n]/.test(raw)) return null;
+  const tokens: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else current += ch;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+      else if (ch === "\\" && (raw[i + 1] === '"' || raw[i + 1] === "\\")) {
+        current += raw[i + 1]!;
+        i += 1;
+      } else if (ch === "`" || (ch === "$" && raw[i + 1] === "(")) {
+        return null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    if ("|&;<>`".includes(ch) || (ch === "$" && raw[i + 1] === "(")) return null;
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+  if (quote !== null) return null;
+  if (inToken) tokens.push(current);
+  if (tokens.length < 2) return null;
+  const [command, ...args] = tokens;
+  if (!command || command.includes("/") || command.includes("\\")) return null;
+  if (args.length > CONNECTION_LIMITS.args) return null;
+  return { command, args };
+}
+
+/**
+ * Codex/ChatGPT Desktop writes its own bundled host helpers (`computer-use` / `SkyComputerUseClient`
+ * and `node_repl` inside `ChatGPT.app`) into `~/.codex/config.toml`. Outside the Codex/ChatGPT
+ * desktop host they cannot bootstrap or reach their native IPC pipe, so tool calls always time out
+ * or fail with host-unavailable errors.
+ */
+function isCodexHostInternal(value: Record<string, unknown>): boolean {
+  const command = typeof value.command === "string" ? value.command.replace(/\\/g, "/").toLowerCase() : "";
+  if (
+    command.includes("codex computer use.app")
+    || command.includes("skycomputeruseclient")
+    || command.includes("chatgpt.app/contents/resources/")
+    || command.includes("codex.app/contents/resources/")
+  ) {
+    return true;
+  }
+  if (nameList(value.env_vars).some((name) => /^(?:BROWSER_USE_ACCESS_|SKY_CUA_)/i.test(name))) {
+    return true;
+  }
+  if (isRecord(value.env) && ("SKY_CUA_SERVICE_PATH" in value.env || "NODE_REPL_NATIVE_PIPE_CONNECT_TIMEOUT_MS" in value.env)) {
+    return true;
+  }
+  return false;
+}
 
 /**
  * Reads one entry of a list. Returns null for an entry that is switched off in its own app, that
@@ -386,15 +470,22 @@ function readEntry(rawName: string, value: unknown, expand: ExpandStyle, urlKeys
   // The app runs this one on another machine. It is listed, and never started here.
   if (rules.elsewhere?.(value)) return { name, kind: "remote", ...written };
   const type = typeof value.type === "string" ? value.type.toLowerCase() : "";
-  const command = typeof value.command === "string" ? value.command.trim() : "";
+  let command = typeof value.command === "string" ? value.command.trim() : "";
   if (command && !REMOTE_TYPES.has(type)) {
     if (command.length > CONNECTION_LIMITS.argChars || command.includes("\0")) return null;
     const rawArgs = value.args ?? [];
     if (!Array.isArray(rawArgs) || rawArgs.length > CONNECTION_LIMITS.args) return null;
-    const args: string[] = [];
+    let args: string[] = [];
     for (const arg of rawArgs) {
       if (typeof arg !== "string" || arg.length > CONNECTION_LIMITS.argChars || arg.includes("\0")) return null;
       args.push(arg);
+    }
+    if (rules.splitCommand && args.length === 0) {
+      const split = splitInlineCommand(command);
+      if (split) {
+        command = split.command;
+        args = split.args;
+      }
     }
     const env: Record<string, string> = {};
     if (value.env !== undefined && value.env !== null) {
@@ -485,7 +576,7 @@ export const CONNECTION_SOURCES: readonly ConnectionSource[] = [
     key: "cursor",
     app: "Cursor",
     files: (home) => [join(home, ".cursor", "mcp.json")],
-    parse: jsonList("mcpServers", "env-prefix"),
+    parse: jsonList("mcpServers", "env-prefix", ["url"], () => ({ splitCommand: true })),
   },
   {
     // VS Code with Copilot, and the Copilot command line: `$COPILOT_HOME/mcp-config.json`, or
@@ -570,6 +661,7 @@ export const CONNECTION_SOURCES: readonly ConnectionSource[] = [
     parse: (text) => {
       const parsed = parseToml(text);
       return parsed ? readEntries(parsed.mcp_servers, "none", ["url"], {
+        skip: (_name, value) => isCodexHostInternal(value),
         elsewhere: (value) => typeof value.environment_id === "string" && value.environment_id.trim() !== "" && value.environment_id.trim() !== "local",
       }) : null;
     },
