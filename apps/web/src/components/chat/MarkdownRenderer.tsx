@@ -48,6 +48,12 @@ interface RenderState {
 const SETTLED: RenderState = { streaming: false, openFrom: null, unclosedFrom: null };
 const RenderContext = createContext<RenderState>(SETTLED);
 
+/**
+ * Sends a request to fix or finish a preview in this reply. Handed down through context so the
+ * element map below can stay one fixed object: rebuilding it would remount every block.
+ */
+const AskToFixContext = createContext<((prompt: string) => void) | undefined>(undefined);
+
 // ───────────────────────────────── Code block ─────────────────────────────────
 
 function CodeBlock({
@@ -98,6 +104,7 @@ function textOf(node: ReactNode): string {
 /** A fenced block: a live visual when it draws something, otherwise highlighted code. */
 function Fence({ node, children }: { node?: Element; children?: ReactNode }) {
   const state = use(RenderContext);
+  const onAskToFix = use(AskToFixContext);
   const child = Children.toArray(children).find((entry) =>
     isValidElement<{ className?: string; children?: ReactNode }>(entry),
   );
@@ -125,7 +132,16 @@ function Fence({ node, children }: { node?: Element; children?: ReactNode }) {
     );
   }
   if (isInlineVisual(info.language, code) || (growing && /^(cloudless-viz|viz|svg)$/.test(info.language))) {
-    return <InlineVisual code={code} incomplete={incomplete} language={info.language} pending={growing} title={info.title} />;
+    return (
+      <InlineVisual
+        code={code}
+        incomplete={incomplete}
+        language={info.language}
+        onAskToFix={onAskToFix}
+        pending={growing}
+        title={info.title}
+      />
+    );
   }
   return <CodeBlock code={code} filename={info.filename} language={info.language} settled={!state.streaming} />;
 }
@@ -247,9 +263,13 @@ function splitStreamingBlocks(content: string): { settled: string[]; tail: strin
   return { settled: blocks, tail };
 }
 
-const SettledMarkdownBlock = memo(function SettledMarkdownBlock({ text }: { text: string }) {
+/**
+ * One top-level piece of a reply. Memoised on its text and state, so a piece that is already whole
+ * is not read again while later words arrive.
+ */
+const MarkdownBlock = memo(function MarkdownBlock({ text, state }: { text: string; state: RenderState }) {
   return (
-    <RenderContext value={SETTLED}>
+    <RenderContext value={state}>
       <Markdown components={components} remarkPlugins={remarkPlugins}>
         {text}
       </Markdown>
@@ -265,11 +285,17 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   streaming = false,
   className,
+  onAskToFix,
 }: {
   content: string;
   /** Shows the writing cursor after the last word. */
   streaming?: boolean;
   className?: string;
+  /**
+   * Sends a request to fix a preview's script error or finish a cut-off one. The buttons are
+   * offered only when this is given. Must keep its identity between renders.
+   */
+  onAskToFix?: (prompt: string) => void;
 }) {
   // A visual is only run once its block is whole. While the reply streams, completed blocks
   // stay memoized and only the growing tail re-parses.
@@ -288,16 +314,22 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     return { streaming: true, openFrom: closedAtEnd ? null : length, unclosedFrom: null };
   }, [tailText, streaming]);
 
+  // The growing tail sits in the same keyed list as the pieces before it. When it becomes whole it
+  // keeps its place and only its state changes, so a visual that has just finished drawing is not
+  // torn down and loaded a second time. One array, because keys only match within one list.
+  const blocks = useMemo(() => {
+    const settled = split ? split.settled : [];
+    return [
+      ...settled.map((block, index) => <MarkdownBlock key={index} state={SETTLED} text={block} />),
+      <MarkdownBlock key={settled.length} state={state} text={tailText} />,
+    ];
+  }, [split, state, tailText]);
+
   return (
     <div className={cn("prose-cloudless", streaming && "prose-streaming", className)}>
-      {split?.settled.map((block, index) => (
-        <SettledMarkdownBlock key={index} text={block} />
-      ))}
-      <RenderContext value={state}>
-        <Markdown components={components} remarkPlugins={remarkPlugins}>
-          {tailText}
-        </Markdown>
-      </RenderContext>
+      <AskToFixContext value={onAskToFix}>
+        {blocks}
+      </AskToFixContext>
     </div>
   );
 });

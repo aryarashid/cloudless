@@ -18,7 +18,7 @@ import { applyWorkspaceEdit, undoWorkspaceEdit } from "../routes/workspace.js";
 import { CloudlessDatabase } from "../storage/database.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
-import { pruneSupersededCodeBlocks } from "../runtime/agentOrchestrator.js";
+import { normalizeMessagesForChatTemplate, pruneSupersededCodeBlocks } from "../runtime/agentOrchestrator.js";
 import { executeAgentTool, parseToolArguments, verifyHtmlDocument } from "../runtime/agentTools.js";
 import { ConversationCrashGuard, TurnLoopGuard } from "../runtime/loopGuard.js";
 import { LearningIdleQueue, parseLearnedCandidates, shouldReviewTurn } from "../runtime/learningLoop.js";
@@ -827,8 +827,12 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     db.addMessage({ conversationId: chat.id, role: "assistant", content: "Steered reply", modelId });
 
     await readSseEvents(await req(`/api/conversations/${chat.id}/messages`, "POST", { content: "Next question" }));
-    const nonSystemRoles = firstSaw.filter((m) => m.role !== "system").map((m) => m.role);
-    expect(nonSystemRoles).toEqual(["user", "assistant", "user", "assistant", "user"]);
+    const normalizedRoles = normalizeMessagesForChatTemplate(
+      firstSaw.map((m) => ({ role: m.role as "system" | "user" | "assistant", content: String(m.content) })),
+    )
+      .filter((m) => m.role !== "system")
+      .map((m) => m.role);
+    expect(normalizedRoles).toEqual(["user", "assistant", "user", "assistant", "user"]);
     expect(firstSaw.some((m) => m.role === "user" && String(m.content).includes("Original prompt"))).toBe(true);
     expect(firstSaw.some((m) => m.role === "user" && String(m.content).includes("Mid-turn steer"))).toBe(true);
 

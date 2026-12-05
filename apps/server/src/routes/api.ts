@@ -30,7 +30,9 @@ import {
   attachedWorkflowFits,
   buildLayeredSystemPrompt,
   compactHistoryIfNeeded,
+  computeContextUsage,
   createThrashState,
+  decideThinkingMode,
   describeAttachedWorkflow,
   executeOrchestratorTool,
   formatCurrentDateLine,
@@ -65,6 +67,7 @@ import {
   describeToolCall,
   executeAgentTool,
   flattenImageParts,
+  groupToolCallsForExecution,
   imageMimeFromMagic,
   inlineLocalVisualImages,
   isOneTimeApproval,
@@ -522,22 +525,6 @@ function validateClientMessageId(value: string | undefined): string | undefined 
     throw new HttpError(400, "clientMessageId must be 1 to 128 letters, digits, '.', '_', ':' or '-'.");
   }
   return trimmed;
-}
-
-/**
- * Inserts a minimal assistant boundary between consecutive user messages when rebuilding inference
- * history (e.g. after a mid-turn steer or a turn stopped before any reply) so strict alternating
- * chat templates always see valid user/assistant alternation while keeping the latest user message intact.
- */
-function ensureAlternatingUserMessages(messages: ChatCompletionInputMessage[]): ChatCompletionInputMessage[] {
-  const out: ChatCompletionInputMessage[] = [];
-  for (const msg of messages) {
-    if (msg.role === "user" && out.at(-1)?.role === "user") {
-      out.push({ role: "assistant", content: "[Pivoting to follow the user's next message.]" });
-    }
-    out.push(msg);
-  }
-  return out;
 }
 
 function escapeText(value: string): string {
@@ -2354,15 +2341,13 @@ export function createApiServer({
       if (vision && !relay && latestUserIndex !== -1) {
         historyMessages[latestUserIndex] = await withImageData(historyMessages[latestUserIndex]!, turnImageData);
       }
-      let rawMessages: ChatCompletionInputMessage[] = ensureAlternatingUserMessages(
-        historyMessages.map((message, index) => {
+      let rawMessages: ChatCompletionInputMessage[] = historyMessages.map((message, index) => {
           const sendsPictures = vision && !relay && index === latestUserIndex;
           // Saved picture text stands in for every picture a model that can see is not shown on this
           // turn, and for every picture when the model cannot see.
           const shown = sendsPictures && Boolean(model.definition.mmproj);
           return { role: message.role, content: promptContent(message, sendsPictures, shown ? undefined : contextLength) };
-        }),
-      );
+        });
       // Taken before any trimming, so a block cut later can be told from a message that quotes the tag.
       let fences = pictureFences(rawMessages);
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);
@@ -2730,6 +2715,7 @@ export function createApiServer({
       let forceFinalRound = false;
       let usedToolRecovery = false;
       let usedHtmlSelfRepair = false;
+      let isHtmlRepairNext = false;
       let continuationCount = 0;
       let seamlessContinuation = false;
       /** Prefix of `partialContent` before an auto-continued artifact started, so self-repair replaces the whole artifact. */
@@ -2882,6 +2868,8 @@ export function createApiServer({
           }
           const isContinuationRound = seamlessContinuation;
           seamlessContinuation = false;
+          const isRepairRound = isHtmlRepairNext;
+          isHtmlRepairNext = false;
           const budgetRound = round === roundBudget - 1 && !forceFinalRound && !isContinuationRound;
           const isFinalRound = budgetRound || forceFinalRound || isContinuationRound;
           if (budgetRound && round > 0) budgetReached = true;
@@ -2901,6 +2889,44 @@ export function createApiServer({
           let streamedThisRound = false;
           let continuationBuffer = "";
           let continuationFlushed = !isContinuationRound;
+          // Over the compaction threshold mid-turn: stub stale tool output before trimming drops whole rounds.
+          const preRoundUsage = computeContextUsage({
+            messages: rawLoopMessages,
+            contextLength,
+            toolReserveTokens: roundTools ? toolReserve : 0,
+          });
+          if (preRoundUsage.usedTokens > preRoundUsage.budgetTokens) {
+            const pruning = pruneOldToolResults(rawLoopMessages);
+            if (pruning.pruned) rawLoopMessages = pruning.messages;
+          }
+          // Attach the final-answer or one-shot recovery instruction to the system prompt (not as a
+          // synthetic user turn) so trimMessagesToContext preserves the active request and strict
+          // user/assistant alternation stays valid for every local chat template.
+          const finalNote = budgetReached
+            ? "This turn has used its steps. Do not call any tools. In a few short lines, say what is done and what is left, so the user can say keep going."
+            : "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply. If live lookup failed or returned nothing relevant, say so clearly instead of presenting older knowledge as current.";
+          const roundNote = round > 0 && isFinalRound ? finalNote : recoveryNote;
+          recoveryNote = null;
+          const roundInput: ChatCompletionInputMessage[] = roundNote
+            ? (rawLoopMessages[0]?.role === "system" && typeof rawLoopMessages[0].content === "string"
+                ? [{ ...rawLoopMessages[0], content: `${rawLoopMessages[0].content}\n\n${roundNote}` }, ...rawLoopMessages.slice(1)]
+                : [{ role: "system", content: roundNote }, ...rawLoopMessages])
+            : rawLoopMessages;
+          let roundMessages = trimMessagesToContext(roundInput, contextLength, roundTools ? toolReserve : 0);
+          const roundUsage = computeContextUsage({
+            messages: roundMessages,
+            contextLength,
+            toolReserveTokens: roundTools ? toolReserve : 0,
+          });
+          const thinkingDecision = decideThinkingMode({
+            round,
+            maxRounds: roundBudget,
+            contextPercent: roundUsage.percent,
+            isRepairOrContinuation: isContinuationRound || isRepairRound,
+            userOverride: requestedThinking,
+            forceFinalRound: isFinalRound,
+          });
+          const roundEnableThinking = thinkingDecision.enableThinking ?? enableThinking;
           const { controller: roundController, release: releaseRound } = task.beginModelRound();
           const roundSignal = roundController.signal;
           const runRound = (messages: ChatCompletionInputMessage[]) => runtime.streamChatCompletion({
@@ -2909,7 +2935,7 @@ export function createApiServer({
             messages: messages.map((message) => closePictureFence(message, fences)),
             ...(roundTools ? { tools: roundTools } : {}),
             ...(round > 0 || tools.length > 0 ? { stripInlineToolCalls: true } : {}),
-            temperature: settings.temperature, enableThinking: isContinuationRound ? false : enableThinking, signal: roundSignal,
+            temperature: settings.temperature, enableThinking: roundEnableThinking, signal: roundSignal,
             onModelLoading: () => send({ type: "model_loading", modelId, modelName: model.definition.displayName }),
             onModelReady: () => send({ type: "model_ready", modelId }),
           }, (chunk) => {
@@ -2938,26 +2964,6 @@ export function createApiServer({
               send({ type: "content_delta", delta });
             }
           });
-          // Over the compaction threshold mid-turn: stub stale tool output before trimming drops whole rounds.
-          const loopCost = rawLoopMessages.reduce((sum, message) => sum + messageTokenCost(message), 0);
-          if (loopCost > messageBudget(contextLength, roundTools ? toolReserve : 0)) {
-            const pruning = pruneOldToolResults(rawLoopMessages);
-            if (pruning.pruned) rawLoopMessages = pruning.messages;
-          }
-          // Attach the final-answer or one-shot recovery instruction to the system prompt (not as a
-          // synthetic user turn) so trimMessagesToContext preserves the active request and strict
-          // user/assistant alternation stays valid for every local chat template.
-          const finalNote = budgetReached
-            ? "This turn has used its steps. Do not call any tools. In a few short lines, say what is done and what is left, so the user can say keep going."
-            : "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply. If live lookup failed or returned nothing relevant, say so clearly instead of presenting older knowledge as current.";
-          const roundNote = round > 0 && isFinalRound ? finalNote : recoveryNote;
-          recoveryNote = null;
-          const roundInput: ChatCompletionInputMessage[] = roundNote
-            ? (rawLoopMessages[0]?.role === "system" && typeof rawLoopMessages[0].content === "string"
-                ? [{ ...rawLoopMessages[0], content: `${rawLoopMessages[0].content}\n\n${roundNote}` }, ...rawLoopMessages.slice(1)]
-                : [{ role: "system", content: roundNote }, ...rawLoopMessages])
-            : rawLoopMessages;
-          let roundMessages = trimMessagesToContext(roundInput, contextLength, roundTools ? toolReserve : 0);
           let roundResult: StreamCompletionResult;
           try {
             roundResult = await useRuntime(async () => {
@@ -3091,10 +3097,14 @@ export function createApiServer({
                 const criticalIssues = check.issues.filter((issue) =>
                   issue.startsWith("JavaScript syntax error")
                   || issue.startsWith("HTML appears truncated")
-                  || issue.startsWith("Script references \"#"),
+                  || issue.startsWith("Script references \"#")
+                  || issue.startsWith("Inline ")
+                  || issue.startsWith("Unclosed <script>")
+                  || issue.startsWith("Unmatched </script>"),
                 );
                 if (criticalIssues.length > 0) {
                   usedHtmlSelfRepair = true;
+                  isHtmlRepairNext = true;
                   // Reset back to the start of the entire artifact (including any prior continuation rounds)
                   // so the repaired HTML replaces it cleanly without leaving broken/nested fences behind.
                   const repairBase = artifactBaseContent ?? contentBeforeRound;
@@ -3147,114 +3157,137 @@ export function createApiServer({
 
           task.setPhase("tools");
           const roundSummaries: Array<{ name: string; arguments: string; ok: boolean; content: string }> = [];
-          const canRunReadOnlyParallel = toolCalls.length > 1 && (
+          const canRunHomogeneousParallel = !task.hasPendingSteer() && toolCalls.length > 1 && (
             (!toolContext.webEgressRequiresApproval?.() && toolCalls.every((call) => call.name === "web_search" || call.name === "web_fetch"))
             || (!toolContext.localReadRequiresApproval?.() && toolCalls.every((call) => call.name === "local_list_files" || call.name === "local_read_file"))
           );
-          if (canRunReadOnlyParallel) {
-            const described = toolCalls.map((call) => ({
-              call,
-              desc: connectionTurn?.describe(call) ?? describeToolCall(call, { workspacePath: linkedWorkspace }),
-            }));
-            for (const { call, desc } of described) {
-              send({
-                type: "tool_call",
-                id: call.id,
-                name: call.name,
-                label: desc.label,
-                ...(desc.detail ? { detail: desc.detail } : {}),
-              });
-            }
-            const outcomes = await Promise.all(
-              described.map(({ call }) => executeAgentTool(call, { ...toolContext, caps, allowedTools: allowedToolNames })),
-            );
+          const executionBatches = canRunHomogeneousParallel
+            ? [{ parallel: true, calls: toolCalls }]
+            : groupToolCallsForExecution(toolCalls);
+          for (const batch of executionBatches) {
             if (signal.aborted) {
               aborted = true;
               break;
             }
-            for (let i = 0; i < described.length; i++) {
-              const { call, desc } = described[i]!;
-              const outcome = outcomes[i]!;
-              roundSummaries.push({ name: call.name, arguments: call.arguments, ok: outcome.ok, content: outcome.content });
-              send({
-                type: "tool_result",
-                id: call.id,
-                name: call.name,
-                label: desc.label,
-                ok: outcome.ok,
-                summary: outcome.summary,
-                ...(outcome.sources?.length ? { sources: outcome.sources } : {}),
-                ...(outcome.pagesRead ? { pagesRead: outcome.pagesRead } : {}),
-              });
-              rawLoopMessages.push({
-                role: "tool",
-                tool_call_id: call.id,
-                name: call.name,
-                content: outcome.content,
-              });
+            if (task.hasPendingSteer()) {
+              for (const call of batch.calls) {
+                rawLoopMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  name: call.name,
+                  content: JSON.stringify({
+                    ok: false,
+                    skipped: true,
+                    reason: "Skipped because the user sent new guidance.",
+                  }),
+                });
+              }
+              continue;
             }
-          } else {
-            for (const call of toolCalls) {
+            if (batch.parallel && batch.calls.length > 1) {
+              const described = batch.calls.map((call) => ({
+                call,
+                desc: connectionTurn?.describe(call) ?? describeToolCall(call, { workspacePath: linkedWorkspace }),
+              }));
+              for (const { call, desc } of described) {
+                send({
+                  type: "tool_call",
+                  id: call.id,
+                  name: call.name,
+                  label: desc.label,
+                  ...(desc.detail ? { detail: desc.detail } : {}),
+                });
+              }
+              const outcomes = await Promise.all(
+                described.map(({ call }) => executeAgentTool(call, { ...toolContext, caps, allowedTools: allowedToolNames })),
+              );
               if (signal.aborted) {
                 aborted = true;
                 break;
               }
-              // Only the server sends the step that says a workflow is in use. A call by that name gets
-              // an answer and no step, so the model can never show a workflow that is not in use.
-              if (call.name === USE_WORKFLOW_STEP || call.name === LOOK_AT_PICTURE_STEP) {
-                const content = JSON.stringify({ ok: false, error: `${call.name} is not a tool.` });
-                roundSummaries.push({ name: call.name, arguments: call.arguments, ok: false, content });
-                rawLoopMessages.push({ role: "tool", tool_call_id: call.id, name: call.name, content });
-                continue;
-              }
-              // Hermes-style steer skip: once the user sends new guidance while a tool batch is running,
-              // let the current tool finish cleanly and skip remaining unstarted calls in this stale batch.
-              if (task.hasPendingSteer()) {
-                const skippedContent = JSON.stringify({
-                  ok: false,
-                  skipped: true,
-                  reason: "Skipped because the user sent new guidance.",
+              for (let i = 0; i < described.length; i++) {
+                const { call, desc } = described[i]!;
+                const outcome = outcomes[i]!;
+                roundSummaries.push({ name: call.name, arguments: call.arguments, ok: outcome.ok, content: outcome.content });
+                send({
+                  type: "tool_result",
+                  id: call.id,
+                  name: call.name,
+                  label: desc.label,
+                  ok: outcome.ok,
+                  summary: outcome.summary,
+                  ...(outcome.sources?.length ? { sources: outcome.sources } : {}),
+                  ...(outcome.pagesRead ? { pagesRead: outcome.pagesRead } : {}),
                 });
                 rawLoopMessages.push({
                   role: "tool",
                   tool_call_id: call.id,
                   name: call.name,
-                  content: skippedContent,
+                  content: outcome.content,
                 });
-                continue;
               }
-              const desc = connectionTurn?.describe(call) ?? describeToolCall(call, { workspacePath: linkedWorkspace });
-              send({
-                type: "tool_call",
-                id: call.id,
-                name: call.name,
-                label: desc.label,
-                ...(desc.detail ? { detail: desc.detail } : {}),
-              });
-              activeToolCallId = call.id;
-              const outcome = ORCHESTRATOR_TOOL_NAMES.has(call.name)
-                ? allowedToolNames.has(call.name)
-                  ? await executeOrchestratorTool(call, orchestrator, 0)
-                  : { ok: false, summary: "Not available here", content: JSON.stringify({ ok: false, error: `${call.name} is not available in this chat.` }) }
-                : await executeAgentTool(call, { ...toolContext, caps, allowedTools: allowedToolNames });
-              activeToolCallId = "";
-              roundSummaries.push({ name: call.name, arguments: call.arguments, ok: outcome.ok, content: outcome.content });
-              send({
-                type: "tool_result",
-                id: call.id,
-                name: call.name,
-                label: desc.label,
-                ok: outcome.ok,
-                summary: outcome.summary,
-                ...(outcome.sources?.length ? { sources: outcome.sources } : {}),
-                ...(outcome.pagesRead ? { pagesRead: outcome.pagesRead } : {}),
-              });
-              rawLoopMessages.push({
-                role: "tool",
-                tool_call_id: call.id,
-                name: call.name,
-                content: outcome.content,
-              });
+            } else {
+              for (const call of batch.calls) {
+                if (signal.aborted) {
+                  aborted = true;
+                  break;
+                }
+                // Only the server sends the step that says a workflow is in use. A call by that name gets
+                // an answer and no step, so the model can never show a workflow that is not in use.
+                if (call.name === USE_WORKFLOW_STEP || call.name === LOOK_AT_PICTURE_STEP) {
+                  const content = JSON.stringify({ ok: false, error: `${call.name} is not a tool.` });
+                  roundSummaries.push({ name: call.name, arguments: call.arguments, ok: false, content });
+                  rawLoopMessages.push({ role: "tool", tool_call_id: call.id, name: call.name, content });
+                  continue;
+                }
+                // Hermes-style steer skip: once the user sends new guidance while a tool batch is running,
+                // let the current tool finish cleanly and skip remaining unstarted calls in this stale batch.
+                if (task.hasPendingSteer()) {
+                  rawLoopMessages.push({
+                    role: "tool",
+                    tool_call_id: call.id,
+                    name: call.name,
+                    content: JSON.stringify({
+                      ok: false,
+                      skipped: true,
+                      reason: "Skipped because the user sent new guidance.",
+                    }),
+                  });
+                  continue;
+                }
+                const desc = connectionTurn?.describe(call) ?? describeToolCall(call, { workspacePath: linkedWorkspace });
+                send({
+                  type: "tool_call",
+                  id: call.id,
+                  name: call.name,
+                  label: desc.label,
+                  ...(desc.detail ? { detail: desc.detail } : {}),
+                });
+                activeToolCallId = call.id;
+                const outcome = ORCHESTRATOR_TOOL_NAMES.has(call.name)
+                  ? allowedToolNames.has(call.name)
+                    ? await executeOrchestratorTool(call, orchestrator, 0)
+                    : { ok: false, summary: "Not available here", content: JSON.stringify({ ok: false, error: `${call.name} is not available in this chat.` }) }
+                  : await executeAgentTool(call, { ...toolContext, caps, allowedTools: allowedToolNames });
+                activeToolCallId = "";
+                roundSummaries.push({ name: call.name, arguments: call.arguments, ok: outcome.ok, content: outcome.content });
+                send({
+                  type: "tool_result",
+                  id: call.id,
+                  name: call.name,
+                  label: desc.label,
+                  ok: outcome.ok,
+                  summary: outcome.summary,
+                  ...(outcome.sources?.length ? { sources: outcome.sources } : {}),
+                  ...(outcome.pagesRead ? { pagesRead: outcome.pagesRead } : {}),
+                });
+                rawLoopMessages.push({
+                  role: "tool",
+                  tool_call_id: call.id,
+                  name: call.name,
+                  content: outcome.content,
+                });
+              }
             }
           }
           if (aborted) break;

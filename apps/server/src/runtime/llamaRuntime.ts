@@ -11,10 +11,12 @@ import { constants as fsConstants, createReadStream, createWriteStream, type Wri
 import { access, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { effectiveContextLength, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
+import { normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { HardwareProfile, HardwareTier, RuntimeSource } from "@cloudless/shared";
 import type {
@@ -621,13 +623,54 @@ export class InferenceWatchdog {
     this.signal = userSignal ? AbortSignal.any([userSignal, this.controller.signal]) : this.controller.signal;
   }
 
-  fetch(url: string, init: RequestInit): Promise<Response> {
-    const request = fetch(url, { ...init, signal: this.signal });
+  async fetch(url: string, init: RequestInit): Promise<Response> {
+    this.signal.throwIfAborted();
     this.clear();
     this.terminalSeen = false;
     this.transportTimer = this.arm(this.firstTokenMs);
     this.progressTimer = this.arm(this.firstTokenMs);
-    return request;
+    // The previous round can still be releasing its slot or closing a pooled socket.
+    // Retry once before any response is consumed, under the original first-token deadline.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await fetch(url, { ...init, signal: this.signal });
+        if (attempt || (response.status !== 503 && response.status !== 429)) return response;
+        void response.body?.cancel().catch(() => undefined);
+      } catch (error) {
+        const code = error instanceof Error ? (error.cause as NodeJS.ErrnoException | undefined)?.code : undefined;
+        if (attempt || (code !== "ECONNRESET" && code !== "UND_ERR_SOCKET")) throw error;
+      }
+      await delay(75, undefined, { signal: this.signal });
+    }
+  }
+
+  async *readBody(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
+    const reader = body.getReader();
+    let closed = false;
+    const cancel = () => {
+      if (closed) return;
+      closed = true;
+      // A transport may reject cancellation, or wait for its peer to close. Neither
+      // should delay the redirected round. cancel() settles outstanding read()s.
+      void reader.cancel(this.signal.reason).catch(() => undefined);
+    };
+    this.signal.addEventListener("abort", cancel, { once: true });
+    try {
+      for (;;) {
+        this.signal.throwIfAborted();
+        const { done, value } = await reader.read();
+        this.signal.throwIfAborted();
+        if (done) {
+          closed = true;
+          return;
+        }
+        yield value;
+      }
+    } finally {
+      this.signal.removeEventListener("abort", cancel);
+      cancel();
+      reader.releaseLock();
+    }
   }
 
   receivedBytes(): void {
@@ -1439,15 +1482,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       } catch {
         // server not listening yet, or aborted (checked at the top)
       }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(done, 250);
-        function done() {
-          clearTimeout(timer);
-          signal.removeEventListener("abort", done);
-          resolve();
-        }
-        signal.addEventListener("abort", done, { once: true });
-      });
+      await delay(250, undefined, { signal });
     }
     throw new Error("The AI model took too long to load.");
   }
@@ -1558,8 +1593,10 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     const parser = new ThinkStreamParser();
     let contentStarted = false;
     const handle = (chunk: StreamChunk) => {
+      if (options.signal?.aborted) return;
       const now = Date.now();
       if (chunk.type === "reasoning") {
+        if (options.enableThinking === false) return;
         reasoningStart ??= now;
         reasoning += chunk.delta;
         onChunk(chunk);
@@ -1582,7 +1619,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     const flushContent = () => {
       for (const piece of parser.flush()) handle(piece);
       const tail = toolFilter?.flush();
-      if (tail) {
+      if (tail && !options.signal?.aborted) {
         content += tail;
         onChunk({ type: "content", delta: tail });
       }
@@ -1599,7 +1636,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
         },
         body: JSON.stringify({
           model: options.modelId,
-          messages,
+          messages: normalizeMessagesForChatTemplate(messages),
           stream: true,
           temperature: options.temperature ?? 0.7,
           cache_prompt: true,
@@ -1628,11 +1665,12 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       let pending = "";
       let done = false;
       let sawFinish = false;
-      for await (const raw of response.body as unknown as AsyncIterable<Uint8Array>) {
+      for await (const raw of watchdog.readBody(response.body)) {
         if (raw.byteLength) watchdog.receivedBytes();
         pending += decoder.decode(raw, { stream: true });
         let newline: number;
         while ((newline = pending.indexOf("\n")) !== -1) {
+          watchdog.signal.throwIfAborted();
           const line = pending.slice(0, newline).replace(/\r$/, "");
           pending = pending.slice(newline + 1);
           if (!line.startsWith("data:")) continue;
@@ -1687,15 +1725,18 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       }
       watchdog.signal.throwIfAborted();
       flushContent();
-      if (!sawFinish) aborted = true;
+      if (!sawFinish || options.signal?.aborted) aborted = true;
     } catch (error) {
+      if (options.signal?.aborted) {
+        aborted = true;
+        return finish();
+      }
       if (watchdog.stallError) {
         // A model switch may already have replaced the worker for this turn.
         if (this.server === server) await this.stop();
         throw watchdog.stallError;
       }
-      if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
-        flushContent();
+      if (error instanceof Error && error.name === "AbortError") {
         aborted = true;
         return finish();
       }

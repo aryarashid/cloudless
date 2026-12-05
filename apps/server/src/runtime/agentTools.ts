@@ -99,16 +99,12 @@ export class ToolCallAccumulator {
 }
 
 function parseLooseToolJson(raw: string): unknown {
-  const unfenced = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "")
-    .trim();
   try {
-    return JSON.parse(unfenced);
+    return JSON.parse(raw);
   } catch {
-    // Some local models emit trailing commas before `}` or `]`; strip only outside strings.
-    return JSON.parse(dropTrailingCommas(unfenced));
+    const repaired = parseToolArguments(raw);
+    // Do not lose the truncation signal by serializing an incomplete inline envelope.
+    return repaired.ok && !repaired.truncated ? repaired.args : null;
   }
 }
 
@@ -347,6 +343,36 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
  */
 export const APPROVAL_TOOL_NAMES: ReadonlySet<string> = new Set(["workspace_write_file", "workspace_edit_file", "workspace_run_command", "local_run_command"]);
 
+// Stricter than the subagent allowlist. Web/local reads and past chats can ask for approval.
+// Browser snapshots update the preview session, device screenshots write files, and device listing
+// can start the ADB server. Unknown tools (including connection tools) run sequentially.
+const PARALLEL_SAFE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "verify_html",
+  "workspace_list_files",
+  "workspace_read_file",
+  "workspace_search",
+  "read_output",
+  "load_workflow",
+]);
+
+export function isReadOnlyParallelSafeTool(name: string): boolean {
+  return PARALLEL_SAFE_TOOL_NAMES.has(name);
+}
+
+/** Groups adjacent safe reads without letting any call cross a sequential tool. */
+export function groupToolCallsForExecution<T extends { name: string }>(
+  calls: readonly T[],
+): Array<{ parallel: boolean; calls: T[] }> {
+  const batches: Array<{ parallel: boolean; calls: T[] }> = [];
+  for (const call of calls) {
+    const parallel = isReadOnlyParallelSafeTool(call.name);
+    const previous = batches.at(-1);
+    if (parallel && previous?.parallel) previous.calls.push(call);
+    else batches.push({ parallel, calls: [call] });
+  }
+  return batches;
+}
+
 function fn(name: string, description: string, properties: Record<string, unknown>, required: string[] = []): ToolDefinition {
   return {
     type: "function",
@@ -466,7 +492,7 @@ function allToolDefinitions(caps: AgentCapabilities): ToolDefinition[] {
     tools.push(
       fn("browser_open", "Open a URL or a complete HTML document in the preview browser. Returns a snapshot: title, errors, broken images, elements with refs and text.", {
         url: { type: "string", description: "URL, local dev servers allowed." },
-        html: { type: "string", description: "Complete HTML document, instead of a URL." },
+        html: { type: "string", description: 'Complete HTML instead of url. Omit both or pass "latest" as html to open the latest chat artifact.' },
         width: { type: "integer", description: "Default 1024." },
         height: { type: "integer", description: "Default 768." },
       }),
@@ -1748,8 +1774,8 @@ export interface HtmlVerificationResult {
 
 /** Unwraps an accidental markdown code fence around HTML passed as a tool argument. */
 function stripHtmlFence(html: string): string {
-  const match = /^\s*```(?:html|htm|svg)?[ \t]*\r?\n([\s\S]*?)\r?\n[ \t]*```\s*$/i.exec(html);
-  return match ? match[1]! : html;
+  const match = /^\s*```(?:(?:html|htm|svg)(?:[ \t]+[^\r\n]+)?)?[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?[ \t]*```\s*$/i.exec(html);
+  return match ? match[1] ?? "" : html;
 }
 
 /** True when text is empty or plain placeholder words without any HTML tag markup. */
@@ -1759,12 +1785,60 @@ function isPlaceholderHtml(html: string): boolean {
 }
 
 const PLACEHOLDER_HTML_ERROR =
-  'html must be a complete HTML document, not placeholder text. If you are building a standalone page in chat, stop calling verify_html/browser_open and output the full page directly in your reply as a fenced ```html index.html code block (Cloudless renders it automatically in Workbench).';
+  'html must be a complete HTML document, not placeholder text. Cloudless also renders a full page shared as a fenced ```html index.html code block.';
+const LATEST_HTML_HINT = 'Omit html or pass "latest" to use the latest HTML artifact in this chat. If none exists, pass a complete HTML document in html.';
+
+function htmlToolSource(rawHtml: string, getLatest?: () => string | null | undefined): string {
+  const html = stripHtmlFence(rawHtml);
+  return !html.trim() || /^latest$/i.test(html.trim()) ? stripHtmlFence(getLatest?.() ?? "") : html;
+}
 
 const CLASSIC_SCRIPT_TYPES = new Set([
   "text/javascript", "application/javascript", "text/ecmascript", "application/ecmascript",
   "application/x-javascript", "text/jscript", "text/livescript", "text/x-javascript",
 ]);
+
+const INLINE_EVENT_ATTRIBUTES = new Set(["onclick", "onsubmit", "onchange"]);
+const HANDLER_GLOBAL_NAMES = new Set([
+  "window", "document", "alert", "console", "location", "history", "this", "event", "self", "globalThis",
+  "confirm", "prompt", "fetch", "setTimeout", "clearTimeout", "setInterval", "clearInterval",
+  "requestAnimationFrame", "cancelAnimationFrame", "queueMicrotask", "structuredClone",
+  "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURI", "decodeURI", "encodeURIComponent", "decodeURIComponent",
+  "atob", "btoa", "Number", "String", "Boolean", "BigInt", "Symbol", "Object", "Array", "Date", "RegExp",
+  "Error", "TypeError", "Promise", "Map", "Set", "URL", "URLSearchParams", "FormData", "Event", "CustomEvent",
+  "click", "focus", "blur", "submit", "requestSubmit", "reset", "reportValidity", "checkValidity",
+  "if", "else", "while", "for", "switch", "catch", "return", "throw", "typeof", "void", "delete", "function",
+]);
+const RAW_HTML_ELEMENTS = new Set(["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes"]);
+const JS_NAME = String.raw`[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*`;
+
+// Keep offsets so the DOM checks can match literal id arguments against the original source.
+function maskJsLiterals(code: string): string {
+  return code.replace(/\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\r\n]*|"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|`(?:\\[\s\S]|[^`\\])*(?:`|\\?$)/g,
+    (literal) => literal.replace(/[^\r\n]/g, " "));
+}
+
+function htmlTagAttributes(source: string): Map<string, string> {
+  const attributes = new Map<string, string>();
+  const attr = /([^\s/="'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g;
+  for (const [, name, double, single, unquoted] of source.matchAll(attr)) {
+    const key = name!.toLowerCase();
+    // HTML uses the first value if the same attribute is repeated on one tag.
+    if (!attributes.has(key)) {
+      const value = (double ?? single ?? unquoted ?? "").replace(
+        /&(?:#\d+|#x[0-9a-f]+|[a-z]+);/gi,
+        (entity) => entity.toLowerCase() === "&nbsp;" ? "\u00a0" : decodeHtmlEntities(entity),
+      );
+      attributes.set(key, value);
+    }
+  }
+  return attributes;
+}
+
+function collectScriptNames(code: string, names: Set<string>): void {
+  const declaration = new RegExp(String.raw`\b(?:(?:function\s*\*?\s*|(?:const|let|var|class)\s+)(${JS_NAME})|(?:window|self|globalThis)\s*\.\s*(${JS_NAME})\s*=(?!=|>))`, "gu");
+  for (const match of code.matchAll(declaration)) names.add(match[1] ?? match[2]!);
+}
 
 export function verifyHtmlDocument(
   rawHtml: string,
@@ -1775,87 +1849,145 @@ export function verifyHtmlDocument(
   const warnings: string[] = [];
 
   if (!html.trim()) {
-    return { ok: false, issues: ["HTML document is empty."], warnings, summary: "Empty HTML." };
+    return { ok: false, issues: [`HTML document is empty. ${LATEST_HTML_HINT}`], warnings, summary: "Empty HTML." };
   }
   if (isPlaceholderHtml(html)) {
-    return { ok: false, issues: [PLACEHOLDER_HTML_ERROR], warnings, summary: "Placeholder text, not HTML." };
+    return { ok: false, issues: [`${PLACEHOLDER_HTML_ERROR} ${LATEST_HTML_HINT}`], warnings, summary: "Placeholder text, not HTML." };
   }
 
-  // 0. Catch truncated documents where an inline <script> tag was opened and never closed.
-  const openScripts = (html.match(/<script\b(?![^>]*\/>)[^>]*>/gi) ?? []).length;
-  const closeScripts = (html.match(/<\/script\s*>/gi) ?? []).length;
-  if (openScripts > closeScripts) {
-    issues.push("HTML appears truncated: a <script> tag was opened without a matching </script> closing tag.");
-  }
-
-  // 1. Check inline <script> syntax without executing code.
-  const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  const declaredIds = new Map<string, number>();
+  const refIds = new Set<string>();
+  const scriptNames = new Set<string>();
+  const handlers: Array<{ attribute: string; code: string; line: number }> = [];
+  const tags = /<!--[\s\S]*?(?:-->|$)|<(\/?)([a-z][\w:-]*)(?=[\s/>])((?:[^<>"']|"[^"]*"|'[^']*')*)>/gi;
   let scriptIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = scriptRe.exec(html)) !== null) {
-    scriptIndex += 1;
-    const attrs = match[1] ?? "";
-    const code = match[2] ?? "";
-    if (/\bsrc\s*=\s*["']https?:\/\//i.test(attrs)) {
-      warnings.push(`External script tag #${scriptIndex} will be blocked in the offline sandbox; inline the JS instead.`);
+  let hasTitle = false;
+  // The scan only moves forward, so line lookups cost one pass through the line breaks.
+  let line = 1;
+  const lineBreaks = /\r\n?|\n/g;
+  let nextBreak = lineBreaks.exec(html);
+  const lineAt = (offset: number) => {
+    while (nextBreak && nextBreak.index + nextBreak[0].length <= offset) {
+      line++;
+      nextBreak = lineBreaks.exec(html);
+    }
+    return line;
+  };
+
+  let tag: RegExpExecArray | null;
+  while ((tag = tags.exec(html)) !== null) {
+    if (!tag[2]) continue; // HTML comment.
+    const name = tag[2].toLowerCase();
+    if (tag[1]) {
+      if (name === "script" || name === "style") {
+        issues.push(`Unexpected </${name}> at HTML line ${lineAt(tag.index)} with no matching <${name}>.`);
+      }
       continue;
     }
-    // Only classic scripts can be compiled here. Modules (import, top-level await), JSON, import
-    // maps, templates and shaders are valid pages but not classic JavaScript.
-    const type = /(?:^|\s)type\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attrs);
-    const scriptType = (type?.[1] ?? type?.[2] ?? type?.[3] ?? "").trim().toLowerCase();
-    if (scriptType && !CLASSIC_SCRIPT_TYPES.has(scriptType)) continue;
+
+    const tagLine = lineAt(tag.index);
+    const attrs = htmlTagAttributes(tag[3]!);
+    const id = attrs.get("id");
+    if (id) {
+      const firstLine = declaredIds.get(id);
+      if (firstLine !== undefined) {
+        issues.push(`Duplicate id="${clipToolDetail(id, 120) ?? "[id omitted]"}" at HTML line ${tagLine} (first used at line ${firstLine}).`);
+      } else {
+        declaredIds.set(id, tagLine);
+      }
+    }
+    for (const [attribute, code] of attrs) {
+      if (INLINE_EVENT_ATTRIBUTES.has(attribute)) handlers.push({ attribute, code, line: tagLine });
+    }
+
+    if (name === "img") {
+      const src = attrs.get("src")?.trim();
+      const localImg = src && /^\/api\/images\/([a-zA-Z0-9_-]{4,120})(?:\.[a-z]+)?$/.exec(src);
+      if (localImg) {
+        if (!hasLocalImage(localImg[1]!)) {
+          issues.push(`Local image "${src}" was not found on disk. Generate it with generate_image first.`);
+        }
+      } else if (src && /^(?:https?:)?\/\//i.test(src)) {
+        issues.push(`External image "${src}" is blocked by the offline sandbox. Use generate_image and embed /api/images/<id> or inline SVG.`);
+      } else if (src && !src.startsWith("data:")) {
+        issues.push(`Relative image "${src}" will not resolve inside the self-contained preview. Use generate_image or a data URI.`);
+      }
+    } else if (name === "link" && /^(?:https?:)?\/\//i.test(attrs.get("href")?.trim() ?? "")) {
+      warnings.push('External <link href="http..."> resources (e.g. Google Fonts) are blocked offline; include clean system font stacks and inline CSS.');
+    }
+
+    if (!RAW_HTML_ELEMENTS.has(name)) continue;
+    // Markup inside a raw text tag isn't parsed as HTML, even if it looks like a tag.
+    const closeTag = new RegExp(`</${name}\\s*>`, "gi");
+    const bodyStart = tags.lastIndex;
+    closeTag.lastIndex = bodyStart;
+    const close = closeTag.exec(html);
+    if (!close && (name === "script" || name === "style")) {
+      issues.push(`HTML appears truncated: <${name}> at HTML line ${tagLine} has no matching </${name}> closing tag.`);
+    }
+    tags.lastIndex = close ? closeTag.lastIndex : html.length;
+    const code = html.slice(bodyStart, close?.index ?? html.length);
+    if (name === "title" && close && code.trim()) hasTitle = true;
+    if (name !== "script") continue;
+
+    scriptIndex++;
+    const src = attrs.get("src");
+    if (src !== undefined) {
+      if (/^(?:https?:)?\/\//i.test(src.trim())) {
+        warnings.push(`External script tag #${scriptIndex} will be blocked in the offline sandbox; inline the JS instead.`);
+      }
+      continue;
+    }
+    const scriptType = (attrs.get("type") ?? "").trim().toLowerCase();
+    const classic = !scriptType || CLASSIC_SCRIPT_TYPES.has(scriptType);
+    if (!classic && scriptType !== "module") continue;
     if (!code.trim()) continue;
-    try {
-      new vm.Script(code, { filename: `inline-script-${scriptIndex}.js` });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      issues.push(`JavaScript syntax error in <script> #${scriptIndex}: ${msg}`);
+
+    const masked = maskJsLiterals(code);
+    collectScriptNames(masked, scriptNames);
+    const refs = /\b(?:getElementById\(\s*(["'])([\w-]+)\1|querySelector\(\s*(["'])#([\w-]+)\3)\s*\)/g;
+    for (const ref of code.matchAll(refs)) {
+      if (masked[ref.index] !== " ") refIds.add(ref[2] ?? ref[4]!);
+    }
+    // Compile classic scripts only. A module (import, top-level await) needs a different parser.
+    if (classic && close) {
+      const filename = `inline-script-${scriptIndex}.js`;
+      const bodyLine = lineAt(bodyStart);
+      try {
+        new vm.Script(code, { filename, lineOffset: bodyLine - 1 });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        const at = error instanceof Error && error.stack?.startsWith(filename + ":")
+          ? /^.+?:(\d+)/.exec(error.stack)?.[1] ?? bodyLine
+          : bodyLine;
+        issues.push(`JavaScript syntax error in <script> #${scriptIndex} at HTML line ${at}: ${msg}`);
+      }
     }
   }
 
-  // 2. Check that DOM IDs referenced via getElementById / querySelector('#id') exist in HTML.
-  const declaredIds = new Set<string>();
-  const idRe = /\bid\s*=\s*["']([^"']+)["']/gi;
-  while ((match = idRe.exec(html)) !== null) {
-    declaredIds.add(match[1]!);
-  }
-  const refIds = new Set<string>();
-  const getByIdRe = /\bgetElementById\(\s*["']([a-zA-Z0-9_-]+)["']\s*\)/g;
-  while ((match = getByIdRe.exec(html)) !== null) refIds.add(match[1]!);
-  const qsIdRe = /\bquerySelector\(\s*["']#([a-zA-Z0-9_-]+)["']\s*\)/g;
-  while ((match = qsIdRe.exec(html)) !== null) refIds.add(match[1]!);
   for (const refId of refIds) {
     if (!declaredIds.has(refId)) {
       issues.push(`Script references "#${refId}", but no element has id="${refId}" in the HTML.`);
     }
   }
 
-  // 3. Check <img> tags: verify local /api/images/<id> files exist, flag placeholder/external URLs.
-  const imgRe = /<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi;
-  while ((match = imgRe.exec(html)) !== null) {
-    const src = match[1]!.trim();
-    const localImg = /^\/api\/images\/([a-zA-Z0-9_-]{4,120})(?:\.[a-z]+)?$/.exec(src);
-    if (localImg?.[1]) {
-      if (!hasLocalImage(localImg[1])) {
-        issues.push(`Local image "${src}" was not found on disk. Generate it with generate_image first.`);
-      }
-    } else if (/^https?:\/\//i.test(src)) {
-      issues.push(`External image "${src}" is blocked by the offline sandbox. Use generate_image and embed /api/images/<id> or inline SVG.`);
-    } else if (!src.startsWith("data:")) {
-      issues.push(`Relative image "${src}" will not resolve inside the self-contained preview. Use generate_image or a data URI.`);
+  // Member calls cannot be resolved by looking for a top-level name.
+  const call = new RegExp(String.raw`(?<![$\p{ID_Continue}])(${JS_NAME})\s*\(`, "gu");
+  for (const { attribute, code, line } of handlers) {
+    const masked = maskJsLiterals(code);
+    const localNames = new Set<string>();
+    collectScriptNames(masked, localNames);
+    for (const match of masked.matchAll(call)) {
+      const name = match[1]!;
+      let prior = match.index - 1;
+      while (prior >= 0 && /\s/.test(masked[prior]!)) prior--;
+      if (masked[prior] === "." || HANDLER_GLOBAL_NAMES.has(name) || scriptNames.has(name) || localNames.has(name)) continue;
+      issues.push(`${attribute} at HTML line ${line} calls "${name}", but it is not defined in any <script> block.`);
+      localNames.add(name); // Report each missing name once per handler.
     }
   }
 
-  // 4. Warn about external stylesheets / Google Fonts that won't load offline.
-  if (/<link\b[^>]*href\s*=\s*["']https?:\/\//i.test(html)) {
-    warnings.push("External <link href=\"http...\"> resources (e.g. Google Fonts) are blocked offline; include clean system font stacks and inline CSS.");
-  }
-
-  if (!/<title\b[^>]*>[\s\S]+?<\/title>/i.test(html)) {
-    warnings.push("Missing <title> tag.");
-  }
-
+  if (!hasTitle) warnings.push("Missing <title> tag.");
   const ok = issues.length === 0;
   const summary = ok
     ? warnings.length > 0
@@ -2801,149 +2933,153 @@ export function runWorkspaceCommand(
 }
 
 /** Drops each comma that comes right before a closing } or ], outside strings. */
-function dropTrailingCommas(text: string): string {
-  let out = "";
-  let inString = false;
-  let escaped = false;
-  for (let index = 0; index < text.length; index++) {
-    const ch = text[index]!;
-    if (inString) {
-      out += ch;
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === "\"") inString = false;
-      continue;
-    }
-    if (ch === "\"") inString = true;
-    if (ch === ",") {
-      let next = index + 1;
-      while (next < text.length && /\s/.test(text[next]!)) next++;
-      if (text[next] === "}" || text[next] === "]") continue;
-    }
-    out += ch;
-  }
-  return out;
+export type ParsedToolArguments =
+  | { ok: true; args: Record<string, unknown>; truncated?: true }
+  | { ok: false; error: string };
+
+function toolArgumentObject(value: unknown): ParsedToolArguments {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? { ok: true, args: value as Record<string, unknown> }
+    : { ok: false, error: "The arguments must be a JSON object." };
 }
 
 /**
- * Repairs common JSON formatting slips emitted by local models when embedding code/HTML/regexes
- * inside tool arguments: raw newlines/tabs/control chars inside strings and invalid backslash
- * escapes such as `\s`, `\d`, `\w`, `\.`, or `\'` from embedded JavaScript.
+ * Repair quote/escape mistakes only inside strings, and literal/comma mistakes only outside.
+ * At EOF, add missing delimiters but never invent a key or value. Native JSON.parse still
+ * validates the resulting grammar, including incomplete numbers, bare keys and missing colons.
  */
-function repairLocalModelJson(text: string): string {
+function repairLocalModelJson(text: string, wrapped: boolean): ParsedToolArguments | null {
+  const closers: string[] = [];
   let out = "";
-  let inString = false;
-  let i = 0;
-  while (i < text.length) {
+  let quote = "";
+  let canEndValue = false;
+  let trailingComma = -1;
+  let end = text.length;
+  const token = /[A-Za-z]+|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+  for (let i = 0; i < text.length; i++) {
     const ch = text[i]!;
-    if (!inString) {
-      if (ch === "\"") inString = true;
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === "\"") {
-      inString = false;
-      out += ch;
-      i += 1;
-      continue;
-    }
-    if (ch === "\\") {
-      const next = text[i + 1];
-      if (next === undefined) {
-        out += "\\\\";
-        i += 1;
-        continue;
-      }
-      if (next === "\"" || next === "\\" || next === "/" || next === "b" || next === "f" || next === "n" || next === "r" || next === "t") {
-        out += ch + next;
-        i += 2;
-        continue;
-      }
-      if (next === "u" && /^[0-9a-fA-F]{4}/.test(text.slice(i + 2, i + 6))) {
-        out += text.slice(i, i + 6);
-        i += 6;
-        continue;
-      }
-      // Invalid escape (e.g. \s, \d, \w, \' in JS regexes inside an HTML string): escape the slash.
-      out += "\\\\";
-      i += 1;
-      continue;
-    }
-    const code = ch.charCodeAt(0);
-    if (ch === "\n") out += "\\n";
-    else if (ch === "\r") out += "\\r";
-    else if (ch === "\t") out += "\\t";
-    else if (code < 0x20) out += `\\u${code.toString(16).padStart(4, "0")}`;
-    else out += ch;
-    i += 1;
-  }
-  return dropTrailingCommas(out);
-}
-
-/** Extracts the first outermost `{...}` JSON object substring when prose wraps the payload. */
-function extractOuterJsonObject(text: string): string | null {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start === -1 || end <= start) return null;
-  if (start === 0 && end === text.length - 1) return null;
-  return text.slice(start, end + 1);
-}
-
-/** A code fence wrapped around the whole argument text. */
-const ARGUMENT_FENCE = /^\s*```[\w-]*[ \t]*\n?([\s\S]*?)\n?[ \t]*```\s*$/;
-
-export type ParsedToolArguments = { ok: true; args: Record<string, unknown> } | { ok: false; error: string };
-
-/**
- * Reads a tool call's JSON arguments. Strict JSON first. Only when that fails, lenient passes drop
- * a surrounding code fence and trailing commas, then repair raw newlines and invalid JS escapes
- * inside string values (common when local models pass HTML or code in tool arguments). An object
- * sent as a JSON string is unwrapped once.
- */
-export function parseToolArguments(raw: string): ParsedToolArguments {
-  const asObject = (value: unknown): Record<string, unknown> | null => {
-    if (typeof value === "string") {
-      const inner = value;
-      try {
-        value = JSON.parse(inner) as unknown;
-      } catch {
-        try {
-          value = JSON.parse(repairLocalModelJson(inner)) as unknown;
-        } catch {
-          return null;
+    if (quote) {
+      if (ch === quote) {
+        out += '"';
+        quote = "";
+        canEndValue = true;
+      } else if (ch === "\\") {
+        const next = text[i + 1];
+        if (next === "'" && quote === "'") {
+          out += "'";
+          i++;
+        } else if (next && /^["\\/bfnrt]$/.test(next)) {
+          out += ch + next;
+          i++;
+        } else if (next === "u" && /^[0-9a-f]{4}$/i.test(text.slice(i + 2, i + 6))) {
+          out += text.slice(i, i + 6);
+          i += 5;
+        } else {
+          // Preserve invalid JSON escapes used by embedded code, e.g. \s or \d in a JS regex.
+          out += "\\\\";
         }
+      } else if (ch === '"') {
+        out += '\\"';
+      } else {
+        out += ch.charCodeAt(0) < 0x20 ? JSON.stringify(ch).slice(1, -1) : ch;
       }
+      continue;
     }
-    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-  };
-  const notObject = { ok: false as const, error: "The arguments must be a JSON object." };
-  const text = typeof raw === "string" && raw.trim() ? raw : "{}";
+    if (/^[ \r\n\t]$/.test(ch)) {
+      out += ch;
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      if (closers.pop() !== ch) return null;
+      if (trailingComma !== -1) out = out.slice(0, trailingComma);
+      trailingComma = -1;
+      out += ch;
+      canEndValue = true;
+      if (!closers.length) {
+        end = i + 1;
+        break;
+      }
+      continue;
+    }
+    trailingComma = ch === "," && canEndValue ? out.length : -1;
+    canEndValue = false;
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += '"';
+    } else if (ch === "{" || ch === "[") {
+      closers.push(ch === "{" ? "}" : "]");
+      out += ch;
+    } else if (ch === ":" || ch === ",") {
+      out += ch;
+    } else {
+      token.lastIndex = i;
+      const word = token.exec(text)?.[0];
+      if (!word) return null;
+      out += word === "True" ? "true" : word === "False" ? "false" : word === "None" ? "null" : word;
+      i = token.lastIndex - 1;
+      canEndValue = true;
+    }
+  }
+  const suffix = text.slice(end).trim();
+  if (suffix && suffix !== '```' && (!wrapped || /[{}\[\]]/.test(suffix))) return null;
+  const truncated = closers.length > 0;
+  if (truncated) {
+    if (quote) out += '"';
+    if (trailingComma !== -1) out = out.slice(0, trailingComma);
+    while (closers.length) out += closers.pop();
+  }
   try {
-    const parsed = asObject(JSON.parse(text));
-    return parsed ? { ok: true, args: parsed } : notObject;
+    const parsed = toolArgumentObject(JSON.parse(out));
+    return parsed.ok && truncated ? { ...parsed, truncated: true } : parsed;
   } catch {
-    /* Try the lenient passes. */
+    return null;
   }
-  const fenced = ARGUMENT_FENCE.exec(text);
-  const unwrapped = (fenced ? fenced[1]! : text).trim();
-  const candidates = [
-    dropTrailingCommas(unwrapped),
-    repairLocalModelJson(unwrapped),
-  ];
-  const outer = extractOuterJsonObject(unwrapped);
-  if (outer) {
-    candidates.push(dropTrailingCommas(outer), repairLocalModelJson(outer));
-  }
-  for (const candidate of candidates) {
+}
+
+const ARGUMENT_FENCE_OPEN = /^```(?:[a-z][\w-]*)?[ \t]*(?:\r?\n|(?=[{"]|$))/i;
+
+function repairToolArguments(raw: string, allowStringWrapper: boolean): ParsedToolArguments {
+  let text = raw.trimStart();
+  if (!text) return { ok: true, args: {} };
+  const fence = ARGUMENT_FENCE_OPEN.exec(text);
+  if (fence) text = text.slice(fence[0].length).replace(/(?:\r?\n[ \t]*)?```\s*$/, "").trimStart();
+  if (allowStringWrapper && text.startsWith('"')) {
     try {
-      const parsed = asObject(JSON.parse(candidate || "{}"));
-      return parsed ? { ok: true, args: parsed } : notObject;
+      const inner: unknown = JSON.parse(text);
+      if (typeof inner === "string" && inner.trim()) return parseToolArgumentsInner(inner, false);
     } catch {
-      /* Try next repair candidate. */
+      // An invalid outer string has no trustworthy object boundary.
     }
+  }
+  // Accept an object embedded in prose, but don't turn a malformed array or string into a call.
+  const wrapped = !text.startsWith("{") && /^[\p{L}]/u.test(text);
+  if (wrapped) {
+    const start = text.indexOf("{");
+    if (start !== -1) text = text.slice(start);
+  }
+  if (text.startsWith("{")) {
+    const repaired = repairLocalModelJson(text, wrapped);
+    if (repaired) return repaired;
   }
   return { ok: false, error: "The arguments are not valid JSON." };
+}
+
+function parseToolArgumentsInner(raw: string, allowStringWrapper: boolean): ParsedToolArguments {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw || (allowStringWrapper ? "{}" : '""'));
+  } catch {
+    return repairToolArguments(raw, allowStringWrapper);
+  }
+  if (allowStringWrapper && typeof value === "string" && value.trim()) {
+    return parseToolArgumentsInner(value, false);
+  }
+  return toolArgumentObject(value);
+}
+
+/** Try native JSON first. Only malformed arguments go through the repair scanner. */
+export function parseToolArguments(raw: string): ParsedToolArguments {
+  return parseToolArgumentsInner(raw, true);
 }
 
 /** Common parameter name aliases emitted by local models mapped to canonical schema keys. */
@@ -3017,21 +3153,27 @@ function coerceTypedArguments(args: Record<string, unknown>, schema: ToolSchemaS
   for (const [key, property] of Object.entries(schema?.properties ?? {})) {
     const value = args[key];
     const type = property.type;
-    if (typeof value !== "string" || (type !== "integer" && type !== "number" && type !== "boolean")) continue;
-    const text = value.trim();
-    // Blank, or the word a model writes when it means "no value".
-    if (!text || /^(null|none|undefined)$/i.test(text)) {
+    if (value === undefined || value === null) continue;
+    if (type === "string" && typeof value !== "string") return `${key} must be a string.`;
+    if (type === "array" && !Array.isArray(value)) return `${key} must be an array.`;
+    if (type !== "integer" && type !== "number" && type !== "boolean") continue;
+    const text = typeof value === "string" ? value.trim() : undefined;
+    if (text !== undefined && (!text || /^(null|none|undefined)$/i.test(text))) {
       delete args[key];
-    } else if (type === "boolean") {
-      const lower = text.toLowerCase();
+      continue;
+    }
+    if (type === "boolean") {
+      if (typeof value === "boolean") continue;
+      const lower = text?.toLowerCase();
       if (lower !== "true" && lower !== "false") return `${key} must be true or false.`;
       args[key] = lower === "true";
-    } else {
-      if (!/^-?\d+(\.\d+)?$/.test(text) || !Number.isFinite(Number(text))) {
-        return `${key} must be a ${type === "integer" ? "whole number" : "number"}, such as 5.`;
-      }
-      args[key] = Number(text);
+      continue;
     }
+    if (typeof value === "number" && Number.isFinite(value)) continue;
+    if (text === undefined || !/^-?\d+(\.\d+)?$/.test(text) || !Number.isFinite(Number(text))) {
+      return `${key} must be a ${type === "integer" ? "whole number" : "number"}, such as 5.`;
+    }
+    args[key] = Number(text);
   }
   return null;
 }
@@ -3045,6 +3187,43 @@ function describeParameters(name: string): string {
     return `${key} (${type}${schema.required.includes(key) ? ", required" : ""})`;
   });
   return parts.length ? `${name} takes: ${parts.join(", ")}.` : `${name} takes no arguments.`;
+}
+
+class ToolArgumentError extends Error {}
+const BROWSER_SESSION_REQUIRED = "Call browser_open or browser_snapshot first before interacting with the page.";
+
+function toolArgumentRecovery(name: string, ctx: ToolExecutionContext): string {
+  const { allowedTools } = ctx;
+  switch (name) {
+    case "verify_html":
+      return LATEST_HTML_HINT;
+    case "browser_open":
+      return `Pass url for a page, or leave url out and use html. ${LATEST_HTML_HINT}`;
+    case "browser_click":
+    case "browser_type":
+      return ctx.previewState?.last?.sessionId
+        ? "Use a CSS selector or a ref from the latest browser snapshot."
+        : BROWSER_SESSION_REQUIRED;
+    case "browser_resize":
+    case "browser_evaluate":
+      return ctx.previewState?.last?.sessionId ? "" : BROWSER_SESSION_REQUIRED;
+    case "workspace_read_file":
+    case "workspace_edit_file":
+    case "workspace_list_files":
+    case "workspace_search":
+      return allowedTools && !allowedTools.has("workspace_list_files")
+        ? "Retry with the exact path relative to the linked folder."
+        : "Use workspace_list_files to check the exact path relative to the linked folder, then retry.";
+    case "local_read_file":
+    case "local_list_files":
+      return allowedTools && !allowedTools.has("local_list_files")
+        ? "Retry with the exact path."
+        : "Use local_list_files to check the exact path, then retry.";
+    case "read_output":
+      return "Pass the outputId from a tool result as id.";
+    default:
+      return "";
+  }
 }
 
 /** True when the file exists in the folder, false when it does not, null when that cannot be told. */
@@ -4008,13 +4187,13 @@ const MAX_CLARIFY_OPTIONS = 5;
 
 /** Validates update_plan steps. Ids are stable positions ("1", "2", ...). */
 export function normalizePlanSteps(raw: unknown): PlanStep[] {
-  if (!Array.isArray(raw)) throw new Error("steps must be an array.");
-  if (raw.length > MAX_PLAN_STEPS) throw new Error(`A plan can have at most ${MAX_PLAN_STEPS} steps.`);
+  if (!Array.isArray(raw)) throw new ToolArgumentError("steps must be an array.");
+  if (raw.length > MAX_PLAN_STEPS) throw new ToolArgumentError(`A plan can have at most ${MAX_PLAN_STEPS} steps.`);
   const statuses = new Set(["pending", "in_progress", "done", "skipped"]);
   return raw.map((step, index) => {
     const value = typeof step === "string" ? { label: step, status: "pending" } : step as Record<string, unknown> | null;
     const label = typeof value?.label === "string" ? value.label.replace(/\s+/g, " ").trim().slice(0, MAX_PLAN_LABEL_CHARS) : "";
-    if (!label) throw new Error(`Step ${index + 1} needs a label.`);
+    if (!label) throw new ToolArgumentError(`Step ${index + 1} needs a label.`);
     const status = typeof value?.status === "string" && statuses.has(value.status) ? value.status as PlanStep["status"] : "pending";
     return { id: String(index + 1), label, status };
   });
@@ -4022,7 +4201,7 @@ export function normalizePlanSteps(raw: unknown): PlanStep[] {
 
 /** Validates ask_user options: 2-5 distinct labels. */
 export function normalizeClarifyOptions(raw: unknown): ClarifyOption[] {
-  if (!Array.isArray(raw)) throw new Error("options must be an array of 2 to 5 choices.");
+  if (!Array.isArray(raw)) throw new ToolArgumentError("options must be an array of 2 to 5 choices.");
   const seen = new Set<string>();
   const options: ClarifyOption[] = [];
   for (const item of raw) {
@@ -4033,7 +4212,7 @@ export function normalizeClarifyOptions(raw: unknown): ClarifyOption[] {
     const description = typeof value?.description === "string" ? value.description.replace(/\s+/g, " ").trim().slice(0, 240).trim() : "";
     options.push(description ? { label, description } : { label });
   }
-  if (options.length < 2 || options.length > MAX_CLARIFY_OPTIONS) throw new Error("ask_user needs 2 to 5 distinct options.");
+  if (options.length < 2 || options.length > MAX_CLARIFY_OPTIONS) throw new ToolArgumentError("ask_user needs 2 to 5 distinct options.");
   return options;
 }
 
@@ -4794,7 +4973,9 @@ export async function executeAgentTool(
 const NO_SPILL_TOOL_NAMES: ReadonlySet<string> = new Set([
   "workspace_read_file", "read_output", "workspace_run_command", "workspace_search", "workspace_list_files",
   "local_list_files", "local_read_file", "local_run_command",
-  "load_workflow", "search_past_chats",
+  // Verification stays read-only, even for long diagnostics, so it cannot evict a saved output
+  // while a read_output call is in the same parallel batch.
+  "load_workflow", "search_past_chats", "verify_html",
 ]);
 const SPILL_HEAD_CHARS = 2_000;
 const SPILL_TAIL_CHARS = 1_500;
@@ -4879,15 +5060,21 @@ async function executeAgentToolInner(
   const failed = (summary: string, error: string): ToolExecutionOutcome => ({
     ok: false, summary, content: JSON.stringify({ ok: false, error }),
   });
+  const invalid = (summary: string, problem: string): ToolExecutionOutcome => failed(
+    summary,
+    [problem, describeParameters(call.name), toolArgumentRecovery(call.name, ctx)].filter(Boolean).join(" "),
+  );
   // Checked first, so a hidden tool is never described to the model.
   if (ctx.allowedTools && !ctx.allowedTools.has(call.name)) {
     const msg = `Tool "${call.name}" is not available here.`;
     return failed(msg.slice(0, 80), msg);
   }
   const parsedArgs = parseToolArguments(call.arguments);
-  if (!parsedArgs.ok) {
-    const params = describeParameters(call.name);
-    return failed("Invalid arguments", params ? `${parsedArgs.error} ${params}` : parsedArgs.error);
+  if (!parsedArgs.ok) return invalid("Invalid arguments", parsedArgs.error);
+  // A missing suffix can change a command, destination, file body, or approval scope. Only
+  // non-approval reads may act on a prefix the model did not finish writing.
+  if (parsedArgs.truncated && !isReadOnlyParallelSafeTool(call.name)) {
+    return invalid("Truncated arguments", "The arguments were cut off. Resend the complete JSON object.");
   }
   const args = parsedArgs.args;
   // A connection's tool has its own schema, which the connection checks. It is not one of the tools below.
@@ -4898,10 +5085,10 @@ async function executeAgentToolInner(
   const schema = toolSchema(call.name);
   normalizeArgumentAliases(args, schema);
   const mistyped = coerceTypedArguments(args, schema);
-  if (mistyped) return failed("Invalid arguments", `${mistyped} ${describeParameters(call.name)}`);
+  if (mistyped) return invalid("Invalid arguments", mistyped);
   const missing = (schema?.required ?? []).filter((key) => args[key] === undefined || args[key] === null);
   if (missing.length) {
-    return failed("Missing arguments", `Missing: ${missing.join(", ")}. ${describeParameters(call.name)}`);
+    return invalid("Missing arguments", `Missing: ${missing.join(", ")}.`);
   }
 
   const str = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
@@ -5053,7 +5240,7 @@ async function executeAgentToolInner(
   /** Page actions need a page this turn has already opened or inspected. */
   const requireSessionId = (): string => {
     const sessionId = ctx.previewState?.last?.sessionId;
-    if (!sessionId) throw new Error("Call browser_open or browser_snapshot first before interacting with the page.");
+    if (!sessionId) throw new Error(BROWSER_SESSION_REQUIRED);
     return sessionId;
   };
   /** Runs one web read that stops the moment web access is switched off. */
@@ -5081,7 +5268,7 @@ async function executeAgentToolInner(
   };
   const deviceId = () => {
     const id = str("deviceId").trim();
-    if (!id) throw new Error("deviceId is required.");
+    if (!id) throw new ToolArgumentError("deviceId is required.");
     return id;
   };
   const previewOutcome = (snapshot: BrowserPreviewSnapshot): ToolExecutionOutcome => {
@@ -5093,7 +5280,7 @@ async function executeAgentToolInner(
     const selector = str("selector").trim();
     if (selector) return selector;
     const ref = str("ref").trim();
-    if (!ref) throw new Error("selector or ref is required.");
+    if (!ref) throw new ToolArgumentError("selector or ref is required.");
     const last = ctx.previewState?.last;
     if (!last) throw new Error("Call browser_open or browser_snapshot first before interacting with the page.");
     const element = last.interactiveElements.find((item) => item.ref === ref);
@@ -5109,7 +5296,7 @@ async function executeAgentToolInner(
           throw new Error("Local image generation is not available on this computer.");
         }
         const prompt = str("prompt").trim();
-        if (!prompt) throw new Error("prompt is required.");
+        if (!prompt) throw new ToolArgumentError("prompt is required.");
         const w = num("width");
         const h = num("height");
         const width = w === undefined ? undefined : Math.min(1024, Math.max(512, Math.round(w / 64) * 64));
@@ -5141,10 +5328,7 @@ async function executeAgentToolInner(
       }
 
       case "verify_html": {
-        const rawHtml = str("html").trim();
-        const html = (!rawHtml || /^latest$/i.test(rawHtml))
-          ? (ctx.getLatestHtmlArtifact?.() ?? "")
-          : stripHtmlFence(str("html"));
+        const html = htmlToolSource(str("html"), ctx.getLatestHtmlArtifact);
         const report = verifyHtmlDocument(html, (id) => Boolean(ctx.imageRuntime?.getImagePath(id)));
         return {
           ok: report.ok,
@@ -5167,7 +5351,7 @@ async function executeAgentToolInner(
           : [];
         const queryList = [...new Set([primaryQuery, ...extraQueries].filter(Boolean))].slice(0, 3);
         const query = queryList[0] ?? "";
-        if (!query) throw new Error("query is required.");
+        if (!query) throw new ToolArgumentError("query is required.");
 
         const currentDate = localIsoDate();
         const currentYear = Number(currentDate.slice(0, 4));
@@ -5279,7 +5463,7 @@ async function executeAgentToolInner(
           throw new Error("Web access is turned off in Cloudless Settings.");
         }
         const url = str("url").trim();
-        if (!url) throw new Error("url is required.");
+        if (!url) throw new ToolArgumentError("url is required.");
         // Refuse URLs carrying detected credentials before approval or any network call, so a
         // secret is never hidden as [REDACTED] in the prompt and still transmitted in the request.
         // Same check as browser_open and device_open_url (encoded, glued and password forms too).
@@ -5358,7 +5542,7 @@ async function executeAgentToolInner(
 
       case "workspace_read_file": {
         const rel = cleanRelPath(str("path"));
-        if (!rel) throw new Error("path is required.");
+        if (!rel) throw new ToolArgumentError("path is required.");
         const root = workspace();
         const file = await readWorkspaceFile(root.path, rel);
         // Secrets never reach the model or the stored transcript. They are hidden on the whole
@@ -5368,7 +5552,7 @@ async function executeAgentToolInner(
         const startArg = num("startLine");
         const maxArg = num("maxLines");
         if (startArg !== undefined && view.length && Math.floor(startArg) > view.length) {
-          throw new Error(`startLine is past the end: ${file.path} has ${linesWord(view.length)}.`);
+          throw new ToolArgumentError(`startLine is past the end: ${file.path} has ${linesWord(view.length)}.`);
         }
         const whole = startArg === undefined && maxArg === undefined && view.length <= MAX_READ_LINES
           ? sliceNumberedLines(view, 1, MAX_READ_LINES, WHOLE_FILE_READ_BYTES)
@@ -5398,8 +5582,8 @@ async function executeAgentToolInner(
 
       case "workspace_search": {
         const query = str("query");
-        if (!query.trim()) throw new Error("query is required.");
-        if (query.length > MAX_SEARCH_QUERY_CHARS) throw new Error(`query must be at most ${MAX_SEARCH_QUERY_CHARS} characters.`);
+        if (!query.trim()) throw new ToolArgumentError("query is required.");
+        if (query.length > MAX_SEARCH_QUERY_CHARS) throw new ToolArgumentError(`query must be at most ${MAX_SEARCH_QUERY_CHARS} characters.`);
         const maxResults = Math.min(200, Math.max(1, Math.floor(num("maxResults") ?? 40)));
         const scope = cleanRelPath(str("path"));
         const root = workspace();
@@ -5501,10 +5685,10 @@ async function executeAgentToolInner(
         const rel = cleanRelPath(str("path"));
         const find = typeof args.find === "string" ? args.find.replace(/\r\n/g, "\n") : "";
         const replace = typeof args.replace === "string" ? args.replace.replace(/\r\n/g, "\n") : null;
-        if (!rel) throw new Error("path is required.");
-        if (!find) throw new Error("find is required: the exact text to change, copied from the file.");
-        if (replace === null) throw new Error("replace is required: the new text (it may be empty).");
-        if (find === replace) throw new Error("find and replace are the same, so there is nothing to change.");
+        if (!rel) throw new ToolArgumentError("path is required.");
+        if (!find) throw new ToolArgumentError("find is required: the exact text to change, copied from the file.");
+        if (replace === null) throw new ToolArgumentError("replace is required: the new text (it may be empty).");
+        if (find === replace) throw new ToolArgumentError("find and replace are the same, so there is nothing to change.");
         if (find.includes("[REDACTED:") || replace.includes("[REDACTED:")) {
           throw new Error("find or replace contains a [REDACTED:...] marker. Secrets are hidden from you, so edit around those lines and leave them unchanged.");
         }
@@ -5552,10 +5736,10 @@ async function executeAgentToolInner(
       case "workspace_write_file": {
         const rel = cleanRelPath(str("path"));
         const content = typeof args.content === "string" ? args.content : null;
-        if (!rel || content === null) throw new Error("path and content are required.");
+        if (!rel || content === null) throw new ToolArgumentError("path and content are required.");
         // "assets/" means a folder. Writing it would leave a file named assets, and nothing could go inside it.
         if (/\/\s*$/.test(str("path"))) {
-          throw new Error("path names a folder. Give a file path, such as assets/logo.svg. A folder is made when a file is written in it.");
+          throw new ToolArgumentError("path names a folder. Give a file path, such as assets/logo.svg. A folder is made when a file is written in it.");
         }
         const bytes = Buffer.byteLength(content, "utf8");
         // Refuse before asking: the user is never shown a change that could not be written.
@@ -5608,8 +5792,8 @@ async function executeAgentToolInner(
 
       case "workspace_run_command": {
         const command = str("command").trim();
-        if (!command) throw new Error("Command cannot be empty.");
-        if (command.length > MAX_COMMAND_CHARS) throw new Error("Command is too long.");
+        if (!command) throw new ToolArgumentError("Command cannot be empty.");
+        if (command.length > MAX_COMMAND_CHARS) throw new ToolArgumentError("Command is too long.");
         try {
           assertCommandAllowed(command);
         } catch (error) {
@@ -5761,7 +5945,7 @@ async function executeAgentToolInner(
       case "local_read_file": {
         if (!ctx.caps.localComputerAvailable) throw new Error("Local file access needs an authenticated Cloudless desktop session.");
         const targetPath = str("path").trim();
-        if (!targetPath) throw new Error("path is required.");
+        if (!targetPath) throw new ToolArgumentError("path is required.");
         if (ctx.localReadRequiresApproval?.()) {
           const allowed = await approve({
             toolName: call.name,
@@ -5781,7 +5965,7 @@ async function executeAgentToolInner(
         const startArg = num("startLine");
         const maxArg = num("maxLines");
         if (startArg !== undefined && view.length && Math.floor(startArg) > view.length) {
-          throw new Error(`startLine is past the end: ${file.displayPath} has ${linesWord(view.length)}.`);
+          throw new ToolArgumentError(`startLine is past the end: ${file.displayPath} has ${linesWord(view.length)}.`);
         }
         const whole = startArg === undefined && maxArg === undefined && view.length <= MAX_READ_LINES
           ? sliceNumberedLines(view, 1, MAX_READ_LINES, WHOLE_FILE_READ_BYTES)
@@ -5812,8 +5996,8 @@ async function executeAgentToolInner(
       case "local_run_command": {
         if (!ctx.caps.localComputerAvailable) throw new Error("Local commands need an authenticated Cloudless desktop session.");
         const command = str("command").trim();
-        if (!command) throw new Error("Command cannot be empty.");
-        if (command.length > MAX_COMMAND_CHARS) throw new Error("Command is too long.");
+        if (!command) throw new ToolArgumentError("Command cannot be empty.");
+        if (command.length > MAX_COMMAND_CHARS) throw new ToolArgumentError("Command is too long.");
         try {
           assertCommandAllowed(command);
         } catch (error) {
@@ -5884,7 +6068,7 @@ async function executeAgentToolInner(
 
       case "read_output": {
         const id = str("id").trim();
-        if (!id) throw new Error("id is required.");
+        if (!id) throw new ToolArgumentError("id is required.");
         if (!ctx.outputStore || !ctx.conversationId) throw new Error("No saved output is available in this chat.");
         const slice = ctx.outputStore.read(
           ctx.conversationId,
@@ -5892,7 +6076,7 @@ async function executeAgentToolInner(
           num("startLine") ?? 1,
           Math.min(num("maxLines") ?? DEFAULT_READ_LINES, MAX_READ_LINES),
         );
-        if (!slice) throw new Error(`No saved output has the id "${id.slice(0, 40)}". Only this chat's 30 newest outputs are kept.`);
+        if (!slice) throw new ToolArgumentError(`No saved output has the id "${id.slice(0, 40)}". Only this chat's 30 newest outputs are kept.`);
         return {
           ok: true,
           summary: slice.endLine ? `Lines ${slice.startLine} to ${slice.endLine} of ${slice.totalLines}` : "No lines",
@@ -5902,12 +6086,9 @@ async function executeAgentToolInner(
 
       case "browser_open": {
         const url = str("url").trim();
-        const rawHtml = str("html");
-        const html = !url && (!rawHtml.trim() || /^latest$/i.test(rawHtml.trim()))
-          ? (ctx.getLatestHtmlArtifact?.() ?? "")
-          : stripHtmlFence(rawHtml);
-        if (!url && !html.trim()) throw new Error("url or html is required.");
-        if (html.trim() && isPlaceholderHtml(html)) throw new Error(PLACEHOLDER_HTML_ERROR);
+        const html = url ? stripHtmlFence(str("html")) : htmlToolSource(str("html"), ctx.getLatestHtmlArtifact);
+        if (!url && !html.trim()) throw new ToolArgumentError("No HTML artifact is available and no url was supplied.");
+        if (html.trim() && isPlaceholderHtml(html)) throw new ToolArgumentError(PLACEHOLDER_HTML_ERROR);
         if (!html.trim() && url) {
           const blocked = (await requireExternalUrlApproval(url, "Open web page in preview")) ?? (await requireLocalOnlineApproval(url));
           if (blocked) return blocked;
@@ -5959,7 +6140,7 @@ async function executeAgentToolInner(
 
       case "browser_type": {
         const text = typeof args.text === "string" ? args.text : null;
-        if (text === null) throw new Error("text is required.");
+        if (text === null) throw new ToolArgumentError("text is required.");
         const expectedSessionId = requireSessionId();
         const selector = await resolveSelector();
         const { controller, allowExternalNetwork, options } = await browser();
@@ -5988,7 +6169,7 @@ async function executeAgentToolInner(
 
       case "browser_evaluate": {
         const expression = str("expression").trim();
-        if (!expression) throw new Error("expression is required.");
+        if (!expression) throw new ToolArgumentError("expression is required.");
         const expectedSessionId = requireSessionId();
         const { controller, allowExternalNetwork, options } = await browser();
         if (allowExternalNetwork && needsWebEgressApproval()) {
@@ -6022,7 +6203,7 @@ async function executeAgentToolInner(
       case "browser_resize": {
         const width = num("width");
         const height = num("height");
-        if (width === undefined || height === undefined) throw new Error("width and height are required.");
+        if (width === undefined || height === undefined) throw new ToolArgumentError("width and height are required.");
         const expectedSessionId = requireSessionId();
         const { controller, options } = await browser();
         return previewOutcome(await controller.resize(Math.round(width), Math.round(height), { ...options, expectedSessionId }));
@@ -6057,7 +6238,10 @@ async function executeAgentToolInner(
       case "device_open_url": {
         const id = deviceId();
         const url = str("url").trim();
-        if (!url) throw new Error("url is required.");
+        if (!url) throw new ToolArgumentError("url is required.");
+        if (!webAccessEnabled() && isExternalUrl(url)) {
+          throw new Error("Offline mode is on. Turn web access back on to open external URLs on a device.");
+        }
         const blocked = (await requireExternalUrlApproval(url, "Open URL on device")) ?? (await requireLocalOnlineApproval(url, true));
         if (blocked) return blocked;
         await devices().openUrl(id, url, deviceOptions());
@@ -6068,7 +6252,7 @@ async function executeAgentToolInner(
         const id = deviceId();
         const x = num("x");
         const y = num("y");
-        if (x === undefined || y === undefined) throw new Error("x and y are required.");
+        if (x === undefined || y === undefined) throw new ToolArgumentError("x and y are required.");
         if (needsWebEgressApproval()) {
           const label = "Tap on device";
           const allowed = await approve({
@@ -6088,7 +6272,7 @@ async function executeAgentToolInner(
       case "device_input_text": {
         const id = deviceId();
         const text = typeof args.text === "string" ? args.text : null;
-        if (text === null) throw new Error("text is required.");
+        if (text === null) throw new ToolArgumentError("text is required.");
         if (needsWebEgressApproval()) {
           if (redactSecrets(text).redactedCount > 0) {
             throw new Error("Refused to type a detected secret or credential onto a device.");
@@ -6115,7 +6299,7 @@ async function executeAgentToolInner(
         if (!memoryOn() || !store) throw new Error("Memory is turned off.");
         const action = str("action");
         const category = args.category === undefined ? undefined : args.category;
-        if (category !== undefined && !isMemoryCategory(category)) throw new Error('category must be "preferences" or "notes".');
+        if (category !== undefined && !isMemoryCategory(category)) throw new ToolArgumentError('category must be "preferences" or "notes".');
         /** Finds the one entry an id or match text names. */
         const target = (): MemoryEntry => {
           const entries = store.list().filter((entry) => !category || entry.category === category);
@@ -6126,7 +6310,7 @@ async function executeAgentToolInner(
             return found;
           }
           const match = normalizeMemoryContent(str("match")).toLowerCase();
-          if (!match) throw new Error("match or id is required.");
+          if (!match) throw new ToolArgumentError("match or id is required.");
           const hits = entries.filter((entry) => entry.content.toLowerCase().includes(match));
           if (hits.length === 1) return hits[0]!;
           if (!hits.length) throw new Error("No memory contains that text.");
@@ -6145,7 +6329,7 @@ async function executeAgentToolInner(
           // The injection filter runs first, so the user is never asked to approve a refused entry.
           let change: { label: string; detail: string; fullContent: string; commit: () => ToolExecutionOutcome };
           if (action === "add") {
-            if (!category) throw new Error('category is required for add ("preferences" or "notes").');
+            if (!category) throw new ToolArgumentError('category is required for add ("preferences" or "notes").');
             const content = validateMemoryContent(args.content);
             checkRoom(category, content);
             change = {
@@ -6188,7 +6372,7 @@ async function executeAgentToolInner(
               },
             };
           } else {
-            throw new Error('action must be "add", "patch" or "remove".');
+            throw new ToolArgumentError('action must be "add", "patch" or "remove".');
           }
           // Memory reaches every future chat, so the user confirms each change, one at a time,
           // unless the caller says this chat may save at once (the memory chip then offers Undo).
@@ -6214,10 +6398,10 @@ async function executeAgentToolInner(
         const conversationId = str("conversationId").trim();
         const messageId = str("messageId").trim();
         const reading = Boolean(conversationId || messageId);
-        if (reading && (!conversationId || !messageId || !ctx.readPastChat)) throw new Error("conversationId and messageId are both required.");
+        if (reading && (!conversationId || !messageId || !ctx.readPastChat)) throw new ToolArgumentError("conversationId and messageId are both required.");
         const query = str("query").trim().slice(0, 200);
         if (!reading && !query) {
-          if (!ctx.listRecentChatsHere) throw new Error("query is required.");
+          if (!ctx.listRecentChatsHere) throw new ToolArgumentError("query is required.");
           // Recent chats in this folder. A chat with untrusted content still asks first, like
           // every other read of other conversations.
           if (ctx.pastChatsRequireApproval?.()) {
@@ -6355,7 +6539,7 @@ async function executeAgentToolInner(
         const query = str("query").trim();
         const rawOffset = num("offset");
         const offset = rawOffset === undefined ? 0 : Math.max(0, Math.floor(rawOffset));
-        if (!name && !query) throw new Error("name or query is required.");
+        if (!name && !query) throw new ToolArgumentError("name or query is required.");
         // Size each chunk by serialized JSON UTF-8 byte length (<= 12 KiB) so even workflows full
         // of multi-byte scripts or JSON-escaped control chars (\u0001 = 6 bytes) stay safely under
         // the 16 KiB tool-result cap and paginate cleanly without truncation.
@@ -6458,7 +6642,7 @@ async function executeAgentToolInner(
       case "ask_user": {
         if (!ctx.caps.clarifyAvailable || !ctx.askUser) throw new Error("ask_user is not available here.");
         const question = str("question").replace(/\s+/g, " ").trim().slice(0, 500);
-        if (!question) throw new Error("question is required.");
+        if (!question) throw new ToolArgumentError("question is required.");
         const options = normalizeClarifyOptions(args.options);
         // Typing a custom answer is allowed unless the model explicitly turns it off.
         const answer = await ctx.askUser({ question, options, allowCustom: args.allowCustom !== false });
@@ -6470,10 +6654,15 @@ async function executeAgentToolInner(
     }
   } catch (error) {
     const msg = error instanceof Error ? error.message : "Tool execution failed.";
-    return {
-      ok: false,
-      summary: msg.slice(0, 80),
-      content: JSON.stringify({ ok: false, error: msg }),
-    };
+    const summary = msg.slice(0, 80);
+    const workspacePathError = error instanceof WorkspaceError
+      && (error.status === 404 || (error.status === 400 && /\b(?:file|path)\b/i.test(msg)));
+    const localPathError = /^(local_read_file|local_list_files)$/.test(call.name) && /^(File|Path) not found:/.test(msg);
+    const browserInputError = call.name === "browser_open" &&
+      /^(Invalid URL|Preview requires loopback HTTP|Expected HTML up to|Supply one of url or html)/.test(msg);
+    if (error instanceof ToolArgumentError || workspacePathError || localPathError || browserInputError) {
+      return invalid(summary, msg);
+    }
+    return failed(summary, msg);
   }
 }

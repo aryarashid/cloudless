@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { closeSync, openSync, readSync, unlinkSync, writeSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type {
   AgentSurface,
   ChatAttachment,
@@ -30,8 +33,90 @@ export interface SequencedEvent {
 
 export type TaskEventListener = (seq: number, event: ChatStreamEvent) => void;
 
-/** Maximum buffered events kept per live run before consecutive text deltas are coalesced. */
-const MAX_EVENT_LOG = 1_500;
+// Count original sequence pieces as well as UTF-8 payload bytes. Coalescing is a replay
+// optimization and must never let a long stretch of identical event types bypass either cap.
+const MAX_BUFFER_EVENTS = 16_384;
+const MAX_BUFFER_BYTES = 2 * 1024 * 1024;
+
+function isTextEvent(event: ChatStreamEvent): event is Extract<ChatStreamEvent, { delta: string }> {
+  return event.type === "content_delta" || event.type === "reasoning_delta";
+}
+
+function canDrop(event: ChatStreamEvent): boolean {
+  return isTextEvent(event) || event.type === "tool_progress" || event.type === "image_status";
+}
+
+/** Older state transitions remain replayable without keeping their payloads or an index in RAM. */
+class ControlArchive {
+  private readonly path = join(tmpdir(), `cloudless-replay-${randomBytes(16).toString("hex")}`);
+  private readonly fd = openSync(this.path, "wx+", 0o600);
+  private end = 0;
+  lastSeq = 0;
+  count = 0;
+
+  constructor() {
+    // An anonymous file on POSIX also disappears if the server exits unexpectedly.
+    if (process.platform !== "win32") {
+      try {
+        unlinkSync(this.path);
+      } catch (error) {
+        closeSync(this.fd);
+        throw error;
+      }
+    }
+  }
+
+  append(seq: number, event: ChatStreamEvent): void {
+    const payload = Buffer.from(JSON.stringify(event));
+    const header = Buffer.allocUnsafe(12);
+    header.writeDoubleLE(seq);
+    header.writeUInt32LE(payload.length, 8);
+    let position = this.end;
+    for (const buffer of [header, payload]) {
+      let offset = 0;
+      while (offset < buffer.length) {
+        const n = writeSync(this.fd, buffer, offset, buffer.length - offset, position);
+        if (!n) throw new Error("Could not write task replay record.");
+        offset += n;
+        position += n;
+      }
+    }
+    // A failed write leaves the previous records intact. The next append starts at this.end.
+    this.end = position;
+    this.lastSeq = seq;
+    this.count++;
+  }
+
+  *entriesAfter(afterSeq: number): Generator<SequencedEvent> {
+    if (afterSeq >= this.lastSeq) return;
+    const read = (buffer: Buffer, position: number) => {
+      let offset = 0;
+      while (offset < buffer.length) {
+        const n = readSync(this.fd, buffer, offset, buffer.length - offset, position + offset);
+        if (!n) throw new Error("Incomplete task replay record.");
+        offset += n;
+      }
+    };
+    const header = Buffer.allocUnsafe(12);
+    for (let position = 0; position < this.end;) {
+      read(header, position);
+      const seq = header.readDoubleLE();
+      const length = header.readUInt32LE(8);
+      position += header.length;
+      if (seq > afterSeq) {
+        const payload = Buffer.allocUnsafe(length);
+        read(payload, position);
+        yield { seq, event: JSON.parse(payload.toString("utf8")) as ChatStreamEvent };
+      }
+      position += length;
+    }
+  }
+
+  close(): void {
+    closeSync(this.fd);
+    if (process.platform === "win32") unlinkSync(this.path);
+  }
+}
 
 /**
  * Server-owned live execution state for one conversation turn.
@@ -64,7 +149,12 @@ export class ActiveTask {
   private waitInterrupt: (() => void) | null = null;
   private finished = false;
   private seq = 0;
-  private readonly log: SequencedEvent[] = [];
+  private readonly log: Array<{ seq: number; event: ChatStreamEvent; bytes: number } | undefined> = [];
+  private head = 0;
+  private bufferedEvents = 0;
+  private bufferedBytes = 0;
+  private droppedEvents = 0;
+  private archive?: ControlArchive;
   private readonly subscribers = new Set<TaskEventListener>();
   private readonly pendingSteers: SteerTicket[] = [];
   private readonly pendingApprovals = new Map<string, ToolApprovalRequest>();
@@ -111,6 +201,8 @@ export class ActiveTask {
     }
     this.roundController = controller;
     this.phase = "model";
+    // Another steer may have arrived while the previous batch was being applied.
+    if (this.pendingSteers.length) controller.abort("steer");
     return {
       controller,
       release: () => {
@@ -132,8 +224,10 @@ export class ActiveTask {
 
   /** Appends an event to the task's replay log and fans it out to every attached SSE subscriber. */
   emit(event: ChatStreamEvent): number {
-    this.seq += 1;
-    const seq = this.seq;
+    if (this.finished) return this.seq;
+    const seq = this.seq + 1;
+    this.bufferEvent(seq, event);
+    this.seq = seq;
 
     // Track structural state so live snapshots stay exact.
     if (event.type === "run_started") {
@@ -149,31 +243,6 @@ export class ActiveTask {
       if (this.pendingClarify?.id === event.requestId) this.pendingClarify = null;
     }
 
-    // Coalesce adjacent text/reasoning deltas in the replay buffer while preserving per-seq boundaries
-    // so reconnecting subscribers with nonzero `afterSeq` only receive unseen suffixes.
-    const previous = this.log.at(-1);
-    if (
-      previous &&
-      ((previous.event.type === "content_delta" && event.type === "content_delta") ||
-        (previous.event.type === "reasoning_delta" && event.type === "reasoning_delta"))
-    ) {
-      const pieces = previous.pieces ?? [{ seq: previous.seq, delta: previous.event.delta }];
-      pieces.push({ seq, delta: event.delta });
-      previous.pieces = pieces;
-      previous.seq = seq;
-      previous.event = { ...previous.event, delta: previous.event.delta + event.delta } as ChatStreamEvent;
-    } else {
-      this.log.push({ seq, event });
-      if (this.log.length > MAX_EVENT_LOG) {
-        // Drop oldest pure delta entries first, keeping structural events intact.
-        const deltaIndex = this.log.findIndex(
-          (entry) => entry.event.type === "content_delta" || entry.event.type === "reasoning_delta" || entry.event.type === "tool_progress",
-        );
-        if (deltaIndex !== -1) this.log.splice(deltaIndex, 1);
-        else this.log.shift();
-      }
-    }
-
     for (const listener of [...this.subscribers]) {
       try {
         listener(seq, event);
@@ -184,37 +253,95 @@ export class ActiveTask {
     return seq;
   }
 
-  /**
-   * Attaches a listener to this task, replaying all buffered events with `seq > afterSeq`
-   * synchronously before subscribing to live events.
-   */
-  subscribe(afterSeq: number, listener: TaskEventListener): () => void {
-    for (const entry of this.log) {
-      if (entry.seq <= afterSeq) continue;
-      let toEmit = entry.event;
-      if (
-        afterSeq > 0 &&
-        entry.pieces &&
-        (entry.event.type === "content_delta" || entry.event.type === "reasoning_delta")
-      ) {
-        const unseen = entry.pieces
-          .filter((piece) => piece.seq > afterSeq)
-          .map((piece) => piece.delta)
-          .join("");
-        if (!unseen) continue;
-        toEmit = { ...entry.event, delta: unseen } as ChatStreamEvent;
+  /** Payload bytes exclude object overhead, which the independent event cap bounds. */
+  getBufferStats() {
+    return {
+      bufferedEvents: this.bufferedEvents,
+      bufferedBytes: this.bufferedBytes,
+      maxEvents: MAX_BUFFER_EVENTS,
+      maxBytes: MAX_BUFFER_BYTES,
+      archivedEvents: this.archive?.count ?? 0,
+      droppedEvents: this.droppedEvents,
+    };
+  }
+
+  private evict(seq: number, event: ChatStreamEvent): void {
+    if (canDrop(event)) {
+      this.droppedEvents++;
+    } else {
+      this.archive ??= new ControlArchive();
+      this.archive.append(seq, event);
+    }
+  }
+
+  private bufferEvent(seq: number, event: ChatStreamEvent): void {
+    const bytes = Buffer.byteLength(isTextEvent(event) ? event.delta : JSON.stringify(event));
+    if (bytes > MAX_BUFFER_BYTES && canDrop(event)) {
+      this.droppedEvents++;
+      return;
+    }
+    while (
+      this.bufferedEvents > 0 &&
+      (this.bufferedEvents >= MAX_BUFFER_EVENTS || this.bufferedBytes + bytes > MAX_BUFFER_BYTES)
+    ) {
+      const oldest = this.log[this.head]!;
+      this.evict(oldest.seq, oldest.event);
+      this.log[this.head] = undefined;
+      this.head = (this.head + 1) % MAX_BUFFER_EVENTS;
+      this.bufferedBytes -= oldest.bytes;
+      this.bufferedEvents--;
+    }
+    if (bytes > MAX_BUFFER_BYTES) {
+      this.evict(seq, event);
+      return;
+    }
+    this.log[(this.head + this.bufferedEvents) % MAX_BUFFER_EVENTS] = { seq, event, bytes };
+    this.bufferedEvents++;
+    this.bufferedBytes += bytes;
+  }
+
+  private *replayAfter(afterSeq: number): Generator<SequencedEvent> {
+    if (afterSeq >= this.seq) return;
+    if (this.archive) yield* this.archive.entriesAfter(afterSeq);
+
+    let pieces: string[] = [];
+    let deltaType: "content_delta" | "reasoning_delta" | undefined;
+    let lastSeq = 0;
+    for (let i = 0; i < this.bufferedEvents; i++) {
+      const { seq, event } = this.log[(this.head + i) % MAX_BUFFER_EVENTS]!;
+      if (seq <= afterSeq) continue;
+      if (deltaType && (event.type !== deltaType || seq !== lastSeq + 1)) {
+        yield { seq: lastSeq, event: { type: deltaType, delta: pieces.join("") } };
+        pieces = [];
+        deltaType = undefined;
       }
+      if (isTextEvent(event)) {
+        pieces.push(event.delta);
+        deltaType = event.type;
+        lastSeq = seq;
+      } else {
+        yield { seq, event };
+      }
+    }
+    if (deltaType) yield { seq: lastSeq, event: { type: deltaType, delta: pieces.join("") } };
+  }
+
+  /** Replays retained events after the cursor synchronously, then delivers live events. */
+  subscribe(afterSeq: number, listener: TaskEventListener): () => void {
+    for (const { seq, event } of this.replayAfter(afterSeq)) {
       try {
-        listener(entry.seq, toEmit);
+        listener(seq, event);
       } catch {
         return () => {};
       }
+      if (this.finished) return () => {};
     }
     if (this.finished) return () => {};
-    this.subscribers.add(listener);
-    return () => {
-      this.subscribers.delete(listener);
+    const live: TaskEventListener = (seq, event) => {
+      if (seq > afterSeq) listener(seq, event);
     };
+    this.subscribers.add(live);
+    return () => { this.subscribers.delete(live); };
   }
 
   /**
@@ -301,11 +428,17 @@ export class ActiveTask {
   markFinished(): void {
     if (this.finished) return;
     this.finished = true;
+    this.roundController?.abort("finished");
     this.roundController = null;
     this.waitInterrupt = null;
     this.pendingApprovals.clear();
     this.pendingClarify = null;
     this.subscribers.clear();
+    this.archive?.close();
+    this.archive = undefined;
+    this.log.length = 0;
+    this.bufferedEvents = 0;
+    this.bufferedBytes = 0;
     this.resolveDone();
   }
 
@@ -324,10 +457,11 @@ export class ActiveTask {
   }
 
   private toPendingSteer(ticket: SteerTicket): PendingSteer {
+    const attachments = ticket.attachments?.map(({ dataUrl: _dataUrl, seenText: _seenText, ...file }) => file);
     return {
       id: ticket.id,
       content: ticket.content,
-      ...(ticket.attachments ? { attachments: ticket.attachments } : {}),
+      ...(attachments?.length ? { attachments } : {}),
       createdAt: ticket.createdAt,
       status: "pending",
     };

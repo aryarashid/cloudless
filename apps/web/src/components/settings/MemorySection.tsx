@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 
 import { Button } from "~/components/ui/button";
 import { IconButton } from "~/components/ui/icon-button";
+import { Segmented } from "~/components/ui/segmented";
 import { Spinner } from "~/components/ui/spinner";
 import { Switch } from "~/components/ui/switch";
 import { ApiError, api, isAbortError } from "~/lib/api";
@@ -115,6 +116,9 @@ type Editing =
   | { kind: "entry"; id: string; baseUpdatedAt: number; baseContent: string; conflict: boolean }
   | null;
 
+/** Which entries a list shows: all of them, or only the ones Cloudless noted on its own. */
+type MemoryFilter = "all" | "learned";
+
 function MemoryList({
   category,
   title,
@@ -135,11 +139,23 @@ function MemoryList({
   const [editing, setEditing] = useState<Editing>(null);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState<MemoryFilter>("all");
+  // The filter is offered only while there is something learned to review. Once the last learned
+  // entry is removed the list shows everything again, so the view is never left empty.
+  const learnedCount = entries.reduce((count, entry) => count + (entry.source === "learned" ? 1 : 0), 0);
+  const showing: MemoryFilter = learnedCount > 0 ? filter : "all";
   const edited = editing?.kind === "entry" ? entries.find((entry) => entry.id === editing.id) : undefined;
   const hasConflict = Boolean(
     editing?.kind === "entry" && (editing.conflict || !edited || edited.updatedAt !== editing.baseUpdatedAt),
   );
   const meter = memoryMeter(snapshot, category, editing ? draft : "", edited);
+  // Only what is shown is narrowed. The count above and the entry being reworded use the whole list.
+  const shown =
+    showing === "all"
+      ? entries
+      : entries.filter(
+          (entry) => entry.source === "learned" || (editing?.kind === "entry" && editing.id === entry.id),
+        );
 
   const close = () => {
     setEditing(null);
@@ -232,8 +248,21 @@ function MemoryList({
           {meter.used.toLocaleString("en-US")} / {meter.limit.toLocaleString("en-US")}
         </p>
       </div>
+      {learnedCount > 0 && (
+        <Segmented
+          className="mb-2"
+          label={`Show in ${title}`}
+          onChange={setFilter}
+          options={[
+            { value: "all", label: "All", badge: <span className="text-secondary-label tabular-nums">{entries.length}</span> },
+            { value: "learned", label: "Learned", badge: <span className="text-secondary-label tabular-nums">{learnedCount}</span> },
+          ]}
+          size="xs"
+          value={showing}
+        />
+      )}
       <Card className="divide-y">
-        {entries.map((entry) =>
+        {shown.map((entry) =>
           editing?.kind === "entry" && editing.id === entry.id ? (
             <div key={entry.id}>
               {hasConflict && (
@@ -360,6 +389,8 @@ function MemoryList({
             className="flex h-9 w-full items-center gap-2 px-3.5 text-left text-muted-foreground text-sm outline-none transition-colors duration-150 hover:bg-muted/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-60"
             disabled={busy || meter.used >= meter.limit}
             onClick={() => {
+              // What is added by hand is not a learned entry, so it would not appear under Learned.
+              setFilter("all");
               setEditing({ kind: "new" });
               setDraft("");
             }}

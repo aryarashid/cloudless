@@ -15,6 +15,21 @@ import {
 /** A sensible height until the page reports its own, so the first paint is close to the last. */
 const STARTING_HEIGHT = 280;
 
+/** The longest error text quoted back in a request to fix it. */
+const QUOTED_ERROR_MAX = 400;
+
+/** The label on the button that asks for a preview's script error to be fixed. */
+export const ASK_TO_FIX_LABEL = "Ask Cloudless to fix this";
+
+/** What is sent, as the person's own message, when they ask for a preview's script error to be fixed. */
+export function fixPreviewPrompt(error: string, title?: string | null): string {
+  const flat = error.replace(/\s+/g, " ").trim();
+  const quoted = flat.length > QUOTED_ERROR_MAX ? `${flat.slice(0, QUOTED_ERROR_MAX).trimEnd()}...` : flat;
+  const name = title?.replace(/\s+/g, " ").trim();
+  const subject = name ? `The preview "${name}"` : "The preview";
+  return `${subject} stopped with this error:\n\n${quoted}\n\nPlease fix it and share the full corrected version.`;
+}
+
 /**
  * Runs HTML, CSS, JavaScript or SVG the assistant wrote, live and locked away.
  *
@@ -29,6 +44,8 @@ export function VisualFrame({
   title,
   fit = "content",
   className,
+  onAskToFix,
+  askTitle,
 }: {
   code: string;
   kind: FrameOptions["kind"];
@@ -36,6 +53,13 @@ export function VisualFrame({
   /** `content` sizes the frame to its page. `fill` takes the height of its container. */
   fit?: "content" | "fill";
   className?: string;
+  /** Sends a request to fix the page's script error. The button is offered only when this is given. */
+  onAskToFix?: (prompt: string) => void;
+  /**
+   * The name the request calls this preview by. Pass null when `title` is only a stand-in label,
+   * so the request does not quote it. Left out, `title` is used.
+   */
+  askTitle?: string | null;
 }) {
   const theme = useFrameTheme();
   const frame = useRef<HTMLIFrameElement>(null);
@@ -45,6 +69,9 @@ export function VisualFrame({
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
   const [frameError, setFrameError] = useState<string | null>(null);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
+  // One request per page. A page that fails on every tick reports the same error straight after
+  // the click, and the strip may come back, but the button does not.
+  const [asked, setAsked] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   // Built once per piece of code. A theme change is sent to the running page, not rebuilt into a
@@ -62,6 +89,7 @@ export function VisualFrame({
     setFrameSrc(null);
     setFrameError(null);
     setRuntimeError(null);
+    setAsked(false);
     void fetch(resolveApiUrl("/api/visual-frame"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -168,6 +196,20 @@ export function VisualFrame({
           <p className="min-w-0 flex-1 truncate text-destructive-foreground" title={runtimeError}>
             Preview script error: {runtimeError}
           </p>
+          {onAskToFix && !asked && (
+            <button
+              className="shrink-0 rounded px-1.5 py-0.5 font-medium text-foreground outline-none transition-colors duration-150 hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => {
+                // Put away first, so a second click cannot ask twice.
+                setRuntimeError(null);
+                setAsked(true);
+                onAskToFix(fixPreviewPrompt(runtimeError, askTitle === undefined ? title : askTitle));
+              }}
+              type="button"
+            >
+              {ASK_TO_FIX_LABEL}
+            </button>
+          )}
           <button
             className="shrink-0 rounded px-1.5 py-0.5 font-medium text-muted-foreground hover:bg-foreground/8 hover:text-foreground"
             onClick={() => setRuntimeError(null)}

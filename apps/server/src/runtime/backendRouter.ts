@@ -132,14 +132,25 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
 
   /* ------------------------------ selection ------------------------------ */
 
-  /** Finds MLX once; later calls reuse the result. */
-  private ensureDetected(): Promise<void> {
+  /** Shares a successful detection, including a confirmed absence of MLX. */
+  private ensureDetected(signal?: AbortSignal): Promise<void> {
     if (!this.hardware.isAppleSilicon) return Promise.resolve();
     this.detectPromise ??= this.mlx
       .detectMlx()
       .then(() => this.emitAcceleration())
-      .catch(() => undefined);
-    return this.detectPromise;
+      .catch(() => { this.detectPromise = null; });
+    if (!signal) return this.detectPromise;
+    if (signal.aborted) return Promise.resolve();
+    // Detection is shared. A stopped turn can detach while the next turn reuses the probe.
+    const detection = this.detectPromise;
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      signal.addEventListener("abort", done, { once: true });
+      void detection.then(done);
+    });
   }
 
   /** True when this model should run on Apple MLX right now. */
@@ -215,11 +226,14 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     mmprojPath?: string | null,
   ): Promise<void> {
     const epoch = this.stopEpoch;
-    await this.ensureDetected();
+    signal?.throwIfAborted();
+    await this.ensureDetected(signal);
+    signal?.throwIfAborted();
     if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
     if (!mmprojPath && this.shouldUseMlx(modelId)) {
       try {
         await this.releaseLlama();
+        signal?.throwIfAborted();
         if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
         if (signal) await this.mlx.ensureModelLoaded(modelId, contextLength, signal);
         else await this.mlx.ensureModelLoaded(modelId, contextLength);
@@ -235,6 +249,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     }
     if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
     await this.releaseMlx();
+    signal?.throwIfAborted();
     if (epoch !== this.stopEpoch) throw new Error("Inference router was stopped.");
     if (mmprojPath) await this.llama.ensureModelLoaded(modelId, modelPath, contextLength, signal, mmprojPath);
     else if (signal) await this.llama.ensureModelLoaded(modelId, modelPath, contextLength, signal);
@@ -251,7 +266,7 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     const needsVision = Boolean(options.mmprojPath) || messagesHaveImages(options.messages);
     const selectedEngine = () => !needsVision && this.shouldUseMlx(options.modelId) ? "mlx" : "llama";
     if (options.signal?.aborted) return abortedResult(selectedEngine());
-    await this.ensureDetected();
+    await this.ensureDetected(options.signal);
     if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult(selectedEngine());
 
     // Fire loading/ready once, even when a failed MLX load hands over to llama.cpp.
@@ -282,15 +297,21 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
           streamed = true;
           onChunk(chunk);
         });
-        this.lastEngine = "mlx";
-        this.emitAcceleration();
+        if (!result.aborted && epoch === this.stopEpoch) {
+          this.lastEngine = "mlx";
+          this.emitAcceleration();
+        }
         return result;
       } catch (error) {
         // A reply already under way can't be replayed through another engine, and a watchdog stall
         // already restarted MLX so surface its recovery message instead of failing over.
-        if (streamed || error instanceof InferenceStallError) throw error;
         if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult("mlx");
-        this.noteMlxFailure(options.modelId, error);
+        if (streamed || error instanceof InferenceStallError) throw error;
+        // A request on a loaded worker can fail transiently. Only a load failure
+        // disqualifies the model for the session.
+        if ((loadingSent && !readySent) || error instanceof MlxOfflineError) {
+          this.noteMlxFailure(options.modelId, error);
+        }
         await this.mlx.stop().catch(() => undefined);
         if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult("mlx");
       }
@@ -299,8 +320,10 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     await this.releaseMlx();
     if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult("llama");
     const result = await this.llama.streamChatCompletion(routed, onChunk);
-    this.lastEngine = "llama";
-    this.emitAcceleration();
+    if (!result.aborted && epoch === this.stopEpoch) {
+      this.lastEngine = "llama";
+      this.emitAcceleration();
+    }
     return result;
   }
 

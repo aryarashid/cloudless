@@ -39,6 +39,16 @@ export function downloadVisual(code: string, kind: "viz" | "html" | "svg", title
   }
 }
 
+/** The label on the button that asks for a cut-off preview to be finished. */
+export const FINISH_LABEL = "Finish this";
+
+/** What is sent, as the person's own message, when they ask for a cut-off preview to be finished. */
+export function finishPreviewPrompt(title?: string | null): string {
+  const name = title?.replace(/\s+/g, " ").trim();
+  const subject = name ? `The preview "${name}"` : "The preview";
+  return `${subject} was cut off before it finished. Please write it again from the start as one complete version, and keep it short enough to finish.`;
+}
+
 /**
  * A chart, diagram or small interactive piece the assistant drew, shown live in the conversation.
  * The frame around it switches between the picture and its source, saves it, opens it larger, and
@@ -50,6 +60,7 @@ export const InlineVisual = memo(function InlineVisual({
   title: givenTitle,
   pending = false,
   incomplete = false,
+  onAskToFix,
 }: {
   code: string;
   language: string;
@@ -58,14 +69,20 @@ export const InlineVisual = memo(function InlineVisual({
   pending?: boolean;
   /** The reply ended before this code block closed, so parts of it may be cut off. */
   incomplete?: boolean;
+  /** Sends a request to fix or finish this visual. Must keep its identity between renders. */
+  onAskToFix?: (prompt: string) => void;
 }) {
+  const [finishAsked, setFinishAsked] = useState(false);
   const [mode, setMode] = useState<Mode>("visual");
   const [expanded, setExpanded] = useState(false);
   const openInWorkbench = useOpenInWorkbench();
 
   const blockType = blockKind(language, code);
   const kind = blockType === "code" ? "viz" : blockType;
-  const title = givenTitle?.trim() || visualTitle(code) || "Interactive visual";
+  // The name it was given or gives itself. Without one the header shows a stand-in label, which a
+  // request to fix or finish it does not quote.
+  const ownTitle = givenTitle?.trim() || visualTitle(code) || null;
+  const title = ownTitle || "Interactive visual";
   const HeaderIcon = kind === "html" ? CodeXmlIcon : ChartNoAxesColumnIcon;
 
   if (pending) {
@@ -112,13 +129,31 @@ export const InlineVisual = memo(function InlineVisual({
       </figcaption>
 
       {incomplete && (
-        <div className="border-t border-warning/25 bg-warning/8 px-3 py-1.5 text-warning-foreground text-xs" role="status">
-          This preview was cut off before it finished. Ask to continue or switch to Code to inspect it.
+        <div
+          className="flex items-center justify-between gap-2 border-t border-warning/25 bg-warning/8 px-3 py-1.5 text-warning-foreground text-xs"
+          role="status"
+        >
+          <p className="min-w-0 flex-1">
+            This preview was cut off before it finished. Ask to continue or switch to Code to inspect it.
+          </p>
+          {onAskToFix && !finishAsked && (
+            <button
+              className="shrink-0 rounded px-1.5 py-0.5 font-medium text-foreground outline-none transition-colors duration-150 hover:bg-foreground/8 focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => {
+                // Asked once. The notice stays, since the preview is still cut off.
+                setFinishAsked(true);
+                onAskToFix(finishPreviewPrompt(ownTitle));
+              }}
+              type="button"
+            >
+              {FINISH_LABEL}
+            </button>
+          )}
         </div>
       )}
 
       {mode === "visual" ? (
-        <VisualFrame code={code} kind={kind} title={title} />
+        <VisualFrame askTitle={ownTitle} code={code} kind={kind} onAskToFix={onAskToFix} title={title} />
       ) : (
         <div className="relative bg-code-surface">
           <CopyButton className="absolute end-2 top-2 z-[2] bg-code-surface" text={code} />
@@ -150,7 +185,7 @@ export const InlineVisual = memo(function InlineVisual({
           </div>
           <div className="min-h-0 flex-1 bg-card">
             {/* Mounted only while open, so a closed lightbox costs nothing. */}
-            {expanded && <VisualFrame code={code} fit="fill" kind={kind} title={title} />}
+            {expanded && <VisualFrame askTitle={ownTitle} code={code} fit="fill" kind={kind} onAskToFix={onAskToFix} title={title} />}
           </div>
         </DialogPopup>
       </Dialog>
