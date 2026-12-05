@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { toolNamesForSurface } from "../runtime/surfaces.js";
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const siteDir = path.join(repoRoot, "apps/site");
 const readSite = (file: string) => readFileSync(path.join(siteDir, file), "utf8");
@@ -109,6 +111,37 @@ describe("public site metadata", () => {
     expect(jsonLd.name).toBe(meta(html, "og:site_name"));
     expect(jsonLd.operatingSystem).toEqual(expect.arrayContaining(["macOS", "Windows", "Linux", "Android"]));
     expect(jsonLd.downloadUrl).toMatch(/^https:\/\/github\.com\/aryarashid\/cloudless\/releases\b/);
+    expect(jsonLd.screenshot).toBe(meta(html, "og:image"));
+    expect(jsonLd.releaseNotes).toBe("https://github.com/aryarashid/cloudless/releases/latest");
+    expect(jsonLd.sameAs).toBe("https://github.com/aryarashid/cloudless");
+    expect(typeof jsonLd.softwareRequirements).toBe("string");
+    expect(jsonLd.softwareRequirements).toContain("macOS 13.3");
+    expect(jsonLd.softwareRequirements).toContain("Android 10");
+
+    const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+    const releaseVersion = readme.match(/releases\/download\/v([\d.]+)\/Cloudless-/)?.[1];
+    expect(releaseVersion).toBeTruthy();
+    expect(jsonLd.softwareVersion).toBe(releaseVersion);
+  });
+
+  it("matches the plain chat tool count to surfaces.ts", () => {
+    const plainChatTools = toolNamesForSurface(
+      {
+        imageAvailable: true,
+        webAccessEnabled: true,
+        workspacePath: null,
+        memoryAvailable: true,
+        pastChatsAvailable: true,
+        clarifyAvailable: true,
+        workflowsAvailable: true,
+        connectionNames: ["demo"],
+        planAvailable: true,
+        subagentsAvailable: true,
+      },
+      { surface: "chat", groups: [] },
+    );
+    const words = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    expect(html).toContain(`Up to ${words[plainChatTools.size]} tools,`);
   });
 
   it("only links to site files that exist", () => {

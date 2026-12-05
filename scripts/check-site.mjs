@@ -98,6 +98,43 @@ const releaseTags = new Set([...readme.matchAll(/releases\/download\/(v[\d.]+)\/
 }));
 if (releaseTags.size > 1) problems.push(`README.md: download links mix releases ${[...releaseTags].join(", ")}`);
 
+// JSON-LD SoftwareApplication metadata must stay valid and match README's release version and share card.
+const jsonLdRaw = index.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1];
+if (!jsonLdRaw) {
+  problems.push("index.html: missing JSON-LD structured data");
+} else {
+  let jsonLd = null;
+  try {
+    jsonLd = JSON.parse(jsonLdRaw);
+  } catch (error) {
+    problems.push(`index.html: invalid JSON-LD (${error instanceof Error ? error.message : String(error)})`);
+  }
+  if (jsonLd) {
+    if (jsonLd.screenshot !== cardUrl) problems.push("index.html: JSON-LD screenshot differs from og:image");
+    const readmeTag = [...releaseTags][0];
+    if (readmeTag && `v${jsonLd.softwareVersion}` !== readmeTag) {
+      problems.push(`index.html: JSON-LD softwareVersion is ${jsonLd.softwareVersion}, expected ${readmeTag.slice(1)}`);
+    }
+    if (typeof jsonLd.softwareRequirements !== "string" || !jsonLd.softwareRequirements.trim()) {
+      problems.push("index.html: JSON-LD missing softwareRequirements");
+    }
+  }
+}
+
+// Keep user-facing docs and site copy free of em dashes.
+for (const [file, text] of [["README.md", readme], ["apps/site/index.html", index], ["apps/site/404.html", read("apps/site/404.html")]]) {
+  if (text.includes("—")) problems.push(`${file}: contains an em dash`);
+}
+
+// Web search & page reader and Local API live under Settings > This computer > Advanced.
+const indexText = index.replace(/<[^>]+>/g, "").replace(/&gt;/g, ">");
+if (!readme.includes("Settings > This computer > Advanced")) {
+  problems.push("README.md: missing Settings > This computer > Advanced path for Advanced settings");
+}
+if (!indexText.includes("Settings > This computer > Advanced")) {
+  problems.push("apps/site/index.html: missing Settings > This computer > Advanced path for Advanced settings");
+}
+
 // The oldest macOS and Android versions the builds accept must match what the README and the site tell people.
 const macMinimum = read("apps/desktop/electron-builder.yml").match(/minimumSystemVersion:\s*"?([\d.]+)"?/)?.[1];
 const androidMinSdk = Number(read("apps/android/app/build.gradle.kts").match(/minSdk\s*=\s*(\d+)/)?.[1]);
