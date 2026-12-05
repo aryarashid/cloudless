@@ -421,6 +421,12 @@ export class ActiveTask {
     return this.pendingSteers.splice(0, this.pendingSteers.length);
   }
 
+  /** Restores unprocessed steers to the front of the pending queue if applying an earlier steer failed. */
+  requeueSteersFront(tickets: readonly SteerTicket[]): void {
+    if (tickets.length === 0 || this.finished) return;
+    this.pendingSteers.unshift(...tickets);
+  }
+
   /** Hard-stops the turn (Stop button, chat delete, shutdown, or non-detached disconnect). */
   stop(reason: string = "user"): void {
     if (reason === "user" || reason === "shutdown" || reason === "delete") {

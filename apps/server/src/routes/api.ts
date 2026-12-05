@@ -855,14 +855,19 @@ function extractLastClosedHtmlFence(markdown: string): string | null {
   return lastHtml;
 }
 
-/** Removes any duplicated tail/prefix overlap when stitching a continuation round onto truncated text. */
+/** Removes any distinctive duplicated tail/prefix overlap when stitching a continuation round onto truncated text. */
 function stripContinuationOverlap(existing: string, continuation: string): string {
   if (!existing || !continuation) return continuation;
   const maxCheck = Math.min(200, existing.length, continuation.length);
   for (let len = maxCheck; len >= 4; len--) {
-    if (existing.endsWith(continuation.slice(0, len))) {
-      return continuation.slice(len);
-    }
+    const candidate = continuation.slice(0, len);
+    if (!existing.endsWith(candidate)) continue;
+    // Never delete ambiguous repeated structural tokens such as closing braces (`  }\n`) or bare tags (`</div>`).
+    if (/^[\s{}()[\];,.:<>/"'`]+$/.test(candidate)) continue;
+    const trimmed = candidate.trim();
+    if (/^<\/?[a-z][\w-]*>$/i.test(trimmed)) continue;
+    if (len < 12 && !/[A-Za-z0-9]{3,}/.test(candidate)) continue;
+    return continuation.slice(len);
   }
   return continuation;
 }
@@ -2755,20 +2760,32 @@ export function createApiServer({
         const tickets = task.drainPendingSteers();
         if (tickets.length === 0) return false;
         const steerImageData = new Map<string, string>();
-        for (const ticket of tickets) {
-          if (closing || signal.aborted || !db.getConversation(id)) return false;
+        let index = 0;
+        let currentSaved = false;
+        try {
+        for (; index < tickets.length; index++) {
+          const ticket = tickets[index]!;
+          currentSaved = false;
+          if (closing || signal.aborted || !db.getConversation(id)) {
+            task.requeueSteersFront(tickets.slice(index));
+            return false;
+          }
           let storedAttachments = ticket.attachments;
           if (storedAttachments?.length) {
             storedAttachments = await persistImageAttachments(storedAttachments, steerImageData);
             if (storedAttachments?.length) {
               uncommittedFiles = [...uncommittedFiles, ...storedAttachments];
             }
-            if (closing || signal.aborted || !db.getConversation(id)) return false;
+            if (closing || signal.aborted || !db.getConversation(id)) {
+              task.requeueSteersFront(tickets.slice(index));
+              return false;
+            }
           }
           let savedSteer = db.addMessage(
             { conversationId: id, content: ticket.content, attachments: storedAttachments, role: "user", modelId },
             ticket.clientMessageId ? { clientMessageId: ticket.clientMessageId } : {},
           );
+          currentSaved = true;
           if (storedAttachments?.length) {
             const committedSet = new Set(storedAttachments);
             uncommittedFiles = uncommittedFiles.filter((file) => !committedSet.has(file));
@@ -2879,6 +2896,12 @@ export function createApiServer({
             ...rawLoopMessages,
             { role: "user", content: promptContent(hydrated, sendSteerPictures, sendSteerPictures ? undefined : contextLength) },
           ];
+        }
+        } catch (err) {
+          // Restore any unprocessed steers in this batch so the turn finalizer preserves them as held follow-ups.
+          const unprocessed = tickets.slice(currentSaved ? index + 1 : index);
+          if (unprocessed.length > 0) task.requeueSteersFront(unprocessed);
+          throw err;
         }
         loopGuard.resetOnSteer();
         forceFinalRound = false;
@@ -3643,6 +3666,11 @@ export function createApiServer({
         } catch (err) {
           if (attachments?.length) await deleteAttachmentFiles([{ attachments }]);
           throw err;
+        }
+        if (attachments?.length) {
+          const keptUrls = new Set((queuedItem.attachments ?? []).map((f) => f.imageUrl).filter((u): u is string => Boolean(u)));
+          const unused = attachments.filter((f) => f.imageUrl && !keptUrls.has(f.imageUrl));
+          if (unused.length) await deleteAttachmentFiles([{ attachments: unused }]);
         }
         const queue = sanitizeQueuedList(db.listQueuedMessages(id));
         existing.emit({ type: "queue_updated", queued: queue });
@@ -4506,6 +4534,11 @@ export function createApiServer({
           } catch (err) {
             if (attachments?.length) await deleteAttachmentFiles([{ attachments }]);
             throw err;
+          }
+          if (attachments?.length) {
+            const keptUrls = new Set((item.attachments ?? []).map((f) => f.imageUrl).filter((u): u is string => Boolean(u)));
+            const unused = attachments.filter((f) => f.imageUrl && !keptUrls.has(f.imageUrl));
+            if (unused.length) await deleteAttachmentFiles([{ attachments: unused }]);
           }
           // If the preceding turn already finished before this queue request arrived, start it
           // immediately (as long as nothing is held ahead of it and the crash guard is not tripped)
