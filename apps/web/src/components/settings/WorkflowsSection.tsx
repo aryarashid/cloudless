@@ -27,6 +27,26 @@ function focusAfterDelete(workflows: SavedWorkflow[], workflowId: string): strin
   return neighbour && index !== -1 ? rowKey(neighbour.id) : NEW_BUTTON;
 }
 
+/**
+ * True when focus is still on the deleted workflow (or has fallen to the page or dialog),
+ * false when the person explicitly moved focus to another control while the delete ran.
+ */
+function needsDeleteFocusRecovery(origin: Element | null, workflowId: string): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return true;
+  if (active === origin) return true;
+  if (
+    active.getAttribute("role") === "dialog" ||
+    active.getAttribute("data-slot") === "dialog-popup" ||
+    active.hasAttribute("data-base-ui-focus-guard")
+  ) {
+    return true;
+  }
+  if (document.getElementById(`workflow-${workflowId}`)?.contains(active)) return true;
+  if (active instanceof HTMLElement && active.dataset.workflowFocus === rowKey(workflowId)) return true;
+  return false;
+}
+
 /** The form for a new workflow or one being changed, with its own Save and Cancel. */
 function WorkflowEditor({
   initial,
@@ -161,6 +181,7 @@ export function WorkflowsSection({
   };
 
   const remove = async (workflow: SavedWorkflow) => {
+    const origin = document.activeElement;
     setRemoving(workflow.id);
     // The Delete button disables itself while it works, so focus has to be put back either way.
     let focusKey = rowKey(workflow.id);
@@ -183,7 +204,9 @@ export function WorkflowsSection({
     } catch (error) {
       showError(errorMessage(error, "That workflow couldn't be deleted. Try again."));
     } finally {
-      refocus.current = focusKey;
+      if (needsDeleteFocusRecovery(origin, workflow.id)) {
+        refocus.current = focusKey;
+      }
       setRemoving(null);
     }
   };

@@ -187,3 +187,33 @@ it("keeps focus on the next row inside the Settings dialog after deleting a work
   await press(button("Delete"));
   expect(document.activeElement).toBe(row("Beta"));
 });
+
+it("keeps focus in the new workflow editor if the user starts one while a delete is still running", async () => {
+  const { api } = await import("~/lib/api");
+  let finishDelete!: () => void;
+  vi.mocked(api.deleteWorkflow).mockImplementationOnce(
+    (id: string) =>
+      new Promise<void>((resolve) => {
+        finishDelete = () => {
+          saved = saved.filter((item) => item.id !== id);
+          resolve();
+        };
+      }),
+  );
+
+  await mount([workflow("a", "Alpha"), workflow("b", "Beta")], true);
+  await press(row("Alpha"));
+  const deleteButton = button("Delete");
+  deleteButton.focus();
+  await act(async () => deleteButton.click());
+
+  await press(button("New workflow"));
+  const input = nameField();
+  input.focus();
+  await typeName("Gamma");
+  expect(document.activeElement).toBe(input);
+
+  await act(async () => finishDelete());
+  await settle();
+  expect(document.activeElement).toBe(input);
+});
