@@ -502,6 +502,42 @@ describe("UserModelService with a Hugging Face link", () => {
     });
   });
 
+  it.each([
+    { name: "uses the selected file's directory", siblings: [], projector: "B/mmproj-BF16.gguf" },
+    { name: "refuses a generic projector shared by different models", siblings: ["B/Other-Q4_K_M.gguf"], projector: null },
+    { name: "refuses multiple generic projectors", siblings: ["B/mmproj-F16.gguf"], projector: null },
+    {
+      name: "matches a named projector when models share a directory",
+      siblings: ["B/Other-Q4_K_M.gguf", "B/Other-mmproj-F16.gguf", "B/mmproj-Tiny-BF16.gguf"],
+      projector: "B/mmproj-Tiny-BF16.gguf",
+    },
+  ])("$name", async ({ siblings, projector }) => {
+    const { paths, manager } = await setup();
+    vi.spyOn(manager, "startDownload").mockImplementation(async (id) => manager.getModel(id)!);
+    const sha = "a".repeat(40);
+    const header = chatModelHeader();
+    const chosen = "B/Tiny-Q4_K_M.gguf";
+    const base = "https://huggingface.co";
+    const resolved = `${base}/a/b/resolve/${sha}`;
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url === `${base}/api/models/a/b/revision/main`) return Response.json({ sha });
+      if (url === `${base}/api/models/a/b/tree/${sha}?recursive=true`) {
+        const names = [chosen, "A/Other-Q4_K_M.gguf", "A/mmproj-F16.gguf", "B/mmproj-BF16.gguf", ...siblings];
+        return Response.json(names.map((path) => ({ type: "file", path, lfs: { oid: "a".repeat(64), size: GiB } })));
+      }
+      if (url === `${resolved}/${chosen}`) {
+        const range = /bytes=(\d+)-(\d+)/.exec(String((init?.headers as Record<string, string>)?.Range))!;
+        return new Response(new Uint8Array(header.subarray(Number(range[1]), Number(range[2]) + 1)), { status: 206 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    const service = new UserModelService({ ...paths, hardware: hardware(16), manager, fetchImpl });
+    const { modelId, inspection } = await service.add({ url: `${base}/a/b/blob/main/${chosen}` });
+    expect(inspection.vision).toBe(Boolean(projector));
+    expect(getModelDefinition(modelId)?.mmproj?.downloadUrl).toBe(projector ? `${resolved}/${projector}` : undefined);
+  });
+
   it("limits tree links to the requested subtree, including alternatives", async () => {
     const { paths, manager } = await setup();
     const header = chatModelHeader();

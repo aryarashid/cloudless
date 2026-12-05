@@ -406,12 +406,33 @@ function preferenceIndex(label: string): number {
   return index === -1 ? QUANT_PREFERENCE.length : index;
 }
 
-/** Picks the vision projector most likely to match: F16 first, then BF16, then the smallest. */
-function pickProjector(files: readonly RepoFile[]): RepoFile | null {
-  const projectors = files.filter((file) => PROJECTOR_FILE_RE.test(file.path));
-  if (projectors.length === 0) return null;
-  const rank = (file: RepoFile) => (/f16/i.test(file.path) && !/bf16/i.test(file.path) ? 0 : /bf16/i.test(file.path) ? 1 : 2);
-  return [...projectors].sort((a, b) => rank(a) - rank(b) || a.size - b.size)[0]!;
+/** A conservative filename identity, ignoring separators, shard numbers, and weight precision. */
+function projectorMatchKey(filePath: string, projector = false): string {
+  let stem = path.posix.basename(filePath).replace(/\.gguf$/i, "").toLowerCase();
+  if (projector) stem = stem.replace(/(^|[-_.])mmproj(?=$|[-_.])/, "$1").replace(/[-_.]+$/, "");
+  else stem = stem.replace(/-\d{5}-of-\d{5}$/, "");
+  const quant = quantizationLabel({ quantizationType: null }, stem).toLowerCase();
+  if (quant !== "gguf") {
+    if (stem === quant) stem = "";
+    else if (["-", "_", "."].some((sep) => stem.endsWith(sep + quant))) stem = stem.slice(0, -quant.length - 1);
+  }
+  return stem.split(/[-_.]+/).filter(Boolean).join("-");
+}
+
+function pickProjector(chosen: RepoFile, files: readonly RepoFile[]): RepoFile | null {
+  const siblings = files.filter((file) => path.posix.dirname(file.path) === path.posix.dirname(chosen.path));
+  const projectors = siblings.filter((file) => PROJECTOR_FILE_RE.test(file.path));
+  const modelKey = projectorMatchKey(chosen.path);
+  if (!modelKey) return null;
+
+  const namedMatches = projectors.filter((file) => projectorMatchKey(file.path, true) === modelKey);
+  if (namedMatches.length > 0) return namedMatches.length === 1 ? namedMatches[0]! : null;
+
+  // A generic mmproj has no identity to match. Only use it when the folder has
+  // one model identity (possibly several quantizations) and one generic candidate.
+  if (siblings.some((file) => !PROJECTOR_FILE_RE.test(file.path) && projectorMatchKey(file.path) !== modelKey)) return null;
+  const generic = projectors.filter((file) => projectorMatchKey(file.path, true) === "");
+  return generic.length === 1 ? generic[0]! : null;
 }
 
 function licenseFromTags(repo: string, tags: unknown): ModelLicense | undefined {
@@ -480,7 +501,7 @@ async function inspectHuggingFaceLink(
     if (error instanceof GgufError) throw new CustomModelError(error.message);
     throw new CustomModelError("Cloudless couldn't read the model's details from Hugging Face. Check your internet connection.", 502);
   }
-  const projector = pickProjector(files);
+  const projector = pickProjector(chosen, files);
   const fileName = path.basename(chosen.path);
   const id = `${USER_MODEL_ID_PREFIX}${slug(plainName(meta, fileName)).slice(0, 40)}-${shortHash(`hf:${link.repo}:${chosen.path}:${chosen.sha256}`)}`;
   return buildPrepared({
