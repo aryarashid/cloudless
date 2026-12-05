@@ -1836,8 +1836,75 @@ function htmlTagAttributes(source: string): Map<string, string> {
 }
 
 function collectScriptNames(code: string, names: Set<string>): void {
-  const declaration = new RegExp(String.raw`\b(?:(?:function\s*\*?\s*|(?:const|let|var|class)\s+)(${JS_NAME})|(?:window|self|globalThis)\s*\.\s*(${JS_NAME})\s*=(?!=|>))`, "gu");
+  const declaration = new RegExp(String.raw`\b(?:(?:function\s*\*?\s*|class\s+)(${JS_NAME})|(?:window|self|globalThis)\s*\.\s*(${JS_NAME})\s*=(?!=|>))`, "gu");
   for (const match of code.matchAll(declaration)) names.add(match[1] ?? match[2]!);
+
+  // Collect every binding in `const`/`let`/`var` lists, including comma-separated declarators
+  // (e.g. `let count = 0, decrement = () => {}`) and simple destructuring patterns.
+  const varKeyword = /\b(?:const|let|var)\b/g;
+  const identAt = new RegExp(String.raw`^(${JS_NAME})`, "u");
+  const bindingInPattern = new RegExp(String.raw`(?:^|[,{\[]|:\s*)\s*(?:\.\.\.\s*)?(${JS_NAME})(?=\s*(?:[,}\]=]|$))`, "gu");
+  for (const kw of code.matchAll(varKeyword)) {
+    let i = (kw.index ?? 0) + kw[0].length;
+    let depthParen = 0;
+    let depthBrace = 0;
+    let depthBracket = 0;
+    let expectingBinding = true;
+    while (i < code.length) {
+      const ch = code[i]!;
+      if (ch === ";") {
+        if (depthParen === 0 && depthBrace === 0 && depthBracket === 0) break;
+        i++;
+        continue;
+      }
+      if (ch === "\n" && depthParen === 0 && depthBrace === 0 && depthBracket === 0 && !expectingBinding) {
+        // Check if the next non-whitespace token continues with `,` or an operator; otherwise end of statement.
+        const rest = code.slice(i + 1).trimStart();
+        if (!rest.startsWith(",") && !rest.startsWith(".") && !rest.startsWith("?")) break;
+      }
+      if (expectingBinding && depthParen === 0 && depthBrace === 0 && depthBracket === 0) {
+        while (i < code.length && /\s/.test(code[i]!)) i++;
+        if (i >= code.length) break;
+        const startCh = code[i]!;
+        if (startCh === "{" || startCh === "[") {
+          const open = startCh;
+          const close = open === "{" ? "}" : "]";
+          let d = 1;
+          const startIdx = i;
+          i++;
+          while (i < code.length && d > 0) {
+            if (code[i] === open) d++;
+            else if (code[i] === close) d--;
+            i++;
+          }
+          const pattern = code.slice(startIdx, i);
+          for (const m of pattern.matchAll(bindingInPattern)) names.add(m[1]!);
+          expectingBinding = false;
+          continue;
+        }
+        const m = identAt.exec(code.slice(i));
+        if (m) {
+          names.add(m[1]!);
+          i += m[1]!.length;
+          expectingBinding = false;
+          continue;
+        }
+        break;
+      }
+      if (ch === "(") depthParen++;
+      else if (ch === ")") depthParen = Math.max(0, depthParen - 1);
+      else if (ch === "{") depthBrace++;
+      else if (ch === "}") {
+        if (depthBrace === 0) break;
+        depthBrace--;
+      } else if (ch === "[") depthBracket++;
+      else if (ch === "]") depthBracket = Math.max(0, depthBracket - 1);
+      else if (ch === "," && depthParen === 0 && depthBrace === 0 && depthBracket === 0) {
+        expectingBinding = true;
+      }
+      i++;
+    }
+  }
 }
 
 export function verifyHtmlDocument(

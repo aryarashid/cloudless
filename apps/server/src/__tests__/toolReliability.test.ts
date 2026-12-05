@@ -345,4 +345,17 @@ describe("static HTML diagnostics", () => {
       expect.stringContaining("#missing-two"),
     ]);
   });
+
+  it("recognizes comma-separated and destructured script declarators for inline handlers", () => {
+    const report = verifyHtmlDocument(`<!doctype html><html><head><title>Counter</title></head><body>
+      <button onclick="decrement()">-</button>
+      <button onclick="resetAll()">Reset</button>
+      <script>
+        let count = 0, decrement = () => { count--; };
+        const { reset: resetAll } = { reset() { count = 0; } };
+      </script>
+    </body></html>`);
+    expect(report.ok).toBe(true);
+    expect(report.issues).toEqual([]);
+  });
 });

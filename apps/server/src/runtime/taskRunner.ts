@@ -157,6 +157,7 @@ export class ActiveTask {
   private archive?: ControlArchive;
   private readonly subscribers = new Set<TaskEventListener>();
   private readonly pendingSteers: SteerTicket[] = [];
+  private readonly discardedSteers: SteerTicket[] = [];
   private readonly pendingApprovals = new Map<string, ToolApprovalRequest>();
   private pendingClarify: ClarifyQuestionRequest | null = null;
   /** Completion promise resolved once the task's finally block releases it. */
@@ -398,9 +399,16 @@ export class ActiveTask {
   withdrawSteer(steerId: string): boolean {
     const index = this.pendingSteers.findIndex((entry) => entry.id === steerId);
     if (index === -1) return false;
-    this.pendingSteers.splice(index, 1);
+    const [removed] = this.pendingSteers.splice(index, 1);
+    if (removed) this.discardedSteers.push(removed);
     this.emit({ type: "steer_cancelled", steerId });
     return true;
+  }
+
+  /** Atomically drains steers dropped by withdrawal or explicit stop so stored uploads can be cleaned up. */
+  drainDiscardedSteers(): SteerTicket[] {
+    if (this.discardedSteers.length === 0) return [];
+    return this.discardedSteers.splice(0, this.discardedSteers.length);
   }
 
   hasPendingSteer(): boolean {
@@ -418,7 +426,10 @@ export class ActiveTask {
     if (reason === "user" || reason === "shutdown" || reason === "delete") {
       // Explicit hard stop clears unconsumed steers so they do not surprise the user later.
       const dropped = this.pendingSteers.splice(0, this.pendingSteers.length);
-      for (const ticket of dropped) this.emit({ type: "steer_cancelled", steerId: ticket.id });
+      for (const ticket of dropped) {
+        this.discardedSteers.push(ticket);
+        this.emit({ type: "steer_cancelled", steerId: ticket.id });
+      }
     }
     if (!this.turnController.signal.aborted) {
       this.turnController.abort(reason);

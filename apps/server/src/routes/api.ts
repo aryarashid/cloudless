@@ -3460,8 +3460,17 @@ export function createApiServer({
         const leftoverSteers = finishedStatus === "done" || finishedStatus === "failed" || finishedStatus === "paused"
           ? task.drainPendingSteers()
           : [];
+        const discardedSteers = [
+          ...task.drainDiscardedSteers(),
+          ...(finishedStatus === "done" || finishedStatus === "failed" || finishedStatus === "paused" ? [] : task.drainPendingSteers()),
+        ];
         try {
-          if (uncommittedFiles.length) await deleteAttachmentFiles([{ attachments: uncommittedFiles } as ChatMessage]);
+          const toDelete: Array<Pick<ChatMessage, "attachments">> = [];
+          if (uncommittedFiles.length) toDelete.push({ attachments: uncommittedFiles });
+          for (const ticket of discardedSteers) {
+            if (ticket.attachments?.length) toDelete.push({ attachments: ticket.attachments });
+          }
+          if (toDelete.length) await deleteAttachmentFiles(toDelete);
         } finally {
           if (res && onPreSseClose) res.off("close", onPreSseClose);
           controllers.delete(controller);
@@ -4321,6 +4330,12 @@ export function createApiServer({
       getConversation(id);
       const active = taskRunner.get(id);
       const cancelled = active ? active.withdrawSteer(steerId) : false;
+      if (cancelled && active) {
+        const discarded = active.drainDiscardedSteers().filter((ticket) => ticket.attachments?.length);
+        if (discarded.length) {
+          await deleteAttachmentFiles(discarded.map((ticket) => ({ attachments: ticket.attachments ?? null })));
+        }
+      }
       return json(res, { ok: true, cancelled });
     }
     const queueItemRoute = /^\/api\/conversations\/([^/]+)\/queue\/([^/]+)(?:\/(steer))?$/.exec(route);
