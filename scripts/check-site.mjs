@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Script } from "node:vm";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const site = path.join(root, "apps/site");
@@ -65,11 +66,12 @@ if (!existsSync(robotsPath)) {
   }
 }
 const manifestPath = path.join(site, "site.webmanifest");
+let manifest = null;
 if (!existsSync(manifestPath)) {
   problems.push("apps/site/site.webmanifest is missing");
 } else {
   try {
-    const manifest = JSON.parse(read("apps/site/site.webmanifest"));
+    manifest = JSON.parse(read("apps/site/site.webmanifest"));
     if (!manifest.name || !Array.isArray(manifest.icons) || !manifest.icons.length) {
       problems.push("site.webmanifest: missing name or icons");
     } else {
@@ -83,14 +85,27 @@ if (!existsSync(manifestPath)) {
   }
 }
 
+// Every public site script must parse cleanly as valid JavaScript.
+for (const scriptFile of ["apps/site/app.js", "apps/site/sky.js"]) {
+  try {
+    new Script(read(scriptFile), { filename: scriptFile });
+  } catch (error) {
+    problems.push(`${scriptFile}: syntax error (${error instanceof Error ? error.message : String(error)})`);
+  }
+}
+
 // The home page's canonical address, share card and sitemap must agree.
 const index = read("apps/site/index.html");
 const canonical = tag(index, "rel", "canonical", "href");
 if (canonical !== siteUrl) problems.push(`index.html: canonical is ${canonical}, expected ${siteUrl}`);
 if (tag(index, "property", "og:url", "content") !== canonical) problems.push("index.html: og:url differs from the canonical link");
 if (!read("apps/site/sitemap.xml").includes(`<loc>${canonical}</loc>`)) problems.push("sitemap.xml: does not list the canonical address");
-for (const [attr, name] of [["property", "og:title"], ["property", "og:description"], ["property", "og:image"], ["property", "og:image:alt"], ["name", "twitter:card"], ["name", "twitter:image"], ["name", "description"]]) {
+for (const [attr, name] of [["property", "og:title"], ["property", "og:description"], ["property", "og:image"], ["property", "og:image:alt"], ["name", "twitter:card"], ["name", "twitter:image"], ["name", "description"], ["name", "color-scheme"]]) {
   if (!tag(index, attr, name, "content")) problems.push(`index.html: missing ${name}`);
+}
+const pageDescription = tag(index, "name", "description", "content");
+if (manifest && manifest.description !== pageDescription) {
+  problems.push("site.webmanifest: description differs from index.html meta description");
 }
 
 // The share card must be a real 1200x630 PNG on this site, and every image tag must point at the same file.
@@ -203,10 +218,22 @@ if (!jsonLdRaw) {
     if (jsonLd.isAccessibleForFree !== true || Number(jsonLd.offers?.price) !== 0) {
       problems.push("index.html: JSON-LD must honestly declare Cloudless as free (isAccessibleForFree: true, offers.price: 0)");
     }
+    if (jsonLd.offers?.availability !== "https://schema.org/InStock") {
+      problems.push("index.html: JSON-LD offers.availability must be https://schema.org/InStock");
+    }
+    if (jsonLd.inLanguage !== "en") {
+      problems.push('index.html: JSON-LD inLanguage must be "en"');
+    }
+    if (jsonLd.author?.["@type"] !== "Person" || !jsonLd.author?.name || !jsonLd.author?.url) {
+      problems.push("index.html: JSON-LD author must be a Person with name and url");
+    }
+    if (!Array.isArray(jsonLd.featureList) || jsonLd.featureList.length < 4) {
+      problems.push("index.html: JSON-LD featureList must list Cloudless's core capabilities");
+    }
   }
 }
 
-// Landmarks, skip link, keyboard-scrollable table region, and reduced-motion scroll guardrails on the home page.
+// Landmarks, skip link, keyboard-scrollable table region, sun focus contrast, memory picker live status, and reduced-motion scroll guardrails on the home page.
 if (!/<a[^>]*class="skip"[^>]*href="#main"/.test(index) || !/<main[^>]*id="main"[^>]*tabindex="-1"/.test(index)) {
   problems.push("index.html: skip link must target <main id=\"main\" tabindex=\"-1\">");
 }
@@ -219,6 +246,13 @@ if (
 ) {
   problems.push('index.html: .table-scroll must include tabindex="0", role="region", and aria-label for keyboard scrolling');
 }
+const pickFieldsetTag = index.match(/<fieldset\b[^>]*\sdata-pick(?=[\s>])[^>]*>/)?.[0] ?? "";
+if (!pickFieldsetTag || !/\s+aria-controls="tiers-table"(?=[\s>])/.test(pickFieldsetTag) || !/<table\b[^>]*\sid="tiers-table"/.test(index)) {
+  problems.push('index.html: memory picker fieldset must reference <table id="tiers-table"> with aria-controls="tiers-table"');
+}
+if (!/<p\b[^>]*\sid="pick-status"[^>]*\saria-live="polite"/.test(index)) {
+  problems.push('index.html: missing <p id="pick-status" aria-live="polite"> live region for the memory picker');
+}
 const navLabels = [...index.matchAll(/<nav\b[^>]*aria-label="([^"]+)"/g)].map((match) => match[1]);
 if (navLabels.length !== new Set(navLabels).size) {
   problems.push(`index.html: duplicate <nav aria-label> values (${navLabels.join(", ")})`);
@@ -227,13 +261,17 @@ const siteCss = read("apps/site/styles.css");
 if (/@supports\s*\(animation-timeline:\s*scroll\(\)\)\s*\{\s*\.progress-sun\b/.test(siteCss)) {
   problems.push("styles.css: .progress-sun scroll animation must be gated on prefers-reduced-motion: no-preference");
 }
+const sunFocusBlock = siteCss.match(/(?:^|\n)\.sun:focus-visible::before\s*\{([^}]*)\}/)?.[1] ?? "";
+if (!sunFocusBlock.includes("box-shadow: 0 0 0 2px var(--bg)") || !sunFocusBlock.includes("outline: 2px solid var(--focus)")) {
+  problems.push("styles.css: .sun:focus-visible::before must use a dual focus ring (outline + box-shadow with var(--bg)) for WCAG 3:1 contrast over the twilight sky");
+}
 
 // Keep user-facing docs and site copy free of em dashes.
 for (const [file, text] of [["README.md", readme], ["apps/site/index.html", index], ["apps/site/404.html", read("apps/site/404.html")]]) {
   if (text.includes("—")) problems.push(`${file}: contains an em dash`);
 }
 
-// Web search & page reader and Local API live under Settings > This computer > Advanced.
+// Web search & page reader, Local API, taint rules, and no-sync clarity.
 const indexText = index.replace(/<[^>]+>/g, "").replace(/&gt;/g, ">");
 if (!readme.includes("Settings > This computer > Advanced")) {
   problems.push("README.md: missing Settings > This computer > Advanced path for Advanced settings");
@@ -247,14 +285,23 @@ if (!readme.includes("local files read on this computer")) {
 if (!indexText.includes("local files read on this computer")) {
   problems.push("apps/site/index.html: missing local files read approval note matching api.ts taint rules");
 }
+if (!/does not sync[\s\S]*?across devices/i.test(readme)) {
+  problems.push("README.md: missing clear note that Cloudless does not sync data across devices");
+}
+if (!/do not sync across devices/i.test(indexText)) {
+  problems.push("apps/site/index.html: missing clear note that data does not sync across devices");
+}
 
-// The oldest macOS and Android versions the builds accept must match what the README and the site tell people.
+// The oldest macOS, Android, and iOS versions the builds accept must match what the README and the site tell people.
 const macMinimum = read("apps/desktop/electron-builder.yml").match(/minimumSystemVersion:\s*"?([\d.]+)"?/)?.[1];
 const androidMinSdk = Number(read("apps/android/app/build.gradle.kts").match(/minSdk\s*=\s*(\d+)/)?.[1]);
+const iosMinimumRaw = read("apps/ios/project.yml").match(/deploymentTarget:\s*\r?\n\s*iOS:\s*"?([\d.]+)"?/)?.[1];
+const iosMinimum = iosMinimumRaw?.replace(/\.0$/, "");
 // Android 10 is API 29; each later version adds one, through Android 12 (API 31).
 const androidVersion = { 26: "8", 27: "8.1", 28: "9", 29: "10", 30: "11", 31: "12" }[androidMinSdk];
 if (!macMinimum) problems.push("electron-builder.yml: no minimumSystemVersion found");
 if (!androidVersion) problems.push(`build.gradle.kts: minSdk ${androidMinSdk} has no Android version name in check-site.mjs`);
+if (!iosMinimum) problems.push("apps/ios/project.yml: no iOS deploymentTarget found");
 for (const [file, text] of [["README.md", readme], ["apps/site/index.html", index]]) {
   const macClaims = [...text.matchAll(/macOS ([\d.]+) or later/g)].map((match) => match[1]);
   if (!macClaims.length) problems.push(`${file}: never says which macOS version Cloudless needs`);
@@ -262,6 +309,9 @@ for (const [file, text] of [["README.md", readme], ["apps/site/index.html", inde
   const androidClaims = [...text.matchAll(/Android ([\d.]+) or later/g)].map((match) => match[1]);
   if (!androidClaims.length) problems.push(`${file}: never says which Android version Cloudless needs`);
   for (const claim of androidClaims) if (claim !== androidVersion) problems.push(`${file}: says Android ${claim} or later, but the build needs Android ${androidVersion}`);
+  const iosClaims = [...text.matchAll(/iOS ([\d.]+) or later/g)].map((match) => match[1].replace(/\.0$/, ""));
+  if (!iosClaims.length) problems.push(`${file}: never says which iOS version the source build needs`);
+  for (const claim of iosClaims) if (claim !== iosMinimum) problems.push(`${file}: says iOS ${claim} or later, but apps/ios/project.yml targets iOS ${iosMinimum}`);
 }
 
 // The data folder and preferred desktop server port the README and the site name must match the codebase.

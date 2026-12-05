@@ -871,6 +871,8 @@ html:not(.js) .masthead .btn--quiet {
 
 .sun:focus-visible::before {
   outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 2px var(--bg);
 }
 
 /* The label tied to the sun. sky.js keeps --sun-cy (its centre, held above the rule) and --sun-top (its top
