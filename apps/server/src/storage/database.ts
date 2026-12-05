@@ -38,6 +38,12 @@ const defaultSettings: StoredSettings = {
   hiddenConnectionIds: [],
 };
 
+/**
+ * What saved settings that cannot be read fall back to. Switches that reach the network or delete
+ * files stay off, since the person may have turned them off and must not find them silently on.
+ */
+const DAMAGED_SETTINGS_FALLBACK: Partial<AppSettings> = { webAccessEnabled: false, autoCleanupEnabled: false };
+
 /** A rolling summary of older turns, persisted so a restart never re-summarizes. */
 export interface StoredCompaction {
   /** Keys of the history messages the summary covers, joined. Used as a prefix check. */
@@ -496,6 +502,8 @@ export class CloudlessDatabase {
   private closed = false;
   /** True when the SQLite build has FTS5 and the search index is in sync. */
   private fts = false;
+  /** Damaged saved settings are reported once, not on every read. */
+  private settingsDamageReported = false;
 
   constructor(dbPath: string) {
     this.jsonPath = dbPath === ":memory:" ? dbPath : `${dbPath}.json`;
@@ -1931,7 +1939,18 @@ export class CloudlessDatabase {
   getSettings(): StoredSettings {
     if (this.sqlite) {
       const row = this.sqlite.prepare("SELECT value FROM settings WHERE id = 1").get() as { value: string };
-      return normalizeSettings(JSON.parse(row.value) as AppSettings);
+      let stored: unknown;
+      try {
+        stored = JSON.parse(row.value);
+      } catch {
+        stored = undefined;
+      }
+      if (isRecord(stored)) return normalizeSettings(stored as Partial<AppSettings>);
+      if (!this.settingsDamageReported) {
+        this.settingsDamageReported = true;
+        console.error("Cloudless could not read its saved settings. It is using safe defaults until settings are saved again.");
+      }
+      return normalizeSettings(DAMAGED_SETTINGS_FALLBACK);
     }
     return normalizeSettings(this.state.settings);
   }
