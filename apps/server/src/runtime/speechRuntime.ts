@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { constants as fsConstants, createWriteStream } from "node:fs";
+import { constants as fsConstants, createReadStream, createWriteStream } from "node:fs";
 import { access, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -180,6 +180,46 @@ const UPGRADE_RETRY_MS = 30 * 60 * 1000;
 /** How often a background download checks whether the user paused background downloads. */
 const PAUSE_CHECK_MS = 1_000;
 
+/** Waits between download attempts. A drop or stall with no new bytes uses the next entry. */
+const DOWNLOAD_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000, 10_000, 30_000];
+
+/** A download failure another attempt can fix: a drop, a stall or a busy server. */
+class DownloadRetryable extends Error {}
+
+/** Filesystem failures that retrying the network cannot fix. */
+const FATAL_FILE_ERRORS = new Set(["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS", "EISDIR", "ENOTDIR"]);
+
+function isRetryableDownloadError(error: unknown): boolean {
+  if (error instanceof DownloadRetryable) return true;
+  if (!(error instanceof Error)) return false;
+  if (FATAL_FILE_ERRORS.has((error as { code?: string }).code ?? "")) return false;
+  // Plain Errors are our own fatal ones (HTTP 4xx, a wrong size). Network failures come from fetch
+  // and the body stream as TypeError("fetch failed") or "terminated".
+  return error instanceof TypeError || /terminated|ECONNRESET|ETIMEDOUT|EPIPE|socket|other side closed/i.test(
+    `${error.message} ${String((error as { cause?: unknown }).cause ?? "")}`,
+  );
+}
+
+async function sizeOnDisk(file: string): Promise<number> {
+  return stat(file).then((info) => info.size, () => 0);
+}
+
+/** Waits `ms`, or rejects at once when `signal` aborts. */
+function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** A background download stopped because the user paused background downloads. */
 class DownloadPaused extends Error {
   constructor() {
@@ -306,6 +346,11 @@ export class SpeechRuntime implements ISpeechRuntime {
   private readonly catalog: readonly WhisperModelDefinition[];
   /** True while the user has paused background downloads in Cloudless. */
   private downloadsPaused: () => boolean = () => false;
+  /**
+   * A connection with no new bytes for `stallMs` is dropped and resumed. Attempts that receive
+   * nothing new wait out `retryDelaysMs` in turn; before the first byte only the first entry applies.
+   */
+  private readonly downloadPacing: { stallMs: number; retryDelaysMs: readonly number[] };
 
   constructor(
     private readonly paths: CloudlessPaths,
@@ -318,9 +363,15 @@ export class SpeechRuntime implements ISpeechRuntime {
       catalog?: readonly WhisperModelDefinition[];
       /** Free bytes on the disk that holds `dir`, read at each pick. Tests pass their own. */
       freeDiskBytes?: (dir: string) => Promise<number>;
+      /** Model download pacing. Tests shorten it. */
+      download?: { stallMs?: number; retryDelaysMs?: readonly number[] };
     } = {},
   ) {
     this.catalog = options.catalog && options.catalog.length > 0 ? options.catalog : WHISPER_MODEL_CATALOG;
+    this.downloadPacing = {
+      stallMs: options.download?.stallMs ?? DOWNLOAD_STALL_MS,
+      retryDelaysMs: options.download?.retryDelaysMs ?? DOWNLOAD_RETRY_DELAYS_MS,
+    };
   }
 
   /** Lets the app's pause of background downloads hold back a bigger speech model too. */
@@ -545,9 +596,6 @@ export class SpeechRuntime implements ISpeechRuntime {
     if (!background) this.installing = true;
     const finalPath = this.whisperModelPath(model);
     const partPath = `${finalPath}.${process.pid}.part`;
-    // Stop only when the connection goes quiet, so a big file on a slow but steady link still lands.
-    const stalled = new AbortController();
-    const stallTimer = setTimeout(() => stalled.abort(), DOWNLOAD_STALL_MS);
     // A background download also stops when the user pauses background downloads.
     const paused = new AbortController();
     const pauseTimer = background
@@ -555,26 +603,33 @@ export class SpeechRuntime implements ISpeechRuntime {
           if (this.downloadsPaused()) paused.abort(new DownloadPaused());
         }, PAUSE_CHECK_MS)
       : undefined;
+    const { retryDelaysMs } = this.downloadPacing;
     try {
       await mkdir(this.whisperModelDir, { recursive: true });
-      const response = await fetch(model.downloadUrl, {
-        headers: { "User-Agent": USER_AGENT },
-        redirect: "follow",
-        signal: AbortSignal.any([stalled.signal, paused.signal]),
-      });
-      if (!response.ok || !response.body) {
-        throw new Error(`Could not download the local voice model (${response.status}).`);
+      // A drop or stall picks up from the bytes already on disk instead of starting over. Only a new
+      // high-water mark resets the retry budget, so a server that ignores Range and drops at varying
+      // points cannot keep the loop going forever.
+      let failuresWithoutProgress = 0;
+      let mostBytes = 0;
+      for (;;) {
+        try {
+          await this.downloadWhisperAttempt(model, partPath, paused.signal);
+          break;
+        } catch (error) {
+          if (paused.signal.aborted) throw error;
+          const after = await sizeOnDisk(partPath);
+          failuresWithoutProgress = after > mostBytes ? 0 : failuresWithoutProgress + 1;
+          mostBytes = Math.max(mostBytes, after);
+          // Before the first byte, allow one quick retry only, so being offline is not a long wait.
+          const budget = mostBytes > 0 ? retryDelaysMs.length : Math.min(1, retryDelaysMs.length);
+          if (!isRetryableDownloadError(error) || failuresWithoutProgress > budget) throw error;
+          await sleepUnlessAborted(retryDelaysMs[Math.max(0, failuresWithoutProgress - 1)] ?? 0, paused.signal);
+        }
       }
+      // One stream no longer covers every byte, so the check reads the finished file.
       const hash = createHash("sha256");
-      const body = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
-      body.on("data", (chunk: Buffer) => {
-        hash.update(chunk);
-        stallTimer.refresh();
-      });
-      await pipeline(body, createWriteStream(partPath), { signal: paused.signal });
-      const actualSha = hash.digest("hex");
-      if (actualSha !== model.sha256) {
-        await rm(partPath, { force: true }).catch(() => undefined);
+      for await (const chunk of createReadStream(partPath)) hash.update(chunk as Buffer);
+      if (hash.digest("hex") !== model.sha256) {
         throw new Error("The downloaded voice model failed its SHA-256 integrity check.");
       }
       await rename(partPath, finalPath);
@@ -583,10 +638,79 @@ export class SpeechRuntime implements ISpeechRuntime {
       if (paused.signal.aborted) throw new DownloadPaused();
       throw error;
     } finally {
-      clearTimeout(stallTimer);
       clearInterval(pauseTimer);
       if (!background) this.installing = false;
       await rm(partPath, { force: true }).catch(() => undefined);
+    }
+  }
+
+  /** One request, resuming from the bytes in `partPath`. Resolves once the file has all its bytes. */
+  private async downloadWhisperAttempt(model: WhisperModelDefinition, partPath: string, paused: AbortSignal): Promise<void> {
+    let offset = await sizeOnDisk(partPath);
+    if (offset > model.sizeBytes) {
+      await rm(partPath, { force: true });
+      offset = 0;
+    }
+    // Stop only when the connection goes quiet, so a big file on a slow but steady link still lands.
+    const stalled = new AbortController();
+    const stallTimer = setTimeout(() => stalled.abort(), this.downloadPacing.stallMs);
+    try {
+      const headers: Record<string, string> = { "User-Agent": USER_AGENT };
+      if (offset > 0) headers.Range = `bytes=${offset}-`;
+      const response = await fetch(model.downloadUrl, {
+        headers,
+        redirect: "follow",
+        signal: AbortSignal.any([stalled.signal, paused]),
+      });
+      if (response.status === 416) {
+        // The bytes on disk do not fit the file the server has. Start over.
+        await response.body?.cancel().catch(() => undefined);
+        await rm(partPath, { force: true });
+        throw new DownloadRetryable("The voice model download restarted after a size mismatch.");
+      }
+      if (!response.ok || !response.body) {
+        await response.body?.cancel().catch(() => undefined);
+        const message = `Could not download the local voice model (${response.status}).`;
+        if (response.status >= 500 || response.status === 408) throw new DownloadRetryable(message);
+        throw new Error(message);
+      }
+      // The size the server says the whole file has, when it says one.
+      let announced: number | null = null;
+      if (response.status === 206) {
+        const range = /^bytes (\d+)-\d+\/(\d+|\*)$/i.exec(response.headers.get("content-range")?.trim() ?? "");
+        if (!range || Number(range[1]) !== offset) {
+          await response.body.cancel().catch(() => undefined);
+          await rm(partPath, { force: true });
+          throw new DownloadRetryable("The voice model download restarted after a range mismatch.");
+        }
+        if (range[2] !== "*") announced = Number(range[2]);
+      } else {
+        // A full reply: the server ignored the Range header, or there was nothing to resume.
+        offset = 0;
+        const length = Number(response.headers.get("content-length") ?? "");
+        if (Number.isFinite(length) && length > 0) announced = length;
+      }
+      let received = offset;
+      const body = Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>);
+      body.on("data", (chunk: Buffer) => {
+        received += chunk.length;
+        stallTimer.refresh();
+        // The pinned size bounds the file, so a wrong or endless reply cannot fill the disk.
+        if (received > model.sizeBytes) {
+          body.destroy(new Error("The downloaded voice model is larger than expected."));
+        }
+      });
+      await pipeline(body, createWriteStream(partPath, { flags: offset > 0 ? "a" : "w" }), { signal: paused });
+      if (announced !== null && received < Math.min(announced, model.sizeBytes)) {
+        throw new DownloadRetryable(`The voice model download ended early at ${received} bytes.`);
+      }
+    } catch (error) {
+      if (stalled.signal.aborted && !paused.aborted) {
+        throw new DownloadRetryable("The voice model download stalled.");
+      }
+      throw error;
+    } finally {
+      clearTimeout(stallTimer);
     }
   }
 
