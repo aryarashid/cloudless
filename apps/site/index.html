@@ -4,22 +4,40 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cloudless: Private local AI for your computer</title>
-  <meta name="description" content="A free, open source desktop app for macOS, Windows, and Linux that runs open-weight AI models on your own computer. Chat, charts, live page previews, and project folders, with no account.">
+  <meta name="description" content="Run AI models locally with Cloudless, a free, open-source app for macOS, Windows, and Linux. Chat and make charts without an account.">
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
   <link rel="canonical" href="https://aryarashid.github.io/cloudless/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://aryarashid.github.io/cloudless/">
-  <meta property="og:title" content="Cloudless">
-  <meta property="og:description" content="Private local AI for macOS, Windows, and Linux. Free and open source.">
+  <meta property="og:title" content="Cloudless: Private local AI for your computer">
+  <meta property="og:description" content="Run AI models locally with Cloudless, a free, open-source app for macOS, Windows, and Linux. Chat and make charts without an account.">
   <meta property="og:image" content="https://aryarashid.github.io/cloudless/screenshots/social-card.png">
+  <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="The Cloudless desktop app showing a chat that answers with a chart">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Cloudless">
-  <meta name="twitter:description" content="Private local AI for macOS, Windows, and Linux. Free and open source.">
+  <meta name="twitter:title" content="Cloudless: Private local AI for your computer">
+  <meta name="twitter:description" content="Run AI models locally with Cloudless, a free, open-source app for macOS, Windows, and Linux. Chat and make charts without an account.">
   <meta name="twitter:image" content="https://aryarashid.github.io/cloudless/screenshots/social-card.png">
+  <meta name="twitter:image:alt" content="The Cloudless desktop app showing a chat that answers with a chart">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "Cloudless",
+      "url": "https://aryarashid.github.io/cloudless/",
+      "description": "Run AI models locally with Cloudless, a free, open-source app for macOS, Windows, and Linux. Chat and make charts without an account.",
+      "applicationCategory": "UtilitiesApplication",
+      "operatingSystem": ["macOS", "Windows", "Linux"],
+      "image": "https://aryarashid.github.io/cloudless/screenshots/social-card.png",
+      "downloadUrl": "https://github.com/aryarashid/cloudless/releases/latest",
+      "license": "https://github.com/aryarashid/cloudless/blob/main/LICENSE",
+      "isAccessibleForFree": true,
+      "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD"}
+    }
+  </script>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="preload" href="./fonts/jost-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
@@ -78,10 +96,10 @@
             if (label) label.textContent = "All releases on GitHub";
             button.href = "https://github.com/aryarashid/cloudless/releases";
           } else {
-            if (label) label.textContent = target.label;
+            if (label && target.jump) label.textContent = target.label;
             if (target.jump) button.href = "#releases";
           }
-          if (icon) icon.setAttribute("href", target.jump ? "#i-arrow" : "#i-download");
+          if (icon) icon.setAttribute("href", "#i-arrow");
         }
         var alt = document.querySelector("[data-download-alt]");
         if (alt && target.jump) {
@@ -198,8 +216,8 @@
           <p class="hero-sub">A free desktop app for macOS, Windows, and Linux. It picks <span class="nowrap">open-weight</span> models to fit your computer, with no account and no telemetry.</p>
           <div class="actions">
             <a class="btn btn--primary" id="download" data-download="hero" href="https://github.com/aryarashid/cloudless/releases/latest">
-              <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-download"/></svg>
-              <span class="label">Download Cloudless</span>
+              <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
+              <span class="label">View latest release on GitHub</span>
             </a>
             <a class="quiet" data-download-alt href="#releases"><span>All downloads</span> <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </div>
@@ -696,11 +714,11 @@
           <div class="band-sky" aria-hidden="true"><span class="band-sun"></span></div>
           <div class="band-ground">
             <h2 id="releases-title">Download Cloudless</h2>
-            <p>Installers are built from source by GitHub Actions on every release tag.</p>
+            <p>Choose your platform below. On GitHub, look under Assets for the installer listed in the table. First setup on desktop needs internet access to download the engine and a model.</p>
             <div class="actions">
               <a class="btn btn--primary" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
-                <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-download"/></svg>
-                <span class="label">Download Cloudless</span>
+                <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
+                <span class="label">View latest release on GitHub</span>
               </a>
               <a class="quiet" href="https://github.com/aryarashid/cloudless">Source on GitHub <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
             </div>
@@ -722,31 +740,31 @@
                   <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
                   <td class="req">macOS 13.3 or later, Apple Silicon</td>
                   <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
-                  <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Find .dmg on GitHub</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <span class="arch">Intel</span></th>
                   <td class="req">macOS 13.3 or later, x86_64 (no image generation)</td>
                   <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
-                  <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg</span><span class="sr-only"> for macOS on Intel</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Find .dmg on GitHub</span><span class="sr-only"> for macOS on Intel</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows</th>
                   <td class="req">Windows 10 or 11 (<span class="nowrap">64-bit</span>)</td>
                   <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not <span class="nowrap">code-signed</span> yet</td>
-                  <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe</span><span class="sr-only"> for Windows</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Find .exe on GitHub</span><span class="sr-only"> for Windows</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Linux <span class="arch">x86_64</span></th>
                   <td class="req">x86_64 AppImage (ARM64: build from source)</td>
                   <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed, checksum only</td>
-                  <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage</span><span class="sr-only"> for Linux</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Find .AppImage on GitHub</span><span class="sr-only"> for Linux</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Android <span class="arch">ARM64</span></th>
                   <td class="req">Android 10 or later, 4 GB+ RAM, <span class="nowrap">signed .apk.</span> You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
                   <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg><span class="nowrap">Release-signed</span></td>
-                  <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk</span><span class="sr-only"> for Android</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Find .apk on GitHub</span><span class="sr-only"> for Android</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">iPhone &amp; iPad</th>

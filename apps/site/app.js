@@ -142,10 +142,9 @@ function formatSize(bytes) {
   return mb >= 1000 ? `${(mb / 1000).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
-// Every download control works from first paint. With scripts off the buttons read "Download Cloudless" and
-// open the latest release page. With scripts on, the head script has already chosen the button's words and icon
-// for this system before anything painted (see `cloudlessDownload` in index.html). This only points the links at
-// the right files and fills in the release line, which keeps a fixed height, so nothing moves when GitHub answers.
+// Every download control works from first paint. With scripts off the buttons read "View latest release on GitHub" and
+// open the latest release page. With scripts on, the head script handles links that jump to the installer list.
+// Only switch to a download label after GitHub returns a matching installer.
 function setupDownload() {
   const shared = window.cloudlessDownload;
   if (!shared) return;
@@ -161,8 +160,15 @@ function setupDownload() {
     android: { pattern: /-android-arm64\.apk$/i, cta: "Download .apk" }
   };
 
-  function setHref(href) {
-    for (const button of buttons) button.href = href;
+  function setHref(href, downloadLabel) {
+    for (const button of buttons) {
+      button.href = href;
+      if (!downloadLabel) continue;
+      const label = button.querySelector(".label");
+      const icon = button.querySelector("use");
+      if (label) label.textContent = downloadLabel;
+      if (icon) icon.setAttribute("href", "#i-download");
+    }
   }
   function setNote(text) {
     if (noteEl) noteEl.textContent = text;
@@ -177,8 +183,7 @@ function setupDownload() {
     return "unknown";
   }
 
-  // The words were settled before paint. What is left is which file the button opens, and the detail the
-  // release line names. Only Chromium reports the CPU, and only after paint.
+  // Only Chromium reports the CPU. If it cannot, keep the release-page fallback.
   async function resolve() {
     let kind = root.dataset.target;
     let target = shared.targets[kind] || shared.targets.desktop;
@@ -225,7 +230,7 @@ function setupDownload() {
         const primary = findAsset(assets, asset);
         const primaryUrl = safeDownloadUrl(primary?.browser_download_url);
         if (primaryUrl) {
-          setHref(primaryUrl);
+          setHref(primaryUrl, target.label);
           const size = formatSize(primary?.size);
           if (tag && size && detail) note = `${tag} for ${detail}, ${size}. MIT licensed.`;
         } else if (releaseUrl) {
@@ -241,6 +246,7 @@ function setupDownload() {
         const fileUrl = safeDownloadUrl(file?.browser_download_url);
         if (fileUrl) {
           anchor.href = fileUrl;
+          anchor.querySelector("use")?.setAttribute("href", "#i-download");
           const size = formatSize(file?.size);
           if (label && assetMatchers[kind]) label.textContent = size ? `${assetMatchers[kind].cta} (${size})` : assetMatchers[kind].cta;
         } else if (releaseUrl) {
