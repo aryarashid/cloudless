@@ -1,4 +1,4 @@
-// Checks the public website and README for broken local links and share metadata that has drifted.
+// Checks the public website and README for broken local links, share metadata and OS minimums that have drifted.
 // Runs offline with no dependencies: node scripts/check-site.mjs
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -98,8 +98,24 @@ const releaseTags = new Set([...readme.matchAll(/releases\/download\/(v[\d.]+)\/
 }));
 if (releaseTags.size > 1) problems.push(`README.md: download links mix releases ${[...releaseTags].join(", ")}`);
 
+// The oldest macOS and Android versions the builds accept must match what the README and the site tell people.
+const macMinimum = read("apps/desktop/electron-builder.yml").match(/minimumSystemVersion:\s*"?([\d.]+)"?/)?.[1];
+const androidMinSdk = Number(read("apps/android/app/build.gradle.kts").match(/minSdk\s*=\s*(\d+)/)?.[1]);
+// Android 10 is API 29; each later version adds one, through Android 12 (API 31).
+const androidVersion = { 26: "8", 27: "8.1", 28: "9", 29: "10", 30: "11", 31: "12" }[androidMinSdk];
+if (!macMinimum) problems.push("electron-builder.yml: no minimumSystemVersion found");
+if (!androidVersion) problems.push(`build.gradle.kts: minSdk ${androidMinSdk} has no Android version name in check-site.mjs`);
+for (const [file, text] of [["README.md", readme], ["apps/site/index.html", index]]) {
+  const macClaims = [...text.matchAll(/macOS ([\d.]+) or later/g)].map((match) => match[1]);
+  if (!macClaims.length) problems.push(`${file}: never says which macOS version Cloudless needs`);
+  for (const claim of macClaims) if (claim !== macMinimum) problems.push(`${file}: says macOS ${claim} or later, but the build needs ${macMinimum}`);
+  const androidClaims = [...text.matchAll(/Android ([\d.]+) or later/g)].map((match) => match[1]);
+  if (!androidClaims.length) problems.push(`${file}: never says which Android version Cloudless needs`);
+  for (const claim of androidClaims) if (claim !== androidVersion) problems.push(`${file}: says Android ${claim} or later, but the build needs Android ${androidVersion}`);
+}
+
 if (problems.length) {
   console.error(`Site check found ${problems.length} problem(s):\n- ${problems.join("\n- ")}`);
   process.exit(1);
 }
-console.log("Site check passed: local links, icons, canonical address, share card and README downloads agree.");
+console.log("Site check passed: local links, icons, canonical address, share card, README downloads and OS minimums agree.");

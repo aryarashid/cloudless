@@ -4,7 +4,7 @@
 
 Cloudless is a free, open-source, private AI desktop app that runs on the computer you already own. Write, draw, chart, and code locally with no accounts, no API keys, no subscriptions, and no cloud inference servers.
 
-- **Runs on:** macOS (Apple silicon and Intel), Windows (64-bit), Linux (x86_64), and Android 10 or later (ARM64). The Android app is separate and smaller: it does chat and charts, and you install the `.apk` yourself because it is not on Google Play. There is no published iPhone or iPad build.
+- **Runs on:** macOS 13.3 or later (Apple silicon and Intel), Windows 10 or 11 (64-bit), Linux (x86_64), and Android 10 or later (ARM64). The Android app is separate and smaller: it does chat and charts, and you install the `.apk` yourself because it is not on Google Play. There is no published iPhone or iPad build.
 - **Website & download:** [aryarashid.github.io/cloudless](https://aryarashid.github.io/cloudless/)
 - **Releases:** [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest)
 - **License:** MIT
@@ -15,15 +15,15 @@ Cloudless is a free, open-source, private AI desktop app that runs on the comput
 
 1. **Download the installer for your computer.** These links point to v2.6.1, the latest release:
 
-   | Computer | Installer |
-   |---|---|
-   | Mac with Apple silicon (M1 or later) | [Cloudless-2.6.1-mac-arm64.dmg](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-mac-arm64.dmg) |
-   | Mac with an Intel processor | [Cloudless-2.6.1-mac-x64.dmg](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-mac-x64.dmg) |
-   | Windows (64-bit) | [Cloudless-2.6.1-win-x64.exe](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-win-x64.exe) |
-   | Linux (x86_64) | [Cloudless-2.6.1-linux-x86_64.AppImage](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-linux-x86_64.AppImage) |
-   | Android (ARM64) | [Cloudless-2.6.1-android-arm64.apk](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-android-arm64.apk) |
+   | Computer | Needs | Installer |
+   |---|---|---|
+   | Mac with Apple silicon (M1 or later) | macOS 13.3 or later | [Cloudless-2.6.1-mac-arm64.dmg](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-mac-arm64.dmg) |
+   | Mac with an Intel processor | macOS 13.3 or later. No picture making. | [Cloudless-2.6.1-mac-x64.dmg](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-mac-x64.dmg) |
+   | Windows (64-bit) | Windows 10 or 11 | [Cloudless-2.6.1-win-x64.exe](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-win-x64.exe) |
+   | Linux (x86_64) | An x86_64 PC. ARM64 needs a source build. | [Cloudless-2.6.1-linux-x86_64.AppImage](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-linux-x86_64.AppImage) |
+   | Android (ARM64) | Android 10 or later, 4 GB of RAM or more | [Cloudless-2.6.1-android-arm64.apk](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-android-arm64.apk) |
 
-   Newer builds, checksums, and other formats are on [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest).
+   Newer builds, checksums, and other formats are on [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest). First setup on a computer needs an internet connection to download the engine and models. On an 8 GB Apple silicon Mac the three recommended models come to about 6 GiB, so leave room on the disk.
 2. **Install and open it.** On a Mac, drag Cloudless to Applications. On Windows, the installer is not code-signed yet, so if SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**. Details for each platform are under [Install](#install).
 3. **Get your first model.**
    - **Mac, Windows, and Linux:** setup runs on its own. Cloudless checks your memory and disk space, prepares the engine, and downloads the Fast model first. On Apple silicon with plenty of free disk space that model is 0.50 GiB on an 8 GB Mac and 1.19 GiB with 16 GB or more. Chat opens once it is ready. The Balanced and Smart models keep downloading in the background, and you can pause them.
@@ -64,10 +64,10 @@ A notebook never asked for your email address. Your AI should feel just as perso
 
 Download the latest installers from [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest):
 
-- **macOS (Apple Silicon & Intel):** `.dmg` and `.zip`, signed with a Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify them and in-app updates can install.
-- **Windows (64-bit):** `.exe` installer. It is not code-signed yet. If SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**.
+- **macOS 13.3 or later (Apple Silicon & Intel):** `.dmg` and `.zip`, signed with a Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify them and in-app updates can install.
+- **Windows 10 or 11 (64-bit):** `.exe` installer. It is not code-signed yet. If SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**.
 - **Linux (x86_64):** `.AppImage`. Run `chmod +x Cloudless-*.AppImage`, then open it.
-- **Android (ARM64):** `.apk` and `.aab` with bundled `llama.cpp` runtime (`apps/android`), signed with Cloudless's release upload key.
+- **Android 10 or later (ARM64, 4 GB of RAM or more):** `.apk` and `.aab` with bundled `llama.cpp` runtime (`apps/android`), signed with Cloudless's release upload key.
 - **iPhone & iPad:** no build is published. The native SwiftUI + Apple Metal app (`apps/ios`, bundle ID `ai.cloudless.ios`) is source only, so you build it yourself in Xcode. See [Mobile apps](#mobile-apps).
 
 Each release publishes a `SHA256SUMS.txt` manifest covering its desktop and Android installer packages (8 files in v2.6.1; update metadata and blockmaps are separate) (`shasum -a 256 --ignore-missing -c SHA256SUMS.txt`). On Windows, run `Get-FileHash .\Cloudless-*-win-x64.exe -Algorithm SHA256` in PowerShell and compare the result with the `.exe` line in `SHA256SUMS.txt`. Letter case does not matter.
