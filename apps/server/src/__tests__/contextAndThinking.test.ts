@@ -543,4 +543,19 @@ describe("structured compaction", () => {
     expect(summary).toContain("old_string not found in public/game.html");
     expect(summary.split(PINNED_FACTS_HEADER)).toHaveLength(2);
   });
+
+  it("keeps distinct full paths with the same basename when pruning superseded code blocks", () => {
+    const serverBody = `// apps/server/index.ts\nexport const server = "${"s".repeat(2700)}";\n`;
+    const webBody = `// apps/web/index.ts\nexport const web = "${"w".repeat(2700)}";\n`;
+    const msgs: ChatCompletionInputMessage[] = [
+      user("Show server index"),
+      assistant(`\`\`\`ts\n${serverBody}\`\`\``),
+      user("Show web index"),
+      assistant(`\`\`\`ts\n${webBody}\`\`\``),
+    ];
+    const result = pruneSupersededCodeBlocks(msgs);
+    expect(result.pruned).toBe(0);
+    expect(text(result.messages[1]!)).toContain("export const server");
+    expect(text(result.messages[3]!)).toContain("export const web");
+  });
 });

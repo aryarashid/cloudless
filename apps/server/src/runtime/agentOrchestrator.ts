@@ -421,7 +421,16 @@ function scanFencedBlocks(text: string, messageIndex: number): FencedBlock[] {
       label,
       body,
       closed: match[4] === "```",
-      ...(file ? { file, fileKey: file.replace(/^.*\//, "").toLowerCase() } : {}),
+      ...(file
+        ? {
+            file,
+            fileKey: file
+              .replace(/\\/g, "/")
+              .replace(/^(?:\.\/|\/)+/, "")
+              .replace(/\/+/g, "/")
+              .toLowerCase(),
+          }
+        : {}),
       ...(title ? { title: flatLine(title, 80) } : {}),
     });
   }
