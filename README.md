@@ -36,7 +36,7 @@ You do not need an account, an API key, or a terminal.
 
 A notebook never asked for your email address. Your AI should feel just as personal.
 
-- **Every model runs on your machine.** Prompts, chats, local folder edits, and generated images run over a token-protected loopback server on your own processor. No account, telemetry, or remote API sits in the middle. Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, an attachment, or web results in it, Cloudless shows each query or address and asks first. Turn off **Web search & page reader** in **Settings > This computer** to stop web searches and page loads during chat (setup, model downloads, and update checks can still use the internet).
+- **Every model runs on your machine.** Prompts, chats, local folder edits, and generated images run over a token-protected loopback server on your own processor. No account, telemetry, or remote API sits in the middle. Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off **Web search & page reader** in **Settings > This computer > Advanced** to stop web searches and page loads during chat (setup, model downloads, and update checks can still use the internet).
 - **Use the machine you already have.** Cloud inference depends on data centers drawing power and cooling water around the clock. Running locally puts the hardware on your desk to work.
 - **No model jargon.** On first setup, Cloudless checks your computer and recommends up to three models for Fast, Balanced, and Smart, based on memory and storage. It prepares the engine and the first recommended model before opening chat; other recommended downloads can continue in the background. The installers do not include model files; each model downloads when it is needed. As of v2.6.1, Settings > Models lists 34 models, 17 with vision support. Cloudless ranks them for your memory, GPU memory, and free disk space, and when web access is on it checks online for catalog updates. Each catalog entry is pinned to a Hugging Face commit and a SHA-256 hash. Models have their own licenses.
 - **Works offline.** Once your models are downloaded, turn off Wi-Fi and keep working.
@@ -51,14 +51,25 @@ A notebook never asked for your email address. Your AI should feel just as perso
 - **Self-cleaning storage.** Tracks disk usage across models, images, and cache, cleans stale downloads and orphaned files, lets you remove older model files in one click, and respects your storage budget.
 - **Sees your images.** Attach a photo or screenshot to use a compatible local vision model. The v2.6.1 catalog includes 17 models with vision projectors, including options from Qwen, Gemma, Mistral, Xiaomi MiMo, and Ternary Bonsai. On Auto, a message with a photo goes to an installed vision model. Cloudless checks the SHA-256 of downloaded GGUF vision projectors.
 - **Private voice dictation.** With whisper-cpp (`brew install whisper-cpp` on a Mac) or uv installed, a mic button appears in the composer. A local Whisper model transcribes on your machine, and the audio is never uploaded.
-- **Works in your folders, with your say-so.** Link a local folder and the chat becomes a project: Cloudless can search and read files, change exact lines, run checks for up to 10 minutes, browse the web, and drive an iOS Simulator or Android Emulator. Simple read-only commands just run. Changes and other commands ask first, show only what changes, and never time out. A command you trust can be allowed for that folder for good.
+- **Works in your folders, with your say-so.** Link a local folder and the chat becomes a project: Cloudless can search and read files, change exact lines, run checks for up to 10 minutes, browse pages in its built-in preview browser, and drive an iOS Simulator or Android Emulator. On Mac and Linux, nine simple read-only commands inside the folder run without asking; on Windows, every command asks first. File changes and other commands ask first, show only what changes, and never time out. A command you trust can be allowed for that folder for good.
 - **Remembers what matters.** Optional personal memory, full-text search across past chats, saved workflows, and in-turn plans, all stored in a local SQLite database.
 - **Local helpers for big jobs.** Long tasks can split into smaller sub-agents that run on your own models, sized to fit your memory.
-- **Optional Local API.** Turn on an OpenAI-compatible local server (`/v1/models`, `/v1/chat/completions`) in **Settings > This computer** when you want other apps to talk to your local models.
+- **Optional Local API.** Turn on an OpenAI-compatible local server (`/v1/models`, `/v1/chat/completions`) in **Settings > This computer > Advanced** when you want other apps to talk to your local models.
 
 | Interactive charts | Coding workbench (Twilight) | Local storage |
 |---|---|---|
 | ![Interactive chart](docs/screenshots/chart-daylight.png) | ![Coding workbench](docs/screenshots/workbench-twilight.png) | ![Storage settings](docs/screenshots/storage-twilight.png) |
+
+### Keyboard shortcuts
+
+| Action | macOS | Windows & Linux |
+|---|---|---|
+| Command palette | `Cmd+K` | `Ctrl+K` |
+| New chat | `Cmd+N` | `Ctrl+N` |
+| Toggle sidebar | `Cmd+B` | `Ctrl+B` |
+| Open Settings | `Cmd+,` | `Ctrl+,` |
+| Export current chat | `Cmd+Shift+E` | `Ctrl+Shift+E` |
+| Stop current reply | `Esc` | `Esc` |
 
 ## Install
 
@@ -67,10 +78,10 @@ Download the latest installers from [GitHub Releases](https://github.com/aryaras
 - **macOS 13.3 or later (Apple Silicon & Intel):** `.dmg` and `.zip`, signed with a Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify them and in-app updates can install.
 - **Windows 10 or 11 (64-bit):** `.exe` installer. It is not code-signed yet. If SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**.
 - **Linux (x86_64):** `.AppImage`. Run `chmod +x Cloudless-*.AppImage`, then open it.
-- **Android 10 or later (ARM64, 4 GB of RAM or more):** `.apk` and `.aab` with bundled `llama.cpp` runtime (`apps/android`), signed with Cloudless's release upload key.
+- **Android 10 or later (ARM64, 4 GB of RAM or more):** `.apk` and `.aab` with bundled `llama.cpp` runtime (`apps/android`), signed with Cloudless's release upload key. Install the `.apk` on your phone (the `.aab` is for Google Play packaging).
 - **iPhone & iPad:** no build is published. The native SwiftUI + Apple Metal app (`apps/ios`, bundle ID `ai.cloudless.ios`) is source only, so you build it yourself in Xcode. See [Mobile apps](#mobile-apps).
 
-Each release publishes a `SHA256SUMS.txt` manifest covering its desktop and Android installer packages (8 files in v2.6.1; update metadata and blockmaps are separate) (`shasum -a 256 --ignore-missing -c SHA256SUMS.txt`). On Windows, run `Get-FileHash .\Cloudless-*-win-x64.exe -Algorithm SHA256` in PowerShell and compare the result with the `.exe` line in `SHA256SUMS.txt`. Letter case does not matter.
+Each release publishes a `SHA256SUMS.txt` manifest covering its desktop and Android installer packages (8 files in v2.6.1; update metadata and blockmaps are separate). On macOS or Linux, run `shasum -a 256 --ignore-missing -c SHA256SUMS.txt` (or `sha256sum --ignore-missing -c SHA256SUMS.txt` on Linux without `shasum`). On Windows, run `Get-FileHash .\Cloudless-*-win-x64.exe -Algorithm SHA256` in PowerShell and compare the result with the `.exe` line in `SHA256SUMS.txt`. Letter case does not matter.
 
 Packaged desktop builds schedule a quiet update check about 15 seconds after the window opens, if the updater is idle. You can also use Check for Updates in the app menu or in Settings > This computer. Checking does not download or install an update. Start the download yourself, then choose to install and restart; when in-app updating is unavailable, Cloudless points you to GitHub Releases.
 

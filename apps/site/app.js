@@ -183,7 +183,7 @@ function setupDownload() {
     return "unknown";
   }
 
-  // Only Chromium reports the CPU. If it cannot, keep the release-page fallback.
+  // Only Chromium reports the CPU. If it cannot, fall back to the Mac download list.
   async function resolve() {
     let kind = root.dataset.target;
     let target = shared.targets[kind] || shared.targets.desktop;
@@ -191,7 +191,11 @@ function setupDownload() {
       const arch = await architecture();
       if (arch === "arm64") return { target, asset: "mac-arm64", detail: "Apple Silicon" };
       if (arch === "x64") return { target, asset: "mac-x64", detail: "Intel Macs" };
-      return { target, detail: "Apple Silicon and Intel Macs" };
+      kind = "mac-any";
+      root.dataset.target = kind;
+      shared.decorate();
+      target = shared.targets[kind];
+      return { target, detail: target.detail };
     }
     // The one case that changes after paint: Chromium on Linux ARM reports x86_64 in its user agent, and only its
     // CPU hint says otherwise. There is no ARM64 Linux build, so the button turns into a link to the list.

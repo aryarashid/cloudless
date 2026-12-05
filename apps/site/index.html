@@ -32,9 +32,14 @@
       "url": "https://aryarashid.github.io/cloudless/",
       "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
       "applicationCategory": "UtilitiesApplication",
+      "softwareVersion": "2.6.1",
       "operatingSystem": ["macOS", "Windows", "Linux", "Android"],
+      "softwareRequirements": "macOS 13.3 or later, Windows 10 or 11 (64-bit), Linux (x86_64), or Android 10 or later (ARM64, 4 GB RAM or more)",
       "image": "https://aryarashid.github.io/cloudless/screenshots/social-card.png",
+      "screenshot": "https://aryarashid.github.io/cloudless/screenshots/social-card.png",
       "downloadUrl": "https://github.com/aryarashid/cloudless/releases/latest",
+      "releaseNotes": "https://github.com/aryarashid/cloudless/releases/latest",
+      "sameAs": "https://github.com/aryarashid/cloudless",
       "license": "https://github.com/aryarashid/cloudless/blob/main/LICENSE",
       "isAccessibleForFree": true,
       "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD"}
@@ -271,7 +276,7 @@
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Plain chat</h3>
-            <p class="rung-text">Up to six tools, from web search to making an image.</p>
+            <p class="rung-text">Up to eight tools, from web search and saved workflows to making an image.</p>
             <p class="limit">Up to 10 steps per turn</p>
           </li>
           <li class="rung">
@@ -598,7 +603,7 @@
               </div>
               <div>
                 <dt>Local API</dt>
-                <dd>Off by default. Turn it on in <span class="nowrap">Settings &gt; This computer</span> and other apps on this computer can use your installed models through <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code>. Text only, with no API key.</dd>
+                <dd>Off by default. Turn it on in <span class="nowrap">Settings &gt; This computer</span> &gt; Advanced and other apps on this computer can use your installed models through <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code>. Text only, with no API key.</dd>
               </div>
             </dl>
           </details>
@@ -622,7 +627,7 @@
           <p>When it saves something, the chat says so, with Undo beside it.</p>
           <ul class="facts">
             <li><span class="nowrap">Settings &gt; Memory</span> shows both lists. Turn off Remember between chats to stop it.</li>
-            <li>In a chat with a linked folder, an attachment, or web content, saving a memory asks first.</li>
+            <li>In a chat with a linked folder, an attachment, past-chat results, or web content, saving a memory asks first.</li>
           </ul>
         </div>
       </div>
@@ -640,7 +645,7 @@
         </div>
         <div class="pair">
           <p>Cloudless uses a local inference runtime and downloads <span class="nowrap">open-weight</span> models directly from pinned Hugging Face commits, verifying every newly downloaded GGUF and image weight against its <span class="nowrap">SHA-256</span> digest before it loads. Chats, memory, models, and pictures stay in one folder, <code>.cloudless</code> in your home folder. Uninstalling the app leaves that folder in place, so delete it too to remove everything. On Android, uninstalling the app removes its chats and models.</p>
-          <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, an attachment, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in <span class="nowrap">Settings &gt; This computer</span> to stop web searches and page loads during chat.</p>
+          <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in <span class="nowrap">Settings &gt; This computer</span> &gt; Advanced to stop web searches and page loads during chat.</p>
         </div>
 
         <table class="table table--stack table--leaves">
@@ -661,7 +666,7 @@
             <tr>
               <th scope="row">Engine downloads</th>
               <td data-label="Goes to"><span class="host">github.com</span></td>
-              <td data-label="When">First run on Intel Macs, Windows, and Linux. First picture on any platform.</td>
+              <td data-label="When">First run on Intel Macs, Windows, and Linux. First picture on Apple silicon Macs, Windows, and Linux.</td>
             </tr>
             <tr>
               <th scope="row">Model list check</th>
@@ -675,7 +680,7 @@
             </tr>
             <tr>
               <th scope="row">Search queries</th>
-              <td data-label="Goes to"><span class="host">html.duckduckgo.com</span></td>
+              <td data-label="Goes to"><span class="host">html.duckduckgo.com</span> (fallback <span class="host">lite.duckduckgo.com</span>)</td>
               <td data-label="When">When the model searches and web search is on</td>
             </tr>
             <tr>
@@ -787,7 +792,7 @@
                 </div>
                 <div class="verify-steps">
                   <div class="step">
-                    <p>To check a download on macOS or Linux, run this in the folder that holds it and SHA256SUMS.txt:</p>
+                    <p>To check a download on macOS or Linux, run this in the folder that holds it and SHA256SUMS.txt (on Linux without <code>shasum</code>, run <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>):</p>
                     <div class="cmd"><pre><code>shasum -a 256 <span class="nowrap">--ignore-missing</span> -c SHA256SUMS.txt</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
                   </div>
                   <div class="step">
