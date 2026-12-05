@@ -525,29 +525,15 @@ function validateClientMessageId(value: string | undefined): string | undefined 
 }
 
 /**
- * Merges consecutive user messages when rebuilding inference history (e.g. after a mid-turn steer
- * persisted a second user message before the turn's assistant reply) so strict alternating chat
- * templates (Llama/Gemma/Mistral/etc.) always see valid user/assistant alternation.
+ * Inserts a minimal assistant boundary between consecutive user messages when rebuilding inference
+ * history (e.g. after a mid-turn steer or a turn stopped before any reply) so strict alternating
+ * chat templates always see valid user/assistant alternation while keeping the latest user message intact.
  */
-function coalesceAdjacentUserMessages(messages: ChatCompletionInputMessage[]): ChatCompletionInputMessage[] {
+function ensureAlternatingUserMessages(messages: ChatCompletionInputMessage[]): ChatCompletionInputMessage[] {
   const out: ChatCompletionInputMessage[] = [];
   for (const msg of messages) {
-    const prev = out.at(-1);
-    if (msg.role === "user" && prev?.role === "user") {
-      if (typeof prev.content === "string" && typeof msg.content === "string") {
-        const joined = [prev.content, msg.content].filter((part) => part.trim()).join("\n\n");
-        out[out.length - 1] = { role: "user", content: joined };
-      } else {
-        const prevParts = typeof prev.content === "string"
-          ? (prev.content ? [{ type: "text" as const, text: prev.content }] : [])
-          : (prev.content ?? []);
-        const nextParts = typeof msg.content === "string"
-          ? (msg.content ? [{ type: "text" as const, text: msg.content }] : [])
-          : (msg.content ?? []);
-        const sep = prevParts.length > 0 && nextParts.length > 0 ? [{ type: "text" as const, text: "\n\n" }] : [];
-        out[out.length - 1] = { role: "user", content: [...prevParts, ...sep, ...nextParts] };
-      }
-      continue;
+    if (msg.role === "user" && out.at(-1)?.role === "user") {
+      out.push({ role: "assistant", content: "[Pivoting to follow the user's next message.]" });
     }
     out.push(msg);
   }
@@ -2368,7 +2354,7 @@ export function createApiServer({
       if (vision && !relay && latestUserIndex !== -1) {
         historyMessages[latestUserIndex] = await withImageData(historyMessages[latestUserIndex]!, turnImageData);
       }
-      let rawMessages: ChatCompletionInputMessage[] = coalesceAdjacentUserMessages(
+      let rawMessages: ChatCompletionInputMessage[] = ensureAlternatingUserMessages(
         historyMessages.map((message, index) => {
           const sendsPictures = vision && !relay && index === latestUserIndex;
           // Saved picture text stands in for every picture a model that can see is not shown on this

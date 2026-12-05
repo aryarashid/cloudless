@@ -828,9 +828,9 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
 
     await readSseEvents(await req(`/api/conversations/${chat.id}/messages`, "POST", { content: "Next question" }));
     const nonSystemRoles = firstSaw.filter((m) => m.role !== "system").map((m) => m.role);
-    expect(nonSystemRoles).toEqual(["user", "assistant", "user"]);
-    expect(String(firstSaw.find((m) => m.role === "user")?.content)).toContain("Original prompt");
-    expect(String(firstSaw.find((m) => m.role === "user")?.content)).toContain("Mid-turn steer");
+    expect(nonSystemRoles).toEqual(["user", "assistant", "user", "assistant", "user"]);
+    expect(firstSaw.some((m) => m.role === "user" && String(m.content).includes("Original prompt"))).toBe(true);
+    expect(firstSaw.some((m) => m.role === "user" && String(m.content).includes("Mid-turn steer"))).toBe(true);
 
     // 3. Detached turn started without an HTTP res (via idle POST /queue) still emits `error` to /stream subscribers
     failDetached = true;
