@@ -201,7 +201,7 @@ export function SetupView({
   };
 
   return (
-    <div className="relative flex h-full flex-col items-center justify-center overflow-y-auto bg-background px-6 py-16">
+    <div className="relative flex h-full flex-col items-center justify-center-safe overflow-y-auto bg-background px-6 py-16">
       <div aria-hidden="true" className="horizon-glow" />
       <WindowDragStrip />
 
