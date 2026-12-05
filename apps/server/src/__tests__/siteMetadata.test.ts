@@ -68,8 +68,10 @@ describe("public site metadata", () => {
     expect(meta(html, "og:url")).toBe(SITE_URL);
     expect(jsonLd.url).toBe(SITE_URL);
 
-    const sitemapLocs = [...readSite("sitemap.xml").matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
+    const sitemap = readSite("sitemap.xml");
+    const sitemapLocs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
     expect(sitemapLocs).toEqual([SITE_URL]);
+    expect(sitemap).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
   });
 
   it("uses one title and one description for search results and every share preview", () => {
@@ -138,6 +140,8 @@ describe("public site metadata", () => {
     expect(jsonLd.publisher).toEqual(jsonLd.author);
     expect(jsonLd.applicationSubCategory).toBe("Local AI Assistant");
     expect(jsonLd.memoryRequirements).toBe("4 GB RAM or more");
+    expect(typeof jsonLd.storageRequirements).toBe("string");
+    expect(jsonLd.storageRequirements).toContain("GiB");
     expect(jsonLd.installUrl).toBe("https://github.com/aryarashid/cloudless/releases/latest");
     expect(typeof jsonLd.permissions).toBe("string");
     expect(jsonLd.permissions).toContain("No account required");
@@ -145,9 +149,20 @@ describe("public site metadata", () => {
     expect((jsonLd.featureList as string[]).length).toBeGreaterThanOrEqual(4);
     expect((jsonLd.offers as Record<string, unknown> | undefined)?.price).toBe(0);
     expect((jsonLd.offers as Record<string, unknown> | undefined)?.availability).toBe("https://schema.org/InStock");
+    expect((jsonLd.offers as Record<string, unknown> | undefined)?.url).toBe("https://github.com/aryarashid/cloudless/releases/latest");
     expect(jsonLd).not.toHaveProperty("aggregateRating");
     expect(jsonLd).not.toHaveProperty("review");
     expect(meta(html, "color-scheme")).toBe("light dark");
+
+    const allJsonLd = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map(
+      (match) => JSON.parse(match[1]!) as Record<string, unknown>,
+    );
+    const websiteLd = allJsonLd.find((entry) => entry["@type"] === "WebSite");
+    expect(websiteLd).toBeDefined();
+    expect(websiteLd?.["@id"]).toBe(`${SITE_URL}#website`);
+    expect(websiteLd?.url).toBe(SITE_URL);
+    expect(websiteLd?.inLanguage).toBe("en");
+    expect(websiteLd?.mainEntity).toEqual({ "@id": `${SITE_URL}#software` });
   });
 
   it("publishes valid robots.txt, site.webmanifest, and syntactically valid public scripts", () => {
@@ -275,10 +290,17 @@ describe("public site metadata", () => {
     expect(px(blockFor(".nav a"), "min-height")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".theme"), "height")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".theme"), "width")).toBeGreaterThanOrEqual(44);
-    expect(px(blockFor(".btn--quiet"), "height")).toBeGreaterThanOrEqual(44);
-    expect(px(blockFor(".copy"), "height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".btn--quiet"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".copy"), "min-height")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".footer-nav a"), "min-height")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".footer-nav a"), "min-width")).toBeGreaterThanOrEqual(44);
+
+    // 200% text scaling & 320px reflow guardrails: buttons wrap cleanly inside the viewport, picker height scales with rem, and unfocused skip link hides relative to its own height.
+    const dlBlock = blockFor(".dl");
+    expect(dlBlock).toContain("max-width: 100%");
+    expect(dlBlock).toContain("white-space: normal");
+    expect(blockFor(".pick-track")).toContain("max(48px, 3.25rem)");
+    expect(blockFor(".skip")).toContain("translateY(calc(-100%");
 
     // WCAG contrast helper on hex colors.
     const contrast = (hexA: string, hexB: string) => {
@@ -340,14 +362,36 @@ describe("public site metadata", () => {
     const forcedColorsStart = css.indexOf("@media (forced-colors: active)");
     expect(forcedColorsStart).toBeGreaterThan(-1);
     const forcedColorsBlock = css.slice(forcedColorsStart);
+    expect(forcedColorsBlock).toContain(".sky-canvas");
+    expect(forcedColorsBlock).toContain(".sky-sun-halo");
+    expect(forcedColorsBlock).toContain("--brass: currentColor");
     expect(forcedColorsBlock).toContain(".btn,");
     expect(forcedColorsBlock).toContain(".switch");
     expect(forcedColorsBlock).toContain(".pick-sun");
     expect(forcedColorsBlock).toContain(".tiers tbody tr.is-lit");
     expect(forcedColorsBlock).toContain(".bar i");
 
+    expect(html).toContain('<noscript><p class="noscript-note">');
+    expect(html).toContain('All releases<span class="sr-only"> (on GitHub)</span>');
+    expect(html).toContain('License<span class="sr-only"> (on GitHub)</span>');
+    expect(html).toContain('Model licenses<span class="sr-only"> (on GitHub)</span>');
+    expect(html).toContain('for iPhone and iPad on GitHub</span>');
+
     expect(appJs).toMatch(/addEventListener\("focusin",\s*event\s*=>/);
     expect(skyJs).toMatch(/reduce\.addEventListener\?\.\("change"/);
+  });
+
+  it("documents post-v2.6.1 steer-first guidance, follow-up queue, durable undo, and idle learning", () => {
+    const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+    const memoryUi = readFileSync(path.join(repoRoot, "apps/web/src/components/settings/MemorySection.tsx"), "utf8");
+    expect(memoryUi).toContain("Learn from finished tasks when idle");
+    expect(readme).toContain("Learn from finished tasks when idle");
+    expect(readme).toContain("Guide this reply");
+    expect(readme).toContain("Alt+Enter");
+    expect(readme).toContain("65,536 tokens");
+    expect(html).toContain("Learn from finished tasks when idle");
+    expect(html).toContain("Alt+Enter");
+    expect(html).toContain("Undo survives restarts");
   });
 
   it("documents post-v2.6.1 MLX Stop recovery, vision download cancellation, and shared picture-engine progress", () => {
@@ -453,6 +497,8 @@ describe("public site 404 page", () => {
     expect(html).toContain("min-height: 100svh");
     expect(html).toContain("env(safe-area-inset-top, 0px)");
     expect(html).toContain("@media (forced-colors: active)");
+    expect(html).toContain(".mark circle { fill: CanvasText; }");
+    expect(html).toContain("1.0625rem/1.5");
     expect(html).toContain("--focus: #184687");
     expect(html).toContain("outline: 2px solid var(--focus)");
   });

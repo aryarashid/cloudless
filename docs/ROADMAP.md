@@ -53,6 +53,8 @@ GPT Astra). It also draws on T3 Code (our upstream) and Hermes Agent by Nous Res
 
 These need the v2.3 run record first.
 
+> **Status on `main` (post-v2.6.1, PR #76):** Detached server-owned tasks with SSE replay, default mid-turn steering (`Enter`), durable server-side follow-up queues (`Option+Enter` / `Alt+Enter`), loop and crash guards, disk-backed file undo snapshots, and foreground-first idle learning (**Learn from finished tasks when idle** with a **Learned** badge and filter) have landed on `main` ahead of the next release. Remaining roadmap items below are still open.
+
 1. **Detached tasks.** Move the agent loop out of the HTTP response into a task runner the server
    owns. A task keeps running with the window closed, approvals survive a restart, and messages sent
    during a task are delivered at the next step. A crash guard stops a task that keeps failing.

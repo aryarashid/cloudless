@@ -107,7 +107,7 @@
 
   /* The first screen: the top bar, the sky down to the horizon, and the size of the sun. */
   --mast-h: 64px;
-  --sky-h: clamp(400px, 48vh, 820px);
+  --sky-h: clamp(max(400px, 24rem), 48vh, max(820px, 42rem));
   --sun-r: clamp(32px, 0.75rem + 3.4vw, 66px);
   /* The sunrise curve, for brand moments only. */
   --sunrise: cubic-bezier(0.22, 1, 0.36, 1);
@@ -115,7 +115,7 @@
 
 @supports (height: 1svh) {
   :root {
-    --sky-h: clamp(400px, 48svh, 820px);
+    --sky-h: clamp(max(400px, 24rem), 48svh, max(820px, 42rem));
   }
 }
 
@@ -314,7 +314,7 @@ code {
   background: var(--surface);
   color: var(--ink);
   font-size: 0.85em;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 pre {
@@ -389,7 +389,7 @@ pre code {
 .skip {
   position: absolute;
   left: max(16px, var(--safe-l));
-  top: -64px;
+  top: calc(10px + var(--safe-t));
   z-index: 20;
   display: inline-flex;
   align-items: center;
@@ -400,10 +400,11 @@ pre code {
   color: var(--btn-ink);
   font-weight: 500;
   text-decoration: none;
+  transform: translateY(calc(-100% - 24px - var(--safe-t)));
 }
 
 .skip:focus {
-  top: calc(10px + var(--safe-t));
+  transform: none;
 }
 
 .skip:focus-visible {
@@ -476,7 +477,7 @@ html:not(.js) .masthead .btn--quiet {
   display: flex;
   align-items: center;
   gap: 24px;
-  height: var(--mast-h);
+  min-height: var(--mast-h);
 }
 
 .brand {
@@ -622,8 +623,8 @@ html:not(.js) .masthead .btn--quiet {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 48px;
-  padding: 0 24px 0 18px;
+  min-height: 48px;
+  padding: 10px 24px 10px 18px;
   border-radius: var(--r-control);
   background: var(--btn-bg);
   box-shadow: var(--btn-edge);
@@ -631,8 +632,9 @@ html:not(.js) .masthead .btn--quiet {
   font-size: 1rem;
   font-weight: 500;
   letter-spacing: -0.005em;
+  text-align: center;
   text-decoration: none;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .btn:focus-visible {
@@ -646,9 +648,8 @@ html:not(.js) .masthead .btn--quiet {
 
 /* The top bar repeats the action quietly, so the first screen has one filled button. */
 .btn--quiet {
-  height: 44px;
   min-height: 44px;
-  padding: 0 16px;
+  padding: 8px 16px;
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--line);
   color: var(--ink);
@@ -1434,7 +1435,7 @@ html:not(.js) .masthead .btn--quiet {
   --in-l: calc(var(--r) * 1.6);
   --in-r: 1.75rem;
   position: relative;
-  height: calc(var(--sky) + 48px);
+  height: calc(var(--sky) + max(48px, 3.25rem));
   container-type: inline-size;
 }
 
@@ -1986,17 +1987,19 @@ html:not(.js) .masthead .btn--quiet {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-width: 12rem;
+  min-width: min(100%, 12rem);
+  max-width: 100%;
   min-height: 44px;
-  padding: 0 16px 0 14px;
+  padding: 10px 16px 10px 14px;
   border-radius: var(--r-control);
   background: var(--bg);
   box-shadow: 0 0 0 1px var(--line-strong), 0 1px 2px rgba(17, 18, 20, 0.05);
   color: var(--ink);
   font-size: var(--t-small);
   font-weight: 500;
+  text-align: center;
   text-decoration: none;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .dl .icon {
@@ -2074,9 +2077,8 @@ html:not(.js) .masthead .btn--quiet {
   justify-content: center;
   gap: 6px;
   min-width: 44px;
-  height: 44px;
   min-height: 44px;
-  padding: 0 14px 0 12px;
+  padding: 10px 14px 10px 12px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-control);
   background: var(--bg);
@@ -2159,7 +2161,7 @@ html:not(.js) .masthead .btn--quiet {
   flex-direction: column;
   align-items: flex-end;
   gap: 12px;
-  min-width: 16.5rem;
+  min-width: min(100%, 16.5rem);
 }
 
 .band h2 {
@@ -2168,10 +2170,16 @@ html:not(.js) .masthead .btn--quiet {
   letter-spacing: -0.015em;
 }
 
-.band-ground > p {
+.band-ground > p,
+.noscript-note {
   margin-top: 24px;
   color: var(--ink-2);
   line-height: 1.5;
+}
+
+.noscript-note {
+  margin-top: 12px;
+  font-size: var(--t-small);
 }
 
 .band .actions {
@@ -2899,13 +2907,17 @@ html:not(.js) .masthead .btn--quiet {
 
   :root {
     --mast-h: 56px;
-    --sky-h: clamp(340px, 46vh, 560px);
+    --sky-h: clamp(max(340px, 21rem), 46vh, max(560px, 35rem));
   }
 
   @supports (height: 1svh) {
     :root {
-      --sky-h: clamp(340px, 46svh, 560px);
+      --sky-h: clamp(max(340px, 21rem), 46svh, max(560px, 35rem));
     }
+  }
+
+  .masthead-inner {
+    gap: 12px;
   }
 
   /* The caption moves under the headline, where there is room beside nothing. */
@@ -3012,6 +3024,11 @@ html:not(.js) .masthead .btn--quiet {
     min-height: 3em;
   }
 
+  .pick-track {
+    --in-l: 12px;
+    --in-r: max(22px, 1.75rem);
+  }
+
   /* The role column gives way so the catalog fits without a sideways scroll. Each role moves under its model. */
   .table--catalog th:nth-child(2),
   .table--catalog td:nth-child(2) {
@@ -3065,6 +3082,11 @@ html:not(.js) .masthead .btn--quiet {
 }
 
 @media (max-width: 480px) {
+  .masthead-inner {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
   .actions,
   .band-ground > .actions {
     flex-direction: column;
@@ -3080,6 +3102,37 @@ html:not(.js) .masthead .btn--quiet {
 /* Forced colors (Windows High Contrast): keep interactive boundaries, switches, horizon rules, picker markers,
    download bars, and lit rows visible when backgrounds and box-shadows are stripped. */
 @media (forced-colors: active) {
+  .sky-canvas,
+  .sky-sun-halo {
+    display: none;
+  }
+
+  .brand {
+    --brass: currentColor;
+  }
+
+  .sky-sun circle:last-of-type {
+    forced-color-adjust: none;
+    fill: ButtonFace;
+    stroke: ButtonText;
+    stroke-width: 0.14;
+  }
+
+  .masthead,
+  .menu-panel {
+    background: Canvas;
+    border-bottom: 1px solid CanvasText;
+  }
+
+  .band-sky {
+    border-bottom-color: CanvasText;
+  }
+
+  .band-sun {
+    border: 2px solid CanvasText;
+    background: Canvas;
+  }
+
   .btn,
   .btn--quiet,
   .dl,
@@ -3088,6 +3141,10 @@ html:not(.js) .masthead .btn--quiet {
   .theme,
   .copy {
     border: 1px solid ButtonText;
+  }
+
+  .cmd {
+    border: 1px solid CanvasText;
   }
 
   .switch {

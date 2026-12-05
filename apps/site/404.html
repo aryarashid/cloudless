@@ -43,7 +43,7 @@
       display: grid;
       place-items: center;
       padding: max(32px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(32px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
-      font: 17px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font: 1.0625rem/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     }
     main { width: 100%; max-width: 32rem; text-align: center; }
     .mark { display: block; margin: 0 auto 24px; }
@@ -74,6 +74,8 @@
     a:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
     @media (forced-colors: active) {
       .button { border: 1px solid ButtonText; }
+      .mark circle { fill: CanvasText; }
+      a:focus-visible { outline-color: Highlight; }
     }
   </style>
 </head>

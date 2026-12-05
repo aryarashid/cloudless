@@ -258,7 +258,7 @@ function setupDownload() {
           if (label && assetMatchers[kind]) label.textContent = size ? `${assetMatchers[kind].cta} (${size})` : assetMatchers[kind].cta;
         } else if (releaseUrl) {
           anchor.href = releaseUrl;
-          if (label) label.textContent = "View release";
+          if (label) label.textContent = "View release on GitHub";
         }
       }
     } catch {
