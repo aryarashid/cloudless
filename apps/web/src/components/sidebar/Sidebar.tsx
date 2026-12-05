@@ -15,7 +15,16 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref, type RefObject } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+  type RefObject,
+} from "react";
 
 import { CloudlessWordmark } from "~/components/brand/CloudlessMark";
 import {
@@ -90,8 +99,9 @@ function RenameField({
   onCancel,
 }: {
   initial: string;
-  onCommit: (title: string) => void;
-  onCancel: () => void;
+  /** `byKey` is true when Enter or Escape ended the rename, so the row should take focus back. */
+  onCommit: (title: string, byKey: boolean) => void;
+  onCancel: (byKey: boolean) => void;
 }) {
   const [value, setValue] = useState(initial);
   const settled = useRef(false);
@@ -105,12 +115,12 @@ function RenameField({
     ref.current?.select();
   }, []);
 
-  const commit = () => {
+  const commit = (byKey: boolean) => {
     if (settled.current) return;
     settled.current = true;
     const title = value.trim();
-    if (title && title !== initial) onCommit(title);
-    else onCancel();
+    if (title && title !== initial) onCommit(title, byKey);
+    else onCancel(byKey);
   };
 
   const handleBlur = () => {
@@ -119,7 +129,7 @@ function RenameField({
       requestAnimationFrame(() => ref.current?.focus());
       return;
     }
-    commit();
+    commit(false);
   };
 
   return (
@@ -132,11 +142,11 @@ function RenameField({
       onKeyDown={(event) => {
         if (event.key === "Enter") {
           event.preventDefault();
-          commit();
+          commit(true);
         } else if (event.key === "Escape") {
           event.preventDefault();
           settled.current = true;
-          onCancel();
+          onCancel(true);
         }
       }}
       ref={ref}
@@ -145,11 +155,22 @@ function RenameField({
   );
 }
 
+/**
+ * A row that had keyboard focus when React took it out. Pinning or renaming a chat can move it to
+ * another date group, which rebuilds its row, so the rebuilt row takes focus back.
+ */
+interface FocusHandoff {
+  conversationId: string;
+  /** The options button, or its open menu, had focus rather than the row itself. */
+  options: boolean;
+}
+
 function ConversationRow({
   conversation,
   active,
   busy,
   renaming,
+  focusHandoff,
   onSelect,
   onStartRename,
   onRename,
@@ -162,6 +183,7 @@ function ConversationRow({
   active: boolean;
   busy: boolean;
   renaming: boolean;
+  focusHandoff: RefObject<FocusHandoff | null>;
   onSelect: () => void;
   onStartRename: () => void;
   onRename: (title: string) => void;
@@ -172,17 +194,59 @@ function ConversationRow({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const title = conversation.title?.trim() || "New chat";
+  const item = useRef<HTMLLIElement>(null);
+  const rowButton = useRef<HTMLButtonElement>(null);
+  const optionsButton = useRef<HTMLButtonElement>(null);
+  const menuOpenNow = useRef(menuOpen);
+  menuOpenNow.current = menuOpen;
+  // Set when Enter or Escape ends a rename, so focus goes from the closing field back to the row.
+  const refocusAfterRename = useRef(false);
+
+  useLayoutEffect(() => {
+    const handoff = focusHandoff.current;
+    if (handoff?.conversationId === conversation.id) {
+      focusHandoff.current = null;
+      (handoff.options ? optionsButton : rowButton).current?.focus({ preventScroll: true });
+    } else if (!renaming && refocusAfterRename.current) {
+      rowButton.current?.focus({ preventScroll: true });
+    }
+    refocusAfterRename.current = false;
+
+    // The row, its rename field or its options button. The menu is in a portal, outside the row.
+    const element = item.current;
+    const options = optionsButton.current;
+    return () => {
+      const focused = document.activeElement;
+      const inMenu = menuOpenNow.current && focused?.closest('[role="menu"]') != null;
+      if (focused && (element?.contains(focused) || inMenu)) {
+        focusHandoff.current = { conversationId: conversation.id, options: focused === options || inMenu };
+      }
+    };
+  }, [conversation.id, focusHandoff, renaming]);
 
   if (renaming) {
+    const finish = (byKey: boolean) => {
+      refocusAfterRename.current = byKey;
+    };
     return (
-      <li className="px-0.5 py-px">
-        <RenameField initial={title} onCancel={onCancelRename} onCommit={onRename} />
+      <li className="px-0.5 py-px" ref={item}>
+        <RenameField
+          initial={title}
+          onCancel={(byKey) => {
+            finish(byKey);
+            onCancelRename();
+          }}
+          onCommit={(next, byKey) => {
+            finish(byKey);
+            onRename(next);
+          }}
+        />
       </li>
     );
   }
 
   return (
-    <li className="group/row relative">
+    <li className="group/row relative" ref={item}>
       <button
         aria-current={active ? "page" : undefined}
         className={cn(
@@ -192,8 +256,10 @@ function ConversationRow({
             : "text-foreground/82 hover:bg-accent hover:text-foreground",
           menuOpen && !active && "bg-accent text-foreground",
         )}
+        data-conversation-row={conversation.id}
         onClick={onSelect}
         onDoubleClick={onStartRename}
+        ref={rowButton}
         title={title}
         type="button"
       >
@@ -206,6 +272,7 @@ function ConversationRow({
       <Menu onOpenChange={setMenuOpen} open={menuOpen}>
         <MenuTrigger
           aria-label={`Options for ${title}`}
+          ref={optionsButton}
           className={cn(
             "absolute end-1 top-1 flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none transition-[opacity,background-color,color] duration-150 hover:bg-foreground/8 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring group-hover/row:opacity-100",
             menuOpen ? "bg-foreground/8 text-foreground opacity-100" : "opacity-0",
@@ -523,13 +590,52 @@ export function Sidebar({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const newChatButton = useRef<HTMLButtonElement>(null);
+  const focusHandoff = useRef<FocusHandoff | null>(null);
+  // Where focus goes once a confirmed delete closes its dialog: the chat after it, or before it.
+  const afterDelete = useRef<{ deletedId: string; next: string[] } | null>(null);
 
   // Recomputed when the list changes, which is often enough for "Today" to stay right.
   const groups = useMemo(() => groupConversations(conversations, Date.now()), [conversations]);
   const searching = search.trim().length > 0;
 
+  // Runs after the rows' own effects. A handoff no row took means the focused row has gone, for
+  // example when a new name drops it out of the search results. Focus would be on nothing.
+  useLayoutEffect(() => {
+    if (!focusHandoff.current) return;
+    focusHandoff.current = null;
+    const focused = document.activeElement;
+    if (!focused || focused === document.body) searchField.current?.focus({ preventScroll: true });
+  });
+
+  const rowButton = (conversationId: string) =>
+    [...(drawer.current?.querySelectorAll<HTMLElement>("[data-conversation-row]") ?? [])].find(
+      (element) => element.dataset.conversationRow === conversationId,
+    );
+
+  const focusAfterDelete = () => {
+    const plan = afterDelete.current;
+    afterDelete.current = null;
+    // Cancelled, or the delete failed and the row is still there: back to its options button.
+    if (!plan || rowButton(plan.deletedId)) return true;
+    for (const conversationId of plan.next) {
+      const target = rowButton(conversationId);
+      if (target) return target;
+    }
+    return newChatButton.current ?? true;
+  };
+
   const confirmDelete = async () => {
     if (!pendingDelete) return;
+    // Deleting the open chat starts a new one, and the app puts focus in the message box.
+    if (pendingDelete.id !== activeId) {
+      const order = groups.flatMap((group) => group.conversations.map((conversation) => conversation.id));
+      const index = order.indexOf(pendingDelete.id);
+      afterDelete.current = {
+        deletedId: pendingDelete.id,
+        next: [...order.slice(index + 1), ...order.slice(0, Math.max(index, 0)).reverse()],
+      };
+    }
     setDeleting(true);
     try {
       await onDelete(pendingDelete.id);
@@ -585,6 +691,7 @@ export function Sidebar({
 
         <div className="shrink-0 space-y-1.5 px-2.5 pt-1 pb-2">
           <button
+            ref={newChatButton}
             className="group/new flex h-7 w-full items-center gap-2 rounded-[6px] px-2 font-medium text-[0.8125rem] text-foreground outline-none transition-[background-color,scale] duration-150 hover:bg-accent active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring"
             onClick={onNewChat}
             type="button"
@@ -647,6 +754,7 @@ export function Sidebar({
                       active={conversation.id === activeId}
                       busy={streamingIds.has(conversation.id)}
                       conversation={conversation}
+                      focusHandoff={focusHandoff}
                       key={conversation.id}
                       onCancelRename={() => setRenamingId(null)}
                       onRename={(title) => {
@@ -691,7 +799,7 @@ export function Sidebar({
         }}
         open={pendingDelete !== null}
       >
-        <AlertDialogPopup className="max-w-sm">
+        <AlertDialogPopup className="max-w-sm" finalFocus={focusAfterDelete}>
           <AlertDialogHeader>
             <AlertDialogTitle className="text-lg">Delete this conversation?</AlertDialogTitle>
             <AlertDialogDescription>
