@@ -591,6 +591,57 @@ export interface RunRecord {
   lastCheck: RunCheck | null;
   /** Jobs other models did for this turn, oldest first, at most 20. Absent when there were none, and on older records. */
   modelUses?: ModelUse[];
+  /** Mid-turn guidance messages applied during this run. Absent when zero and on older records. */
+  steers?: number;
+}
+
+/** A mid-turn steering note waiting to be picked up at the next step of an active reply. */
+export interface PendingSteer {
+  id: string;
+  content: string;
+  attachments?: ChatAttachment[];
+  createdAt: number;
+  status: "pending" | "applied";
+}
+
+/** How a mid-turn steering message was handled by the server. */
+export type SteerDelivery = "redirected" | "next_step" | "started" | "idle";
+
+export interface SteerResponse {
+  ok: true;
+  delivery: SteerDelivery;
+  steerId?: string;
+  message?: ChatMessage;
+}
+
+/** A follow-up message stored on the server to run after the active reply finishes. */
+export interface QueuedFollowUp {
+  id: string;
+  conversationId: string;
+  content: string;
+  attachments?: ChatAttachment[] | null;
+  modelId?: string | null;
+  mode?: "image" | null;
+  clientMessageId: string;
+  position: number;
+  status: "queued" | "held";
+  error?: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Live execution state for a conversation, used to reattach after reload or across windows. */
+export interface LiveRunSnapshot {
+  active: boolean;
+  runId: string | null;
+  surface: AgentSurface | null;
+  startedAt: number | null;
+  /** Highest event sequence number emitted by the active run so far. */
+  seq: number;
+  pendingApprovals: ToolApprovalRequest[];
+  pendingClarify: ClarifyQuestionRequest | null;
+  pendingSteers: PendingSteer[];
+  queued: QueuedFollowUp[];
 }
 
 export interface ConversationActivity {
@@ -599,6 +650,7 @@ export interface ConversationActivity {
 }
 
 export type MemoryCategory = "preferences" | "notes";
+export type MemorySource = "user" | "assistant" | "learned";
 
 export interface MemoryEntry {
   id: string;
@@ -606,6 +658,10 @@ export interface MemoryEntry {
   content: string;
   createdAt: number;
   updatedAt: number;
+  /** Where this memory came from. Absent on older records (treated as user/assistant). */
+  source?: MemorySource;
+  /** The conversation that produced a learned memory, if any. */
+  sourceConversationId?: string | null;
 }
 
 export interface MemorySnapshot {
@@ -625,6 +681,10 @@ export interface SavedWorkflow {
   instructions: string;
   createdAt: number;
   updatedAt: number;
+  /** Last time this workflow was used in a chat, in epoch ms. Absent or null when never used. */
+  lastUsedAt?: number | null;
+  /** Number of times this workflow has been used. Absent on older records. */
+  useCount?: number;
 }
 
 /* Found workflows: files other AI apps keep on this computer. A person only ever reads the word "workflow". */
@@ -992,6 +1052,10 @@ export interface ChatMessage {
 export interface ConversationWithMessages {
   conversation: Conversation;
   messages: ChatMessage[];
+  /** Live state when a detached turn is running right now. Absent when idle. */
+  live?: LiveRunSnapshot | null;
+  /** Server-stored follow-ups waiting for this conversation. Absent when empty. */
+  queued?: QueuedFollowUp[];
 }
 
 export const UNLIMITED_STORAGE_BUDGET_GB = 2000;
@@ -1071,6 +1135,8 @@ export interface AppSettings {
   webAccessEnabled?: boolean;
   /** Lets Cloudless remember concise user preferences and project notes across chats (frozen per chat for KV cache). */
   memoryEnabled?: boolean;
+  /** Lets Cloudless quietly review finished tasks when idle to pick up useful notes. On unless set to false. */
+  autoLearnEnabled?: boolean;
   temperature: number;
   storageBudgetGB?: number;
   autoCleanupEnabled?: boolean;
@@ -1108,14 +1174,17 @@ export type ServerEvent =
   | { type: "image_models_update"; models: ImageModelState[] }
   | { type: "storage_update"; summary: StorageSummary }
   | { type: "acceleration_update"; acceleration: AccelerationInfo }
+  | { type: "conversation_run_state"; conversationId: string; active: boolean; runId: string | null; queuedCount: number }
+  | { type: "active_runs_snapshot"; activeConversationIds: string[] }
+  | { type: "memory_learned"; conversationId: string; entry: MemoryEntry }
   | { type: "heartbeat"; timestamp: number };
 
 export type ChatStreamEvent =
-  | { type: "user_message"; message: ChatMessage }
-  | { type: "model_loading"; modelId: string; modelName: string }
-  | { type: "model_ready"; modelId: string }
+  | { type: "user_message"; message: ChatMessage; seq?: number }
+  | { type: "model_loading"; modelId: string; modelName: string; seq?: number }
+  | { type: "model_ready"; modelId: string; seq?: number }
   /** `workflow` is set only when `name` is `USE_WORKFLOW_STEP`. That step is sent by the server, not asked for by the model. */
-  | { type: "tool_call"; id: string; name: string; label: string; detail?: string; workflow?: UseWorkflowStep }
+  | { type: "tool_call"; id: string; name: string; label: string; detail?: string; workflow?: UseWorkflowStep; seq?: number }
   | {
       type: "tool_result";
       id: string;
@@ -1125,41 +1194,49 @@ export type ChatStreamEvent =
       summary?: string;
       sources?: WebSource[];
       pagesRead?: number;
+      seq?: number;
     }
-  | { type: "approval_required"; approval: ToolApprovalRequest }
-  | { type: "approval_resolved"; approvalId: string; decision: ToolApprovalDecision }
-  | { type: "run_started"; runId: string; surface: AgentSurface }
+  | { type: "approval_required"; approval: ToolApprovalRequest; seq?: number }
+  | { type: "approval_resolved"; approvalId: string; decision: ToolApprovalDecision; seq?: number }
+  | { type: "run_started"; runId: string; surface: AgentSurface; seq?: number }
   /** Sent right before `done` (or `error`) with the turn's final record. `run.messageId` matches `done.message.id`. */
-  | { type: "run_finished"; run: RunRecord }
+  | { type: "run_finished"; run: RunRecord; seq?: number }
   /** A long command is still running. Sent about every 15 seconds so the reply never looks frozen. */
-  | { type: "tool_progress"; id: string; elapsedMs: number; tail?: string }
-  | { type: "subagent_update"; subagent: SubagentUpdate }
-  | { type: "preview_updated"; snapshot: BrowserPreviewSnapshot }
-  | { type: "context_compacted"; summarizedMessages: number; summaryPreview: string }
+  | { type: "tool_progress"; id: string; elapsedMs: number; tail?: string; seq?: number }
+  | { type: "subagent_update"; subagent: SubagentUpdate; seq?: number }
+  | { type: "preview_updated"; snapshot: BrowserPreviewSnapshot; seq?: number }
+  | { type: "context_compacted"; summarizedMessages: number; summaryPreview: string; seq?: number }
   | {
       type: "memory_updated";
       action: "add" | "patch" | "remove";
       entry: MemoryEntry;
       previousContent?: string;
+      seq?: number;
     }
-  | { type: "plan_updated"; steps: PlanStep[] }
-  | { type: "clarify_required"; request: ClarifyQuestionRequest }
-  | { type: "clarify_resolved"; requestId: string; answer: string }
+  | { type: "plan_updated"; steps: PlanStep[]; seq?: number }
+  | { type: "clarify_required"; request: ClarifyQuestionRequest; seq?: number }
+  | { type: "clarify_resolved"; requestId: string; answer: string; seq?: number }
+  | { type: "steer_queued"; steer: PendingSteer; seq?: number }
+  | { type: "steer_applied"; steerId: string; message: ChatMessage; mode: "redirect" | "next_step"; seq?: number }
+  | { type: "steer_cancelled"; steerId: string; seq?: number }
+  | { type: "queue_updated"; queued: QueuedFollowUp[]; seq?: number }
+  | { type: "turn_reattached"; runId: string; surface: AgentSurface; seq?: number }
   | {
       type: "image_status";
       stage: "preparing_engine" | "downloading_model" | "generating";
       modelName: string;
       progress?: number;
       detail: string;
+      seq?: number;
     }
-  | { type: "image_generated"; image: GeneratedImage }
-  | { type: "reasoning_delta"; delta: string }
-  | { type: "content_delta"; delta: string }
+  | { type: "image_generated"; image: GeneratedImage; seq?: number }
+  | { type: "reasoning_delta"; delta: string; seq?: number }
+  | { type: "content_delta"; delta: string; seq?: number }
   /** Drops streamed pre-tool prose from an intermediate round so only the real reply stays visible. */
-  | { type: "content_reset"; content?: string }
-  | { type: "title_updated"; conversationId: string; title: string }
-  | { type: "done"; message: ChatMessage }
-  | { type: "error"; error: string };
+  | { type: "content_reset"; content?: string; seq?: number }
+  | { type: "title_updated"; conversationId: string; title: string; seq?: number }
+  | { type: "done"; message: ChatMessage; seq?: number }
+  | { type: "error"; error: string; seq?: number };
 
 /** How the desktop folder dialog opens. Each field is optional, and leaving them all out gives the plain dialog. */
 export interface FolderPickOptions {

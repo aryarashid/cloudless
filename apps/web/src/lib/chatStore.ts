@@ -5,13 +5,17 @@ import type {
   ChatStreamEvent,
   ClarifyQuestionRequest,
   GeneratedImage,
+  LiveRunSnapshot,
   MemoryEntry,
+  PendingSteer,
   PlanStep,
+  QueuedFollowUp,
   RunCheck,
   RunFileChange,
   RunRecord,
   RunStatus,
   RunToolEvent,
+  SteerDelivery,
   SubagentUpdate,
   ToolApprovalDecision,
   ToolApprovalRequest,
@@ -101,6 +105,10 @@ export interface StreamState {
   runId?: string | null;
   /** The turn's record as the server finished it, when that came before the saved reply. */
   run?: RunRecord | null;
+  /** Mid-turn steering notes waiting for the current step to finish before pivoting. */
+  pendingSteers?: PendingSteer[];
+  /** Highest SSE sequence number received for this live run (for gapless reconnect). */
+  lastSeq?: number;
 }
 
 /** One change the reply made to what Cloudless remembers. */
@@ -208,6 +216,8 @@ export interface ChatSession {
   failedRunGuard: string | null;
   /** Waiting for the reply in progress to finish. Held, not sent, after a stop or a failure. */
   queued: QueuedMessage | null;
+  /** Durable server-backed follow-ups waiting to run automatically after the current reply finishes. */
+  serverQueue?: readonly QueuedFollowUp[];
   /** The built-in browser as the assistant last left it. */
   preview: BrowserPreviewSnapshot | null;
   /** Helpers and summaries behind finished replies, by message id. */
@@ -248,6 +258,7 @@ const EMPTY_SESSION: ChatSession = {
   failedImage: null,
   failedRunGuard: null,
   queued: null,
+  serverQueue: [],
   preview: null,
   turnNotes: {},
   strandedMemory: [],
@@ -273,7 +284,89 @@ const pendingText = new Map<string, { content: string; reasoning: string }>();
 const flushTimers = new Map<string, number>();
 
 const streamingListeners = new Set<() => void>();
+const serverActiveIds = new Set<string>();
+const reattachRetries = new Map<string, number>();
+const MAX_REATTACH_RETRIES = 5;
+const REATTACH_RETRY_DELAY_MS = 500;
 let streamingSnapshot = "";
+
+function refreshStreamingSnapshot(): void {
+  const active = new Set<string>(serverActiveIds);
+  for (const [key, session] of sessions) {
+    if (session.stream !== null) active.add(key);
+  }
+  const next = [...active].sort().join("\n");
+  if (next === streamingSnapshot) return;
+  streamingSnapshot = next;
+  for (const listener of streamingListeners) listener();
+}
+
+/** Reattaches to a server-active run if the previous stream just closed while a follow-up started. */
+function maybeAttachPendingServerRun(conversationId: string, hooks?: SendHooks): void {
+  if (!serverActiveIds.has(conversationId)) return;
+  window.setTimeout(() => {
+    const session = sessions.get(conversationId);
+    if (serverActiveIds.has(conversationId) && session?.loaded && !session.stream && !controllers.has(conversationId)) {
+      void attachToLiveStream(conversationId, null, hooks);
+    }
+  }, 0);
+}
+
+/** Updates server-reported live run status (from `/api/events` `conversation_run_state`). */
+export function setConversationRunActive(conversationId: string, active: boolean): void {
+  const had = serverActiveIds.has(conversationId);
+  if (active) serverActiveIds.add(conversationId);
+  else serverActiveIds.delete(conversationId);
+  if (had !== active) refreshStreamingSnapshot();
+  // If this conversation is already loaded and a background/server-drained turn just started, reattach cleanly.
+  const session = sessions.get(conversationId);
+  if (active) {
+    if (session?.loaded && !session.stream && !controllers.has(conversationId)) {
+      void attachToLiveStream(conversationId);
+    }
+  } else if (had && session?.loaded && !session.stream && !controllers.has(conversationId)) {
+    // Run finished on the server while no local stream was attached (e.g. after a disconnect): load the saved reply.
+    reattachRetries.delete(conversationId);
+    void reconcile(conversationId);
+  }
+}
+
+/**
+ * Replaces the known server-active run set with an authoritative snapshot sent when `/api/events`
+ * connects or reconnects, clearing any runs that finished while disconnected.
+ */
+export function reconcileActiveServerRuns(activeConversationIds: readonly string[]): void {
+  const next = new Set(activeConversationIds.filter((id) => typeof id === "string" && id.length > 0));
+  const removed: string[] = [];
+  for (const id of serverActiveIds) {
+    if (!next.has(id)) removed.push(id);
+  }
+  let changed = removed.length > 0 || next.size !== serverActiveIds.size;
+  if (!changed) {
+    for (const id of next) {
+      if (!serverActiveIds.has(id)) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  serverActiveIds.clear();
+  for (const id of next) serverActiveIds.add(id);
+  if (changed) refreshStreamingSnapshot();
+  for (const id of next) {
+    const session = sessions.get(id);
+    if (session?.loaded && !session.stream && !controllers.has(id)) {
+      void attachToLiveStream(id);
+    }
+  }
+  for (const id of removed) {
+    const session = sessions.get(id);
+    if (session?.loaded && !session.stream && !controllers.has(id)) {
+      reattachRetries.delete(id);
+      void reconcile(id);
+    }
+  }
+}
 
 let localCounter = 0;
 const localId = () => `${LOCAL_PREFIX}${Date.now().toString(36)}-${(localCounter += 1)}`;
@@ -290,11 +383,7 @@ function setSession(conversationId: string, patch: Partial<ChatSession>): ChatSe
   sessions.set(conversationId, next);
   for (const listener of sessionListeners.get(conversationId) ?? []) listener();
   if ((previous.stream === null) !== (next.stream === null)) {
-    streamingSnapshot = [...sessions]
-      .filter(([, session]) => session.stream !== null)
-      .map(([key]) => key)
-      .join("\n");
-    for (const listener of streamingListeners) listener();
+    refreshStreamingSnapshot();
   }
   return next;
 }
@@ -390,22 +479,27 @@ export async function loadConversation(conversationId: string, force = false): P
   // Read alongside the history, and laid beside it only once the messages are in.
   const activity = startActivityLoad(conversationId, { orphans: true });
   try {
-    const { conversation, messages } = await api.getConversation(conversationId, controller.signal);
+    const { conversation, messages, live, queued } = await api.getConversation(conversationId, controller.signal);
     // A newer turn owns the history even if it has already finished streaming.
     if (historyLoads.get(conversationId) !== controller) {
       activity.cancel();
       return;
     }
     const visible = messages.filter((message) => message.role !== "system");
+    const serverQueue = Array.isArray(queued) ? queued : [];
     setSession(conversationId, {
       messages: visible,
       loaded: true,
       loading: false,
+      serverQueue,
       failedRunGuard: guardAfterReload(getSession(conversationId), visible),
       // An older server sends no chat details. A mark already here is kept either way.
       foundWorkflowUsed: getSession(conversationId).foundWorkflowUsed || conversation?.foundWorkflowUsed === true,
     });
     activity.ready();
+    if (live?.active && !getSession(conversationId).stream && !controllers.has(conversationId)) {
+      void attachToLiveStream(conversationId, live);
+    }
   } catch (error) {
     activity.cancel();
     if (historyLoads.get(conversationId) !== controller) return;
@@ -681,6 +775,7 @@ export function forgetConversation(conversationId: string): void {
   controllers.get(conversationId)?.abort();
   controllers.delete(conversationId);
   pendingText.delete(conversationId);
+  if (serverActiveIds.delete(conversationId)) refreshStreamingSnapshot();
   if (sessions.has(conversationId)) {
     setSession(conversationId, { ...EMPTY_SESSION });
     sessions.delete(conversationId);
@@ -850,6 +945,8 @@ async function deliver(
       stopping: false,
       runId: null,
       run: null,
+      pendingSteers: [],
+      lastSeq: 0,
     },
   });
 
@@ -875,6 +972,13 @@ async function deliver(
 
   const handle = (event: ChatStreamEvent) => {
     if (controllers.get(conversationId) !== controller) return;
+    reattachRetries.delete(conversationId);
+    if (typeof event.seq === "number" && Number.isFinite(event.seq)) {
+      const current = getSession(conversationId).stream;
+      if (current && event.seq > (current.lastSeq ?? 0)) {
+        patchStream(conversationId, { lastSeq: event.seq });
+      }
+    }
     switch (event.type) {
       case "user_message": {
         acknowledged = true;
@@ -1053,17 +1157,26 @@ async function deliver(
       case "memory_updated": {
         const current = getSession(conversationId).stream;
         if (current && event.entry?.id && typeof event.entry.content === "string") {
-          patchStream(conversationId, {
-            memoryEvents: [
-              ...current.memoryEvents,
-              {
-                eventId: newMemoryEventId(),
-                action: event.action === "patch" || event.action === "remove" ? event.action : "add",
-                entry: event.entry,
-                ...(typeof event.previousContent === "string" ? { previousContent: event.previousContent } : {}),
-              },
-            ],
-          });
+          const action = event.action === "patch" || event.action === "remove" ? event.action : "add";
+          const alreadySeen = current.memoryEvents.some(
+            (existing) =>
+              existing.entry.id === event.entry.id
+              && existing.action === action
+              && existing.entry.updatedAt === event.entry.updatedAt,
+          );
+          if (!alreadySeen) {
+            patchStream(conversationId, {
+              memoryEvents: [
+                ...current.memoryEvents,
+                {
+                  eventId: newMemoryEventId(),
+                  action,
+                  entry: event.entry,
+                  ...(typeof event.previousContent === "string" ? { previousContent: event.previousContent } : {}),
+                },
+              ],
+            });
+          }
         }
         break;
       }
@@ -1094,6 +1207,56 @@ async function deliver(
         break;
       case "content_reset":
         resetContent(conversationId, typeof event.content === "string" ? event.content : "");
+        break;
+      case "steer_queued": {
+        const current = getSession(conversationId).stream;
+        if (current && event.steer?.id) {
+          const existing = current.pendingSteers ?? [];
+          patchStream(conversationId, {
+            pendingSteers: [...existing.filter((item) => item.id !== event.steer.id), event.steer],
+          });
+        }
+        break;
+      }
+      case "steer_applied": {
+        const sessionNow = getSession(conversationId);
+        const current = sessionNow.stream;
+        const nextMessages =
+          event.message?.id && !sessionNow.messages.some((m) => m.id === event.message.id)
+            ? [...sessionNow.messages, event.message]
+            : sessionNow.messages;
+        setSession(conversationId, {
+          messages: nextMessages,
+          ...(current
+            ? {
+                stream: {
+                  ...current,
+                  pendingSteers: (current.pendingSteers ?? []).filter((item) => item.id !== event.steerId),
+                  pendingClarify: null,
+                },
+              }
+            : {}),
+        });
+        break;
+      }
+      case "steer_cancelled": {
+        const current = getSession(conversationId).stream;
+        if (current) {
+          patchStream(conversationId, {
+            pendingSteers: (current.pendingSteers ?? []).filter((item) => item.id !== event.steerId),
+          });
+        }
+        break;
+      }
+      case "queue_updated":
+        if (Array.isArray(event.queued)) {
+          setSession(conversationId, { serverQueue: event.queued });
+        }
+        break;
+      case "turn_reattached":
+        if (typeof event.seq === "number" && Number.isFinite(event.seq)) {
+          patchStream(conversationId, { lastSeq: event.seq });
+        }
         break;
       case "title_updated":
         options.hooks?.onTitle?.(event.conversationId || conversationId, event.title);
@@ -1226,6 +1389,8 @@ async function deliver(
   if (outcome.finished && !outcome.stopped && !outcome.failure && getSession(conversationId).queued) {
     // A task of its own, so the finished reply is on screen before the next question goes out.
     window.setTimeout(() => sendQueued(conversationId), 0);
+  } else if (outcome.finished && !outcome.stopped) {
+    maybeAttachPendingServerRun(conversationId, options.hooks);
   }
 }
 
@@ -1564,11 +1729,11 @@ export async function undoMemoryUpdate(conversationId: string, eventId: string):
   return "undone";
 }
 
-/** After an interrupted reply, adopt the server's saved copy when it has caught up. */
-async function reconcile(conversationId: string): Promise<void> {
+/** After an interrupted reply, adopt the server's saved copy when it has caught up, or reattach if still running. */
+async function reconcile(conversationId: string, hooks?: SendHooks): Promise<void> {
   const current = getSession(conversationId);
   try {
-    const { conversation, messages } = await api.getConversation(conversationId);
+    const { conversation, messages, live, queued } = await api.getConversation(conversationId);
     const unchanged = getSession(conversationId) === current;
     // A reply cut short may have used a found workflow before its line arrived here, so the mark
     // is read whether or not the saved messages are adopted. A chat closed meanwhile stays closed.
@@ -1579,11 +1744,29 @@ async function reconcile(conversationId: string): Promise<void> {
     const saved = messages.filter((message) => message.role !== "system");
     const localOnly = current.messages.some(isLocalMessage);
     if (saved.length >= current.messages.length || !localOnly) {
-      setSession(conversationId, { messages: saved, failedRunGuard: guardAfterReload(current, saved) });
+      setSession(conversationId, {
+        messages: saved,
+        failedRunGuard: guardAfterReload(current, saved),
+        serverQueue: Array.isArray(queued) ? queued : [],
+      });
       keepReplacedMemory(conversationId);
       // The saved copy of a cut-short reply can carry what it did. A dropped link is not the app
       // closing, so no "stopped when the app closed" note is raised from here.
       startActivityLoad(conversationId, { orphans: false }).ready();
+    }
+    if (live?.active && sessions.has(conversationId) && !getSession(conversationId).stream && !controllers.has(conversationId)) {
+      const attempts = reattachRetries.get(conversationId) ?? 0;
+      if (attempts < MAX_REATTACH_RETRIES) {
+        reattachRetries.set(conversationId, attempts + 1);
+        window.setTimeout(() => {
+          const latest = sessions.get(conversationId);
+          if (latest && !latest.stream && !controllers.has(conversationId)) {
+            void attachToLiveStream(conversationId, live, hooks);
+          }
+        }, REATTACH_RETRY_DELAY_MS);
+      }
+    } else if (!live?.active) {
+      reattachRetries.delete(conversationId);
     }
   } catch {
     // The local copy stays on screen. It is refreshed the next time the conversation opens.
@@ -1688,4 +1871,502 @@ export function useStreamingConversationIds(): ReadonlySet<string> {
 
 export function isStreaming(conversationId: string): boolean {
   return getSession(conversationId).stream !== null;
+}
+
+// ───────────────────── Detached stream reattach & live steer ─────────────────────
+
+/**
+ * Reattaches to a server-owned detached run (e.g. after switching chats, reloading the window,
+ * or when the server auto-drains the next queued follow-up) and replays buffered SSE events.
+ */
+export async function attachToLiveStream(
+  conversationId: string,
+  live?: LiveRunSnapshot | null,
+  hooks?: SendHooks,
+): Promise<void> {
+  if (getSession(conversationId).stream || controllers.has(conversationId)) return;
+  const controller = new AbortController();
+  controllers.set(conversationId, controller);
+  setSession(conversationId, {
+    error: null,
+    orphanRun: null,
+    ...(live?.queued ? { serverQueue: live.queued } : {}),
+    stream: {
+      phase: "sending",
+      content: "",
+      reasoning: "",
+      reasoningStartedAt: null,
+      reasoningEndedAt: null,
+      modelId: null,
+      loadingModelName: null,
+      image: null,
+      images: [],
+      toolEvents: [],
+      imageRequested: false,
+      pendingApprovals: live?.pendingApprovals ? [...live.pendingApprovals] : [],
+      subagents: [],
+      compaction: null,
+      planSteps: [],
+      pendingClarify: live?.pendingClarify ?? null,
+      memoryEvents: [],
+      stopping: false,
+      runId: live?.runId ?? null,
+      run: null,
+      pendingSteers: live?.pendingSteers ? [...live.pendingSteers] : [],
+      lastSeq: 0,
+    },
+  });
+
+  const outcome: { finished: boolean; stopped: boolean; failure: string | null; replyId: string | null } = {
+    finished: false,
+    stopped: false,
+    failure: null,
+    replyId: null,
+  };
+
+  const handle = (event: ChatStreamEvent) => {
+    if (controllers.get(conversationId) !== controller) return;
+    reattachRetries.delete(conversationId);
+    if (typeof event.seq === "number" && Number.isFinite(event.seq)) {
+      const current = getSession(conversationId).stream;
+      if (current && event.seq > (current.lastSeq ?? 0)) {
+        patchStream(conversationId, { lastSeq: event.seq });
+      }
+    }
+    switch (event.type) {
+      case "user_message": {
+        const current = getSession(conversationId).messages;
+        if (!current.some((m) => m.id === event.message.id)) {
+          setSession(conversationId, { messages: [...current, event.message] });
+        }
+        break;
+      }
+      case "model_loading":
+        patchStream(conversationId, {
+          phase: "loading_model",
+          loadingModelName: event.modelName || null,
+          modelId: event.modelId || getSession(conversationId).stream?.modelId || null,
+        });
+        break;
+      case "model_ready":
+        if (getSession(conversationId).stream?.phase === "loading_model") {
+          patchStream(conversationId, { phase: "sending", loadingModelName: null });
+        }
+        break;
+      case "tool_call": {
+        flushText(conversationId);
+        const workflow = isWorkflowLine(event) ? readWorkflowStep(event.workflow) : undefined;
+        if (usedFoundWorkflow({ name: event.name, workflow }) && !getSession(conversationId).foundWorkflowUsed) {
+          setSession(conversationId, { foundWorkflowUsed: true });
+        }
+        const current = getSession(conversationId).stream;
+        if (current) {
+          const item: ToolActivityItem = {
+            id: event.id,
+            name: event.name,
+            label: event.label,
+            detail: event.detail,
+            status: "running",
+            startedAt: Date.now(),
+            ...(workflow ? { workflow } : {}),
+          };
+          patchStream(conversationId, {
+            phase: "tooling",
+            loadingModelName: null,
+            toolEvents: [...current.toolEvents.filter((entry) => entry.id !== event.id), item],
+          });
+        }
+        break;
+      }
+      case "tool_result": {
+        const current = getSession(conversationId).stream;
+        if (current) {
+          const sources = Array.isArray(event.sources) && event.sources.length > 0 ? event.sources : undefined;
+          const pagesRead =
+            typeof event.pagesRead === "number" && Number.isFinite(event.pagesRead) && event.pagesRead > 0
+              ? Math.floor(event.pagesRead)
+              : undefined;
+          patchStream(conversationId, {
+            toolEvents: current.toolEvents.map((entry) =>
+              entry.id === event.id
+                ? {
+                    ...entry,
+                    status: event.ok ? "done" : "error",
+                    summary: event.summary,
+                    ...(sources ? { sources } : {}),
+                    ...(pagesRead ? { pagesRead } : {}),
+                  }
+                : entry,
+            ),
+          });
+        }
+        break;
+      }
+      case "tool_progress": {
+        const current = getSession(conversationId).stream;
+        const elapsedMs = Number.isFinite(event.elapsedMs) ? Math.max(0, event.elapsedMs) : null;
+        if (!current || elapsedMs === null) break;
+        if (!current.toolEvents.some((entry) => entry.id === event.id && entry.status === "running")) break;
+        patchStream(conversationId, {
+          toolEvents: current.toolEvents.map((entry) =>
+            entry.id === event.id
+              ? { ...entry, elapsedMs, ...(typeof event.tail === "string" ? { tail: event.tail } : {}) }
+              : entry,
+          ),
+        });
+        break;
+      }
+      case "run_started":
+        if (typeof event.runId === "string" && event.runId) patchStream(conversationId, { runId: event.runId });
+        break;
+      case "run_finished": {
+        const [run] = readActivity([event.run]).runs;
+        if (!run) break;
+        if (getSession(conversationId).stream) {
+          patchStream(conversationId, { run });
+        } else {
+          const messageId = run.messageId ?? outcome.replyId;
+          if (messageId) attachRun(conversationId, messageId, run);
+        }
+        break;
+      }
+      case "approval_required": {
+        const current = getSession(conversationId).stream;
+        if (current && event.approval?.id) {
+          patchStream(conversationId, {
+            pendingApprovals: [
+              ...current.pendingApprovals.filter((entry) => entry.id !== event.approval.id),
+              event.approval,
+            ],
+          });
+        }
+        break;
+      }
+      case "approval_resolved":
+        dropApproval(conversationId, event.approvalId);
+        break;
+      case "subagent_update": {
+        const current = getSession(conversationId).stream;
+        const update = event.subagent;
+        if (current && update?.id) {
+          const known = current.subagents.some((entry) => entry.id === update.id);
+          patchStream(conversationId, {
+            subagents: known
+              ? current.subagents.map((entry) => (entry.id === update.id ? { ...entry, ...update } : entry))
+              : [...current.subagents, update],
+          });
+        }
+        break;
+      }
+      case "preview_updated":
+        if (event.snapshot) {
+          setSession(conversationId, { preview: event.snapshot });
+          rememberPreview(event.snapshot);
+        }
+        break;
+      case "context_compacted":
+        if (Number.isFinite(event.summarizedMessages) && event.summarizedMessages > 0) {
+          patchStream(conversationId, {
+            compaction: {
+              summarizedMessages: event.summarizedMessages,
+              summaryPreview: typeof event.summaryPreview === "string" ? event.summaryPreview : "",
+            },
+          });
+        }
+        break;
+      case "plan_updated":
+        patchStream(conversationId, { planSteps: readPlanSteps(event.steps) });
+        break;
+      case "clarify_required":
+        if (event.request?.id && typeof event.request.question === "string") {
+          patchStream(conversationId, {
+            pendingClarify: {
+              ...event.request,
+              options: Array.isArray(event.request.options)
+                ? event.request.options.filter((option) => typeof option?.label === "string" && option.label.trim())
+                : [],
+            },
+          });
+        }
+        break;
+      case "clarify_resolved":
+        dropClarify(conversationId, event.requestId);
+        break;
+      case "memory_updated": {
+        const current = getSession(conversationId).stream;
+        if (current && event.entry?.id && typeof event.entry.content === "string") {
+          const action = event.action === "patch" || event.action === "remove" ? event.action : "add";
+          const alreadySeen = current.memoryEvents.some(
+            (existing) =>
+              existing.entry.id === event.entry.id
+              && existing.action === action
+              && existing.entry.updatedAt === event.entry.updatedAt,
+          );
+          if (!alreadySeen) {
+            patchStream(conversationId, {
+              memoryEvents: [
+                ...current.memoryEvents,
+                {
+                  eventId: newMemoryEventId(),
+                  action,
+                  entry: event.entry,
+                  ...(typeof event.previousContent === "string" ? { previousContent: event.previousContent } : {}),
+                },
+              ],
+            });
+          }
+        }
+        break;
+      }
+      case "image_status":
+        patchStream(conversationId, {
+          phase: "imaging",
+          loadingModelName: null,
+          image: {
+            stage: event.stage,
+            modelName: event.modelName || "",
+            progress: normalizeProgress(event.progress),
+            detail: typeof event.detail === "string" ? event.detail : "",
+          },
+        });
+        break;
+      case "image_generated": {
+        const current = getSession(conversationId).stream;
+        if (current && event.image?.id && !current.images.some((image) => image.id === event.image.id)) {
+          patchStream(conversationId, { image: null, images: [...current.images, event.image] });
+        }
+        break;
+      }
+      case "reasoning_delta":
+        queueText(conversationId, "reasoning", event.delta);
+        break;
+      case "content_delta":
+        queueText(conversationId, "content", event.delta);
+        break;
+      case "content_reset":
+        resetContent(conversationId, typeof event.content === "string" ? event.content : "");
+        break;
+      case "steer_queued": {
+        const current = getSession(conversationId).stream;
+        if (current && event.steer?.id) {
+          const existing = current.pendingSteers ?? [];
+          patchStream(conversationId, {
+            pendingSteers: [...existing.filter((item) => item.id !== event.steer.id), event.steer],
+          });
+        }
+        break;
+      }
+      case "steer_applied": {
+        const sessionNow = getSession(conversationId);
+        const current = sessionNow.stream;
+        const nextMessages =
+          event.message?.id && !sessionNow.messages.some((m) => m.id === event.message.id)
+            ? [...sessionNow.messages, event.message]
+            : sessionNow.messages;
+        setSession(conversationId, {
+          messages: nextMessages,
+          ...(current
+            ? {
+                stream: {
+                  ...current,
+                  pendingSteers: (current.pendingSteers ?? []).filter((item) => item.id !== event.steerId),
+                  pendingClarify: null,
+                },
+              }
+            : {}),
+        });
+        break;
+      }
+      case "steer_cancelled": {
+        const current = getSession(conversationId).stream;
+        if (current) {
+          patchStream(conversationId, {
+            pendingSteers: (current.pendingSteers ?? []).filter((item) => item.id !== event.steerId),
+          });
+        }
+        break;
+      }
+      case "queue_updated":
+        if (Array.isArray(event.queued)) setSession(conversationId, { serverQueue: event.queued });
+        break;
+      case "title_updated":
+        hooks?.onTitle?.(event.conversationId || conversationId, event.title);
+        break;
+      case "done": {
+        flushText(conversationId);
+        outcome.finished = true;
+        const finished = getSession(conversationId);
+        if (event.message.aborted || finished.stream?.stopping) outcome.stopped = true;
+        const painted = finished.stream?.images ?? [];
+        const message =
+          painted.length > 0 && !event.message.images?.length
+            ? { ...event.message, images: painted }
+            : event.message;
+        const notes = finished.stream ? turnNotesOf(finished.stream) : null;
+        outcome.replyId = message.id;
+        const nextMessages = finished.messages.some((m) => m.id === message.id)
+          ? finished.messages
+          : [...finished.messages, message];
+        setSession(conversationId, {
+          messages: nextMessages,
+          stream: null,
+          ...(notes ? { turnNotes: { ...finished.turnNotes, [message.id]: notes } } : {}),
+        });
+        break;
+      }
+      case "error":
+        outcome.failure = asText(event.error, REPLY_FAILED);
+        patchStream(conversationId, { pendingClarify: null });
+        break;
+      default:
+        break;
+    }
+  };
+
+  try {
+    const attached = await api.streamLiveRun(conversationId, 0, handle, controller.signal);
+    if (!attached && controllers.get(conversationId) === controller) {
+      // The run finished just before we attached; reconcile saved messages.
+      setSession(conversationId, { stream: null });
+      void reconcile(conversationId);
+    }
+  } catch (error) {
+    if (!isAbortError(error) && !controller.signal.aborted) {
+      outcome.failure = error instanceof ApiError ? error.message : REPLY_FAILED;
+    }
+  }
+
+  if (controllers.get(conversationId) !== controller) return;
+  controllers.delete(conversationId);
+
+  if (!outcome.finished) {
+    flushText(conversationId);
+    const current = getSession(conversationId);
+    if (current.stream) {
+      setSession(conversationId, { stream: null, ...(outcome.failure ? { error: outcome.failure } : {}) });
+      void reconcile(conversationId, hooks);
+    }
+  } else {
+    reattachRetries.delete(conversationId);
+  }
+  hooks?.onSettled?.(conversationId);
+  if (outcome.finished && !outcome.stopped && !outcome.failure && getSession(conversationId).queued) {
+    window.setTimeout(() => sendQueued(conversationId), 0);
+  } else if (outcome.finished) {
+    maybeAttachPendingServerRun(conversationId, hooks);
+  }
+}
+
+/**
+ * Steers an active reply in place. If the reply finished right before the request landed,
+ * sends the message as a normal turn once any local stream state finishes settling so nothing is lost.
+ */
+export async function steerMessage(
+  conversationId: string,
+  content: string,
+  options: SendOptions = {},
+): Promise<{ ok: true; delivery: SteerDelivery } | { ok: false; error: string }> {
+  const clientMessageId = newClientMessageId();
+  try {
+    const response = await api.steerConversation(conversationId, {
+      content,
+      ...(options.attachments?.length ? { attachments: options.attachments } : {}),
+      clientMessageId,
+    });
+    if (response.delivery === "idle") {
+      // Turn already finished on the server. If the browser is still draining the final SSE frames
+      // of that reply, defer until the stream settles instead of hitting deliver()'s active-stream guard.
+      if (getSession(conversationId).stream) {
+        const deferred = queueMessage(conversationId, content, options);
+        if (!deferred.queued) {
+          return { ok: false, error: deferred.reason };
+        }
+      } else {
+        void sendMessage(conversationId, content, options);
+      }
+    }
+    return { ok: true, delivery: response.delivery };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error, "Could not guide this reply.") };
+  }
+}
+
+/** Cancels a pending mid-turn steer ticket before the model consumes it. */
+export async function cancelPendingSteer(conversationId: string, steerId: string): Promise<boolean> {
+  const current = getSession(conversationId).stream;
+  if (current) {
+    patchStream(conversationId, {
+      pendingSteers: (current.pendingSteers ?? []).filter((item) => item.id !== steerId),
+    });
+  }
+  try {
+    const res = await api.withdrawSteer(conversationId, steerId);
+    return res.cancelled;
+  } catch {
+    return false;
+  }
+}
+
+/** Enqueues a durable server-side follow-up message to send automatically once the current reply finishes. */
+export async function enqueueServerFollowUp(
+  conversationId: string,
+  content: string,
+  options: SendOptions = {},
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const res = await api.enqueueFollowUp(conversationId, {
+      content,
+      ...(options.attachments?.length ? { attachments: options.attachments } : {}),
+      ...(options.mode === "image" ? { mode: "image" } : {}),
+      ...(options.modelId ? { modelId: options.modelId } : {}),
+    });
+    setSession(conversationId, { serverQueue: res.queue });
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error, "Could not queue that message.") };
+  }
+}
+
+export async function updateServerFollowUp(
+  conversationId: string,
+  queueId: string,
+  content: string,
+): Promise<boolean> {
+  try {
+    const res = await api.updateQueuedFollowUp(conversationId, queueId, content);
+    setSession(conversationId, { serverQueue: res.queue });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteServerFollowUp(conversationId: string, queueId: string): Promise<boolean> {
+  const previous = getSession(conversationId).serverQueue ?? [];
+  setSession(conversationId, { serverQueue: previous.filter((item) => item.id !== queueId) });
+  try {
+    const res = await api.deleteQueuedFollowUp(conversationId, queueId);
+    setSession(conversationId, { serverQueue: res.queue });
+    return true;
+  } catch {
+    setSession(conversationId, { serverQueue: previous });
+    return false;
+  }
+}
+
+export async function promoteServerFollowUp(
+  conversationId: string,
+  queueId: string,
+  hooks?: SendHooks,
+): Promise<boolean> {
+  try {
+    const res = await api.promoteQueuedToSteer(conversationId, queueId);
+    setSession(conversationId, { serverQueue: res.queue });
+    if (res.delivery === "idle" && !getSession(conversationId).stream) {
+      void attachToLiveStream(conversationId, null, hooks);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }

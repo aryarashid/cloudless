@@ -401,6 +401,30 @@ export function unifiedDiff(path: string, previous: string | null, content: stri
   return out.join("\n") + "\n";
 }
 
+export interface FileSnapshotStore {
+  saveFileSnapshot(snapshot: {
+    token: string;
+    root: string;
+    rootDev: number;
+    rootIno: number;
+    path: string;
+    previous: string | null;
+    mode: number;
+    appliedHash: string;
+  }): void;
+  getFileSnapshot(token: string): {
+    token: string;
+    root: string;
+    rootDev: number;
+    rootIno: number;
+    path: string;
+    previous: string | null;
+    mode: number;
+    appliedHash: string;
+  } | undefined;
+  deleteFileSnapshot(token: string): void;
+}
+
 const snapshots = new Map<string, {
   root: string; rootDev: number; rootIno: number; path: string; previous: string | null; mode: number; appliedHash: string;
 }>();
@@ -441,7 +465,7 @@ export async function applyWorkspaceEdit(
   dirPath: string,
   relativePath: string,
   content: string,
-  options: { expectedPrevious?: string | null } = {},
+  options: { expectedPrevious?: string | null; snapshotStore?: FileSnapshotStore } = {},
 ): Promise<WorkspaceApplyResult> {
   validateText(content);
   try {
@@ -469,19 +493,31 @@ export async function applyWorkspaceEdit(
     const diff = unifiedDiff(relativePath, previous, content);
     const mode = original ? original.stat.mode & 0o777 : undefined;
     if (previous !== content) atomicWrite(root, relativePath, file, content, original?.stat, mode);
-    snapshots.set(undoToken, {
+    const record = {
       root, rootDev, rootIno, path: relativePath, previous, mode: mode ?? 0o644, appliedHash: digest(content),
-    });
+    };
+    if (options.snapshotStore) {
+      try {
+        options.snapshotStore.saveFileSnapshot({ token: undoToken, ...record });
+      } catch {
+        // Fall back to in-memory snapshot if disk persistence fails.
+      }
+    }
+    snapshots.set(undoToken, record);
     if (snapshots.size > 50) snapshots.delete(snapshots.keys().next().value!);
     return { path: relativePath, created: original === null, undoToken, diff };
   } catch (error) { fsError(error); }
 }
 
-export async function undoWorkspaceEdit(dirPath: string, undoToken: string): Promise<{ path: string; restored: boolean }> {
+export async function undoWorkspaceEdit(
+  dirPath: string,
+  undoToken: string,
+  options: { snapshotStore?: FileSnapshotStore } = {},
+): Promise<{ path: string; restored: boolean }> {
   try {
     const root = rootDirectory(dirPath);
     const { dev, ino } = statSync(root);
-    const snapshot = snapshots.get(undoToken);
+    const snapshot = snapshots.get(undoToken) ?? options.snapshotStore?.getFileSnapshot(undoToken);
     if (!snapshot || snapshot.root !== root || snapshot.rootDev !== dev || snapshot.rootIno !== ino) {
       throw new WorkspaceError(404, "Undo is no longer available for this workspace.");
     }
@@ -495,6 +531,9 @@ export async function undoWorkspaceEdit(dirPath: string, undoToken: string): Pro
     if (previous === null) unlinkSync(file);
     else if (digest(previous) !== appliedHash) atomicWrite(root, path, file, previous, current.stat, mode);
     snapshots.delete(undoToken);
+    try {
+      options.snapshotStore?.deleteFileSnapshot(undoToken);
+    } catch { /* ignore cleanup failure */ }
     return { path, restored: true };
   } catch (error) { fsError(error); }
 }

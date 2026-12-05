@@ -3,6 +3,7 @@ import { EventEmitter } from "node:events";
 import { constants as fsConstants, createWriteStream, existsSync, type WriteStream } from "node:fs";
 import { access, mkdir, open, readdir, realpath, rename, rm, stat } from "node:fs/promises";
 import os from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
 import type { HardwareProfile } from "@cloudless/shared";
 import type {
@@ -21,6 +22,7 @@ import {
   type ToolCallDeltaChunk,
 } from "./agentTools.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
+import { normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
 import {
   getModelDefinition,
   getMlxBlobEtagsForModel,
@@ -596,7 +598,7 @@ export class MlxRuntime extends EventEmitter {
         this.setModelState(null, null);
         throw error;
       }
-      const maxTokens = effectiveContextLength(contextLength, this.hardware.tier);
+      const maxTokens = effectiveContextLength(contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB);
       const args = [
         ...command.args,
         "--model",
@@ -728,7 +730,7 @@ export class MlxRuntime extends EventEmitter {
       } catch {
         // not listening yet
       }
-      await delay(250, signal);
+      await delay(250, undefined, { signal });
     }
     throw new Error("Apple MLX took too long to start.");
   }
@@ -856,8 +858,10 @@ export class MlxRuntime extends EventEmitter {
     const parser = new ThinkStreamParser();
     let contentStarted = false;
     const handle = (chunk: StreamChunk) => {
+      if (options.signal?.aborted) return;
       const now = Date.now();
       if (chunk.type === "reasoning") {
+        if (options.enableThinking === false) return;
         reasoningStart ??= now;
         reasoning += chunk.delta;
         onChunk(chunk);
@@ -879,7 +883,7 @@ export class MlxRuntime extends EventEmitter {
     const flushContent = () => {
       for (const piece of parser.flush()) handle(piece);
       const tail = toolFilter?.flush();
-      if (tail) {
+      if (tail && !options.signal?.aborted) {
         content += tail;
         onChunk({ type: "content", delta: tail });
       }
@@ -893,13 +897,13 @@ export class MlxRuntime extends EventEmitter {
         body: JSON.stringify({
           model: "default_model",
           // mlx_lm.server is text-only; image parts become a short placeholder note.
-          messages: flattenImageParts(options.messages),
+          messages: normalizeMessagesForChatTemplate(flattenImageParts(options.messages)),
           stream: true,
           stream_options: { include_usage: true },
           temperature: options.temperature ?? 0.7,
           top_p: 0.95,
           top_k: 64,
-          max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier),
+          max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
           ...(typeof options.enableThinking === "boolean"
             ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
@@ -915,11 +919,12 @@ export class MlxRuntime extends EventEmitter {
       let pending = "";
       let done = false;
       let sawFinish = false;
-      for await (const raw of response.body as unknown as AsyncIterable<Uint8Array>) {
+      for await (const raw of watchdog.readBody(response.body)) {
         if (raw.byteLength) watchdog.receivedBytes();
         pending += decoder.decode(raw, { stream: true });
         let newline: number;
         while ((newline = pending.indexOf("\n")) !== -1) {
+          watchdog.signal.throwIfAborted();
           const line = pending.slice(0, newline).replace(/\r$/, "");
           pending = pending.slice(newline + 1);
           // Lines starting with ":" are keep-alive comments sent while the model loads.
@@ -971,15 +976,18 @@ export class MlxRuntime extends EventEmitter {
       }
       watchdog.signal.throwIfAborted();
       flushContent();
-      if (!sawFinish) aborted = true;
+      if (!sawFinish || options.signal?.aborted) aborted = true;
     } catch (error) {
+      if (options.signal?.aborted) {
+        aborted = true;
+        return finish();
+      }
       if (watchdog.stallError) {
         // A model switch may already have replaced the worker for this turn.
         if (this.server === server) await this.stop();
         throw watchdog.stallError;
       }
-      if (options.signal?.aborted || (error instanceof Error && error.name === "AbortError")) {
-        flushContent();
+      if (error instanceof Error && error.name === "AbortError") {
         aborted = true;
         return finish();
       }
@@ -1159,18 +1167,6 @@ async function findOnPath(name: string, probes: ProbeProcesses): Promise<string 
     if (existsSync(candidate) && (await isExecutable(candidate))) return candidate;
   }
   return null;
-}
-
-function delay(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const timer = setTimeout(done, ms);
-    function done() {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    }
-    signal.addEventListener("abort", done, { once: true });
-  });
 }
 
 /** Runs a command that the caller can cancel; resolves with stdout or rejects with tail output. */

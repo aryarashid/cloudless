@@ -22,9 +22,12 @@ import { dragHasFiles, MAX_ATTACHMENTS } from "~/lib/attachments";
 import type { ApprovalDecision, ChatSession, MemoryEvent, RunUndoResult } from "~/lib/chatStore";
 import {
   answerClarification,
+  cancelPendingSteer,
   canRetryImageRun,
+  deleteServerFollowUp,
   failureReason,
   isLocalMessage,
+  promoteServerFollowUp,
   resolveApproval,
   sendQueued,
   takeQueued,
@@ -467,6 +470,19 @@ export function ChatView({
     void sendRef.current(prompt, []);
   }, []);
 
+  // Asks for a preview to be fixed or finished. While a reply is being written the request guides
+  // that reply in place. Otherwise it is sent as an ordinary message. Stable for the same reason.
+  const streamingRef = useRef(streaming);
+  useLayoutEffect(() => {
+    streamingRef.current = streaming;
+  });
+  const askToFix = useCallback((prompt: string) => {
+    // The button that was pressed goes away, so the focus moves to the message box first.
+    composer.current?.focus();
+    void sendRef.current(prompt, [], streamingRef.current ? { delivery: "steer" } : undefined);
+  }, []);
+  const canAskToFix = historyReady && Boolean(selectedModel);
+
   // Saving an edit closes the editor that has the focus, and a reply starts. The focus goes to the
   // message box first, as it does after any other send, instead of falling to the page.
   const editMessage = useCallback(
@@ -580,6 +596,7 @@ export function ChatView({
                       message={message}
                       modelName={message.role === "assistant" ? nameFor(message) : null}
                       notes={message.role === "assistant" ? session.turnNotes[message.id] : undefined}
+                      onAskToFix={message.role === "assistant" && canAskToFix ? askToFix : undefined}
                       onEdit={message.role === "user" && !streaming ? editMessage : undefined}
                       onRegenerate={
                         message === lastMessage && message.role === "assistant" && !streaming
@@ -625,6 +642,7 @@ export function ChatView({
                   <li className="animate-message [animation-delay:70ms]">
                     <StreamingBubble
                       modelName={streamModel ? modelLabel(streamModel) : null}
+                      onAskToFix={canAskToFix ? askToFix : undefined}
                       onDecideApproval={decideApproval}
                       onUndoMemory={undoMemory}
                       question={
@@ -706,15 +724,26 @@ export function ChatView({
           conversationKey={conversationId ?? NEW_CHAT_DRAFT_KEY}
           imageAvailable={imageAvailable}
           modelSelector={modelSelector}
+          onCancelSteer={(steerId) => {
+            if (conversationId) void cancelPendingSteer(conversationId, steerId);
+          }}
+          onPromoteServerQueued={(queueId) => {
+            if (conversationId) void promoteServerFollowUp(conversationId, queueId);
+          }}
+          onRemoveServerQueued={(queueId) => {
+            if (conversationId) void deleteServerFollowUp(conversationId, queueId);
+          }}
           onSend={onSend}
           onSendQueued={() => {
             if (conversationId) sendQueued(conversationId);
           }}
           onStop={onStop}
           onTakeQueued={() => (conversationId ? takeQueued(conversationId) : null)}
-          placeholder={empty ? "Ask anything" : "Reply"}
+          pendingSteers={stream?.pendingSteers}
+          placeholder={empty ? "Ask anything" : streaming ? "Guide this reply" : "Reply"}
           queued={session.queued}
           ref={composer}
+          serverQueue={session.serverQueue}
           stopping={stream?.stopping}
           streaming={streaming}
           visionAvailable={visionAvailable}

@@ -379,6 +379,7 @@ function AssistantMessage({
   onContinue,
   onOpenChanges,
   onUndoChanges,
+  onAskToFix,
 }: {
   message: ChatMessage;
   modelName: string | null;
@@ -389,6 +390,7 @@ function AssistantMessage({
   onContinue?: (prompt: string) => void;
   onOpenChanges?: () => void;
   onUndoChanges?: (messageId: string) => Promise<RunUndoResult>;
+  onAskToFix?: (prompt: string) => void;
 }) {
   const speed =
     message.content.trim() && message.tokensPerSecond !== null && message.tokensPerSecond > 0
@@ -441,7 +443,7 @@ function AssistantMessage({
         </div>
       )}
       {hasText ? (
-        <MarkdownRenderer content={message.content} />
+        <MarkdownRenderer content={message.content} onAskToFix={onAskToFix} />
       ) : (
         images.length === 0 && (
           <p className={cn("text-muted-foreground text-sm", failed && FAILED_LINE)}>
@@ -531,6 +533,8 @@ export interface MessageBubbleProps {
   onOpenChanges?: () => void;
   /** Takes back the files a reply changed. Must keep its identity between renders. */
   onUndoChanges?: (messageId: string) => Promise<RunUndoResult>;
+  /** Asks for a preview in this reply to be fixed or finished. Must keep its identity between renders. */
+  onAskToFix?: (prompt: string) => void;
 }
 
 export const MessageBubble = memo(function MessageBubble({
@@ -544,6 +548,7 @@ export const MessageBubble = memo(function MessageBubble({
   onContinue,
   onOpenChanges,
   onUndoChanges,
+  onAskToFix,
 }: MessageBubbleProps) {
   if (message.role === "user") return <UserMessage message={message} onEdit={onEdit} />;
   return (
@@ -552,6 +557,7 @@ export const MessageBubble = memo(function MessageBubble({
       message={message}
       modelName={modelName}
       notes={notes}
+      onAskToFix={onAskToFix}
       onContinue={onContinue}
       onOpenChanges={onOpenChanges}
       onRegenerate={onRegenerate}
@@ -570,6 +576,7 @@ export function StreamingBubble({
   onDecideApproval,
   onUndoMemory,
   question,
+  onAskToFix,
 }: {
   stream: StreamState;
   modelName: string | null;
@@ -579,6 +586,8 @@ export function StreamingBubble({
   onUndoMemory?: (event: MemoryEvent) => Promise<void>;
   /** The card for a question the reply has stopped to ask, when there is one. */
   question?: ReactNode;
+  /** Asks for a preview in this reply to be fixed or finished. Must keep its identity between renders. */
+  onAskToFix?: (prompt: string) => void;
 }) {
   const hasContent = stream.content.length > 0;
   const hasReasoning = stream.reasoning.trim().length > 0;
@@ -643,7 +652,7 @@ export function StreamingBubble({
           {painting && <ImagePlaceholder progress={stream.image} />}
         </div>
       )}
-      {hasContent && <MarkdownRenderer content={stream.content} streaming />}
+      {hasContent && <MarkdownRenderer content={stream.content} onAskToFix={onAskToFix} streaming />}
       {hasContent && streamSources.length > 0 && <SourcesRow sources={streamSources} />}
       {hasMemory && (
         <MemoryChips className={cn(hasContent && "mt-3")} events={stream.memoryEvents} onUndo={onUndoMemory} />
