@@ -139,6 +139,10 @@ export interface IModelManager extends EventEmitter {
   getActivePartPaths?(): ReadonlySet<string>;
   /** Model IDs with an active weight or vision-projector download that must not be evicted. */
   getBusyModelIds?(): ReadonlySet<string>;
+  /** Keeps a model from auto-clean for a chat turn. Returns the release. */
+  holdForTurn?(modelId: string): () => void;
+  /** Models chat turns hold. Auto-clean leaves them alone. */
+  getTurnHeldModelIds?(): ReadonlySet<string>;
 }
 
 export interface ILlamaRuntime extends EventEmitter {
@@ -219,6 +223,8 @@ export interface IStorageManager extends EventEmitter {
       reservationId?: string;
       /** Local imports check physical space only if cloning fails. */
       budgetOnly?: boolean;
+      /** The download's own stop signal. Once it fires, no model is removed to make room. */
+      signal?: AbortSignal;
     },
   ): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
   reserveDownloadBytes?(id: string, bytes: number): void;

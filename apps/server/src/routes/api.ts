@@ -1879,6 +1879,8 @@ export function createApiServer({
       let turnImages: readonly GeneratedImage[] = [];
       const steersApplied: string[] = [];
       let turnModelId: string | null = null;
+      // Releases the models this turn will use, which auto-clean leaves alone until the turn ends.
+      const releaseTurnModels: Array<() => void> = [];
       let turnPromptText = "";
       let turnWorkspaceName: string | null = null;
       let turnWasTainted = false;
@@ -2045,6 +2047,11 @@ export function createApiServer({
         const looker = installedModels.find((candidate) => candidate.definition.id === lookerId);
         const modelId = model?.definition.id ?? null;
         turnModelId = modelId;
+        // The turn may wait in line for the engine. A download's cleanup must not remove these meanwhile.
+        for (const heldId of new Set([modelId, looker?.definition.id ?? null])) {
+          const release = heldId ? modelManager.holdForTurn?.(heldId) : undefined;
+          if (release) releaseTurnModels.push(release);
+        }
         // Image bytes go to disk; SQLite keeps only a local /api/images URL.
         const turnImageData = new Map<string, string>();
         if (!anchor) {
@@ -3484,6 +3491,7 @@ export function createApiServer({
         }
         // Saved images are now referenced by their message; unsaved ones are ordinary orphans.
         if (turnImages.length) imageRuntime?.releaseImageHolds?.(turnImages.map((image) => image.id));
+        for (const release of releaseTurnModels.splice(0)) release();
         const finishedStatus = getFinalRunStatus();
         // Keep unapplied steers on done, failure, or pause so acknowledged guidance is never dropped;
         // an explicit user Stop already cancelled pending steers in task.stop("user").

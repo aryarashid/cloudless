@@ -259,6 +259,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private ranks = new Map<string, ModelMachineRank>();
   private readonly downloads = new Map<string, ActiveDownload>();
   private readonly mmprojDownloads = new Map<string, ActiveMmprojDownload>();
+  /** How many chat turns are about to use each model. Auto-clean leaves these alone. */
+  private readonly turnHolds = new Map<string, number>();
   /** Models being deleted right now; nothing may start a projector download for them. */
   private readonly deleting = new Set<string>();
   private readonly lastEmit = new Map<string, number>();
@@ -708,6 +710,28 @@ export class ModelManager extends EventEmitter implements IModelManager {
     return active;
   }
 
+  /**
+   * Keeps `modelId` from auto-clean while a chat turn waits for and uses it. A turn can wait in line
+   * for the engine before the model is loading, so `isLoading` does not cover it yet. Call the
+   * returned function once when the turn ends.
+   */
+  holdForTurn(modelId: string): () => void {
+    this.turnHolds.set(modelId, (this.turnHolds.get(modelId) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.turnHolds.get(modelId) ?? 1) - 1;
+      if (left > 0) this.turnHolds.set(modelId, left);
+      else this.turnHolds.delete(modelId);
+    };
+  }
+
+  /** Models a chat turn holds. Auto-clean leaves them alone; the person can still remove one. */
+  getTurnHeldModelIds(): ReadonlySet<string> {
+    return new Set(this.turnHolds.keys());
+  }
+
   /** Model IDs with an active weight or vision-projector download that must not be evicted. */
   getBusyModelIds(): ReadonlySet<string> {
     const busy = new Set<string>([...this.downloads.keys(), ...this.mmprojDownloads.keys()]);
@@ -907,6 +931,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
           // `keep` is the model that answers once this one has looked. It is not loaded yet.
           protectedModelIds: new Set([...this.modelsKeptFor(state), ...getKeep()]),
           reservationId,
+          signal,
         });
         if (signal.aborted) throw new DownloadCancelled();
         if (!space.ok) {
@@ -1358,6 +1383,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         const space = await this.storageManager.ensureSpaceForDownload(needed, {
           protectedModelIds: this.modelsKeptFor(state),
           reservationId,
+          signal,
           // Left unset, the person's auto-clean setting decides.
           ...(makeRoom ? {} : { autoCleanupEnabled: false }),
         });

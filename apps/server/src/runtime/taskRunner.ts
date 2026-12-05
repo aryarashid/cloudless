@@ -470,6 +470,8 @@ export class ActiveTask {
       surface: this.surface,
       startedAt: this.startedAt,
       seq: this.seq,
+      // Only a hard stop aborts the turn. A steer aborts one round and is not a stop.
+      stopping: this.turnController.signal.aborted,
       pendingApprovals: [...this.pendingApprovals.values()],
       pendingClarify: this.pendingClarify,
       pendingSteers: this.pendingSteers.map((ticket) => this.toPendingSteer(ticket)),

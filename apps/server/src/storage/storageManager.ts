@@ -85,6 +85,8 @@ interface FileEntry {
 type HygieneOptions = NonNullable<Parameters<IStorageManager["runHygiene"]>[0]> & {
   reserveBytes?: number;
   budgetOnly?: boolean;
+  /** Stops removing models once the download they make room for is stopped. */
+  signal?: AbortSignal;
 };
 type SummaryOptions = NonNullable<Parameters<IStorageManager["getSummary"]>[0]>;
 
@@ -559,6 +561,10 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   private async doHygiene(input: HygieneOptions): Promise<StorageCleanupResult> {
     if (!this.initialized) await this.initialize();
     const options = this.resolve(input);
+    // The download this cleanup made room for was stopped while it waited in line: remove nothing.
+    if (options.signal?.aborted) {
+      return { freedBytes: 0, removedFiles: 0, evictedModelIds: [], summary: await this.getSummary(options) };
+    }
     const now = Date.now();
     const aggressive = options.aggressive === true;
     let freedBytes = 0;
@@ -731,6 +737,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         const busy = new Set([
           ...(this.imageRuntime?.getBusyModelIds?.() ?? []),
           ...(this.modelManager.getBusyModelIds?.() ?? []),
+          ...(this.modelManager.getTurnHeldModelIds?.() ?? []),
         ]);
         const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
         const candidates = await this.evictionCandidates(protectedIds);
@@ -752,6 +759,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         let freeOnPaper = before.freeDiskBytes;
         for (const candidate of candidates) {
           if (overBy <= 0 && diskShort <= 0) break;
+          if (options.signal?.aborted) break;
           try {
             if (candidate.kind === "chat_model") {
               // Re-check right before deleting: never the active, loading, projector-busy, or last chat model.
@@ -761,7 +769,8 @@ export class StorageManager extends EventEmitter implements IStorageManager {
                 live.isActive ||
                 live.isLoading ||
                 live.status !== "installed" ||
-                this.modelManager.getBusyModelIds?.().has(candidate.id)
+                this.modelManager.getBusyModelIds?.().has(candidate.id) ||
+                this.modelManager.getTurnHeldModelIds?.().has(candidate.id)
               ) {
                 continue;
               }
@@ -937,6 +946,9 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       if (input.reservationId) this.reserveDownloadBytes(input.reservationId, requested);
       return { ok: true, freedBytes };
     };
+    // A download stopped while it waited in line needs no room, and no model is removed for it.
+    const stopped = (freedBytes: number) => ({ ok: false, freedBytes, message: "The download was stopped." });
+    if (input.signal?.aborted) return stopped(0);
 
     let free = await getFreeDiskBytes(this.paths.dataDir);
     let budget = await fitsBudget();
@@ -953,6 +965,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
 
     if ((!input.budgetOnly && free > 0 && free < neededDisk) || !budget.ok) {
       if (options.autoCleanupEnabled) {
+        if (input.signal?.aborted) return stopped(freedBytes);
         const deep = await this.runHygiene({
           ...options,
           aggressive: true,
@@ -960,6 +973,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
           budgetOnly: input.budgetOnly,
         });
         freedBytes += deep.freedBytes;
+        if (input.signal?.aborted) return stopped(freedBytes);
         free = await getFreeDiskBytes(this.paths.dataDir);
         budget = await fitsBudget();
         neededDisk = budget.effectiveRequired + SYSTEM_HEADROOM_BYTES;

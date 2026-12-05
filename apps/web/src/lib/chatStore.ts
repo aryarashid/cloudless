@@ -1993,7 +1993,8 @@ export async function attachToLiveStream(
       planSteps: [],
       pendingClarify: live?.pendingClarify ?? null,
       memoryEvents: [],
-      stopping: false,
+      // A run stopped before this attach is still finishing. Stop is not offered for it again.
+      stopping: live?.stopping === true,
       runId: live?.runId ?? null,
       run: null,
       pendingSteers: live?.pendingSteers ? [...live.pendingSteers] : [],
@@ -2106,7 +2107,11 @@ export async function attachToLiveStream(
         break;
       }
       case "run_started":
-        if (typeof event.runId === "string" && event.runId) patchStream(conversationId, { runId: event.runId });
+        if (typeof event.runId === "string" && event.runId) {
+          // The stopped run ended before this attach and a newer one is live. That one was not stopped.
+          const newerRun = live?.stopping === true && Boolean(live.runId) && event.runId !== live.runId;
+          patchStream(conversationId, { runId: event.runId, ...(newerRun ? { stopping: false } : {}) });
+        }
         break;
       case "run_finished": {
         const [run] = readActivity([event.run]).runs;
