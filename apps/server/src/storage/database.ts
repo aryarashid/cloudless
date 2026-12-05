@@ -1458,6 +1458,25 @@ export class CloudlessDatabase {
         return wanted;
       }
     }
+    // Also retain attachment files still referenced by queued follow-up messages.
+    if (this.sqlite) {
+      const queuedRows = this.sqlite
+        .prepare("SELECT attachments FROM queued_messages WHERE attachments IS NOT NULL")
+        .all() as Array<{ attachments: unknown }>;
+      for (const row of queuedRows) {
+        if (!visit(row.attachments)) {
+          this.reportCleanupDamage();
+          return wanted;
+        }
+      }
+    } else {
+      for (const item of this.state.queuedMessages ?? []) {
+        if (item.attachments && !visit(item.attachments)) {
+          this.reportCleanupDamage();
+          return wanted;
+        }
+      }
+    }
     return found;
   }
 

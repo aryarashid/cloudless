@@ -846,4 +846,23 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
       expect(evs.some((e) => e.type === "error" && e.error.includes("Simulated detached runtime failure"))).toBe(true);
     }
   });
+
+  it("triggers silent HTML self-repair when an inline onclick handler calls an undefined function", async () => {
+    await start(async (_opts, onChunk, index) => {
+      if (index === 0) {
+        const broken = "```html\n<!doctype html><html><body><button onclick=\"startGame()\">Play</button><script>function beginGame() {}</script></body></html>\n```";
+        onChunk({ type: "content", delta: broken });
+        return okResult(broken);
+      }
+      const repaired = "```html\n<!doctype html><html><body><button onclick=\"startGame()\">Play</button><script>function startGame() {}</script></body></html>\n```";
+      onChunk({ type: "content", delta: repaired });
+      return okResult(repaired);
+    });
+
+    const chat = db.createConversation(modelId);
+    const events = await readSseEvents(await req(`/api/conversations/${chat.id}/messages`, "POST", { content: "Make a game" }));
+    const done = events.find((e): e is Extract<ChatStreamEvent, { type: "done" }> => e.type === "done");
+    expect(done?.message.content).toContain("function startGame()");
+    expect(done?.message.content).not.toContain("function beginGame()");
+  });
 });

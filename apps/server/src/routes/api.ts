@@ -3102,9 +3102,8 @@ export function createApiServer({
                   issue.startsWith("JavaScript syntax error")
                   || issue.startsWith("HTML appears truncated")
                   || issue.startsWith("Script references \"#")
-                  || issue.startsWith("Inline ")
-                  || issue.startsWith("Unclosed <script>")
-                  || issue.startsWith("Unmatched </script>"),
+                  || /^on[a-z]+ at HTML line \d+ calls /i.test(issue)
+                  || /^Un(?:closed|matched) <\/?(?:script|style)>/i.test(issue),
                 );
                 if (criticalIssues.length > 0) {
                   usedHtmlSelfRepair = true;
@@ -3436,6 +3435,11 @@ export function createApiServer({
                   });
                 } catch { /* ignore if queue limit reached */ }
               }
+              const steerImageUrls = new Set(
+                (firstSteer.attachments ?? [])
+                  .map((file) => file.imageUrl)
+                  .filter((url): url is string => typeof url === "string"),
+              );
               const followUp = startConversationTurn(
                 id,
                 {
@@ -3443,7 +3447,7 @@ export function createApiServer({
                   ...(firstSteer.attachments?.length ? { attachments: firstSteer.attachments } : {}),
                   ...(firstSteer.clientMessageId ? { clientMessageId: firstSteer.clientMessageId } : {}),
                 },
-                { detached: true },
+                { detached: true, reusableImageUrls: steerImageUrls },
               );
               activeDetachedTurns.add(followUp.done);
               void followUp.done.catch(() => {}).finally(() => activeDetachedTurns.delete(followUp.done));
@@ -4268,7 +4272,9 @@ export function createApiServer({
         return json(res, { item: sanitizeQueuedFollowUp(updated), queue });
       }
       if (method === "DELETE" && !subAction) {
-        if (!db.deleteQueuedMessage(id, queueId)) throw new HttpError(404, "Queued message not found.");
+        const removed = db.getQueuedMessage(id, queueId);
+        if (!removed || !db.deleteQueuedMessage(id, queueId)) throw new HttpError(404, "Queued message not found.");
+        if (removed.attachments?.length) await deleteAttachmentFiles([removed]);
         const queue = sanitizeQueuedList(db.listQueuedMessages(id));
         taskRunner.get(id)?.emit({ type: "queue_updated", queued: queue });
         return json(res, { ok: true, queue });
@@ -4497,11 +4503,12 @@ export function createApiServer({
           taskRunner.get(id)?.stop("delete");
           forgetConversationState(id);
           const deletedMessages = db.listMessages(id);
+          const deletedQueued = db.listQueuedMessages(id);
           const imageIds = imageRuntime
             ? new Set(deletedMessages.flatMap((message) => message.images?.map((image) => image.id) ?? []))
             : new Set<string>();
           db.deleteConversation(id);
-          await deleteAttachmentFiles(deletedMessages);
+          await deleteAttachmentFiles([...deletedMessages, ...deletedQueued]);
           if (imageRuntime && imageIds.size) {
             // Unknown (another message is damaged) keeps these pictures; the chat is still deleted.
             const referenced = db.listReferencedImageIds() ?? imageIds;
