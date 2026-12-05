@@ -1,5 +1,6 @@
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 
+import { radioKeyTarget } from "~/lib/radioKeys";
 import { cn } from "~/lib/utils";
 
 export interface SegmentedOption<Value extends string> {
@@ -40,6 +41,23 @@ export function Segmented<Value extends string>({
   collapse?: false | keyof typeof WORDS_FROM;
   className?: string;
 }) {
+  // Like any radio group, the whole pill is one Tab stop: the chosen option, or the first when none
+  // is chosen. The arrow keys, Home and End then move the choice and the focus together.
+  const checked = options.findIndex((option) => option.value === value);
+  const focusable = checked < 0 ? 0 : checked;
+
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const next = radioKeyTarget(event.key, index, options.length);
+    const target = next === null ? undefined : options[next];
+    if (next === null || !target) return;
+    // Up and Down would otherwise scroll the page the group sits in.
+    event.preventDefault();
+    event.stopPropagation();
+    // Focus moves now rather than after the new value comes back, since some choices save first.
+    event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+    if (target.value !== value) onChange(target.value);
+  };
+
   return (
     <div
       aria-label={label}
@@ -49,7 +67,7 @@ export function Segmented<Value extends string>({
       )}
       role="radiogroup"
     >
-      {options.map((option) => {
+      {options.map((option, index) => {
         const active = option.value === value;
         return (
           <button
@@ -65,7 +83,9 @@ export function Segmented<Value extends string>({
             onClick={() => {
               if (!active) onChange(option.value);
             }}
+            onKeyDown={(event) => onKeyDown(event, index)}
             role="radio"
+            tabIndex={index === focusable ? 0 : -1}
             title={collapse && !active ? option.label : undefined}
             type="button"
           >
