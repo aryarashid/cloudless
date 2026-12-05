@@ -85,6 +85,7 @@ import {
   type QuietTab,
 } from "~/lib/workbench";
 import { AUTO_MODEL_ID, findModel, isAutoModel, isInstalled, resolveSelectedModel } from "~/lib/models";
+import { focusAfterDrawerCloses } from "~/lib/sidebarDrawer";
 import { storedTheme, useTheme } from "~/lib/theme";
 import { showError, showToast } from "~/lib/toast";
 import { applyUpdate, updateStatusLine, useUpdateState } from "~/lib/updates";
@@ -255,16 +256,29 @@ export function App() {
     focusComposer();
   }, [focusComposer]);
 
+  // What had focus before the floating sidebar opened, so closing it can hand focus back there.
+  const overlayOpener = useRef<HTMLElement | null>(null);
+
   const toggleSidebar = useCallback(() => {
     if (narrow) {
-      setOverlayOpen((open) => !open);
+      if (!overlayOpen) {
+        overlayOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setOverlayOpen(true);
+        return;
+      }
+      setOverlayOpen(false);
+      // The drawer, and the button that closed it, can no longer take focus. Without this it falls to the page.
+      const opener = focusAfterDrawerCloses(overlayOpener.current, document.body);
+      overlayOpener.current = null;
+      if (opener) window.requestAnimationFrame(() => opener.focus());
+      else focusComposer();
       return;
     }
     setSidebarOpen((open) => {
       writeStored(SIDEBAR_KEY, open ? "closed" : "open");
       return !open;
     });
-  }, [narrow]);
+  }, [narrow, overlayOpen, focusComposer]);
 
   const selectConversation = useCallback(
     (conversationId: string) => {
@@ -857,7 +871,8 @@ export function App() {
           update={update}
         />
 
-        <div className="flex min-w-0 flex-1">
+        {/* While the sidebar floats over it, the chat cannot be reached by Tab or a screen reader. */}
+        <div className="flex min-w-0 flex-1" inert={narrow && overlayOpen}>
         <main className="flex min-w-0 flex-1 flex-col">
           {/* Titlebar. When the sidebar is hidden on macOS it steps aside for the traffic lights. */}
           <header

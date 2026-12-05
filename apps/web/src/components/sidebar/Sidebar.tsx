@@ -482,6 +482,12 @@ export function Sidebar({
   onOpenModels,
 }: SidebarProps) {
   const searchField = useRef<HTMLInputElement>(null);
+  const drawer = useRef<HTMLElement>(null);
+  // Floating over the chat, the sidebar is the only thing that can be used, so focus moves into it.
+  // The panel itself takes it, not its first button, whose tooltip would swallow the first Escape.
+  useEffect(() => {
+    if (overlay && open) drawer.current?.focus({ preventScroll: true });
+  }, [overlay, open]);
   useImperativeHandle(ref, () => ({
     focusSearch: () => {
       searchField.current?.focus();
@@ -523,13 +529,15 @@ export function Sidebar({
     <aside
       aria-label="Conversations"
       className={cn(
-        "h-full shrink-0 overflow-hidden ease-snap",
+        "h-full shrink-0 overflow-hidden outline-none ease-snap",
         overlay
           ? "fixed inset-y-0 start-0 z-40 transition-[translate,box-shadow] duration-200"
           : "transition-[width] duration-200",
         overlay && (open ? "translate-x-0 shadow-dialog" : "-translate-x-full"),
       )}
       inert={!open}
+      ref={drawer}
+      tabIndex={overlay && open ? -1 : undefined}
       style={{ width: overlay || open ? SIDEBAR_WIDTH : 0 }}
     >
       <div className="flex h-full flex-col border-r bg-sidebar" style={{ width: SIDEBAR_WIDTH }}>
@@ -571,9 +579,11 @@ export function Sidebar({
               onChange={(event) => onSearchChange(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key !== "Escape") return;
-                // The first press clears the search. The next one hands focus back to the page.
+                // The first press clears the search. The next one hands focus back to the page, or
+                // closes the sidebar when it floats over the chat, since nothing behind it can take focus.
                 event.preventDefault();
                 if (search) onSearchChange("");
+                else if (overlay) onToggle();
                 else event.currentTarget.blur();
               }}
               placeholder="Search"
