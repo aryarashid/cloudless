@@ -84,6 +84,14 @@ const FAKE = {
 /* Secret redaction                                                         */
 /* ------------------------------------------------------------------------ */
 
+/**
+ * Each call in the "stays linear" tests on megabytes of input must finish within this bound. On a busy build runner a whole
+ * test of 16 such calls has taken over 5 seconds, which is the test runner's default timeout, so those tests get a timeout
+ * that leaves every call its full bound. The per-call bound, not the test timeout, is what catches work that is no longer linear.
+ */
+const LINEAR_CALL_BOUND_MS = 10_000;
+const linearTestTimeout = (calls: number) => calls * LINEAR_CALL_BOUND_MS + 5_000;
+
 describe("redactSecrets", () => {
   it("redacts each supported credential kind", () => {
     const cases: Array<[string, string]> = [
@@ -378,11 +386,11 @@ describe("R5-S2 wrapped base64 private keys", () => {
         const started = performance.now();
         redactSecrets(input, { keepLineBreaks });
         // Megabytes of input take about a tenth of a second on a laptop, and have taken over a second on a busy build runner.
-        // The bound is here to catch work that no longer finishes, not to time the code.
-        expect(performance.now() - started).toBeLessThan(10_000);
+        // This per-call bound is the linear-time check: quadratic work on these inputs takes minutes.
+        expect(performance.now() - started).toBeLessThan(LINEAR_CALL_BOUND_MS);
       }
     }
-  });
+  }, linearTestTimeout(8 * 2));
 });
 
 describe("R5-S2 base64 key blocks end on their own", () => {
@@ -495,11 +503,11 @@ describe("R5-S2 base64 key blocks end on their own", () => {
         const started = performance.now();
         redactSecrets(input, { keepLineBreaks });
         // Megabytes of input take about a tenth of a second on a laptop, and have taken over a second on a busy build runner.
-        // The bound is here to catch work that no longer finishes, not to time the code.
-        expect(performance.now() - started).toBeLessThan(10_000);
+        // This per-call bound is the linear-time check: quadratic work on these inputs takes minutes.
+        expect(performance.now() - started).toBeLessThan(LINEAR_CALL_BOUND_MS);
       }
     }
-  });
+  }, linearTestTimeout(4 * 2));
 });
 
 describe("R5-S3 passwords in links of any scheme", () => {

@@ -118,7 +118,8 @@ const PIC: ImageModelDefinition = {
 };
 
 /** Serves each file by URL, with Range support. `override` swaps in other bytes for one file. */
-function serveFiles(override: Record<string, Buffer> = {}) {
+/** `chunked` leaves out Content-Length and the Content-Range total, as a chunked reply from a proxy or mirror does. */
+function serveFiles(override: Record<string, Buffer> = {}, { chunked = false } = {}) {
   const requests: Array<{ url: string; range: string | null }> = [];
   const fetcher = vi.fn(async (input: string | URL, init?: RequestInit) => {
     const url = String(input);
@@ -133,9 +134,9 @@ function serveFiles(override: Record<string, Buffer> = {}) {
     return new Response(new Uint8Array(body), {
       status: range ? 206 : 200,
       headers: {
-        "content-length": String(body.length),
+        ...(chunked ? {} : { "content-length": String(body.length) }),
         "content-type": "application/octet-stream",
-        ...(range ? { "content-range": `bytes ${start}-${bytes.length - 1}/${bytes.length}` } : {}),
+        ...(range ? { "content-range": `bytes ${start}-${bytes.length - 1}/${chunked ? "*" : bytes.length}` } : {}),
       },
     });
   });
@@ -241,6 +242,40 @@ describe("multi-file picture models: download", () => {
     const runtime = new ImageRuntime(paths, hardware(16), { catalog: [PIC], storageManager: storage });
     await runtime.ensureImageModel("pic");
     expect(asked[0]).toBe(4096 + 2048);
+  });
+
+  it("downloads files sent without a Content-Length", async () => {
+    const paths = await tempPaths();
+    const { requests } = serveFiles({}, { chunked: true });
+    const runtime = new ImageRuntime(paths, hardware(16), { catalog: [PIC] });
+    await runtime.ensureImageModel("pic");
+    expect(runtime.getModel("pic")).toMatchObject({ status: "installed", downloadedBytes: PIC.sizeBytes, error: null });
+    expect((await readdir(paths.imageModelsDir)).sort()).toEqual(Object.keys(CONTENT).sort());
+    expect(requests).toHaveLength(PIC.files.length);
+  });
+
+  it("resumes a partial file when the reply has no Content-Length or total", async () => {
+    const paths = await tempPaths();
+    await writeAll(paths, ["pic-diffusion.gguf"]);
+    await writeFile(join(paths.imageModelsDir, "pic-text.gguf.part"), CONTENT["pic-text.gguf"]!.subarray(0, 1000));
+    const { requests } = serveFiles({}, { chunked: true });
+    const runtime = new ImageRuntime(paths, hardware(16), { catalog: [PIC] });
+    await runtime.ensureImageModel("pic");
+    expect(requests[0]).toEqual({ url: "https://example.test/pic-text.gguf", range: "bytes=1000-" });
+    expect(runtime.getModel("pic")?.status).toBe("installed");
+  });
+
+  it("stops a reply without a Content-Length that runs past the file's size, and writes no more than the file holds", async () => {
+    const paths = await tempPaths();
+    const text = CONTENT["pic-text.gguf"]!;
+    const { requests } = serveFiles({ "pic-text.gguf": Buffer.concat([text, Buffer.alloc(64 * 1024, 7)]) }, { chunked: true });
+    const runtime = new ImageRuntime(paths, hardware(16), { catalog: [PIC] });
+    await expect(runtime.ensureImageModel("pic")).rejects.toThrow(/more data than/);
+    // Refused at once, not retried.
+    expect(requests.filter((request) => request.url.endsWith("/pic-text.gguf"))).toHaveLength(1);
+    const part = await stat(join(paths.imageModelsDir, "pic-text.gguf.part")).then((info) => info.size, () => 0);
+    expect(part).toBeLessThanOrEqual(text.length);
+    expect(runtime.getModel("pic")?.status).toBe("error");
   });
 
   it("refuses a file the server offers at the wrong size", async () => {
