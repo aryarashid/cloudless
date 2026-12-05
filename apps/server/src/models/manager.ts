@@ -228,11 +228,37 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+function waitUnlessAborted<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return work;
+  if (signal.aborted) return Promise.reject(new DownloadCancelled());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DownloadCancelled());
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (result) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(result);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+interface ActiveMmprojDownload {
+  controller: AbortController;
+  promise: Promise<string | null>;
+  waiters?: number;
+  waiterKeeps?: Set<readonly string[]>;
+}
+
 export class ModelManager extends EventEmitter implements IModelManager {
   private readonly states = new Map<string, ModelState>();
   private ranks = new Map<string, ModelMachineRank>();
   private readonly downloads = new Map<string, ActiveDownload>();
-  private readonly mmprojDownloads = new Map<string, { controller: AbortController; promise: Promise<string | null> }>();
+  private readonly mmprojDownloads = new Map<string, ActiveMmprojDownload>();
   /** Models being deleted right now; nothing may start a projector download for them. */
   private readonly deleting = new Set<string>();
   private readonly lastEmit = new Map<string, number>();
@@ -684,7 +710,23 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
   /** Model IDs with an active weight or vision-projector download that must not be evicted. */
   getBusyModelIds(): ReadonlySet<string> {
-    return new Set([...this.downloads.keys(), ...this.mmprojDownloads.keys()]);
+    const busy = new Set<string>([...this.downloads.keys(), ...this.mmprojDownloads.keys()]);
+    for (const active of this.mmprojDownloads.values()) {
+      if (!active.waiterKeeps) continue;
+      for (const keepList of active.waiterKeeps) {
+        for (const id of keepList) busy.add(id);
+      }
+    }
+    return busy;
+  }
+
+  private mmprojKeptIds(active: ActiveMmprojDownload): string[] {
+    if (!active.waiterKeeps) return [];
+    const kept = new Set<string>();
+    for (const keepList of active.waiterKeeps) {
+      for (const id of keepList) kept.add(id);
+    }
+    return [...kept];
   }
 
   /**
@@ -698,7 +740,6 @@ export class ModelManager extends EventEmitter implements IModelManager {
     if (signal?.aborted) throw new DownloadCancelled();
     const mmproj = state.definition.mmproj;
     const finalPath = this.mmprojFinalPath(state.definition)!;
-    const partPath = this.mmprojPartPath(state.definition)!;
 
     const existingBytes = await fileSize(finalPath);
     const existingValid = existingBytes === mmproj.sizeBytes && (await verifyGgufHeader(finalPath));
@@ -711,48 +752,57 @@ export class ModelManager extends EventEmitter implements IModelManager {
       if (!state.visionReady) this.update(state, { visionReady: true });
       return finalPath;
     }
-    if (existingBytes > 0 && !this.mmprojDownloads.has(modelId)) {
-      // A truncated or corrupt projector would fail the same way on every retry. Fetch it again.
-      await rm(finalPath, { force: true });
-      if (state.visionReady) this.update(state, { visionReady: false });
-      if (signal?.aborted) throw new DownloadCancelled();
-    }
 
     let inFlight = this.mmprojDownloads.get(modelId);
+    if (inFlight?.controller.signal.aborted) {
+      // The previous transfer was stopped and is still winding down. Wait it out so this caller
+      // does not inherit a cancellation error it never asked for.
+      await waitUnlessAborted(inFlight.promise.catch(() => undefined), signal);
+      if (signal?.aborted) throw new DownloadCancelled();
+      return this.ensureMmproj(modelId, signal, keep);
+    }
+    const waiterKeep = [...keep];
     if (!inFlight) {
       const controller = new AbortController();
-      const promise = this.runMmprojDownload(state, controller.signal, keep).finally(() => {
-        if (this.mmprojDownloads.get(modelId)?.controller === controller) {
-          this.mmprojDownloads.delete(modelId);
-        }
-      });
-      inFlight = { controller, promise };
-      this.mmprojDownloads.set(modelId, inFlight);
-    }
-
-    if (!signal) return inFlight.promise;
-    if (signal.aborted) throw new DownloadCancelled();
-    return new Promise<string | null>((resolve, reject) => {
-      const onAbort = () => reject(new DownloadCancelled());
-      signal.addEventListener("abort", onAbort, { once: true });
-      inFlight!.promise.then(
-        (result) => {
-          signal.removeEventListener("abort", onAbort);
-          resolve(result);
-        },
-        (error) => {
-          signal.removeEventListener("abort", onAbort);
-          reject(error);
+      const created: ActiveMmprojDownload = {
+        controller,
+        promise: Promise.resolve(null),
+        waiters: 0,
+        waiterKeeps: new Set([waiterKeep]),
+      };
+      created.promise = this.runMmprojDownload(state, controller.signal, () => this.mmprojKeptIds(created)).finally(
+        () => {
+          if (this.mmprojDownloads.get(modelId) === created) {
+            this.mmprojDownloads.delete(modelId);
+          }
         },
       );
-    });
+      // Keep an unobserved failure from becoming an unhandled rejection; callers observe it below.
+      created.promise.catch(() => undefined);
+      this.mmprojDownloads.set(modelId, created);
+      inFlight = created;
+    }
+
+    const active = inFlight;
+    const keeps = (active.waiterKeeps ??= new Set());
+    keeps.add(waiterKeep);
+    active.waiters = (active.waiters ?? 0) + 1;
+    try {
+      return await waitUnlessAborted(active.promise, signal);
+    } finally {
+      keeps.delete(waiterKeep);
+      active.waiters = Math.max(0, (active.waiters ?? 1) - 1);
+      if (active.waiters <= 0 && signal?.aborted && this.mmprojDownloads.get(modelId) === active) {
+        active.controller.abort();
+      }
+    }
   }
 
   /** Runs vision projector download with 404/410 catalog self-healing and transient retry backoff. */
   private async runMmprojDownload(
     state: ModelState,
     signal: AbortSignal,
-    keep: readonly string[] = [],
+    getKeep: () => readonly string[] = () => [],
   ): Promise<string | null> {
     let attempt = 0;
     let retriedAfterCatalogRefresh = false;
@@ -764,7 +814,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
       const partPath = this.mmprojPartPath(state.definition);
       if (!finalPath || !partPath || !state.definition.mmproj) return null;
       try {
-        return await this.downloadMmproj(state, finalPath, partPath, signal, keep);
+        return await this.downloadMmproj(state, finalPath, partPath, signal, getKeep);
       } catch (error) {
         if (signal.aborted || error instanceof DownloadCancelled) throw new DownloadCancelled();
         if (error instanceof MissingArtifactError && !retriedAfterCatalogRefresh && this.catalogRefresher) {
@@ -806,11 +856,24 @@ export class ModelManager extends EventEmitter implements IModelManager {
     finalPath: string,
     partPath: string,
     signal: AbortSignal,
-    keep: readonly string[] = [],
+    getKeep: () => readonly string[] = () => [],
   ): Promise<string | null> {
     const { definition } = state;
     const mmproj = definition.mmproj;
     if (!mmproj) return null;
+    if (signal.aborted) throw new DownloadCancelled();
+    const existingFinal = await fileSize(finalPath);
+    if (existingFinal === mmproj.sizeBytes && (await verifyGgufHeader(finalPath))) {
+      if (signal.aborted) throw new DownloadCancelled();
+      if (!state.visionReady) this.update(state, { visionReady: true });
+      return finalPath;
+    }
+    if (existingFinal > 0) {
+      // Remove truncated/corrupt projectors inside single-flight so concurrent callers cannot race.
+      await rm(finalPath, { force: true });
+      if (state.visionReady) this.update(state, { visionReady: false });
+      if (signal.aborted) throw new DownloadCancelled();
+    }
     await mkdir(this.paths.modelsDir, { recursive: true });
 
     const reservationId = `mmproj:${definition.id}`;
@@ -829,20 +892,6 @@ export class ModelManager extends EventEmitter implements IModelManager {
     const offset = await fileSize(partPath);
     const needed = Math.max(0, mmproj.sizeBytes - offset);
 
-    if (this.storageManager) {
-      const space = await this.storageManager.ensureSpaceForDownload(needed, {
-        // `keep` is the model that answers once this one has looked. It is not loaded yet.
-        protectedModelIds: new Set([...this.modelsKeptFor(state), ...keep]),
-        reservationId,
-      });
-      if (!space.ok) {
-        throw new FatalDownloadError(
-          space.message ?? `Not enough space to download the vision projector for ${definition.displayName}.`,
-        );
-      }
-      this.storageManager.reserveDownloadBytes?.(reservationId, needed);
-    }
-
     const attempt = new AbortController();
     const attemptSignal = AbortSignal.any([signal, attempt.signal]);
     let stallTimer: NodeJS.Timeout | undefined;
@@ -852,6 +901,22 @@ export class ModelManager extends EventEmitter implements IModelManager {
     };
 
     try {
+      if (signal.aborted) throw new DownloadCancelled();
+      if (this.storageManager) {
+        const space = await this.storageManager.ensureSpaceForDownload(needed, {
+          // `keep` is the model that answers once this one has looked. It is not loaded yet.
+          protectedModelIds: new Set([...this.modelsKeptFor(state), ...getKeep()]),
+          reservationId,
+        });
+        if (signal.aborted) throw new DownloadCancelled();
+        if (!space.ok) {
+          throw new FatalDownloadError(
+            space.message ?? `Not enough space to download the vision projector for ${definition.displayName}.`,
+          );
+        }
+        this.storageManager.reserveDownloadBytes?.(reservationId, needed);
+      }
+      if (signal.aborted) throw new DownloadCancelled();
       armStall();
       const headers: Record<string, string> = { "User-Agent": USER_AGENT };
       if (offset > 0) headers.Range = `bytes=${offset}-`;
@@ -860,6 +925,10 @@ export class ModelManager extends EventEmitter implements IModelManager {
         redirect: "follow",
         signal: attemptSignal,
       });
+      if (signal.aborted) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new DownloadCancelled();
+      }
       if (response.status === 416) {
         await response.body?.cancel().catch(() => undefined);
         // The server says the `.part` already covers the file. Only an exact match can be checked.

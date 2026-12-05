@@ -58,9 +58,15 @@ export async function savePanelScreenshot(dir: string, kind: "preview" | "device
     const id = kind + "_" + randomBytes(16).toString("hex");
     const match = new RegExp("^" + kind + "_[a-f0-9]+\\.png$");
     const files = (await readdir(dir, { withFileTypes: true })).filter(e => e.isFile() && match.test(e.name));
-    const dated = await Promise.all(files.map(async e => ({
-      name: e.name, time: (await stat(path.join(dir, e.name), { bigint: true })).mtimeNs,
-    })));
+    const dated = (await Promise.all(files.map(async e => {
+      try {
+        return { name: e.name, time: (await stat(path.join(dir, e.name), { bigint: true })).mtimeNs };
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "EPERM" || code === "EACCES" || code === "EBUSY") return null;
+        throw error;
+      }
+    }))).filter((entry): entry is { name: string; time: bigint } => entry !== null);
     dated.sort((a, b) => a.time === b.time ? b.name.localeCompare(a.name) : a.time > b.time ? -1 : 1);
     const filename = path.join(dir, id + ".png");
     // Captures are told apart by time, and a file system may stamp several writes with the same
@@ -72,11 +78,11 @@ export async function savePanelScreenshot(dir: string, kind: "preview" | "device
         await file.writeFile(png);
         await file.utimes(stamp, stamp).catch(() => {});
       } finally { await file.close(); }
-      await Promise.all(dated.slice(23).map(e => unlink(path.join(dir, e.name))));
     } catch (error) {
-      await unlink(filename);
+      await unlink(filename).catch(() => {});
       throw error;
     }
+    await Promise.allSettled(dated.slice(23).map(e => unlink(path.join(dir, e.name))));
     return "/api/images/" + id;
   })();
   pendingWrites.set(key, write);
