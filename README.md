@@ -10,6 +10,25 @@ Cloudless is a free, open-source, private AI desktop app that runs on the comput
 
 ![Cloudless in Daylight](docs/screenshots/hero-daylight.png)
 
+## Quick start
+
+1. **Download the installer for your computer.** These links point to v2.6.1, the latest release:
+
+   | Computer | Installer |
+   |---|---|
+   | Mac with Apple silicon (M1 or later) | [Cloudless-2.6.1-mac-arm64.dmg](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-mac-arm64.dmg) |
+   | Mac with an Intel processor | [Cloudless-2.6.1-mac-x64.dmg](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-mac-x64.dmg) |
+   | Windows (64-bit) | [Cloudless-2.6.1-win-x64.exe](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-win-x64.exe) |
+   | Linux (x86_64) | [Cloudless-2.6.1-linux-x86_64.AppImage](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-linux-x86_64.AppImage) |
+   | Android (ARM64) | [Cloudless-2.6.1-android-arm64.apk](https://github.com/aryarashid/cloudless/releases/download/v2.6.1/Cloudless-2.6.1-android-arm64.apk) |
+
+   Newer builds, checksums, and other formats are on [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest).
+2. **Install and open it.** On a Mac, drag Cloudless to Applications. On Windows, the installer is not code-signed yet, so if SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**. Details for each platform are under [Install](#install).
+3. **Let setup pick your first model.** Cloudless checks your memory and disk space, prepares the engine, and downloads the Fast model first. On Apple silicon with plenty of free disk space that model is 0.50 GiB on an 8 GB Mac and 1.19 GiB with 16 GB or more. Chat opens once it is ready. The Balanced and Smart models keep downloading in the background, and you can pause them.
+4. **Type your first message.** Leave the model picker on **Auto** and Cloudless chooses the right installed model for each request.
+
+You do not need an account, an API key, or a terminal.
+
 ## Why local
 
 A notebook never asked for your email address. Your AI should feel just as personal.
