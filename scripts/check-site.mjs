@@ -84,6 +84,7 @@ if (!existsSync(manifestPath)) {
     } else {
       if (manifest.id !== "/cloudless/") problems.push('site.webmanifest: id must be "/cloudless/"');
       if (manifest.lang !== "en" || manifest.dir !== "ltr") problems.push('site.webmanifest: must set lang "en" and dir "ltr"');
+      if (!Array.isArray(manifest.categories) || !manifest.categories.length) problems.push("site.webmanifest: missing categories");
       for (const icon of manifest.icons) {
         const iconFile = sitePath(icon.src, site);
         if (!iconFile || !existsSync(iconFile)) problems.push(`site.webmanifest: icon ${icon.src} is missing`);
@@ -268,6 +269,14 @@ if (!jsonLdMatches.length) {
     if (!Array.isArray(jsonLd.featureList) || jsonLd.featureList.length < 4) {
       problems.push("index.html: JSON-LD featureList must list Cloudless's core capabilities");
     }
+    const sitemapLastmod = read("apps/site/sitemap.xml").match(/<lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod>/)?.[1];
+    if (
+      jsonLd.mainEntityOfPage?.["@type"] !== "WebPage" ||
+      jsonLd.mainEntityOfPage?.url !== siteUrl ||
+      (sitemapLastmod && jsonLd.mainEntityOfPage?.dateModified !== sitemapLastmod)
+    ) {
+      problems.push(`index.html: JSON-LD mainEntityOfPage must be a WebPage for ${siteUrl} whose dateModified matches sitemap.xml <lastmod>`);
+    }
   }
   const websiteLd = parsedJsonLd.find((entry) => entry?.["@type"] === "WebSite");
   if (!websiteLd || websiteLd["@id"] !== `${siteUrl}#website` || websiteLd.url !== siteUrl || websiteLd.mainEntity?.["@id"] !== `${siteUrl}#software`) {
@@ -314,6 +323,24 @@ if (!siteCss.includes("@media (forced-colors: active)")) {
   if (!forcedCss.includes(".sky-canvas")) {
     problems.push("styles.css: @media (forced-colors: active) must hide .sky-canvas so forced CanvasText stays readable");
   }
+  if (!forcedCss.includes(".bar i:nth-child(n)")) {
+    problems.push("styles.css: @media (forced-colors: active) must override .bar i:nth-child(1..3) specificity so bar fills use Highlight");
+  }
+}
+const menuPanelBlock = siteCss.match(/(?:^|\n)\.menu-panel\s*\{([^}]*)\}/)?.[1] ?? "";
+if (!menuPanelBlock.includes("overflow-y: auto") || !menuPanelBlock.includes("max-height:")) {
+  problems.push("styles.css: .menu-panel must set max-height and overflow-y: auto so mobile menu items stay reachable on short or zoomed viewports");
+}
+const cmdBlock = siteCss.match(/(?:^|\n)\.cmd\s*\{([^}]*)\}/)?.[1] ?? "";
+if (!cmdBlock.includes("flex-wrap: wrap")) {
+  problems.push("styles.css: .cmd must set flex-wrap: wrap so verification commands do not collide with Copy at 320px or 200% text scaling");
+}
+const catalogBlock = siteCss.match(/(?:^|\n)\.table--catalog\s*\{([^}]*)\}/)?.[1] ?? "";
+if (!catalogBlock.includes("min-width:")) {
+  problems.push("styles.css: .table--catalog must set min-width inside .table-scroll so columns do not collapse to 0px at 200% text scaling");
+}
+if (!siteCss.includes("@container (max-width: 17rem)")) {
+  problems.push("styles.css: missing @container (max-width: 17rem) reflow rules for 200% text scaling on mobile");
 }
 if (!index.includes("<noscript>")) {
   problems.push("index.html: missing <noscript> fallback note for visitors with JavaScript disabled");
@@ -332,6 +359,9 @@ if (!/addEventListener\(\s*["']focusin["']/.test(siteAppJs)) {
 const siteSkyJs = read("apps/site/sky.js");
 if (!/reduce\.addEventListener\?\.\(\s*["']change["']/.test(siteSkyJs)) {
   problems.push("sky.js: must respond to live prefers-reduced-motion changes");
+}
+if (!/state\.heading\s*\|\|\s*root\.dataset\.theme/.test(siteSkyJs.match(/function label\(\)\s*\{[\s\S]*?\n  \}/)?.[0] ?? "")) {
+  problems.push("sky.js: label() must reflect state.heading immediately so aria-checked updates as soon as the theme switch is activated");
 }
 if (!siteCss.includes("--switch-off:")) {
   problems.push("styles.css: missing --switch-off high-contrast token for unchecked mobile theme switch");
@@ -376,6 +406,15 @@ if (!readme.includes("Learn from finished tasks when idle") || !indexText.includ
 }
 if (!readme.includes("Alt+Enter") || !indexText.includes("Alt+Enter")) {
   problems.push("README.md / index.html: missing post-v2.6.1 mid-turn steer / Alt+Enter follow-up queue documentation");
+}
+if (!/stale pending approval or clarification/i.test(readme) || !/stale pending approval or clarification/i.test(indexText)) {
+  problems.push("README.md / index.html: missing post-v2.6.1 steer approval/clarification cancellation documentation (PR #79)");
+}
+if (!/Held[\s\S]*?startup/i.test(readme) || !/start Held on restart/i.test(indexText)) {
+  problems.push("README.md / index.html: missing post-v2.6.1 startup queue holding documentation (PR #79)");
+}
+if (!/320px/i.test(readme) || !/320px/i.test(indexText) || !/keyboard focus in place/i.test(readme) || !/keyboard focus in place/i.test(indexText)) {
+  problems.push("README.md / index.html: missing post-v2.6.1 queue/memory focus restoration and 320px composer reflow documentation (PR #78)");
 }
 
 // The oldest macOS, Android, and iOS versions the builds accept must match what the README and the site tell people.

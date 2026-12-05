@@ -61,6 +61,13 @@ function setupTheme() {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
   let fadeTimer = 0;
 
+  function syncControls(night) {
+    for (const button of buttons) {
+      button.setAttribute("aria-pressed", String(night));
+      if (button.classList.contains("theme")) button.title = night ? "Switch to light theme" : "Switch to dark theme";
+    }
+  }
+
   // Every change after the first fades the page's colours over 300 ms (see .theme-fade in styles.css), unless the
   // visitor asks for less motion.
   function apply(value, first = false) {
@@ -75,10 +82,7 @@ function setupTheme() {
     root.dataset.theme = next;
     for (const meta of metas) meta.content = night ? "#111113" : "#FFFFFF";
     syncStills(night);
-    for (const button of buttons) {
-      button.setAttribute("aria-pressed", String(night));
-      if (button.classList.contains("theme")) button.title = night ? "Switch to light theme" : "Switch to dark theme";
-    }
+    syncControls(night);
   }
 
   let saved = null;
@@ -100,7 +104,7 @@ function setupTheme() {
     try { localStorage.setItem(themeKey, value); } catch { /* theme still applies for this visit */ }
   }
 
-  window.cloudlessTheme = { apply, save };
+  window.cloudlessTheme = { apply, save, syncControls };
 
   for (const button of buttons) {
     button.addEventListener("click", () => {
@@ -108,7 +112,10 @@ function setupTheme() {
       const now = sky?.heading() || root.dataset.theme;
       const value = now === "daylight" ? "twilight" : "daylight";
       save(value);
-      if (sky?.go(value)) return;
+      if (sky?.go(value)) {
+        syncControls(value === "twilight");
+        return;
+      }
       apply(value);
     });
     button.hidden = false;
@@ -120,6 +127,15 @@ function setupTheme() {
 function setupMenu() {
   const menu = document.querySelector(".menu");
   if (!menu) return;
+  const masthead = document.querySelector(".masthead");
+  const syncMastHeight = () => {
+    if (masthead) masthead.style.setProperty("--mast-actual", `${masthead.offsetHeight}px`);
+  };
+  syncMastHeight();
+  menu.addEventListener("toggle", () => { if (menu.open) syncMastHeight(); });
+  if (masthead && "ResizeObserver" in window) {
+    new ResizeObserver(syncMastHeight).observe(masthead);
+  }
   const summary = menu.querySelector("summary");
   for (const link of menu.querySelectorAll("a")) {
     link.addEventListener("click", () => { menu.open = false; });

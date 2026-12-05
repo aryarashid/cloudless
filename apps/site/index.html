@@ -32,6 +32,7 @@
       "@id": "https://aryarashid.github.io/cloudless/#software",
       "name": "Cloudless",
       "url": "https://aryarashid.github.io/cloudless/",
+      "mainEntityOfPage": {"@type": "WebPage", "@id": "https://aryarashid.github.io/cloudless/#webpage", "url": "https://aryarashid.github.io/cloudless/", "dateModified": "2026-12-05"},
       "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
       "inLanguage": "en",
       "author": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
@@ -373,7 +374,7 @@
             <ul class="facts">
               <li>A command can run for up to 10 minutes. Cloudless says how it ended, for example Finished, Failed, Timed out or Stopped.</li>
               <li>Undo these changes reverses a turn's file changes (during the current session in v2.6.1; in source builds after v2.6.1, file snapshots persist on disk so Undo survives restarts).</li>
-              <li>In v2.6.1, work stops when the window closes and Continue restarts the turn from its record. In source builds after v2.6.1, active turns stay with the local server across view switches and reloads, pressing <code>Enter</code> while Cloudless is replying guides the turn in place, and <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up for after.</li>
+              <li>In v2.6.1, work stops when the window closes and Continue restarts the turn from its record. In source builds after v2.6.1, active turns stay with the local server across view switches and reloads, pressing <code>Enter</code> while Cloudless is replying guides the turn in place (cancelling stale pending approval or clarification prompts so it pivots right away), and <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up for after. Any pre-crash queued follow-ups start Held on restart until you send them, follow-ups queued right as a reply ends start automatically, and reconnecting after a stream drop clears stale disconnect errors and avoids duplicate partial replies.</li>
             </ul>
           </div>
         </div>
@@ -639,7 +640,7 @@
               </div>
               <div>
                 <dt>Local API</dt>
-                <dd>Off by default. Turn it on in <span class="nowrap">Settings &gt; This computer</span> &gt; Advanced and copy the loopback address shown there (the desktop app prefers <code>http://127.0.0.1:24317/v1</code> and picks another free port if busy). Other apps on this computer can use your installed models through <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code>. Text only, with no API key.</dd>
+                <dd>Off by default. Turn it on in Settings &gt; This computer &gt; Advanced and copy the loopback address shown there (the desktop app prefers <code>http://127.0.0.1:24317/v1</code> and picks another free port if busy). Other apps on this computer can use your installed models through <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code>. Text only, with no API key.</dd>
               </div>
             </dl>
           </details>
@@ -665,6 +666,7 @@
             <li><span class="nowrap">Settings &gt; Memory</span> shows both lists. Turn off Remember between chats to stop it.</li>
             <li>In a chat with a linked folder, local files read on this computer, an attachment, past-chat results, or web content, saving a memory asks first.</li>
             <li>In source builds after v2.6.1 (coming in the next release), <span class="nowrap">Settings &gt; Memory</span> also includes an optional Learn from finished tasks when idle switch that reviews untainted completed multi-step tasks locally on the already-loaded model, cancels immediately if you start a new message, and labels those notes as Learned.</li>
+            <li>In source builds after v2.6.1, editing or removing memory items (and cancelling or promoting guidance and queued follow-ups) keeps keyboard focus in place, the composer toolbar and queue rows reflow down to 320px width, Settings radio groups support arrow-key navigation, and Windows High Contrast (<code>forced-colors</code>) keeps switches, filters, and focus rings visible.</li>
           </ul>
         </div>
       </div>
@@ -682,7 +684,7 @@
         </div>
         <div class="pair">
           <p>Cloudless uses a local inference runtime and downloads <span class="nowrap">open-weight</span> models directly from pinned Hugging Face commits, verifying every newly downloaded GGUF and image weight against its <span class="nowrap">SHA-256</span> digest before it loads. Chats, memory, models, and pictures stay in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder in place, so delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</p>
-          <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in <span class="nowrap">Settings &gt; This computer</span> &gt; Advanced to stop web searches and page loads during chat.</p>
+          <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in Settings &gt; This computer &gt; Advanced to stop web searches and page loads during chat.</p>
         </div>
 
         <table class="table table--stack table--leaves">
