@@ -311,6 +311,7 @@ export interface HuggingFaceLink {
   repo: string;
   revision: string | null;
   file: string | null;
+  folder?: string;
 }
 
 /** Reads `owner/repo`, or a huggingface.co link to a repo, a folder, or one file. Null when it isn't one. */
@@ -338,6 +339,7 @@ export function parseHuggingFaceLink(input: string): HuggingFaceLink | null {
   if (revision !== null && !HF_REVISION_RE.test(revision)) return null;
   if (parts.some((part) => part === "." || part === ".." || part.includes("/") || part.includes("\\"))) return null;
   const rest = parts.slice(4).join("/");
+  if (kind === "tree") return { repo, revision, file: null, ...(rest ? { folder: rest } : {}) };
   const file = rest && /\.gguf$/i.test(rest) ? rest : null;
   if (file && !SAFE_REPO_PATH_RE.test(file)) return null;
   return { repo, revision, file };
@@ -369,18 +371,25 @@ async function hfJson(url: string, fetchImpl: typeof fetch, signal?: AbortSignal
   return { body: await response.json(), next: next && next.startsWith(`${HF_ORIGIN}/api/`) ? next : null };
 }
 
-async function listRepoFiles(repo: string, revision: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<RepoFile[]> {
+async function listRepoFiles({ repo, folder }: HuggingFaceLink, revision: string, fetchImpl: typeof fetch, signal?: AbortSignal): Promise<RepoFile[]> {
   const files: RepoFile[] = [];
-  let url: string | null = `${HF_ORIGIN}/api/models/${repo}/tree/${revision}?recursive=true`;
+  const prefix = folder ? `${folder}/` : "";
+  const subtree = folder ? `/${encodeRepoPath(folder)}` : "";
+  let url: string | null = `${HF_ORIGIN}/api/models/${repo}/tree/${revision}${subtree}?recursive=true`;
   for (let page = 0; url && page < 10; page += 1) {
-    const { body, next } = await hfJson(url, fetchImpl, signal);
+    const { body, next }: Awaited<ReturnType<typeof hfJson>> = await hfJson(url, fetchImpl, signal).catch((error: unknown) => {
+      if (folder && error instanceof CustomModelError && error.status === 404) {
+        throw new CustomModelError("That folder isn't available at that version on Hugging Face.", 404);
+      }
+      throw error;
+    });
     if (!Array.isArray(body)) throw new CustomModelError("Hugging Face sent a file list Cloudless didn't understand.", 502);
     for (const entry of body as Array<Record<string, unknown>>) {
       const filePath = typeof entry.path === "string" ? entry.path : "";
       const lfs = entry.lfs as Record<string, unknown> | undefined;
       const sha256 = typeof lfs?.oid === "string" ? lfs.oid.toLowerCase() : "";
       const size = typeof lfs?.size === "number" ? lfs.size : typeof entry.size === "number" ? entry.size : 0;
-      if (entry.type !== "file" || !SAFE_REPO_PATH_RE.test(filePath) || !SHA256_RE.test(sha256) || !(size > 0)) continue;
+      if (entry.type !== "file" || !filePath.startsWith(prefix) || !SAFE_REPO_PATH_RE.test(filePath) || !SHA256_RE.test(sha256) || !(size > 0)) continue;
       files.push({ path: filePath, size, sha256 });
     }
     url = next;
@@ -432,10 +441,12 @@ async function inspectHuggingFaceLink(
   if (info.gated && info.gated !== false) {
     throw new CustomModelError("This model asks you to accept its terms on Hugging Face first, which Cloudless can't do for you. Try a GGUF copy from another publisher.");
   }
-  const files = await listRepoFiles(link.repo, revision, fetchImpl, signal);
+  const files = await listRepoFiles(link, revision, fetchImpl, signal);
   const ggufFiles = files.filter((file) => !PROJECTOR_FILE_RE.test(file.path));
   if (ggufFiles.length === 0) {
-    throw new CustomModelError("That repo has no GGUF model files. Look for a version of the model whose name ends in -GGUF.");
+    throw new CustomModelError(link.folder
+      ? "That folder has no GGUF model files. Choose a folder containing a .gguf model or paste a direct file link."
+      : "That repo has no GGUF model files. Look for a version of the model whose name ends in -GGUF.");
   }
   const singleFiles = ggufFiles.filter((file) => !SPLIT_FILE_RE.test(file.path));
   const usableGB = hardware.totalMemoryGB * USABLE_MEMORY_SHARE;
@@ -454,7 +465,7 @@ async function inspectHuggingFaceLink(
     );
     chosen = ordered.find(roughlyFits) ?? [...singleFiles].sort((a, b) => a.size - b.size)[0];
     if (!chosen) {
-      throw new CustomModelError("Every version in that repo is split into several files. Cloudless needs a single-file version.");
+      throw new CustomModelError(`Every version in that ${link.folder ? "folder" : "repo"} is split into several files. Cloudless needs a single-file version.`);
     }
   }
   if (SPLIT_FILE_RE.test(chosen.path)) {
@@ -588,7 +599,7 @@ export class UserModelService {
       modelsDir: string;
       hardware: HardwareProfile;
       manager: UserModelManagerHooks;
-      storageManager?: Pick<IStorageManager, "ensureSpaceForDownload"> & { releaseDownloadBytes(id: string): void };
+      storageManager?: Pick<IStorageManager, "ensureSpaceForDownload"> & Required<Pick<IStorageManager, "setReservationReconciler" | "releaseDownloadBytes">>;
       fetchImpl?: typeof fetch;
       /** For tests: stands in for fs.copyFile. */
       copyFileImpl?: (source: string, target: string, mode?: number) => Promise<void>;
@@ -661,7 +672,7 @@ export class UserModelService {
               );
             }
           }
-          await this.copyIntoModels(sourcePath, definition);
+          await this.copyIntoModels(sourcePath, definition, reservationId);
           await this.register(definition);
         } finally {
           storage?.releaseDownloadBytes(reservationId);
@@ -708,7 +719,7 @@ export class UserModelService {
    * clone: instant, and no extra disk space until one side changes. Elsewhere it is a full copy,
    * so free space is checked first. Never points Cloudless at a file outside its own folder.
    */
-  private async copyIntoModels(sourcePath: string, definition: ModelDefinition): Promise<void> {
+  private async copyIntoModels(sourcePath: string, definition: ModelDefinition, reservationId: string): Promise<void> {
     const modelsDir = path.resolve(this.options.modelsDir);
     const target = path.resolve(modelsDir, definition.hfFile);
     if (path.dirname(target) !== modelsDir) throw new CustomModelError("Cloudless couldn't make a safe file name for this model.");
@@ -716,6 +727,16 @@ export class UserModelService {
     await mkdir(modelsDir, { recursive: true });
     const temp = `${target}.${randomUUID()}.importing`;
     const copy = this.options.copyFileImpl ?? copyFile;
+    let published = false;
+    this.options.storageManager?.setReservationReconciler(reservationId, async () => {
+      if (published) return 0;
+      const bytes = await stat(temp).then((info) => info.size, (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return 0;
+        throw error;
+      });
+      // A concurrent rename can make the temp path disappear during stat.
+      return published ? 0 : Math.max(0, definition.sizeBytes - bytes);
+    });
     activeModelImports.add(temp);
     try {
       try {
@@ -733,6 +754,7 @@ export class UserModelService {
       const copied = await stat(temp);
       if (copied.size !== definition.sizeBytes) throw new CustomModelError("The file changed while Cloudless was copying it. Try again.");
       await rename(temp, target);
+      published = true;
     } catch (error) {
       await rm(temp, { force: true }).catch(() => undefined);
       if (error instanceof CustomModelError) throw error;

@@ -167,6 +167,9 @@ describe("parseHuggingFaceLink", () => {
       revision: "main",
       file: "Qwen3-4B-Q4_K_M.gguf",
     });
+    expect(parseHuggingFaceLink("https://hf.co/a/b/tree/main/7B/checkpoint.gguf")).toEqual({
+      repo: "a/b", revision: "main", file: null, folder: "7B/checkpoint.gguf",
+    });
     expect(parseHuggingFaceLink("https://hf.co/a/b/resolve/abc123/sub/x.gguf?download=true")).toEqual({ repo: "a/b", revision: "abc123", file: "sub/x.gguf" });
   });
 
@@ -229,6 +232,29 @@ describe("Local import storage admission", () => {
     try {
       await Promise.race([started, pending]);
       await expect(service.add({ path: second })).rejects.toMatchObject({ status: 507 });
+    } finally {
+      resume();
+      await pending;
+    }
+  });
+
+  it("admits another import when partial copy bytes are already in storage usage", async () => {
+    let markStarted!: () => void;
+    let resume!: () => void;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
+    const paused = new Promise<void>((resolve) => { resume = resolve; });
+    const { service, first, second } = await fixture(7.5, async (from, to) => {
+      if (from === first) {
+        await writeFile(to, (await readFile(from)).subarray(0, 2 * 1024 ** 2));
+        markStarted();
+        await paused;
+      }
+      await copyFile(from, to);
+    });
+    const pending = service.add({ path: first });
+    try {
+      await Promise.race([started, pending]);
+      await expect(service.add({ path: second })).resolves.toMatchObject({ modelId: expect.any(String) });
     } finally {
       resume();
       await pending;
@@ -474,6 +500,34 @@ describe("UserModelService with a Hugging Face link", () => {
       license: { name: "apache-2.0" },
       mmproj: { hfFile: "mmproj-F16.gguf", sha256: "4".repeat(64) },
     });
+  });
+
+  it("limits tree links to the requested subtree, including alternatives", async () => {
+    const { paths, manager } = await setup();
+    const header = chatModelHeader();
+    const sha = "a".repeat(40);
+    const selected = "7B/nested/Tiny-Q8_0.gguf";
+    const downloadUrl = `https://huggingface.co/a/b/resolve/${sha}/${selected}`;
+    const treeUrl = `https://huggingface.co/api/models/a/b/tree/${sha}`;
+    const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/revision/main")) return Response.json({ sha });
+      if (url === `${treeUrl}/7B?recursive=true` || url === `${treeUrl}/empty?recursive=true`) {
+        const names = ["7B-other/Tiny-Q4_K_M.gguf", "Tiny-Q4_K_M.gguf", selected];
+        return Response.json(names.map((path) => ({ type: "file", path, lfs: { oid: "a".repeat(64), size: GiB } })));
+      }
+      if (url === downloadUrl) {
+        const range = /bytes=(\d+)-(\d+)/.exec(String((init?.headers as Record<string, string>)?.Range))!;
+        return new Response(new Uint8Array(header.subarray(Number(range[1]), Number(range[2]) + 1)), { status: 206 });
+      }
+      return new Response(null, { status: 404 });
+    });
+    const service = new UserModelService({ ...paths, hardware: hardware(16), manager, fetchImpl });
+    const inspection = await service.inspect({ url: "https://huggingface.co/a/b/tree/main/7B" });
+    expect(inspection).toMatchObject({ ok: true, fileName: "Tiny-Q8_0.gguf" });
+    expect(inspection.alternatives?.map((file) => file.fileName)).toEqual([selected]);
+    await expect(service.inspect({ url: "https://huggingface.co/a/b/tree/main/empty" })).rejects.toThrow(/folder has no GGUF/);
+    await expect(service.inspect({ url: "https://huggingface.co/a/b/tree/main/missing" })).rejects.toThrow(/folder isn't available/);
   });
 
   it("explains gated and missing repos", async () => {
