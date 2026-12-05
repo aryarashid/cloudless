@@ -197,3 +197,35 @@ it("keeps a sent picture on screen when the saved copy comes back without it", a
   await turn;
   expect(session().messages[0]?.attachments?.[1]?.dataUrl).toBe(picture.dataUrl);
 });
+
+it("clears flushed and buffered pre-tool text on content_reset while keeping reasoning and steps", async () => {
+  const stream = openReply();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(stream.response));
+
+  const turn = sendMessage(id, "list my repos");
+  await settle();
+  stream.emit({ type: "reasoning_delta", delta: "Checking tools." });
+  stream.emit({ type: "content_delta", delta: "Two quick questions:" });
+  // Wait past the 40ms text flush interval so content is committed to stream state.
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(session().stream?.content).toBe("Two quick questions:");
+  expect(session().stream?.reasoning).toBe("Checking tools.");
+
+  // Queue another delta still sitting in the buffer, then reset before it flushes.
+  stream.emit({ type: "content_delta", delta: " Let me do that:" });
+  stream.emit({ type: "content_reset" });
+  stream.emit({ type: "tool_call", id: "t1", name: "use_connection", label: "Using a connection" });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(session().stream?.content).toBe("");
+  expect(session().stream?.reasoning).toBe("Checking tools.");
+  expect(session().stream?.phase).toBe("tooling");
+
+  stream.emit({ type: "content_delta", delta: "Connect a folder from the top bar." });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(session().stream?.content).toBe("Connect a folder from the top bar.");
+
+  stream.emit({ type: "done", message: { ...reply, content: "Connect a folder from the top bar." } });
+  stream.close();
+  await turn;
+  expect(session().messages.at(-1)?.content).toBe("Connect a folder from the top bar.");
+});

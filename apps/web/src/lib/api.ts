@@ -298,6 +298,7 @@ const CHAT_EVENT_KEYS: Record<string, string> = {
   run_finished: "run",
   reasoning_delta: "delta",
   content_delta: "delta",
+  content_reset: "content",
   error: "error",
 };
 

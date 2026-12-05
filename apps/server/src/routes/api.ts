@@ -757,6 +757,24 @@ function sameSurface(a: SurfaceState | null, b: SurfaceState): boolean {
   return a.groups.every((group) => b.groups.includes(group));
 }
 
+/** True when `markdown` contains at least one closed fenced block (matching `parseFences` in the web app). */
+function hasClosedFencedBlock(markdown: string): boolean {
+  let openMarker: string | null = null;
+  for (const rawLine of markdown.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (openMarker) {
+      const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      if (closing && closing[0] === openMarker[0] && closing.length >= openMarker.length) return true;
+      continue;
+    }
+    const match = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\n]*)$/.exec(line);
+    if (match?.[1] && !(match[1].startsWith("`") && match[2]?.includes("`"))) {
+      openMarker = match[1];
+    }
+  }
+  return false;
+}
+
 export function createApiServer({
   db, hardware, modelManager, runtime, setup, paths, webDistDir, imageRuntime, storageManager, catalogSync, apiToken, browserPreview, deviceBridge,
   speechRuntime, runtimeScheduler, foundWorkflows, connections: connectionStore, connectionManager, userModels,
@@ -2409,6 +2427,12 @@ export function createApiServer({
           if (budgetRound && round > 0) budgetReached = true;
           turnRecorder.countRound();
           const roundTools = isFinalRound || tools.length === 0 ? undefined : tools;
+          const contentBeforeRound = partialContent;
+          const resetRoundContent = () => {
+            if (partialContent === contentBeforeRound) return;
+            partialContent = contentBeforeRound;
+            send(contentBeforeRound ? { type: "content_reset", content: contentBeforeRound } : { type: "content_reset" });
+          };
           let roundContentPrefix = "";
           if (round > 0 && partialContent.trim().length > 0 && !partialContent.endsWith("\n\n")) {
             roundContentPrefix = partialContent.endsWith("\n") ? "\n" : "\n\n";
@@ -2496,11 +2520,13 @@ export function createApiServer({
             const trimmedContent = roundResult.content.trim();
             if (!isFinalRound && round > 0 && !trimmedContent) {
               // Model finished after tool results without writing an answer: run one clean final round.
+              resetRoundContent();
               forceFinalRound = true;
               continue;
             }
             if (!isFinalRound && !usedToolRecovery && roundResult.finishReason === "tool_calls") {
               usedToolRecovery = true;
+              resetRoundContent();
               recoveryNote = "Your last tool call could not be parsed as valid JSON. Retry with valid JSON arguments, or answer directly without tools.";
               continue;
             }
@@ -2510,6 +2536,7 @@ export function createApiServer({
               /\b(?:i'll|i will|let me|going to)\s+(?:search|look\s+up|check|find|fetch|read)\b/i.test(trimmedContent)
             ) {
               usedToolRecovery = true;
+              resetRoundContent();
               rawLoopMessages = [...rawLoopMessages, { role: "assistant", content: roundResult.content }];
               recoveryNote = "You said you would look that up. Call the appropriate tool now instead of stopping.";
               continue;
@@ -2520,11 +2547,18 @@ export function createApiServer({
             break;
           }
 
+          // Pre-tool narration ("Let me check:", "Two quick questions:") belongs to the intermediate
+          // step, not the finished reply. Keep the round's prose when it already contains a complete
+          // fenced code/HTML artifact (for example alongside verify_html, browser_open, or remember)
+          // so Workbench artifacts are never dropped.
+          const keepRoundContent = hasClosedFencedBlock(roundResult.content);
+          if (!keepRoundContent) resetRoundContent();
+
           rawLoopMessages = [
             ...rawLoopMessages,
             {
               role: "assistant",
-              content: roundResult.content || null,
+              content: keepRoundContent ? (roundResult.content || null) : null,
               tool_calls: toolCalls.map((tc) => ({
                 id: tc.id,
                 type: "function" as const,

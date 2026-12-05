@@ -2971,4 +2971,92 @@ describe("untrusted-input gates", () => {
     expect(secretUrl.ok).toBe(false);
     expect(egressPrompts).toHaveLength(beforeSecretCount);
   });
+
+  it("drops intermediate pre-tool narration and tool-recovery drafts via content_reset while preserving fenced artifacts", async () => {
+    // 1) Multi-round tool calls with pre-tool narration ("Two quick questions:", "Let me do that:")
+    const h = await startHarness(async (_opts, onChunk, n) => {
+      if (n === 1) {
+        onChunk({ type: "content", delta: "I don't have a folder linked. Two quick questions:" });
+        return result("I don't have a folder linked. Two quick questions:", {
+          toolCalls: [{
+            id: "q1",
+            name: "ask_user",
+            arguments: JSON.stringify({ question: "Link a folder?", options: ["Yes", "No"] }),
+          }],
+        });
+      }
+      if (n === 2) {
+        onChunk({ type: "content", delta: "Let me check your past chats:" });
+        return result("Let me check your past chats:", {
+          toolCalls: [{ id: "s1", name: "search_past_chats", arguments: JSON.stringify({ query: "repos" }) }],
+        });
+      }
+      onChunk({ type: "content", delta: "Connect a folder from the top bar so I can list your local repos." });
+      return result("Connect a folder from the top bar so I can list your local repos.");
+    });
+    try {
+      const id = await h.conversation();
+      const events = await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "list my local repos" }), async (event) => {
+        if (event.type === "clarify_required") {
+          await h.post(`/api/conversations/${id}/clarify/${event.request.id}`, { answer: "No" });
+        }
+      });
+      const resets = events.filter((e) => e.type === "content_reset");
+      expect(resets).toHaveLength(2);
+      const done = events.find((e) => e.type === "done") as { message: { content: string } };
+      expect(done.message.content).toBe("Connect a folder from the top bar so I can list your local repos.");
+      // Discarded pre-tool narration is omitted from subsequent rounds so the model writes a complete final reply.
+      const toolAssistants = (h.calls[2]?.messages ?? []).filter((m) => m.role === "assistant" && m.tool_calls?.length);
+      expect(toolAssistants.map((m) => m.content)).toEqual([null, null]);
+    } finally {
+      await h.close();
+    }
+
+    // 2) Promise-without-tool recovery resets the round-0 announcement so only the final answer is saved.
+    const h2 = await startHarness(async (_opts, onChunk, n) => {
+      if (n === 1) {
+        onChunk({ type: "content", delta: "Let me check that for you." });
+        return result("Let me check that for you.");
+      }
+      onChunk({ type: "content", delta: "Here is the real answer." });
+      return result("Here is the real answer.");
+    });
+    try {
+      const id = await h2.conversation();
+      const events = await readEvents(await h2.post(`/api/conversations/${id}/messages`, { content: "check my notes" }));
+      expect(events.some((e) => e.type === "content_reset")).toBe(true);
+      const done = events.find((e) => e.type === "done") as { message: { content: string } };
+      expect(done.message.content).toBe("Here is the real answer.");
+    } finally {
+      await h2.close();
+    }
+
+    // 3) Completed fenced HTML artifacts emitted alongside validation or metadata tools (verify_html, remember) are preserved,
+    // including tilde and indented fences supported by the web artifact parser.
+    for (const html of [
+      "```html index.html\n<!doctype html><html><head><title>Hi</title></head><body>Hi</body></html>\n```",
+      "  ~~~html index.html\n<!doctype html><html><head><title>Hi</title></head><body>Hi</body></html>\n  ~~~",
+    ]) {
+      const h3 = await startHarness(async (_opts, onChunk, n) => {
+        if (n === 1) {
+          onChunk({ type: "content", delta: html });
+          return result(html, {
+            toolCalls: [{ id: "v1", name: "verify_html", arguments: JSON.stringify({ html: "<!doctype html><html><head><title>Hi</title></head><body>Hi</body></html>" }) }],
+          });
+        }
+        onChunk({ type: "content", delta: "The page passed validation." });
+        return result("The page passed validation.");
+      });
+      try {
+        const id = await h3.conversation();
+        const events = await readEvents(await h3.post(`/api/conversations/${id}/messages`, { content: "make an html page and check it" }));
+        expect(events.some((e) => e.type === "content_reset")).toBe(false);
+        const done = events.find((e) => e.type === "done") as { message: { content: string } };
+        expect(done.message.content).toContain("index.html");
+        expect(done.message.content).toContain("The page passed validation.");
+      } finally {
+        await h3.close();
+      }
+    }
+  });
 });

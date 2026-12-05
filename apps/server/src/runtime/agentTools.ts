@@ -602,7 +602,7 @@ export function buildCapabilityGuidance(caps: AgentCapabilities, surface?: Surfa
     lines.push("- For a task with 3 or more steps, keep a checklist with `update_plan`.");
   }
   if (has.has("ask_user")) {
-    lines.push("- If a request is unclear in a way that changes the result, call `ask_user` instead of guessing.");
+    lines.push("- When unclear, call `ask_user` with one question instead of guessing or writing a preamble.");
   }
   const helpers = [
     ...(has.has("delegate_subagent") ? ["`delegate_subagent` hands one focused side task (research, a review, a check) to a local helper"] : []),
@@ -612,7 +612,7 @@ export function buildCapabilityGuidance(caps: AgentCapabilities, surface?: Surfa
     lines.push(`- Helpers: ${helpers.join("; ")}. Each starts fresh, so write complete instructions. You own the final answer.`);
   }
   if (surface && surface.surface !== "project") {
-    lines.push("- To work with their files, the user can link a folder to this chat.");
+    lines.push("- No folder is linked: for local files or repos, ask the user to link a folder in the top bar or side panel instead of trying unrelated connections.");
   }
   lines.push("- Never name internal tools to the user, deny listed tools, or narrate your next step.");
   return lines.join("\n");
