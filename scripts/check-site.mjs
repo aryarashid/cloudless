@@ -1,4 +1,4 @@
-// Checks the public website and README for broken local links, share metadata and OS minimums that have drifted.
+// Checks the public website and README for broken local links, share metadata, OS minimums and a data folder name that have drifted.
 // Runs offline with no dependencies: node scripts/check-site.mjs
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -114,8 +114,18 @@ for (const [file, text] of [["README.md", readme], ["apps/site/index.html", inde
   for (const claim of androidClaims) if (claim !== androidVersion) problems.push(`${file}: says Android ${claim} or later, but the build needs Android ${androidVersion}`);
 }
 
+// The data folder the README and the site name must be the one the server really uses.
+const dataFolder = read("apps/server/src/paths.ts").match(/os\.homedir\(\),\s*"([^"]+)"\)\)/)?.[1];
+if (!dataFolder) problems.push("apps/server/src/paths.ts: no default data folder found");
+for (const [file, text, wanted] of [
+  ["README.md", readme, [`~/${dataFolder}`, `%USERPROFILE%\\${dataFolder}`]],
+  ["apps/site/index.html", index, [`<code>${dataFolder}</code> in your home folder`]],
+]) {
+  for (const phrase of wanted) if (!text.includes(phrase)) problems.push(`${file}: does not say ${phrase}, where Cloudless keeps its data`);
+}
+
 if (problems.length) {
   console.error(`Site check found ${problems.length} problem(s):\n- ${problems.join("\n- ")}`);
   process.exit(1);
 }
-console.log("Site check passed: local links, icons, canonical address, share card, README downloads and OS minimums agree.");
+console.log("Site check passed: local links, icons, canonical address, share card, README downloads, OS minimums and the data folder agree.");
