@@ -421,4 +421,71 @@ describe("chatStore detached reattach, steer fallback, and visualFrame storage s
     expect(html).toContain("sessionStorage");
     expect(html).toContain("unhandledrejection");
   });
+
+  it("reattaches to an unfinished detached run after an unexpected stream disconnect", async () => {
+    const firstStream = openSse();
+    const secondStream = openSse();
+    let streamCalls = 0;
+    const finalMsg: ChatMessage = {
+      id: "m_after_reconnect",
+      conversationId: chatId,
+      role: "assistant",
+      content: "Recovered after drop",
+      attachments: null,
+      createdAt: 30,
+      reasoning: null,
+      reasoningDurationMs: null,
+      modelId: "fast",
+      tokensPerSecond: 25,
+      aborted: false,
+    };
+
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.endsWith(`/api/conversations/${chatId}`)) {
+        return new Response(
+          JSON.stringify({
+            conversation: { id: chatId, title: "Live", modelId: "fast", createdAt: 1, updatedAt: 1 },
+            messages: [],
+            live: {
+              active: true,
+              runId: "run_drop",
+              surface: "chat",
+              startedAt: Date.now(),
+              seq: 2,
+              pendingApprovals: [],
+              pendingClarify: null,
+              pendingSteers: [],
+              queued: [],
+            },
+            queued: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(`/api/conversations/${chatId}/stream`)) {
+        streamCalls += 1;
+        return streamCalls === 1 ? firstStream.response : secondStream.response;
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await loadConversation(chatId);
+    await settle();
+    expect(streamCalls).toBe(1);
+
+    // Drop the first stream without `done` while server still reports `live.active: true`.
+    firstStream.close();
+    await new Promise((r) => setTimeout(r, 600));
+    expect(streamCalls).toBe(2);
+
+    secondStream.emit({ type: "content_delta", delta: "Recovered after drop" });
+    secondStream.emit({ type: "done", message: finalMsg });
+    secondStream.close();
+    await settle();
+
+    const session = readSession(chatId);
+    expect(session.stream).toBeNull();
+    expect(session.messages.some((m) => m.id === "m_after_reconnect")).toBe(true);
+  });
 });

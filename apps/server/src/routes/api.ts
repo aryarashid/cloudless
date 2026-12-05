@@ -1770,9 +1770,9 @@ export function createApiServer({
   function startConversationTurn(
     id: string,
     body: JsonObject,
-    options: { detached: boolean; res?: ServerResponse },
+    options: { detached: boolean; res?: ServerResponse; reusableImageUrls?: ReadonlySet<string> },
   ): { ready: Promise<void>; done: Promise<void>; getSseClosed: () => Promise<void> | null } {
-    const { detached, res } = options;
+    const { detached, res, reusableImageUrls: extraReusableImageUrls } = options;
     let resolveReady!: () => void;
     let rejectReady!: (error: unknown) => void;
     let readySettled = false;
@@ -1900,9 +1900,13 @@ export function createApiServer({
         if (editMessageId !== undefined && editIndex === -1) {
           throw new HttpError(404, "User message not found in this conversation.");
         }
-        // A stored image may be re-sent only by an edit of the exact message it belongs to.
-        const reusableImageUrls = new Set((history[editIndex]?.attachments ?? [])
-          .map((file) => file.imageUrl).filter((url): url is string => typeof url === "string"));
+        // A stored image may be re-sent only by an edit of the exact message it belongs to, or by
+        // a server-owned queued follow-up whose images were persisted when it was enqueued.
+        const reusableImageUrls = new Set<string>([
+          ...(history[editIndex]?.attachments ?? [])
+            .map((file) => file.imageUrl).filter((url): url is string => typeof url === "string"),
+          ...(extraReusableImageUrls ?? []),
+        ]);
         let attachments = readAttachments(body, reusableImageUrls);
         if (!regenerate && !input.trim() && !attachments?.length) throw new HttpError(400, "A message is required.");
         const vision = visionAvailable();
@@ -3458,6 +3462,11 @@ export function createApiServer({
             } else if (!taskRunner.has(id) && !crashGuard.isTripped(id)) {
               const nextQueued = db.peekNextQueuedMessage(id);
               if (nextQueued) {
+                const queuedImageUrls = new Set(
+                  (nextQueued.attachments ?? [])
+                    .map((file) => file.imageUrl)
+                    .filter((url): url is string => typeof url === "string"),
+                );
                 const followUp = startConversationTurn(
                   id,
                   {
@@ -3467,7 +3476,7 @@ export function createApiServer({
                     ...(nextQueued.mode ? { mode: nextQueued.mode } : {}),
                     clientMessageId: nextQueued.clientMessageId,
                   },
-                  { detached: true },
+                  { detached: true, reusableImageUrls: queuedImageUrls },
                 );
                 activeDetachedTurns.add(followUp.done);
                 void followUp.done.catch(() => {}).finally(() => activeDetachedTurns.delete(followUp.done));
@@ -3540,11 +3549,12 @@ export function createApiServer({
         }
       } else if (delivery === "queue") {
         const input = optionalString(body, "content") ?? "";
-        const attachments = readAttachments(body);
-        if (!input.trim() && !attachments?.length) throw new HttpError(400, "A message is required.");
-        if (attachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
+        const rawAttachments = readAttachments(body);
+        if (!input.trim() && !rawAttachments?.length) throw new HttpError(400, "A message is required.");
+        if (rawAttachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
         const mode = optionalString(body, "mode");
         const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
+        const attachments = rawAttachments?.length ? await persistImageAttachments(rawAttachments, new Map()) : undefined;
         const queuedItem = db.enqueueMessage({
           conversationId: id,
           content: input,
@@ -4280,6 +4290,11 @@ export function createApiServer({
           }
         }
         // Conversation became idle before promotion: retain the queued item until the turn accepts it.
+        const promotedImageUrls = new Set(
+          (item.attachments ?? [])
+            .map((file) => file.imageUrl)
+            .filter((url): url is string => typeof url === "string"),
+        );
         const promoted = startConversationTurn(
           id,
           {
@@ -4289,7 +4304,7 @@ export function createApiServer({
             ...(item.mode ? { mode: item.mode } : {}),
             clientMessageId: item.clientMessageId,
           },
-          { detached: true },
+          { detached: true, reusableImageUrls: promotedImageUrls },
         );
         activeDetachedTurns.add(promoted.done);
         void promoted.done.catch(() => {}).finally(() => activeDetachedTurns.delete(promoted.done));
@@ -4388,13 +4403,14 @@ export function createApiServer({
         if (method === "POST") {
           const body = await readBody(req);
           const content = optionalString(body, "content")?.trim() ?? "";
-          const attachments = readAttachments(body);
-          if (!content && !attachments?.length) throw new HttpError(400, "Message content or attachments are required.");
-          if (attachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
+          const rawAttachments = readAttachments(body);
+          if (!content && !rawAttachments?.length) throw new HttpError(400, "Message content or attachments are required.");
+          if (rawAttachments?.some((file) => file.kind === "image") && !visionAvailable()) throw new HttpError(422, NO_VISION_MESSAGE);
           const mode = optionalString(body, "mode") === "image" ? "image" : undefined;
           const modelId = optionalString(body, "modelId") ?? null;
           if (modelId !== null && modelId !== "auto") requireInstalled(selectedModel(modelId));
           const clientMessageId = validateClientMessageId(optionalString(body, "clientMessageId"));
+          const attachments = rawAttachments?.length ? await persistImageAttachments(rawAttachments, new Map()) : undefined;
           const item = db.enqueueMessage({ conversationId: id, content, attachments, mode, modelId, clientMessageId });
           // If the preceding turn already finished before this queue request arrived, start it
           // immediately (as long as nothing is held ahead of it and the crash guard is not tripped)
@@ -4402,6 +4418,11 @@ export function createApiServer({
           const existingQueue = db.listQueuedMessages(id);
           const hasHeld = existingQueue.some((entry) => entry.status === "held");
           if (!taskRunner.has(id) && !hasHeld && !crashGuard.isTripped(id) && existingQueue[0]?.id === item.id) {
+            const itemImageUrls = new Set(
+              (item.attachments ?? [])
+                .map((file) => file.imageUrl)
+                .filter((url): url is string => typeof url === "string"),
+            );
             const started = startConversationTurn(
               id,
               {
@@ -4411,7 +4432,7 @@ export function createApiServer({
                 ...(item.mode ? { mode: item.mode } : {}),
                 clientMessageId: item.clientMessageId,
               },
-              { detached: true },
+              { detached: true, reusableImageUrls: itemImageUrls },
             );
             activeDetachedTurns.add(started.done);
             void started.done.catch(() => {}).finally(() => activeDetachedTurns.delete(started.done));

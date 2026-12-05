@@ -22,6 +22,7 @@ import {
 import { IconButton } from "~/components/ui/icon-button";
 import { Spinner } from "~/components/ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { resolveApiUrl } from "~/lib/api";
 import {
   attachmentAccept,
   createPastedTextAttachment,
@@ -480,11 +481,37 @@ export function Composer({
     });
   };
 
-  const editServerQueued = (item: QueuedFollowUp) => {
+  const editServerQueued = async (item: QueuedFollowUp) => {
+    // Hydrate persisted queued images into data URLs before removing the queued item from the server,
+    // so editing a follow-up with a picture keeps the image bytes intact and resubmits cleanly.
+    let restoredAttachments = item.attachments ?? [];
+    if (restoredAttachments.some((file) => file.kind === "image" && !file.dataUrl)) {
+      try {
+        restoredAttachments = await Promise.all(
+          restoredAttachments.map(async (file) => {
+            if (file.kind !== "image" || file.dataUrl) return file;
+            if (!file.imageUrl) throw new Error("Missing image payload");
+            const response = await fetch(resolveApiUrl(file.imageUrl));
+            if (!response.ok) throw new Error(`Could not load queued image (${response.status})`);
+            const blob = await response.blob();
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => (typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("Unreadable image")));
+              reader.onerror = () => reject(reader.error ?? new Error("Unreadable image"));
+              reader.readAsDataURL(blob);
+            });
+            return { ...file, dataUrl };
+          }),
+        );
+      } catch {
+        showToast("Could not restore the attached picture for editing.", { detail: "Try again." });
+        return;
+      }
+    }
     onRemoveServerQueued?.(item.id);
     dictation.cancel();
     updateValue([item.content, value].filter((part) => part.trim()).join("\n\n"));
-    if (item.attachments?.length) attach(draftKeyRef.current, item.attachments, true);
+    if (restoredAttachments.length) attach(draftKeyRef.current, restoredAttachments, true);
     if (item.mode === "image") setImageChoice(true);
     window.requestAnimationFrame(() => {
       const element = field.current;

@@ -285,6 +285,9 @@ const flushTimers = new Map<string, number>();
 
 const streamingListeners = new Set<() => void>();
 const serverActiveIds = new Set<string>();
+const reattachRetries = new Map<string, number>();
+const MAX_REATTACH_RETRIES = 5;
+const REATTACH_RETRY_DELAY_MS = 500;
 let streamingSnapshot = "";
 
 function refreshStreamingSnapshot(): void {
@@ -316,11 +319,15 @@ export function setConversationRunActive(conversationId: string, active: boolean
   else serverActiveIds.delete(conversationId);
   if (had !== active) refreshStreamingSnapshot();
   // If this conversation is already loaded and a background/server-drained turn just started, reattach cleanly.
+  const session = sessions.get(conversationId);
   if (active) {
-    const session = sessions.get(conversationId);
     if (session?.loaded && !session.stream && !controllers.has(conversationId)) {
       void attachToLiveStream(conversationId);
     }
+  } else if (had && session?.loaded && !session.stream && !controllers.has(conversationId)) {
+    // Run finished on the server while no local stream was attached (e.g. after a disconnect): load the saved reply.
+    reattachRetries.delete(conversationId);
+    void reconcile(conversationId);
   }
 }
 
@@ -954,6 +961,7 @@ async function deliver(
 
   const handle = (event: ChatStreamEvent) => {
     if (controllers.get(conversationId) !== controller) return;
+    reattachRetries.delete(conversationId);
     if (typeof event.seq === "number" && Number.isFinite(event.seq)) {
       const current = getSession(conversationId).stream;
       if (current && event.seq > (current.lastSeq ?? 0)) {
@@ -1710,11 +1718,11 @@ export async function undoMemoryUpdate(conversationId: string, eventId: string):
   return "undone";
 }
 
-/** After an interrupted reply, adopt the server's saved copy when it has caught up. */
-async function reconcile(conversationId: string): Promise<void> {
+/** After an interrupted reply, adopt the server's saved copy when it has caught up, or reattach if still running. */
+async function reconcile(conversationId: string, hooks?: SendHooks): Promise<void> {
   const current = getSession(conversationId);
   try {
-    const { conversation, messages } = await api.getConversation(conversationId);
+    const { conversation, messages, live, queued } = await api.getConversation(conversationId);
     const unchanged = getSession(conversationId) === current;
     // A reply cut short may have used a found workflow before its line arrived here, so the mark
     // is read whether or not the saved messages are adopted. A chat closed meanwhile stays closed.
@@ -1725,11 +1733,29 @@ async function reconcile(conversationId: string): Promise<void> {
     const saved = messages.filter((message) => message.role !== "system");
     const localOnly = current.messages.some(isLocalMessage);
     if (saved.length >= current.messages.length || !localOnly) {
-      setSession(conversationId, { messages: saved, failedRunGuard: guardAfterReload(current, saved) });
+      setSession(conversationId, {
+        messages: saved,
+        failedRunGuard: guardAfterReload(current, saved),
+        ...(Array.isArray(queued) ? { serverQueue: queued } : {}),
+      });
       keepReplacedMemory(conversationId);
       // The saved copy of a cut-short reply can carry what it did. A dropped link is not the app
       // closing, so no "stopped when the app closed" note is raised from here.
       startActivityLoad(conversationId, { orphans: false }).ready();
+    }
+    if (live?.active && sessions.has(conversationId) && !getSession(conversationId).stream && !controllers.has(conversationId)) {
+      const attempts = reattachRetries.get(conversationId) ?? 0;
+      if (attempts < MAX_REATTACH_RETRIES) {
+        reattachRetries.set(conversationId, attempts + 1);
+        window.setTimeout(() => {
+          const latest = sessions.get(conversationId);
+          if (latest && !latest.stream && !controllers.has(conversationId)) {
+            void attachToLiveStream(conversationId, live, hooks);
+          }
+        }, REATTACH_RETRY_DELAY_MS);
+      }
+    } else if (!live?.active) {
+      reattachRetries.delete(conversationId);
     }
   } catch {
     // The local copy stays on screen. It is refreshed the next time the conversation opens.
@@ -1889,6 +1915,7 @@ export async function attachToLiveStream(
 
   const handle = (event: ChatStreamEvent) => {
     if (controllers.get(conversationId) !== controller) return;
+    reattachRetries.delete(conversationId);
     if (typeof event.seq === "number" && Number.isFinite(event.seq)) {
       const current = getSession(conversationId).stream;
       if (current && event.seq > (current.lastSeq ?? 0)) {
@@ -2206,8 +2233,10 @@ export async function attachToLiveStream(
     const current = getSession(conversationId);
     if (current.stream) {
       setSession(conversationId, { stream: null, ...(outcome.failure ? { error: outcome.failure } : {}) });
-      void reconcile(conversationId);
+      void reconcile(conversationId, hooks);
     }
+  } else {
+    reattachRetries.delete(conversationId);
   }
   hooks?.onSettled?.(conversationId);
   if (outcome.finished && !outcome.stopped && !outcome.failure && getSession(conversationId).queued) {
