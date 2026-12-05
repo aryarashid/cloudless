@@ -3031,25 +3031,25 @@ describe("untrusted-input gates", () => {
       await h2.close();
     }
 
-    // 3) Fenced code/HTML emitted alongside a passive metadata tool (remember) is preserved.
+    // 3) Completed fenced HTML artifacts emitted alongside validation or metadata tools (verify_html, remember) are preserved.
     const h3 = await startHarness(async (_opts, onChunk, n) => {
       if (n === 1) {
-        const html = "```html index.html\n<!doctype html><html><body>Hi</body></html>\n```";
+        const html = "```html index.html\n<!doctype html><html><head><title>Hi</title></head><body>Hi</body></html>\n```";
         onChunk({ type: "content", delta: html });
         return result(html, {
-          toolCalls: [{ id: "m1", name: "remember", arguments: JSON.stringify({ action: "add", category: "preferences", content: "Likes clean HTML" }) }],
+          toolCalls: [{ id: "v1", name: "verify_html", arguments: JSON.stringify({ html: "<!doctype html><html><head><title>Hi</title></head><body>Hi</body></html>" }) }],
         });
       }
-      onChunk({ type: "content", delta: "Saved your preference." });
-      return result("Saved your preference.");
+      onChunk({ type: "content", delta: "The page passed validation." });
+      return result("The page passed validation.");
     });
     try {
       const id = await h3.conversation();
-      const events = await readEvents(await h3.post(`/api/conversations/${id}/messages`, { content: "make a page and remember I like clean HTML" }));
+      const events = await readEvents(await h3.post(`/api/conversations/${id}/messages`, { content: "make an html page and check it" }));
       expect(events.some((e) => e.type === "content_reset")).toBe(false);
       const done = events.find((e) => e.type === "done") as { message: { content: string } };
       expect(done.message.content).toContain("```html index.html");
-      expect(done.message.content).toContain("Saved your preference.");
+      expect(done.message.content).toContain("The page passed validation.");
     } finally {
       await h3.close();
     }

@@ -2530,10 +2530,10 @@ export function createApiServer({
           }
 
           // Pre-tool narration ("Let me check:", "Two quick questions:") belongs to the intermediate
-          // step, not the finished reply. Keep it only when the round wrote a fenced code/HTML block
-          // alongside passive metadata tools like remember or update_plan.
-          const keepRoundContent = roundResult.content.includes("```")
-            && toolCalls.every((tc) => tc.name === "remember" || tc.name === "update_plan");
+          // step, not the finished reply. Keep the round's prose when it already contains a complete
+          // fenced code/HTML artifact (for example alongside verify_html, browser_open, or remember)
+          // so Workbench artifacts are never dropped.
+          const keepRoundContent = /^```[^\n]*\n[\s\S]*?\n```(?:\s|$)/m.test(roundResult.content);
           if (!keepRoundContent) resetRoundContent();
 
           rawLoopMessages = [
