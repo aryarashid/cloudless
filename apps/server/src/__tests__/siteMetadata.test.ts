@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Script } from "node:vm";
 
 import { describe, expect, it } from "vitest";
 
@@ -127,12 +128,22 @@ describe("public site metadata", () => {
     expect(releaseVersion).toBeTruthy();
     expect(jsonLd.softwareVersion).toBe(releaseVersion);
     expect(jsonLd.isAccessibleForFree).toBe(true);
+    expect(jsonLd.inLanguage).toBe("en");
+    expect(jsonLd.author).toEqual({
+      "@type": "Person",
+      name: "Arya Rashid",
+      url: "https://github.com/aryarashid",
+    });
+    expect(Array.isArray(jsonLd.featureList)).toBe(true);
+    expect((jsonLd.featureList as string[]).length).toBeGreaterThanOrEqual(4);
     expect((jsonLd.offers as Record<string, unknown> | undefined)?.price).toBe(0);
+    expect((jsonLd.offers as Record<string, unknown> | undefined)?.availability).toBe("https://schema.org/InStock");
     expect(jsonLd).not.toHaveProperty("aggregateRating");
     expect(jsonLd).not.toHaveProperty("review");
+    expect(meta(html, "color-scheme")).toBe("light dark");
   });
 
-  it("publishes valid robots.txt and site.webmanifest with existing icon files", () => {
+  it("publishes valid robots.txt, site.webmanifest, and syntactically valid public scripts", () => {
     const robots = readSite("robots.txt");
     expect(robots).toContain("User-agent: *");
     expect(robots).toContain(`Sitemap: ${SITE_URL}sitemap.xml`);
@@ -141,14 +152,20 @@ describe("public site metadata", () => {
     const manifest = JSON.parse(readSite("site.webmanifest")) as {
       name: string;
       short_name: string;
+      description?: string;
       icons: Array<{ src: string; type?: string; sizes?: string }>;
     };
     expect(manifest.name).toBe("Cloudless");
     expect(manifest.short_name).toBe("Cloudless");
+    expect(manifest.description).toBe(meta(html, "description"));
     expect(manifest.icons.length).toBeGreaterThanOrEqual(2);
     for (const icon of manifest.icons) {
       const file = siteFile(icon.src)!;
       expect(existsSync(path.join(siteDir, file)), `manifest icon ${icon.src}`).toBe(true);
+    }
+
+    for (const scriptFile of ["app.js", "sky.js"]) {
+      expect(() => new Script(readSite(scriptFile), { filename: scriptFile })).not.toThrow();
     }
   });
 
@@ -275,6 +292,49 @@ describe("public site metadata", () => {
     const twilightBg = twilightBlock.match(/--bg:\s*(#[0-9A-Fa-f]{6})/)![1]!;
     const twilightLink = twilightBlock.match(/--link:\s*(#[0-9A-Fa-f]{6})/)![1]!;
     expect(contrast(twilightBg, twilightLink)).toBeGreaterThanOrEqual(3);
+
+    // Hero sun switch needs a dual-ring focus indicator so its outline keeps >= 3:1 contrast over the twilight horizon and sun disc.
+    const sunFocus = blockFor(".sun:focus-visible::before");
+    expect(sunFocus).toContain("outline: 2px solid var(--focus)");
+    expect(sunFocus).toContain("outline-offset: 2px");
+    expect(sunFocus).toContain("box-shadow: 0 0 0 2px var(--bg)");
+    const daylightBlock = blockFor(":root");
+    const daylightBg = daylightBlock.match(/--bg:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    const daylightFocus = daylightBlock.match(/--focus:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    const twilightFocus = twilightBlock.match(/--focus:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    expect(contrast(daylightFocus, daylightBg)).toBeGreaterThanOrEqual(3);
+    expect(contrast(twilightFocus, twilightBg)).toBeGreaterThanOrEqual(3);
+  });
+
+  it("wires accessible live-region feedback for the memory picker and copy buttons", () => {
+    const js = readSite("app.js");
+
+    expect(html).toMatch(/<fieldset\b[^>]*\sdata-pick[^>]*\saria-controls="tiers-table"/);
+    expect(html).toContain('<legend class="sr-only">Highlight recommended models by memory</legend>');
+    expect(html).toMatch(/<p\b[^>]*\sid="pick-status"[^>]*\saria-live="polite"/);
+    expect(html).toMatch(/<table\b[^>]*\sclass="tiers"[^>]*\sid="tiers-table"/);
+    expect(js).toContain('document.querySelector("#pick-status")');
+    expect(js).toContain('setAttribute("aria-current", "true")');
+    expect(js).toContain("let statusTimer = 0;");
+  });
+
+  it("keeps iOS minimum version and no-sync / backup behavior aligned across docs and mobile code", () => {
+    const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+    const iosYml = readFileSync(path.join(repoRoot, "apps/ios/project.yml"), "utf8");
+    const iosTarget = iosYml.match(/deploymentTarget:\s*\r?\n\s*iOS:\s*"?([\d.]+)"?/)?.[1]?.replace(/\.0$/, "");
+    expect(iosTarget).toBeTruthy();
+    expect(readme).toContain(`iOS ${iosTarget} or later`);
+    expect(html).toContain(`iOS ${iosTarget} or later`);
+
+    const androidManifest = readFileSync(path.join(repoRoot, "apps/android/app/src/main/AndroidManifest.xml"), "utf8");
+    const iosChatStore = readFileSync(path.join(repoRoot, "apps/ios/Cloudless/Storage/ChatStore.swift"), "utf8");
+    expect(androidManifest).toContain('android:allowBackup="false"');
+    expect(iosChatStore).toContain("values.isExcludedFromBackup = true");
+    expect(readme).toMatch(/does not sync[\s\S]*?across devices/i);
+    expect(readme).toContain('android:allowBackup="false"');
+    expect(readme).toContain("iCloud Backup");
+    expect(readme).toContain("cloudless.db");
+    expect(html).toMatch(/do not sync across devices/i);
   });
 
   it("matches the plain chat tool count to surfaces.ts", () => {

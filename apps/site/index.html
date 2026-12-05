@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Cloudless: Private local AI for your computer</title>
   <meta name="description" content="Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.">
+  <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
   <link rel="canonical" href="https://aryarashid.github.io/cloudless/">
@@ -31,10 +32,20 @@
       "name": "Cloudless",
       "url": "https://aryarashid.github.io/cloudless/",
       "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
+      "inLanguage": "en",
+      "author": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
       "applicationCategory": "UtilitiesApplication",
       "softwareVersion": "2.6.1",
       "operatingSystem": ["macOS", "Windows", "Linux", "Android"],
       "softwareRequirements": "macOS 13.3 or later, Windows 10 or 11 (64-bit), Linux (x86_64), or Android 10 or later (ARM64, 4 GB RAM or more)",
+      "featureList": [
+        "Offline local AI chat with open-weight models",
+        "Interactive in-chat charts with data table view and SVG export",
+        "Local image generation with stable-diffusion.cpp",
+        "Sandboxed live HTML preview and folder-linked coding workbench with approval cards",
+        "Local photo vision and voice dictation",
+        "Optional OpenAI-compatible Local API"
+      ],
       "image": "https://aryarashid.github.io/cloudless/screenshots/social-card.png",
       "screenshot": "https://aryarashid.github.io/cloudless/screenshots/social-card.png",
       "downloadUrl": "https://github.com/aryarashid/cloudless/releases/latest",
@@ -43,7 +54,7 @@
       "sameAs": "https://github.com/aryarashid/cloudless",
       "license": "https://github.com/aryarashid/cloudless/blob/main/LICENSE",
       "isAccessibleForFree": true,
-      "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD"}
+      "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD", "availability": "https://schema.org/InStock"}
     }
   </script>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
@@ -429,8 +440,8 @@
         <!-- A horizon with one stop per row of the table below. Choosing a stop raises the sun over it and lights
              that row. Shown only with scripts on, since app.js does the lighting. The stops sit at their share of
              48 GB on wide screens and evenly on narrow ones. -->
-        <fieldset class="pick" data-pick>
-          <legend class="sr-only">Memory</legend>
+        <fieldset class="pick" data-pick aria-controls="tiers-table">
+          <legend class="sr-only">Highlight recommended models by memory</legend>
           <div class="pick-track">
             <span class="pick-sky" aria-hidden="true"><span class="pick-sun"></span></span>
             <label class="pick-stop" style="--at: 0.1667; --even: 0.25"><input type="radio" name="memory" value="0"><span class="pick-name">8 GB</span></label>
@@ -439,8 +450,9 @@
             <label class="pick-stop" style="--at: 1; --even: 1"><input type="radio" name="memory" value="3"><span class="pick-name">48 GB</span></label>
           </div>
         </fieldset>
+        <p class="sr-only" id="pick-status" aria-live="polite"></p>
 
-        <table class="tiers">
+        <table class="tiers" id="tiers-table">
           <caption class="sr-only">The three models v2.6.1 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with each download size</caption>
           <thead>
             <tr>
@@ -646,7 +658,7 @@
           </div>
         </div>
         <div class="pair">
-          <p>Cloudless uses a local inference runtime and downloads <span class="nowrap">open-weight</span> models directly from pinned Hugging Face commits, verifying every newly downloaded GGUF and image weight against its <span class="nowrap">SHA-256</span> digest before it loads. Chats, memory, models, and pictures stay in one folder, <code>.cloudless</code> in your home folder. Uninstalling the app leaves that folder in place, so delete it too to remove everything. On Android, uninstalling the app removes its chats and models.</p>
+          <p>Cloudless uses a local inference runtime and downloads <span class="nowrap">open-weight</span> models directly from pinned Hugging Face commits, verifying every newly downloaded GGUF and image weight against its <span class="nowrap">SHA-256</span> digest before it loads. Chats, memory, models, and pictures stay in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder in place, so delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</p>
           <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in <span class="nowrap">Settings &gt; This computer</span> &gt; Advanced to stop web searches and page loads during chat.</p>
         </div>
 

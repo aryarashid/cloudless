@@ -346,6 +346,7 @@ function setupModels() {
   const rows = Array.from(document.querySelectorAll(".tiers tbody tr"));
   if (!pick || !rows.length) return;
   const table = rows[0].closest("table");
+  const status = document.querySelector("#pick-status");
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
   let fill = null;
 
@@ -357,7 +358,23 @@ function setupModels() {
     pick.style.setProperty("--sun-even", stop.style.getPropertyValue("--even"));
     pick.classList.add("is-set");
     table.classList.add("has-pick");
-    for (const other of rows) other.classList.toggle("is-lit", other === row);
+    for (const other of rows) {
+      const lit = other === row;
+      other.classList.toggle("is-lit", lit);
+      if (lit) other.setAttribute("aria-current", "true");
+      else other.removeAttribute("aria-current");
+    }
+
+    if (animate && status) {
+      const mem = row.querySelector(".mem")?.textContent?.trim();
+      const fast = row.querySelector('[data-label="Fast"] .model')?.textContent?.trim();
+      const balanced = row.querySelector('[data-label="Balanced"] .model')?.textContent?.trim();
+      const smart = row.querySelector('[data-label="Smart"] .model')?.textContent?.trim();
+      const total = row.querySelector(".total-num")?.textContent?.trim();
+      if (mem && fast && balanced && smart && total) {
+        status.textContent = `${mem} highlighted: Fast ${fast}, Balanced ${balanced}, Smart ${smart}, total download ${total}.`;
+      }
+    }
 
     // A quick second choice cancels the first fill, so every bar ends full.
     fill?.cancel();
@@ -381,6 +398,19 @@ function setupModels() {
 function setupCopy() {
   if (!navigator.clipboard?.writeText) return;
   const status = document.querySelector("#copy-status");
+  let statusTimer = 0;
+  let statusFrame = 0;
+  function announce(message) {
+    if (!status) return;
+    clearTimeout(statusTimer);
+    cancelAnimationFrame(statusFrame);
+    status.textContent = "";
+    statusFrame = requestAnimationFrame(() => {
+      statusFrame = 0;
+      status.textContent = message;
+    });
+    statusTimer = setTimeout(() => { status.textContent = ""; }, 2000);
+  }
   for (const button of document.querySelectorAll(".cmd .copy")) {
     const code = button.closest(".cmd")?.querySelector("code");
     const label = button.querySelector(".copy-label");
@@ -394,19 +424,18 @@ function setupCopy() {
         await navigator.clipboard.writeText(text);
         button.classList.add("is-done");
         label.textContent = "Copied";
-        if (status) status.textContent = "Copied the command.";
+        announce(`Copied ${text}.`);
       } catch {
         const range = document.createRange();
         range.selectNodeContents(code);
         const selection = window.getSelection();
         selection?.removeAllRanges();
         selection?.addRange(range);
-        if (status) status.textContent = "Could not copy. The command is selected, so copy it with the keyboard.";
+        announce("Could not copy. The command is selected, so copy it with the keyboard.");
       }
       timer = setTimeout(() => {
         button.classList.remove("is-done");
         label.textContent = "Copy";
-        if (status) status.textContent = "";
       }, 2000);
     });
     button.hidden = false;
