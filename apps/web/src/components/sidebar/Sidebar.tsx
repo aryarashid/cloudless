@@ -15,7 +15,7 @@ import {
   Trash2Icon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref, type RefObject } from "react";
 
 import { CloudlessWordmark } from "~/components/brand/CloudlessMark";
 import {
@@ -420,6 +420,32 @@ function Footer({
 
 // ──────────────────────────────── Sidebar ────────────────────────────────
 
+/**
+ * The × at the end of the search box. It goes away with the text it clears, so focus goes back to
+ * the box first. Otherwise it falls to the page, and keyboard users start over from the top.
+ */
+export function ClearSearchButton({
+  field,
+  onClear,
+}: {
+  field: RefObject<HTMLInputElement | null>;
+  onClear: () => void;
+}) {
+  return (
+    <button
+      aria-label="Clear search"
+      className="absolute end-1 top-1 flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      onClick={() => {
+        field.current?.focus();
+        onClear();
+      }}
+      type="button"
+    >
+      <XIcon aria-hidden="true" className="size-3.5" />
+    </button>
+  );
+}
+
 export interface SidebarHandle {
   focusSearch: () => void;
 }
@@ -593,14 +619,7 @@ export function Sidebar({
               value={search}
             />
             {search && (
-              <button
-                aria-label="Clear search"
-                className="absolute end-1 top-1 flex size-6 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={() => onSearchChange("")}
-                type="button"
-              >
-                <XIcon className="size-3.5" />
-              </button>
+              <ClearSearchButton field={searchField} onClear={() => onSearchChange("")} />
             )}
           </label>
         </div>
