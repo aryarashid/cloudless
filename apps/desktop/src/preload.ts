@@ -36,6 +36,7 @@ const bridge: DesktopBridge = {
       showHidden: options?.showHidden === true,
       ...(typeof options?.title === "string" ? { title: options.title } : {}),
     }),
+  pickModelFile: () => ipcRenderer.invoke("cloudless:pick-model-file"),
   setKeepAwake: (active) => ipcRenderer.invoke("cloudless:set-keep-awake", active === true),
   checkForUpdates: () => ipcRenderer.invoke("cloudless:check-updates"),
   installUpdate: () => ipcRenderer.invoke("cloudless:install-update"),

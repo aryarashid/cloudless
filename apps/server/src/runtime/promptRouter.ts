@@ -439,10 +439,15 @@ function pickAutoModel(installed: readonly ModelState[], prefs: readonly ModelRo
 export function routePrompt(input: RoutePromptInput): RoutePromptResult {
   const { intent, complexity, imagePrompt, isFollowUp } = classify(input);
   const installed = input.installedModels.filter((model) => model.status === "installed");
+  // Auto sticks to the tested catalog. A model the person added runs when they pick it,
+  // or when it is the only kind installed.
+  const curated = installed.filter((model) => !model.definition.source);
+  const autoBase = curated.length > 0 ? curated : installed;
+  const hasVision = (model: ModelState) => Boolean(model.definition.mmproj);
   const visionInstalled = input.hasImages
-    ? installed.filter((model) => Boolean(model.definition.mmproj))
+    ? autoBase.some(hasVision) ? autoBase.filter(hasVision) : installed.filter(hasVision)
     : [];
-  const autoPool = visionInstalled.length > 0 ? visionInstalled : installed;
+  const autoPool = visionInstalled.length > 0 ? visionInstalled : autoBase;
 
   // Respect an explicit pick. An id that is no longer installed (an old
   // conversation, a deleted model) falls back to Auto rather than failing.

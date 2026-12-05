@@ -11,6 +11,7 @@ import type {
 } from "@cloudless/shared";
 import { formatBytes, UNLIMITED_STORAGE_BUDGET_GB } from "@cloudless/shared";
 import type { CloudlessPaths, IImageRuntime, IModelManager, IStorageManager } from "../engineTypes.js";
+import { activeModelImports } from "../models/activeModelImports.js";
 import { getFreeDiskBytes } from "../hardware/profiler.js";
 import {
   getActiveCatalog,
@@ -81,7 +82,10 @@ interface FileEntry {
   mtimeMs: number;
 }
 
-type HygieneOptions = NonNullable<Parameters<IStorageManager["runHygiene"]>[0]>;
+type HygieneOptions = NonNullable<Parameters<IStorageManager["runHygiene"]>[0]> & {
+  reserveBytes?: number;
+  budgetOnly?: boolean;
+};
 type SummaryOptions = NonNullable<Parameters<IStorageManager["getSummary"]>[0]>;
 
 /** Image runtime extras the storage manager uses when present. */
@@ -592,6 +596,13 @@ export class StorageManager extends EventEmitter implements IStorageManager {
           else imagePartsRemoved = true;
         }
       }
+      // Remove abandoned imports, but never remove a copy this process is still writing.
+      if (kind === "chat") {
+        for (const file of files) {
+          if (!file.name.endsWith(".importing") || activeModelImports.has(path.resolve(file.path))) continue;
+          if (aggressive || now - file.mtimeMs > 60 * 60_000) await remove(file, dir);
+        }
+      }
       // A resume note is only useful next to its `.part`. Drop it with the `.part`, or when the `.part` is gone.
       const names = new Set(files.map((file) => file.name));
       for (const file of files) {
@@ -714,7 +725,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const evictedModelIds: string[] = [];
     if (aggressive && options.autoCleanupEnabled && options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB) {
       const before = await this.getSummary(options);
-      let reserveBytes = Math.max(0, (options as { reserveBytes?: number }).reserveBytes ?? 0);
+      let reserveBytes = Math.max(0, options.reserveBytes ?? 0);
       let overBy = before.totalUsedBytes + reserveBytes - before.budgetBytes;
       if (overBy > 0) {
         const busy = new Set([
@@ -723,7 +734,8 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         ]);
         const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
         const candidates = await this.evictionCandidates(protectedIds);
-        if (reserveBytes > 0 && !(await this.evictionMakesRoom(candidates, before, reserveBytes, options.budgetGB))) {
+        const budgetOnly = options.budgetOnly;
+        if (reserveBytes > 0 && !(await this.evictionMakesRoom(candidates, before, reserveBytes, options.budgetGB, budgetOnly))) {
           // The download cannot fit even with every candidate gone, so no model is removed for it.
           // Usage that is over the limit on its own is still brought back under it.
           reserveBytes = 0;
@@ -732,7 +744,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         // A download also needs the disk to hold it with the system's free space kept. Meeting the
         // limit alone is not enough: stopping there would lose a model and still refuse the download.
         const diskShortBy = (freeBytes: number) =>
-          reserveBytes > 0 && freeBytes > 0 ? reserveBytes + SYSTEM_HEADROOM_BYTES - freeBytes : 0;
+          !budgetOnly && reserveBytes > 0 && freeBytes > 0 ? reserveBytes + SYSTEM_HEADROOM_BYTES - freeBytes : 0;
         let diskShort = diskShortBy(before.freeDiskBytes);
         // Free space as it should stand: what was free plus what the removed models held. The measured
         // figure can stay put after a delete (a local snapshot still holds the blocks). Following it alone
@@ -795,6 +807,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     before: StorageSummary,
     reserveBytes: number,
     budgetGB: number | undefined,
+    budgetOnly = false,
   ): Promise<boolean> {
     let evictable = 0;
     for (const candidate of candidates) {
@@ -814,7 +827,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const freeAfter = before.freeDiskBytes + evictable;
     const limitAfter =
       budgetGB && budgetGB > 0 ? before.budgetBytes : Math.round(smartBudgetGB(freeAfter / GB, usedAfter / GB) * GB);
-    const diskFits = before.freeDiskBytes <= 0 || freeAfter >= reserveBytes + SYSTEM_HEADROOM_BYTES;
+    const diskFits = budgetOnly || before.freeDiskBytes <= 0 || freeAfter >= reserveBytes + SYSTEM_HEADROOM_BYTES;
     return diskFits && usedAfter + reserveBytes <= limitAfter;
   }
 
@@ -829,7 +842,10 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const chat = this.modelManager
       .getModels()
       .filter((model: ModelState) => model.status === "installed" && model.localPath);
-    const keepableChat = chat.filter((model) => !model.isActive && !model.isLoading && !isProtected(model.definition.id));
+    // A model added from a file can't be fetched again, so only the person removes it.
+    const keepableChat = chat.filter(
+      (model) => !model.isActive && !model.isLoading && !isProtected(model.definition.id) && model.definition.source !== "user-file",
+    );
     const chatCandidates = await Promise.all(
       keepableChat.map(async (model) => ({
         id: model.definition.id,
@@ -925,7 +941,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     let free = await getFreeDiskBytes(this.paths.dataDir);
     let budget = await fitsBudget();
     let neededDisk = budget.effectiveRequired + SYSTEM_HEADROOM_BYTES;
-    const diskOk = free <= 0 || free >= neededDisk;
+    const diskOk = input.budgetOnly || free <= 0 || free >= neededDisk;
     if (diskOk && budget.ok) return approve(0);
 
     let freedBytes = 0;
@@ -935,13 +951,14 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     budget = await fitsBudget();
     neededDisk = budget.effectiveRequired + SYSTEM_HEADROOM_BYTES;
 
-    if ((free > 0 && free < neededDisk) || !budget.ok) {
+    if ((!input.budgetOnly && free > 0 && free < neededDisk) || !budget.ok) {
       if (options.autoCleanupEnabled) {
         const deep = await this.runHygiene({
           ...options,
           aggressive: true,
           reserveBytes: budget.effectiveRequired,
-        } as HygieneOptions);
+          budgetOnly: input.budgetOnly,
+        });
         freedBytes += deep.freedBytes;
         free = await getFreeDiskBytes(this.paths.dataDir);
         budget = await fitsBudget();
@@ -949,7 +966,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       }
     }
 
-    if (free > 0 && free < neededDisk) {
+    if (!input.budgetOnly && free > 0 && free < neededDisk) {
       return {
         ok: false,
         freedBytes,

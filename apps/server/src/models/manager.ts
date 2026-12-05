@@ -608,7 +608,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private modelsKeptFor(state: ModelState): Set<string> {
     const kept = new Set<string>([state.definition.id]);
     for (const m of this.states.values()) {
-      if (m.isActive || m.isLoading) kept.add(m.definition.id);
+      // A model added from a file can't be downloaded again, so auto-clean never removes it.
+      if (m.isActive || m.isLoading || m.definition.source === "user-file") kept.add(m.definition.id);
     }
     return kept;
   }
@@ -970,6 +971,9 @@ export class ModelManager extends EventEmitter implements IModelManager {
     if (!this.initialized) await this.initialize();
     if (this.deleting.has(modelId)) throw new ModelBusyError(`${state.definition.displayName} is being removed. Try again when it finishes.`);
     if (state.status === "installed") return { ...state };
+    if (state.definition.source === "user-file" || !state.definition.downloadUrl) {
+      throw new Error(`${state.definition.displayName} came from a file on this computer and its copy is gone. Add it again in Settings > Models.`);
+    }
     const existing = this.downloads.get(modelId);
     if (existing) {
       // A pause or cancel is still winding down. Start again once it has, so

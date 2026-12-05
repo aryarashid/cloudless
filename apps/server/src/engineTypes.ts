@@ -215,6 +215,8 @@ export interface IStorageManager extends EventEmitter {
       referencedImageIds?: ReadonlySet<string>;
       protectedModelIds?: ReadonlySet<string>;
       reservationId?: string;
+      /** Local imports check physical space only if cloning fails. */
+      budgetOnly?: boolean;
     },
   ): Promise<{ ok: boolean; freedBytes: number; message?: string }>;
   reserveDownloadBytes?(id: string, bytes: number): void;

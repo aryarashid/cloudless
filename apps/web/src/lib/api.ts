@@ -3,6 +3,8 @@ import type {
   AppSettings,
   BrowserPreviewSnapshot,
   CatalogRefreshResult,
+  CustomModelInspection,
+  CustomModelRequest,
   CatalogStatus,
   ChatAttachment,
   ChatStreamEvent,
@@ -692,6 +694,10 @@ export const api = {
     request<ModelState>(`/api/models/${id(modelId)}/download`, { method: "POST", body: {} }),
   cancelModelDownload: (modelId: string) =>
     request<{ ok: true }>(`/api/models/${id(modelId)}/cancel`, { method: "POST", body: {} }),
+  inspectCustomModel: (body: CustomModelRequest) =>
+    request<CustomModelInspection>("/api/models/custom/inspect", { method: "POST", body }),
+  addCustomModel: (body: CustomModelRequest) =>
+    request<{ modelId: string; inspection: CustomModelInspection; model: ModelState | null }>("/api/models/custom/add", { method: "POST", body }),
   deleteModel: (modelId: string) =>
     request<{ ok: true }>(`/api/models/${id(modelId)}`, { method: "DELETE" }),
   activateModel: (modelId: string) =>
