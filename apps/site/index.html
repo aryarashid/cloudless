@@ -85,6 +85,7 @@
   <link rel="manifest" href="./site.webmanifest">
   <link rel="preload" href="./fonts/jost-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./chapters.css">
   <script>
     // Runs before first paint. Sets the saved or system theme, marks the page as scripted, and picks the download
     // button's words for this visitor's system, so the button never changes its label once it is on screen.
@@ -158,6 +159,7 @@
   </script>
   <script src="./app.js" defer onerror="document.documentElement.classList.remove('js')"></script>
   <script src="./sky.js" defer></script>
+  <script src="./chapters.js" defer></script>
 </head>
 <body id="top">
   <a class="skip" href="#main">Skip to content</a>
@@ -298,9 +300,11 @@
     </section>
 
     <section class="section states" aria-labelledby="states-title">
+      <div class="horizon horizon--states">
+        <div class="wrap"><h2 id="states-title">A chat that takes on tools as the work grows</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="states-title">A chat that takes on tools as the work grows</h2>
           <p class="lead">Every chat starts plain. It adds tools when the work needs them and keeps them for the rest of that chat.</p>
         </div>
 
@@ -309,18 +313,21 @@
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Chat</h3>
             <p class="rung-text">Up to eight tools, from web search and saved workflows to making a picture.</p>
+            <p class="rung-num" aria-hidden="true"><span class="count" data-count="10">10</span><span class="rung-unit">steps</span></p>
             <p class="limit">Up to 10 steps per turn</p>
           </li>
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Page or app</h3>
             <p class="rung-text">Adds a live preview beside the chat, a page checker, and a plan.</p>
+            <p class="rung-num" aria-hidden="true"><span class="count" data-count="16">16</span><span class="rung-unit">steps</span></p>
             <p class="limit">Up to 16 steps per turn</p>
           </li>
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Project</h3>
             <p class="rung-text">Links a folder and adds seven tools, from searching files to running commands.</p>
+            <p class="rung-num" aria-hidden="true"><span class="count" data-count="30">30</span><span class="rung-unit">steps</span></p>
             <p class="limit">Up to 30 steps per turn</p>
           </li>
         </ul>
@@ -329,9 +336,11 @@
     </section>
 
     <section class="feature" id="pages" aria-labelledby="pages-title">
+      <div class="horizon horizon--pages">
+        <div class="wrap"><h2 id="pages-title">A live preview that can&rsquo;t phone home</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="pages-title">A live preview that can&rsquo;t phone home</h2>
           <p class="lead">Ask for a tip calculator or a <span class="nowrap">one-page</span> tool. Cloudless writes it and runs it right beside the chat.</p>
         </div>
         <figure class="stage">
@@ -357,9 +366,11 @@
     </section>
 
     <section class="feature" id="projects" aria-labelledby="projects-title">
+      <div class="horizon horizon--projects">
+        <div class="wrap"><h2 id="projects-title">Link a folder and it works there</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="projects-title">Link a folder and it works there</h2>
           <p class="lead">Link a folder and the chat becomes a project. Cloudless reads the files, changes exact lines, and runs commands in that folder.</p>
         </div>
         <figure class="stage">
@@ -388,9 +399,11 @@
     </section>
 
     <section class="feature feature--side" id="approvals" aria-labelledby="approvals-title">
+      <div class="horizon horizon--approvals">
+        <div class="wrap"><h2 id="approvals-title">Nothing changes until you say so</h2></div>
+      </div>
       <div class="wrap side">
         <div class="side-copy">
-          <h2 id="approvals-title">Nothing changes until you say so</h2>
           <p class="lead">Before Cloudless edits a file or runs anything past a simple <span class="nowrap">read-only</span> command, a card shows the exact lines or command and waits. Cards never time out.</p>
           <ul class="facts">
             <li>On Mac and Linux, nine <span class="nowrap">read-only</span> commands such as <code>ls</code>, <code>cat</code>, and <code>grep</code> run without asking while they stay inside the linked folder. On Windows, every command asks until you choose Always allow in this folder. In an unlinked chat, commands always ask.</li>
@@ -418,9 +431,11 @@
     </section>
 
     <section class="section" id="more" aria-labelledby="more-title">
+      <div class="horizon horizon--more">
+        <div class="wrap"><h2 id="more-title">Photos and dictation stay on your computer</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="more-title">Photos and dictation stay on your computer</h2>
           <p class="lead">Drop in a photo or a screenshot and a <span class="nowrap">vision-capable</span> model reads it on your computer. With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone appears in the message box and a local Whisper model types what you say.</p>
         </div>
         <figure class="stage stage--strip">
@@ -435,15 +450,21 @@
     </section>
 
     <section class="section" id="models" aria-labelledby="models-title">
+      <div class="horizon horizon--models">
+        <div class="wrap"><h2 id="models-title">You don&rsquo;t need to know what a GGUF is</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="models-title">You don&rsquo;t need to know what a GGUF is</h2>
           <p class="lead">Cloudless looks at your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.3 catalog, and picks up to three: Fast, Balanced, and Smart. First launch sets up the engine and warms up one model before the chat opens. The others download in the background.</p>
         </div>
 
         <!-- A horizon with one stop per row of the table below. Choosing a stop raises the sun over it and lights
              that row. Shown only with scripts on, since app.js does the lighting. The stops sit at their share of
              48 GB on wide screens and evenly on narrow ones. -->
+        <!-- Every model in the catalog below, as a dot at the memory it needs. chapters.js draws it from that table
+             and lights what fits the memory chosen on the picker. Without scripts it is not shown. -->
+        <div class="field" data-field aria-hidden="true" hidden></div>
+
         <fieldset class="pick" data-pick aria-controls="tiers-table">
           <legend class="sr-only">Highlight recommended models by memory</legend>
           <div class="pick-track">
@@ -630,6 +651,9 @@
     </section>
 
     <section class="feature feature--side" id="memory" aria-labelledby="memory-title">
+      <div class="horizon horizon--memory">
+        <div class="wrap"><h2 id="memory-title">It remembers in plain sight</h2></div>
+      </div>
       <div class="wrap side side--flip">
         <figure class="stage stage--chat">
           <div class="panel">
@@ -640,7 +664,6 @@
           </div>
         </figure>
         <div class="side-copy">
-          <h2 id="memory-title">It remembers in plain sight</h2>
           <p class="lead">Cloudless keeps two short lists: how you like things done, and notes about your work. Each time it saves something, the chat says so, with Undo right there.</p>
           <ul class="facts">
             <li>Read and edit both lists in <span class="nowrap">Settings &gt; Memory</span>, or turn off Remember between chats.</li>
@@ -652,9 +675,11 @@
     </section>
 
     <section class="section" id="privacy" aria-labelledby="privacy-title">
+      <div class="horizon horizon--privacy">
+        <div class="wrap"><h2 id="privacy-title">Every network call, in one table</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="privacy-title">Every network call, in one table</h2>
           <p class="lead">No account. No telemetry. Every model runs on your computer, and every request Cloudless&rsquo;s own code makes is listed below.</p>
         </div>
         <div class="pair">
@@ -718,6 +743,19 @@
         <div class="split split--notes">
           <div class="split-head">
             <p class="takeaway">Once your models are downloaded, turn off Wi-Fi and keep working.</p>
+            <!-- A picture of the idea, not a test of the reader's network. chapters.js shows it and runs it. -->
+            <div class="offline" data-offline hidden>
+              <button class="wifi" type="button" role="switch" aria-checked="true" aria-describedby="offline-note">
+                <span class="wifi-track" aria-hidden="true"><span class="wifi-thumb"></span></span>
+                <span class="wifi-label">Wi-Fi</span>
+                <span class="wifi-state" aria-hidden="true">On</span>
+              </button>
+              <figure class="reply">
+                <figcaption class="reply-head"><span class="reply-dot" aria-hidden="true"></span><span class="reply-status">Writing on this computer</span></figcaption>
+                <p class="reply-text" aria-hidden="true"></p>
+              </figure>
+              <p class="offline-note" id="offline-note">A sample reply. The rows above are struck out while Wi-Fi is off.</p>
+            </div>
           </div>
           <div class="split-body">
             <ul class="facts">

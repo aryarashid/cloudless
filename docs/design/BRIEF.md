@@ -46,6 +46,8 @@ The drawn Cloudless word-mark uses Jost Medium outlines (SIL Open Font License 1
 - **Empty chat:** A faint wash of Clear Sky at the top of the pane and warm light around the mark's sun. Both go once the chat has a message.
 - **Waiting:** The sun rests on the horizon and breathes from scale 0.94 to 1 with a soft halo, on a 2.4 s cycle.
 - **Placement:** One orchestrated moment per screen. Keep brand motion to connecting, new chat and the wait before a reply starts. Ordinary controls keep 150 to 250 ms ease-out; no fade-and-slide on every block.
+- **Website chapters:** Each chapter opens on a full-width band of sky at its own hour. Daylight runs from late morning to golden hour down the page, and Twilight from deep night towards dusk. The title rises out of the band's horizon rule as it scrolls in, and screenshots tilt up from the rule. These are tied to scroll, so they stop when the reader stops. Paper and text surfaces are never tinted.
+- **Website demos:** Three small ones, each driven by the reader. The step limits count up once. The memory picker lights every catalog model that fits, left to right, and names the three picks. The Wi-Fi switch strikes out every outside request while a sample reply keeps writing. Without scripts the page reads the same without them.
 - **Reduced motion:** Show the final state at once, with no movement. Reserve the mark's box and animate only transform and opacity.
 
 ## Surface & Interaction Craft

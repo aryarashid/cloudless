@@ -1,0 +1,674 @@
+/* Cloudless site: the chapters between the first screen and the closing band. Each chapter opens on its own
+   horizon, and the page runs through one day as you read: in Daylight from late morning, through noon, to golden
+   hour; in Twilight from deep night toward first light. The colours are the sky ramp from sky.js, sampled at each
+   chapter's hour. Paper stays paper: tables, body text and pictures never sit on the sky. No outside requests. */
+
+@property --rise {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 1;
+}
+
+:root {
+  --night: 0;
+  /* Chapter headings, about half again the old size. A rem term keeps them growing with the reader's text size. */
+  --t-chapter: clamp(2.5rem, 1.1rem + 5.2vw, 6.75rem);
+  --t-figure: clamp(3.5rem, 2rem + 5vw, 7.5rem);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="daylight"]) {
+    --night: 1;
+  }
+}
+
+:root[data-theme="twilight"] {
+  --night: 1;
+}
+
+/* The horizon line is overflow: clip on the page, so a full-bleed band never makes a sideways scroll. */
+body {
+  overflow-x: clip;
+}
+
+/* A chapter opens on a band of sky, edge to edge, that rises out of the paper. The heading stands on the horizon
+   rule at its foot. The sun is not drawn here: there is one sun on the page. Its light shows as a glow on the
+   horizon, which travels from left to right down the page as the day goes on. */
+.horizon {
+  /* Each band sets its day and night colours below. These pick one by the theme. */
+  --z: color-mix(in srgb, var(--nz) calc(var(--night) * 100%), var(--dz));
+  --b: color-mix(in srgb, var(--nb) calc(var(--night) * 100%), var(--db));
+  --h: color-mix(in srgb, var(--nh) calc(var(--night) * 100%), var(--dh));
+  --g: color-mix(in srgb, var(--ng) calc(var(--night) * 100%), var(--dg));
+  --ga: calc(var(--nga) * var(--night) + var(--dga) * (1 - var(--night)));
+  --ng: #F2A65A;
+  position: relative;
+  isolation: isolate;
+  padding-top: clamp(180px, 30svh, 380px);
+  margin-bottom: clamp(32px, 3.6vw, 52px);
+  background:
+    radial-gradient(42% 120% at var(--az) calc(100% + 40% * (1 - var(--rise))), color-mix(in srgb, var(--g) calc(var(--ga) * 100% * var(--rise)), transparent), transparent 70%),
+    linear-gradient(180deg, var(--bg) 0%, color-mix(in srgb, var(--z) 70%, var(--bg)) 26%, var(--z) 46%, var(--b) 76%, var(--h) 100%);
+  color: color-mix(in srgb, #F2F2F4 calc(var(--night) * 100%), #111214);
+}
+
+/* Stars, at night only. Three tiles of different sizes, so the pattern never visibly repeats. */
+.horizon::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background:
+    radial-gradient(1px 1px at 23px 31px, rgba(230, 232, 240, 0.9), transparent),
+    radial-gradient(1px 1px at 71px 13px, rgba(230, 232, 240, 0.6), transparent),
+    radial-gradient(1.5px 1.5px at 113px 67px, rgba(255, 240, 215, 0.85), transparent),
+    radial-gradient(1px 1px at 41px 97px, rgba(200, 216, 255, 0.7), transparent),
+    radial-gradient(1px 1px at 157px 141px, rgba(230, 232, 240, 0.55), transparent),
+    radial-gradient(1.5px 1.5px at 199px 23px, rgba(220, 230, 255, 0.8), transparent);
+  background-size: 173px 151px, 211px 197px, 263px 241px, 191px 179px, 307px 283px, 349px 311px;
+  -webkit-mask-image: linear-gradient(180deg, transparent 8%, #000 40%, #000 62%, transparent 96%);
+  mask-image: linear-gradient(180deg, transparent 8%, #000 40%, #000 62%, transparent 96%);
+  opacity: var(--night);
+  pointer-events: none;
+}
+
+/* The horizon rule, edge to edge, at the band's foot. */
+.horizon::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--horizon);
+}
+
+.horizon h2 {
+  position: relative;
+  max-width: 12.5em;
+  margin-bottom: -0.17em;
+  font-size: var(--t-chapter);
+  line-height: 0.96;
+  letter-spacing: -0.028em;
+  color: inherit;
+}
+
+/* The hours. Day: top of sky, middle, horizon, glow and how strong. Night: the same. Az is where the light is. */
+.horizon--states    { --az: 18%; --dz: #5192E3; --db: #96C0EE; --dh: #D1E4F7; --dg: #F8E3BD; --dga: 0.5; --nz: #070B1A; --nb: #0B1128; --nh: #141C3A; --nga: 0.06; }
+.horizon--pages     { --az: 30%; --dz: #4D90E2; --db: #94BEEE; --dh: #CFE3F7; --dg: #F8E3BD; --dga: 0.5; --nz: #070B1A; --nb: #0B1128; --nh: #141C3A; --nga: 0.06; }
+.horizon--projects  { --az: 46%; --dz: #4B8FE2; --db: #93BEEE; --dh: #CFE3F7; --dg: #FFF4DE; --dga: 0.6; --nz: #070B1A; --nb: #0B1128; --nh: #141C3A; --nga: 0.06; }
+.horizon--approvals { --az: 58%; --dz: #5192E3; --db: #96C0EE; --dh: #D1E4F7; --dg: #F8E3BD; --dga: 0.55; --nz: #070B1A; --nb: #0B1128; --nh: #151C3A; --nga: 0.08; }
+.horizon--more      { --az: 68%; --dz: #64A0E6; --db: #A1C6EF; --dh: #D7E7F7; --dg: #F8E3BD; --dga: 0.6; --nz: #070C1D; --nb: #0E132E; --nh: #22213F; --nga: 0.14; }
+.horizon--models    { --az: 76%; --dz: #6FA8E8; --db: #A9CBF0; --dh: #DCE9F6; --dg: #F8E3BC; --dga: 0.65; --nz: #080D22; --nb: #131839; --nh: #352B49; --nga: 0.24; }
+.horizon--memory    { --az: 84%; --dz: #649ADD; --db: #A9C1E7; --dh: #ECD8C3; --dg: #F7D5A2; --dga: 0.75; --nz: #090F26; --nb: #181D43; --nh: #433353; --nga: 0.34; }
+.horizon--privacy   { --az: 90%; --dz: #5B8ED5; --db: #A9BAE0; --dh: #F6CA8D; --dg: #F7CA89; --dga: 0.85; --nz: #0A1029; --nb: #1A1F47; --nh: #493757; --nga: 0.42; }
+
+/* The band replaces the old rule and space above each chapter. */
+.section > .wrap {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.feature {
+  padding-top: 0;
+}
+
+.chapter-head .lead {
+  margin-top: 0;
+}
+
+/* One chat, three states: the step limits in figure type. */
+.rung-num {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4em;
+  margin: clamp(24px, 2.6vw, 36px) 0 18px;
+  font-family: var(--brand);
+  font-weight: 500;
+  line-height: 0.85;
+  font-variant-numeric: tabular-nums;
+}
+
+.rung-num .count {
+  font-size: var(--t-figure);
+  letter-spacing: -0.04em;
+}
+
+.rung-unit {
+  color: var(--ink-2);
+  font-size: var(--t-lead);
+  letter-spacing: -0.01em;
+}
+
+.rung {
+  padding-top: 44px;
+}
+
+/* The memory field: every model in the catalog as a dot at the memory it needs, stacked where they share a size.
+   Choosing a memory size on the picker lights every dot that fits, in a wave from left to right, and rings the three
+   that Cloudless would pick. */
+.field {
+  --dot: clamp(9px, 0.5rem + 0.3vw, 13px);
+  position: relative;
+  height: calc(var(--rows, 6) * (var(--dot) + 6px) + 84px + 6rem);
+  margin: clamp(36px, 4vw, 56px) 0 8px;
+}
+
+.field-axis {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 28px;
+  height: 1px;
+  background: var(--line-strong);
+}
+
+.field-col {
+  position: absolute;
+  bottom: 28px;
+  left: var(--x);
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: 6px;
+  width: 0;
+  padding-bottom: 8px;
+}
+
+.field-tick {
+  position: absolute;
+  left: var(--x);
+  bottom: 0;
+  translate: -50% 0;
+  color: var(--ink-2);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.field-dot {
+  position: relative;
+  flex: none;
+  width: var(--dot);
+  height: var(--dot);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink-2) 34%, transparent);
+}
+
+.field.is-set .field-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink-2) 55%, transparent);
+}
+
+.field.is-set .field-dot.is-fit {
+  background: var(--brass);
+  box-shadow: 0 0 0 0 transparent;
+}
+
+.field.is-set .field-dot.is-pick {
+  box-shadow: 0 0 0 4px var(--bg), 0 0 0 5.5px var(--brass), 0 0 22px 6px color-mix(in srgb, var(--brass) 45%, transparent);
+  z-index: 1;
+}
+
+/* The three picks, named on rows above the dots: Fast on the top row, then Balanced, then Smart. A stem runs from
+   each name down to its column. The pill slides along its stem with the size, so it never leaves the field. */
+.field-label {
+  position: absolute;
+  top: calc(var(--row) * 2.5em + 4px);
+  font-size: 0.75rem;
+  bottom: 36px;
+  left: var(--x);
+  width: 0;
+  pointer-events: none;
+}
+
+.field:not(.is-set) .field-label {
+  display: none;
+}
+
+.field-label::before {
+  content: "";
+  position: absolute;
+  top: 1em;
+  bottom: 0;
+  left: -0.5px;
+  width: 1px;
+  background: linear-gradient(to bottom, var(--brass), color-mix(in srgb, var(--brass) 0%, transparent));
+}
+
+.field-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  translate: calc(var(--along, 0.5) * -100%) 0;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brass) 70%, var(--line-strong));
+  color: var(--ink);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.field-pill b {
+  color: var(--ink-2);
+  font-weight: 500;
+}
+
+.field-hint {
+  position: absolute;
+  top: 56px;
+  left: 0;
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+
+.field.is-set .field-hint {
+  visibility: hidden;
+}
+
+/* Turn off Wi-Fi: a switch beside the takeaway, and a sample reply that keeps writing when it is off. */
+.offline {
+  margin-top: 28px;
+}
+
+.wifi {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 6px 16px 6px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--ink);
+  font: 500 var(--t-small) / 1 var(--sans);
+  cursor: pointer;
+}
+
+.wifi:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.wifi-track {
+  position: relative;
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--sage);
+}
+
+.wifi-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  translate: 18px 0;
+}
+
+.wifi[aria-checked="false"] .wifi-track {
+  background: var(--switch-off);
+}
+
+.wifi[aria-checked="false"] .wifi-thumb {
+  translate: 0 0;
+}
+
+.wifi-state {
+  min-width: 2em;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.reply {
+  max-width: 30rem;
+  margin-top: 16px;
+  padding: 16px 18px 18px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.reply-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+  font-size: var(--t-label);
+}
+
+.reply-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--sage);
+}
+
+.reply-text {
+  min-height: calc(4 * 1.55em);
+  margin-top: 10px;
+  color: var(--ink);
+  font-size: var(--t-small);
+  line-height: 1.55;
+}
+
+/* The caret, while the reply writes. */
+.reply-text::after {
+  content: "";
+  display: inline-block;
+  width: 2px;
+  height: 1.05em;
+  margin-left: 2px;
+  vertical-align: -0.15em;
+  background: var(--brass);
+}
+
+.offline-note {
+  max-width: 30rem;
+  margin-top: 10px;
+  color: var(--ink-2);
+  font-size: var(--t-label);
+}
+
+/* Wi-Fi off: every outside request is struck out, row by row, and steps back. The line is drawn per cell, through
+   the first line of text, so it runs across the row without adding a column to the table. */
+.table--leaves tbody tr > * {
+  position: relative;
+}
+
+.table--leaves tbody tr > *::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(16px + 0.5lh);
+  height: 1.5px;
+  background: var(--brass);
+  transform: scaleX(0);
+  transform-origin: 0 50%;
+  pointer-events: none;
+}
+
+.is-offline .table--leaves tbody tr > *,
+.is-offline .table--leaves tbody tr .host {
+  color: color-mix(in srgb, var(--ink-2) 55%, transparent);
+}
+
+.is-offline .table--leaves tbody tr > *::after {
+  transform: scaleX(1);
+}
+
+/* Motion, only for readers who have not asked for less. */
+@media (prefers-reduced-motion: no-preference) {
+  .reply-text::after {
+    animation: caret 1s steps(2, jump-none) infinite;
+  }
+
+  .wifi-thumb,
+  .wifi-track {
+    transition: translate 260ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms linear;
+  }
+
+  .table--leaves tbody tr > *,
+  .table--leaves tbody tr .host {
+    transition: color 220ms linear;
+  }
+
+  .table--leaves tbody tr > *::after {
+    transition: transform 160ms cubic-bezier(0.65, 0, 0.35, 1);
+  }
+
+  /* The line crosses the row cell by cell: a third of the row's time for each of its three cells. */
+  .is-offline .table--leaves tbody tr > *::after {
+    transition: transform 90ms linear calc(var(--i, 0) * 70ms);
+  }
+
+  .is-offline .table--leaves tbody tr > :nth-child(2)::after {
+    transition-delay: calc(var(--i, 0) * 70ms + 90ms);
+  }
+
+  .is-offline .table--leaves tbody tr > :nth-child(3)::after {
+    transition-delay: calc(var(--i, 0) * 70ms + 180ms);
+  }
+
+  .is-offline .table--leaves tbody tr > *,
+  .is-offline .table--leaves tbody tr .host {
+    transition-delay: calc(var(--i, 0) * 70ms + 120ms);
+  }
+
+  .field-dot {
+    transition: background-color 260ms cubic-bezier(0.22, 1, 0.36, 1) var(--wave, 0ms), box-shadow 300ms cubic-bezier(0.22, 1, 0.36, 1) var(--wave, 0ms), scale 300ms cubic-bezier(0.22, 1, 0.36, 1) var(--wave, 0ms);
+  }
+
+  .field.is-set .field-dot.is-fit {
+    animation: dot-pop 420ms cubic-bezier(0.22, 1, 0.36, 1) var(--wave, 0ms) both;
+  }
+
+  .field-label {
+    animation: label-drop 520ms cubic-bezier(0.22, 1, 0.36, 1) var(--wave, 0ms) both;
+  }
+
+  .field-label::before {
+    animation: stem-draw 520ms cubic-bezier(0.22, 1, 0.36, 1) var(--wave, 0ms) both;
+    transform-origin: top;
+  }
+}
+
+@keyframes caret {
+  50% { opacity: 0; }
+}
+
+@keyframes label-drop {
+  from { opacity: 0; translate: 0 -8px; }
+}
+
+@keyframes stem-draw {
+  from { transform: scaleY(0); }
+}
+
+@keyframes dot-pop {
+  40% { scale: 1.6; }
+}
+
+/* Scroll-linked arrivals, where the browser has scroll timelines and scripts are on. Without either, everything is
+   simply in place. Each is tied to scroll, so it stops when the reader stops and runs back when they scroll up. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .js .horizon {
+      view-timeline: --band block;
+      animation: glow-rise linear both;
+      animation-timeline: --band;
+      animation-range: entry 20% contain 45%;
+    }
+
+    /* The heading comes up from behind the horizon, so its lower edge is held at the rule as it rises. */
+    .js .horizon h2 {
+      animation: head-rise linear both;
+      animation-timeline: --band;
+      animation-range: contain 0% contain 40%;
+    }
+
+    .js .horizon::after {
+      animation: rule-draw linear both;
+      animation-timeline: --band;
+      animation-range: entry 60% contain 25%;
+    }
+
+    /* The app windows tip up from the floor of their stage and settle square to the reader. */
+    .js .stage:not(.stage--sky) {
+      view-timeline: --stage block;
+    }
+
+    .js .stage:not(.stage--sky) > :is(.window, .panel) {
+      transform-origin: 50% 100%;
+      animation: window-rise linear both;
+      animation-timeline: --stage;
+      animation-range: entry 0% cover 42%;
+    }
+
+    /* A glint of light crosses the glass as it settles. */
+    .js .stage:not(.stage--sky) > :is(.window, .panel:not(.panel--card))::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      background: linear-gradient(105deg, transparent 35%, rgba(255, 248, 230, 0.34) 48%, rgba(255, 255, 255, 0.08) 54%, transparent 62%);
+      background-size: 250% 100%;
+      pointer-events: none;
+      animation: glint linear both;
+      animation-timeline: --stage;
+      animation-range: entry 30% cover 55%;
+    }
+
+    .js .ladder {
+      view-timeline: --ladder block;
+    }
+
+    .js .rung-dot {
+      animation: rung-lit linear both;
+      animation-timeline: --ladder;
+    }
+
+    .js .rung:nth-child(1) .rung-dot { animation-range: entry 60% entry 80%; }
+    .js .rung:nth-child(2) .rung-dot { animation-range: entry 80% entry 100%; }
+    .js .rung:nth-child(3) .rung-dot { animation-range: entry 100% cover 45%; }
+  }
+}
+
+@keyframes glow-rise {
+  from { --rise: 0; }
+  to { --rise: 1; }
+}
+
+@keyframes head-rise {
+  from {
+    translate: 0 0.9em;
+    clip-path: inset(-0.4em -0.3em 0.9em -0.3em);
+  }
+  to {
+    translate: 0 0;
+    clip-path: inset(-0.4em -0.3em -0.4em -0.3em);
+  }
+}
+
+@keyframes rule-draw {
+  from { transform: scaleX(0); }
+}
+
+@keyframes window-rise {
+  from {
+    transform: perspective(1800px) translateY(9%) rotateX(22deg) scale(0.9);
+    opacity: 0.35;
+  }
+  60% { opacity: 1; }
+  to {
+    transform: perspective(1800px) translateY(0) rotateX(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes glint {
+  from { background-position: 100% 0; }
+  to { background-position: -50% 0; }
+}
+
+@keyframes rung-lit {
+  from { color: var(--ink-2); scale: 1; }
+  60% { scale: 1.6; }
+  to { color: var(--brass); scale: 1; }
+}
+
+/* Narrow screens: a shorter band, so the heading arrives without a long scroll through empty sky. */
+@media (max-width: 720px) {
+  .horizon {
+    padding-top: clamp(140px, 24svh, 220px);
+  }
+
+  .rung {
+    padding-top: 32px;
+  }
+
+}
+
+@media (max-width: 560px) {
+  .field-tick--minor {
+    display: none;
+  }
+}
+
+/* The stacked table on narrower screens: each cell is its own line, so the strike sits on that line, and on the
+   value only, not the column name in the gutter. */
+@media (max-width: 900px) {
+  .table--leaves tbody th::after {
+    top: 0.5lh;
+  }
+
+  .table--leaves tbody td::after {
+    top: calc(4px + 0.5lh);
+    left: calc(7rem + 16px);
+  }
+}
+
+/* Forced colours: the sky and stars drop out. The rule, the text and the controls keep system colours. */
+@media (forced-colors: active) {
+  .horizon {
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .horizon::before {
+    display: none;
+  }
+
+  .horizon::after {
+    background: CanvasText;
+  }
+
+  .wifi {
+    border-color: ButtonText;
+  }
+
+  .wifi-track {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .wifi[aria-checked="false"] .wifi-track {
+    background: GrayText;
+  }
+
+  .field-dot,
+  .field.is-set .field-dot.is-fit {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  .field.is-set .field-dot:not(.is-fit) {
+    background: Canvas;
+    box-shadow: inset 0 0 0 1.5px CanvasText;
+  }
+
+  .field.is-set .field-dot.is-pick {
+    box-shadow: 0 0 0 3px Canvas, 0 0 0 5px Highlight;
+  }
+
+  .field-pill {
+    border: 1px solid CanvasText;
+  }
+
+  .field-label::before {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  .table--leaves tbody tr > *::after {
+    background: CanvasText;
+  }
+}
