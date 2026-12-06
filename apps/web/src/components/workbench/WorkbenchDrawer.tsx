@@ -784,7 +784,7 @@ function ConnectFolder({ onConnect }: { onConnect: (path: string) => Promise<boo
         <p className="font-semibold text-[1.0625rem] text-foreground leading-tight tracking-[-0.02em]">Work in a folder</p>
         <p className="mt-2 text-pretty text-muted-foreground text-[0.8125rem] leading-relaxed">
           Connect a project and Cloudless can read its files, attach them to your message, and apply code you
-          approve. You can see every change and undo it. Nothing leaves this computer.
+          approve. You can see every change and undo it. Files are read and edited locally on this computer.
         </p>
       </div>
       {pickFolder && (
