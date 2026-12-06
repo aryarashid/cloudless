@@ -149,8 +149,10 @@ body {
    that Cloudless would pick. */
 .field {
   --dot: clamp(9px, 0.5rem + 0.3vw, 13px);
+  --axis-h: max(28px, 1.5rem);
   position: relative;
-  height: calc(var(--rows, 6) * (var(--dot) + 6px) + 84px + 6rem);
+  container: field / inline-size;
+  height: calc(var(--rows, 6) * (var(--dot) + 6px) + 56px + var(--axis-h) + 6rem);
   margin: clamp(36px, 4vw, 56px) 0 8px;
 }
 
@@ -158,14 +160,14 @@ body {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 28px;
+  bottom: var(--axis-h);
   height: 1px;
   background: var(--line-strong);
 }
 
 .field-col {
   position: absolute;
-  bottom: 28px;
+  bottom: var(--axis-h);
   left: var(--x);
   display: flex;
   flex-direction: column-reverse;
@@ -211,14 +213,16 @@ body {
 }
 
 /* The three picks, named on rows above the dots: Fast on the top row, then Balanced, then Smart. A stem runs from
-   each name down to its column. The pill slides along its stem with the size, so it never leaves the field. */
+   each name down to its column. The pill slides across the field with the size, so it never leaves the field, and
+   lower rows paint above upper stems so no stem cuts through a label. */
 .field-label {
   position: absolute;
   top: calc(var(--row) * 2.5em + 4px);
   font-size: 0.75rem;
-  bottom: 36px;
-  left: var(--x);
-  width: 0;
+  bottom: calc(var(--axis-h) + 8px);
+  left: 0;
+  right: 0;
+  z-index: calc(2 + var(--row));
   pointer-events: none;
 }
 
@@ -231,7 +235,8 @@ body {
   position: absolute;
   top: 1em;
   bottom: 0;
-  left: -0.5px;
+  left: var(--x);
+  translate: -0.5px 0;
   width: 1px;
   background: linear-gradient(to bottom, var(--brass), color-mix(in srgb, var(--brass) 0%, transparent));
 }
@@ -239,8 +244,11 @@ body {
 .field-pill {
   position: absolute;
   top: 0;
-  left: 0;
+  left: calc(var(--along, 0.5) * 100%);
   z-index: 2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   translate: calc(var(--along, 0.5) * -100%) 0;
   padding: 2px 10px;
   border-radius: 999px;
@@ -311,6 +319,10 @@ body {
   background: #FFFFFF;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
   translate: 18px 0;
+}
+
+.wifi[aria-checked="true"] .wifi-thumb {
+  background: var(--bg);
 }
 
 .wifi[aria-checked="false"] .wifi-track {
@@ -398,7 +410,7 @@ body {
 
 .is-offline .table--leaves tbody tr > *,
 .is-offline .table--leaves tbody tr .host {
-  color: color-mix(in srgb, var(--ink-2) 55%, transparent);
+  color: color-mix(in srgb, var(--ink-2) 85%, var(--bg));
 }
 
 .is-offline .table--leaves tbody tr > *::after {
@@ -597,8 +609,14 @@ body {
 
 }
 
-@media (max-width: 560px) {
+@container field (max-width: 35rem) {
   .field-tick--minor {
+    display: none;
+  }
+}
+
+@container field (max-width: 18rem) {
+  .field-tick--mid {
     display: none;
   }
 }
@@ -613,6 +631,14 @@ body {
   .table--leaves tbody td::after {
     top: calc(4px + 0.5lh);
     left: calc(7rem + 16px);
+  }
+}
+
+/* When the stacked table drops its side gutter at narrow widths or 200% text size, the label sits above the value. */
+@container (max-width: 17rem) {
+  .table--leaves tbody td::after {
+    left: 0;
+    top: calc(4px + 1.5lh + 2px);
   }
 }
 
@@ -640,7 +666,11 @@ body {
     forced-color-adjust: none;
   }
 
-  .wifi[aria-checked="false"] .wifi-track {
+  .wifi[aria-checked="true"] .wifi-thumb {
+  background: var(--bg);
+}
+
+.wifi[aria-checked="false"] .wifi-track {
     background: GrayText;
   }
 

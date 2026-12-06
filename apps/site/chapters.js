@@ -30,12 +30,21 @@
     // Already on screen at load, as after a reload part way down: leave the numbers as they are.
     if (rect.top < window.innerHeight && rect.bottom > 0) return;
     for (const el of counts) el.textContent = "0";
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      for (const el of counts) el.textContent = el.dataset.count;
+    };
+    reduce.addEventListener?.("change", () => { if (reduce.matches) finish(); });
     onceInView(ladder, () => {
+      if (reduce.matches || settled) return finish();
       counts.forEach((el, i) => {
         const to = Number(el.dataset.count);
         const start = performance.now() + i * 160;
         const ms = 1100;
         const tick = now => {
+          if (settled || reduce.matches) return finish();
           const t = Math.min(1, Math.max(0, (now - start) / ms));
           el.textContent = String(Math.round(to * sunrise(t)));
           if (t < 1) requestAnimationFrame(tick);
@@ -108,8 +117,11 @@
     }
     for (const key of [4, 8, 16, 24, 32, 48]) {
       const tick = document.createElement("span");
-      // 4 and 32 GB are only marks between the picker's sizes, so narrow screens leave them out.
-      tick.className = key === 4 || key === 32 ? "field-tick field-tick--minor" : "field-tick";
+      // 4 and 32 GB are only marks between the picker's sizes, so narrow containers leave them out;
+      // 16 and 24 GB drop out at ultra-narrow widths or 200% text size so labels never collide.
+      tick.className = key === 4 || key === 32
+        ? "field-tick field-tick--minor"
+        : (key === 16 || key === 24 ? "field-tick field-tick--mid" : "field-tick");
       tick.style.setProperty("--x", x(key));
       tick.textContent = key === TOP ? "48 GB+" : `${key} GB`;
       field.append(tick);
@@ -201,6 +213,10 @@
     function write() {
       timer = 0;
       if (!visible || document.hidden) return;
+      if (reduce.matches) {
+        out.textContent = REPLY;
+        return;
+      }
       if (at >= REPLY.length) {
         // A pause at the end, then it starts the reply again.
         timer = setTimeout(() => { at = 0; out.textContent = ""; write(); }, 2400);
@@ -214,13 +230,27 @@
     }
 
     function run() {
-      if (timer) return;
       if (reduce.matches) {
+        clearTimeout(timer);
+        timer = 0;
         out.textContent = REPLY;
         return;
       }
+      if (timer) return;
       write();
     }
+
+    reduce.addEventListener?.("change", () => {
+      if (reduce.matches) {
+        clearTimeout(timer);
+        timer = 0;
+        out.textContent = REPLY;
+      } else if (visible) {
+        at = 0;
+        out.textContent = "";
+        run();
+      }
+    });
 
     if ("IntersectionObserver" in window) {
       new IntersectionObserver(entries => {
