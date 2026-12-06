@@ -186,3 +186,82 @@ export function forgetSavedBench(conversationId: string): void {
   delete all[conversationId];
   writeAll(all);
 }
+
+// ─────────────────────────────── Folder tree keys ───────────────────────────────
+
+export interface TreeLikeNode {
+  entry: { path: string; kind: "dir" | "file" };
+  children: readonly TreeLikeNode[];
+}
+
+export interface VisibleTreeItem {
+  path: string;
+  isFolder: boolean;
+  open: boolean;
+  parentPath: string | null;
+  firstChildPath: string | null;
+}
+
+/** Visible rows of the folder tree in reading order, with parent and first-child links for arrow keys. */
+export function flattenVisibleTree(
+  nodes: readonly TreeLikeNode[],
+  expanded: ReadonlySet<string>,
+  parentPath: string | null = null,
+): VisibleTreeItem[] {
+  const out: VisibleTreeItem[] = [];
+  for (const node of nodes) {
+    const isFolder = node.entry.kind === "dir";
+    const open = isFolder && expanded.has(node.entry.path);
+    const firstChildPath = open && node.children.length > 0 ? (node.children[0]?.entry.path ?? null) : null;
+    out.push({ path: node.entry.path, isFolder, open, parentPath, firstChildPath });
+    if (open && node.children.length > 0) {
+      out.push(...flattenVisibleTree(node.children, expanded, node.entry.path));
+    }
+  }
+  return out;
+}
+
+export type TreeKeyAction = { type: "focus"; path: string } | { type: "toggle"; path: string };
+
+/**
+ * Standard WAI-ARIA tree navigation on the visible folder rows.
+ * Up/Down/Home/End move focus across visible rows; Right expands a closed folder or steps into its
+ * first child; Left collapses an open folder or moves to the parent folder.
+ */
+export function treeKeyAction(
+  key: string,
+  path: string,
+  items: readonly VisibleTreeItem[],
+): TreeKeyAction | null {
+  const index = items.findIndex((item) => item.path === path);
+  if (index === -1) return null;
+  const current = items[index];
+  if (!current) return null;
+  switch (key) {
+    case "ArrowDown": {
+      const next = items[index + 1];
+      return next ? { type: "focus", path: next.path } : null;
+    }
+    case "ArrowUp": {
+      const prev = items[index - 1];
+      return prev ? { type: "focus", path: prev.path } : null;
+    }
+    case "Home": {
+      const first = items[0];
+      return first ? { type: "focus", path: first.path } : null;
+    }
+    case "End": {
+      const last = items.at(-1);
+      return last ? { type: "focus", path: last.path } : null;
+    }
+    case "ArrowRight":
+      if (!current.isFolder) return null;
+      if (!current.open) return { type: "toggle", path: current.path };
+      return current.firstChildPath ? { type: "focus", path: current.firstChildPath } : null;
+    case "ArrowLeft":
+      if (current.isFolder && current.open) return { type: "toggle", path: current.path };
+      return current.parentPath ? { type: "focus", path: current.parentPath } : null;
+    default:
+      return null;
+  }
+}

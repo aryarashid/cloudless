@@ -795,8 +795,7 @@ export function App() {
     if (field && field.id !== "composer-field") return;
     if (narrow && overlayOpen) {
       event.preventDefault();
-      setOverlayOpen(false);
-      focusComposer();
+      toggleSidebar();
     } else if (activeId && session.stream && !session.stream.stopping) {
       event.preventDefault();
       stopGeneration(activeId);

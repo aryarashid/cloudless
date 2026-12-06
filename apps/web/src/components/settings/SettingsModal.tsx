@@ -201,12 +201,12 @@ function ModelRow({
         </span>
 
         <div className="min-w-0 flex-1">
-          <p className="flex items-baseline gap-1.5">
+          <p className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
             <span className="font-medium text-foreground text-sm">{modelLabel(model)}</span>
             {model.recommended ? (
               <span className="truncate text-secondary-label text-xs">{fullName}</span>
             ) : (
-              <span className="rounded-[4px] bg-foreground/6 px-1.5 text-[11px] text-muted-foreground leading-4">
+              <span className="shrink-0 whitespace-nowrap rounded-[4px] bg-foreground/6 px-1.5 text-[11px] text-muted-foreground leading-4">
                 {definition.specialty === "coding"
                   ? "Coding"
                   : definition.specialty === "reasoning"
@@ -215,12 +215,12 @@ function ModelRow({
               </span>
             )}
             {definition.mmproj && (
-              <span className="rounded-[4px] bg-foreground/6 px-1.5 text-[11px] text-muted-foreground leading-4">
+              <span className="shrink-0 whitespace-nowrap rounded-[4px] bg-foreground/6 px-1.5 text-[11px] text-muted-foreground leading-4">
                 Vision
               </span>
             )}
             {model.isActive && (
-              <span className="rounded-full bg-primary-soft px-1.5 font-medium text-[11px] text-primary leading-4">
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-primary-soft px-1.5 font-medium text-[11px] text-primary leading-4">
                 In use
               </span>
             )}
@@ -954,6 +954,7 @@ function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settin
       <div
         aria-label={`${formatBytes(used)} used. ${described || "Nothing stored yet"}.`}
         className="mt-3 flex h-2 w-full gap-px overflow-hidden rounded-full bg-foreground/[0.08]"
+        data-slot="storage-bar"
         role="img"
       >
         {segments.map((segment, index) =>
@@ -963,6 +964,7 @@ function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settin
                 "h-full transition-[width] duration-500 ease-snap first:rounded-s-full",
                 SEGMENT_TONE[segment.id],
               )}
+              data-slot="storage-segment"
               key={segment.id}
               style={{ width: `${widths[index] ?? 0}%` }}
             />
@@ -978,7 +980,11 @@ function UsageOverview({ storage, settingGB }: { storage: StorageSummary; settin
               key={segment.id}
               label={segment.label}
               swatch={
-                <span aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", SEGMENT_TONE[segment.id])} />
+                <span
+                  aria-hidden="true"
+                  className={cn("size-2 shrink-0 rounded-full", SEGMENT_TONE[segment.id])}
+                  data-slot="storage-swatch"
+                />
               }
               value={formatBytes(segment.bytes)}
             />
@@ -1064,7 +1070,7 @@ function StoredModelRow({
   );
 }
 
-function StorageTab({
+export function StorageTab({
   storage,
   settings,
   models,
@@ -1208,7 +1214,7 @@ function StorageTab({
       <section>
         <SectionHeading description={limitExplanation(storage, settings.storageBudgetGB)} title="Storage limit" />
         <Segmented
-          className="flex w-full [&>button]:h-7 [&>button]:flex-1 [&>button]:justify-center"
+          className="flex w-full flex-wrap [&>button]:h-auto [&>button]:min-h-7 [&>button]:flex-1 [&>button]:justify-center [&>button]:whitespace-nowrap [&>button]:px-2.5"
           label="Storage limit"
           onChange={(value) => void applySetting({ storageBudgetGB: Number(value) })}
           options={limitOptions}
@@ -1356,14 +1362,18 @@ export function AppearanceTab({
     <div className="space-y-7">
       <section>
         <SectionHeading title="Theme" />
-        <div aria-label="Theme" className="grid grid-cols-3 gap-2.5" role="radiogroup">
+        <div
+          aria-label="Theme"
+          className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,7.25rem),1fr))] gap-2.5"
+          role="radiogroup"
+        >
           {THEMES.map((theme, index) => {
             const active = settings.theme === theme.id;
             return (
               <button
                 aria-checked={active}
                 className={cn(
-                  "rounded-xl border bg-card p-2 text-left outline-none transition-[border-color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
+                  "min-w-0 rounded-xl border bg-card p-2 text-left outline-none transition-[border-color,box-shadow] duration-150 focus-visible:ring-2 focus-visible:ring-ring",
                   active ? "border-primary ring-1 ring-primary" : "hover:border-input",
                 )}
                 key={theme.id}
@@ -1375,9 +1385,9 @@ export function AppearanceTab({
               >
                 <ThemePreview theme={theme.id} />
                 <span className="mt-2 flex items-center gap-1.5 px-0.5 text-foreground text-sm">
-                  <theme.icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-                  <span className="flex-1 font-medium">{theme.label}</span>
-                  {active && <CheckIcon aria-hidden="true" className="size-3.5 text-primary" strokeWidth={2.5} />}
+                  <theme.icon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate font-medium">{theme.label}</span>
+                  {active && <CheckIcon aria-hidden="true" className="size-3.5 shrink-0 text-primary" strokeWidth={2.5} />}
                 </span>
               </button>
             );
@@ -1788,6 +1798,7 @@ export function ComputerTab({
                     </p>
                   </div>
                   <Segmented<EnginePreference>
+                    className="max-w-full flex-wrap [&>button]:whitespace-nowrap"
                     label="Engine preference"
                     onChange={(value) => void handleEnginePreference(value)}
                     options={[

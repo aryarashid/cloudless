@@ -13,6 +13,8 @@ export interface SegmentedOption<Value extends string> {
 
 // Written out in full so the stylesheet is built with them.
 const WORDS_FROM = {
+  "20rem": "sr-only @[20rem]:not-sr-only",
+  "22rem": "sr-only @[22rem]:not-sr-only",
   "25rem": "sr-only @[25rem]:not-sr-only",
   "30rem": "sr-only @[30rem]:not-sr-only",
 } as const;

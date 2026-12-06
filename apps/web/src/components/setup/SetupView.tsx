@@ -215,10 +215,10 @@ export function SetupView({
           Setting up Cloudless on this computer.
         </p>
 
-        <p className="surface-raised mt-4 inline-flex min-h-7 items-center rounded-full px-3 text-muted-foreground text-xs">
+        <p className="surface-raised mt-4 inline-block max-w-full rounded-2xl px-3 py-1.5 text-center text-muted-foreground text-xs leading-snug">
           {summary ? (
             <>
-              Tailored for your&nbsp;<span className="font-medium text-foreground">{summary}</span>
+              Tailored for your <span className="font-medium text-foreground">{summary}</span>
             </>
           ) : (
             "Getting to know your computer"
