@@ -5,7 +5,7 @@
 Cloudless is a free, open-source, private AI desktop app that runs on the computer you already own. Write, draw, chart, and code locally with no accounts, no API keys, no subscriptions, and no cloud inference servers.
 
 - **Runs on:** macOS 13.3 or later (Apple silicon and Intel), Windows 10 or 11 (64-bit), Linux (x86_64), and Android 10 or later (ARM64). The Android app is separate and smaller: it does chat and charts, and you install the `.apk` yourself because it is not on Google Play. There is no published iPhone or iPad build.
-- **Website & download:** [aryarashid.github.io/cloudless](https://aryarashid.github.io/cloudless/)
+- **Website & download:** [becloudless.app](https://becloudless.app/)
 - **Releases:** [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest)
 - **License:** MIT
 
@@ -164,7 +164,7 @@ node scripts/check-site.mjs
 node scripts/smoke-test-e2e.mjs
 ```
 
-CI also runs the Android unit tests (`./gradlew testDebugUnitTest` in `apps/android`) and an iOS device build (`xcodebuild` in `apps/ios`). The website is the static `apps/site` folder, and GitHub Pages deploys it when `main` changes.
+CI also runs the Android unit tests (`./gradlew testDebugUnitTest` in `apps/android`) and an iOS device build (`xcodebuild` in `apps/ios`). The website is the static `apps/site` folder, served at [becloudless.app](https://becloudless.app/). Vercel deploys it when `main` changes. GitHub Pages still serves `catalog.json` at the old `aryarashid.github.io/cloudless/` address for app versions before 2.7.4, and redirects the old pages to the new domain.
 
 ## Attribution and license
 

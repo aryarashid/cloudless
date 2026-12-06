@@ -2,11 +2,11 @@
 
 > Free, open-source app that runs open-weight AI models locally on your own computer. Chat, generate charts and images, preview web pages, and work on local folders with no account and no telemetry.
 
-- Website: https://aryarashid.github.io/cloudless/
+- Website: https://becloudless.app/
 - GitHub repository: https://github.com/aryarashid/cloudless
 - Latest release and installers: https://github.com/aryarashid/cloudless/releases/latest
 - All releases: https://github.com/aryarashid/cloudless/releases
-- Model catalog JSON: https://aryarashid.github.io/cloudless/catalog.json
+- Model catalog JSON: https://becloudless.app/catalog.json
 - License: MIT (https://github.com/aryarashid/cloudless/blob/main/LICENSE)
 
 ## Requirements
@@ -35,5 +35,5 @@
 
 - [README and Install Guide](https://github.com/aryarashid/cloudless#install)
 - [Troubleshooting](https://github.com/aryarashid/cloudless#troubleshooting)
-- [Model Catalog JSON](https://aryarashid.github.io/cloudless/catalog.json)
+- [Model Catalog JSON](https://becloudless.app/catalog.json)
 - [Third-Party Model Licenses](https://github.com/aryarashid/cloudless/blob/v2.7.3/THIRD_PARTY_NOTICES.md)

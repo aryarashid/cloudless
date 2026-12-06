@@ -11,8 +11,8 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../
 const siteDir = path.join(repoRoot, "apps/site");
 const readSite = (file: string) => readFileSync(path.join(siteDir, file), "utf8");
 
-/** The public URL GitHub Pages serves apps/site from. */
-const SITE_URL = "https://aryarashid.github.io/cloudless/";
+/** The public URL Vercel serves apps/site from. */
+const SITE_URL = "https://becloudless.app/";
 const SITE_PATH = new URL(SITE_URL).pathname;
 
 /** Reads the content of a <meta> tag by its name or property, and fails when it is missing or repeated. */
@@ -42,7 +42,7 @@ function referencedUrls(html: string): string[] {
   return urls.filter((url) => !url.startsWith("#") && !url.startsWith("data:"));
 }
 
-/** Maps a site URL (relative, root-absolute, or absolute on the Pages host) to a file under apps/site, or null when external. */
+/** Maps a site URL (relative, root-absolute, or absolute on the site host) to a file under apps/site, or null when external. */
 function siteFile(url: string, base = SITE_URL): string | null {
   const resolved = new URL(url, base);
   if (resolved.origin !== new URL(SITE_URL).origin) return null;
@@ -706,7 +706,7 @@ describe("public site 404 page", () => {
     expect(title(html)).toContain("Cloudless");
   });
 
-  it("uses root-absolute links, because GitHub Pages serves it at any path depth", () => {
+  it("uses root-absolute links, because Vercel serves it at any path depth", () => {
     const local = referencedUrls(html).filter((url) => !/^https?:/.test(url));
     expect(local.length).toBeGreaterThan(0);
     for (const url of local) {

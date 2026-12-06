@@ -24,8 +24,9 @@ import {
   type MlxModelSpec,
 } from "./catalog.js";
 
-/** Default remote catalog manifest served by GitHub Pages whenever main updates. */
-export const DEFAULT_CATALOG_URL = "https://aryarashid.github.io/cloudless/catalog.json";
+/** Default remote catalog manifest, served from the website whenever main updates.
+ * Releases before v2.7.4 fetch https://aryarashid.github.io/cloudless/catalog.json, which GitHub Pages keeps serving. */
+export const DEFAULT_CATALOG_URL = "https://becloudless.app/catalog.json";
 const CATALOG_CACHE_FILE = "catalog-cache.json";
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_MANIFEST_BYTES = 2 * 1024 * 1024;
@@ -350,7 +351,7 @@ export interface CatalogSyncOptions {
   dataDir: string;
   /** False in strict offline mode: no remote HTTP request is ever made. */
   isNetworkAllowed?: () => boolean;
-  /** Override manifest URL (defaults to CLOUDLESS_CATALOG_URL or GitHub Pages manifest). */
+  /** Override manifest URL (defaults to CLOUDLESS_CATALOG_URL or the website manifest). */
   manifestUrl?: string | null;
   /** Override pinned llama.cpp build number for compatibility checks (tests). */
   currentLlamaBuild?: number;
