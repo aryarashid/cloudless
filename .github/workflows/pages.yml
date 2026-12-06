@@ -1,4 +1,7 @@
-name: GitHub Pages
+name: GitHub Pages (old address)
+
+# becloudless.app is served by Vercel. This keeps aryarashid.github.io/cloudless/ alive:
+# catalog.json for app releases before v2.7.4, and redirects for every page.
 
 on:
   push:
@@ -22,9 +25,13 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: node scripts/build-pages-stub.mjs pages-stub
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
-          path: apps/site
+          path: pages-stub
       - uses: actions/deploy-pages@v4
         id: deployment

@@ -7,7 +7,7 @@ import { Script } from "node:vm";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const site = path.join(root, "apps/site");
-const siteUrl = "https://aryarashid.github.io/cloudless/";
+const siteUrl = "https://becloudless.app/";
 const problems = [];
 const read = (file) => readFileSync(path.join(root, file), "utf8");
 
@@ -32,8 +32,7 @@ function localRefs(html) {
 }
 
 function sitePath(ref, pageDir) {
-  if (ref.startsWith("/cloudless/")) return path.join(site, ref.slice("/cloudless/".length));
-  if (ref.startsWith("/")) return null; // Outside the site; GitHub Pages would 404.
+  if (ref.startsWith("/")) return path.join(site, ref.slice(1));
   return path.join(pageDir, ref);
 }
 
@@ -41,7 +40,7 @@ for (const page of ["apps/site/index.html", "apps/site/404.html"]) {
   const html = read(page);
   const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
   for (const ref of localRefs(html)) {
-    if (ref === "" || ref === "/cloudless/") continue;
+    if (ref === "" || ref === "/") continue;
     const file = sitePath(ref, path.dirname(path.join(root, page)));
     if (!file || !existsSync(file) || (ref.endsWith("/") && !existsSync(path.join(file, "index.html")))) {
       problems.push(`${page}: links to ${ref}, which is not in apps/site`);
@@ -82,7 +81,7 @@ if (!existsSync(manifestPath)) {
     if (!manifest.name || !Array.isArray(manifest.icons) || !manifest.icons.length) {
       problems.push("site.webmanifest: missing name or icons");
     } else {
-      if (manifest.id !== "/cloudless/") problems.push('site.webmanifest: id must be "/cloudless/"');
+      if (manifest.id !== "/") problems.push('site.webmanifest: id must be "/"');
       if (manifest.lang !== "en" || manifest.dir !== "ltr") problems.push('site.webmanifest: must set lang "en" and dir "ltr"');
       if (!Array.isArray(manifest.categories) || !manifest.categories.length) problems.push("site.webmanifest: missing categories");
       for (const icon of manifest.icons) {

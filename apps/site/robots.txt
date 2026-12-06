@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://aryarashid.github.io/cloudless/sitemap.xml
+Sitemap: https://becloudless.app/sitemap.xml

@@ -303,7 +303,7 @@ describe("dynamic catalog validation and sync", () => {
 
     const service = new CatalogSyncService({
       dataDir: dir,
-      manifestUrl: "https://aryarashid.github.io/cloudless/catalog.json",
+      manifestUrl: "https://becloudless.app/catalog.json",
       fetchImpl: fetchMock,
       isNetworkAllowed: () => true,
     });
@@ -323,7 +323,7 @@ describe("dynamic catalog validation and sync", () => {
     // Refreshing with HTTP 200 and identical manifest (no ETag) is idempotent
     const same200Service = new CatalogSyncService({
       dataDir: dir,
-      manifestUrl: "https://aryarashid.github.io/cloudless/catalog.json",
+      manifestUrl: "https://becloudless.app/catalog.json",
       fetchImpl: vi.fn(async () =>
         new Response(JSON.stringify(remoteManifest), { status: 200, headers: { "Content-Type": "application/json" } }),
       ) as unknown as typeof fetch,
@@ -359,7 +359,7 @@ describe("dynamic catalog validation and sync", () => {
     const offlineFetch = vi.fn() as unknown as typeof fetch;
     const offlineService = new CatalogSyncService({
       dataDir: dir,
-      manifestUrl: "https://aryarashid.github.io/cloudless/catalog.json",
+      manifestUrl: "https://becloudless.app/catalog.json",
       fetchImpl: offlineFetch,
       isNetworkAllowed: () => false,
     });
@@ -406,7 +406,7 @@ describe("dynamic catalog validation and sync", () => {
 
     const catalogSync = new CatalogSyncService({
       dataDir: dir,
-      manifestUrl: "https://aryarashid.github.io/cloudless/catalog.json",
+      manifestUrl: "https://becloudless.app/catalog.json",
       fetchImpl: fetchMock,
       isNetworkAllowed: () => db.getSettings().webAccessEnabled !== false,
     });
@@ -516,7 +516,7 @@ describe("dynamic catalog validation and sync", () => {
     const onChanged = vi.fn();
     const service = new CatalogSyncService({
       dataDir: dir,
-      manifestUrl: "https://aryarashid.github.io/cloudless/catalog.json",
+      manifestUrl: "https://becloudless.app/catalog.json",
       fetchImpl: vi.fn(async () =>
         new Response(JSON.stringify(currentManifest), { status: 200, headers: { "Content-Type": "application/json" } }),
       ) as unknown as typeof fetch,
