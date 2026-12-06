@@ -9,7 +9,7 @@ const additions = [
   ["minicpm5-2b", "8ad02b786ab81e33d465e1c80562640c55ab2877", 1561318368, "coding"],
   ["ternary-bonsai-2.5-27b", "28a7093cc25bc151cc2b284c5570f12ce343fdcf", 7673194848, "reasoning"],
   ["mellum2.1-12b", "42f68c5f53975b7b88bd6dca61161ae88dc3c149", 8071295264, "coding"],
-  ["nemotron-3.5-bolt-e4b", "0e5d71fc20036486786f71befa103d23a97b79b1", 6180446208, undefined],
+  ["nemotron-3.5-bolt-e4b", "f42033d1f1cbbb6c01610ee05d33644e7a611f49", 6180446624, undefined],
 ] as const;
 
 function installed(id: string): ModelState {

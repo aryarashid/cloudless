@@ -235,7 +235,7 @@ const EXPECTED = [
   ["minicpm5-2b", "MiniCPM", "openbmb/MiniCPM5-2B-GGUF", "MiniCPM5-2B-Q4_K_M.gguf", 1561318368, 8, "balanced", null],
   ["ternary-bonsai-2.5-27b", "Bonsai", "prism-ml/Ternary-Bonsai-2.5-27B-GGUF", "Ternary-Bonsai-2.5-27B-Q2_0.gguf", 7673194848, 16, "smart", null],
   ["mellum2.1-12b", "Mellum", "JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF", "Mellum2.1-12B-A2.5B-Thinking-Q4_K_M.gguf", 8071295264, 16, "smart", null],
-  ["nemotron-3.5-bolt-e4b", "NVIDIA", "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB", "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf", 6180446208, 16, "balanced", null],
+  ["nemotron-3.5-bolt-e4b", "NVIDIA", "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB", "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf", 6180446624, 16, "balanced", null],
   ["phi-4-mini", "Phi", "bartowski/microsoft_Phi-4-mini-instruct-GGUF", "microsoft_Phi-4-mini-instruct-Q4_K_M.gguf", 2491874688, 6, "fast", "mlx-community/Phi-4-mini-instruct-4bit"],
   ["mimo-v2.6-distill-9b", "MiMo", "bartowski/MiMo-V2.6-Distill-Qwen-9B-GGUF", "MiMo-V2.6-Distill-Qwen-9B-Q4_K_M.gguf", 5841049120, 12, "smart", null],
   ["ornith-1.0-9b", "Ornith", "unsloth/Ornith-1.0-9B-GGUF", "Ornith-1.0-9B-Q4_K_M.gguf", 5701067872, 12, "smart", "mlx-community/Ornith-1.0-9B-4bit"],

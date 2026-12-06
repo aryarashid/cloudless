@@ -27,6 +27,7 @@ jobs:
       - run: pnpm test
       - run: node --check apps/site/app.js
       - run: node scripts/check-site.mjs
+      - run: node scripts/sync-catalog.mjs --check
       - run: node scripts/smoke-test-e2e.mjs
 
   android-check:

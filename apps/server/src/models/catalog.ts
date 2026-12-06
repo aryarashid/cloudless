@@ -21,7 +21,7 @@ export { DISK_HEADROOM_BYTES, ENGINE_MARGIN_BYTES, rankCatalogForHardware, rankM
 export type { RankedModel, RankingOptions };
 
 /** ISO date of the bundled catalog snapshot, used to compare against cached/remote manifests. */
-export const BUNDLED_CATALOG_UPDATED_AT = "2026-12-04";
+export const BUNDLED_CATALOG_UPDATED_AT = "2026-12-06";
 
 const ROLE_LABELS: Record<ModelRole, string> = {
   fast: "Fast",
@@ -769,11 +769,11 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
       name: "OpenMDW 1.1",
       url: "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB",
     },
-    sizeBytes: 6180446208,
+    sizeBytes: 6180446624,
     hfRepo: "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB",
     hfFile: "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
-    hfRevision: "0e5d71fc20036486786f71befa103d23a97b79b1",
-    sha256: "c8af2b8aea10a690a1d9491db744a9446660173cb38fc489612b556615a69612",
+    hfRevision: "f42033d1f1cbbb6c01610ee05d33644e7a611f49",
+    sha256: "813360d24b7a366bd376f6ad479d4064d33c00568a9ca69eee514832f31f6514",
     ranking: { quality: 76, coding: 75, reasoning: 76, activeParamsB: 4, releasedAt: "2026-11-18", defaultEligible: false },
   }),
 
