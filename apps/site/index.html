@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Cloudless: Private local AI for your computer</title>
-  <meta name="description" content="Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.">
+  <title>Cloudless: AI without the data centers</title>
+  <meta name="description" content="Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
@@ -14,18 +14,18 @@
   <meta property="og:site_name" content="Cloudless">
   <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://becloudless.app/">
-  <meta property="og:title" content="Cloudless: Private local AI for your computer">
-  <meta property="og:description" content="Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.">
+  <meta property="og:title" content="Cloudless: AI without the data centers">
+  <meta property="og:description" content="Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
   <meta property="og:image" content="https://becloudless.app/screenshots/social-card.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="The Cloudless desktop app showing a chat that answers with a chart">
+  <meta property="og:image:alt" content="The Cloudless desktop app answering a question with a chart">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Cloudless: Private local AI for your computer">
-  <meta name="twitter:description" content="Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.">
+  <meta name="twitter:title" content="Cloudless: AI without the data centers">
+  <meta name="twitter:description" content="Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
   <meta name="twitter:image" content="https://becloudless.app/screenshots/social-card.png">
-  <meta name="twitter:image:alt" content="The Cloudless desktop app showing a chat that answers with a chart">
+  <meta name="twitter:image:alt" content="The Cloudless desktop app answering a question with a chart">
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -34,7 +34,7 @@
       "name": "Cloudless",
       "url": "https://becloudless.app/",
       "mainEntityOfPage": {"@type": "WebPage", "@id": "https://becloudless.app/#webpage", "url": "https://becloudless.app/", "isPartOf": {"@id": "https://becloudless.app/#website"}, "dateModified": "2026-12-06"},
-      "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
+      "description": "Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
       "inLanguage": "en",
       "author": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
       "publisher": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
@@ -45,7 +45,7 @@
       "memoryRequirements": "4 GB RAM or more",
       "storageRequirements": "About 6 GiB to 32 GiB for recommended desktop models (more free space under Automatic storage limits)",
       "softwareRequirements": "macOS 13.3 or later, Windows 10 or 11 (64-bit), Linux (x86_64), or Android 10 or later (ARM64, 4 GB RAM or more)",
-      "permissions": "No account required. Runs locally; optional internet access for model downloads, web search, and update checks.",
+      "permissions": "No account required. Models run locally. The internet is used for downloads, optional web search, model list checks, and update checks.",
       "featureList": [
         "Offline local AI chat with open-weight models",
         "Interactive in-chat charts with data table view and SVG export",
@@ -74,7 +74,7 @@
       "@id": "https://becloudless.app/#website",
       "url": "https://becloudless.app/",
       "name": "Cloudless",
-      "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
+      "description": "Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
       "inLanguage": "en",
       "publisher": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
       "mainEntity": {"@id": "https://becloudless.app/#software"}
@@ -104,15 +104,15 @@
       // One table of targets. A "jump" target has no single file to offer, so its button goes to the downloads
       // list with an arrow, and the link beside it goes somewhere else. app.js reads the same table.
       var targets = {
-        android: { label: "Download for Android", asset: "android", note: "The Android app is separate and smaller. It does chat and charts only." },
-        ios: { label: "See iPhone & iPad options", jump: true, note: "No iPhone or iPad build is published. MIT licensed." },
-        mobile: { label: "Get Cloudless" },
+        android: { label: "Download for Android", asset: "android", note: "Android gets a smaller app: chat and charts only." },
+        ios: { label: "iPhone & iPad", jump: true, note: "No App Store build yet. The source builds in Xcode." },
+        mobile: { label: "Download Cloudless" },
         mac: { label: "Download for Mac" },
-        "mac-any": { label: "Choose your Mac download", jump: true, detail: "Apple Silicon and Intel Macs" },
+        "mac-any": { label: "Pick your Mac download", jump: true, detail: "Apple Silicon and Intel Macs" },
         win: { label: "Download for Windows", asset: "win", detail: "Windows (64-bit)" },
         linux: { label: "Download for Linux", asset: "linux", detail: "Linux (x86_64)" },
-        "linux-arm": { label: "View Linux releases", jump: true, note: "No Linux ARM64 build is published. MIT licensed." },
-        desktop: { label: "Get Cloudless for desktop" }
+        "linux-arm": { label: "Linux downloads", jump: true, note: "No Linux ARM64 build yet. It builds from source." },
+        desktop: { label: "Download Cloudless" }
       };
       var ua = navigator.userAgent;
       var hints = navigator.userAgentData;
@@ -250,22 +250,22 @@
 
       <div class="hero-head">
         <div class="wrap">
-          <h1 id="hero-title">AI that runs on your own computer</h1>
-          <p class="sky-note">This sky is drawn by your computer. So is everything Cloudless does.</p>
+          <h1 id="hero-title">AI without the data centers</h1>
+          <p class="sky-note">Your computer drew this sky. It writes the answers too.</p>
         </div>
       </div>
 
       <div class="ground">
         <div class="wrap hero-copy">
-          <p class="hero-sub">A free desktop app for macOS, Windows, and Linux. It picks <span class="nowrap">open-weight</span> models to fit your computer, with no account and no telemetry.</p>
+          <p class="hero-sub">A free, <span class="nowrap">open-source</span> app for Mac, Windows, and Linux. It picks <span class="nowrap">open-weight</span> models that fit your machine and runs them there. No account. No telemetry.</p>
           <div class="actions">
             <a class="btn btn--primary" id="download" data-download="hero" href="https://github.com/aryarashid/cloudless/releases/latest">
               <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-              <span class="label">View latest release on GitHub</span>
+              <span class="label">Get the latest release</span>
             </a>
             <a class="quiet" data-download-alt href="#releases"><span>All downloads</span> <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </div>
-          <p class="hero-note" id="download-note">The latest release on GitHub. MIT licensed.</p>
+          <p class="hero-note" id="download-note">From GitHub Releases. Free and MIT-licensed.</p>
           <script>window.cloudlessDownload.decorate();</script>
         </div>
 
@@ -292,59 +292,47 @@
               for (var i = 0; i < sources.length; i++) sources[i].media = night ? sources[i].getAttribute("data-dark") : "not all";
             })();
           </script>
-          <p class="stage-note">Every screen here is the real desktop app<span class="narrow-only">, in a narrow window</span>, with sample conversations written for the page.</p>
+          <p class="stage-note">Real screenshots of the desktop app<span class="narrow-only"> in a narrow window</span>. The chats are samples written for this page.</p>
         </div>
       </div>
     </section>
 
     <section class="section states" aria-labelledby="states-title">
       <div class="wrap">
-        <div class="split">
-          <div class="split-head">
-            <h2 id="states-title">One chat, three states</h2>
-          </div>
-          <div class="split-body">
-            <p class="lead">A chat starts plain and moves up when the task needs it. It does not move back.</p>
-          </div>
+        <div class="chapter-head">
+          <h2 id="states-title">Starts as a chat. Grows into a workbench.</h2>
+          <p class="lead">Every chat starts plain and steps up only when the work asks for it. It never steps back down.</p>
         </div>
 
         <ul class="ladder">
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
-            <h3>Plain chat</h3>
-            <p class="rung-text">Up to eight tools, from web search and saved workflows to making an image.</p>
+            <h3>Chat</h3>
+            <p class="rung-text">Up to eight tools, from web search and saved workflows to making a picture.</p>
             <p class="limit">Up to 10 steps per turn</p>
           </li>
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
-            <h3>Making a page or app</h3>
-            <p class="rung-text">Adds a live preview, a page checker, and a plan.</p>
+            <h3>Page or app</h3>
+            <p class="rung-text">Adds a live preview beside the chat, a page checker, and a plan.</p>
             <p class="limit">Up to 16 steps per turn</p>
           </li>
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Project</h3>
-            <p class="rung-text">Adds seven folder tools, from reading files to running commands.</p>
+            <p class="rung-text">Links a folder and adds seven tools, from searching files to running commands.</p>
             <p class="limit">Up to 30 steps per turn</p>
           </li>
         </ul>
-        <p class="ladder-note">A turn that uses up its steps pauses, and Keep going carries on.</p>
+        <p class="ladder-note">Run out of steps and the turn pauses. Keep going picks it back up.</p>
       </div>
     </section>
 
     <section class="feature" id="pages" aria-labelledby="pages-title">
       <div class="wrap">
-        <div class="split">
-          <div class="split-head">
-            <h2 id="pages-title">Ask for a page and it runs beside the chat</h2>
-          </div>
-          <div class="split-body">
-            <p class="lead">Ask for a page or a small app. Cloudless writes the code and runs it in a live preview.</p>
-            <ul class="facts">
-              <li>The preview runs in a sandboxed frame that cannot load anything from the network, so no CDN scripts, web fonts, or remote images.</li>
-              <li>Long HTML replies automatically continue if they hit the output limit, run an in-app HTML check with one repair pass, and provide an in-memory storage shim and inline error strip inside the sandboxed preview.</li>
-            </ul>
-          </div>
+        <div class="chapter-head">
+          <h2 id="pages-title">A live preview that can&rsquo;t phone home</h2>
+          <p class="lead">Ask for a tip calculator or a <span class="nowrap">one-page</span> tool. Cloudless writes it and runs it right beside the chat.</p>
         </div>
         <figure class="stage">
           <div class="window">
@@ -360,24 +348,19 @@
             </picture>
           </div>
         </figure>
+        <ul class="notes">
+          <li><b>Sealed off</b>The preview can&rsquo;t reach the network. No CDN scripts, web fonts, or remote images.</li>
+          <li><b>Finishes long pages</b>A page that hits the output limit keeps going, then gets an HTML check and one repair pass.</li>
+          <li><b>Errors in view</b>Runtime errors show in a strip under the page, and storage works in memory.</li>
+        </ul>
       </div>
     </section>
 
     <section class="feature" id="projects" aria-labelledby="projects-title">
       <div class="wrap">
-        <div class="split">
-          <div class="split-head">
-            <h2 id="projects-title">Link a folder and it works on your code</h2>
-          </div>
-          <div class="split-body">
-            <p class="lead">A chat with a linked folder is a project.</p>
-            <p>Cloudless can search and read the files, change exact lines, write files, and run commands. In a folder that uses Git, the Changes tab lists what changed. Even an unlinked desktop chat can list local folders, find git repositories, and read <span class="nowrap">non-sensitive</span> text files on this computer while blocking credential paths such as <code>.ssh</code>, <code>.aws</code>, and <code>.env</code> (asking first if external content is already in the chat).</p>
-            <ul class="facts">
-              <li>A command can run for up to 10 minutes. Cloudless says how it ended, for example Finished, Failed, Timed out or Stopped.</li>
-              <li>Undo these changes reverses a turn's file changes, and file snapshots persist on disk so Undo survives restarts.</li>
-              <li>Active turns stay with the local server across view switches and reloads, pressing <code>Enter</code> while Cloudless is replying guides the turn in place (cancelling stale pending approval or clarification prompts so it pivots right away), and <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up for after. Any pre-crash queued follow-ups start Held on restart until you send them, follow-ups queued right as a reply ends start automatically, reconnecting after a stream drop clears stale disconnect errors and avoids duplicate partial replies, and pressing Stop keeps showing Stopping after reattach until the server finishes (without mistaking a newer run for the stopped one).</li>
-            </ul>
-          </div>
+        <div class="chapter-head">
+          <h2 id="projects-title">Hand it a folder, not a <span class="nowrap">copy-paste</span></h2>
+          <p class="lead">Link a folder and the chat becomes a project. Cloudless reads the files, changes exact lines, and runs commands where the code lives.</p>
         </div>
         <figure class="stage">
           <div class="window">
@@ -393,19 +376,26 @@
             </picture>
           </div>
         </figure>
+        <ul class="notes">
+          <li><b>Every diff, listed</b>In a folder that uses Git, the Changes tab lists what changed.</li>
+          <li><b>Undo that sticks</b>Each turn&rsquo;s file changes are saved to disk, so Undo survives restarts.</li>
+          <li><b>Steer mid-reply</b>Press <code>Enter</code> while it replies to change course. <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up.</li>
+          <li><b>Long commands</b>A command can run for up to 10 minutes. You see how it ended: Finished, Failed, Timed out, or Stopped.</li>
+          <li><b>Reloads are fine</b>A running turn stays with the local server when you switch views or reload.</li>
+          <li><b>No folder? It can still look</b>A desktop chat can list folders, find Git repositories, and read <span class="nowrap">non-sensitive</span> text files. It blocks paths like <code>.ssh</code>, <code>.aws</code>, and <code>.env</code>, and asks first once outside content is in the chat.</li>
+        </ul>
       </div>
     </section>
 
     <section class="feature feature--side" id="approvals" aria-labelledby="approvals-title">
       <div class="wrap side">
         <div class="side-copy">
-          <h2 id="approvals-title">See the change before it happens</h2>
-          <p class="lead">Before Cloudless changes a file or runs anything but a simple <span class="nowrap">read-only</span> command, a card shows the lines or the command and waits for you.</p>
-          <p>Cards do not time out.</p>
+          <h2 id="approvals-title">Nothing changes until you say so</h2>
+          <p class="lead">Before Cloudless edits a file or runs anything past a simple <span class="nowrap">read-only</span> command, a card shows the exact lines or command and waits. Cards never time out.</p>
           <ul class="facts">
-            <li>Inside a linked folder on Mac and Linux, nine <span class="nowrap">read-only</span> commands, such as <code>ls</code>, <code>cat</code> and <code>grep</code>, run without asking when they stay inside the folder. On Windows, no commands are auto-allowed by default, so linked-folder commands ask unless you previously chose Always allow in this folder. Commands in an unlinked desktop chat always ask.</li>
-            <li>On a linked-folder command card, Always allow in this folder remembers one exact command for one folder.</li>
-            <li>Some commands never run, even with approval, such as <code>sudo</code>, <code>rm -rf /</code> and <code>mkfs</code>.</li>
+            <li>On Mac and Linux, nine <span class="nowrap">read-only</span> commands such as <code>ls</code>, <code>cat</code>, and <code>grep</code> run without asking while they stay inside the linked folder. On Windows, every command asks until you choose Always allow in this folder. In an unlinked chat, commands always ask.</li>
+            <li>Always allow in this folder remembers one exact command, for that folder only.</li>
+            <li>Some commands never run, even if you approve them: <code>sudo</code>, <code>rm -rf /</code>, <code>mkfs</code>, and others like them.</li>
           </ul>
         </div>
         <figure class="stage stage--cards">
@@ -429,10 +419,11 @@
 
     <section class="section" id="more" aria-labelledby="more-title">
       <div class="wrap">
-        <div class="split">
-          <div class="split-head">
-            <h2 id="more-title">Also in the app</h2>
-            <figure class="stage stage--strip">
+        <div class="chapter-head">
+          <h2 id="more-title">Photos and voice stay on your desk</h2>
+          <p class="lead">Drop in a photo or a screenshot and a <span class="nowrap">vision-capable</span> model reads it on your computer. With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone appears in the message box and a local Whisper model types what you say.</p>
+        </div>
+        <figure class="stage stage--strip">
               <div class="panel">
                 <picture>
                   <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/composer-dark-736.webp 736w, ./screenshots/composer-dark-1472.webp 1472w" sizes="(min-width: 1440px) 528px, (min-width: 901px) 40vw, 92vw" width="1472" height="276">
@@ -440,25 +431,14 @@
                 </picture>
               </div>
             </figure>
-          </div>
-          <div class="split-body">
-            <p class="lead">Attach a photo or screenshot and <span class="nowrap">vision-capable</span> models read it on your computer.</p>
-            <p>With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone button appears in the composer and a local Whisper model transcribes your voice.</p>
-          </div>
-        </div>
       </div>
     </section>
 
     <section class="section" id="models" aria-labelledby="models-title">
       <div class="wrap">
-        <div class="split">
-          <div class="split-head">
-            <h2 id="models-title">Three models, picked for your computer</h2>
-          </div>
-          <div class="split-body">
-            <p class="lead">Cloudless checks your computer and recommends up to three models for Fast, Balanced, and Smart. As of v2.7.3 it ranks all 34 models in the catalog for your memory, GPU memory, and free disk space. Each model downloads when it is needed.</p>
-            <p>On a fresh setup, it prepares the engine, downloads the first recommended model, and warms it up before opening chat. Other recommended models can download in the background.</p>
-          </div>
+        <div class="chapter-head">
+          <h2 id="models-title">You don&rsquo;t need to know what a GGUF is</h2>
+          <p class="lead">Cloudless looks at your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.3 catalog, and picks up to three: Fast, Balanced, and Smart. First launch sets up the engine and warms up one model before the chat opens. The others download in the background.</p>
         </div>
 
         <!-- A horizon with one stop per row of the table below. Choosing a stop raises the sun over it and lights
@@ -481,9 +461,9 @@
           <thead>
             <tr>
               <th scope="col" class="tiers-mem">Memory</th>
-              <th scope="col"><span class="role"><svg class="key key--fast" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Fast</span><span class="role-for">Quick chat</span></th>
+              <th scope="col"><span class="role"><svg class="key key--fast" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Fast</span><span class="role-for">Quick replies</span></th>
               <th scope="col"><span class="role"><svg class="key key--balanced" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Balanced</span><span class="role-for">Writing and charts</span></th>
-              <th scope="col"><span class="role"><svg class="key key--smart" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Smart</span><span class="role-for">Hard reasoning and complex code</span></th>
+              <th scope="col"><span class="role"><svg class="key key--smart" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Smart</span><span class="role-for">Hard reasoning and code</span></th>
               <th scope="col" class="tiers-total">Download</th>
             </tr>
           </thead>
@@ -518,16 +498,16 @@
             </tr>
           </tbody>
         </table>
-        <p class="table-note">What v2.7.3 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit. Other computers and less free space can get a different set. Sizes are in GiB. Totals leave out vision files and optional MLX copies.</p>
+        <p class="table-note">What v2.7.3 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit. Other computers, or less free space, can get a different set. Sizes are in GiB and leave out vision files and optional MLX copies.</p>
 
         <div class="split split--notes">
           <div class="split-head">
-            <p class="takeaway">Cloudless picks the best-ranked set that fits your memory, your free disk space and your storage limit.</p>
+            <p class="takeaway">The best set your memory and disk can hold. Never one that won&rsquo;t fit.</p>
           </div>
           <div class="split-body">
             <ul class="facts">
-              <li>Cloudless recommends up to three models based on memory, free disk space, and your storage limit. It picks the highest-ranked set that fits, then steps down to a smaller set, two models, or one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB; with less, Cloudless picks smaller models. With about 160 GiB free, 64 GB of memory gets Qwen 4 35B A3B as Smart.</li>
-              <li>Every newly downloaded GGUF weight is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash; Apple MLX weights are pinned to immutable <span class="nowrap">40-character</span> commits.</li>
+              <li>If the top set won&rsquo;t fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B.</li>
+              <li>Every new GGUF download is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash. Apple MLX weights are pinned to fixed <span class="nowrap">40-character</span> commits too.</li>
             </ul>
           </div>
         </div>
@@ -588,8 +568,8 @@
             <p class="aside">This table shows the catalog in v2.7.3. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. ‘Needs’ is Cloudless’s catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
           </details>
           <details class="more">
-            <summary><span>How models are picked and run</span></summary>
-            <p class="more-intro">Auto uses rules to pick an installed model without a separate routing-model call. It prefers Fast for plain chat without a linked folder, but can keep the previous model on a simple follow-up or choose another installed model that fits the request. Choose an installed model directly to override Auto; if that model is no longer installed, Cloudless returns to Auto. On Apple silicon, Cloudless can use MLX for compatible models when MLX is available, and pressing Stop during an MLX model switch clears the loading state right away. Otherwise it uses llama.cpp. On Metal, CUDA, and the CPU, llama.cpp copies ahead from text already in the chat and checks the guess in one pass, so a reply that repeats long stretches of it word for word, such as a changed version of a page it wrote, comes out several times faster on a GPU and about twice as fast on the CPU.</p>
+            <summary><span>How Auto picks and runs models</span></summary>
+            <p class="more-intro">Auto picks an installed model by rules, with no separate routing call. It leans on Fast for plain chat without a linked folder, can stay on the previous model for a simple follow-up, or move to another installed model that suits the request. Pick a model yourself to override Auto; if it is later removed, Cloudless goes back to Auto. On Apple silicon, compatible models can run on MLX when it is available, and pressing Stop during an MLX model switch clears the loading state right away. Everything else runs on llama.cpp. On Metal, CUDA, and the CPU, llama.cpp drafts ahead from text already in the chat and checks the draft in one pass. A reply that repeats long stretches word for word, such as a revised page, comes out several times faster on a GPU and about twice as fast on the CPU.</p>
             <table class="table table--stack table--engines">
               <caption class="sr-only">The engine and acceleration on each kind of computer</caption>
               <thead>
@@ -629,15 +609,15 @@
             </table>
           </details>
           <details class="more">
-            <summary><span>Pictures, attached files, and the local API</span></summary>
+            <summary><span>Pictures, files, and the Local API</span></summary>
             <dl class="grid-list grid-list--three">
               <div>
                 <dt>Pictures</dt>
-                <dd>Cloudless makes pictures on your computer using <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request needs to download it (engine downloads resume after drops and every waiting picture request receives live install progress). On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
+                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
               </div>
               <div>
                 <dt>Attached files</dt>
-                <dd>17 of the 34 models in v2.7.3 read photos and screenshots. You can attach up to five files per message. Images can be up to 2 MB each and 8 MB together after any resizing. PDF, Word, and Excel files can be up to 10 MB each; Cloudless extracts their text. Plain text and code files have a 250 KB limit.</dd>
+                <dd>17 of the 34 models in v2.7.3 read photos and screenshots. Attach up to five files per message. Images can be 2 MB each and 8 MB together after resizing. PDF, Word, and Excel files can be 10 MB each, and Cloudless pulls out their text. Plain text and code files can be 250 KB.</dd>
               </div>
               <div>
                 <dt>Local API</dt>
@@ -660,14 +640,12 @@
           </div>
         </figure>
         <div class="side-copy">
-          <h2 id="memory-title">It remembers, and tells you each time</h2>
-          <p class="lead">Cloudless keeps two short lists: how you like things done, and notes about your work.</p>
-          <p>When it saves something, the chat says so, with Undo beside it.</p>
+          <h2 id="memory-title">It remembers in plain sight</h2>
+          <p class="lead">Cloudless keeps two short lists: how you like things done, and notes about your work. Each time it saves something, the chat says so, with Undo right there.</p>
           <ul class="facts">
-            <li><span class="nowrap">Settings &gt; Memory</span> shows both lists. Turn off Remember between chats to stop it.</li>
-            <li>In a chat with a linked folder, local files read on this computer, an attachment, past-chat results, or web content, saving a memory asks first.</li>
-            <li><span class="nowrap">Settings &gt; Memory</span> also includes an optional Learn from finished tasks when idle switch that reviews untainted completed multi-step tasks locally on the already-loaded model, cancels immediately if you start a new message, and labels those notes as Learned.</li>
-            <li>Editing or removing memory items (and cancelling or promoting guidance and queued follow-ups) keeps keyboard focus in place, the composer toolbar, queue rows, Workbench tabs and subheaders, and Settings controls reflow down to 320px width and 200% text scaling, empty chats and Connect Folder open scrolled to the top, Settings radio groups and the Workbench folder tree support arrow-key navigation with focus restoration (including Apply to folder, Back to files, and narrow-sidebar Escape), and Windows High Contrast (<code>forced-colors</code>) keeps switches, filters, progress bars and rings, storage meters, active chats, menu rows, and focus rings visible.</li>
+            <li>Read and edit both lists in <span class="nowrap">Settings &gt; Memory</span>, or turn off Remember between chats.</li>
+            <li>Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web content in it, Cloudless asks before saving anything.</li>
+            <li>Turn on Learn from finished tasks when idle and the loaded model reviews finished <span class="nowrap">multi-step</span> tasks on your computer. It stops the moment you start a message, and its notes are marked Learned.</li>
           </ul>
         </div>
       </div>
@@ -675,17 +653,13 @@
 
     <section class="section" id="privacy" aria-labelledby="privacy-title">
       <div class="wrap">
-        <div class="split">
-          <div class="split-head">
-            <h2 id="privacy-title">What leaves this computer, and when</h2>
-          </div>
-          <div class="split-body">
-            <p class="lead">There is no account and no telemetry, and every model runs on your computer.</p>
-          </div>
+        <div class="chapter-head">
+          <h2 id="privacy-title">Every network call, in one table</h2>
+          <p class="lead">No account. No telemetry. Every model runs on your computer, and every request Cloudless&rsquo;s own code makes is listed below.</p>
         </div>
         <div class="pair">
-          <p>Cloudless uses a local inference runtime and downloads <span class="nowrap">open-weight</span> models directly from pinned Hugging Face commits, verifying every newly downloaded GGUF and image weight against its <span class="nowrap">SHA-256</span> digest before it loads. Chats, memory, models, and pictures stay in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder in place, so delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</p>
-          <p>Web search is on by default. When a question needs current facts, Cloudless sends the search query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in Settings &gt; This computer &gt; Advanced to stop web searches and page loads during chat.</p>
+          <p>Models download straight from pinned Hugging Face commits, and every new GGUF and image weight is checked against its <span class="nowrap">SHA-256</span> digest before it loads. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind, so delete it too for a clean slate. On Android, cloud backup is off and uninstalling the app removes its chats and models.</p>
+          <p>Web search starts on. When a question needs current facts, Cloudless sends the query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in Settings &gt; This computer &gt; Advanced to stop web searches and page loads during chat.</p>
         </div>
 
         <table class="table table--stack table--leaves">
@@ -699,7 +673,7 @@
           </thead>
           <tbody>
             <tr>
-              <th scope="row">Requests for model files</th>
+              <th scope="row">Model files</th>
               <td data-label="Goes to"><span class="host">huggingface.co</span></td>
               <td data-label="When">During setup, and when you add a model</td>
             </tr>
@@ -709,7 +683,7 @@
               <td data-label="When">First run on Intel Macs, Windows, and Linux. First picture on Apple silicon Macs, Windows, and Linux.</td>
             </tr>
             <tr>
-              <th scope="row">Model list check</th>
+              <th scope="row">Model list</th>
               <td data-label="Goes to"><span class="host">becloudless.app</span> (<span class="host">aryarashid.github.io</span> before version 2.7.4)</td>
               <td data-label="When">In the background when web access is on, or when you choose Check for new models</td>
             </tr>
@@ -729,12 +703,12 @@
               <td data-label="When">When the model reads a page</td>
             </tr>
             <tr>
-              <th scope="row">Speech model or package</th>
+              <th scope="row">Dictation model or package</th>
               <td data-label="Goes to"><span class="host">huggingface.co</span>, or PyPI through uv</td>
               <td data-label="When">First use of dictation, then in the background for a more accurate model when the computer has the memory and disk space for one</td>
             </tr>
             <tr>
-              <th scope="row">MLX package and model copies</th>
+              <th scope="row">MLX runtime and model copies</th>
               <td data-label="Goes to">PyPI through uv, and <span class="host">huggingface.co</span></td>
               <td data-label="When">On Apple Silicon with uv installed</td>
             </tr>
@@ -743,12 +717,12 @@
 
         <div class="split split--notes">
           <div class="split-head">
-            <p class="takeaway">Local inference uses installed models. Setup, model downloads, enabled online features, and update checks can require internet access.</p>
+            <p class="takeaway">Once your models are downloaded, turn off Wi-Fi and keep working.</p>
           </div>
           <div class="split-body">
             <ul class="facts">
-              <li>Prompts, chats, files, and pictures are processed on your computer. The exception is text the model itself puts into a search query or a page address.</li>
-              <li>DuckDuckGo and the sites Cloudless reads see your IP address, as with any browser.</li>
+              <li>Prompts, chats, files, and pictures are processed on your computer. The only exception is text the model itself puts into a search query or a page address.</li>
+              <li>Setup, new downloads, web search, and update checks use the network. DuckDuckGo and the sites Cloudless reads see your IP address, as they would in a browser.</li>
             </ul>
           </div>
         </div>
@@ -762,12 +736,12 @@
           <div class="band-sky" aria-hidden="true"><span class="band-sun"></span></div>
           <div class="band-ground">
             <h2 id="releases-title">Download Cloudless</h2>
-            <p>Choose your platform below. On GitHub, look under Assets for the installer listed in the table. First setup on desktop needs internet access to download a model (and the engine on Intel Mac, Windows, and Linux).</p>
-            <noscript><p class="noscript-note">JavaScript is off: download links open GitHub Releases directly, and the page follows your system light or dark theme.</p></noscript>
+            <p>Pick your platform below. On GitHub, the installer is under Assets. Desktop setup needs the internet once, to download a model (and the engine on Intel Macs, Windows, and Linux).</p>
+            <noscript><p class="noscript-note">JavaScript is off, so download links open GitHub Releases directly and the page follows your system theme.</p></noscript>
             <div class="actions">
               <a class="btn btn--primary" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
                 <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-                <span class="label">View latest release on GitHub</span>
+                <span class="label">Get the latest release</span>
               </a>
               <a class="quiet" href="https://github.com/aryarashid/cloudless">Source on GitHub <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
             </div>
@@ -823,13 +797,13 @@
                 </tr>
               </tbody>
             </table>
-            <p class="aside phones">The phone apps are separate and do less: chat and charts, with four models, and no web search, pictures, folders, photo reading, or dictation.</p>
+            <p class="aside phones">The phone apps are separate and smaller: chat and charts, with four models. No web search, pictures, folders, photo reading, or dictation.</p>
             <details class="more verify">
-              <summary><span>Signing, notarization, first launch, and <span class="nowrap">SHA-256</span> verification</span></summary>
+              <summary><span>Signing, first launch, and <span class="nowrap">SHA-256</span> checks</span></summary>
               <div class="verify-body">
                 <div class="verify-intro">
                   <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/latest">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
-                  <p>Cloudless checks for updates by itself. It never downloads or installs one without a click. Managed GGUF chat models, vision projectors, picture models, engines, and managed <code>whisper-cli</code> dictation models resume from partial files on disk after drops or stalls and check their <span class="nowrap">SHA-256</span> hash before loading, with prompt cancellation of vision projector downloads, cancel-safe downloads that never delete other models or paused files to make room, waiting-chat model protection during automatic download cleanup, clean MLX Stop recovery, and shared picture-engine install progress. For startup, dictation, or port issues, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
+                  <p>Cloudless checks for updates by itself, but never downloads or installs one without a click. Chat models, vision projectors, picture models, engines, and <code>whisper-cli</code> dictation models resume from partial files after drops or stalls, and check their <span class="nowrap">SHA-256</span> hash before loading. For startup, dictation, or port trouble, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
                 </div>
                 <div class="verify-steps">
                   <div class="step">
@@ -841,7 +815,7 @@
                     <div class="cmd"><pre><code><span class="nowrap">Get-FileHash</span> <span class="nowrap">.\Cloudless-*-win-x64.exe</span> <span class="nowrap">-Algorithm</span> SHA256</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
                   </div>
                   <div class="step">
-                    <p>Linux: make the AppImage executable, then open it.</p>
+                    <p>On Linux, make the AppImage executable, then open it.</p>
                     <div class="cmd"><pre><code>chmod +x <span class="nowrap">Cloudless-*.AppImage</span></code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
                   </div>
                 </div>

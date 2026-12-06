@@ -79,7 +79,7 @@
   /* Type scale. Display sizes step by about 1.5, text sizes by about 1.125. */
   /* Sized to the width, so the headline holds one line from about 560 px up and two balanced lines below. */
   --t-hero: clamp(2.25rem, 6vw, 5.5rem);
-  --t-h2: clamp(1.875rem, 1.35rem + 1.9vw, 2.75rem);
+  --t-h2: clamp(2.25rem, 1.3rem + 3.1vw, 4.25rem);
   --t-h3: clamp(1.375rem, 1.2rem + 0.6vw, 1.625rem);
   --t-lead: clamp(1.125rem, 1.06rem + 0.25vw, 1.25rem);
   --t-body: clamp(1rem, 0.96rem + 0.15vw, 1.0625rem);
@@ -272,8 +272,8 @@ h3 {
 h2 {
   font-family: var(--brand);
   font-size: var(--t-h2);
-  line-height: 1.08;
-  letter-spacing: -0.012em;
+  line-height: 1.02;
+  letter-spacing: -0.022em;
 }
 
 h3 {
@@ -1287,6 +1287,52 @@ html:not(.js) .masthead .btn--quiet {
   height: 2px;
   margin-bottom: 16px;
   background: var(--brass);
+}
+
+/* A chapter: the heading runs wide, the lead sits under it at a reading measure, the picture follows, and the
+   small print hangs under the picture as captions. One reading direction, top to bottom. */
+.chapter-head h2 {
+  max-width: 14em;
+}
+
+.chapter-head .lead {
+  max-width: 34em;
+  margin-top: clamp(20px, 2vw, 28px);
+  color: var(--ink-2);
+  font-size: clamp(1.1875rem, 1.05rem + 0.5vw, 1.4375rem);
+  line-height: 1.45;
+}
+
+.chapter-head .lead strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.chapter-head + .stage {
+  margin-top: clamp(40px, 4.5vw, 64px);
+}
+
+/* Captions under a picture: short notes side by side, each opened by a hairline. Never cards. */
+.notes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0 var(--col-gap);
+  margin-top: clamp(28px, 3vw, 40px);
+}
+
+.notes li {
+  padding: 16px 0 8px;
+  border-top: 1px solid var(--line-strong);
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.55;
+}
+
+.notes b {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ink);
+  font-weight: 600;
 }
 
 /* Hairline lists. The rules run the width of the column. The text keeps to a reading measure. */
