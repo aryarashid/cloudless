@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-04",
+  "updatedAt": "2026-12-06",
   "models": [
     {
       "id": "qwen3.5-0.8b",
@@ -1001,11 +1001,11 @@
         "name": "OpenMDW 1.1",
         "url": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB"
       },
-      "sizeBytes": 6180446208,
+      "sizeBytes": 6180446624,
       "hfRepo": "nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB",
       "hfFile": "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
-      "hfRevision": "0e5d71fc20036486786f71befa103d23a97b79b1",
-      "sha256": "c8af2b8aea10a690a1d9491db744a9446660173cb38fc489612b556615a69612",
+      "hfRevision": "f42033d1f1cbbb6c01610ee05d33644e7a611f49",
+      "sha256": "813360d24b7a366bd376f6ad479d4064d33c00568a9ca69eee514832f31f6514",
       "ranking": {
         "quality": 76,
         "coding": 75,
@@ -1016,7 +1016,7 @@
       },
       "roleLabel": "Balanced",
       "quantization": "Q4_K_M",
-      "downloadUrl": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB/resolve/0e5d71fc20036486786f71befa103d23a97b79b1/Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf"
+      "downloadUrl": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB/resolve/f42033d1f1cbbb6c01610ee05d33644e7a611f49/Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf"
     },
     {
       "id": "phi-4-mini",
