@@ -197,14 +197,14 @@ function setupDownload() {
     checksums: { pattern: /^SHA256SUMS\.txt$/i, cta: "SHA256SUMS.txt" }
   };
 
-  function setHref(href, downloadLabel) {
+  function setHref(href, downloadLabel, iconId = "#i-download") {
     for (const button of buttons) {
       button.href = href;
       if (!downloadLabel) continue;
       const label = button.querySelector(".label");
       const icon = button.querySelector("use");
       if (label) label.textContent = downloadLabel;
-      if (icon) icon.setAttribute("href", "#i-download");
+      if (icon) icon.setAttribute("href", iconId);
     }
   }
   function setNote(text) {
@@ -279,6 +279,8 @@ function setupDownload() {
       const assets = Array.isArray(release.assets) ? release.assets : [];
       const tag = typeof release.tag_name === "string" ? release.tag_name.slice(0, 24) : "";
       const releaseUrl = safeReleaseUrl(release.html_url);
+      const isNewer = Boolean(tag && tag !== shared.releaseTag);
+      if (isNewer && !releaseUrl) return;
 
       if (tag) {
         for (const el of document.querySelectorAll("[data-release-tag]")) el.textContent = tag;
@@ -288,13 +290,16 @@ function setupDownload() {
         const primary = findAsset(assets, asset);
         const primaryUrl = safeDownloadUrl(primary?.browser_download_url);
         if (primaryUrl) {
-          setHref(primaryUrl, target.label);
+          setHref(primaryUrl, target.label, "#i-download");
           const size = formatSize(primary?.size);
           if (tag && typeof shared.formatNote === "function") {
             setNote(shared.formatNote(target, tag, size));
           }
-        } else if (releaseUrl && tag && tag !== shared.releaseTag) {
-          setHref(releaseUrl);
+        } else if (isNewer && releaseUrl) {
+          setHref(releaseUrl, "View release on GitHub", "#i-arrow");
+          if (typeof shared.formatNote === "function") {
+            setNote(shared.formatNote(target, tag, ""));
+          }
         }
       } else if (tag && !target.note && typeof shared.formatNote === "function") {
         setNote(shared.formatNote(target, tag, ""));
@@ -310,10 +315,14 @@ function setupDownload() {
           anchor.querySelector("use")?.setAttribute("href", "#i-download");
           const size = formatSize(file?.size);
           if (label && assetMatchers[kind]) label.textContent = size ? `${assetMatchers[kind].cta} (${size})` : assetMatchers[kind].cta;
+        } else if (isNewer && releaseUrl) {
+          anchor.href = releaseUrl;
+          anchor.querySelector("use")?.setAttribute("href", "#i-arrow");
+          if (label) label.textContent = "View release on GitHub";
         }
       }
       const checksums = findAsset(assets, "checksums");
-      const checksumsUrl = safeDownloadUrl(checksums?.browser_download_url);
+      const checksumsUrl = safeDownloadUrl(checksums?.browser_download_url) || (isNewer ? releaseUrl : null);
       if (checksumsUrl) {
         for (const anchor of document.querySelectorAll("a[data-checksums]")) {
           anchor.href = checksumsUrl;

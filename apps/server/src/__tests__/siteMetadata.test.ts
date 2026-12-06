@@ -767,6 +767,14 @@ describe("public site metadata", () => {
     winLink.querySelector = (sel: string) => (sel === ".dl-label" ? winLabel : sel === "use" ? winIcon : null);
     winLink.closest = () => winRow;
 
+    const macRow = makeEl();
+    const macLabel = makeEl();
+    const macIcon = makeEl();
+    const macLink = makeEl({ platform: "mac-arm64" });
+    macLink.href = "https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-mac-arm64.dmg";
+    macLink.querySelector = (sel: string) => (sel === ".dl-label" ? macLabel : sel === "use" ? macIcon : null);
+    macLink.closest = () => macRow;
+
     const noteEl = makeEl();
     const tagEl = makeEl();
     tagEl.textContent = "v2.7.4";
@@ -788,8 +796,10 @@ describe("public site metadata", () => {
         innerHeight: 800,
         CSS: { supports: () => true },
         cloudlessDownload: {
+          releaseTag: "v2.7.4",
           targets,
-          formatNote: (t: { detail: string }, tag: string, size: string) => `${tag} for ${t.detail}, ${size}. Free and MIT-licensed.`,
+          formatNote: (t: { detail: string }, tag: string, size: string) =>
+            `${tag} for ${t.detail}${size ? `, ${size}` : ""}. Free and MIT-licensed.`,
           decorate: () => {},
         },
         matchMedia: () => ({ matches: false, addEventListener: () => {} }),
@@ -800,7 +810,7 @@ describe("public site metadata", () => {
         querySelector: (sel: string) => (sel === "#download-note" ? noteEl : null),
         querySelectorAll: (sel: string) => {
           if (sel === "[data-download]") return [heroBtn];
-          if (sel === ".platform-link[data-platform]") return [winLink];
+          if (sel === ".platform-link[data-platform]") return [winLink, macLink];
           if (sel === "[data-release-tag]") return [tagEl];
           if (sel === "a[data-checksums]") return [checksumLink];
           return [];
@@ -846,6 +856,10 @@ describe("public site metadata", () => {
     expect(tagEl.textContent).toBe("v2.8.0");
     expect(winLabel.textContent).toBe("Download .exe (130 MB)");
     expect(checksumLink.href).toBe("https://github.com/aryarashid/cloudless/releases/download/v2.8.0/SHA256SUMS.txt");
+    // Unmatched platform on a newer release must point to that release page so installers stay consistent with SHA256SUMS.txt.
+    expect(macLink.href).toBe("https://github.com/aryarashid/cloudless/releases/tag/v2.8.0");
+    expect(macLabel.textContent).toBe("View release on GitHub");
+    expect(macIcon.getAttribute("href")).toBe("#i-arrow");
   });
 
   it("keeps the masthead Download button high-contrast and synced with scroll at short or zoomed viewports", () => {
