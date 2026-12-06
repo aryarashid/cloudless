@@ -39,7 +39,7 @@
       "publisher": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
       "applicationCategory": "UtilitiesApplication",
       "applicationSubCategory": "Local AI Assistant",
-      "softwareVersion": "2.6.1",
+      "softwareVersion": "2.7.0",
       "operatingSystem": ["macOS", "Windows", "Linux", "Android"],
       "memoryRequirements": "4 GB RAM or more",
       "storageRequirements": "About 6 GiB to 32 GiB for recommended desktop models (more free space under Automatic storage limits)",
@@ -341,7 +341,7 @@
             <p class="lead">Ask for a page or a small app. Cloudless writes the code and runs it in a live preview.</p>
             <ul class="facts">
               <li>The preview runs in a sandboxed frame that cannot load anything from the network, so no CDN scripts, web fonts, or remote images.</li>
-              <li>In source builds after v2.6.1 (coming in the next release), long HTML replies automatically continue if they hit the output limit, run an in-app HTML check with one repair pass, and provide an in-memory storage shim and inline error strip inside the sandboxed preview.</li>
+              <li>Long HTML replies automatically continue if they hit the output limit, run an in-app HTML check with one repair pass, and provide an in-memory storage shim and inline error strip inside the sandboxed preview.</li>
             </ul>
           </div>
         </div>
@@ -370,11 +370,11 @@
           </div>
           <div class="split-body">
             <p class="lead">A chat with a linked folder is a project.</p>
-            <p>Cloudless can search and read the files, change exact lines, write files, and run commands. In a folder that uses Git, the Changes tab lists what changed. In source builds after v2.6.1 (coming in the next release), even an unlinked desktop chat can list local folders, find git repositories, and read <span class="nowrap">non-sensitive</span> text files on this computer while blocking credential paths such as <code>.ssh</code>, <code>.aws</code>, and <code>.env</code> (asking first if external content is already in the chat).</p>
+            <p>Cloudless can search and read the files, change exact lines, write files, and run commands. In a folder that uses Git, the Changes tab lists what changed. Even an unlinked desktop chat can list local folders, find git repositories, and read <span class="nowrap">non-sensitive</span> text files on this computer while blocking credential paths such as <code>.ssh</code>, <code>.aws</code>, and <code>.env</code> (asking first if external content is already in the chat).</p>
             <ul class="facts">
               <li>A command can run for up to 10 minutes. Cloudless says how it ended, for example Finished, Failed, Timed out or Stopped.</li>
-              <li>Undo these changes reverses a turn's file changes (during the current session in v2.6.1; in source builds after v2.6.1, file snapshots persist on disk so Undo survives restarts).</li>
-              <li>In v2.6.1, work stops when the window closes and Continue restarts the turn from its record. In source builds after v2.6.1, active turns stay with the local server across view switches and reloads, pressing <code>Enter</code> while Cloudless is replying guides the turn in place (cancelling stale pending approval or clarification prompts so it pivots right away), and <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up for after. Any pre-crash queued follow-ups start Held on restart until you send them, follow-ups queued right as a reply ends start automatically, reconnecting after a stream drop clears stale disconnect errors and avoids duplicate partial replies, and pressing Stop keeps showing Stopping after reattach until the server finishes (without mistaking a newer run for the stopped one).</li>
+              <li>Undo these changes reverses a turn's file changes, and file snapshots persist on disk so Undo survives restarts.</li>
+              <li>Active turns stay with the local server across view switches and reloads, pressing <code>Enter</code> while Cloudless is replying guides the turn in place (cancelling stale pending approval or clarification prompts so it pivots right away), and <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up for after. Any pre-crash queued follow-ups start Held on restart until you send them, follow-ups queued right as a reply ends start automatically, reconnecting after a stream drop clears stale disconnect errors and avoids duplicate partial replies, and pressing Stop keeps showing Stopping after reattach until the server finishes (without mistaking a newer run for the stopped one).</li>
             </ul>
           </div>
         </div>
@@ -402,7 +402,7 @@
           <p class="lead">Before Cloudless changes a file or runs anything but a simple <span class="nowrap">read-only</span> command, a card shows the lines or the command and waits for you.</p>
           <p>Cards do not time out.</p>
           <ul class="facts">
-            <li>Inside a linked folder on Mac and Linux, nine <span class="nowrap">read-only</span> commands, such as <code>ls</code>, <code>cat</code> and <code>grep</code>, run without asking when they stay inside the folder. On Windows, no commands are auto-allowed by default, so linked-folder commands ask unless you previously chose Always allow in this folder. In source builds after v2.6.1, commands in an unlinked desktop chat always ask.</li>
+            <li>Inside a linked folder on Mac and Linux, nine <span class="nowrap">read-only</span> commands, such as <code>ls</code>, <code>cat</code> and <code>grep</code>, run without asking when they stay inside the folder. On Windows, no commands are auto-allowed by default, so linked-folder commands ask unless you previously chose Always allow in this folder. Commands in an unlinked desktop chat always ask.</li>
             <li>On a linked-folder command card, Always allow in this folder remembers one exact command for one folder.</li>
             <li>Some commands never run, even with approval, such as <code>sudo</code>, <code>rm -rf /</code> and <code>mkfs</code>.</li>
           </ul>
@@ -455,7 +455,7 @@
             <h2 id="models-title">Three models, picked for your computer</h2>
           </div>
           <div class="split-body">
-            <p class="lead">Cloudless checks your computer and recommends up to three models for Fast, Balanced, and Smart. As of v2.6.1 it ranks all 34 models in the catalog for your memory, GPU memory, and free disk space. Each model downloads when it is needed.</p>
+            <p class="lead">Cloudless checks your computer and recommends up to three models for Fast, Balanced, and Smart. As of v2.7.0 it ranks all 34 models in the catalog for your memory, GPU memory, and free disk space. Each model downloads when it is needed.</p>
             <p>On a fresh setup, it prepares the engine, downloads the first recommended model, and warms it up before opening chat. Other recommended models can download in the background.</p>
           </div>
         </div>
@@ -476,7 +476,7 @@
         <p class="sr-only" id="pick-status" aria-live="polite"></p>
 
         <table class="tiers" id="tiers-table">
-          <caption class="sr-only">The three models v2.6.1 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with each download size</caption>
+          <caption class="sr-only">The three models v2.7.0 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with each download size</caption>
           <thead>
             <tr>
               <th scope="col" class="tiers-mem">Memory</th>
@@ -517,7 +517,7 @@
             </tr>
           </tbody>
         </table>
-        <p class="table-note">What v2.6.1 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit. Other computers and less free space can get a different set. Sizes are in GiB. Totals leave out vision files and optional MLX copies.</p>
+        <p class="table-note">What v2.7.0 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit. Other computers and less free space can get a different set. Sizes are in GiB. Totals leave out vision files and optional MLX copies.</p>
 
         <div class="split split--notes">
           <div class="split-head">
@@ -536,7 +536,7 @@
             <summary><span>All 34 models in the catalog</span></summary>
             <div class="table-scroll" tabindex="0" role="region" aria-label="All 34 models in the catalog">
               <table class="table table--catalog">
-                <caption class="sr-only">All 34 models in the v2.6.1 catalog, with catalog minimum memory, model-file size, and photo support</caption>
+                <caption class="sr-only">All 34 models in the v2.7.0 catalog, with catalog minimum memory, model-file size, and photo support</caption>
                 <thead>
                   <tr>
                     <th scope="col">Model</th>
@@ -584,11 +584,11 @@
                 </tbody>
               </table>
             </div>
-            <p class="aside">This table shows the catalog in v2.6.1. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. In source builds after v2.6.1 (coming in the next release), you can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. ‘Needs’ is Cloudless’s catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
+            <p class="aside">This table shows the catalog in v2.7.0. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. ‘Needs’ is Cloudless’s catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
           </details>
           <details class="more">
             <summary><span>How models are picked and run</span></summary>
-            <p class="more-intro">Auto uses rules to pick an installed model without a separate routing-model call. It prefers Fast for plain chat without a linked folder, but can keep the previous model on a simple follow-up or choose another installed model that fits the request. Choose an installed model directly to override Auto; if that model is no longer installed, Cloudless returns to Auto. On Apple silicon, Cloudless can use MLX for compatible models when MLX is available, and in source builds after v2.6.1 pressing Stop during an MLX model switch clears the loading state right away. Otherwise it uses llama.cpp.</p>
+            <p class="more-intro">Auto uses rules to pick an installed model without a separate routing-model call. It prefers Fast for plain chat without a linked folder, but can keep the previous model on a simple follow-up or choose another installed model that fits the request. Choose an installed model directly to override Auto; if that model is no longer installed, Cloudless returns to Auto. On Apple silicon, Cloudless can use MLX for compatible models when MLX is available, and pressing Stop during an MLX model switch clears the loading state right away. Otherwise it uses llama.cpp.</p>
             <table class="table table--stack table--engines">
               <caption class="sr-only">The engine and acceleration on each kind of computer</caption>
               <thead>
@@ -632,11 +632,11 @@
             <dl class="grid-list grid-list--three">
               <div>
                 <dt>Pictures</dt>
-                <dd>Cloudless makes pictures on your computer using <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request needs to download it (in source builds after v2.6.1, engine downloads resume after drops and every waiting picture request receives live install progress). On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
+                <dd>Cloudless makes pictures on your computer using <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request needs to download it (engine downloads resume after drops and every waiting picture request receives live install progress). On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
               </div>
               <div>
                 <dt>Attached files</dt>
-                <dd>17 of the 34 models in v2.6.1 read photos and screenshots. You can attach up to five files per message. Images can be up to 2 MB each and 8 MB together after any resizing. PDF, Word, and Excel files can be up to 10 MB each; Cloudless extracts their text. Plain text and code files have a 250 KB limit.</dd>
+                <dd>17 of the 34 models in v2.7.0 read photos and screenshots. You can attach up to five files per message. Images can be up to 2 MB each and 8 MB together after any resizing. PDF, Word, and Excel files can be up to 10 MB each; Cloudless extracts their text. Plain text and code files have a 250 KB limit.</dd>
               </div>
               <div>
                 <dt>Local API</dt>
@@ -665,8 +665,8 @@
           <ul class="facts">
             <li><span class="nowrap">Settings &gt; Memory</span> shows both lists. Turn off Remember between chats to stop it.</li>
             <li>In a chat with a linked folder, local files read on this computer, an attachment, past-chat results, or web content, saving a memory asks first.</li>
-            <li>In source builds after v2.6.1 (coming in the next release), <span class="nowrap">Settings &gt; Memory</span> also includes an optional Learn from finished tasks when idle switch that reviews untainted completed multi-step tasks locally on the already-loaded model, cancels immediately if you start a new message, and labels those notes as Learned.</li>
-            <li>In source builds after v2.6.1, editing or removing memory items (and cancelling or promoting guidance and queued follow-ups) keeps keyboard focus in place, the composer toolbar, queue rows, Workbench tabs and subheaders, and Settings controls reflow down to 320px width and 200% text scaling, empty chats and Connect Folder open scrolled to the top, Settings radio groups and the Workbench folder tree support arrow-key navigation with focus restoration (including Apply to folder, Back to files, and narrow-sidebar Escape), and Windows High Contrast (<code>forced-colors</code>) keeps switches, filters, progress bars and rings, storage meters, active chats, menu rows, and focus rings visible.</li>
+            <li><span class="nowrap">Settings &gt; Memory</span> also includes an optional Learn from finished tasks when idle switch that reviews untainted completed multi-step tasks locally on the already-loaded model, cancels immediately if you start a new message, and labels those notes as Learned.</li>
+            <li>Editing or removing memory items (and cancelling or promoting guidance and queued follow-ups) keeps keyboard focus in place, the composer toolbar, queue rows, Workbench tabs and subheaders, and Settings controls reflow down to 320px width and 200% text scaling, empty chats and Connect Folder open scrolled to the top, Settings radio groups and the Workbench folder tree support arrow-key navigation with focus restoration (including Apply to folder, Back to files, and narrow-sidebar Escape), and Windows High Contrast (<code>forced-colors</code>) keeps switches, filters, progress bars and rings, storage meters, active chats, menu rows, and focus rings visible.</li>
           </ul>
         </div>
       </div>
@@ -828,7 +828,7 @@
               <div class="verify-body">
                 <div class="verify-intro">
                   <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a SHA256SUMS.txt manifest for the macOS, Windows, Linux, and Android installer packages.</p>
-                  <p>Cloudless checks for updates by itself. It never downloads or installs one without a click. Managed GGUF chat models, vision projectors, and picture models resume from partial files on disk after drops or stalls and check their <span class="nowrap">SHA-256</span> hash before loading (engine and managed <code>whisper-cli</code> dictation resume, prompt cancellation of vision projector downloads, cancel-safe downloads that never delete other models or paused files to make room, waiting-chat model protection during automatic download cleanup, clean MLX Stop recovery, and shared picture-engine install progress landed after v2.6.1). For startup, dictation, or port issues, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
+                  <p>Cloudless checks for updates by itself. It never downloads or installs one without a click. Managed GGUF chat models, vision projectors, picture models, engines, and managed <code>whisper-cli</code> dictation models resume from partial files on disk after drops or stalls and check their <span class="nowrap">SHA-256</span> hash before loading, with prompt cancellation of vision projector downloads, cancel-safe downloads that never delete other models or paused files to make room, waiting-chat model protection during automatic download cleanup, clean MLX Stop recovery, and shared picture-engine install progress. For startup, dictation, or port issues, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
                 </div>
                 <div class="verify-steps">
                   <div class="step">
@@ -871,7 +871,7 @@
           <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
           <li><a href="https://github.com/aryarashid/cloudless/releases">All releases<span class="sr-only"> (on GitHub)</span></a></li>
           <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License<span class="sr-only"> (on GitHub)</span></a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/blob/v2.6.1/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
+          <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.0/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
         </ul>
       </nav>
     </div>
