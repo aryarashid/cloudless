@@ -300,8 +300,8 @@
     <section class="section states" aria-labelledby="states-title">
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="states-title">Starts as a chat. Grows into a workbench.</h2>
-          <p class="lead">Every chat starts plain and steps up only when the work asks for it. It never steps back down.</p>
+          <h2 id="states-title">A chat that takes on tools as the work grows</h2>
+          <p class="lead">Every chat starts plain. It adds tools when the work needs them and keeps them for the rest of that chat.</p>
         </div>
 
         <ul class="ladder">
@@ -359,8 +359,8 @@
     <section class="feature" id="projects" aria-labelledby="projects-title">
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="projects-title">Hand it a folder, not a <span class="nowrap">copy-paste</span></h2>
-          <p class="lead">Link a folder and the chat becomes a project. Cloudless reads the files, changes exact lines, and runs commands where the code lives.</p>
+          <h2 id="projects-title">Link a folder and it works there</h2>
+          <p class="lead">Link a folder and the chat becomes a project. Cloudless reads the files, changes exact lines, and runs commands in that folder.</p>
         </div>
         <figure class="stage">
           <div class="window">
@@ -382,7 +382,7 @@
           <li><b>Steer mid-reply</b>Press <code>Enter</code> while it replies to change course. <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up.</li>
           <li><b>Long commands</b>A command can run for up to 10 minutes. You see how it ended: Finished, Failed, Timed out, or Stopped.</li>
           <li><b>Reloads are fine</b>A running turn stays with the local server when you switch views or reload.</li>
-          <li><b>No folder? It can still look</b>A desktop chat can list folders, find Git repositories, and read <span class="nowrap">non-sensitive</span> text files. It blocks paths like <code>.ssh</code>, <code>.aws</code>, and <code>.env</code>, and asks first once outside content is in the chat.</li>
+          <li><b>Without a linked folder</b>A desktop chat can list folders, find Git repositories, and read <span class="nowrap">non-sensitive</span> text files. It blocks paths like <code>.ssh</code>, <code>.aws</code>, and <code>.env</code>, and asks first once outside content is in the chat.</li>
         </ul>
       </div>
     </section>
@@ -420,14 +420,14 @@
     <section class="section" id="more" aria-labelledby="more-title">
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="more-title">Photos and voice stay on your desk</h2>
+          <h2 id="more-title">Photos and dictation stay on your computer</h2>
           <p class="lead">Drop in a photo or a screenshot and a <span class="nowrap">vision-capable</span> model reads it on your computer. With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone appears in the message box and a local Whisper model types what you say.</p>
         </div>
         <figure class="stage stage--strip">
               <div class="panel">
                 <picture>
-                  <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/composer-dark-736.webp 736w, ./screenshots/composer-dark-1472.webp 1472w" sizes="(min-width: 1440px) 528px, (min-width: 901px) 40vw, 92vw" width="1472" height="276">
-                  <img class="still still--composer" src="./screenshots/composer-light-1472.webp" srcset="./screenshots/composer-light-736.webp 736w, ./screenshots/composer-light-1472.webp 1472w" sizes="(min-width: 1440px) 528px, (min-width: 901px) 40vw, 92vw" width="1472" height="276" loading="lazy" decoding="async" alt="The message box with a typed request to plan three days in Lisbon. Below it sit the attach button, the Auto model picker, Image, a microphone, and Send.">
+                  <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/composer-dark-736.webp 736w, ./screenshots/composer-dark-1472.webp 1472w" sizes="(min-width: 901px) 736px, 92vw" width="1472" height="276">
+                  <img class="still still--composer" src="./screenshots/composer-light-1472.webp" srcset="./screenshots/composer-light-736.webp 736w, ./screenshots/composer-light-1472.webp 1472w" sizes="(min-width: 901px) 736px, 92vw" width="1472" height="276" loading="lazy" decoding="async" alt="The message box with a typed request to plan three days in Lisbon. Below it sit the attach button, the Auto model picker, Image, a microphone, and Send.">
                 </picture>
               </div>
             </figure>
@@ -502,7 +502,7 @@
 
         <div class="split split--notes">
           <div class="split-head">
-            <p class="takeaway">The best set your memory and disk can hold. Never one that won&rsquo;t fit.</p>
+            <p class="takeaway">It picks the best set that fits your memory and disk.</p>
           </div>
           <div class="split-body">
             <ul class="facts">
@@ -658,7 +658,7 @@
           <p class="lead">No account. No telemetry. Every model runs on your computer, and every request Cloudless&rsquo;s own code makes is listed below.</p>
         </div>
         <div class="pair">
-          <p>Models download straight from pinned Hugging Face commits, and every new GGUF and image weight is checked against its <span class="nowrap">SHA-256</span> digest before it loads. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind, so delete it too for a clean slate. On Android, cloud backup is off and uninstalling the app removes its chats and models.</p>
+          <p>Models download straight from pinned Hugging Face commits, and every new GGUF and image weight is checked against its <span class="nowrap">SHA-256</span> digest before it loads. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind. Delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</p>
           <p>Web search starts on. When a question needs current facts, Cloudless sends the query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in Settings &gt; This computer &gt; Advanced to stop web searches and page loads during chat.</p>
         </div>
 

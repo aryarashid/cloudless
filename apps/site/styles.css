@@ -1161,6 +1161,12 @@ html:not(.js) .masthead .btn--quiet {
   padding: 32px;
 }
 
+/* The message box keeps its real size: 736 px, the 2x picture at 1x. */
+.stage--strip .panel {
+  max-width: 736px;
+  margin-inline: auto;
+}
+
 /* The file-change card. At 1440 and wider it is 542 px, its real size. */
 .stage--cards {
   display: grid;
@@ -1315,9 +1321,16 @@ html:not(.js) .masthead .btn--quiet {
 /* Captions under a picture: short notes side by side, each opened by a hairline. Never cards. */
 .notes {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-  gap: 0 var(--col-gap);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(20px, 2.5vw, 32px) var(--col-gap);
   margin-top: clamp(28px, 3vw, 40px);
+}
+
+@media (max-width: 720px) {
+  .notes {
+    grid-template-columns: 1fr;
+    row-gap: 0;
+  }
 }
 
 .notes li {
@@ -2745,13 +2758,9 @@ html:not(.js) .masthead .btn--quiet {
     line-height: 1.1;
   }
 
-  /* The cards come first, as every other stage does on a narrow page. */
+  /* Heading and words first, then the picture, as in every other chapter. */
   .side {
     row-gap: 32px;
-  }
-
-  .side .stage {
-    order: -1;
   }
 
   .side-copy {
