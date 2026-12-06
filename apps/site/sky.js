@@ -303,6 +303,7 @@ uniform float uInkAmt;
 uniform vec4 uRule;
 uniform float uRuleLen;
 uniform vec4 uQuiet;
+uniform vec2 uCopy;
 uniform float uTop;
 uniform float uTexel;
 uniform float uLetter;
@@ -395,6 +396,8 @@ void main() {
     col = mix(col, col * uTint, clamp(shade * uGround.x, 0.0, 1.0) * fade);
 
     float fres = uGround.z * exp(-depth / (uLetter * 0.3)) * (1.0 - smoothstep(0.6, 1.15, depth / uLetter));
+    // The reflection is held back where the copy begins, so words on it keep their contrast.
+    fres *= mix(1.0, uCopy.y, smoothstep(uCopy.x * 0.45, uCopy.x, depth));
     if (fres > 0.002) {
       vec3 mirror = sky(depth / skyH, px.x);
       vec2 muv = (vec2(px.x, uHorizon + depth) - uMask.xy) / (uMask.zw - uMask.xy);
@@ -469,7 +472,7 @@ void main() {
     const head = (lod ? "#extension GL_EXT_shader_texture_lod : enable\n" : "") + PRECISION
       + (lod ? "\n#define TEXL(s, uv, l) texture2DLodEXT(s, uv, l)\n" : "\n#define TEXL(s, uv, l) texture2D(s, uv)\n");
     progs.light = program(head + "#define SAMPLES 40\n" + LIGHT, ["uTex", "uPx", "uSun", "uMask", "uShape", "uHorizon", "uTexel"]);
-    progs.scene = program(head + SCENE, ["uLight", "uTex", "uRes", "uLightPx", "uScale", "uHorizon", "uSun", "uZen", "uBelt", "uHor", "uGlow", "uHalo", "uDisc0", "uDisc1", "uAmt", "uPaper", "uTint", "uWarm", "uGround", "uMask", "uInk", "uInkAmt", "uDusk", "uRule", "uRuleLen", "uQuiet", "uTop", "uTexel", "uLetter", "uTime"]);
+    progs.scene = program(head + SCENE, ["uLight", "uTex", "uRes", "uLightPx", "uScale", "uHorizon", "uSun", "uZen", "uBelt", "uHor", "uGlow", "uHalo", "uDisc0", "uDisc1", "uAmt", "uPaper", "uTint", "uWarm", "uGround", "uMask", "uInk", "uInkAmt", "uDusk", "uRule", "uRuleLen", "uQuiet", "uCopy", "uTop", "uTexel", "uLetter", "uTime"]);
     if (!progs.light || !progs.scene) return false;
 
     const buffer = gl.createBuffer();
@@ -601,6 +604,9 @@ void main() {
     g.span = Math.max(0, s.pin.offsetHeight - s.el.offsetHeight);
     // The homecoming starts once the horizon is a little way into the screen.
     g.lead = Math.max(viewH * 0.12, viewH * 0.88 - g.horizon);
+    // How far under the rule the copy on the ground begins.
+    const first = s.el.querySelector(".sky-copy > *");
+    g.copy = first ? Math.max(8, first.getBoundingClientRect().top - rect.top - g.horizon) : g.H;
 
     if (!gl || gl.isContextLost() || !ready) return;
 
@@ -791,7 +797,7 @@ void main() {
     const time = reduce.matches || p.stars <= 0.01 ? 0 : now / 1000;
 
     // A frame that would come out the same as the last one is not drawn again.
-    const same = [u.toFixed(4), sunX.toFixed(2), radius.toFixed(2), s.key.toFixed(4), s.rule.toFixed(3), s.seam.toFixed(3), day.toFixed(3), top.toFixed(0), s.inks.b, time, canvas.width, canvas.height, tier].join(" ");
+    const same = [u.toFixed(4), sunX.toFixed(2), radius.toFixed(2), s.key.toFixed(4), s.rule.toFixed(3), s.seam.toFixed(3), day.toFixed(3), top.toFixed(0), s.inks.b, time, g.copy.toFixed(0), canvas.width, canvas.height, tier].join(" ");
     if (!force && s.live && same === s.drawn) return;
     s.drawn = same;
     draws++;
@@ -863,6 +869,8 @@ void main() {
     else gl.uniform4f(uni.uRule, 0.888, 0.888, 0.905, 0.34);
     gl.uniform1f(uni.uRuleLen, s.rule);
     gl.uniform4f(uni.uQuiet, (g.box[0] - 14) * scale, (g.H - g.box[3]) * scale, (g.box[2] + 14) * scale, (g.H - g.box[1] + 14) * scale);
+    // In Twilight the reflections are light on a dark page, and the copy is light too.
+    gl.uniform2f(uni.uCopy, g.copy * scale, 0.3 + 0.7 * day);
     gl.uniform1f(uni.uTop, canvas.height - top * scale);
     gl.uniform1f(uni.uTexel, g.texel * scale);
     gl.uniform1f(uni.uLetter, g.letterH * scale);
