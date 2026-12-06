@@ -229,22 +229,25 @@ export function buildServerArgs(input: ServerArgsInput): string[] {
   if (features.cacheReuse) args.push("--cache-reuse", "256");
   if (features.cacheRam) args.push("--cache-ram", String(PROMPT_CACHE_MIB_BY_TIER[input.tier]));
   // Speculative decoding with no draft model: when the reply starts repeating text
-  // already in the context (a file being rewritten, code quoted back), the server
-  // guesses the next tokens from that text and checks them in one batch, keeping
-  // only the guesses the model would have picked itself. On a GPU the check costs
-  // little, so whole-file rewrites come out several times faster while chat and
-  // new code stay about the same. Batched checks round slightly differently, so a
-  // reply can differ in small ways from one made without it (as with the prompt
-  // cache), at the same quality. A 32-token match finds fewer but surer guesses
-  // than the default 24 and was faster on rewrites. Measure with
+  // already in the context word for word (a changed version of a page the model
+  // wrote, a pasted file quoted back), the server guesses the next tokens from that
+  // text and checks them in one batch, keeping only the guesses the model would have
+  // picked itself. Those replies come out several times faster on Metal and CUDA and
+  // about twice as fast on the CPU, while chat and new code stay about the same. A
+  // file read from a linked folder reaches the model as JSON with numbered lines, so
+  // a rewrite of it has nothing to copy and gains little. Batched checks round
+  // slightly differently, so a reply can differ in small ways from one made without
+  // it (as with the prompt cache), at the same quality. A 32-token match finds fewer
+  // but surer guesses than the default 24 and was faster on rewrites. Measure with
   // scripts/bench-speculation.mjs. Off with a vision projector: the pinned build
   // handles both, but other builds have refused the pair, and a refused load would
-  // stop pictures working. Off when the backend is only guessed (a CPU or Vulkan
-  // build on an NVIDIA machine would pay for every check).
+  // stop pictures working. Off on Vulkan and ROCm, which are not measured, and when
+  // the backend is only guessed (a Vulkan build on an NVIDIA machine would pay for
+  // every check).
+  const cheapCheck = (metalOrCuda && input.gpuOffload) || backend === "cpu";
   if (
     features.ngramModSpeculation &&
-    metalOrCuda &&
-    input.gpuOffload &&
+    cheapCheck &&
     input.backendConfirmed &&
     !input.mmprojPath
   ) {
