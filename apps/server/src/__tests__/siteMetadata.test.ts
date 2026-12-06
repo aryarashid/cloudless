@@ -326,12 +326,14 @@ describe("public site metadata", () => {
       return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
     };
 
+    // The hero copy and the sky note stand on the ground below the horizon, which fades to the page background.
     const twilightBlock = blockFor(':root[data-theme="twilight"]');
-    const twilightSkyNote = twilightBlock.match(/--sky-note:\s*(#[0-9A-Fa-f]{6})/)![1]!;
-    const twilightSkyStops = [...twilightBlock.match(/--sky-still:[^;]+/)![0].matchAll(/#[0-9A-Fa-f]{6}/g)].map((m) => m[0]);
-    for (const stop of twilightSkyStops) {
-      expect(contrast(twilightSkyNote, stop), `Twilight --sky-note vs ${stop}`).toBeGreaterThanOrEqual(4.5);
-    }
+    const twilightInk = twilightBlock.match(/--ink:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    const twilightInk2 = twilightBlock.match(/--ink-2:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    const twilightGroundBg = twilightBlock.match(/--bg:\s*(#[0-9A-Fa-f]{6})/)![1]!;
+    expect(contrast(twilightInk, twilightGroundBg)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(twilightInk2, twilightGroundBg)).toBeGreaterThanOrEqual(4.5);
+    expect(blockFor(".sky-note")).not.toContain("color:");
 
     // Active and inactive mobile dark-theme switch states must both contrast >= 3:1 (WCAG 1.4.11).
     const switchTrack = blockFor(".switch");
@@ -373,7 +375,7 @@ describe("public site metadata", () => {
     expect(forcedColorsStart).toBeGreaterThan(-1);
     const forcedColorsBlock = css.slice(forcedColorsStart);
     expect(forcedColorsBlock).toContain(".sky-canvas");
-    expect(forcedColorsBlock).toContain(".sky-sun-halo");
+    expect(forcedColorsBlock).toContain(".sky-still-sun");
     expect(forcedColorsBlock).toContain("--brass: currentColor");
     expect(forcedColorsBlock).toContain(".btn,");
     expect(forcedColorsBlock).toContain(".switch");
@@ -381,7 +383,7 @@ describe("public site metadata", () => {
     expect(forcedColorsBlock).toContain(".tiers tbody tr.is-lit");
     expect(forcedColorsBlock).toContain(".bar i,");
     expect(forcedColorsBlock).toContain(".bar i:nth-child(n)");
-    expect(forcedColorsBlock).toContain(".js .masthead:not(.is-scrolled)");
+    expect(forcedColorsBlock).toContain(".js .masthead:is(:not(.is-scrolled), .is-over-sky)");
     expect(forcedColorsBlock).toContain("html:not(.js) .masthead");
     expect(forcedColorsBlock).toContain(".rung-dot");
     expect(forcedColorsBlock).toContain(".menu[open] .menu-button");
@@ -667,8 +669,8 @@ describe("public site metadata", () => {
   it("keeps the masthead Download button high-contrast and synced with scroll at short or zoomed viewports", () => {
     const css = readSite("styles.css");
     const js = readSite("app.js");
-    expect(css).toContain(".js .masthead:not(.is-scrolled):not(.is-past-action) .btn--quiet");
-    expect(css).toContain(".js .masthead:not(.is-scrolled):not(.is-past-action) .btn--quiet:hover");
+    expect(css).toContain(".js .masthead:is(:not(.is-scrolled), .is-over-sky):not(.is-past-action) .btn--quiet");
+    expect(css).toContain(".js .masthead:is(:not(.is-scrolled), .is-over-sky):not(.is-past-action) .btn--quiet:hover");
     expect(css).toMatch(/\.masthead-inner\s*\{[^}]*padding-block:\s*6px;/);
     expect(js).toContain('masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 4);');
   });

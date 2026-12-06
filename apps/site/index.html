@@ -85,6 +85,7 @@
   <link rel="manifest" href="./site.webmanifest">
   <link rel="preload" href="./fonts/jost-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./chapters.css">
   <script>
     // Runs before first paint. Sets the saved or system theme, marks the page as scripted, and picks the download
     // button's words for this visitor's system, so the button never changes its label once it is on screen.
@@ -98,7 +99,8 @@
       var metas = document.querySelectorAll('meta[name="theme-color"]');
       for (var i = 0; i < metas.length; i++) metas[i].content = night ? "#111113" : "#FFFFFF";
       // The load moment plays once, unless the visitor asks for less motion: a sunrise in Daylight, dusk settling
-      // in Twilight. CSS runs it on the still sky, so it needs nothing else to load. sky.js joins the same clock.
+      // in Twilight. CSS runs it on the still sky and ends it by itself, so it needs nothing else to load. sky.js
+      // joins the same clock.
       if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("sky-intro");
 
       // One table of targets. A "jump" target has no single file to offer, so its button goes to the downloads
@@ -157,7 +159,8 @@
     })();
   </script>
   <script src="./app.js" defer onerror="document.documentElement.classList.remove('js')"></script>
-  <script src="./sky.js" defer></script>
+  <script src="./sky.js" defer onerror="document.documentElement.classList.add('no-gl', 'sky-off')"></script>
+  <script src="./chapters.js" defer></script>
 </head>
 <body id="top">
   <a class="skip" href="#main">Skip to content</a>
@@ -167,9 +170,10 @@
       <circle cx="16" cy="11.5" r="5" fill="var(--brass)" stroke="none"/>
       <line x1="5" y1="23" x2="27" y2="23" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/>
     </symbol>
-    <!-- The word-mark: Jost Medium outlines, with the o drawn as the sun. -->
+    <!-- The word-mark: Jost Medium outlines, with the o drawn as the sun. The top bar draws the letters alone and
+         keeps its own o, which is a ring while a sky's sun is in view. -->
     <symbol id="i-wordmark" viewBox="38 -780 4203 794">
-      <path fill="currentColor" d="M166 -350Q166 -425 199 -480Q232 -536 287 -566Q341 -597 405 -597Q455 -597 495 -584Q536 -571 568 -549Q600 -526 624 -498V-638Q580 -674 529 -694Q478 -712 401 -712Q324 -712 257 -686Q191 -660 142 -611Q92 -562 65 -496Q38 -430 38 -350Q38 -270 65 -204Q92 -138 142 -89Q191 -40 257 -14Q324 12 401 12Q478 12 529 -7Q580 -26 624 -62V-202Q600 -174 568 -152Q536 -129 495 -116Q455 -103 405 -103Q341 -103 287 -134Q232 -164 199 -220Q166 -276 166 -350ZM760 -780V0H868V-780ZM1681 -180V-460H1570V-168Q1570 -86 1611 -38Q1653 10 1730 10Q1778 10 1812 -10Q1846 -31 1868 -71V0H1977V-460H1868V-180Q1868 -149 1856 -126Q1843 -102 1820 -90Q1797 -77 1766 -77Q1723 -77 1702 -104Q1681 -131 1681 -180ZM2461 -780V0H2570V-780ZM2080 -230Q2080 -155 2111 -101Q2142 -47 2193 -18Q2244 10 2304 10Q2362 10 2406 -19Q2449 -48 2474 -102Q2500 -156 2500 -230Q2500 -305 2474 -358Q2449 -412 2406 -441Q2362 -470 2304 -470Q2244 -470 2193 -442Q2142 -413 2111 -360Q2080 -306 2080 -230ZM2192 -230Q2192 -276 2211 -309Q2230 -342 2262 -359Q2293 -376 2330 -376Q2362 -376 2392 -359Q2422 -342 2442 -310Q2461 -277 2461 -230Q2461 -183 2442 -150Q2422 -118 2392 -101Q2362 -84 2330 -84Q2293 -84 2262 -101Q2230 -118 2211 -151Q2192 -184 2192 -230ZM2704 -780V0H2812V-780ZM3150 10Q3230 10 3287 -21Q3344 -52 3380 -114L3287 -152Q3266 -115 3232 -97Q3200 -79 3155 -79Q3113 -79 3084 -97Q3054 -115 3039 -150Q3024 -184 3024 -234Q3025 -284 3040 -318Q3056 -352 3084 -370Q3113 -388 3154 -388Q3188 -388 3214 -372Q3239 -358 3253 -331Q3268 -304 3268 -267Q3268 -260 3264 -250Q3261 -240 3258 -234L3291 -280H2980V-205H3384Q3384 -209 3384 -218Q3385 -227 3385 -235Q3385 -309 3358 -361Q3330 -414 3279 -442Q3228 -470 3155 -470Q3082 -470 3028 -440Q2974 -411 2944 -357Q2915 -303 2915 -230Q2915 -158 2944 -104Q2973 -50 3026 -20Q3080 10 3150 10ZM3510 -152 3447 -88Q3467 -62 3497 -39Q3526 -15 3566 -1Q3605 14 3652 14Q3728 14 3772 -25Q3817 -64 3817 -130Q3817 -172 3798 -198Q3778 -224 3746 -242Q3714 -260 3676 -274Q3648 -286 3626 -296Q3603 -306 3590 -318Q3576 -330 3576 -347Q3576 -366 3591 -376Q3606 -386 3630 -386Q3664 -386 3696 -369Q3728 -352 3750 -325L3810 -389Q3791 -412 3764 -430Q3737 -448 3703 -459Q3670 -470 3632 -470Q3590 -470 3554 -456Q3517 -442 3495 -415Q3474 -387 3474 -345Q3474 -304 3493 -277Q3513 -250 3544 -233Q3574 -216 3605 -205Q3636 -194 3659 -183Q3682 -172 3695 -158Q3708 -144 3708 -124Q3708 -101 3692 -88Q3675 -75 3646 -75Q3623 -75 3600 -84Q3577 -92 3555 -110Q3532 -127 3510 -152ZM3934 -152 3871 -88Q3891 -62 3921 -39Q3950 -15 3990 -1Q4029 14 4076 14Q4152 14 4196 -25Q4241 -64 4241 -130Q4241 -172 4222 -198Q4202 -224 4170 -242Q4138 -260 4100 -274Q4072 -286 4050 -296Q4027 -306 4014 -318Q4000 -330 4000 -347Q4000 -366 4015 -376Q4030 -386 4054 -386Q4088 -386 4120 -369Q4152 -352 4174 -325L4234 -389Q4215 -412 4188 -430Q4161 -448 4127 -459Q4094 -470 4056 -470Q4014 -470 3978 -456Q3941 -442 3919 -415Q3898 -387 3898 -345Q3898 -304 3917 -277Q3937 -250 3968 -233Q3998 -216 4029 -205Q4060 -194 4083 -183Q4106 -172 4119 -158Q4132 -144 4132 -124Q4132 -101 4116 -88Q4099 -75 4070 -75Q4047 -75 4024 -84Q4001 -92 3979 -110Q3956 -127 3934 -152Z"/>
+      <path id="i-letters" fill="currentColor" d="M166 -350Q166 -425 199 -480Q232 -536 287 -566Q341 -597 405 -597Q455 -597 495 -584Q536 -571 568 -549Q600 -526 624 -498V-638Q580 -674 529 -694Q478 -712 401 -712Q324 -712 257 -686Q191 -660 142 -611Q92 -562 65 -496Q38 -430 38 -350Q38 -270 65 -204Q92 -138 142 -89Q191 -40 257 -14Q324 12 401 12Q478 12 529 -7Q580 -26 624 -62V-202Q600 -174 568 -152Q536 -129 495 -116Q455 -103 405 -103Q341 -103 287 -134Q232 -164 199 -220Q166 -276 166 -350ZM760 -780V0H868V-780ZM1681 -180V-460H1570V-168Q1570 -86 1611 -38Q1653 10 1730 10Q1778 10 1812 -10Q1846 -31 1868 -71V0H1977V-460H1868V-180Q1868 -149 1856 -126Q1843 -102 1820 -90Q1797 -77 1766 -77Q1723 -77 1702 -104Q1681 -131 1681 -180ZM2461 -780V0H2570V-780ZM2080 -230Q2080 -155 2111 -101Q2142 -47 2193 -18Q2244 10 2304 10Q2362 10 2406 -19Q2449 -48 2474 -102Q2500 -156 2500 -230Q2500 -305 2474 -358Q2449 -412 2406 -441Q2362 -470 2304 -470Q2244 -470 2193 -442Q2142 -413 2111 -360Q2080 -306 2080 -230ZM2192 -230Q2192 -276 2211 -309Q2230 -342 2262 -359Q2293 -376 2330 -376Q2362 -376 2392 -359Q2422 -342 2442 -310Q2461 -277 2461 -230Q2461 -183 2442 -150Q2422 -118 2392 -101Q2362 -84 2330 -84Q2293 -84 2262 -101Q2230 -118 2211 -151Q2192 -184 2192 -230ZM2704 -780V0H2812V-780ZM3150 10Q3230 10 3287 -21Q3344 -52 3380 -114L3287 -152Q3266 -115 3232 -97Q3200 -79 3155 -79Q3113 -79 3084 -97Q3054 -115 3039 -150Q3024 -184 3024 -234Q3025 -284 3040 -318Q3056 -352 3084 -370Q3113 -388 3154 -388Q3188 -388 3214 -372Q3239 -358 3253 -331Q3268 -304 3268 -267Q3268 -260 3264 -250Q3261 -240 3258 -234L3291 -280H2980V-205H3384Q3384 -209 3384 -218Q3385 -227 3385 -235Q3385 -309 3358 -361Q3330 -414 3279 -442Q3228 -470 3155 -470Q3082 -470 3028 -440Q2974 -411 2944 -357Q2915 -303 2915 -230Q2915 -158 2944 -104Q2973 -50 3026 -20Q3080 10 3150 10ZM3510 -152 3447 -88Q3467 -62 3497 -39Q3526 -15 3566 -1Q3605 14 3652 14Q3728 14 3772 -25Q3817 -64 3817 -130Q3817 -172 3798 -198Q3778 -224 3746 -242Q3714 -260 3676 -274Q3648 -286 3626 -296Q3603 -306 3590 -318Q3576 -330 3576 -347Q3576 -366 3591 -376Q3606 -386 3630 -386Q3664 -386 3696 -369Q3728 -352 3750 -325L3810 -389Q3791 -412 3764 -430Q3737 -448 3703 -459Q3670 -470 3632 -470Q3590 -470 3554 -456Q3517 -442 3495 -415Q3474 -387 3474 -345Q3474 -304 3493 -277Q3513 -250 3544 -233Q3574 -216 3605 -205Q3636 -194 3659 -183Q3682 -172 3695 -158Q3708 -144 3708 -124Q3708 -101 3692 -88Q3675 -75 3646 -75Q3623 -75 3600 -84Q3577 -92 3555 -110Q3532 -127 3510 -152ZM3934 -152 3871 -88Q3891 -62 3921 -39Q3950 -15 3990 -1Q4029 14 4076 14Q4152 14 4196 -25Q4241 -64 4241 -130Q4241 -172 4222 -198Q4202 -224 4170 -242Q4138 -260 4100 -274Q4072 -286 4050 -296Q4027 -306 4014 -318Q4000 -330 4000 -347Q4000 -366 4015 -376Q4030 -386 4054 -386Q4088 -386 4120 -369Q4152 -352 4174 -325L4234 -389Q4215 -412 4188 -430Q4161 -448 4127 -459Q4094 -470 4056 -470Q4014 -470 3978 -456Q3941 -442 3919 -415Q3898 -387 3898 -345Q3898 -304 3917 -277Q3937 -250 3968 -233Q3998 -216 4029 -205Q4060 -194 4083 -183Q4106 -172 4119 -158Q4132 -144 4132 -124Q4132 -101 4116 -88Q4099 -75 4070 -75Q4047 -75 4024 -84Q4001 -92 3979 -110Q3956 -127 3934 -152Z"/>
       <circle cx="1218.8" cy="-230.1" r="240.1" style="fill: var(--brass)"/>
     </symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19.5h14"/></symbol>
@@ -187,7 +191,13 @@
   <header class="masthead">
     <div class="wrap masthead-inner">
       <a class="brand" href="#top" aria-label="Cloudless">
-        <svg class="wordmark" aria-hidden="true" focusable="false" width="101" height="19"><use href="#i-wordmark"/></svg>
+        <!-- One sun on the screen. While a sky's sun is in view this o is an empty ring. When there is none, the
+             sun comes up into it (sky.js sets is-docked on the top bar). -->
+        <svg class="wordmark" aria-hidden="true" focusable="false" width="101" height="19" viewBox="38 -780 4203 794">
+          <use href="#i-letters"/>
+          <circle class="o-ring" cx="1218.8" cy="-230.1" r="212"/>
+          <circle class="o-sun" cx="1218.8" cy="-230.1" r="240.1"/>
+        </svg>
       </a>
       <nav class="nav" aria-label="Main">
         <a href="#interface">App</a>
@@ -220,55 +230,47 @@
         </details>
       </div>
     </div>
-    <!-- The top bar's rule is a horizon, and this small sun walks along it as the page is read. -->
+    <!-- The top bar's rule is a horizon. It draws itself across in brass as the page is read, so its length is
+         how far through the day you are. The sun itself is in the word-mark's o. -->
     <span class="progress" aria-hidden="true"><span class="progress-sun"></span></span>
   </header>
 
   <main id="main" tabindex="-1">
     <section class="hero" aria-labelledby="hero-title">
-      <!-- The sky stays put while the page below the horizon scrolls up over it. Without scripts or WebGL it is
-           the still: a CSS gradient and this SVG sun. sky.js draws the live sky on the canvas over it. -->
-      <div class="sky" data-sky>
-        <div class="sky-still" aria-hidden="true">
-          <svg class="sky-sun" viewBox="-4 -4 8 8" focusable="false">
-            <defs>
-              <radialGradient id="sky-sun-halo">
-                <stop offset="0.2" stop-color="#F8E3BD" stop-opacity="0.5"/>
-                <stop offset="0.34" stop-color="#F8E3BD" stop-opacity="0.16"/>
-                <stop offset="0.6" stop-color="#F8E3BD" stop-opacity="0"/>
-              </radialGradient>
-            </defs>
-            <circle class="sky-sun-halo" r="4" fill="url(#sky-sun-halo)"/>
-            <circle r="1" fill="#E2A444"/>
-          </svg>
-        </div>
-        <canvas class="sky-canvas" aria-hidden="true"></canvas>
-        <button class="sun" type="button" role="switch" aria-checked="false" aria-label="Dark theme" aria-describedby="sky-hint" hidden></button>
-        <!-- A small label tied to the sun. It shows on hover and keyboard focus until the theme first changes. -->
-        <p class="sky-hint" id="sky-hint" hidden></p>
-      </div>
-
-      <div class="hero-head">
-        <div class="wrap">
-          <h1 id="hero-title">AI without the data centers</h1>
-          <p class="sky-note">Your computer drew this sky. It writes the answers too.</p>
-        </div>
-      </div>
-
-      <div class="ground">
-        <div class="wrap hero-copy">
-          <p class="hero-sub">A free, <span class="nowrap">open-source</span> app for Mac, Windows, and Linux. It picks <span class="nowrap">open-weight</span> models that fit your machine and runs them there. No account. No telemetry.</p>
-          <div class="actions">
-            <a class="btn btn--primary" id="download" data-download="hero" href="https://github.com/aryarashid/cloudless/releases/latest">
-              <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-              <span class="label">Get the latest release</span>
-            </a>
-            <a class="quiet" data-download-alt href="#releases"><span>All downloads</span> <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      <!-- First light. The headline stands on the horizon and the sun sits behind it. sky.js draws the sky, the
+           shafts of light past the letters and their shadows on the ground with WebGL, and holds this screen
+           still while the sun climbs. Without scripts or WebGL it is the still: a CSS sky, sun and rule. -->
+      <div class="sky-pin">
+        <div class="sky sky--hero" data-sky="hero">
+          <div class="sky-air">
+            <div class="sky-still" aria-hidden="true"><span class="sky-still-sun"></span></div>
+            <h1 class="sky-title" id="hero-title"><span class="ln ln-a">AI without</span> <span class="ln ln-b"><span class="ln-b1">the data</span> <span class="ln-b2">centers</span></span></h1>
           </div>
-          <p class="hero-note" id="download-note">From GitHub Releases. Free and MIT-licensed.</p>
-          <script>window.cloudlessDownload.decorate();</script>
+          <div class="sky-ground">
+            <div class="sky-copy hero-copy">
+              <p class="sky-lead">A free, <span class="nowrap">open-source</span> app for Mac, Windows, and Linux. It picks <span class="nowrap">open-weight</span> models that fit your machine and runs them there. No account. No telemetry.</p>
+              <div class="actions">
+                <a class="btn btn--primary" id="download" data-download="hero" href="https://github.com/aryarashid/cloudless/releases/latest">
+                  <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
+                  <span class="label">Get the latest release</span>
+                </a>
+                <a class="quiet" data-download-alt href="#releases"><span>All downloads</span> <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+              </div>
+              <p class="hero-note" id="download-note">From GitHub Releases. Free and MIT-licensed.</p>
+              <script>window.cloudlessDownload.decorate();</script>
+            </div>
+            <p class="sky-note">Your computer drew this sky. It writes the answers too.</p>
+          </div>
+          <canvas class="sky-canvas" aria-hidden="true"></canvas>
+          <button class="sun" type="button" role="switch" aria-checked="false" aria-label="Dark theme" aria-describedby="sky-hint" hidden></button>
+          <!-- A small label tied to the sun. It shows on hover and keyboard focus until the theme first changes. -->
+          <p class="sky-hint" id="sky-hint" hidden></p>
+          <span class="sun-probe" aria-hidden="true"></span>
         </div>
+      </div>
 
+      <!-- The page under the horizon. The app window rises over it once the sun has climbed. -->
+      <div class="ground">
         <div class="wrap">
           <figure class="stage stage--sky" id="interface">
             <div class="window">
@@ -298,9 +300,11 @@
     </section>
 
     <section class="section states" aria-labelledby="states-title">
+      <div class="horizon horizon--states">
+        <div class="wrap"><h2 id="states-title">A chat that takes on tools as the work grows</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="states-title">A chat that takes on tools as the work grows</h2>
           <p class="lead">Every chat starts plain. It adds tools when the work needs them and keeps them for the rest of that chat.</p>
         </div>
 
@@ -309,18 +313,21 @@
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Chat</h3>
             <p class="rung-text">Up to eight tools, from web search and saved workflows to making a picture.</p>
+            <p class="rung-num" aria-hidden="true"><span class="count" data-count="10">10</span><span class="rung-unit">steps</span></p>
             <p class="limit">Up to 10 steps per turn</p>
           </li>
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Page or app</h3>
             <p class="rung-text">Adds a live preview beside the chat, a page checker, and a plan.</p>
+            <p class="rung-num" aria-hidden="true"><span class="count" data-count="16">16</span><span class="rung-unit">steps</span></p>
             <p class="limit">Up to 16 steps per turn</p>
           </li>
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Project</h3>
             <p class="rung-text">Links a folder and adds seven tools, from searching files to running commands.</p>
+            <p class="rung-num" aria-hidden="true"><span class="count" data-count="30">30</span><span class="rung-unit">steps</span></p>
             <p class="limit">Up to 30 steps per turn</p>
           </li>
         </ul>
@@ -329,9 +336,11 @@
     </section>
 
     <section class="feature" id="pages" aria-labelledby="pages-title">
+      <div class="horizon horizon--pages">
+        <div class="wrap"><h2 id="pages-title">A live preview that can&rsquo;t phone home</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="pages-title">A live preview that can&rsquo;t phone home</h2>
           <p class="lead">Ask for a tip calculator or a <span class="nowrap">one-page</span> tool. Cloudless writes it and runs it right beside the chat.</p>
         </div>
         <figure class="stage">
@@ -357,9 +366,11 @@
     </section>
 
     <section class="feature" id="projects" aria-labelledby="projects-title">
+      <div class="horizon horizon--projects">
+        <div class="wrap"><h2 id="projects-title">Link a folder and it works there</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="projects-title">Link a folder and it works there</h2>
           <p class="lead">Link a folder and the chat becomes a project. Cloudless reads the files, changes exact lines, and runs commands in that folder.</p>
         </div>
         <figure class="stage">
@@ -388,9 +399,11 @@
     </section>
 
     <section class="feature feature--side" id="approvals" aria-labelledby="approvals-title">
+      <div class="horizon horizon--approvals">
+        <div class="wrap"><h2 id="approvals-title">Nothing changes until you say so</h2></div>
+      </div>
       <div class="wrap side">
         <div class="side-copy">
-          <h2 id="approvals-title">Nothing changes until you say so</h2>
           <p class="lead">Before Cloudless edits a file or runs anything past a simple <span class="nowrap">read-only</span> command, a card shows the exact lines or command and waits. Cards never time out.</p>
           <ul class="facts">
             <li>On Mac and Linux, nine <span class="nowrap">read-only</span> commands such as <code>ls</code>, <code>cat</code>, and <code>grep</code> run without asking while they stay inside the linked folder. On Windows, every command asks until you choose Always allow in this folder. In an unlinked chat, commands always ask.</li>
@@ -418,9 +431,11 @@
     </section>
 
     <section class="section" id="more" aria-labelledby="more-title">
+      <div class="horizon horizon--more">
+        <div class="wrap"><h2 id="more-title">Photos and dictation stay on your computer</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="more-title">Photos and dictation stay on your computer</h2>
           <p class="lead">Drop in a photo or a screenshot and a <span class="nowrap">vision-capable</span> model reads it on your computer. With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone appears in the message box and a local Whisper model types what you say.</p>
         </div>
         <figure class="stage stage--strip">
@@ -435,15 +450,21 @@
     </section>
 
     <section class="section" id="models" aria-labelledby="models-title">
+      <div class="horizon horizon--models">
+        <div class="wrap"><h2 id="models-title">You don&rsquo;t need to know what a GGUF is</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="models-title">You don&rsquo;t need to know what a GGUF is</h2>
           <p class="lead">Cloudless looks at your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.4 catalog, and picks up to three: Fast, Balanced, and Smart. First launch sets up the engine and warms up one model before the chat opens. The others download in the background.</p>
         </div>
 
         <!-- A horizon with one stop per row of the table below. Choosing a stop raises the sun over it and lights
              that row. Shown only with scripts on, since app.js does the lighting. The stops sit at their share of
              48 GB on wide screens and evenly on narrow ones. -->
+        <!-- Every model in the catalog below, as a dot at the memory it needs. chapters.js draws it from that table
+             and lights what fits the memory chosen on the picker. Without scripts it is not shown. -->
+        <div class="field" data-field aria-hidden="true" hidden></div>
+
         <fieldset class="pick" data-pick aria-controls="tiers-table">
           <legend class="sr-only">Highlight recommended models by memory</legend>
           <div class="pick-track">
@@ -630,6 +651,9 @@
     </section>
 
     <section class="feature feature--side" id="memory" aria-labelledby="memory-title">
+      <div class="horizon horizon--memory">
+        <div class="wrap"><h2 id="memory-title">It remembers in plain sight</h2></div>
+      </div>
       <div class="wrap side side--flip">
         <figure class="stage stage--chat">
           <div class="panel">
@@ -640,7 +664,6 @@
           </div>
         </figure>
         <div class="side-copy">
-          <h2 id="memory-title">It remembers in plain sight</h2>
           <p class="lead">Cloudless keeps two short lists: how you like things done, and notes about your work. Each time it saves something, the chat says so, with Undo right there.</p>
           <ul class="facts">
             <li>Read and edit both lists in <span class="nowrap">Settings &gt; Memory</span>, or turn off Remember between chats.</li>
@@ -652,9 +675,11 @@
     </section>
 
     <section class="section" id="privacy" aria-labelledby="privacy-title">
+      <div class="horizon horizon--privacy">
+        <div class="wrap"><h2 id="privacy-title">Every network call, in one table</h2></div>
+      </div>
       <div class="wrap">
         <div class="chapter-head">
-          <h2 id="privacy-title">Every network call, in one table</h2>
           <p class="lead">No account. No telemetry. Every model runs on your computer, and every request Cloudless&rsquo;s own code makes is listed below.</p>
         </div>
         <div class="pair">
@@ -718,6 +743,19 @@
         <div class="split split--notes">
           <div class="split-head">
             <p class="takeaway">Once your models are downloaded, turn off Wi-Fi and keep working.</p>
+            <!-- A picture of the idea, not a test of the reader's network. chapters.js shows it and runs it. -->
+            <div class="offline" data-offline hidden>
+              <button class="wifi" type="button" role="switch" aria-checked="true" aria-describedby="offline-note">
+                <span class="wifi-track" aria-hidden="true"><span class="wifi-thumb"></span></span>
+                <span class="wifi-label">Wi-Fi</span>
+                <span class="wifi-state" aria-hidden="true">On</span>
+              </button>
+              <figure class="reply">
+                <figcaption class="reply-head"><span class="reply-dot" aria-hidden="true"></span><span class="reply-status">Writing on this computer</span></figcaption>
+                <p class="reply-text" aria-hidden="true"></p>
+              </figure>
+              <p class="offline-note" id="offline-note">A sample reply. The rows above are struck out while Wi-Fi is off.</p>
+            </div>
           </div>
           <div class="split-body">
             <ul class="facts">
@@ -729,24 +767,38 @@
       </div>
     </section>
 
-    <section class="band" id="releases" aria-labelledby="releases-title">
-      <div class="wrap">
-        <div class="band-inner">
-          <!-- The same sky as the top of the page, as a still, so the page ends where it began. -->
-          <div class="band-sky" aria-hidden="true"><span class="band-sun"></span></div>
-          <div class="band-ground">
-            <h2 id="releases-title">Download Cloudless</h2>
-            <p>Pick your platform below. On GitHub, the installer is under Assets. Desktop setup needs the internet once, to download a model (and the engine on Intel Macs, Windows, and Linux).</p>
-            <noscript><p class="noscript-note">JavaScript is off, so download links open GitHub Releases directly and the page follows your system theme.</p></noscript>
-            <div class="actions">
-              <a class="btn btn--primary" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
-                <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-                <span class="label">Get the latest release</span>
-              </a>
-              <a class="quiet" href="https://github.com/aryarashid/cloudless">Source on GitHub <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
-            </div>
-            <script>window.cloudlessDownload.decorate();</script>
+    <section class="band" aria-labelledby="releases-title">
+      <!-- The sun comes home. The same sky as the first screen, drawn by the same code. The sun comes back along
+           the horizon and lands in the o of the word-mark. In Twilight it waits under the o to be raised. The
+           word-mark is real text: its o is left out of the light's mask and drawn as a ring. -->
+      <div class="sky-pin">
+        <div class="sky sky--home" data-sky="home">
+          <div class="sky-air">
+            <div class="sky-still" aria-hidden="true"></div>
+            <h2 class="sky-title" id="releases-title" aria-label="Download Cloudless"><span class="ln ln-a">Download</span> <span class="ln ln-b" translate="no">Cl<span class="mark-o" data-sky-skip>o</span>udless</span></h2>
           </div>
+          <div class="sky-ground">
+            <div class="sky-copy band-copy">
+              <p class="sky-lead">Pick your platform below. On GitHub, the installer is under Assets. Desktop setup needs the internet once, to download a model (and the engine on Intel Macs, Windows, and Linux).</p>
+              <noscript><p class="noscript-note">JavaScript is off, so download links open GitHub Releases directly and the page follows your system theme.</p></noscript>
+              <div class="actions">
+                <a class="btn btn--primary" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
+                  <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
+                  <span class="label">Get the latest release</span>
+                </a>
+                <a class="quiet" href="https://github.com/aryarashid/cloudless">Source on GitHub <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+              </div>
+              <script>window.cloudlessDownload.decorate();</script>
+            </div>
+          </div>
+          <button class="sun" type="button" role="switch" aria-checked="false" aria-label="Dark theme" aria-describedby="home-hint" hidden></button>
+          <p class="sky-hint" id="home-hint" hidden></p>
+          <span class="sun-probe" aria-hidden="true"></span>
+        </div>
+      </div>
+      <!-- Every file. Links to #releases land here, with the foot of the sky still in view above. -->
+      <div class="wrap">
+        <div class="band-inner" id="releases">
           <div class="band-table">
             <table class="downloads">
               <caption class="sr-only">Downloads by platform, with what each one needs and how it is signed</caption>
