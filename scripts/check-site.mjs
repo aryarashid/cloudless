@@ -438,34 +438,29 @@ if (!readme.includes("Learn from finished tasks when idle") || !indexText.includ
 if (!readme.includes("Alt+Enter") || !indexText.includes("Alt+Enter")) {
   problems.push("README.md / index.html: missing post-v2.6.1 mid-turn steer / Alt+Enter follow-up queue documentation");
 }
-if (!/stale pending approval or clarification/i.test(readme) || !/stale pending approval or clarification/i.test(indexText)) {
-  problems.push("README.md / index.html: missing post-v2.6.1 steer approval/clarification cancellation documentation (PR #79)");
+// The release-note detail below belongs in the README. The website keeps to what a visitor needs.
+if (!/stale pending approval or clarification/i.test(readme)) {
+  problems.push("README.md: missing post-v2.6.1 steer approval/clarification cancellation documentation (PR #79)");
 }
-if (!/Held[\s\S]*?startup/i.test(readme) || !/start Held on restart/i.test(indexText)) {
-  problems.push("README.md / index.html: missing post-v2.6.1 startup queue holding documentation (PR #79)");
+if (!/Held[\s\S]*?startup/i.test(readme)) {
+  problems.push("README.md: missing post-v2.6.1 startup queue holding documentation (PR #79)");
 }
-if (!/320px/i.test(readme) || !/320px/i.test(indexText) || !/keyboard focus in place/i.test(readme) || !/keyboard focus in place/i.test(indexText)) {
-  problems.push("README.md / index.html: missing post-v2.6.1 queue/memory focus restoration and 320px composer reflow documentation (PR #78)");
+if (!/320px/i.test(readme) || !/keyboard focus in place/i.test(readme)) {
+  problems.push("README.md: missing post-v2.6.1 queue/memory focus restoration and 320px composer reflow documentation (PR #78)");
 }
 if (
   !/without deleting other models/i.test(readme) ||
   !/holds onto its model during automatic download cleanup/i.test(readme) ||
-  !/keeping a stopped reply in \*\*Stopping\*\*/i.test(readme) ||
-  !/never delete other models/i.test(indexText) ||
-  !/waiting-chat model protection/i.test(indexText) ||
-  !/keeps showing Stopping after reattach/i.test(indexText)
+  !/keeping a stopped reply in \*\*Stopping\*\*/i.test(readme)
 ) {
-  problems.push("README.md / index.html: missing post-v2.6.1 cancel-safe download cleanup, waiting-chat model hold, and Stop reattach documentation (PR #81)");
+  problems.push("README.md: missing post-v2.6.1 cancel-safe download cleanup, waiting-chat model hold, and Stop reattach documentation (PR #81)");
 }
 if (
   !/Workbench\*\* folder tree/i.test(readme) ||
   !/Back to files/i.test(readme) ||
-  !/Storage usage meters/i.test(readme) ||
-  !/Workbench folder tree/i.test(indexText) ||
-  !/Back to files/i.test(indexText) ||
-  !/storage meters/i.test(indexText)
+  !/Storage usage meters/i.test(readme)
 ) {
-  problems.push("README.md / index.html: missing post-v2.6.1 Workbench folder tree navigation, 320px/200% reflow, and forced-colors meters documentation (PR #82)");
+  problems.push("README.md: missing post-v2.6.1 Workbench folder tree navigation, 320px/200% reflow, and forced-colors meters documentation (PR #82)");
 }
 
 // The oldest macOS, Android, and iOS versions the builds accept must match what the README and the site tell people.

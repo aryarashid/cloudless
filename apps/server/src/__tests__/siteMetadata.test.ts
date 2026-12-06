@@ -426,7 +426,7 @@ describe("public site metadata", () => {
     expect(skyJs).toContain('const night = (state.heading || root.dataset.theme) === "twilight";');
   });
 
-  it("documents post-v2.6.1 PR #78 and PR #79 focus restoration, 320px reflow, steer recovery, startup queue holding, and detached reconnect", () => {
+  it("keeps the README documenting post-v2.6.1 PR #78 and PR #79 focus restoration, 320px reflow, steer recovery, startup queue holding, and detached reconnect", () => {
     const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
     const roadmap = readFileSync(path.join(repoRoot, "docs/ROADMAP.md"), "utf8");
     const database = readFileSync(path.join(repoRoot, "apps/server/src/storage/database.ts"), "utf8");
@@ -439,11 +439,6 @@ describe("public site metadata", () => {
     expect(readme).toMatch(/clearing stale disconnect errors and avoiding duplicate partial replies/i);
     expect(readme).toMatch(/keeps keyboard focus in place/i);
     expect(readme).toMatch(/reflow cleanly down to 320px width/i);
-    expect(html).toMatch(/cancelling stale pending approval or clarification prompts/i);
-    expect(html).toMatch(/pre-crash queued follow-ups start Held on restart/i);
-    expect(html).toMatch(/clears stale disconnect errors and avoids duplicate partial replies/i);
-    expect(html).toMatch(/keeps keyboard focus in place/i);
-    expect(html).toMatch(/reflow down to 320px width/i);
     expect(roadmap).toContain("PRs #76, #78, #79, #81, and #82");
   });
 
@@ -564,7 +559,7 @@ describe("public site metadata", () => {
     expect(skyShows).toEqual(["twilight", "twilight"]);
   });
 
-  it("documents post-v2.6.1 PR #81 and PR #82 download holds, stop reattach, Workbench tree/reflow, and forced-colors meters", () => {
+  it("keeps the README documenting post-v2.6.1 PR #81 and PR #82 download holds, stop reattach, Workbench tree/reflow, and forced-colors meters", () => {
     const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
     const roadmap = readFileSync(path.join(repoRoot, "docs/ROADMAP.md"), "utf8");
     const modelManager = readFileSync(path.join(repoRoot, "apps/server/src/models/manager.ts"), "utf8");
@@ -586,12 +581,6 @@ describe("public site metadata", () => {
     expect(readme).toMatch(/\*\*Workbench\*\* folder tree support Arrow, Home, and End keyboard navigation/i);
     expect(readme).toMatch(/Back to files/i);
     expect(readme).toMatch(/Storage usage meters/i);
-    expect(html).toMatch(/cancel-safe downloads that never delete other models/i);
-    expect(html).toMatch(/waiting-chat model protection during automatic download cleanup/i);
-    expect(html).toMatch(/pressing Stop keeps showing Stopping after reattach until the server finishes/i);
-    expect(html).toMatch(/Workbench folder tree support arrow-key navigation with focus restoration/i);
-    expect(html).toMatch(/empty chats and Connect Folder open scrolled to the top/i);
-    expect(html).toMatch(/progress bars and rings, storage meters, active chats, menu rows/i);
     expect(roadmap).toContain("PRs #76, #78, #79, #81, and #82");
   });
 
