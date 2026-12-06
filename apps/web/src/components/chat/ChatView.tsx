@@ -36,7 +36,7 @@ import {
 } from "~/lib/chatStore";
 import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { answerPendingLink, ConfirmLinksContext, confirmWindowLinks } from "~/lib/externalLinks";
-import { findModel, isAutoModel, modelLabel } from "~/lib/models";
+import { activeDownload, downloadFraction, findModel, isAutoModel, modelLabel, percentLabel } from "~/lib/models";
 import { stepTotal } from "~/lib/runActivity";
 import { showToast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
@@ -95,16 +95,19 @@ export function EmptyState({
   imageAvailable,
   imageReady,
   installedCount,
+  downloadingModel,
+  onOpenModels,
 }: {
   onPick: (prompt: string, options?: SendOptions) => void;
   disabled: boolean;
   imageAvailable: boolean;
   imageReady: boolean;
   installedCount: number;
+  downloadingModel?: ModelState;
+  onOpenModels?: () => void;
 }) {
   void imageAvailable;
-  // Kept for callers; the greeting no longer counts models.
-  void installedCount;
+  const needsModel = disabled && installedCount === 0;
   return (
     <div className="relative mx-auto flex w-full max-w-[38rem] flex-1 flex-col justify-center-safe px-6 py-10 narrow:px-4 narrow:py-6">
       <div className="relative isolate flex w-full flex-col">
@@ -114,6 +117,39 @@ export function EmptyState({
           New conversation
         </h1>
         <p className="mt-1.5 text-[0.8125rem] text-muted-foreground leading-5">Everything stays on this computer.</p>
+
+        {needsModel && (
+          <div
+            className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-3.5 py-3 shadow-surface"
+            role="status"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              {downloadingModel && <Spinner className="mt-0.5 shrink-0" size="sm" tone="muted" />}
+              <div className="min-w-0">
+                <p className="font-medium text-foreground text-sm leading-snug">
+                  {downloadingModel
+                    ? `Downloading ${modelLabel(downloadingModel)} (${percentLabel(downloadFraction(downloadingModel))})`
+                    : "Download a model to start chatting"}
+                </p>
+                <p className="mt-0.5 text-pretty text-muted-foreground text-xs leading-relaxed">
+                  {downloadingModel
+                    ? "You can start chatting as soon as it finishes."
+                    : "No model is on this computer right now. Pick one in Settings to enable replies."}
+                </p>
+              </div>
+            </div>
+            {onOpenModels && (
+              <Button
+                className="shrink-0"
+                onClick={onOpenModels}
+                size="sm"
+                variant={downloadingModel ? "outline" : "default"}
+              >
+                {downloadingModel ? "Manage models" : "Choose a model"}
+              </Button>
+            )}
+          </div>
+        )}
 
         <ul
           aria-label="Example prompts"
@@ -385,6 +421,8 @@ export interface ChatViewProps {
   onRetryLoad: () => void;
   /** Shows the folder's changes in the side panel, from the receipt under a reply. */
   onOpenChanges?: () => void;
+  /** Opens Settings on the Models tab when no model is installed yet. */
+  onOpenModels?: () => void;
 }
 
 export function ChatView({
@@ -405,6 +443,7 @@ export function ChatView({
   onStop,
   onRetryLoad,
   onOpenChanges,
+  onOpenModels,
 }: ChatViewProps) {
   const { messages, stream } = session;
   const composer = useRef<ComposerHandle>(null);
@@ -554,6 +593,7 @@ export function ChatView({
   }, [conversationId, messages, keyAliases]);
   const keyOf = (message: ChatMessage): string => keyAliases.get(message.id) ?? message.id;
   const installedCount = models.filter((model) => model.status === "installed").length;
+  const downloadingModel = installedCount === 0 ? activeDownload(models) : undefined;
   const now = Date.now();
   // Under Auto the model is not known until the app has picked one, so none is named before then.
   const streamModel = findModel(models, stream?.modelId) ?? (isAutoModel(stream?.modelId) ? undefined : selectedModel);
@@ -579,9 +619,11 @@ export function ChatView({
           {empty ? (
             <EmptyState
               disabled={!selectedModel}
+              downloadingModel={downloadingModel}
               imageAvailable={imageAvailable}
               imageReady={imageReady}
               installedCount={installedCount}
+              onOpenModels={onOpenModels}
               onPick={(prompt, options) => void onSend(prompt, [], options)}
             />
           ) : (

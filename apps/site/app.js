@@ -193,7 +193,8 @@ function setupDownload() {
     "mac-x64": { pattern: /-mac-x64\.dmg$/i, cta: "Download .dmg" },
     win: { pattern: /\.exe$/i, cta: "Download .exe" },
     linux: { pattern: /\.AppImage$/i, cta: "Download .AppImage" },
-    android: { pattern: /-android-arm64\.apk$/i, cta: "Download .apk" }
+    android: { pattern: /-android-arm64\.apk$/i, cta: "Download .apk" },
+    checksums: { pattern: /^SHA256SUMS\.txt$/i, cta: "SHA256SUMS.txt" }
   };
 
   function setHref(href, downloadLabel) {
@@ -292,6 +293,13 @@ function setupDownload() {
         } else if (releaseUrl) {
           anchor.href = releaseUrl;
           if (label) label.textContent = "View release on GitHub";
+        }
+      }
+      const checksums = findAsset(assets, "checksums");
+      const checksumsUrl = safeDownloadUrl(checksums?.browser_download_url) || releaseUrl;
+      if (checksumsUrl) {
+        for (const anchor of document.querySelectorAll("a[data-checksums]")) {
+          anchor.href = checksumsUrl;
         }
       }
     } catch {
