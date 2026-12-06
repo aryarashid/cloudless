@@ -65,13 +65,18 @@ describe("draftless speculative decoding", () => {
     expect(args).not.toContain("--spec-ngram-mod-n-match");
   });
 
-  it("turns ngram-mod on for Metal and CUDA", () => {
+  it("turns ngram-mod on for Metal, CUDA and a confirmed CPU build", () => {
     expect(specTypeOf(buildServerArgs(input({ backend: "metal" })))).toBe("ngram-mod");
     expect(specTypeOf(buildServerArgs(input({ backend: "cuda" })))).toBe("ngram-mod");
+    // A downloaded CPU build: Intel Macs and PCs without a usable GPU.
+    expect(specTypeOf(buildServerArgs(input({ backend: "cpu", gpuOffload: false })))).toBe("ngram-mod");
+    // A CUDA machine whose CUDA download failed and fell back to the CPU build.
+    expect(specTypeOf(buildServerArgs(input({ backend: "cpu", gpuOffload: true })))).toBe("ngram-mod");
   });
 
-  it("keeps it off where checking guesses is not cheap or the build lacks it", () => {
-    expect(specTypeOf(buildServerArgs(input({ backend: "cpu", gpuOffload: false })))).toBeNull();
+  it("keeps it off where checking guesses is not measured or the build lacks it", () => {
+    // A PATH build on a machine without a GPU may still be a Vulkan build.
+    expect(specTypeOf(buildServerArgs(input({ backend: "cpu", gpuOffload: false, backendConfirmed: false })))).toBeNull();
     expect(specTypeOf(buildServerArgs(input({ backend: "vulkan" })))).toBeNull();
     expect(specTypeOf(buildServerArgs(input({ backend: "rocm" })))).toBeNull();
     expect(specTypeOf(buildServerArgs(input({ gpuOffload: false })))).toBeNull();
