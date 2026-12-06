@@ -4,7 +4,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { forgetConversation, loadConversation, setConversationRunActive, useChatSession } from "../chatStore";
+import { forgetConversation, loadConversation, sendMessage, setConversationRunActive, useChatSession } from "../chatStore";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -69,11 +69,15 @@ describe("a window that reattaches to a turn another window started", () => {
    * This window shows `shown`; then another window starts a turn and this one attaches to it. Once
    * the turn is over, the server holds `saved` and has no run left to attach to.
    */
-  async function attachAfter(shown: ChatMessage[], live: boolean, saved: ChatMessage[]) {
+  async function attachAfter(
+    shown: ChatMessage[], live: boolean, saved: ChatMessage[],
+    beforeAttach?: () => Promise<void>, post?: (init?: RequestInit) => Response,
+  ) {
     const stream = openSse();
     let loads = 0;
     let streams = 0;
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith(`/api/conversations/${chatId}/messages`) && init?.method === "POST" && post) return post(init);
       if (url.endsWith(`/api/conversations/${chatId}`)) {
         loads += 1;
         return loads === 1
@@ -88,6 +92,7 @@ describe("a window that reattaches to a turn another window started", () => {
       return json({});
     }));
     await loadConversation(chatId);
+    await beforeAttach?.();
     if (!live) setConversationRunActive(chatId, true);
     await vi.waitFor(() => expect(readSession().stream).not.toBeNull());
     return stream;
@@ -145,7 +150,7 @@ describe("a window that reattaches to a turn another window started", () => {
 
     stream.emit({ type: "user_message", message: question });
     stream.emit({ type: "content_delta", delta: "Report" });
-    stream.emit({ type: "steer_applied", steerId: "steer_1", message: steer, mode: "steer" } as ChatStreamEvent);
+    stream.emit({ type: "steer_applied", steerId: "steer_1", message: steer, mode: "redirect" });
     stream.emit({ type: "done", message: reply });
     stream.close();
 
@@ -153,5 +158,75 @@ describe("a window that reattaches to a turn another window started", () => {
     expect(contents()).toEqual([
       ["m_0", "Hi"], ["m_1", "Hello"], ["m_q", "Write the report"], ["m_s", "Keep it short"], ["m_r", "Short report"],
     ]);
+  });
+
+  it("keeps a message this window could not send when another window asks an earlier question again", async () => {
+    const question = message("m_q", "user", "Name a colour");
+    const answer = message("m_b", "assistant", "Blue");
+    const stream = await attachAfter(
+      [question, message("m_a", "assistant", "Red")], false, [question, answer],
+      async () => {
+        // The server turned this window's next message away before taking it, so it waits here to be tried again.
+        await sendMessage(chatId, "And a fruit?", { modelId: "fast" });
+        await vi.waitFor(() => expect(readSession().error).toBeTruthy());
+      },
+      () => new Response(JSON.stringify({ error: "Busy" }), { status: 503, headers: { "Content-Type": "application/json" } }),
+    );
+
+    stream.emit({ type: "user_message", message: question });
+    stream.emit({ type: "content_delta", delta: "Blue" });
+    await vi.waitFor(() => expect(readSession().stream?.content).toBe("Blue"));
+    setConversationRunActive(chatId, false);
+    stream.emit({ type: "done", message: answer });
+    stream.close();
+
+    await vi.waitFor(() => expect(readSession().stream).toBeNull());
+    expect(readSession().messages.map((entry) => entry.content)).toEqual(["Name a colour", "Blue", "And a fruit?"]);
+  });
+
+  it("shows the new picture when another window swaps a sent picture for one with the same name", async () => {
+    const oldPixels = "data:image/png;base64,T0xE";
+    const sent = message("m_q", "user", "What is this?", {
+      attachments: [{ name: "photo.png", size: 3, content: "", kind: "image", mimeType: "image/png", imageUrl: "/api/images/old.png" }],
+    });
+    const firstAnswer = message("m_a", "assistant", "A cat");
+    const swapped = message("m_q", "user", "What is this?", {
+      attachments: [{ name: "photo.png", size: 3, content: "", kind: "image", mimeType: "image/png", imageUrl: "/api/images/new.png" }],
+    });
+    const answer = message("m_b", "assistant", "A dog");
+    const stream = await attachAfter(
+      [], false, [swapped, answer],
+      async () => {
+        // This window sent the first picture, so it still holds that picture's pixels.
+        await sendMessage(chatId, "What is this?", {
+          modelId: "fast",
+          attachments: [{ name: "photo.png", size: 3, content: "", kind: "image", mimeType: "image/png", dataUrl: oldPixels }],
+        });
+        await vi.waitFor(() => expect(readSession().messages.map((entry) => entry.id)).toEqual(["m_q", "m_a"]));
+        expect(readSession().messages[0]?.attachments?.[0]?.dataUrl).toBe(oldPixels);
+      },
+      () => {
+        const reply = openSse();
+        queueMicrotask(() => {
+          reply.emit({ type: "user_message", message: sent });
+          reply.emit({ type: "done", message: firstAnswer });
+          reply.close();
+        });
+        return reply.response;
+      },
+    );
+
+    stream.emit({ type: "user_message", message: swapped });
+    stream.emit({ type: "content_delta", delta: "A dog" });
+    await vi.waitFor(() => expect(readSession().stream?.content).toBe("A dog"));
+    setConversationRunActive(chatId, false);
+    stream.emit({ type: "done", message: answer });
+    stream.close();
+
+    await vi.waitFor(() => expect(readSession().stream).toBeNull());
+    const [picture] = readSession().messages[0]?.attachments ?? [];
+    expect(picture?.imageUrl).toBe("/api/images/new.png");
+    expect(picture?.dataUrl).toBeUndefined();
+    expect(contents()).toEqual([["m_q", "What is this?"], ["m_b", "A dog"]]);
   });
 });
