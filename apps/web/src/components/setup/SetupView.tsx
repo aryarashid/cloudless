@@ -462,7 +462,7 @@ export function SetupView({
 
         <p className="mt-6 flex items-center gap-1.5 text-secondary-label text-xs">
           <LockIcon aria-hidden="true" className="size-3" />
-          Everything runs on this computer. Nothing you write leaves it.
+          Models run locally on this computer. Optional web search can be turned off in Settings.
         </p>
       </div>
     </main>

@@ -116,7 +116,7 @@ export function EmptyState({
         <h1 className="text-display text-[1.375rem] text-foreground leading-[1.2]">
           New conversation
         </h1>
-        <p className="mt-1.5 text-[0.8125rem] text-muted-foreground leading-5">Everything stays on this computer.</p>
+        <p className="mt-1.5 text-[0.8125rem] text-muted-foreground leading-5">Models run locally. Optional web search can be turned off in Settings.</p>
 
         {needsModel && (
           <div

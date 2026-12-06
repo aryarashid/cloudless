@@ -26,7 +26,7 @@ it("greets a new chat with what matters, not a model count", () => {
   const html = renderToStaticMarkup(
     createElement(EmptyState, { onPick: () => undefined, disabled: false, imageAvailable: false, imageReady: false, installedCount: 3 }),
   );
-  expect(html).toContain("Everything stays on this computer.");
+  expect(html).toContain("Models run locally. Optional web search can be turned off in Settings.");
   expect(html).not.toMatch(/local models? ready/);
 });
 
