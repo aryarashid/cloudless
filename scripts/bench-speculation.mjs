@@ -8,6 +8,7 @@
 // that heats up or slows down affects every arm the same way. Prints the median
 // generated tokens per second per workload and arm, and the speed-up over the first arm.
 import { spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,8 +75,17 @@ const WORKLOADS = {
   },
 };
 
-function startArm(name, index) {
-  const port = 18990 + index;
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const probe = createServer().once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+}
+
+function startArm(name, port) {
   const args = [
     "--model", values.model, "--host", "127.0.0.1", "--port", String(port),
     "--ctx-size", values.ctx, "--jinja", "--parallel", "1", "--no-webui",
@@ -91,7 +101,7 @@ async function waitHealthy(arm) {
     if (arm.child.exitCode !== null) throw new Error(`${arm.name} exited while loading`);
     try {
       const res = await fetch(`http://127.0.0.1:${arm.port}/health`);
-      if (res.ok) return;
+      if (res.ok && arm.child.exitCode === null) return;
     } catch {}
     await new Promise((r) => setTimeout(r, 500));
   }
@@ -105,7 +115,8 @@ async function complete(arm, prompt, maxTokens, seed) {
     body: JSON.stringify({
       messages: [{ role: "user", content: prompt }],
       max_tokens: maxTokens,
-      temperature: 0.7,
+      // Greedy, so every arm writes nearly the same text and the speeds compare like for like.
+      temperature: 0,
       seed,
       cache_prompt: false,
       chat_template_kwargs: { enable_thinking: false },
@@ -116,7 +127,8 @@ async function complete(arm, prompt, maxTokens, seed) {
   return { tps: body.timings.predicted_per_second, tokens: body.timings.predicted_n, text: body.choices[0].message.content };
 }
 
-const arms = armNames.map(startArm);
+const arms = [];
+for (const name of armNames) arms.push(startArm(name, await freePort()));
 const stopAll = () => arms.forEach((arm) => arm.child.kill());
 process.on("exit", stopAll);
 try {
@@ -137,7 +149,11 @@ try {
       }
     }
   }
-  const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  const median = (xs) => {
+    const sorted = [...xs].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+  };
   const baseline = arms[0].name;
   console.log(`workload  ${arms.map((a) => a.name.padStart(12)).join(" ")}  (median tokens/s, speed-up vs ${baseline})`);
   for (const [workload, byArm] of Object.entries(results)) {

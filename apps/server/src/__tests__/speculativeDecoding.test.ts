@@ -35,6 +35,7 @@ function input(overrides: Partial<ServerArgsInput> = {}): ServerArgsInput {
     tier: "performance",
     gpuOffload: true,
     backend: "metal",
+    backendConfirmed: true,
     features: parseRuntimeFeatures(CURRENT_HELP),
     ...overrides,
   };
@@ -50,6 +51,9 @@ describe("draftless speculative decoding", () => {
     expect(parseRuntimeFeatures(CURRENT_HELP).ngramModSpeculation).toBe(true);
     expect(parseRuntimeFeatures(OLDER_HELP).ngramModSpeculation).toBe(false);
     expect(parseRuntimeFeatures("").ngramModSpeculation).toBe(false);
+    // A short alias before the flag still counts; a longer value with the same start does not.
+    expect(parseRuntimeFeatures("-st,   --spec-type none,ngram-mod,ngram-cache\n").ngramModSpeculation).toBe(true);
+    expect(parseRuntimeFeatures("--spec-type none,ngram-mod-v2,ngram-cache\n").ngramModSpeculation).toBe(false);
     expect(parseRuntimeFeatures(CURRENT_HELP).ngramModMatch).toBe(true);
     expect(parseRuntimeFeatures(OLDER_HELP).ngramModMatch).toBe(false);
   });
@@ -72,16 +76,21 @@ describe("draftless speculative decoding", () => {
     expect(specTypeOf(buildServerArgs(input({ backend: "rocm" })))).toBeNull();
     expect(specTypeOf(buildServerArgs(input({ gpuOffload: false })))).toBeNull();
     expect(specTypeOf(buildServerArgs(input({ features: parseRuntimeFeatures(OLDER_HELP) })))).toBeNull();
+    // A PATH build on an NVIDIA machine may not be a CUDA build.
+    expect(specTypeOf(buildServerArgs(input({ backend: "cuda", backendConfirmed: false })))).toBeNull();
+    // Vision projector loaded: keep the load that works everywhere.
+    const vision = buildServerArgs(input({ mmprojPath: "/models/p.gguf" }));
+    expect(vision).toContain("--mmproj");
+    expect(specTypeOf(vision)).toBeNull();
   });
 
   it("keeps the other launch flags as they were", () => {
-    expect(buildServerArgs(input({ mmprojPath: "/models/p.gguf" }))).toEqual([
+    expect(buildServerArgs(input())).toEqual([
       "--model", "/models/m.gguf",
       "--host", "127.0.0.1",
       "--port", "1234",
       "--ctx-size", "8192",
       "--jinja",
-      "--mmproj", "/models/p.gguf",
       "-ngl", "99",
       "--flash-attn", "on",
       "--parallel", "1",

@@ -193,6 +193,11 @@ export interface ServerArgsInput {
   tier: HardwareTier;
   gpuOffload: boolean;
   backend: GpuBackend;
+  /**
+   * The backend is known from the build, not guessed from the GPU: a runtime
+   * Cloudless downloaded for this machine, or any build on Apple silicon (Metal).
+   */
+  backendConfirmed: boolean;
   features: RuntimeFeatures;
 }
 
@@ -232,8 +237,17 @@ export function buildServerArgs(input: ServerArgsInput): string[] {
   // reply can differ in small ways from one made without it (as with the prompt
   // cache), at the same quality. A 32-token match finds fewer but surer guesses
   // than the default 24 and was faster on rewrites. Measure with
-  // scripts/bench-speculation.mjs.
-  if (features.ngramModSpeculation && metalOrCuda && input.gpuOffload) {
+  // scripts/bench-speculation.mjs. Off with a vision projector: the pinned build
+  // handles both, but other builds have refused the pair, and a refused load would
+  // stop pictures working. Off when the backend is only guessed (a CPU or Vulkan
+  // build on an NVIDIA machine would pay for every check).
+  if (
+    features.ngramModSpeculation &&
+    metalOrCuda &&
+    input.gpuOffload &&
+    input.backendConfirmed &&
+    !input.mmprojPath
+  ) {
     args.push("--spec-type", "ngram-mod");
     if (features.ngramModMatch) args.push("--spec-ngram-mod-n-match", "32");
   }
@@ -326,7 +340,7 @@ export function parseRuntimeFeatures(text: string): RuntimeFeatures {
     mmproj: has("--mmproj"),
     // The value list sits on the flag's own help line. These flags were renamed
     // once already, so match the exact value, not just the flag.
-    ngramModSpeculation: /^\s*--spec-type\s[^\n]*\bngram-mod\b/m.test(text),
+    ngramModSpeculation: /^\s*(?:-[\w-]+,\s*)?--spec-type\s[^\n]*?(?:^|[\s,[|])ngram-mod(?=[\s,\]|]|$)/m.test(text),
     ngramModMatch: has("--spec-ngram-mod-n-match"),
   };
 }
@@ -1441,6 +1455,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       tier,
       gpuOffload: this.hardware.gpuAcceleration !== "cpu",
       backend: this.installedBackend ?? gpuBackendOf(this.hardware),
+      backendConfirmed: this.installedBackend !== null || this.hardware.isAppleSilicon,
       features,
     });
 
