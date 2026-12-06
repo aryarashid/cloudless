@@ -55,6 +55,8 @@ These need the v2.3 run record first.
 
 > **Shipped in v2.7.0 (PRs #76, #78, #79, #81, and #82, plus #84):** Detached server-owned tasks with SSE replay, clean reconnect recovery, and stop-state preservation across reattach, default mid-turn steering (`Enter`) with immediate stale approval/clarification cancellation, durable server-side follow-up queues (`Option+Enter` / `Alt+Enter`) with startup **Held** recovery and idle auto-start, cancel-safe download storage cleanup and waiting-chat model holds, loop and crash guards, disk-backed file undo snapshots, foreground-first idle learning (**Learn from finished tasks when idle** with a **Learned** badge and filter), and queue/memory/Workbench focus restoration, WAI-ARIA folder tree keyboard navigation, 320px and 200% text-scaling reflow across Composer, Workbench, Settings, and Setup, top-aligned empty-chat/Connect-Folder scrolling, Settings radio keyboard navigation, and `forced-colors` support (including progress meters, storage bars, active chats, and menus). Remaining roadmap items below are still open.
 
+> **Shipped in v2.7.1 (PRs #86 and #87):** Draftless speculative decoding (`ngram-mod`) in llama.cpp on Metal, CUDA, and confirmed CPU builds. Replies that repeat long stretches of text already in the chat word for word, such as a changed version of a page the model wrote or a file pasted into the chat, come out several times faster on a GPU and about twice as fast on the CPU; other replies run at about the same speed. The first rewrite of a file read from a linked folder is not faster yet (item 10).
+
 1. **Detached tasks.** Move the agent loop out of the HTTP response into a task runner the server
    owns. A task keeps running with the window closed, approvals survive a restart, and messages sent
    during a task are delivered at the next step. A crash guard stops a task that keeps failing.
@@ -76,6 +78,11 @@ These need the v2.3 run record first.
 7. **Context sized by model.** Size the window by model and free memory, with the RAM tier as a ceiling.
 8. **Research surface.** A sources row, parallel reading helpers, and long answers as a document.
 9. **Scheduled tasks.** "Do this every morning", after detached tasks and skills exist. From T3: `Schedule.ts`.
+10. **Faster linked-folder rewrites.** A read result reaches the model as JSON, with each line
+   numbered and every newline and quote escaped, so the file never appears word for word in the
+   chat and speculative decoding has nothing to copy when the model writes it back. Show read
+   results so the plain text appears once, then check tool-call reliability across the catalog
+   before shipping it.
 
 ## Deliberately not planned
 
