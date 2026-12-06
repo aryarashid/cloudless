@@ -2,7 +2,7 @@
 // Compares llama-server generation speed across launch-flag sets on the same model.
 //
 //   node scripts/bench-speculation.mjs --server <llama-server> --model <file.gguf> \
-//     [--rounds 2] [--arms base,shipped] [--cpu]
+//     [--rounds 2] [--arms base,shipped] [--workloads chat,rewrite] [--cpu]
 //
 // Each arm runs as its own llama-server. Requests alternate between arms, so a machine
 // that heats up or slows down affects every arm the same way. Prints the median
@@ -21,11 +21,12 @@ const { values } = parseArgs({
     rounds: { type: "string", default: "2" },
     cpu: { type: "boolean", default: false },
     arms: { type: "string" },
+    workloads: { type: "string" },
     ctx: { type: "string", default: "16384" },
   },
 });
 if (!values.server || !values.model) {
-  console.error("usage: bench-speculation.mjs --server <llama-server> --model <file.gguf> [--rounds N] [--arms a,b] [--cpu]");
+  console.error("usage: bench-speculation.mjs --server <llama-server> --model <file.gguf> [--rounds N] [--arms a,b] [--workloads a,b] [--cpu]");
   process.exit(2);
 }
 
@@ -135,7 +136,9 @@ try {
   await Promise.all(arms.map(waitHealthy));
   const results = {};
   const rounds = Number(values.rounds);
-  for (const [workload, { maxTokens, prompts }] of Object.entries(WORKLOADS)) {
+  const picked = values.workloads ? values.workloads.split(",") : Object.keys(WORKLOADS);
+  for (const name of picked) if (!WORKLOADS[name]) throw new Error(`Unknown workload ${name}. Known: ${Object.keys(WORKLOADS).join(", ")}`);
+  for (const [workload, { maxTokens, prompts }] of Object.entries(WORKLOADS).filter(([name]) => picked.includes(name))) {
     for (let round = 0; round < rounds; round++) {
       for (const [p, prompt] of prompts.entries()) {
         const seed = 1000 + round * 31 + p;
