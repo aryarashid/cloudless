@@ -25,7 +25,7 @@ import { ChatView } from "~/components/chat/ChatView";
 import type { ComposerHandle, SendOptions as ComposerSendOptions } from "~/components/chat/Composer";
 import { ModelSelector } from "~/components/chat/ModelSelector";
 import type { SettingsTab } from "~/components/settings/SettingsModal";
-import { SetupView, WindowDragStrip } from "~/components/setup/SetupView";
+import { isAwaitingModelChoice, SetupView, WindowDragStrip } from "~/components/setup/SetupView";
 import { Sidebar, type SidebarHandle } from "~/components/sidebar/Sidebar";
 import { Button } from "~/components/ui/button";
 import { CommandPalette, type PaletteAction } from "~/components/ui/CommandPalette";
@@ -85,7 +85,7 @@ import {
   type BenchState,
   type QuietTab,
 } from "~/lib/workbench";
-import { AUTO_MODEL_ID, findModel, isAutoModel, isInstalled, resolveSelectedModel } from "~/lib/models";
+import { AUTO_MODEL_ID, findModel, isAutoModel, isInProgress, isInstalled, resolveSelectedModel } from "~/lib/models";
 import { focusAfterDrawerCloses } from "~/lib/sidebarDrawer";
 import { storedTheme, useTheme } from "~/lib/theme";
 import { showError, showToast } from "~/lib/toast";
@@ -130,7 +130,7 @@ function ConnectingView() {
   }, []);
 
   return (
-    <div className="relative flex h-full flex-col items-center justify-center gap-5 bg-background px-6">
+    <main className="relative flex h-full flex-col items-center justify-center gap-5 bg-background px-6">
       <div aria-hidden="true" className="horizon-glow" />
       <WindowDragStrip />
       {/* One sun on this screen: the o of the name, which comes up as the app starts. */}
@@ -155,7 +155,7 @@ function ConnectingView() {
           {slow ? SLOW_START_NOTICE : ""}
         </p>
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -232,7 +232,7 @@ export function App() {
   const installedCount = models.filter(isInstalled).length;
   useEffect(() => {
     if (!setup || !modelsKnown) return;
-    if (setup.phase !== "idle" || setup.readyForChat || installedCount > 0) return;
+    if (setup.phase !== "idle" || setup.readyForChat || installedCount > 0 || isAwaitingModelChoice(setup)) return;
     const now = Date.now();
     if (now - lastAutoStart.current < AUTO_START_INTERVAL_MS) return;
     lastAutoStart.current = now;
@@ -304,11 +304,21 @@ export function App() {
     [patchConversation, refreshConversations],
   );
 
+  const notifyNoModelReady = (action: "do this" | "send this") => {
+    if (models.some(isInProgress)) {
+      showToast(`A model is still downloading. You can ${action} once it finishes.`);
+      return;
+    }
+    showToast("Download a model before chatting.", {
+      action: { label: "Models", onAction: () => openSettings("models") },
+    });
+  };
+
   /** The open chat, or a new one made on the spot when there is none yet. Null if that fails. */
   const ensureConversation = async (): Promise<string | null> => {
     if (activeId) return activeId;
     if (!selectedModelId) {
-      showToast("A model is still getting ready. You can do this in a moment.");
+      notifyNoModelReady("do this");
       return null;
     }
     try {
@@ -335,7 +345,7 @@ export function App() {
     options?: ComposerSendOptions,
   ): Promise<boolean> => {
     if (!selectedModelId) {
-      showToast("A model is still getting ready. You can send this in a moment.");
+      notifyNoModelReady("send this");
       return false;
     }
     // Read before a new chat is made, while the panel is still filed under the unsent chat.
@@ -388,7 +398,7 @@ export function App() {
   const editMessage = useStableCallback((message: ChatMessage, text: string) => {
     if (!activeId || session.stream) return;
     if (!selectedModelId) {
-      showToast("A model is still getting ready. You can send this in a moment.");
+      notifyNoModelReady("send this");
       return;
     }
     void sendMessage(activeId, text, {
@@ -845,7 +855,14 @@ export function App() {
   if (!setup) {
     screen = <ConnectingView />;
   } else if (!setup.readyForChat) {
-    screen = <SetupView models={models} onRetry={() => data.startSetup(true)} setup={setup} />;
+    screen = (
+      <SetupView
+        models={models}
+        onOpenModels={() => openSettings("models")}
+        onRetry={() => data.startSetup(true)}
+        setup={setup}
+      />
+    );
   } else {
     const title = activeConversation?.title?.trim();
     screen = (
@@ -1019,6 +1036,7 @@ export function App() {
             models={models}
             onEditMessage={editMessage}
             onOpenChanges={workspacePath ? openChanges : undefined}
+            onOpenModels={() => openSettings("models")}
             onRegenerate={regenerate}
             onRetryFailed={retryFailedTurn}
             onRetryLoad={() => {
@@ -1074,7 +1092,7 @@ export function App() {
   return (
     <TooltipProvider delay={350}>
       {screen}
-      {settingsOpen && ready && (
+      {settingsOpen && setup && (
         <Suspense fallback={null}>
           <SettingsModal
             acceleration={data.acceleration}
@@ -1097,7 +1115,7 @@ export function App() {
             onSetInferenceEngine={data.setInferenceEngine}
             onTabChange={setSettingsTab}
             onUpdateSettings={data.updateSettings}
-            open={settingsOpen && ready}
+            open={settingsOpen && Boolean(setup)}
             settings={settings}
             setup={setup}
             storage={data.storage}

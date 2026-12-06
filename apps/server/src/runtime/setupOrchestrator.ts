@@ -76,6 +76,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     });
     runtime.on("runtime_update", () => this.syncRuntime());
     modelManager.on("model_update", (model: ModelState) => this.onModelUpdate(model));
+    modelManager.on("models_update", (models: ModelState[]) => this.onModelsUpdate(models));
   }
 
   getStatus(): SetupStatus {
@@ -391,6 +392,10 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
   }
 
   private onModelUpdate(model: ModelState): void {
+    if (!this.running && !this.status.readyForChat && this.status.runtimeReady && model.status === "installed") {
+      this.markReady();
+      return;
+    }
     const id = model.definition.id;
     if (id === this.foregroundModelId && model.status === "downloading") {
       const parts = [
@@ -402,6 +407,12 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
       this.update({ detail: parts.join(", ") });
     } else if (id === this.backgroundModelId && this.status.backgroundDownloadsActive) {
       this.update({ detail: backgroundDetail(model) });
+    }
+  }
+
+  private onModelsUpdate(models: ModelState[]): void {
+    if (!this.running && !this.status.readyForChat && this.status.runtimeReady) {
+      if (models.some((model) => model.status === "installed")) this.markReady();
     }
   }
 

@@ -1,5 +1,5 @@
 import type { HardwareProfile, ModelState, SetupStatus } from "@cloudless/shared";
-import { CheckIcon, LockIcon, RotateCwIcon } from "lucide-react";
+import { CheckIcon, DownloadIcon, LockIcon, RotateCwIcon, SlidersHorizontalIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { CloudlessMark, RoleGlyph } from "~/components/brand/CloudlessMark";
@@ -14,6 +14,7 @@ import {
   isInstalled,
   modelLabel,
   modelRole,
+  modelSizeLabel,
   modelTagline,
   percentLabel,
   recommendedModels,
@@ -41,18 +42,94 @@ function normalize(progress: number): number {
   return Math.min(1, Math.max(0, progress > 1 ? progress / 100 : progress));
 }
 
+/** True when setup stopped quietly because every recommended model was dismissed. */
+export function isAwaitingModelChoice(setup: SetupStatus): boolean {
+  return (
+    setup.phase === "idle" &&
+    !setup.readyForChat &&
+    !setup.error &&
+    setup.headline === "Download a model to start"
+  );
+}
+
 /** Turns a failure into something a person can act on, whatever the server reported. */
-function friendlyError(error: string): string {
-  if (/network|internet|offline|enotfound|econn|etimedout|timed out|fetch failed|dns|socket/i.test(error)) {
-    return "Cloudless couldn't reach the internet to finish downloading. Check your connection, then try again.";
+export function friendlySetupError(error: string, detail = ""): {
+  title: string;
+  body: string;
+  actionLabel: string;
+  suggestSettings: boolean;
+} {
+  const combined = `${error} ${detail}`.trim();
+  if (/download was paused|download was stopped|download paused|cancelled/i.test(combined)) {
+    return {
+      title: "Download paused",
+      body: "The download was paused. Choose Resume download to pick up where it left off.",
+      actionLabel: "Resume download",
+      suggestSettings: false,
+    };
   }
-  if (/enospc|no space|disk (is )?full|not enough (disk|space|storage)/i.test(error)) {
-    return "There isn't enough free space on this computer to finish. Free up some storage, then try again.";
+  if (/no model fits|not enough memory|enough memory for a supported model/i.test(combined)) {
+    return {
+      title: "Not enough memory for built-in models",
+      body: "This computer doesn't have enough memory for the built-in models. Open Settings to check this computer or add a smaller model.",
+      actionLabel: "Try again",
+      suggestSettings: true,
+    };
   }
-  if (/eacces|eperm|permission/i.test(error)) {
-    return "Cloudless wasn't allowed to save its files. Try again, or restart Cloudless if it keeps happening.";
+  if (/storage limit/i.test(combined)) {
+    return {
+      title: "Storage limit reached",
+      body: "Your storage limit doesn't leave enough room to finish. Raise the limit in Settings, then try again.",
+      actionLabel: "Try again",
+      suggestSettings: true,
+    };
   }
-  return "Something interrupted setup. Trying again usually fixes it, and it picks up where it left off.";
+  if (/network|internet|offline|enotfound|econn|etimedout|timed out|fetch failed|dns|socket/i.test(combined)) {
+    return {
+      title: "Setup needs another try",
+      body: "Cloudless couldn't reach the internet to finish downloading. Check your connection, then try again.",
+      actionLabel: "Try again",
+      suggestSettings: false,
+    };
+  }
+  if (/enospc|no space|disk (is )?full|not enough (disk|space|storage)/i.test(combined)) {
+    return {
+      title: "Setup needs another try",
+      body: "There isn't enough free space on this computer to finish. Free up some storage, then try again.",
+      actionLabel: "Try again",
+      suggestSettings: true,
+    };
+  }
+  if (/integrity|sha-?256|checksum|incomplete|valid model/i.test(combined)) {
+    return {
+      title: "Setup needs another try",
+      body: "The download was incomplete. Choose Try again to download it cleanly.",
+      actionLabel: "Try again",
+      suggestSettings: false,
+    };
+  }
+  if (/eacces|eperm|permission/i.test(combined)) {
+    return {
+      title: "Setup needs another try",
+      body: "Cloudless wasn't allowed to save its files. Try again, or restart Cloudless if it keeps happening.",
+      actionLabel: "Try again",
+      suggestSettings: false,
+    };
+  }
+  if (/couldn't start|model file missing/i.test(combined)) {
+    return {
+      title: "Setup needs another try",
+      body: "The model couldn't start. Try again, or restart Cloudless if it keeps happening.",
+      actionLabel: "Try again",
+      suggestSettings: false,
+    };
+  }
+  return {
+    title: "Setup needs another try",
+    body: "Something interrupted setup. Trying again usually fixes it, and it picks up where it left off.",
+    actionLabel: "Try again",
+    suggestSettings: false,
+  };
 }
 
 interface Stage {
@@ -75,12 +152,14 @@ function describeStage(setup: SetupStatus, trio: ModelState[]): Stage {
         detail: "Choosing the models that will run best here.",
         progress: null,
       };
-    case "preparing_runtime":
+    case "preparing_runtime": {
+      const progress = setup.runtimeProgress > 0 ? normalize(setup.runtimeProgress) : null;
       return {
         headline: "Getting a few things ready",
-        detail: "This only happens once.",
-        progress: setup.runtimeProgress > 0 ? normalize(setup.runtimeProgress) : null,
+        detail: progress !== null ? `${percentLabel(progress)} · This only happens once.` : "This only happens once.",
+        progress,
       };
+    }
     case "downloading_first": {
       const current = downloading ?? first;
       return {
@@ -108,10 +187,14 @@ function describeStage(setup: SetupStatus, trio: ModelState[]): Stage {
   }
 }
 
-function ModelRow({ model, isNext }: { model: ModelState; isNext: boolean }) {
+function ModelRow({ model, isNext, idle }: { model: ModelState; isNext: boolean; idle: boolean }) {
   const role = modelRole(model);
   const installed = isInstalled(model);
   const active = model.status === "downloading" || model.status === "verifying";
+  const label = modelLabel(model);
+  const shortName = model.definition.shortName?.trim() || model.definition.displayName?.trim() || "";
+  const showShortName = Boolean(model.recommended && shortName && shortName !== label);
+  const size = (model.totalBytes || model.definition.sizeBytes) > 0 ? modelSizeLabel(model) : "";
 
   let status: ReactNode;
   if (installed) {
@@ -129,8 +212,15 @@ function ModelRow({ model, isNext }: { model: ModelState; isNext: boolean }) {
     );
   } else if (model.status === "error") {
     status = <span className="text-destructive-foreground">Paused</span>;
+  } else if (idle) {
+    status = size ? <span className="tabular-nums">{size}</span> : null;
   } else {
-    status = <span>{isNext || isInProgress(model) ? "Up next" : "Later"}</span>;
+    status = (
+      <span className="tabular-nums">
+        {size ? `${size} · ` : ""}
+        {isNext || isInProgress(model) ? "Up next" : "Later"}
+      </span>
+    );
   }
 
   return (
@@ -144,7 +234,10 @@ function ModelRow({ model, isNext }: { model: ModelState; isNext: boolean }) {
         <RoleGlyph role={role} />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block font-medium text-foreground text-sm leading-5">{modelLabel(model)}</span>
+        <span className="flex flex-wrap items-baseline gap-x-1.5">
+          <span className="font-medium text-foreground text-sm leading-5">{label}</span>
+          {showShortName && <span className="truncate text-secondary-label text-xs">{shortName}</span>}
+        </span>
         <span className="block truncate text-muted-foreground text-xs leading-4.5">
           {modelTagline(model)}
         </span>
@@ -179,15 +272,19 @@ export function SetupView({
   setup,
   models,
   onRetry,
+  onOpenModels,
 }: {
   setup: SetupStatus;
   models: ModelState[];
   onRetry: () => Promise<void> | void;
+  onOpenModels?: () => void;
 }) {
   const [retrying, setRetrying] = useState(false);
   const trio = recommendedModels(models, setup);
   const summary = hardwareSummary(setup.hardware);
   const failed = setup.phase === "error" || Boolean(setup.error);
+  const awaitingChoice = !failed && isAwaitingModelChoice(setup);
+  const failure = failed ? friendlySetupError(setup.error ?? "", setup.detail ?? "") : null;
   const stage = describeStage(setup, trio);
   const nextId = trio.find((model) => !isInstalled(model))?.definition.id;
 
@@ -201,7 +298,7 @@ export function SetupView({
   };
 
   return (
-    <div className="relative flex h-full flex-col items-center justify-center-safe overflow-y-auto bg-background px-6 py-16">
+    <main className="relative flex h-full flex-col items-center justify-center-safe overflow-y-auto bg-background px-6 py-16">
       <div aria-hidden="true" className="horizon-glow" />
       <WindowDragStrip />
 
@@ -212,7 +309,9 @@ export function SetupView({
           Clear sky ahead.
         </h1>
         <p className="mt-2 text-center text-muted-foreground text-sm">
-          Setting up Cloudless on this computer.
+          {awaitingChoice
+            ? "Choose a model to start chatting on this computer."
+            : "Setting up Cloudless on this computer."}
         </p>
 
         <p className="surface-raised mt-4 inline-block max-w-full rounded-2xl px-3 py-1.5 text-center text-muted-foreground text-xs leading-snug">
@@ -233,6 +332,7 @@ export function SetupView({
             {trio.length > 0 ? (
               trio.map((model) => (
                 <ModelRow
+                  idle={awaitingChoice}
                   isNext={model.definition.id === nextId}
                   key={model.definition.id}
                   model={model}
@@ -244,21 +344,65 @@ export function SetupView({
           </ul>
 
           <div className="border-t bg-muted/60 px-4 py-4">
-            {failed ? (
+            {failure ? (
               <div aria-live="assertive" role="alert">
-                <p className="font-medium text-foreground text-sm">Setup needs another try</p>
+                <p className="font-medium text-foreground text-sm">{failure.title}</p>
                 <p className="mt-1 text-pretty text-muted-foreground text-sm leading-relaxed">
-                  {friendlyError(setup.error ?? "")}
+                  {failure.body}
                 </p>
-                <Button
-                  className="mt-4 w-full"
-                  disabled={retrying}
-                  onClick={() => void retry()}
-                  size="lg"
-                >
-                  {retrying ? <Spinner /> : <RotateCwIcon />}
-                  Try again
-                </Button>
+                <div className="mt-4 flex flex-col gap-2">
+                  <Button
+                    className="w-full"
+                    disabled={retrying}
+                    onClick={() => void retry()}
+                    size="lg"
+                  >
+                    {retrying ? <Spinner /> : <RotateCwIcon />}
+                    {failure.actionLabel}
+                  </Button>
+                  {onOpenModels && (
+                    <Button
+                      className="w-full"
+                      onClick={onOpenModels}
+                      size="lg"
+                      variant={failure.suggestSettings ? "outline" : "ghost"}
+                    >
+                      <SlidersHorizontalIcon />
+                      Open Settings
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ) : awaitingChoice ? (
+              <div>
+                <p aria-live="polite" className="font-medium text-foreground text-sm">
+                  Download a model to start
+                </p>
+                <p className="mt-1 text-pretty text-muted-foreground text-sm leading-relaxed">
+                  Cloudless needs at least one model on this computer to reply. Download the recommended starter, or pick another model in Settings.
+                </p>
+                <div className="mt-4 flex flex-col gap-2">
+                  <Button
+                    className="w-full"
+                    disabled={retrying}
+                    onClick={() => void retry()}
+                    size="lg"
+                  >
+                    {retrying ? <Spinner /> : <DownloadIcon />}
+                    Download starter model
+                  </Button>
+                  {onOpenModels && (
+                    <Button
+                      className="w-full"
+                      onClick={onOpenModels}
+                      size="lg"
+                      variant="outline"
+                    >
+                      <SlidersHorizontalIcon />
+                      Choose in Settings
+                    </Button>
+                  )}
+                </div>
               </div>
             ) : (
               <div>
@@ -291,6 +435,6 @@ export function SetupView({
           Everything runs on this computer. Nothing you write leaves it.
         </p>
       </div>
-    </div>
+    </main>
   );
 }

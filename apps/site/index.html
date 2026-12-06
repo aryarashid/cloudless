@@ -762,7 +762,7 @@
           <div class="band-sky" aria-hidden="true"><span class="band-sun"></span></div>
           <div class="band-ground">
             <h2 id="releases-title">Download Cloudless</h2>
-            <p>Choose your platform below. On GitHub, look under Assets for the installer listed in the table. First setup on desktop needs internet access to download the engine and a model.</p>
+            <p>Choose your platform below. On GitHub, look under Assets for the installer listed in the table. First setup on desktop needs internet access to download a model (and the engine on Intel Mac, Windows, and Linux).</p>
             <noscript><p class="noscript-note">JavaScript is off: download links open GitHub Releases directly, and the page follows your system light or dark theme.</p></noscript>
             <div class="actions">
               <a class="btn btn--primary" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
@@ -828,7 +828,7 @@
               <summary><span>Signing, notarization, first launch, and <span class="nowrap">SHA-256</span> verification</span></summary>
               <div class="verify-body">
                 <div class="verify-intro">
-                  <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a SHA256SUMS.txt manifest for the macOS, Windows, Linux, and Android installer packages.</p>
+                  <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/latest">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
                   <p>Cloudless checks for updates by itself. It never downloads or installs one without a click. Managed GGUF chat models, vision projectors, picture models, engines, and managed <code>whisper-cli</code> dictation models resume from partial files on disk after drops or stalls and check their <span class="nowrap">SHA-256</span> hash before loading, with prompt cancellation of vision projector downloads, cancel-safe downloads that never delete other models or paused files to make room, waiting-chat model protection during automatic download cleanup, clean MLX Stop recovery, and shared picture-engine install progress. For startup, dictation, or port issues, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
                 </div>
                 <div class="verify-steps">

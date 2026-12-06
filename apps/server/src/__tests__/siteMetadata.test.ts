@@ -672,6 +672,13 @@ describe("public site metadata", () => {
     expect(html).toContain(`Up to ${words[plainChatTools.size]} tools,`);
   });
 
+  it("wires a direct SHA256SUMS.txt link in the verification details panel", () => {
+    const js = readSite("app.js");
+    expect(html).toContain('<a data-checksums href="https://github.com/aryarashid/cloudless/releases/latest">SHA256SUMS.txt</a>');
+    expect(js).toContain("checksums: { pattern: /^SHA256SUMS\\.txt$/i");
+    expect(js).toContain('document.querySelectorAll("a[data-checksums]")');
+  });
+
   it("only links to site files that exist", () => {
     for (const url of referencedUrls(html)) {
       const file = siteFile(url);
