@@ -204,7 +204,7 @@ describe("public site metadata", () => {
       expect(icon.purpose).toBe("any");
     }
 
-    for (const scriptFile of ["app.js", "sky.js"]) {
+    for (const scriptFile of ["app.js", "sky.js", "chapters.js"]) {
       expect(() => new Script(readSite(scriptFile), { filename: scriptFile })).not.toThrow();
     }
   });
@@ -608,16 +608,35 @@ describe("public site metadata", () => {
     expect(html).toMatch(/every waiting picture request receives live install progress/i);
   });
 
-  it("wires accessible live-region feedback for the memory picker and copy buttons", () => {
+  it("wires accessible live-region feedback for the memory picker, offline demo, and copy buttons", () => {
     const js = readSite("app.js");
+    const chaptersCss = readSite("chapters.css");
+    const chaptersJs = readSite("chapters.js");
 
     expect(html).toMatch(/<fieldset\b[^>]*\sdata-pick[^>]*\saria-controls="tiers-table"/);
     expect(html).toContain('<legend class="sr-only">Highlight recommended models by memory</legend>');
     expect(html).toMatch(/<p\b[^>]*\sid="pick-status"[^>]*\saria-live="polite"/);
     expect(html).toMatch(/<table\b[^>]*\sclass="tiers"[^>]*\sid="tiers-table"/);
+    expect(html).toMatch(/<span\b[^>]*\sclass="reply-status"[^>]*\saria-live="polite"/);
     expect(js).toContain('document.querySelector("#pick-status")');
     expect(js).toContain('setAttribute("aria-current", "true")');
     expect(js).toContain("let statusTimer = 0;");
+
+    // Offline demo keeps >= 4.5:1 contrast on struck-out rows, >= 3:1 thumb contrast on the Wi-Fi switch in Twilight,
+    // realigns stacked strike-through rules when labels sit above values, and honors live reduced-motion updates.
+    expect(chaptersCss).toContain("color-mix(in srgb, var(--ink-2) 85%, var(--bg))");
+    expect(chaptersCss).toMatch(/\.wifi\[aria-checked="true"\]\s*\.wifi-thumb\s*\{\s*background:\s*var\(--bg\);/);
+    expect(chaptersCss).toMatch(/@container\s*\(max-width:\s*17rem\)\s*\{\s*\.table--leaves\s+tbody\s+td::after\s*\{[^}]*left:\s*0;/);
+    expect(chaptersJs).toMatch(/reduce\.addEventListener\?\.\("change"/);
+
+    // Memory field scales axis clearance, hides colliding ticks by container width, bounds pills inside the field,
+    // and layers lower pick rows above upper stems.
+    expect(chaptersCss).toContain("container: field / inline-size;");
+    expect(chaptersCss).toContain("--axis-h: max(28px, 1.5rem);");
+    expect(chaptersCss).toContain("z-index: calc(2 + var(--row));");
+    expect(chaptersCss).toContain("max-width: 100%;");
+    expect(chaptersCss).toContain("@container field (max-width: 35rem)");
+    expect(chaptersCss).toContain("@container field (max-width: 18rem)");
   });
 
   it("keeps iOS minimum version and no-sync / backup behavior aligned across docs and mobile code", () => {

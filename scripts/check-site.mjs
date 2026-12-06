@@ -96,7 +96,7 @@ if (!existsSync(manifestPath)) {
 }
 
 // Every public site script must parse cleanly as valid JavaScript.
-for (const scriptFile of ["apps/site/app.js", "apps/site/sky.js"]) {
+for (const scriptFile of ["apps/site/app.js", "apps/site/sky.js", "apps/site/chapters.js"]) {
   try {
     new Script(read(scriptFile), { filename: scriptFile });
   } catch (error) {
