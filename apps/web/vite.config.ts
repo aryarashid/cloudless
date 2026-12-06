@@ -30,6 +30,7 @@ export default defineConfig({
   // Vitest blanks stylesheets by default. The colour-token checks read index.css as text.
   test: {
     css: { include: [/index\.css/] },
+    exclude: ["**/node_modules/**", "**/.git/**", "**/dist/**"],
   },
   build: {
     outDir: "dist",
