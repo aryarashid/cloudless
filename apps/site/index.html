@@ -33,14 +33,14 @@
       "@id": "https://aryarashid.github.io/cloudless/#software",
       "name": "Cloudless",
       "url": "https://aryarashid.github.io/cloudless/",
-      "mainEntityOfPage": {"@type": "WebPage", "@id": "https://aryarashid.github.io/cloudless/#webpage", "url": "https://aryarashid.github.io/cloudless/", "isPartOf": {"@id": "https://aryarashid.github.io/cloudless/#website"}, "dateModified": "2026-12-05"},
+      "mainEntityOfPage": {"@type": "WebPage", "@id": "https://aryarashid.github.io/cloudless/#webpage", "url": "https://aryarashid.github.io/cloudless/", "isPartOf": {"@id": "https://aryarashid.github.io/cloudless/#website"}, "dateModified": "2026-12-06"},
       "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
       "inLanguage": "en",
       "author": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
       "publisher": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
       "applicationCategory": "UtilitiesApplication",
       "applicationSubCategory": "Local AI Assistant",
-      "softwareVersion": "2.7.1",
+      "softwareVersion": "2.7.2",
       "operatingSystem": ["macOS", "Windows", "Linux", "Android"],
       "memoryRequirements": "4 GB RAM or more",
       "storageRequirements": "About 6 GiB to 32 GiB for recommended desktop models (more free space under Automatic storage limits)",
@@ -456,7 +456,7 @@
             <h2 id="models-title">Three models, picked for your computer</h2>
           </div>
           <div class="split-body">
-            <p class="lead">Cloudless checks your computer and recommends up to three models for Fast, Balanced, and Smart. As of v2.7.1 it ranks all 34 models in the catalog for your memory, GPU memory, and free disk space. Each model downloads when it is needed.</p>
+            <p class="lead">Cloudless checks your computer and recommends up to three models for Fast, Balanced, and Smart. As of v2.7.2 it ranks all 34 models in the catalog for your memory, GPU memory, and free disk space. Each model downloads when it is needed.</p>
             <p>On a fresh setup, it prepares the engine, downloads the first recommended model, and warms it up before opening chat. Other recommended models can download in the background.</p>
           </div>
         </div>
@@ -477,7 +477,7 @@
         <p class="sr-only" id="pick-status" aria-live="polite"></p>
 
         <table class="tiers" id="tiers-table">
-          <caption class="sr-only">The three models v2.7.1 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with each download size</caption>
+          <caption class="sr-only">The three models v2.7.2 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with each download size</caption>
           <thead>
             <tr>
               <th scope="col" class="tiers-mem">Memory</th>
@@ -518,7 +518,7 @@
             </tr>
           </tbody>
         </table>
-        <p class="table-note">What v2.7.1 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit. Other computers and less free space can get a different set. Sizes are in GiB. Totals leave out vision files and optional MLX copies.</p>
+        <p class="table-note">What v2.7.2 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit. Other computers and less free space can get a different set. Sizes are in GiB. Totals leave out vision files and optional MLX copies.</p>
 
         <div class="split split--notes">
           <div class="split-head">
@@ -537,7 +537,7 @@
             <summary><span>All 34 models in the catalog</span></summary>
             <div class="table-scroll" tabindex="0" role="region" aria-label="All 34 models in the catalog">
               <table class="table table--catalog">
-                <caption class="sr-only">All 34 models in the v2.7.1 catalog, with catalog minimum memory, model-file size, and photo support</caption>
+                <caption class="sr-only">All 34 models in the v2.7.2 catalog, with catalog minimum memory, model-file size, and photo support</caption>
                 <thead>
                   <tr>
                     <th scope="col">Model</th>
@@ -585,7 +585,7 @@
                 </tbody>
               </table>
             </div>
-            <p class="aside">This table shows the catalog in v2.7.1. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. ‘Needs’ is Cloudless’s catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
+            <p class="aside">This table shows the catalog in v2.7.2. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. ‘Needs’ is Cloudless’s catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
           </details>
           <details class="more">
             <summary><span>How models are picked and run</span></summary>
@@ -637,7 +637,7 @@
               </div>
               <div>
                 <dt>Attached files</dt>
-                <dd>17 of the 34 models in v2.7.1 read photos and screenshots. You can attach up to five files per message. Images can be up to 2 MB each and 8 MB together after any resizing. PDF, Word, and Excel files can be up to 10 MB each; Cloudless extracts their text. Plain text and code files have a 250 KB limit.</dd>
+                <dd>17 of the 34 models in v2.7.2 read photos and screenshots. You can attach up to five files per message. Images can be up to 2 MB each and 8 MB together after any resizing. PDF, Word, and Excel files can be up to 10 MB each; Cloudless extracts their text. Plain text and code files have a 250 KB limit.</dd>
               </div>
               <div>
                 <dt>Local API</dt>
@@ -872,7 +872,7 @@
           <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
           <li><a href="https://github.com/aryarashid/cloudless/releases">All releases<span class="sr-only"> (on GitHub)</span></a></li>
           <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License<span class="sr-only"> (on GitHub)</span></a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.1/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
+          <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.2/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
         </ul>
       </nav>
     </div>
