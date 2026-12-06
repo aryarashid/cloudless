@@ -178,9 +178,9 @@ function formatSize(bytes) {
   return mb >= 1000 ? `${(mb / 1000).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
-// Every download control works from first paint. With scripts off the buttons read "View latest release on GitHub" and
-// open the latest release page. With scripts on, the head script handles links that jump to the installer list.
-// Only switch to a download label after GitHub returns a matching installer.
+// Every download control works from first paint with direct verified v2.7.4 installers. With scripts on,
+// the head script sets the OS-aware CTA immediately, and this refines Chromium architecture detection,
+// highlights the matching row in #releases, and upgrades links automatically when a newer release ships.
 function setupDownload() {
   const shared = window.cloudlessDownload;
   if (!shared) return;
@@ -208,7 +208,19 @@ function setupDownload() {
     }
   }
   function setNote(text) {
-    if (noteEl) noteEl.textContent = text;
+    if (noteEl && text) noteEl.textContent = text;
+  }
+
+  function markPlatformRow(assetKey) {
+    for (const anchor of document.querySelectorAll(".platform-link[data-platform]")) {
+      const match = Boolean(assetKey) && anchor.dataset.platform === assetKey;
+      anchor.classList.toggle("dl--match", match);
+      const row = anchor.closest("tr");
+      if (!row) continue;
+      row.classList.toggle("is-match", match);
+      if (match) row.setAttribute("aria-current", "true");
+      else row.removeAttribute("aria-current");
+    }
   }
 
   async function architecture() {
@@ -220,29 +232,32 @@ function setupDownload() {
     return "unknown";
   }
 
-  // Only Chromium reports the CPU. If it cannot, fall back to the Mac download list.
+  // Refine Chromium CPU hints; Safari and Firefox stay on mac-any (Apple Silicon direct + Intel link beside it).
   async function resolve() {
     let kind = root.dataset.target;
     let target = shared.targets[kind] || shared.targets.desktop;
     if (kind === "mac") {
       const arch = await architecture();
-      if (arch === "arm64") return { target, asset: "mac-arm64", detail: "Apple Silicon" };
-      if (arch === "x64") return { target, asset: "mac-x64", detail: "Intel Macs" };
-      kind = "mac-any";
+      if (arch === "arm64") {
+        kind = "mac-arm64";
+      } else if (arch === "x64") {
+        kind = "mac-x64";
+      } else {
+        kind = "mac-any";
+      }
       root.dataset.target = kind;
       shared.decorate();
-      target = shared.targets[kind];
-      return { target, detail: target.detail };
+      target = shared.targets[kind] || shared.targets.desktop;
     }
-    // The one case that changes after paint: Chromium on Linux ARM reports x86_64 in its user agent, and only its
-    // CPU hint says otherwise. There is no ARM64 Linux build, so the button turns into a link to the list.
+    // Chromium on Linux ARM reports x86_64 in its user agent, and only its CPU hint says otherwise.
     if (kind === "linux" && await architecture() === "arm64") {
       kind = "linux-arm";
       root.dataset.target = kind;
       shared.decorate();
       target = shared.targets[kind];
     }
-    return { target, asset: target.asset, detail: target.detail };
+    markPlatformRow(!target.jump ? target.asset : null);
+    return { target, asset: target.asset };
   }
 
   const allowedDownloadPrefix = "https://github.com/aryarashid/cloudless/releases/download/";
@@ -256,7 +271,7 @@ function setupDownload() {
     return assets.find(asset => matcher.pattern.test(asset.name || "") && safeDownloadUrl(asset.browser_download_url)) || null;
   }
 
-  resolve().then(async ({ target, asset, detail }) => {
+  resolve().then(async ({ target, asset }) => {
     try {
       const response = await fetch(releaseApi, { headers: { Accept: "application/vnd.github+json" } });
       if (!response.ok) return;
@@ -264,21 +279,26 @@ function setupDownload() {
       const assets = Array.isArray(release.assets) ? release.assets : [];
       const tag = typeof release.tag_name === "string" ? release.tag_name.slice(0, 24) : "";
       const releaseUrl = safeReleaseUrl(release.html_url);
-      let note = tag ? (detail ? `${tag} for ${detail}. MIT licensed.` : `${tag}, the latest release. MIT licensed.`) : "";
 
-      // A jump button already goes to the list of files, so only a direct button takes a file's address.
+      if (tag) {
+        for (const el of document.querySelectorAll("[data-release-tag]")) el.textContent = tag;
+      }
+
       if (!target.jump) {
         const primary = findAsset(assets, asset);
         const primaryUrl = safeDownloadUrl(primary?.browser_download_url);
         if (primaryUrl) {
           setHref(primaryUrl, target.label);
           const size = formatSize(primary?.size);
-          if (tag && size && detail) note = `${tag} for ${detail}, ${size}. MIT licensed.`;
-        } else if (releaseUrl) {
+          if (tag && typeof shared.formatNote === "function") {
+            setNote(shared.formatNote(target, tag, size));
+          }
+        } else if (releaseUrl && tag && tag !== shared.releaseTag) {
           setHref(releaseUrl);
         }
+      } else if (tag && !target.note && typeof shared.formatNote === "function") {
+        setNote(shared.formatNote(target, tag, ""));
       }
-      if (note && !target.note) setNote(note);
 
       for (const anchor of document.querySelectorAll(".platform-link[data-platform]")) {
         const kind = anchor.dataset.platform;
@@ -290,22 +310,19 @@ function setupDownload() {
           anchor.querySelector("use")?.setAttribute("href", "#i-download");
           const size = formatSize(file?.size);
           if (label && assetMatchers[kind]) label.textContent = size ? `${assetMatchers[kind].cta} (${size})` : assetMatchers[kind].cta;
-        } else if (releaseUrl) {
-          anchor.href = releaseUrl;
-          if (label) label.textContent = "View release on GitHub";
         }
       }
       const checksums = findAsset(assets, "checksums");
-      const checksumsUrl = safeDownloadUrl(checksums?.browser_download_url) || releaseUrl;
+      const checksumsUrl = safeDownloadUrl(checksums?.browser_download_url);
       if (checksumsUrl) {
         for (const anchor of document.querySelectorAll("a[data-checksums]")) {
           anchor.href = checksumsUrl;
         }
       }
     } catch {
-      /* Offline or rate-limited: every link keeps its fallback, the latest release page. */
+      /* Offline or rate-limited: every link keeps its verified direct v2.7.4 installer URL. */
     }
-  }).catch(() => { /* The controls keep their fallbacks. */ });
+  }).catch(() => { /* The controls keep their verified direct v2.7.4 installer URLs. */ });
 }
 
 // Once the page's own download buttons are out of view, the top bar's Download fills in, so the main action

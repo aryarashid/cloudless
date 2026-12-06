@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Cloudless: AI without the data centers</title>
-  <meta name="description" content="Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
+  <title>Cloudless: Private local AI without the data centers</title>
+  <meta name="description" content="Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
@@ -14,16 +15,16 @@
   <meta property="og:site_name" content="Cloudless">
   <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://becloudless.app/">
-  <meta property="og:title" content="Cloudless: AI without the data centers">
-  <meta property="og:description" content="Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
+  <meta property="og:title" content="Cloudless: Private local AI without the data centers">
+  <meta property="og:description" content="Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
   <meta property="og:image" content="https://becloudless.app/screenshots/social-card.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="The Cloudless desktop app answering a question with a chart">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Cloudless: AI without the data centers">
-  <meta name="twitter:description" content="Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
+  <meta name="twitter:title" content="Cloudless: Private local AI without the data centers">
+  <meta name="twitter:description" content="Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
   <meta name="twitter:image" content="https://becloudless.app/screenshots/social-card.png">
   <meta name="twitter:image:alt" content="The Cloudless desktop app answering a question with a chart">
   <script type="application/ld+json">
@@ -34,7 +35,9 @@
       "name": "Cloudless",
       "url": "https://becloudless.app/",
       "mainEntityOfPage": {"@type": "WebPage", "@id": "https://becloudless.app/#webpage", "url": "https://becloudless.app/", "isPartOf": {"@id": "https://becloudless.app/#website"}, "dateModified": "2026-12-06"},
-      "description": "Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
+      "dateModified": "2026-12-06",
+      "description": "Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
+      "keywords": "local AI, offline AI, private AI, open-weight models, llama.cpp, MLX, GGUF, desktop AI assistant",
       "inLanguage": "en",
       "author": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
       "publisher": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
@@ -74,10 +77,61 @@
       "@id": "https://becloudless.app/#website",
       "url": "https://becloudless.app/",
       "name": "Cloudless",
-      "description": "Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
+      "description": "Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
       "inLanguage": "en",
       "publisher": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
       "mainEntity": {"@id": "https://becloudless.app/#software"}
+    }
+  </script>
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      "@id": "https://becloudless.app/#faq",
+      "isPartOf": {"@id": "https://becloudless.app/#webpage"},
+      "inLanguage": "en",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Does Cloudless need an account, API key, or internet connection?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No account, API key, or subscription is required, and there is no telemetry. Desktop setup uses the internet once to download an engine (on Intel Macs, Windows, and Linux) and your first local model. Once your models are downloaded, turn off Wi-Fi and keep working offline. Optional web search uses DuckDuckGo and can be turned off in Settings > This computer > Advanced."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "How much memory and disk space do I need?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Cloudless runs on computers with 4 GB RAM or more, and Android requires 4 GB RAM or more. On first launch it checks your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.4 catalog, and sets up up to three models: Fast, Balanced, and Smart. Recommended desktop sets use about 6 GiB on 8 GB Macs up to about 32 GiB on 48 GB Macs, with more free space needed under Automatic storage limits."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Are installers signed, and how do I verify a download?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "macOS installers are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, and Android APKs are release-signed. Windows installers are not code-signed yet, so SmartScreen may show a warning; choose More info, then Run anyway. Every release publishes a SHA256SUMS.txt manifest for verifying installer hashes, and every downloaded GGUF model is pinned to a 40-character Hugging Face commit and verified against its SHA-256 hash before loading."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Where are chats and models stored, and does Cloudless sync across devices?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "On Mac, Windows, and Linux, Cloudless stores chats, memory, models, and pictures locally in .cloudless in your home folder and does not sync across devices. Export desktop chats as Markdown or quit the app and copy .cloudless to back up your data, and delete .cloudless after uninstalling to remove everything. On Android, cloud backup is off and uninstalling removes all chats and models."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can other apps use Cloudless's local models?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Turn on the optional OpenAI-compatible Local API in Settings > This computer > Advanced (it is off by default). It listens on loopback only, preferring http://127.0.0.1:24317/v1 (or another free port if busy), and serves GET /v1/models and POST /v1/chat/completions for text with no API key."
+          }
+        }
+      ]
     }
   </script>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
@@ -103,18 +157,30 @@
       // joins the same clock.
       if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("sky-intro");
 
-      // One table of targets. A "jump" target has no single file to offer, so its button goes to the downloads
-      // list with an arrow, and the link beside it goes somewhere else. app.js reads the same table.
+      // One table of targets and verified v2.7.4 direct installers so every OS gets an immediate, zero-flash
+      // download button even before or without a GitHub API response. app.js reads the same table and upgrades
+      // links automatically when a newer release ships.
+      var releaseTag = "v2.7.4";
+      var releaseBase = "https://github.com/aryarashid/cloudless/releases/download/" + releaseTag + "/";
+      var assets = {
+        "mac-arm64": { url: releaseBase + "Cloudless-2.7.4-mac-arm64.dmg", size: "135 MB" },
+        "mac-x64": { url: releaseBase + "Cloudless-2.7.4-mac-x64.dmg", size: "129 MB" },
+        win: { url: releaseBase + "Cloudless-2.7.4-win-x64.exe", size: "122 MB" },
+        linux: { url: releaseBase + "Cloudless-2.7.4-linux-x86_64.AppImage", size: "127 MB" },
+        android: { url: releaseBase + "Cloudless-2.7.4-android-arm64.apk", size: "79 MB" }
+      };
       var targets = {
-        android: { label: "Download for Android", asset: "android", note: "Android gets a smaller app: chat and charts only." },
-        ios: { label: "iPhone & iPad", jump: true, note: "No App Store build yet. The source builds in Xcode." },
-        mobile: { label: "Download Cloudless" },
-        mac: { label: "Download for Mac" },
-        "mac-any": { label: "Pick your Mac download", jump: true, detail: "Apple Silicon and Intel Macs" },
-        win: { label: "Download for Windows", asset: "win", detail: "Windows (64-bit)" },
-        linux: { label: "Download for Linux", asset: "linux", detail: "Linux (x86_64)" },
-        "linux-arm": { label: "Linux downloads", jump: true, note: "No Linux ARM64 build yet. It builds from source." },
-        desktop: { label: "Download Cloudless" }
+        android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Smaller app: chat and charts only." },
+        ios: { label: "iPhone & iPad", jump: true, note: "No App Store build yet. The source builds in Xcode.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
+        mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
+        mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and notarized.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and notarized.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        "mac-x64": { label: "Download for Intel Mac", asset: "mac-x64", detail: "Intel Macs (macOS 13.3+)", trust: "Signed and notarized." },
+        "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and notarized.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        win: { label: "Download for Windows", asset: "win", detail: "Windows 10 or 11 (64-bit)" },
+        linux: { label: "Download for Linux", asset: "linux", detail: "Linux (x86_64 AppImage)" },
+        "linux-arm": { label: "Linux downloads", jump: true, note: "No Linux ARM64 build yet. It builds from source.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
+        desktop: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" }
       };
       var ua = navigator.userAgent;
       var hints = navigator.userAgentData;
@@ -123,39 +189,53 @@
       if (/Android/i.test(ua)) kind = "android";
       else if (/iPhone|iPad|iPod/i.test(ua) || (/Mac/i.test(platform) && navigator.maxTouchPoints > 1)) kind = "ios";
       else if (hints && hints.mobile) kind = "mobile";
-      // Only Chromium can tell Apple Silicon from Intel. Elsewhere the button offers both Mac files.
+      // Only Chromium exposes CPU architecture hints; Safari and Firefox default to Apple Silicon with an Intel link beside it.
       else if (/Mac/i.test(platform)) kind = hints && hints.getHighEntropyValues ? "mac" : "mac-any";
       else if (/Win/i.test(platform)) kind = "win";
       else if (/Linux/i.test(platform)) kind = /aarch64|arm64/i.test(ua) ? "linux-arm" : "linux";
       root.dataset.target = kind;
 
-      // Called just after the hero and the closing band are parsed, and by app.js in the one late case.
+      function formatNote(target, tag, size) {
+        if (target.note) return target.note;
+        var head = tag ? (target.detail ? tag + " for " + target.detail + (size ? ", " + size : "") + "." : tag + ", the latest release.") : "";
+        var tail = target.tail || (target.trust ? target.trust + " MIT licensed." : "Free and MIT-licensed.");
+        return head ? head + " " + tail : tail;
+      }
+
+      // Called just after the hero and the closing band are parsed, and by app.js if architecture detection refines the target.
       function decorate() {
         var target = targets[root.dataset.target] || targets.desktop;
+        var direct = !target.jump && target.asset ? assets[target.asset] : null;
         var buttons = document.querySelectorAll("[data-download]");
         for (var b = 0; b < buttons.length; b++) {
           var button = buttons[b];
           var band = button.getAttribute("data-download") === "band";
           var label = button.querySelector(".label");
           var icon = button.querySelector("use");
-          if (target.jump && band) {
+          if (direct) {
+            if (label) label.textContent = target.label;
+            button.href = direct.url;
+            if (icon) icon.setAttribute("href", "#i-download");
+          } else if (target.jump && band) {
             if (label) label.textContent = "All releases on GitHub";
             button.href = "https://github.com/aryarashid/cloudless/releases";
+            if (icon) icon.setAttribute("href", "#i-arrow");
           } else {
-            if (label && target.jump) label.textContent = target.label;
-            if (target.jump) button.href = "#releases";
+            if (label) label.textContent = target.label;
+            button.href = "#releases";
+            if (icon) icon.setAttribute("href", "#i-arrow");
           }
-          if (icon) icon.setAttribute("href", "#i-arrow");
         }
         var alt = document.querySelector("[data-download-alt]");
-        if (alt && target.jump) {
-          alt.href = "https://github.com/aryarashid/cloudless";
-          alt.querySelector("span").textContent = "Source on GitHub";
+        if (alt) {
+          alt.href = target.altHref || "#releases";
+          var altText = alt.querySelector("span");
+          if (altText) altText.textContent = target.altLabel || "All downloads";
         }
         var note = document.getElementById("download-note");
-        if (note && target.note) note.textContent = target.note;
+        if (note) note.textContent = formatNote(target, releaseTag, direct ? direct.size : "");
       }
-      window.cloudlessDownload = { targets: targets, decorate: decorate };
+      window.cloudlessDownload = { releaseTag: releaseTag, assets: assets, targets: targets, formatNote: formatNote, decorate: decorate };
     })();
   </script>
   <script src="./app.js" defer onerror="document.documentElement.classList.remove('js')"></script>
@@ -250,13 +330,13 @@
             <div class="sky-copy hero-copy">
               <p class="sky-lead">A free, <span class="nowrap">open-source</span> app for Mac, Windows, and Linux. It picks <span class="nowrap">open-weight</span> models that fit your machine and runs them there. No account. No telemetry.</p>
               <div class="actions">
-                <a class="btn btn--primary" id="download" data-download="hero" href="https://github.com/aryarashid/cloudless/releases/latest">
+                <a class="btn btn--primary" id="download" data-download="hero" href="#releases">
                   <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-                  <span class="label">Get the latest release</span>
+                  <span class="label">Download v2.7.4</span>
                 </a>
-                <a class="quiet" data-download-alt href="#releases"><span>All downloads</span> <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+                <a class="quiet" data-download-alt href="https://github.com/aryarashid/cloudless"><span>Source on GitHub</span> <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
               </div>
-              <p class="hero-note" id="download-note">From GitHub Releases. Free and MIT-licensed.</p>
+              <p class="hero-note" id="download-note">v2.7.4 for Mac, Windows, Linux, and Android. Free and MIT-licensed.</p>
               <script>window.cloudlessDownload.decorate();</script>
             </div>
             <p class="sky-note">Your computer drew this sky. It writes the answers too.</p>
@@ -779,12 +859,12 @@
           </div>
           <div class="sky-ground">
             <div class="sky-copy band-copy">
-              <p class="sky-lead">Pick your platform below. On GitHub, the installer is under Assets. Desktop setup needs the internet once, to download a model (and the engine on Intel Macs, Windows, and Linux).</p>
-              <noscript><p class="noscript-note">JavaScript is off, so download links open GitHub Releases directly and the page follows your system theme.</p></noscript>
+              <p class="sky-lead">Pick your platform below for a direct <span data-release-tag>v2.7.4</span> download. Desktop setup needs the internet once, to download a model (and the engine on Intel Macs, Windows, and Linux).</p>
+              <noscript><p class="noscript-note">JavaScript is off, so the links below download v2.7.4 directly and the page follows your system theme.</p></noscript>
               <div class="actions">
                 <a class="btn btn--primary" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
                   <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-                  <span class="label">Get the latest release</span>
+                  <span class="label">All releases on GitHub</span>
                 </a>
                 <a class="quiet" href="https://github.com/aryarashid/cloudless">Source on GitHub <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
               </div>
@@ -815,31 +895,31 @@
                   <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
                   <td class="req">macOS 13.3 or later, Apple Silicon</td>
                   <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
-                  <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Find .dmg on GitHub</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-mac-arm64.dmg"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (135 MB)</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <span class="arch">Intel</span></th>
                   <td class="req">macOS 13.3 or later, x86_64 (no image generation)</td>
                   <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
-                  <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Find .dmg on GitHub</span><span class="sr-only"> for macOS on Intel</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-mac-x64.dmg"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (129 MB)</span><span class="sr-only"> for macOS on Intel</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows</th>
                   <td class="req">Windows 10 or 11 (<span class="nowrap">64-bit</span>)</td>
                   <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not <span class="nowrap">code-signed</span> yet</td>
-                  <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Find .exe on GitHub</span><span class="sr-only"> for Windows</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-win-x64.exe"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe (122 MB)</span><span class="sr-only"> for Windows</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Linux <span class="arch">x86_64</span></th>
                   <td class="req">x86_64 AppImage (ARM64: build from source)</td>
                   <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed, checksum only</td>
-                  <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Find .AppImage on GitHub</span><span class="sr-only"> for Linux</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-linux-x86_64.AppImage"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage (127 MB)</span><span class="sr-only"> for Linux</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Android <span class="arch">ARM64</span></th>
                   <td class="req">Android 10 or later, 4 GB+ RAM, <span class="nowrap">signed .apk.</span> You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
                   <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg><span class="nowrap">Release-signed</span></td>
-                  <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/latest"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Find .apk on GitHub</span><span class="sr-only"> for Android</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-android-arm64.apk"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (79 MB)</span><span class="sr-only"> for Android</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">iPhone &amp; iPad</th>
@@ -854,7 +934,7 @@
               <summary><span>Signing, first launch, and <span class="nowrap">SHA-256</span> checks</span></summary>
               <div class="verify-body">
                 <div class="verify-intro">
-                  <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/latest">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
+                  <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
                   <p>Cloudless checks for updates by itself, but never downloads or installs one without a click. Chat models, vision projectors, picture models, engines, and <code>whisper-cli</code> dictation models resume from partial files after drops or stalls, and check their <span class="nowrap">SHA-256</span> hash before loading. For startup, dictation, or port trouble, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
                 </div>
                 <div class="verify-steps">
@@ -873,6 +953,29 @@
                 </div>
               </div>
             </details>
+            <div class="faq-group" id="faq">
+              <h3 class="faq-heading">Common questions</h3>
+              <details class="more">
+                <summary><span>Does Cloudless need an account, API key, or internet connection?</span></summary>
+                <p class="faq-answer">No account, API key, or subscription is required, and there is no telemetry. Desktop setup uses the internet once to download an engine (on Intel Macs, Windows, and Linux) and your first local model. Once your models are downloaded, turn off Wi-Fi and keep working offline. Optional web search uses DuckDuckGo and can be turned off in Settings &gt; This computer &gt; Advanced.</p>
+              </details>
+              <details class="more">
+                <summary><span>How much memory and disk space do I need?</span></summary>
+                <p class="faq-answer">Cloudless runs on computers with 4 GB RAM or more, and Android requires 4 GB RAM or more. On first launch it checks your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.4 catalog, and sets up up to three models: Fast, Balanced, and Smart. Recommended desktop sets use about 6 GiB on 8 GB Macs up to about 32 GiB on 48 GB Macs, with more free space needed under Automatic storage limits.</p>
+              </details>
+              <details class="more">
+                <summary><span>Are installers signed, and how do I verify a download?</span></summary>
+                <p class="faq-answer">macOS installers are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, and Android APKs are release-signed. Windows installers are not <span class="nowrap">code-signed</span> yet, so SmartScreen may show a warning; choose More info, then Run anyway. Every release publishes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for verifying installer hashes, and every downloaded GGUF model is pinned to a <span class="nowrap">40-character</span> Hugging Face commit and verified against its <span class="nowrap">SHA-256</span> hash before loading.</p>
+              </details>
+              <details class="more">
+                <summary><span>Where are chats and models stored, and does Cloudless sync across devices?</span></summary>
+                <p class="faq-answer">On Mac, Windows, and Linux, Cloudless stores chats, memory, models, and pictures locally in <code>.cloudless</code> in your home folder and does not sync across devices. Export desktop chats as Markdown or quit the app and copy <code>.cloudless</code> to back up your data, and delete <code>.cloudless</code> after uninstalling to remove everything. On Android, cloud backup is off and uninstalling removes all chats and models.</p>
+              </details>
+              <details class="more">
+                <summary><span>Can other apps use Cloudless's local models?</span></summary>
+                <p class="faq-answer">Yes. Turn on the optional OpenAI-compatible Local API in Settings &gt; This computer &gt; Advanced (it is off by default). It listens on loopback only, preferring <code>http://127.0.0.1:24317/v1</code> (or another free port if busy), and serves <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code> for text with no API key.</p>
+              </details>
+            </div>
             <p class="sr-only" id="copy-status" aria-live="polite"></p>
           </div>
         </div>

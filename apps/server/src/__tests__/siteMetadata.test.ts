@@ -171,6 +171,28 @@ describe("public site metadata", () => {
     expect(websiteLd?.url).toBe(SITE_URL);
     expect(websiteLd?.inLanguage).toBe("en");
     expect(websiteLd?.mainEntity).toEqual({ "@id": `${SITE_URL}#software` });
+
+    const faqLd = allJsonLd.find((entry) => entry["@type"] === "FAQPage");
+    expect(faqLd).toBeDefined();
+    expect(faqLd?.["@id"]).toBe(`${SITE_URL}#faq`);
+    expect(faqLd?.isPartOf).toEqual({ "@id": `${SITE_URL}#webpage` });
+    expect(faqLd?.inLanguage).toBe("en");
+    const faqItems = faqLd?.mainEntity as Array<{ "@type": string; name: string; acceptedAnswer: { "@type": string; text: string } }>;
+    expect(Array.isArray(faqItems)).toBe(true);
+    expect(faqItems.length).toBeGreaterThanOrEqual(4);
+    const visibleBody = html
+      .replace(/<script[\s\S]*?<\/script>/g, "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&")
+      .replace(/\s+/g, " ");
+    for (const item of faqItems) {
+      expect(item["@type"]).toBe("Question");
+      expect(item.acceptedAnswer["@type"]).toBe("Answer");
+      expect(visibleBody).toContain(item.name);
+      expect(item.acceptedAnswer.text.length).toBeGreaterThan(40);
+    }
+    expect(meta(html, "robots")).toContain("index, follow");
   });
 
   it("publishes valid robots.txt, site.webmanifest, and syntactically valid public scripts", () => {
@@ -678,11 +700,152 @@ describe("public site metadata", () => {
     expect(html).toContain(`Up to ${words[plainChatTools.size]} tools,`);
   });
 
-  it("wires a direct SHA256SUMS.txt link in the verification details panel", () => {
+  it("wires direct verified release installer and SHA256SUMS.txt links in HTML and llms.txt", () => {
     const js = readSite("app.js");
-    expect(html).toContain('<a data-checksums href="https://github.com/aryarashid/cloudless/releases/latest">SHA256SUMS.txt</a>');
+    const llms = readSite("llms.txt");
+    const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+    const releaseVersion = readme.match(/releases\/download\/v([\d.]+)\/Cloudless-/)?.[1];
+    expect(releaseVersion).toBeTruthy();
+    const base = `https://github.com/aryarashid/cloudless/releases/download/v${releaseVersion}/`;
+
+    expect(html).toContain(`<a data-checksums href="${base}SHA256SUMS.txt">SHA256SUMS.txt</a>`);
     expect(js).toContain("checksums: { pattern: /^SHA256SUMS\\.txt$/i");
     expect(js).toContain('document.querySelectorAll("a[data-checksums]")');
+
+    for (const file of [
+      `Cloudless-${releaseVersion}-mac-arm64.dmg`,
+      `Cloudless-${releaseVersion}-mac-x64.dmg`,
+      `Cloudless-${releaseVersion}-win-x64.exe`,
+      `Cloudless-${releaseVersion}-linux-x86_64.AppImage`,
+      `Cloudless-${releaseVersion}-android-arm64.apk`,
+      "SHA256SUMS.txt",
+    ]) {
+      expect(html).toContain(`${base}${file}`);
+      expect(llms).toContain(`${base}${file}`);
+    }
+    expect(llms).not.toContain("—");
+    expect(llms).toContain(SITE_URL);
+  });
+
+  it("highlights the detected platform row and upgrades direct download links when a newer release ships", async () => {
+    const appJs = readSite("app.js");
+    const makeEl = (attrs: Record<string, string> = {}) => {
+      const classes = new Set<string>();
+      const dataset: Record<string, string> = { ...attrs };
+      const attrMap: Record<string, string> = {};
+      return {
+        href: "",
+        textContent: "",
+        dataset,
+        classList: {
+          add: (...names: string[]) => names.forEach((n) => classes.add(n)),
+          remove: (...names: string[]) => names.forEach((n) => classes.delete(n)),
+          toggle: (name: string, force?: boolean) => (force ? classes.add(name) : classes.delete(name)),
+          contains: (name: string) => classes.has(name),
+        },
+        setAttribute: (k: string, v: string) => {
+          attrMap[k] = v;
+        },
+        removeAttribute: (k: string) => {
+          delete attrMap[k];
+        },
+        getAttribute: (k: string) => attrMap[k] ?? null,
+        querySelector: (_sel: string) => null as unknown,
+        closest: (_sel: string) => null as unknown,
+      };
+    };
+
+    const heroIcon = makeEl();
+    const heroLabel = makeEl();
+    const heroBtn = makeEl();
+    heroBtn.querySelector = (sel: string) => (sel === ".label" ? heroLabel : sel === "use" ? heroIcon : null);
+
+    const winRow = makeEl();
+    const winLabel = makeEl();
+    const winIcon = makeEl();
+    const winLink = makeEl({ platform: "win" });
+    winLink.querySelector = (sel: string) => (sel === ".dl-label" ? winLabel : sel === "use" ? winIcon : null);
+    winLink.closest = () => winRow;
+
+    const noteEl = makeEl();
+    const tagEl = makeEl();
+    tagEl.textContent = "v2.7.4";
+    const checksumLink = makeEl();
+    const rootEl = {
+      dataset: { theme: "daylight", target: "win" } as Record<string, string>,
+      classList: { add: () => {}, remove: () => {}, contains: () => false },
+      scrollHeight: 1000,
+    };
+
+    const targets = {
+      win: { label: "Download for Windows", asset: "win", detail: "Windows 10 or 11 (64-bit)" },
+      desktop: { label: "Download v2.7.4", jump: true },
+    };
+
+    const sandbox = {
+      window: {
+        scrollY: 0,
+        innerHeight: 800,
+        CSS: { supports: () => true },
+        cloudlessDownload: {
+          targets,
+          formatNote: (t: { detail: string }, tag: string, size: string) => `${tag} for ${t.detail}, ${size}. Free and MIT-licensed.`,
+          decorate: () => {},
+        },
+        matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+        addEventListener: () => {},
+      },
+      document: {
+        documentElement: rootEl,
+        querySelector: (sel: string) => (sel === "#download-note" ? noteEl : null),
+        querySelectorAll: (sel: string) => {
+          if (sel === "[data-download]") return [heroBtn];
+          if (sel === ".platform-link[data-platform]") return [winLink];
+          if (sel === "[data-release-tag]") return [tagEl];
+          if (sel === "a[data-checksums]") return [checksumLink];
+          return [];
+        },
+        addEventListener: () => {},
+      },
+      fetch: async () => ({
+        ok: true,
+        json: async () => ({
+          tag_name: "v2.8.0",
+          html_url: "https://github.com/aryarashid/cloudless/releases/tag/v2.8.0",
+          assets: [
+            {
+              name: "Cloudless-2.8.0-win-x64.exe",
+              size: 130_000_000,
+              browser_download_url: "https://github.com/aryarashid/cloudless/releases/download/v2.8.0/Cloudless-2.8.0-win-x64.exe",
+            },
+            {
+              name: "SHA256SUMS.txt",
+              size: 800,
+              browser_download_url: "https://github.com/aryarashid/cloudless/releases/download/v2.8.0/SHA256SUMS.txt",
+            },
+          ],
+        }),
+      }),
+      localStorage: { getItem: () => null, setItem: () => {} },
+      navigator: {},
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame: () => {},
+    };
+
+    new Script(appJs, { filename: "app.js" }).runInNewContext(sandbox);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(winLink.classList.contains("dl--match")).toBe(true);
+    expect(winRow.classList.contains("is-match")).toBe(true);
+    expect(winRow.getAttribute("aria-current")).toBe("true");
+    expect(heroBtn.href).toBe("https://github.com/aryarashid/cloudless/releases/download/v2.8.0/Cloudless-2.8.0-win-x64.exe");
+    expect(heroLabel.textContent).toBe("Download for Windows");
+    expect(noteEl.textContent).toBe("v2.8.0 for Windows 10 or 11 (64-bit), 130 MB. Free and MIT-licensed.");
+    expect(tagEl.textContent).toBe("v2.8.0");
+    expect(winLabel.textContent).toBe("Download .exe (130 MB)");
+    expect(checksumLink.href).toBe("https://github.com/aryarashid/cloudless/releases/download/v2.8.0/SHA256SUMS.txt");
   });
 
   it("keeps the masthead Download button high-contrast and synced with scroll at short or zoomed viewports", () => {
