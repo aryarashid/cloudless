@@ -171,7 +171,7 @@ const PROMPT_CACHE_MIB_BY_TIER: Record<HardwareTier, number> = {
 };
 
 /** Optional llama-server flags, probed per binary so a system or newer build never fails on an unknown flag. */
-interface RuntimeFeatures {
+export interface RuntimeFeatures {
   flashAttnMode: boolean;
   parallel: boolean;
   cacheReuse: boolean;
@@ -179,6 +179,81 @@ interface RuntimeFeatures {
   noUiFlag: "--no-ui" | "--no-webui" | null;
   apiKey: boolean;
   mmproj: boolean;
+  /** `--spec-type` accepts `ngram-mod`: draft tokens copied from the text already in the context. */
+  ngramModSpeculation: boolean;
+  /** `--spec-ngram-mod-n-match` sets how many context tokens a guess must match. */
+  ngramModMatch: boolean;
+}
+
+export interface ServerArgsInput {
+  modelPath: string;
+  mmprojPath: string | null;
+  port: number;
+  contextSize: number;
+  tier: HardwareTier;
+  gpuOffload: boolean;
+  backend: GpuBackend;
+  /**
+   * The backend is known from the build, not guessed from the GPU: a runtime
+   * Cloudless downloaded for this machine, or any build on Apple silicon (Metal).
+   */
+  backendConfirmed: boolean;
+  features: RuntimeFeatures;
+}
+
+/** The llama-server argument list for one model. An argv array, never a shell string. */
+export function buildServerArgs(input: ServerArgsInput): string[] {
+  const { features, backend } = input;
+  const args = [
+    "--model",
+    input.modelPath,
+    "--host",
+    "127.0.0.1",
+    "--port",
+    String(input.port),
+    "--ctx-size",
+    String(input.contextSize),
+    "--jinja",
+  ];
+  if (input.mmprojPath) args.push("--mmproj", input.mmprojPath);
+  if (input.gpuOffload) args.push("-ngl", "99");
+  const metalOrCuda = backend === "metal" || backend === "cuda";
+  // Flash Attention: faster prefill and a smaller KV cache. Metal and CUDA
+  // support it for every catalog model (verified on Qwen3 and Gemma 3 with
+  // b12847); elsewhere the server's own `auto` decides.
+  if (features.flashAttnMode && metalOrCuda) args.push("--flash-attn", "on");
+  // One chat at a time: one slot gets the whole context instead of a
+  // quarter of it, and the KV cache stays sized to --ctx-size.
+  if (features.parallel) args.push("--parallel", "1");
+  // Reuse cached chunks of a shifted prompt (long chats past the window).
+  if (features.cacheReuse) args.push("--cache-reuse", "256");
+  if (features.cacheRam) args.push("--cache-ram", String(PROMPT_CACHE_MIB_BY_TIER[input.tier]));
+  // Speculative decoding with no draft model: when the reply starts repeating text
+  // already in the context (a file being rewritten, code quoted back), the server
+  // guesses the next tokens from that text and checks them in one batch, keeping
+  // only the guesses the model would have picked itself. On a GPU the check costs
+  // little, so whole-file rewrites come out several times faster while chat and
+  // new code stay about the same. Batched checks round slightly differently, so a
+  // reply can differ in small ways from one made without it (as with the prompt
+  // cache), at the same quality. A 32-token match finds fewer but surer guesses
+  // than the default 24 and was faster on rewrites. Measure with
+  // scripts/bench-speculation.mjs. Off with a vision projector: the pinned build
+  // handles both, but other builds have refused the pair, and a refused load would
+  // stop pictures working. Off when the backend is only guessed (a CPU or Vulkan
+  // build on an NVIDIA machine would pay for every check).
+  if (
+    features.ngramModSpeculation &&
+    metalOrCuda &&
+    input.gpuOffload &&
+    input.backendConfirmed &&
+    !input.mmprojPath
+  ) {
+    args.push("--spec-type", "ngram-mod");
+    if (features.ngramModMatch) args.push("--spec-ngram-mod-n-match", "32");
+  }
+  // We never use the built-in web chat; skip serving it.
+  if (features.noUiFlag) args.push(features.noUiFlag);
+  return args;
 }
 
 /**
@@ -247,6 +322,11 @@ async function probeRuntimeFeatures(binary: string, probes: ProbeProcesses): Pro
     const failed = error as { stdout?: string; stderr?: string };
     text = `${failed.stdout ?? ""}\n${failed.stderr ?? ""}`;
   }
+  return parseRuntimeFeatures(text);
+}
+
+/** Reads which optional flags a llama-server build accepts from its `--help` text. */
+export function parseRuntimeFeatures(text: string): RuntimeFeatures {
   const has = (flag: string) =>
     new RegExp(`(^|[\\s,])${flag.replace(/[-]/g, "\\-")}(?=[\\s,=]|$)`, "m").test(text);
   return {
@@ -258,6 +338,10 @@ async function probeRuntimeFeatures(binary: string, probes: ProbeProcesses): Pro
     noUiFlag: has("--no-ui") ? "--no-ui" : has("--no-webui") ? "--no-webui" : null,
     apiKey: has("--api-key"),
     mmproj: has("--mmproj"),
+    // The value list sits on the flag's own help line. These flags were renamed
+    // once already, so match the exact value, not just the flag.
+    ngramModSpeculation: /^\s*(?:-[\w-]+,\s*)?--spec-type\s[^\n]*?(?:^|[\s,[|])ngram-mod(?=[\s,\]|]|$)/m.test(text),
+    ngramModMatch: has("--spec-ngram-mod-n-match"),
   };
 }
 
@@ -1363,33 +1447,17 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       throw error;
     }
     const tier = this.hardware.tier;
-    const ctx = effectiveContextLength(contextLength, tier, process.env, this.hardware.totalMemoryGB);
-    const args = [
-      "--model",
+    const args = buildServerArgs({
       modelPath,
-      "--host",
-      "127.0.0.1",
-      "--port",
-      String(port),
-      "--ctx-size",
-      String(ctx),
-      "--jinja",
-    ];
-    if (resolvedMmproj) args.push("--mmproj", resolvedMmproj);
-    if (this.hardware.gpuAcceleration !== "cpu") args.push("-ngl", "99");
-    // Flash Attention: faster prefill and a smaller KV cache. Metal and CUDA
-    // support it for every catalog model (verified on Qwen3 and Gemma 3 with
-    // b12847); elsewhere the server's own `auto` decides.
-    const gpu = this.installedBackend ?? gpuBackendOf(this.hardware);
-    if (features.flashAttnMode && (gpu === "metal" || gpu === "cuda")) args.push("--flash-attn", "on");
-    // One chat at a time: one slot gets the whole context instead of a
-    // quarter of it, and the KV cache stays sized to --ctx-size.
-    if (features.parallel) args.push("--parallel", "1");
-    // Reuse cached chunks of a shifted prompt (long chats past the window).
-    if (features.cacheReuse) args.push("--cache-reuse", "256");
-    if (features.cacheRam) args.push("--cache-ram", String(PROMPT_CACHE_MIB_BY_TIER[tier]));
-    // We never use the built-in web chat; skip serving it.
-    if (features.noUiFlag) args.push(features.noUiFlag);
+      mmprojPath: resolvedMmproj,
+      port,
+      contextSize: effectiveContextLength(contextLength, tier, process.env, this.hardware.totalMemoryGB),
+      tier,
+      gpuOffload: this.hardware.gpuAcceleration !== "cpu",
+      backend: this.installedBackend ?? gpuBackendOf(this.hardware),
+      backendConfirmed: this.installedBackend !== null || this.hardware.isAppleSilicon,
+      features,
+    });
 
     // Passed by environment so it never shows in `ps` output or the log.
     const apiKey = features.apiKey ? randomBytes(24).toString("hex") : null;
