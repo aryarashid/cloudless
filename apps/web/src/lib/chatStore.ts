@@ -2021,13 +2021,25 @@ export async function attachToLiveStream(
     switch (event.type) {
       case "user_message": {
         const current = getSession(conversationId).messages;
-        if (!current.some((m) => m.id === event.message.id)) {
+        const savedIndex = current.findIndex((m) => m.id === event.message.id);
+        if (savedIndex === -1) {
           const localIndex = current.findLastIndex((m) => m.role === "user" && isLocalMessage(m));
           const next =
             localIndex !== -1 && localIndex === current.length - 1
               ? [...current.slice(0, localIndex), event.message]
               : [...current, event.message];
           setSession(conversationId, { messages: next });
+        } else {
+          // The question this turn answers is the newest one the server holds: another window may have
+          // edited it or asked it again, which replaced it and dropped everything after it. Guidance
+          // sent during the turn and the reply itself replay after this, so nothing of the turn is lost.
+          const shown = current[savedIndex]!;
+          const next = [...current.slice(0, savedIndex), withPictures(event.message, shown.attachments)];
+          if (next.length !== current.length || shown.content !== event.message.content ||
+            JSON.stringify(shown.attachments ?? null) !== JSON.stringify(event.message.attachments ?? null)) {
+            setSession(conversationId, { messages: next });
+            keepReplacedMemory(conversationId);
+          }
         }
         break;
       }
