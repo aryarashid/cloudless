@@ -307,20 +307,36 @@ describe("Workbench narrow layout and keyboard focus restoration", () => {
     const childItem = nestedGroup!.querySelector<HTMLLIElement>('[role="treeitem"]')!;
     expect(childItem.dataset.treePath).toBe("src/timer.ts");
     expect(childItem.getAttribute("aria-level")).toBe("2");
-    childItem.scrollIntoView = scrollSpy;
+    const childRow = childItem.querySelector<HTMLElement>(":scope > [data-tree-row]")!;
+    const childLiScrollSpy = vi.fn();
+    childItem.scrollIntoView = childLiScrollSpy;
+    childRow.scrollIntoView = scrollSpy;
 
-    // ArrowRight moves into first child and scrolls it into view.
+    // ArrowRight moves into first child and scrolls its direct [data-tree-row] into view (not the outer <li>).
     await act(async () => {
       items()[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
     });
     expect((document.activeElement as HTMLElement)?.dataset.treePath).toBe("src/timer.ts");
     expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
+    expect(childLiScrollSpy).not.toHaveBeenCalled();
 
-    // ArrowLeft returns to parent src, then collapses it.
+    // ArrowLeft returns focus to expanded parent <li role="treeitem"> and scrolls its direct [data-tree-row]
+    // rather than the entire expanded <li> subtree.
+    const parentItem = items()[0]!;
+    const parentRow = parentItem.querySelector<HTMLElement>(":scope > [data-tree-row]")!;
+    const parentLiScrollSpy = vi.fn();
+    const parentRowScrollSpy = vi.fn();
+    parentItem.scrollIntoView = parentLiScrollSpy;
+    parentRow.scrollIntoView = parentRowScrollSpy;
+
     await act(async () => {
       document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
     });
-    expect((document.activeElement as HTMLElement)?.dataset.treePath).toBe("src");
+    expect(document.activeElement).toBe(parentItem);
+    expect(parentRowScrollSpy).toHaveBeenCalledWith({ block: "nearest" });
+    expect(parentLiScrollSpy).not.toHaveBeenCalled();
+
+    // ArrowLeft again collapses src.
     await act(async () => {
       document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
     });

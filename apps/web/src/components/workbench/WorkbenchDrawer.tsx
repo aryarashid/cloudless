@@ -934,7 +934,9 @@ export function FolderTab({
     if (!target) return false;
     if (target.dataset.treePath) setFocusedPath(target.dataset.treePath);
     target.focus({ preventScroll: true });
-    target.scrollIntoView?.({ block: "nearest" });
+    // Scroll the row itself rather than the whole <li>, which includes expanded descendants and may span the viewport.
+    const visibleRow = target.querySelector<HTMLElement>(":scope > [data-tree-row]") ?? target;
+    visibleRow.scrollIntoView?.({ block: "nearest" });
     return true;
   };
 
