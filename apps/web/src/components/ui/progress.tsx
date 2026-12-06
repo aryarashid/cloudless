@@ -21,10 +21,12 @@ export function ProgressBar({
       aria-valuemin={0}
       aria-valuenow={Math.round(fraction * 100)}
       className={cn("h-1.5 w-full overflow-hidden rounded-full bg-foreground/8", className)}
+      data-slot="progress-bar"
       role="progressbar"
     >
       <div
         className="h-full w-full origin-left rounded-full bg-primary transition-transform duration-300 ease-out"
+        data-slot="progress-fill"
         style={{ transform: `scaleX(${fraction})` }}
       />
     </div>
@@ -51,6 +53,7 @@ export function ProgressRing({
     <svg
       aria-hidden="true"
       className={cn("shrink-0 -rotate-90", className)}
+      data-slot="progress-ring"
       height={size}
       viewBox={`0 0 ${size} ${size}`}
       width={size}
@@ -59,6 +62,7 @@ export function ProgressRing({
         className="stroke-foreground/12"
         cx={size / 2}
         cy={size / 2}
+        data-slot="progress-ring-track"
         fill="none"
         r={radius}
         strokeWidth={strokeWidth}
@@ -67,6 +71,7 @@ export function ProgressRing({
         className="stroke-primary transition-[stroke-dashoffset] duration-300 ease-out"
         cx={size / 2}
         cy={size / 2}
+        data-slot="progress-ring-fill"
         fill="none"
         r={radius}
         strokeDasharray={circumference}

@@ -1096,12 +1096,95 @@ body:has([role="dialog"], [role="alertdialog"]) [data-toaster] {
     outline-offset: -3px !important;
   }
 
+  [role="radiogroup"]:not([data-slot="segmented"]) [role="radio"] {
+    border: 2px solid transparent;
+  }
+
   [role="radiogroup"]:not([data-slot="segmented"]) [role="radio"][aria-checked="true"] {
-    border: 2px solid Highlight;
+    border-color: Highlight;
   }
 
   [role="radiogroup"]:not([data-slot="segmented"]) [role="radio"]:focus-visible {
     outline: 2px solid Highlight !important;
-    outline-offset: -4px !important;
+    outline-offset: -6px !important;
+  }
+
+  /* Keep tree focus rings on the row itself (never wrapping nested subtrees or clipping at top). */
+  [role="treeitem"]:focus-visible {
+    outline: none !important;
+  }
+
+  [role="treeitem"]:focus-visible > [data-tree-row] {
+    outline: 2px solid Highlight !important;
+    outline-offset: -2px !important;
+  }
+
+  /* Progress bars, rings and storage meters rely on fills; restore tracks and fills in forced colors. */
+  [data-slot="progress-bar"],
+  [data-slot="storage-bar"] {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  [data-slot="progress-fill"],
+  [data-slot="storage-segment"] {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
+  [data-slot="storage-swatch"] {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+    background: Highlight;
+  }
+
+  [data-slot="progress-ring"] {
+    forced-color-adjust: none;
+  }
+
+  [data-slot="progress-ring-track"] {
+    stroke: GrayText;
+  }
+
+  [data-slot="progress-ring-fill"] {
+    stroke: Highlight;
+  }
+
+  /* Keep the active conversation and highlighted menu items unmistakable when tint fills are stripped. */
+  [data-conversation-row][aria-current="page"],
+  [data-slot="menu-item"][data-highlighted],
+  [data-slot="menu-radio-item"][data-highlighted],
+  [data-slot="menu-checkbox-item"][data-highlighted],
+  [data-slot="menu-sub-trigger"][data-highlighted] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  [data-conversation-row][aria-current="page"] :is(span, svg),
+  [data-slot="menu-item"][data-highlighted] :is(span, svg, kbd),
+  [data-slot="menu-radio-item"][data-highlighted] :is(span, svg, kbd),
+  [data-slot="menu-checkbox-item"][data-highlighted] :is(span, svg, kbd),
+  [data-slot="menu-sub-trigger"][data-highlighted] :is(span, svg, kbd) {
+    color: HighlightText;
+  }
+
+  [data-conversation-row][aria-current="page"] [role="status"] {
+    background: HighlightText;
+  }
+
+  [data-slot="menu-item"][data-highlighted] [data-slot="progress-ring-fill"] {
+    stroke: HighlightText;
+  }
+
+  [data-slot="menu-item"][data-highlighted] [data-slot="progress-ring-track"] {
+    stroke: HighlightText;
+    opacity: 0.4;
+  }
+
+  [data-conversation-row][aria-current="page"]:focus-visible {
+    outline: 2px solid HighlightText !important;
+    outline-offset: -3px !important;
   }
 }

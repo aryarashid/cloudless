@@ -106,7 +106,7 @@ export function EmptyState({
   // Kept for callers; the greeting no longer counts models.
   void installedCount;
   return (
-    <div className="relative mx-auto flex w-full max-w-[38rem] flex-1 flex-col justify-center px-6 py-10 narrow:px-4">
+    <div className="relative mx-auto flex w-full max-w-[38rem] flex-1 flex-col justify-center-safe px-6 py-10 narrow:px-4 narrow:py-6">
       <div className="relative isolate flex w-full flex-col">
         <div aria-hidden="true" className="sun-glow" />
         <SunriseMark className="relative mb-6" mode="rise" size={96} />
@@ -127,7 +127,7 @@ export function EmptyState({
             return (
               <li className="min-w-0" key={starter.label}>
                 <button
-                  className="group/row flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 rounded-[5px] narrow:flex-col narrow:flex-nowrap px-2 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
+                  className="group/row flex w-full flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 rounded-[5px] narrow:flex-col narrow:flex-nowrap narrow:items-start px-2 py-2.5 text-left outline-none transition-colors duration-150 hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-60"
                   disabled={disabled}
                   onClick={() => {
                     if (starter.image && imageReady) onPick(starter.image.prompt, { mode: "image" });
@@ -283,10 +283,14 @@ export function followsAfterScroll(following: boolean, now: ScrollState, last: S
  * Keeps the newest text in view while a reply is written, and lets go the moment the person
  * scrolls up. Following resumes when they return to the bottom.
  */
-function useStickToBottom(resetKey: string | null, loaded: boolean) {
+function useStickToBottom(resetKey: string | null, loaded: boolean, empty: boolean) {
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const emptyRef = useRef(empty);
+  useLayoutEffect(() => {
+    emptyRef.current = empty;
+  }, [empty]);
   const last = useRef<ScrollState>({ top: 0, height: 0, contentHeight: 0 });
   const [showJump, setShowJump] = useState(false);
 
@@ -299,9 +303,23 @@ function useStickToBottom(resetKey: string | null, loaded: boolean) {
     setShowJump(false);
   }, []);
 
+  const toTop = useCallback(() => {
+    const element = scroller.current;
+    if (!element) return;
+    following.current = true;
+    element.scrollTop = 0;
+    last.current = measureScroll(element);
+    setShowJump(false);
+  }, []);
+
   const onScroll = useCallback(() => {
     const element = scroller.current;
     if (!element) return;
+    if (emptyRef.current) {
+      last.current = measureScroll(element);
+      setShowJump(false);
+      return;
+    }
     const now = measureScroll(element);
     following.current = followsAfterScroll(following.current, now, last.current);
     last.current = now;
@@ -309,10 +327,12 @@ function useStickToBottom(resetKey: string | null, loaded: boolean) {
     setShowJump(!following.current && now.contentHeight - now.top - now.height > JUMP_DISTANCE);
   }, []);
 
-  // Opening a conversation starts at its latest message, including once async history arrives.
+  // An empty chat starts at its greeting (so short windows and 200% text scaling never open scrolled past it).
+  // Opening a conversation with messages starts at its latest message, including once async history arrives.
   useLayoutEffect(() => {
-    toBottom();
-  }, [resetKey, loaded, toBottom]);
+    if (empty) toTop();
+    else toBottom();
+  }, [resetKey, loaded, empty, toBottom, toTop]);
 
   // Any change in size, from new words to a code block reflowing or the window resizing, keeps the
   // bottom in view while following.
@@ -321,7 +341,7 @@ function useStickToBottom(resetKey: string | null, loaded: boolean) {
     const inner = content.current;
     if (!view || !inner) return;
     const observer = new ResizeObserver(() => {
-      if (following.current) view.scrollTop = view.scrollHeight;
+      if (!emptyRef.current && following.current) view.scrollTop = view.scrollHeight;
       // Kept up to date even when not following, so the next scroll is compared with this size.
       last.current = measureScroll(view);
     });
@@ -393,10 +413,10 @@ export function ChatView({
     addFiles: (files) => composer.current?.addFiles(files),
   }));
   const dragging = useFileDrop((files) => composer.current?.addFiles(files));
-  const { scroller, content, onScroll, toBottom, showJump } = useStickToBottom(conversationId, session.loaded);
   const streaming = stream !== null;
   const historyReady = !conversationId || session.loaded;
   const empty = historyReady && messages.length === 0 && !streaming && !session.loading && !session.loadError;
+  const { scroller, content, onScroll, toBottom, showJump } = useStickToBottom(conversationId, session.loaded, empty);
 
   // Sending always brings the view back to the newest message.
   useLayoutEffect(() => {

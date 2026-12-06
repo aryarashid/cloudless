@@ -251,6 +251,8 @@ export function HeaderAction({
   onClick,
   children,
   iconOnly = false,
+  expanded,
+  ref,
   className,
 }: {
   label: string;
@@ -258,10 +260,13 @@ export function HeaderAction({
   children: React.ReactNode;
   /** Shows the icon alone, with the label kept for screen readers and the tooltip. */
   iconOnly?: boolean;
+  expanded?: boolean;
+  ref?: React.Ref<HTMLButtonElement>;
   className?: string;
 }) {
   return (
     <button
+      aria-expanded={expanded}
       aria-label={label}
       className={cn(
         "flex h-6 shrink-0 items-center gap-1.5 rounded-md text-muted-foreground text-xs outline-none transition-[background-color,color,scale] duration-150 hover:bg-foreground/6 hover:text-foreground active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring [&_svg]:size-3.5",
@@ -269,6 +274,7 @@ export function HeaderAction({
         className,
       )}
       onClick={onClick}
+      ref={ref}
       title={iconOnly ? label : undefined}
       type="button"
     >

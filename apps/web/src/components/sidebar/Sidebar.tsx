@@ -692,13 +692,13 @@ export function Sidebar({
         <div className="shrink-0 space-y-1.5 px-2.5 pt-1 pb-2">
           <button
             ref={newChatButton}
-            className="group/new flex h-7 w-full items-center gap-2 rounded-[6px] px-2 font-medium text-[0.8125rem] text-foreground outline-none transition-[background-color,scale] duration-150 hover:bg-accent active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring"
+            className="group/new flex min-h-7 w-full items-center gap-2 rounded-[6px] px-2 py-1 font-medium text-[0.8125rem] text-foreground outline-none transition-[background-color,scale] duration-150 hover:bg-accent active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-ring"
             onClick={onNewChat}
             type="button"
           >
-            <SquarePenIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-            <span className="flex-1 text-left">New chat</span>
-            <Kbd className="bg-transparent text-secondary-label">{shortcutLabel("N")}</Kbd>
+            <SquarePenIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate text-left">New chat</span>
+            <Kbd className="shrink-0 bg-transparent text-secondary-label">{shortcutLabel("N")}</Kbd>
           </button>
 
           <label className="relative block">
