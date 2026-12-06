@@ -679,6 +679,15 @@ describe("public site metadata", () => {
     expect(js).toContain('document.querySelectorAll("a[data-checksums]")');
   });
 
+  it("keeps the masthead Download button high-contrast and synced with scroll at short or zoomed viewports", () => {
+    const css = readSite("styles.css");
+    const js = readSite("app.js");
+    expect(css).toContain(".js .masthead:not(.is-scrolled):not(.is-past-action) .btn--quiet");
+    expect(css).toContain(".js .masthead:not(.is-scrolled):not(.is-past-action) .btn--quiet:hover");
+    expect(css).toMatch(/\.masthead-inner\s*\{[^}]*padding-block:\s*6px;/);
+    expect(js).toContain('masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 4);');
+  });
+
   it("only links to site files that exist", () => {
     for (const url of referencedUrls(html)) {
       const file = siteFile(url);

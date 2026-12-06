@@ -467,7 +467,7 @@ html:not(.js) .masthead .nav a {
 }
 
 /* Over the sky the bar's controls take a thin, see-through fill, so they sit in the sky and not on it. */
-.js .masthead:not(.is-scrolled) .btn--quiet,
+.js .masthead:not(.is-scrolled):not(.is-past-action) .btn--quiet,
 html:not(.js) .masthead .btn--quiet {
   background: color-mix(in srgb, var(--bg) 30%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent);
@@ -479,6 +479,7 @@ html:not(.js) .masthead .btn--quiet {
   align-items: center;
   gap: 4px 24px;
   min-height: var(--mast-h);
+  padding-block: 6px;
 }
 
 .brand {
@@ -785,7 +786,7 @@ html:not(.js) .masthead .btn--quiet {
 /* Hero. The first screen is the mark at full scale: a clear sky over one horizon, with the sun on it. The sky is
    sticky, so the ground and the app window below the horizon scroll up over it and cover the sun. */
 .hero {
-  margin-top: calc(-1 * (var(--mast-h) + var(--safe-t)));
+  margin-top: calc(-1 * var(--mast-actual, calc(var(--mast-h) + var(--safe-t))));
 }
 
 .sky {
@@ -943,7 +944,7 @@ html:not(.js) .masthead .btn--quiet {
   height: var(--sky-h);
   margin-top: calc(-1 * var(--sky-h));
   /* The headline centres in the sky between the top bar and the top of the resting sun. */
-  padding: calc(var(--mast-h) + var(--safe-t)) 0 calc(var(--sun-r) * 2.4 + 24px);
+  padding: var(--mast-actual, calc(var(--mast-h) + var(--safe-t))) 0 calc(var(--sun-r) * 2.4 + 24px);
   text-align: center;
   pointer-events: none;
 }
@@ -2320,7 +2321,7 @@ html:not(.js) .masthead .btn--quiet {
     background: color-mix(in srgb, var(--ink) 8%, transparent);
   }
 
-  .js .masthead:not(.is-scrolled) .btn--quiet:hover {
+  .js .masthead:not(.is-scrolled):not(.is-past-action) .btn--quiet:hover {
     background: color-mix(in srgb, var(--bg) 50%, transparent);
   }
 

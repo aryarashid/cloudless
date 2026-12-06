@@ -146,7 +146,7 @@ function setupMenu() {
   if (!menu) return;
   const masthead = document.querySelector(".masthead");
   const syncMastHeight = () => {
-    if (masthead) masthead.style.setProperty("--mast-actual", `${masthead.offsetHeight}px`);
+    if (masthead) root.style.setProperty("--mast-actual", `${masthead.offsetHeight}px`);
   };
   syncMastHeight();
   menu.addEventListener("toggle", () => { if (menu.open) syncMastHeight(); });
@@ -315,14 +315,24 @@ function setupNavAction() {
   const targets = document.querySelectorAll("[data-download]");
   if (!masthead || !targets.length || !("IntersectionObserver" in window)) return;
   const inView = new Set();
+  let queued = false;
+  function sync() {
+    queued = false;
+    masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 4);
+  }
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
       if (entry.isIntersecting) inView.add(entry.target);
       else inView.delete(entry.target);
     }
-    masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 0);
+    sync();
   }, { rootMargin: "-72px 0px 0px 0px" });
   for (const target of targets) observer.observe(target);
+  window.addEventListener("scroll", () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(sync);
+  }, { passive: true });
   // Narrow screens hide the top bar's Download until this has run, so the first screen shows one.
   root.classList.add("nav-watch");
 }
