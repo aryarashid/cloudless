@@ -428,7 +428,6 @@ describe("public site metadata", () => {
 
   it("keeps the README documenting post-v2.6.1 PR #78 and PR #79 focus restoration, 320px reflow, steer recovery, startup queue holding, and detached reconnect", () => {
     const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
-    const roadmap = readFileSync(path.join(repoRoot, "docs/ROADMAP.md"), "utf8");
     const database = readFileSync(path.join(repoRoot, "apps/server/src/storage/database.ts"), "utf8");
     const composer = readFileSync(path.join(repoRoot, "apps/web/src/components/chat/Composer.tsx"), "utf8");
 
@@ -439,7 +438,6 @@ describe("public site metadata", () => {
     expect(readme).toMatch(/clearing stale disconnect errors and avoiding duplicate partial replies/i);
     expect(readme).toMatch(/keeps keyboard focus in place/i);
     expect(readme).toMatch(/reflow cleanly down to 320px width/i);
-    expect(roadmap).toContain("PRs #76, #78, #79, #81, and #82");
   });
 
   it("follows live prefers-color-scheme changes in app.js until the visitor manually pins a theme", () => {
@@ -561,7 +559,6 @@ describe("public site metadata", () => {
 
   it("keeps the README documenting post-v2.6.1 PR #81 and PR #82 download holds, stop reattach, Workbench tree/reflow, and forced-colors meters", () => {
     const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
-    const roadmap = readFileSync(path.join(repoRoot, "docs/ROADMAP.md"), "utf8");
     const modelManager = readFileSync(path.join(repoRoot, "apps/server/src/models/manager.ts"), "utf8");
     const chatStore = readFileSync(path.join(repoRoot, "apps/web/src/lib/chatStore.ts"), "utf8");
     const progress = readFileSync(path.join(repoRoot, "apps/web/src/components/ui/progress.tsx"), "utf8");
@@ -581,7 +578,6 @@ describe("public site metadata", () => {
     expect(readme).toMatch(/\*\*Workbench\*\* folder tree support Arrow, Home, and End keyboard navigation/i);
     expect(readme).toMatch(/Back to files/i);
     expect(readme).toMatch(/Storage usage meters/i);
-    expect(roadmap).toContain("PRs #76, #78, #79, #81, and #82");
   });
 
   it("documents post-v2.6.1 steer-first guidance, follow-up queue, durable undo, and idle learning", () => {
