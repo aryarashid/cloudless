@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,7 +23,7 @@ const allCaps: AgentCapabilities = {
 };
 
 function workspace(): string {
-  const dir = mkdtempSync(join(tmpdir(), "cloudless-tool-reliability-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cloudless-tool-reliability-")));
   tempDirs.push(dir);
   writeFileSync(join(dir, "present.txt"), "first line\nsecond line\n");
   return dir;

@@ -105,7 +105,7 @@ it("sends the queued text, files and mode the moment the reply finishes", async 
 it("holds the queued message after Stop, and sends it only when asked", async () => {
   const first = openReply();
   const second = openReply();
-  const fetch = vi.fn((path: string) => {
+  const fetch = vi.fn((path: string): Promise<Response> => {
     if (path.endsWith("/stop")) return Promise.resolve(Response.json({ ok: true }));
     return Promise.resolve(posts(fetch).length === 1 ? first.response : second.response);
   });
@@ -170,7 +170,7 @@ it("sends a held message once a later reply finishes on its own", async () => {
   const retried = openReply();
   const last = openReply();
   const replies = [stopped, retried, last];
-  const fetch = vi.fn((path: string) => {
+  const fetch = vi.fn((path: string): Promise<Response> => {
     if (path.endsWith("/stop")) return Promise.resolve(Response.json({ ok: true }));
     return Promise.resolve(replies[posts(fetch).length - 1]!.response);
   });
