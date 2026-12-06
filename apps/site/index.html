@@ -32,7 +32,7 @@
       "@id": "https://aryarashid.github.io/cloudless/#software",
       "name": "Cloudless",
       "url": "https://aryarashid.github.io/cloudless/",
-      "mainEntityOfPage": {"@type": "WebPage", "@id": "https://aryarashid.github.io/cloudless/#webpage", "url": "https://aryarashid.github.io/cloudless/", "dateModified": "2026-12-05"},
+      "mainEntityOfPage": {"@type": "WebPage", "@id": "https://aryarashid.github.io/cloudless/#webpage", "url": "https://aryarashid.github.io/cloudless/", "isPartOf": {"@id": "https://aryarashid.github.io/cloudless/#website"}, "dateModified": "2026-12-05"},
       "description": "Cloudless is a free, open-source app that runs AI models on your own device. Chat and make charts with no account. For Mac, Windows, Linux, and Android.",
       "inLanguage": "en",
       "author": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
@@ -374,7 +374,7 @@
             <ul class="facts">
               <li>A command can run for up to 10 minutes. Cloudless says how it ended, for example Finished, Failed, Timed out or Stopped.</li>
               <li>Undo these changes reverses a turn's file changes (during the current session in v2.6.1; in source builds after v2.6.1, file snapshots persist on disk so Undo survives restarts).</li>
-              <li>In v2.6.1, work stops when the window closes and Continue restarts the turn from its record. In source builds after v2.6.1, active turns stay with the local server across view switches and reloads, pressing <code>Enter</code> while Cloudless is replying guides the turn in place (cancelling stale pending approval or clarification prompts so it pivots right away), and <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up for after. Any pre-crash queued follow-ups start Held on restart until you send them, follow-ups queued right as a reply ends start automatically, and reconnecting after a stream drop clears stale disconnect errors and avoids duplicate partial replies.</li>
+              <li>In v2.6.1, work stops when the window closes and Continue restarts the turn from its record. In source builds after v2.6.1, active turns stay with the local server across view switches and reloads, pressing <code>Enter</code> while Cloudless is replying guides the turn in place (cancelling stale pending approval or clarification prompts so it pivots right away), and <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up for after. Any pre-crash queued follow-ups start Held on restart until you send them, follow-ups queued right as a reply ends start automatically, reconnecting after a stream drop clears stale disconnect errors and avoids duplicate partial replies, and pressing Stop keeps showing Stopping after reattach until the server finishes (without mistaking a newer run for the stopped one).</li>
             </ul>
           </div>
         </div>
@@ -666,7 +666,7 @@
             <li><span class="nowrap">Settings &gt; Memory</span> shows both lists. Turn off Remember between chats to stop it.</li>
             <li>In a chat with a linked folder, local files read on this computer, an attachment, past-chat results, or web content, saving a memory asks first.</li>
             <li>In source builds after v2.6.1 (coming in the next release), <span class="nowrap">Settings &gt; Memory</span> also includes an optional Learn from finished tasks when idle switch that reviews untainted completed multi-step tasks locally on the already-loaded model, cancels immediately if you start a new message, and labels those notes as Learned.</li>
-            <li>In source builds after v2.6.1, editing or removing memory items (and cancelling or promoting guidance and queued follow-ups) keeps keyboard focus in place, the composer toolbar and queue rows reflow down to 320px width, Settings radio groups support arrow-key navigation, and Windows High Contrast (<code>forced-colors</code>) keeps switches, filters, and focus rings visible.</li>
+            <li>In source builds after v2.6.1, editing or removing memory items (and cancelling or promoting guidance and queued follow-ups) keeps keyboard focus in place, the composer toolbar, queue rows, Workbench tabs and subheaders, and Settings controls reflow down to 320px width and 200% text scaling, empty chats and Connect Folder open scrolled to the top, Settings radio groups and the Workbench folder tree support arrow-key navigation with focus restoration (including Apply to folder, Back to files, and narrow-sidebar Escape), and Windows High Contrast (<code>forced-colors</code>) keeps switches, filters, progress bars and rings, storage meters, active chats, menu rows, and focus rings visible.</li>
           </ul>
         </div>
       </div>
@@ -828,7 +828,7 @@
               <div class="verify-body">
                 <div class="verify-intro">
                   <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a SHA256SUMS.txt manifest for the macOS, Windows, Linux, and Android installer packages.</p>
-                  <p>Cloudless checks for updates by itself. It never downloads or installs one without a click. Managed GGUF chat models, vision projectors, and picture models resume from partial files on disk after drops or stalls and check their <span class="nowrap">SHA-256</span> hash before loading (engine and managed <code>whisper-cli</code> dictation resume, prompt cancellation of vision projector downloads, clean MLX Stop recovery, and shared picture-engine install progress landed after v2.6.1). For startup, dictation, or port issues, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
+                  <p>Cloudless checks for updates by itself. It never downloads or installs one without a click. Managed GGUF chat models, vision projectors, and picture models resume from partial files on disk after drops or stalls and check their <span class="nowrap">SHA-256</span> hash before loading (engine and managed <code>whisper-cli</code> dictation resume, prompt cancellation of vision projector downloads, cancel-safe downloads that never delete other models or paused files to make room, waiting-chat model protection during automatic download cleanup, clean MLX Stop recovery, and shared picture-engine install progress landed after v2.6.1). For startup, dictation, or port issues, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
                 </div>
                 <div class="verify-steps">
                   <div class="step">
