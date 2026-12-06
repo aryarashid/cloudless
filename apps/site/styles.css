@@ -475,8 +475,9 @@ html:not(.js) .masthead .btn--quiet {
 
 .masthead-inner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 24px;
+  gap: 4px 24px;
   min-height: var(--mast-h);
 }
 
@@ -550,6 +551,7 @@ html:not(.js) .masthead .btn--quiet {
 
 .nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   margin-left: 16px;
@@ -1663,7 +1665,7 @@ html:not(.js) .masthead .btn--quiet {
   font-size: 0.875rem;
 }
 
-/* Each bar runs in a full-width track, drawn to scale against the largest set, 27.80 GiB, and split by model. */
+/* Each bar runs in a full-width track, drawn to scale against the largest set, 32.45 GiB, and split by model. */
 .bar {
   display: block;
   height: 8px;
@@ -1793,9 +1795,10 @@ html:not(.js) .masthead .btn--quiet {
   color: var(--ink);
   font-family: var(--mono);
   font-size: 0.875em;
+  overflow-wrap: anywhere;
 }
 
-/* All 21 models, and what runs where: closed by default, full width once open. */
+/* All 34 models, and what runs where: closed by default, full width once open. */
 .more {
   border-bottom: 1px solid var(--line);
 }
@@ -1935,8 +1938,8 @@ html:not(.js) .masthead .btn--quiet {
 }
 
 .downloads thead th:nth-child(1) { width: 20%; }
-.downloads thead th:nth-child(3) { width: 15rem; }
-.downloads thead th:nth-child(4) { width: 17.5rem; }
+.downloads thead th:nth-child(3) { width: min(15rem, 24%); }
+.downloads thead th:nth-child(4) { width: min(17.5rem, 28%); }
 
 
 .downloads tbody tr:first-child > * {
@@ -2116,6 +2119,7 @@ html:not(.js) .masthead .btn--quiet {
   overflow: hidden;
   border-radius: var(--r-stage);
   background: var(--surface);
+  container: band / inline-size;
 }
 
 .band-ground {
@@ -3128,9 +3132,115 @@ html:not(.js) .masthead .btn--quiet {
 
 }
 
-/* Container-based reflow for 200% text scaling on tablet and mobile: switch memory picker to even stops when tight,
+/* Container-based reflow for 200% text scaling on desktop, tablet, and mobile: stack the closing band and
+   downloads table before fixed rem columns collapse Requirements, switch memory picker to even stops when tight,
    reflow stops into a wrapping row when four inline labels cannot fit, and stack table labels above values so narrow
    cells never crush or overflow horizontally. */
+@container band (max-width: 65rem) {
+  .downloads,
+  .downloads tbody,
+  .downloads tr,
+  .downloads th,
+  .downloads td {
+    display: block;
+  }
+
+  .downloads thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .downloads tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 24px;
+    row-gap: 4px;
+    align-items: center;
+    padding: 18px 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .downloads tbody tr:first-child {
+    border-top-color: var(--line-strong);
+  }
+
+  .downloads tbody tr:last-child {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .downloads tbody tr > *,
+  .downloads tbody tr:first-child > *,
+  .downloads tbody tr:last-child > * {
+    padding: 0;
+    border: 0;
+  }
+
+  .downloads tbody th,
+  .downloads .req,
+  .downloads .sign {
+    grid-column: 1;
+  }
+
+  .downloads .arch {
+    display: inline;
+    margin-left: 4px;
+  }
+
+  .downloads .file {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+  }
+}
+
+@container band (max-width: 50rem) {
+  .band-ground {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .band-ground > .actions {
+    grid-column: 1;
+    grid-row: auto;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px 28px;
+    min-width: 0;
+    margin-top: 28px;
+  }
+}
+
+@container band (max-width: 34rem) {
+  .downloads tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .downloads .file {
+    grid-column: 1;
+    grid-row: auto;
+    margin-top: 10px;
+    text-align: left;
+  }
+
+  .downloads .dl {
+    width: auto;
+  }
+}
+
+@container band (max-width: 30rem) {
+  .band-ground > .actions {
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .band-ground .btn--primary {
+    width: 100%;
+  }
+}
+
 @container (max-width: 44rem) {
   .pick-stop {
     left: calc(var(--in-l) + (100% - var(--in-l) - var(--in-r)) * var(--even));
@@ -3259,6 +3369,15 @@ html:not(.js) .masthead .btn--quiet {
     border: 1px solid ButtonText;
   }
 
+  .menu[open] .menu-button {
+    border-color: Highlight;
+  }
+
+  .progress-sun {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+
   .cmd {
     border: 1px solid CanvasText;
   }
@@ -3306,6 +3425,10 @@ html:not(.js) .masthead .btn--quiet {
   .pick-stop::before {
     border-color: CanvasText;
     background: Canvas;
+  }
+
+  .pick-stop:has(input:checked) {
+    border-color: Highlight;
   }
 
   .pick-stop:has(input:checked)::before {

@@ -59,6 +59,7 @@ function setupTheme() {
   const buttons = Array.from(document.querySelectorAll("[data-theme-toggle]"));
   const metas = document.querySelectorAll('meta[name="theme-color"]');
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
   let fadeTimer = 0;
 
   function syncControls(night) {
@@ -87,20 +88,36 @@ function setupTheme() {
 
   let saved = null;
   try { saved = localStorage.getItem(themeKey); } catch { /* ignore storage restrictions */ }
-  if (saved === "twilight" || saved === "daylight") {
+  let userPinned = saved === "twilight" || saved === "daylight";
+  if (userPinned) {
     apply(saved, true);
   } else {
-    apply(window.matchMedia("(prefers-color-scheme: dark)").matches ? "twilight" : "daylight", true);
+    apply(darkQuery.matches ? "twilight" : "daylight", true);
   }
 
+  darkQuery.addEventListener?.("change", event => {
+    if (userPinned) return;
+    const next = event.matches ? "twilight" : "daylight";
+    window.cloudlessSky?.show(next);
+    apply(next);
+  });
+
   window.addEventListener("storage", event => {
-    if (event.key === themeKey && (event.newValue === "twilight" || event.newValue === "daylight")) {
+    if (event.key !== themeKey) return;
+    if (event.newValue === "twilight" || event.newValue === "daylight") {
+      userPinned = true;
       window.cloudlessSky?.show(event.newValue);
       apply(event.newValue);
+    } else if (event.newValue === null) {
+      userPinned = false;
+      const next = darkQuery.matches ? "twilight" : "daylight";
+      window.cloudlessSky?.show(next);
+      apply(next);
     }
   });
 
   function save(value) {
+    userPinned = true;
     try { localStorage.setItem(themeKey, value); } catch { /* theme still applies for this visit */ }
   }
 

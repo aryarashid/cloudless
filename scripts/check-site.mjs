@@ -273,9 +273,10 @@ if (!jsonLdMatches.length) {
     if (
       jsonLd.mainEntityOfPage?.["@type"] !== "WebPage" ||
       jsonLd.mainEntityOfPage?.url !== siteUrl ||
+      jsonLd.mainEntityOfPage?.isPartOf?.["@id"] !== `${siteUrl}#website` ||
       (sitemapLastmod && jsonLd.mainEntityOfPage?.dateModified !== sitemapLastmod)
     ) {
-      problems.push(`index.html: JSON-LD mainEntityOfPage must be a WebPage for ${siteUrl} whose dateModified matches sitemap.xml <lastmod>`);
+      problems.push(`index.html: JSON-LD mainEntityOfPage must be a WebPage for ${siteUrl} linked via isPartOf to ${siteUrl}#website whose dateModified matches sitemap.xml <lastmod>`);
     }
   }
   const websiteLd = parsedJsonLd.find((entry) => entry?.["@type"] === "WebSite");
@@ -326,6 +327,30 @@ if (!siteCss.includes("@media (forced-colors: active)")) {
   if (!forcedCss.includes(".bar i:nth-child(n)")) {
     problems.push("styles.css: @media (forced-colors: active) must override .bar i:nth-child(1..3) specificity so bar fills use Highlight");
   }
+  if (!forcedCss.includes(".menu[open] .menu-button") || !forcedCss.includes(".progress-sun") || !forcedCss.includes(".pick-stop:has(input:checked) {")) {
+    problems.push("styles.css: @media (forced-colors: active) must keep open menu button, progress sun, and selected memory-picker pill distinct");
+  }
+}
+const mastheadInnerBlock = siteCss.match(/(?:^|\n)\.masthead-inner\s*\{([^}]*)\}/)?.[1] ?? "";
+if (!mastheadInnerBlock.includes("flex-wrap: wrap")) {
+  problems.push("styles.css: .masthead-inner must set flex-wrap: wrap so masthead controls do not overflow horizontally at 200% text scaling");
+}
+const navBlock = siteCss.match(/(?:^|\n)\.nav\s*\{([^}]*)\}/)?.[1] ?? "";
+if (!navBlock.includes("flex-wrap: wrap")) {
+  problems.push("styles.css: .nav must set flex-wrap: wrap so navigation links do not overflow horizontally at 200% text scaling");
+}
+const hostBlock = siteCss.match(/(?:^|\n)\.host\s*\{([^}]*)\}/)?.[1] ?? "";
+if (!hostBlock.includes("overflow-wrap: anywhere")) {
+  problems.push("styles.css: .host must set overflow-wrap: anywhere so hostnames do not overflow narrow 320px table cells");
+}
+const bandInnerBlock = siteCss.match(/(?:^|\n)\.band-inner\s*\{([^}]*)\}/)?.[1] ?? "";
+if (!bandInnerBlock.includes("container: band / inline-size")) {
+  problems.push("styles.css: .band-inner must declare container: band / inline-size for 200% text scaling reflow");
+}
+for (const query of ["@container band (max-width: 65rem)", "@container band (max-width: 50rem)", "@container band (max-width: 34rem)", "@container band (max-width: 30rem)"]) {
+  if (!siteCss.includes(query)) {
+    problems.push(`styles.css: missing ${query} reflow rules so .downloads and .band-ground do not crush columns at 200% text scaling`);
+  }
 }
 const menuPanelBlock = siteCss.match(/(?:^|\n)\.menu-panel\s*\{([^}]*)\}/)?.[1] ?? "";
 if (!menuPanelBlock.includes("overflow-y: auto") || !menuPanelBlock.includes("max-height:")) {
@@ -355,6 +380,13 @@ for (const inset of ["safe-area-inset-top", "safe-area-inset-right", "safe-area-
 const siteAppJs = read("apps/site/app.js");
 if (!/addEventListener\(\s*["']focusin["']/.test(siteAppJs)) {
   problems.push("app.js: mobile menu must close on focusin outside the menu so focus is not obscured");
+}
+if (!/darkQuery\.addEventListener\?\.\(\s*["']change["']/.test(siteAppJs)) {
+  problems.push("app.js: setupTheme must follow live prefers-color-scheme changes when the visitor has not manually pinned a theme");
+}
+const page404 = read("apps/site/404.html");
+if (!page404.includes("overflow-wrap: break-word") || !page404.includes("max-width: 100%")) {
+  problems.push("404.html: must set overflow-wrap: break-word and button max-width: 100% for 320px/200% reflow");
 }
 const siteSkyJs = read("apps/site/sky.js");
 if (!/reduce\.addEventListener\?\.\(\s*["']change["']/.test(siteSkyJs)) {
@@ -415,6 +447,26 @@ if (!/Held[\s\S]*?startup/i.test(readme) || !/start Held on restart/i.test(index
 }
 if (!/320px/i.test(readme) || !/320px/i.test(indexText) || !/keyboard focus in place/i.test(readme) || !/keyboard focus in place/i.test(indexText)) {
   problems.push("README.md / index.html: missing post-v2.6.1 queue/memory focus restoration and 320px composer reflow documentation (PR #78)");
+}
+if (
+  !/without deleting other models/i.test(readme) ||
+  !/holds onto its model during automatic download cleanup/i.test(readme) ||
+  !/keeping a stopped reply in \*\*Stopping\*\*/i.test(readme) ||
+  !/never delete other models/i.test(indexText) ||
+  !/waiting-chat model protection/i.test(indexText) ||
+  !/keeps showing Stopping after reattach/i.test(indexText)
+) {
+  problems.push("README.md / index.html: missing post-v2.6.1 cancel-safe download cleanup, waiting-chat model hold, and Stop reattach documentation (PR #81)");
+}
+if (
+  !/Workbench\*\* folder tree/i.test(readme) ||
+  !/Back to files/i.test(readme) ||
+  !/Storage usage meters/i.test(readme) ||
+  !/Workbench folder tree/i.test(indexText) ||
+  !/Back to files/i.test(indexText) ||
+  !/storage meters/i.test(indexText)
+) {
+  problems.push("README.md / index.html: missing post-v2.6.1 Workbench folder tree navigation, 320px/200% reflow, and forced-colors meters documentation (PR #82)");
 }
 
 // The oldest macOS, Android, and iOS versions the builds accept must match what the README and the site tell people.

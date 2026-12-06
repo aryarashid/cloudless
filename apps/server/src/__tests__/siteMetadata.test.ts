@@ -137,6 +137,7 @@ describe("public site metadata", () => {
       "@type": "WebPage",
       "@id": `${SITE_URL}#webpage`,
       url: SITE_URL,
+      isPartOf: { "@id": `${SITE_URL}#website` },
       dateModified: sitemapLastmod,
     });
     expect(jsonLd.author).toEqual({
@@ -383,9 +384,26 @@ describe("public site metadata", () => {
     expect(forcedColorsBlock).toContain(".js .masthead:not(.is-scrolled)");
     expect(forcedColorsBlock).toContain("html:not(.js) .masthead");
     expect(forcedColorsBlock).toContain(".rung-dot");
+    expect(forcedColorsBlock).toContain(".menu[open] .menu-button");
+    expect(forcedColorsBlock).toContain(".progress-sun");
+    expect(forcedColorsBlock).toContain(".pick-stop:has(input:checked) {");
     expect(forcedColorsBlock).toContain(":focus-visible,");
 
     expect(css).toContain(".menu:not([open]) .menu-panel");
+    const mastheadInnerCss = css.match(/(?:^|\n)\.masthead-inner\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(mastheadInnerCss).toContain("flex-wrap: wrap");
+    const navCss = css.match(/(?:^|\n)\.nav\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(navCss).toContain("flex-wrap: wrap");
+    const hostCss = css.match(/(?:^|\n)\.host\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(hostCss).toContain("overflow-wrap: anywhere");
+    const bandInnerCss = css.match(/(?:^|\n)\.band-inner\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(bandInnerCss).toContain("container: band / inline-size");
+    expect(css).toContain("width: min(15rem, 24%)");
+    expect(css).toContain("width: min(17.5rem, 28%)");
+    expect(css).toContain("@container band (max-width: 65rem)");
+    expect(css).toContain("@container band (max-width: 50rem)");
+    expect(css).toContain("@container band (max-width: 34rem)");
+    expect(css).toContain("@container band (max-width: 30rem)");
     const menuPanelCss = css.match(/(?:^|\n)\.menu-panel\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(menuPanelCss).toContain("overflow-y: auto");
     expect(menuPanelCss).toContain("--mast-actual");
@@ -426,7 +444,155 @@ describe("public site metadata", () => {
     expect(html).toMatch(/clears stale disconnect errors and avoids duplicate partial replies/i);
     expect(html).toMatch(/keeps keyboard focus in place/i);
     expect(html).toMatch(/reflow down to 320px width/i);
-    expect(roadmap).toContain("PRs #76, #78, and #79");
+    expect(roadmap).toContain("PRs #76, #78, #79, #81, and #82");
+  });
+
+  it("follows live prefers-color-scheme changes in app.js until the visitor manually pins a theme", () => {
+    const appJs = readSite("app.js");
+    const windowListeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
+    const mediaListeners = new Map<string, Array<(event: { matches: boolean }) => void>>();
+    const mediaState: Record<string, boolean> = {
+      "(prefers-color-scheme: dark)": false,
+      "(prefers-reduced-motion: reduce)": true,
+    };
+    const storage = new Map<string, string>();
+    const classSet = new Set<string>(["js"]);
+    const rootEl = {
+      dataset: { theme: "daylight" } as Record<string, string>,
+      classList: {
+        add: (...names: string[]) => names.forEach((n) => classSet.add(n)),
+        remove: (...names: string[]) => names.forEach((n) => classSet.delete(n)),
+        contains: (name: string) => classSet.has(name),
+      },
+      scrollHeight: 1000,
+    };
+    const metaEl = { content: "#FFFFFF" };
+    const sourceEl = { dataset: { dark: "all" }, media: "not all" };
+    const buttonListeners: Array<() => void> = [];
+    const buttonAttrs: Record<string, string> = {};
+    const toggleBtn = {
+      hidden: true,
+      title: "",
+      classList: { contains: (name: string) => name === "theme" },
+      setAttribute: (k: string, v: string) => {
+        buttonAttrs[k] = v;
+      },
+      addEventListener: (type: string, fn: () => void) => {
+        if (type === "click") buttonListeners.push(fn);
+      },
+    };
+    const skyShows: string[] = [];
+    const sandboxWindow: Record<string, unknown> = {
+      scrollY: 0,
+      innerHeight: 800,
+      CSS: { supports: () => true },
+      cloudlessSky: {
+        show: (val: string) => skyShows.push(val),
+        go: () => false,
+        heading: () => null,
+      },
+      matchMedia: (query: string) => ({
+        get matches() {
+          return mediaState[query] ?? false;
+        },
+        addEventListener: (type: string, fn: (event: { matches: boolean }) => void) => {
+          if (type !== "change") return;
+          const list = mediaListeners.get(query) ?? [];
+          list.push(fn);
+          mediaListeners.set(query, list);
+        },
+      }),
+      addEventListener: (type: string, fn: (event: Record<string, unknown>) => void) => {
+        const list = windowListeners.get(type) ?? [];
+        list.push(fn);
+        windowListeners.set(type, list);
+      },
+    };
+    const sandboxDoc = {
+      documentElement: rootEl,
+      querySelector: () => null,
+      querySelectorAll: (selector: string) => {
+        if (selector === "[data-theme-toggle]") return [toggleBtn];
+        if (selector === 'meta[name="theme-color"]') return [metaEl];
+        if (selector === "source[data-dark]") return [sourceEl];
+        return [];
+      },
+      addEventListener: () => {},
+    };
+    const sandbox = {
+      window: sandboxWindow,
+      document: sandboxDoc,
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, val: string) => storage.set(key, val),
+      },
+      navigator: {},
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame: () => {},
+    };
+
+    new Script(appJs, { filename: "app.js" }).runInNewContext(sandbox);
+    expect(rootEl.dataset.theme).toBe("daylight");
+    expect(buttonAttrs["aria-pressed"]).toBe("false");
+
+    // Live OS switch to dark updates theme, meta, picture sources, controls, and sky when unpinned.
+    mediaState["(prefers-color-scheme: dark)"] = true;
+    for (const fn of mediaListeners.get("(prefers-color-scheme: dark)") ?? []) fn({ matches: true });
+    expect(rootEl.dataset.theme).toBe("twilight");
+    expect(metaEl.content).toBe("#111113");
+    expect(sourceEl.media).toBe("all");
+    expect(buttonAttrs["aria-pressed"]).toBe("true");
+    expect(skyShows).toEqual(["twilight"]);
+
+    // Manual toggle pins the visitor's choice so later OS changes do not override it.
+    buttonListeners[0]!();
+    expect(rootEl.dataset.theme).toBe("daylight");
+    expect(storage.get("cloudless-site-theme")).toBe("daylight");
+
+    mediaState["(prefers-color-scheme: dark)"] = true;
+    for (const fn of mediaListeners.get("(prefers-color-scheme: dark)") ?? []) fn({ matches: true });
+    expect(rootEl.dataset.theme).toBe("daylight");
+
+    // Clearing storage from another tab unpins and follows the current OS preference again.
+    storage.delete("cloudless-site-theme");
+    for (const fn of windowListeners.get("storage") ?? []) {
+      fn({ key: "cloudless-site-theme", newValue: null });
+    }
+    expect(rootEl.dataset.theme).toBe("twilight");
+    expect(skyShows).toEqual(["twilight", "twilight"]);
+  });
+
+  it("documents post-v2.6.1 PR #81 and PR #82 download holds, stop reattach, Workbench tree/reflow, and forced-colors meters", () => {
+    const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+    const roadmap = readFileSync(path.join(repoRoot, "docs/ROADMAP.md"), "utf8");
+    const modelManager = readFileSync(path.join(repoRoot, "apps/server/src/models/manager.ts"), "utf8");
+    const chatStore = readFileSync(path.join(repoRoot, "apps/web/src/lib/chatStore.ts"), "utf8");
+    const progress = readFileSync(path.join(repoRoot, "apps/web/src/components/ui/progress.tsx"), "utf8");
+    const workbench = readFileSync(path.join(repoRoot, "apps/web/src/components/workbench/WorkbenchDrawer.tsx"), "utf8");
+    const chatView = readFileSync(path.join(repoRoot, "apps/web/src/components/chat/ChatView.tsx"), "utf8");
+
+    expect(modelManager).toContain("holdForTurn");
+    expect(modelManager).toContain("getTurnHeldModelIds");
+    expect(chatStore).toContain("live?.stopping === true");
+    expect(progress).toContain('data-slot="progress-bar"');
+    expect(workbench).toContain("treeKeyAction");
+    expect(chatView).toContain("justify-center-safe");
+
+    expect(readme).toMatch(/cancelling a chat or picture model download stops cleanup right away without deleting other models/i);
+    expect(readme).toMatch(/chat waiting its turn holds onto its model during automatic download cleanup/i);
+    expect(readme).toMatch(/keeping a stopped reply in \*\*Stopping\*\* until the server finishes/i);
+    expect(readme).toMatch(/\*\*Workbench\*\* folder tree support Arrow, Home, and End keyboard navigation/i);
+    expect(readme).toMatch(/Back to files/i);
+    expect(readme).toMatch(/Storage usage meters/i);
+    expect(html).toMatch(/cancel-safe downloads that never delete other models/i);
+    expect(html).toMatch(/waiting-chat model protection during automatic download cleanup/i);
+    expect(html).toMatch(/pressing Stop keeps showing Stopping after reattach until the server finishes/i);
+    expect(html).toMatch(/Workbench folder tree support arrow-key navigation with focus restoration/i);
+    expect(html).toMatch(/empty chats and Connect Folder open scrolled to the top/i);
+    expect(html).toMatch(/progress bars and rings, storage meters, active chats, menu rows/i);
+    expect(roadmap).toContain("PRs #76, #78, #79, #81, and #82");
   });
 
   it("documents post-v2.6.1 steer-first guidance, follow-up queue, durable undo, and idle learning", () => {
@@ -547,6 +713,8 @@ describe("public site 404 page", () => {
     expect(html).toContain("@media (forced-colors: active)");
     expect(html).toContain(".mark circle { fill: CanvasText; }");
     expect(html).toContain("1.0625rem/1.5");
+    expect(html).toContain("overflow-wrap: break-word");
+    expect(html).toContain("max-width: 100%");
     expect(html).toContain("--focus: #184687");
     expect(html).toContain("outline: 2px solid var(--focus)");
   });
