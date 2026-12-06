@@ -445,6 +445,39 @@ describe("StorageManager", () => {
     expect(result.freedBytes).toBe(400 + 2 + 2);
   });
 
+  it("keeps a paused download's partial when Resume is pressed while a full cleanup is running", async () => {
+    const paths = await tempPaths();
+    const part = join(paths.modelsDir, "paused.gguf.part");
+    await writeFile(part, Buffer.alloc(300));
+    await writeFile(`${part}.json`, "{}");
+    const paused = chatModel("paused", null, { downloadedBytes: 300 });
+    const models = new FakeModelManager([paused]);
+    let resumeOnNextLook = false;
+    // The real manager marks a download as running the moment Resume is pressed, before any
+    // file work. Here that happens just after cleanup has taken its first look at what is running.
+    const active = new Set<string>();
+    Object.assign(models, {
+      getActivePartPaths: () => {
+        const now = new Set(active);
+        if (resumeOnNextLook) {
+          resumeOnNextLook = false;
+          queueMicrotask(() => {
+            paused.status = "downloading";
+            active.add(part);
+          });
+        }
+        return now;
+      },
+    });
+    const manager = new StorageManager(paths, hardware(16), { modelManager: models as unknown as IModelManager });
+    await manager.initialize();
+
+    resumeOnNextLook = true;
+    await manager.runHygiene({ aggressive: true, budgetGB: 20 });
+    // The resumed download is writing to this file now, so neither it nor its resume note may go.
+    expect((await readdir(paths.modelsDir)).sort()).toEqual(["paused.gguf.part", "paused.gguf.part.json"]);
+  });
+
   it("evicts least-recently-used models over budget, never the active or last chat model", async () => {
     const paths = await tempPaths();
     const files: Record<string, string> = {};

@@ -860,6 +860,21 @@ function withPictures(saved: ChatMessage, sent: readonly ChatAttachment[] | null
   return { ...saved, attachments };
 }
 
+/**
+ * The saved message, with the pixels this window already holds for pictures it still carries. Matched
+ * by the stored copy's address, never by name: another window may have swapped in a new picture.
+ */
+function keepStoredPictures(saved: ChatMessage, shown: readonly ChatAttachment[] | null | undefined): ChatMessage {
+  const files = saved.attachments;
+  if (!shown || !files?.some((file) => file.kind === "image" && !file.dataUrl && file.imageUrl)) return saved;
+  const attachments = files.map((file) => {
+    if (file.kind !== "image" || file.dataUrl || !file.imageUrl) return file;
+    const original = shown.find((entry) => entry.imageUrl === file.imageUrl && entry.dataUrl);
+    return original?.dataUrl ? { ...file, dataUrl: original.dataUrl } : file;
+  });
+  return { ...saved, attachments };
+}
+
 function partialReply(conversationId: string, stream: StreamState): ChatMessage | null {
   if (!stream.content.trim() && !stream.reasoning.trim() && stream.images.length === 0) return null;
   const reasoningEnd = stream.reasoningEndedAt ?? Date.now();
@@ -2021,13 +2036,27 @@ export async function attachToLiveStream(
     switch (event.type) {
       case "user_message": {
         const current = getSession(conversationId).messages;
-        if (!current.some((m) => m.id === event.message.id)) {
+        const savedIndex = current.findIndex((m) => m.id === event.message.id);
+        if (savedIndex === -1) {
           const localIndex = current.findLastIndex((m) => m.role === "user" && isLocalMessage(m));
           const next =
             localIndex !== -1 && localIndex === current.length - 1
               ? [...current.slice(0, localIndex), event.message]
               : [...current, event.message];
           setSession(conversationId, { messages: next });
+        } else {
+          // The question this turn answers is the newest one the server holds: another window may have
+          // edited it or asked it again, which replaced it and dropped everything after it. Guidance
+          // sent during the turn and the reply itself replay after this, so nothing of the turn is lost.
+          // A message this window has not managed to send yet stays, so it can still be retried.
+          const shown = current[savedIndex]!;
+          const unsent = current.slice(savedIndex + 1).filter(isLocalMessage);
+          const next = [...current.slice(0, savedIndex), keepStoredPictures(event.message, shown.attachments), ...unsent];
+          if (next.length !== current.length || shown.content !== event.message.content ||
+            JSON.stringify(shown.attachments ?? null) !== JSON.stringify(event.message.attachments ?? null)) {
+            setSession(conversationId, { messages: next });
+            keepReplacedMemory(conversationId);
+          }
         }
         break;
       }
@@ -2298,9 +2327,12 @@ export async function attachToLiveStream(
             : event.message;
         const notes = finished.stream ? turnNotesOf(finished.stream) : null;
         outcome.replyId = message.id;
+        // The reply goes after the turn's question, ahead of any message this window has not sent yet.
+        let unsentFrom = finished.messages.length;
+        while (unsentFrom > 0 && isLocalMessage(finished.messages[unsentFrom - 1]!)) unsentFrom -= 1;
         const nextMessages = finished.messages.some((m) => m.id === message.id)
           ? finished.messages
-          : [...finished.messages, message];
+          : [...finished.messages.slice(0, unsentFrom), message, ...finished.messages.slice(unsentFrom)];
         setSession(conversationId, {
           messages: nextMessages,
           stream: null,

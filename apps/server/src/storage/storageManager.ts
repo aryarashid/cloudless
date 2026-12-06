@@ -587,6 +587,9 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     // 1. Partial downloads nobody is writing to, and their resume notes (`.part.json`).
     const activeParts = this.activePartPaths();
     const isStale = this.stalePartTest(now, activeParts);
+    // A download can start (Resume, say) while this cleanup waits on the disk, so what is running is
+    // asked again right before each delete. A download marks itself running before it touches a file.
+    const writing = (part: string) => this.activePartPaths().has(path.resolve(part));
     for (const [dir, kind] of [
       [this.paths.modelsDir, "chat"],
       [this.paths.imageModelsDir, "image"],
@@ -596,6 +599,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
       for (const file of files) {
         if (!file.name.endsWith(".part") || activeParts.has(path.resolve(file.path))) continue;
         if (!aggressive && !isStale(file)) continue;
+        if (writing(file.path)) continue;
         if (await remove(file, dir)) {
           removedParts.add(file.name);
           if (kind === "chat") chatPartsRemoved = true;
@@ -615,7 +619,8 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         if (!file.name.endsWith(".part.json")) continue;
         const partName = file.name.slice(0, -".json".length);
         if (activeParts.has(path.resolve(dir, partName))) continue;
-        if (removedParts.has(partName) || !names.has(partName)) await remove(file, dir);
+        if (!removedParts.has(partName) && names.has(partName)) continue;
+        if (!writing(path.join(dir, partName))) await remove(file, dir);
       }
     }
 

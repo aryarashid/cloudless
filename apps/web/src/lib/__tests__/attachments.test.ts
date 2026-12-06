@@ -273,6 +273,39 @@ describe("text that was not saved as UTF-8", () => {
       expect(problems).toHaveLength(1);
     }
   });
+
+  it("keeps an old-style Western file under the send limit once its accented letters take two bytes each", async () => {
+    // 240 KB on disk, so it passes the size check, but 288 KB once read: every "é" grows to two bytes.
+    const bytes = singleByte("café ".repeat(48_000));
+    expect(bytes.length).toBeLessThanOrEqual(MAX_ATTACHMENT_BYTES);
+    const { attachments, problems } = await read(bytes, "menu.csv", "text/csv");
+    expect(attachments).toHaveLength(1);
+    const [file] = attachments;
+    // The server turns the whole message away when one file's text is over the limit.
+    expect(new TextEncoder().encode(file!.content).byteLength).toBeLessThanOrEqual(MAX_ATTACHMENT_BYTES);
+    expect(file!.size).toBeLessThanOrEqual(MAX_ATTACHMENT_BYTES);
+    expect(file!.content.startsWith("café café ")).toBe(true);
+    expect(file!.content.endsWith("�")).toBe(false);
+    expect(problems).toEqual(["“menu.csv” is long, so only the first part was attached."]);
+  });
+
+  it("reads text saved as UTF-16, as Windows Notepad and PowerShell save it", async () => {
+    const words = "Name,Stadt\r\nMüller,Köln\r\n日本語 ✓\r\n";
+    const utf16 = (littleEndian: boolean) => {
+      const out = [littleEndian ? 0xff : 0xfe, littleEndian ? 0xfe : 0xff];
+      for (let index = 0; index < words.length; index += 1) {
+        const unit = words.charCodeAt(index);
+        out.push(...(littleEndian ? [unit & 0xff, unit >> 8] : [unit >> 8, unit & 0xff]));
+      }
+      return Uint8Array.from(out);
+    };
+    for (const littleEndian of [true, false]) {
+      const bytes = utf16(littleEndian);
+      const { attachments, problems } = await read(bytes, "kunden.csv", "text/csv");
+      expect(problems).toEqual([]);
+      expect(attachments).toEqual([{ name: "kunden.csv", size: bytes.length, content: words, mimeType: "text/csv" }]);
+    }
+  });
 });
 
 describe("document attachments", () => {

@@ -100,6 +100,15 @@ function looksWindows1252(bytes: Uint8Array): boolean {
   return single > joined && plain >= high * 2;
 }
 
+/** UTF-16 text, told by the byte order mark it starts with. Null for anything else. */
+function utf16Encoding(bytes: Uint8Array): "utf-16le" | "utf-16be" | null {
+  // An even length: two bytes to each piece of a character.
+  if (bytes.length < 2 || bytes.length % 2 !== 0) return null;
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return "utf-16le";
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return "utf-16be";
+  return null;
+}
+
 // ─────────────────────────────── Images and documents ───────────────────────────────
 
 type ImageMime = "image/png" | "image/jpeg" | "image/webp";
@@ -543,12 +552,18 @@ export async function readAttachments(
     let content: string;
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      try {
-        content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      } catch {
-        // Not UTF-8. Western text from an older Windows program is read as what it is. Anything
-        // else is read as UTF-8 all the same, so a binary file is still caught below.
-        content = new TextDecoder(looksWindows1252(bytes) ? "windows-1252" : "utf-8").decode(bytes);
+      const utf16 = utf16Encoding(bytes);
+      if (utf16) {
+        // Notepad's "Unicode" and Windows PowerShell's `>` save text this way, marked by its first two bytes.
+        content = new TextDecoder(utf16).decode(bytes);
+      } else {
+        try {
+          content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          // Not UTF-8. Western text from an older Windows program is read as what it is. Anything
+          // else is read as UTF-8 all the same, so a binary file is still caught below.
+          content = new TextDecoder(looksWindows1252(bytes) ? "windows-1252" : "utf-8").decode(bytes);
+        }
       }
     } catch {
       problems.add(`“${file.name}” couldn't be opened.`);
@@ -562,13 +577,18 @@ export async function readAttachments(
       problems.add(`“${file.name}” is empty.`);
       continue;
     }
+    // What is sent is the text as UTF-8, which can be larger than the file was on disk: an accented
+    // letter saved the old Windows way takes one byte there and two once read. The server holds each
+    // file's text to the same limit, and turns the whole message away when one is over it.
+    const { text, clipped } = clampText(content, MAX_ATTACHMENT_BYTES);
     const attachment: ChatAttachment = {
       name: file.name,
-      size: file.size,
-      content,
+      size: clipped ? new TextEncoder().encode(text).byteLength : file.size,
+      content: text,
       ...(file.type ? { mimeType: file.type } : {}),
     };
     if (alreadyAttached(attachment)) continue;
+    if (clipped) problems.add(`“${file.name}” is long, so only the first part was attached.`);
     room -= 1;
     attachments.push(attachment);
   }
