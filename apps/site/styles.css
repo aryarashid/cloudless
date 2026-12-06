@@ -2378,6 +2378,36 @@ html:not(.js) .o-ring {
   background: var(--bg);
 }
 
+.band-inner .dl.dl--match {
+  background: var(--btn-bg);
+  box-shadow: var(--btn-edge);
+  color: var(--btn-ink);
+}
+
+.band-inner .dl.dl--match .icon {
+  color: currentColor;
+}
+
+.faq-group {
+  margin-top: 32px;
+}
+
+.faq-heading {
+  margin-bottom: 12px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.faq-answer {
+  max-width: 44em;
+  padding: 0 0 18px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.6;
+}
+
 .band-inner .copy {
   background: var(--surface);
 }
@@ -2472,6 +2502,10 @@ html:not(.js) .o-ring {
     background: var(--surface-hover);
   }
 
+  .band-inner .dl.dl--match:hover {
+    background: var(--btn-bg-hover);
+  }
+
   .is-past-action .btn--quiet:hover {
     background: var(--btn-bg-hover);
   }
@@ -2489,6 +2523,10 @@ html:not(.js) .o-ring {
   .dl:hover .icon,
   .copy:hover {
     color: var(--ink);
+  }
+
+  .band-inner .dl.dl--match:hover .icon {
+    color: var(--btn-ink);
   }
 
   .copy:hover {
@@ -3586,9 +3624,14 @@ html:not(.js) .o-ring {
     background: Highlight;
   }
 
-  .tiers tbody tr.is-lit {
+  .tiers tbody tr.is-lit,
+  .downloads tbody tr.is-match {
     outline: 2px solid Highlight;
     outline-offset: -2px;
+  }
+
+  .band-inner .dl.dl--match {
+    border-color: Highlight;
   }
 
   .bar {

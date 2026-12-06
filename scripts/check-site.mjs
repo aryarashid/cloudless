@@ -282,6 +282,53 @@ if (!jsonLdMatches.length) {
   if (!websiteLd || websiteLd["@id"] !== `${siteUrl}#website` || websiteLd.url !== siteUrl || websiteLd.mainEntity?.["@id"] !== `${siteUrl}#software`) {
     problems.push(`index.html: missing WebSite JSON-LD block linking ${siteUrl}#website to ${siteUrl}#software`);
   }
+  const faqLd = parsedJsonLd.find((entry) => entry?.["@type"] === "FAQPage");
+  if (!faqLd || faqLd["@id"] !== `${siteUrl}#faq` || faqLd.isPartOf?.["@id"] !== `${siteUrl}#webpage` || !Array.isArray(faqLd.mainEntity) || faqLd.mainEntity.length < 4) {
+    problems.push(`index.html: missing valid FAQPage JSON-LD block at ${siteUrl}#faq with at least 4 questions`);
+  } else {
+    const visibleText = index.replace(/<script[\s\S]*?<\/script>/g, "").replace(/<[^>]+>/g, " ").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ");
+    for (const item of faqLd.mainEntity) {
+      if (item?.["@type"] !== "Question" || typeof item?.name !== "string" || item?.acceptedAnswer?.["@type"] !== "Answer" || typeof item?.acceptedAnswer?.text !== "string") {
+        problems.push("index.html: FAQPage mainEntity entries must be valid Question/Answer pairs");
+        break;
+      }
+      if (!visibleText.includes(item.name)) {
+        problems.push(`index.html: FAQPage question "${item.name}" is not visible in the page body`);
+      }
+    }
+  }
+}
+
+// Direct release download links in index.html and llms.txt must agree with README.md's release version.
+const expectedReleaseTag = [...releaseTags][0];
+const llmsPath = path.join(site, "llms.txt");
+if (!existsSync(llmsPath)) {
+  problems.push("apps/site/llms.txt is missing");
+} else {
+  const llms = read("apps/site/llms.txt");
+  if (!llms.includes(siteUrl)) problems.push(`llms.txt: missing website URL ${siteUrl}`);
+  if (llms.includes("—")) problems.push("apps/site/llms.txt: contains an em dash");
+  if (expectedReleaseTag) {
+    const llmsTags = new Set([...llms.matchAll(/releases\/download\/(v[\d.]+)\/(?:Cloudless-([\d.]+)-|SHA256SUMS\.txt)/g)].map(([, tagName, version]) => {
+      if (version && tagName !== `v${version}`) problems.push(`llms.txt: ${tagName} download link names a ${version} file`);
+      return tagName;
+    }));
+    if (llmsTags.size !== 1 || !llmsTags.has(expectedReleaseTag)) {
+      problems.push(`llms.txt: direct download links must match README release ${expectedReleaseTag}`);
+    }
+    for (const assetName of [
+      `Cloudless-${expectedReleaseTag.slice(1)}-mac-arm64.dmg`,
+      `Cloudless-${expectedReleaseTag.slice(1)}-mac-x64.dmg`,
+      `Cloudless-${expectedReleaseTag.slice(1)}-win-x64.exe`,
+      `Cloudless-${expectedReleaseTag.slice(1)}-linux-x86_64.AppImage`,
+      `Cloudless-${expectedReleaseTag.slice(1)}-android-arm64.apk`,
+      "SHA256SUMS.txt",
+    ]) {
+      const expectedUrl = `https://github.com/aryarashid/cloudless/releases/download/${expectedReleaseTag}/${assetName}`;
+      if (!llms.includes(expectedUrl)) problems.push(`llms.txt: missing direct download URL ${expectedUrl}`);
+      if (!index.includes(expectedUrl)) problems.push(`index.html: missing direct download URL ${expectedUrl}`);
+    }
+  }
 }
 
 // Landmarks, skip link, keyboard-scrollable table region, sun focus contrast, memory picker live status, and reduced-motion scroll guardrails on the home page.

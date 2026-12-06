@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Cloudless",
   "short_name": "Cloudless",
-  "description": "Run open-weight AI models on your own computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
+  "description": "Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
   "lang": "en",
   "dir": "ltr",
   "categories": ["utilities", "productivity", "developer tools"],
