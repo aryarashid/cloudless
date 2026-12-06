@@ -284,8 +284,25 @@ export function SetupView({
   const summary = hardwareSummary(setup.hardware);
   const failed = setup.phase === "error" || Boolean(setup.error);
   const awaitingChoice = !failed && isAwaitingModelChoice(setup);
-  const failure = failed ? friendlySetupError(setup.error ?? "", setup.detail ?? "") : null;
-  const stage = describeStage(setup, trio);
+  const manualDownload = failed || awaitingChoice ? activeDownload(models) : undefined;
+  const failure = failed && !manualDownload ? friendlySetupError(setup.error ?? "", setup.detail ?? "") : null;
+  const stage = manualDownload
+    ? {
+        headline:
+          manualDownload.status === "verifying"
+            ? `Finishing ${modelLabel(manualDownload)}`
+            : manualDownload.status === "queued"
+              ? `Getting ${modelLabel(manualDownload)} ready`
+              : `Getting ${modelLabel(manualDownload)} ready so you can start chatting`,
+        detail:
+          manualDownload.status === "verifying"
+            ? "Finishing up"
+            : manualDownload.status === "queued"
+              ? "Up next"
+              : downloadDetail(manualDownload),
+        progress: manualDownload.status === "queued" ? null : downloadFraction(manualDownload),
+      }
+    : describeStage(setup, trio);
   const nextId = trio.find((model) => !isInstalled(model))?.definition.id;
 
   const retry = async () => {
@@ -309,7 +326,7 @@ export function SetupView({
           Clear sky ahead.
         </h1>
         <p className="mt-2 text-center text-muted-foreground text-sm">
-          {awaitingChoice
+          {awaitingChoice && !manualDownload
             ? "Choose a model to start chatting on this computer."
             : "Setting up Cloudless on this computer."}
         </p>
@@ -332,7 +349,7 @@ export function SetupView({
             {trio.length > 0 ? (
               trio.map((model) => (
                 <ModelRow
-                  idle={awaitingChoice}
+                  idle={awaitingChoice && !manualDownload}
                   isNext={model.definition.id === nextId}
                   key={model.definition.id}
                   model={model}
@@ -373,7 +390,7 @@ export function SetupView({
                   )}
                 </div>
               </div>
-            ) : awaitingChoice ? (
+            ) : awaitingChoice && !manualDownload ? (
               <div>
                 <p aria-live="polite" className="font-medium text-foreground text-sm">
                   Download a model to start
@@ -424,6 +441,19 @@ export function SetupView({
                   <p className="mt-2 min-h-4 text-muted-foreground text-xs tabular-nums">
                     {stage.detail}
                   </p>
+                )}
+                {manualDownload && onOpenModels && (
+                  <div className="mt-4">
+                    <Button
+                      className="w-full"
+                      onClick={onOpenModels}
+                      size="lg"
+                      variant="outline"
+                    >
+                      <SlidersHorizontalIcon />
+                      Manage models
+                    </Button>
+                  </div>
                 )}
               </div>
             )}

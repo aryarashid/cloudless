@@ -170,6 +170,57 @@ describe("SetupView activation & recovery", () => {
     expect(friendlySetupError("SHA-256 mismatch").body).toContain("incomplete");
     expect(friendlySetupError("Model file missing").body).toContain("couldn't start");
   });
+
+  it("shows live download progress when a user starts a manual model download during setup recovery", () => {
+    const manualModel = makeModel({
+      id: "custom-small",
+      role: "fast",
+      shortName: "Qwen 3.5 Mini",
+      recommended: false,
+      recommendedRole: undefined,
+      status: "downloading",
+      downloadedBytes: 300_000_000,
+      totalBytes: 600_000_000,
+      progress: 0.5,
+    });
+    const awaitingSetup: SetupStatus = {
+      ...BASE_SETUP,
+      phase: "idle",
+      readyForChat: false,
+      headline: "Download a model to start",
+      detail: "",
+      error: null,
+    };
+    const awaitingHtml = renderToStaticMarkup(
+      createElement(SetupView, {
+        setup: awaitingSetup,
+        models: [makeModel({ id: "qwen-swift", role: "fast", shortName: "Qwen 3.5 Swift" }), manualModel],
+        onRetry: () => undefined,
+        onOpenModels: () => undefined,
+      }),
+    );
+    expect(awaitingHtml).toContain("Getting Qwen 3.5 Mini ready so you can start chatting");
+    expect(awaitingHtml).toContain('role="progressbar"');
+    expect(awaitingHtml).toContain("Manage models");
+    expect(awaitingHtml).not.toContain("Download starter model");
+
+    const erroredSetup: SetupStatus = {
+      ...BASE_SETUP,
+      phase: "error",
+      readyForChat: false,
+      error: "Not enough room in your storage limit",
+    };
+    const erroredHtml = renderToStaticMarkup(
+      createElement(SetupView, {
+        setup: erroredSetup,
+        models: [manualModel],
+        onRetry: () => undefined,
+        onOpenModels: () => undefined,
+      }),
+    );
+    expect(erroredHtml).toContain("Getting Qwen 3.5 Mini ready so you can start chatting");
+    expect(erroredHtml).not.toContain("Storage limit reached");
+  });
 });
 
 describe("EmptyState & ModelSelector when zero models are installed", () => {
