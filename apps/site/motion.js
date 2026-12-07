@@ -19,6 +19,7 @@
   function run() {
     var reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
     var still = reduce.matches;
+    var calm = []; // Each loop that runs on its own clock leaves a way here to stop and rest where it ends.
     var $ = function (s, el) { return (el || document).querySelector(s); };
     var $$ = function (s, el) { return Array.prototype.slice.call((el || document).querySelectorAll(s)); };
     var clamp = function (v, a, b) { return Math.min(b, Math.max(a, v)); };
@@ -338,10 +339,19 @@
       var titles = ["Thank-you note for Priya", "Grocery spending split", "Tip calculator page", "Fix noon showing as 12:00 AM", "Weeknight dinners for two", "First half marathon plan"];
       var models = ["Qwen 3.5 Swift", "Gemma 4 Everyday", "Gemma 4 Everyday", "Qwen 3.5 Plus", "Gemma 4 Everyday", "Gemma 4 Everyday"];
       var current = -1, timers = [];
+      var mac = $(".mac--story", track), bar = mac && $(".mac-bar", mac);
+      if (mac) { mac.removeAttribute("aria-hidden"); if (bar) bar.setAttribute("aria-hidden", "true"); }
       function activate(i) {
         if (i === current) return; current = i;
         timers.forEach(clearTimeout); timers = [];
-        scenes.forEach(function (s, j) { s.classList.toggle("is-on", j === i); s.classList.toggle("is-past", j < i); });
+        scenes.forEach(function (s, j) {
+          var on = j === i, open = on && s.hasAttribute("data-usable");
+          s.classList.toggle("is-on", on); s.classList.toggle("is-past", j < i);
+          // Scenes off screen take no focus; the pictures of a chat stay hidden from screen readers, the list beside them reads the story.
+          s.inert = !on;
+          if (open) s.removeAttribute("aria-hidden"); else s.setAttribute("aria-hidden", "true");
+          $$("input, button", s).forEach(function (c) { c.tabIndex = open ? 0 : -1; });
+        });
         items.forEach(function (li, j) {
           li.classList.toggle("is-on", j === i);
           var b = li.querySelector("button");
@@ -531,10 +541,11 @@
       });
       /* The picker stops cycling for good once keyboard focus is inside it, so nothing moves under a screen reader. */
       box.addEventListener("focusin", function () { auto = false; if (timer) { clearInterval(timer); timer = null; } });
-      function loop() { if (auto && visible) pick((current + 1) % SETS.length, false); }
+      function loop() { if (auto && visible && !still) pick((current + 1) % SETS.length, false); }
+      calm.push(function () { auto = false; if (timer) { clearInterval(timer); timer = null; } });
       if (watch) new IntersectionObserver(function (es) {
         visible = es[0].isIntersecting;
-        if (visible && !timer && auto) timer = setInterval(loop, 3400);
+        if (visible && !timer && auto && !still) timer = setInterval(loop, 3400);
         if (!visible && timer) { clearInterval(timer); timer = null; }
       }, { threshold: 0.3 }).observe(box);
     })();
@@ -550,8 +561,8 @@
 
     /* ── Step cards: each runs only while on screen ──────────────────────── */
     function whileVisible(el, on, off) {
-      if (!watch) { on(); return; }
-      new IntersectionObserver(function (es) { if (es[0].isIntersecting) on(); else off(); }, { threshold: 0.25 }).observe(el);
+      if (!watch) { if (!still) on(); return; }
+      new IntersectionObserver(function (es) { if (es[0].isIntersecting && !still) on(); else off(); }, { threshold: 0.25 }).observe(el);
     }
     (function stepArt() {
       var dl = $('[data-step-art="dl"]');
@@ -563,7 +574,9 @@
           mb.textContent = k >= 1 ? "Ready to open" : Math.round(p * 135) + " of 135 MB";
           raf = requestAnimationFrame(spin);
         };
-        if (still) { ring.style.setProperty("--p", 0); mb.textContent = "Ready to open"; }
+        var dlRest = function () { cancelAnimationFrame(raf); raf = 0; ring.style.setProperty("--p", 0); mb.textContent = "Ready to open"; };
+        calm.push(dlRest);
+        if (still) dlRest();
         else whileVisible(dl, function () { if (!raf) { s0 = performance.now(); raf = requestAnimationFrame(spin); } }, function () { cancelAnimationFrame(raf); raf = 0; });
       }
       var scan = $('[data-step-art="scan"]');
@@ -576,7 +589,9 @@
           tmr.push(setTimeout(function () { txt.textContent = "Three models picked"; }, 3400));
           tmr.push(setTimeout(cycle, 6000));
         };
-        if (still) { lis.forEach(function (li) { li.classList.add("on"); }); txt.textContent = "Three models picked"; }
+        var scanRest = function () { tmr.forEach(clearTimeout); tmr = []; lis.forEach(function (li) { li.classList.add("on"); }); txt.textContent = "Three models picked"; };
+        calm.push(scanRest);
+        if (still) scanRest();
         else whileVisible(scan, function () { if (!tmr.length) cycle(); }, function () { tmr.forEach(clearTimeout); tmr = []; });
       }
       var typer = $("[data-typer]");
@@ -590,7 +605,9 @@
           else if (dir < 0 && ci <= 0) { dir = 1; li = (li + 1) % lines.length; wait = 400; }
           tt = setTimeout(type, wait);
         };
-        if (still) typer.textContent = lines[0];
+        var typeRest = function () { clearTimeout(tt); tt = null; li = 0; ci = 0; dir = 1; typer.textContent = lines[0]; };
+        calm.push(typeRest);
+        if (still) typeRest();
         else whileVisible(typer, function () { if (!tt) type(); }, function () { clearTimeout(tt); tt = null; });
       }
     })();
@@ -661,6 +678,7 @@
       if (still) {
         $$(".h-step").forEach(function (el) { el.classList.add("is-in"); });
         $$("[data-stream] .w, [data-type] .w").forEach(function (w) { w.classList.add("on"); });
+        calm.forEach(function (f) { f(); });
         drawOnce();
       } else {
         start();

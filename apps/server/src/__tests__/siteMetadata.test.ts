@@ -915,6 +915,21 @@ describe("public site metadata", () => {
     expect(html.slice(order[6])).toContain('data-download="finale"');
   });
 
+  it("lets keyboards reach the story's calculator and stops every loop when less motion is asked for", () => {
+    const html = readSite("index.html");
+    const motionJs = readSite("motion.js");
+    // The tip calculator is the one scene a visitor can use. Once the story runs it joins the tab order while on screen.
+    expect(html).toMatch(/data-scene="2" data-usable>/);
+    expect(html).toContain('<div class="tipcalc" data-tip role="group" aria-label="Tip calculator">');
+    expect(motionJs).toContain('mac.removeAttribute("aria-hidden")');
+    expect(motionJs).toContain("s.inert = !on;");
+    expect(motionJs).toContain("c.tabIndex = open ? 0 : -1;");
+    // Turning on reduced motion mid-visit stops the download ring, the scan, the typing and the model picker.
+    expect(motionJs.match(/calm\.push\(/g)?.length).toBe(4);
+    expect(motionJs).toContain("calm.forEach(function (f) { f(); });");
+    expect(motionJs).toContain("if (es[0].isIntersecting && !still) on(); else off();");
+  });
+
   it("keeps the top bar readable over the night sections and the floating Download out of the way", () => {
     const css = readSite("styles.css");
     const motionJs = readSite("motion.js");
