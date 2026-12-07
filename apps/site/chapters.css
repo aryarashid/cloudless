@@ -537,11 +537,12 @@ body {
       animation-range: entry 20% contain 45%;
     }
 
-    /* The heading comes up from behind the horizon, so its lower edge is held at the rule as it rises. */
+    /* The heading comes up from behind the horizon as the band enters, finishing before anchor-scroll height so
+       short and landscape viewports never land with a clipped title. */
     .js .horizon h2 {
       animation: head-rise linear both;
       animation-timeline: --band;
-      animation-range: contain 0% contain 40%;
+      animation-range: entry 50% entry 85%;
     }
 
     .js .horizon::after {
@@ -634,7 +635,7 @@ body {
   to { color: var(--brass); scale: 1; }
 }
 
-/* Narrow screens: a shorter band, so the heading arrives without a long scroll through empty sky. */
+/* Narrow or short screens: a shorter band, so the heading arrives without a long scroll through empty sky. */
 @media (max-width: 720px) {
   .horizon {
     padding-top: clamp(140px, 24svh, 220px);
@@ -644,6 +645,12 @@ body {
     padding-top: 32px;
   }
 
+}
+
+@media (max-height: 540px) {
+  .horizon {
+    padding-top: clamp(72px, 16svh, 140px);
+  }
 }
 
 @container field (max-width: 35rem) {
@@ -987,7 +994,7 @@ body {
     .js .horizon .hour {
       animation: head-rise linear both;
       animation-timeline: --band;
-      animation-range: contain 0% contain 40%;
+      animation-range: entry 50% entry 85%;
     }
 
     .js .compare tbody tr {
