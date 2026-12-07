@@ -331,7 +331,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         val now = System.currentTimeMillis()
         val existing = cur.activeConversation
         val convId = existing?.id ?: UUID.randomUUID().toString()
-        val previousUserPrompt = existing?.messages?.lastOrNull { it.role == MessageRole.USER }?.content
+        val previousUserPrompt = WebSearchIntent.lastTopic(existing?.messages.orEmpty().filter { it.role == MessageRole.USER }.map { it.content })
         val webQuery = if (cur.settings.webSearchEnabled) WebSearchIntent.query(text, previousUserPrompt) else null
         val decision = PromptRouter.classify(text)
         val chosen = resolveModel(decision, cur) ?: run {

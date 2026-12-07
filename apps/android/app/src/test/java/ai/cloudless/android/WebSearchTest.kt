@@ -62,6 +62,10 @@ class WebSearchTest {
             assertEquals(previous, WebSearchIntent.query(prompt, previous))
         }
         assertNull(WebSearchIntent.query("Search the web for the answer"))
+        val history = listOf(previous, "Search the web for the answer")
+        assertEquals(previous, WebSearchIntent.lastTopic(history))
+        assertEquals(previous, WebSearchIntent.query("Please search online", WebSearchIntent.lastTopic(history)))
+        assertNull(WebSearchIntent.lastTopic(listOf("Search the web")))
         assertNull(WebSearchIntent.query("Search the web", "```today```"))
         assertNull(WebSearchIntent.query("Search the web", "   "))
     }

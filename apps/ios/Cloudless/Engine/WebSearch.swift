@@ -86,6 +86,12 @@ public enum WebSearchIntent {
         return matches(timeRegex, trimmed) ? shortQuery(from: trimmed) : nil
     }
 
+    /// The last earlier prompt that names a topic, so "search again" after "search the web for the answer"
+    /// still searches for the question before both.
+    public static func lastTopic(in userPrompts: [String]) -> String? {
+        userPrompts.last { !namesNoTopic($0) }
+    }
+
     /// True when every word is part of the ask, as in "Search the web for the answer".
     static func namesNoTopic(_ prompt: String) -> Bool {
         let words = prompt.lowercased()

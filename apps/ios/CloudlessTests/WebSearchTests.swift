@@ -43,6 +43,10 @@ final class WebSearchTests: XCTestCase {
     }
 
     func testAskingToSearchUsesThePreviousQuestion() {
+        let history = ["What's happening this week in Sacramento", "Search the web for the answer"]
+        XCTAssertEqual(WebSearchIntent.lastTopic(in: history), history[0])
+        XCTAssertEqual(WebSearchIntent.query(for: "Please search online", previousUserPrompt: WebSearchIntent.lastTopic(in: history)), history[0])
+        XCTAssertNil(WebSearchIntent.lastTopic(in: ["Search the web"]))
         let previous = "What\u{2019}s happening this week in Sacramento"
         XCTAssertEqual(WebSearchIntent.query(for: "Search the web for the answer", previousUserPrompt: previous), previous)
         XCTAssertEqual(WebSearchIntent.query(for: "can you look it up?", previousUserPrompt: previous), previous)

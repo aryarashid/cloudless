@@ -227,7 +227,7 @@ public final class CloudlessViewModel {
 
         let convID: UUID
         // The question before this one, for a follow-up such as "search the web for the answer".
-        let previousUserPrompt = activeConversation?.messages.last(where: { $0.role == .user })?.content
+        let previousUserPrompt = WebSearchIntent.lastTopic(in: (activeConversation?.messages ?? []).filter { $0.role == .user }.map(\.content))
         if let existingID = activeConversationID, conversations.contains(where: { $0.id == existingID }) {
             convID = existingID
         } else {

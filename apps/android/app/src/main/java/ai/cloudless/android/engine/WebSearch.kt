@@ -56,6 +56,12 @@ object WebSearchIntent {
         return if (timePattern.containsMatchIn(trimmed)) shortQuery(trimmed) else null
     }
 
+    /**
+     * The last earlier prompt that names a topic, so "search again" after "search the web for the answer"
+     * still searches for the question before both.
+     */
+    fun lastTopic(userPrompts: List<String>): String? = userPrompts.lastOrNull { !namesNoTopic(it) }
+
     internal fun namesNoTopic(prompt: String): Boolean =
         prompt.lowercase(Locale.ROOT).split(Regex("""[^\p{L}\p{N}]+"""))
             .filter { it.isNotEmpty() }.all { it in fillerWords }
