@@ -887,6 +887,34 @@ describe("public site metadata", () => {
     expect(macIcon.getAttribute("href")).toBe("#i-arrow");
   });
 
+  it("opens on first light, keeps the WebGL sky as a sundown mid-page, and ends on the last light", () => {
+    const css = readSite("styles.css");
+    const motionJs = readSite("motion.js");
+    // The page runs from the first-light hero, through the story, the WebGL sky and the night, to the last light.
+    const order = ["hero", "story", "interlude", "night", "band", "faq", "finale"].map((name) => html.indexOf(`<section class="${name}"`));
+    for (const at of order) expect(at).toBeGreaterThan(-1);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(html.match(/<h1[\s>]/g)).toHaveLength(1);
+    // motion.js paints the first and last skies; sky.js only draws the two held skies further down.
+    const hero = html.slice(order[0], order[1]);
+    expect(hero).toContain('<canvas class="hero-sky" data-paint="hero" aria-hidden="true"></canvas>');
+    expect(hero).not.toContain("data-sky");
+    expect(motionJs).toContain(`paint('[data-paint="hero"]'`);
+    expect(motionJs).toContain(`paint('[data-paint="finale"]'`);
+    // In Twilight the first sky rests in the blue hour.
+    expect(motionJs).toMatch(/REST = \{ daylight: 0\.2, twilight: 0\.86 \}/);
+    // The opening plays in six staged pieces, only when motion is welcome, and ends by itself in CSS.
+    for (let i = 1; i <= 6; i++) expect(hero).toMatch(new RegExp(`class="[^"]*\\bi-${i}\\b`));
+    expect(html).toContain('if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("intro");');
+    const motionStart = css.indexOf("@media (prefers-reduced-motion: no-preference)");
+    expect(css.indexOf(".intro .i-6 { animation: stageUp")).toBeGreaterThan(motionStart);
+    // Without motion.js the dawn still gives way to the morning one, so the dark headline stays readable.
+    expect(css).toContain(".motion-off .hero-sky { background: var(--hero-still); }");
+    // The last light is the Download target, and its button is picked for the visitor's system.
+    expect(html.slice(order[6])).toMatch(/<section class="finale" id="download"/);
+    expect(html.slice(order[6])).toContain('data-download="finale"');
+  });
+
   it("keeps the top bar readable over the night sections and the floating Download out of the way", () => {
     const css = readSite("styles.css");
     const motionJs = readSite("motion.js");

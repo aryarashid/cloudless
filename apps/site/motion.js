@@ -1,9 +1,10 @@
 "use strict";
 
-// Cloudless page motion. sky.js draws the two big skies (the first screen and the download band). This file runs
-// everything between them: the app model under the first horizon, the story pinned to a day of sky, the night
-// over the models, the three steps, the Wi-Fi switch, and sections that rise in as they are reached. No libraries
-// and no outside requests. Without this file every part is still there and readable, only still.
+// Cloudless page motion. This file paints the first screen's sky as it comes up at the opening, the app model
+// under that horizon, the story pinned to a day of sky, the night over the models, the three steps, the Wi-Fi
+// switch, the last light at the end, and sections that rise in as they are reached. sky.js draws the two held
+// WebGL skies in between. No libraries and no outside requests. Without this file every part is still there and
+// readable, only still.
 
 (function () {
   var root = document.documentElement;
@@ -63,8 +64,8 @@
 
     function Painter(canvas, opts) {
       this.c = canvas; this.g = canvas.getContext("2d");
-      this.t = opts.t; this.horizon = opts.horizon; this.sunX = opts.sunX;
-      this.visible = !watch;
+      this.t = opts.t; this.horizon = opts.horizon; this.sunX = opts.sunX; this.hills = opts.hills !== false;
+      this.visible = !watch; this.dirty = true;
       var r = rand(opts.seed || 3); this.stars = [];
       for (var i = 0; i < 140; i++) this.stars.push([r(), Math.pow(r(), 1.6) * 0.92, r() * 6.28, 0.6 + r() * 1.6, r() < 0.12 ? 2 : 1]);
       this.resize();
@@ -74,7 +75,8 @@
       var w = this.c.clientWidth, h = this.c.clientHeight;
       if (!w || !h) return;
       this.c.width = Math.round(w * dpr); this.c.height = Math.round(h * dpr);
-      this.w = w; this.h = h; this.dpr = dpr; this.pattern = this.g.createPattern(grain, "repeat");
+      this.w = w; this.h = h; this.dpr = dpr; this.pattern = this.g.createPattern(grain, "repeat"); this.dirty = true;
+      if (this.anchor) this.anchor();
     };
     Painter.prototype.draw = function (time) {
       var g = this.g, W = this.w, H = this.h; if (!W) return;
@@ -94,7 +96,7 @@
         }
       }
 
-      var sx = W * this.sunX, r = clamp(s * 0.055, 18, 64), sy = hy - p.e * hy * 0.78;
+      var sx = W * this.sunX, r = clamp(s * 0.055, 18, 64), sy = this.lift ? hy - (p.e / 0.5) * this.lift : hy - p.e * hy * 0.78;
       var glow = g.createRadialGradient(sx, sy, 0, sx, sy, r * 11);
       glow.addColorStop(0, rgba(p.sun, p.glow)); glow.addColorStop(0.25, rgba(p.sun, p.glow * 0.38)); glow.addColorStop(1, rgba(p.sun, 0));
       g.fillStyle = glow; g.fillRect(0, 0, W, hy);
@@ -106,16 +108,18 @@
         g.restore();
       }
 
-      var far = mixc(p.hill, p.hor, 0.55), near = p.hill;
-      [[far, 0.05, 1.3, 0.38], [near, 0.085, 4.2, 0.3]].forEach(function (L) {
-        g.fillStyle = rgba(L[0]); g.beginPath(); g.moveTo(0, hy + 1);
-        for (var x = 0; x <= W; x += 6) {
-          var u = x / W, env = smooth(L[3] + 0.12, 0.02, u) + smooth(1 - L[3] - 0.12, 0.98, u);
-          var hh = env * H * L[1] * (0.72 + 0.28 * ridge(u, L[2]));
-          g.lineTo(x, hy - Math.max(0, hh));
-        }
-        g.lineTo(W, hy + 1); g.closePath(); g.fill();
-      });
+      if (this.hills) {
+        var far = mixc(p.hill, p.hor, 0.55), near = p.hill;
+        [[far, 0.05, 1.3, 0.38], [near, 0.085, 4.2, 0.3]].forEach(function (L) {
+          g.fillStyle = rgba(L[0]); g.beginPath(); g.moveTo(0, hy + 1);
+          for (var x = 0; x <= W; x += 6) {
+            var u = x / W, env = smooth(L[3] + 0.12, 0.02, u) + smooth(1 - L[3] - 0.12, 0.98, u);
+            var hh = env * H * L[1] * (0.72 + 0.28 * ridge(u, L[2]));
+            g.lineTo(x, hy - Math.max(0, hh));
+          }
+          g.lineTo(W, hy + 1); g.closePath(); g.fill();
+        });
+      }
 
       var sea = g.createLinearGradient(0, hy, 0, H);
       sea.addColorStop(0, rgba(p.seaT)); sea.addColorStop(1, rgba(p.seaB));
@@ -133,6 +137,14 @@
           g.fillStyle = rgba(mixc(p.sun, [255, 255, 255], 0.3), a2.toFixed(3));
           g.fillRect(sx - wv / 2 + Math.sin(y * 1.7 + time) * r * 0.25 * k, hy + y, wv, 1.4);
         }
+        // A few loose glints across the water.
+        for (var j = 0; j < 40; j++) {
+          var gx = (Math.sin(j * 91.7) * 0.5 + 0.5) * W, gk = (Math.sin(j * 47.3) * 0.5 + 0.5), gy = hy + 4 + gk * gk * depth;
+          var ga = vis * 0.35 * Math.max(0, Math.sin(time * 1.4 + j * 2.3));
+          if (ga < 0.02) continue;
+          g.fillStyle = "rgba(255,255,255," + ga.toFixed(3) + ")";
+          g.fillRect(gx, gy, 6 + gk * 18, 1);
+        }
       }
 
       if (this.pattern) {
@@ -140,11 +152,68 @@
         g.setTransform(1, 0, 0, 1, 0, 0); g.fillStyle = this.pattern; g.fillRect(0, 0, this.c.width, this.c.height);
         g.globalCompositeOperation = "source-over"; g.globalAlpha = 1;
       }
+      this.dirty = false;
     };
 
     var deskCanvas = $('[data-paint="desk"]');
     var desk = deskCanvas && deskCanvas.getContext ? new Painter(deskCanvas, { t: 0.2, horizon: 0.7, sunX: 0.3, seed: 5 }) : null;
     if (desk && watch) new IntersectionObserver(function (es) { desk.visible = es[0].isIntersecting; if (still) desk.draw(0); }).observe(deskCanvas);
+
+    /* ── First light and last light ───────────────────────────────────────
+       The first screen's sky comes up from before dawn to morning while the words rise in. In Twilight it stops
+       in the blue hour instead. The sundown at the end of the page sinks toward night as it is scrolled. */
+    function paint(sel, opts) {
+      var c = $(sel); if (!c || !c.getContext) return null;
+      var p = new Painter(c, opts);
+      if (watch) new IntersectionObserver(function (es) { p.visible = es[0].isIntersecting; if (p.visible && still) p.draw(0); }).observe(c);
+      return p;
+    }
+    var REST = { daylight: 0.2, twilight: 0.86 };
+    var night = function () { return root.dataset.theme === "twilight"; };
+    var heroRest = function () { return night() ? REST.twilight : REST.daylight; };
+    var hero = paint('[data-paint="hero"]', { t: heroRest(), horizon: 0.73, sunX: 0.5, seed: 11 });
+    // The horizon sits just under the buttons and the sun behind the headline's last line, at any window size.
+    if (hero) {
+      hero.anchor = function () {
+        var cr = hero.c.getBoundingClientRect(), acts = $(".hero .hero-actions"), lines = $$(".hero-title .line");
+        if (!acts || !lines.length || !cr.height) return;
+        // Leave room for the hills too: find their tallest point under the buttons.
+        var ar = acts.getBoundingClientRect(), rise = 0;
+        for (var u = (ar.left - cr.left) / cr.width; u <= (ar.right - cr.left) / cr.width; u += 0.01) {
+          [[0.05, 0.38], [0.085, 0.3]].forEach(function (L) {
+            var env = smooth(L[1] + 0.12, 0.02, u) + smooth(1 - L[1] - 0.12, 0.98, u);
+            rise = Math.max(rise, env * cr.height * L[0]);
+          });
+        }
+        // The small print under the buttons stays above the horizon too.
+        var note = $(".hero .hero-note"), low = note && note.offsetHeight ? Math.max(ar.bottom, note.getBoundingClientRect().bottom) : ar.bottom;
+        var ab = low - cr.top + 20 + rise;
+        hero.horizon = clamp(ab / cr.height, 0.5, 0.9);
+        var lr = lines[lines.length - 1].getBoundingClientRect(), target = lr.top + lr.height * 0.5 - cr.top;
+        hero.lift = Math.max(40, hero.horizon * cr.height - target);
+      };
+      hero.anchor();
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { hero.anchor(); if (still) hero.draw(0); });
+    }
+    var fin = paint('[data-paint="finale"]', { t: 0.64, horizon: 0.64, sunX: 0.5, seed: 9, hills: true });
+
+    // The opening runs on its own clock from first paint. A theme change, at any time, eases the sky to its rest.
+    var t0 = performance.now();
+    var introDone = still || !root.classList.contains("intro");
+    var heroRise = 0, heroBase = heroRest();
+    function heroT(now) {
+      var rest = heroRest();
+      if (!introDone) {
+        var k = clamp((now - t0 - 150) / 2700, 0, 1);
+        if (k < 1) return lerp(night() ? 0.97 : 0, rest, easeOut(k)) + heroRise;
+        introDone = true; heroBase = rest;
+      }
+      heroBase = still || Math.abs(heroBase - rest) < 0.002 ? rest : lerp(heroBase, rest, 0.045);
+      return heroBase + heroRise;
+    }
+    if ("MutationObserver" in window) new MutationObserver(function () {
+      if (still) drawOnce(); else start();
+    }).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
 
     /* ── Sections pause their endless CSS loops while off screen ──────────── */
     if (watch) {
@@ -159,16 +228,27 @@
     function frame(now) {
       looping = false;
       var time = now / 1000;
+      if (hero) { hero.t = heroT(now); if (hero.visible) hero.draw(time); }
+      if (fin && fin.visible) fin.draw(time);
       if (desk && desk.visible) desk.draw(time);
       if (dither && dither.visible && now - dither.last > 90) { dither.last = now; dither.draw(time); }
       if (!still && !document.hidden) { looping = true; requestAnimationFrame(frame); }
     }
-    function drawOnce() { var now = performance.now(); if (desk) desk.draw(0); if (dither) dither.draw(0); return now; }
+    function drawOnce() {
+      var now = performance.now();
+      if (hero) { hero.t = heroT(now); hero.draw(0); }
+      if (fin) fin.draw(0);
+      if (desk) desk.draw(0);
+      if (dither) dither.draw(0);
+      return now;
+    }
     function start() { if (!looping && !still) { looping = true; requestAnimationFrame(frame); } }
     if (still) setTimeout(drawOnce, 30);
     else start();
     document.addEventListener("visibilitychange", function () { if (!document.hidden) start(); });
     window.addEventListener("resize", function () {
+      if (hero) { hero.resize(); hero.anchor(); }
+      if (fin) fin.resize();
       if (desk) desk.resize();
       if (dither) dither.resize();
       if (still) drawOnce();
@@ -217,7 +297,7 @@
       var beats = [0, 900, 1900, 2900];
       function play() {
         if (played) return; played = true;
-        var base = still ? 0 : 500;
+        var base = still ? 0 : Math.max(500, 3000 - (performance.now() - t0));
         steps.forEach(function (el) {
           var at = beats[+el.dataset.at] + base;
           timers.push(setTimeout(function () {
@@ -230,7 +310,7 @@
       if (!watch) { play(); return; }
       var io = new IntersectionObserver(function (es) {
         if (es[0].isIntersecting) { play(); io.disconnect(); }
-      }, { threshold: 0.35 });
+      }, { threshold: 0.05 });
       io.observe(heroApp);
     })();
 
@@ -537,29 +617,39 @@
       reply.textContent = ON;
     })();
 
-    /* ── Scroll: the app's tilt, the story, the bar over the night, the floating button ── */
+    /* ── Scroll: the app's tilt, the sky's climb, the story, the bar, the sundown, the floating button ── */
     var nav = $(".masthead"), float = $("[data-float]"), nightSec = $(".night"), foot = $(".foot");
-    var firstSky = $('[data-sky="hero"]'), band = $('[data-sky="home"]');
+    var heroSec = $(".hero"), finSec = $("[data-finale]"), band = $('[data-sky="home"]');
     var ticking = false;
     function onScroll() {
       ticking = false;
-      var vh = window.innerHeight;
+      var vh = window.innerHeight, y = window.scrollY;
       if (heroApp) {
         if (still) heroApp.style.transform = "";
         else {
-          var top = heroApp.getBoundingClientRect().top;
-          var q = clamp((vh * 0.95 - top) / (vh * 0.6), 0, 1);
+          var q = clamp(y / (vh * 0.7), 0, 1);
           heroApp.style.transform = "perspective(1800px) rotateX(" + ((1 - q) * 9).toFixed(2) + "deg) scale(" + (0.95 + 0.05 * q).toFixed(4) + ")";
         }
       }
+      heroRise = clamp(y / vh, 0, 1) * 0.07;
       if (story) story.update();
       var dark = false;
-      [nightSec, foot].forEach(function (sec) { if (!sec) return; var r = sec.getBoundingClientRect(); if (r.top < 40 && r.bottom > 40) dark = true; });
+      [nightSec, finSec, foot].forEach(function (sec) { if (!sec) return; var r = sec.getBoundingClientRect(); if (r.top < 40 && r.bottom > 40) dark = true; });
       if (nav) nav.classList.toggle("on-dark", dark);
-      if (float && firstSky) {
-        var past = firstSky.getBoundingClientRect().bottom < 0 && (!heroApp || heroApp.getBoundingClientRect().bottom < vh * 0.4);
-        var nearEnd = band && band.getBoundingClientRect().top < vh * 0.85;
-        float.classList.toggle("is-on", past && !nearEnd);
+      if (finSec && fin) {
+        var fr = finSec.getBoundingClientRect(), fp = clamp(1 - fr.top / vh, 0, 1.4);
+        fin.t = 0.6 + fp * 0.16;
+      }
+      if (float && heroSec) {
+        var past = heroSec.getBoundingClientRect().bottom < vh * 0.4;
+        var br = band && band.getBoundingClientRect();
+        var overBand = br && br.top < vh * 0.85 && br.bottom > vh * 0.15;
+        var nearEnd = finSec && finSec.getBoundingClientRect().top < vh * 0.85;
+        float.classList.toggle("is-on", past && !overBand && !nearEnd);
+      }
+      if (still) {
+        if (hero && hero.visible) { hero.t = heroT(performance.now()); hero.draw(0); }
+        if (fin && fin.visible) fin.draw(0);
       }
     }
     window.addEventListener("scroll", function () { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });

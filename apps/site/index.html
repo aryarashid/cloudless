@@ -163,10 +163,9 @@
       root.classList.add("js");
       var metas = document.querySelectorAll('meta[name="theme-color"]');
       for (var i = 0; i < metas.length; i++) metas[i].content = night ? "#111113" : "#FFFFFF";
-      // The load moment plays once, unless the visitor asks for less motion: a sunrise in Daylight, dusk settling
-      // in Twilight. CSS runs it on the still sky and ends it by itself, so it needs nothing else to load. sky.js
-      // joins the same clock.
-      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("sky-intro");
+      // The opening plays once, unless the visitor asks for less motion: first light over the hills, then the
+      // words, then the app. CSS runs the words and ends by itself; motion.js draws the sky.
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("intro");
 
       // One table of targets and verified v2.7.6 direct installers so every OS gets an immediate, zero-flash
       // download button even before or without a GitHub API response. app.js reads the same table and upgrades
@@ -299,104 +298,96 @@
         <svg class="ic ic-sun" aria-hidden="true"><use href="#i-sun"/></svg>
         <svg class="ic ic-moon" aria-hidden="true"><use href="#i-moon"/></svg>
       </button>
-      <a class="pill pill--ink pill--sm" href="#releases"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></a>
+      <a class="pill pill--ink pill--sm" href="#download"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></a>
     </nav>
   </header>
 
   <main id="main" tabindex="-1">
     <section class="hero" aria-labelledby="hero-title">
-      <!-- First light. The headline stands on the horizon and the sun sits behind it. sky.js draws the sky, the
-           shafts of light past the letters and their shadows on the ground with WebGL, and holds this screen
-           still while the sun climbs. Without scripts or WebGL it is the still: a CSS sky, sun and rule. -->
-      <div class="sky-pin">
-        <div class="sky sky--hero" data-sky="hero">
-          <div class="sky-air">
-            <div class="sky-still" aria-hidden="true"><span class="sky-still-sun"></span></div>
-            <h1 class="sky-title" id="hero-title"><span class="ln ln-a">AI without</span> <span class="ln ln-b"><span class="ln-b1">the data</span> <span class="ln-b2">centers</span></span></h1>
-          </div>
-          <div class="sky-ground">
-            <div class="sky-copy hero-copy">
-              <p class="sky-lead">A free app that runs open models like
-                <span class="ticker" aria-hidden="true"><span class="ticker-track"><span>Qwen 3.5</span><span>Gemma 4</span><span>gpt-oss</span><span>Mistral Small</span><span>DeepSeek R1</span><span>Phi-4</span><span>Qwen 3.5</span></span></span><span class="sr-only">Qwen, Gemma, gpt-oss and Mistral</span>
-                on your own computer, so your chats stay with you. No account. No subscription. No tracking.</p>
-              <div class="actions">
-                <a class="pill pill--primary pill--lg" id="download" data-download="hero" href="#releases">
-                  <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg>
-                  <span class="pill-stack"><b class="label">Download v2.7.6</b><small data-download-detail>Mac, Windows, Linux, and Android</small></span>
-                </a>
-                <a class="quiet" data-download-alt href="https://github.com/aryarashid/cloudless"><span>Source on GitHub</span> <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
-              </div>
-              <p class="hero-note" id="download-note">v2.7.6 for Mac, Windows, Linux, and Android. Free and open source.</p>
-              <script>window.cloudlessDownload.decorate();</script>
-            </div>
-            <p class="sky-note">Your computer drew this sky. It writes the answers too.</p>
-          </div>
-          <canvas class="sky-canvas" aria-hidden="true"></canvas>
-          <button class="sun" type="button" role="switch" aria-checked="false" aria-label="Dark theme" aria-describedby="sky-hint" hidden></button>
-          <!-- A small label tied to the sun. It shows on hover and keyboard focus until the theme first changes. -->
-          <p class="sky-hint" id="sky-hint" hidden></p>
-          <span class="sun-probe" aria-hidden="true"></span>
+      <!-- First light. motion.js paints the sky on this canvas: before dawn at first, then morning over the hills,
+           and the words and the app rise in after it. In Twilight the sky stays in the blue hour. Without scripts
+           the canvas keeps a still CSS sky and everything shows at once. -->
+      <canvas class="hero-sky" data-paint="hero" aria-hidden="true"></canvas>
+      <div class="hero-veil" aria-hidden="true"></div>
+      <div class="hero-inner">
+        <p class="eyebrow i-1"><span class="dot" aria-hidden="true"></span>Free · open source · v2.7.6</p>
+        <h1 id="hero-title" class="hero-title"><span class="line i-2">AI without</span> <span class="line i-3">the data centers</span></h1>
+        <p class="hero-lead i-4">
+          Runs
+          <span class="ticker" aria-hidden="true"><span class="ticker-track"><span>Qwen 3.5</span><span>Gemma 4</span><span>gpt-oss</span><span>Mistral Small</span><span>DeepSeek R1</span><span>Phi-4</span><span>Qwen 3.5</span></span></span><span class="sr-only">open models like Qwen, Gemma, gpt-oss and Mistral</span>
+          on your own computer.<br class="br-wide"> No account. No subscription. No tracking.
+        </p>
+        <div class="hero-actions i-5">
+          <a class="pill pill--primary pill--lg" data-download="hero" href="#releases">
+            <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>
+            <span class="pill-stack"><b class="label">Download Cloudless</b><small data-download-detail>Mac, Windows, Linux, and Android</small></span>
+          </a>
+          <a class="pill pill--glass pill--lg" href="#story">
+            <span class="pill-stack"><b>See it work offline</b><small>Scroll the story</small></span>
+            <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg>
+          </a>
         </div>
+        <p class="hero-note i-5" id="download-note">v2.7.6 for Mac, Windows, Linux, and Android. Free and open source.</p>
+        <script>window.cloudlessDownload.decorate();</script>
       </div>
-      <div class="ground" data-idle>
-        <!-- The app, rising over the horizon: an animated model of the desktop app, drawn in HTML. -->
-        <div class="hero-stage" id="interface">
-          <div class="mac mac--hero" data-hero-app role="img" aria-label="The Cloudless desktop app. A chat turns six months of newsletter numbers into a comparison card and a line chart.">
-            <div class="mac-bar" aria-hidden="true">
-              <span class="lights"><i></i><i></i><i></i></span>
-              <span class="mac-title">Newsletter growth since June</span>
-              <span class="mac-end">
-                <span class="chip-model"><span class="sun-dot"></span>Gemma 4 Everyday</span>
-                <span class="chip-net"><svg class="ic"><use href="#i-wifi"/></svg><span>On this computer</span></span>
-              </span>
-            </div>
-            <div class="mac-body" aria-hidden="true">
-              <aside class="side">
-                <svg class="side-wm" viewBox="0 0 4203 794"><use href="#i-wordmark"/></svg>
-                <div class="side-row side-new"><svg class="ic"><use href="#i-pen"/></svg>New chat<kbd>⌘N</kbd></div>
-                <div class="side-search"><svg class="ic"><use href="#i-search"/></svg>Search</div>
-                <p class="side-h">Today</p>
-                <div class="side-row">Fix noon showing as 12:00 AM</div>
-                <div class="side-row">Tip calculator page</div>
-                <div class="side-row is-on">Newsletter growth since June</div>
-                <div class="side-row">Thank-you note for Priya</div>
-                <p class="side-h">Yesterday</p>
-                <div class="side-row">Grocery spending split</div>
-                <div class="side-row">Weeknight dinners for two</div>
-                <div class="side-row">Boiler email to the landlord</div>
-                <p class="side-h">Previous 7 days</p>
-                <div class="side-row">Packing for Lisbon in March</div>
-                <div class="side-row">Sourdough starter not rising</div>
-              </aside>
-              <div class="chat">
-                <div class="thread">
-                  <div class="msg-user h-step" data-at="0">Here are my newsletter numbers since June. Subscribers went from 1,840 to 3,410, open rate from 41% to 46%, paid members from 96 to 171. Show me how it's going.</div>
-                  <p class="msg-ai h-step" data-at="1"><span data-type>It's going well. Here are the six months at a glance.</span></p>
-                  <div class="card h-step" data-at="2">
-                    <div class="card-head"><svg class="ic"><use href="#i-chart"/></svg>Comparison<span class="seg"><b>Chart</b><span>Table</span><span>Data</span></span></div>
-                    <div class="stats">
-                      <div class="stat"><i style="--c:#184687"></i><span>Subscribers</span><strong data-count="3410" data-sep>3,410</strong><em>↗ +85% from 1,840</em></div>
-                      <div class="stat"><i style="--c:#C6811E"></i><span>Open rate</span><strong data-count="46" data-suffix="%">46%</strong><em>↗ +5 pts from 41%</em></div>
-                      <div class="stat"><i style="--c:#247254"></i><span>Paid members</span><strong data-count="171">171</strong><em>↗ +78% from 96</em></div>
-                    </div>
-                  </div>
-                  <div class="card h-step" data-at="3">
-                    <div class="card-head"><svg class="ic"><use href="#i-chart"/></svg>Subscribers by month</div>
-                    <svg class="line-chart" viewBox="0 0 600 170" preserveAspectRatio="none">
-                      <g class="grid"><line x1="40" x2="590" y1="20" y2="20"/><line x1="40" x2="590" y1="75" y2="75"/><line x1="40" x2="590" y1="130" y2="130"/></g>
-                      <g class="axis"><text x="0" y="24">4,000</text><text x="0" y="79">3,000</text><text x="0" y="134">2,000</text></g>
-                      <path class="area" d="M60 148 L162 139 L264 125 L366 107 L468 88 L570 61 L570 160 L60 160Z"/>
-                      <path class="line" d="M60 148 L162 139 L264 125 L366 107 L468 88 L570 61"/>
-                      <g class="pts"><circle cx="60" cy="148" r="3.5"/><circle cx="162" cy="139" r="3.5"/><circle cx="264" cy="125" r="3.5"/><circle cx="366" cy="107" r="3.5"/><circle cx="468" cy="88" r="3.5"/><circle cx="570" cy="61" r="4.5"/></g>
-                    </svg>
+
+      <!-- The app, rising over the horizon: an animated model of the desktop app, drawn in HTML. -->
+      <div class="hero-stage i-6">
+        <div class="mac mac--hero" data-hero-app role="img" aria-label="The Cloudless desktop app. A chat turns six months of newsletter numbers into a comparison card and a line chart.">
+          <div class="mac-bar" aria-hidden="true">
+            <span class="lights"><i></i><i></i><i></i></span>
+            <span class="mac-title">Newsletter growth since June</span>
+            <span class="mac-end">
+              <span class="chip-model"><span class="sun-dot"></span>Gemma 4 Everyday</span>
+              <span class="chip-net"><svg class="ic"><use href="#i-wifi"/></svg><span>On this computer</span></span>
+            </span>
+          </div>
+          <div class="mac-body" aria-hidden="true">
+            <aside class="side">
+              <svg class="side-wm" viewBox="0 0 4203 794"><use href="#i-wordmark"/></svg>
+              <div class="side-row side-new"><svg class="ic"><use href="#i-pen"/></svg>New chat<kbd>⌘N</kbd></div>
+              <div class="side-search"><svg class="ic"><use href="#i-search"/></svg>Search</div>
+              <p class="side-h">Today</p>
+              <div class="side-row">Fix noon showing as 12:00 AM</div>
+              <div class="side-row">Tip calculator page</div>
+              <div class="side-row is-on">Newsletter growth since June</div>
+              <div class="side-row">Thank-you note for Priya</div>
+              <p class="side-h">Yesterday</p>
+              <div class="side-row">Grocery spending split</div>
+              <div class="side-row">Weeknight dinners for two</div>
+              <div class="side-row">Boiler email to the landlord</div>
+              <p class="side-h">Previous 7 days</p>
+              <div class="side-row">Packing for Lisbon in March</div>
+              <div class="side-row">Sourdough starter not rising</div>
+            </aside>
+            <div class="chat">
+              <div class="thread">
+                <div class="msg-user h-step" data-at="0">Here are my newsletter numbers since June. Subscribers went from 1,840 to 3,410, open rate from 41% to 46%, paid members from 96 to 171. Show me how it's going.</div>
+                <p class="msg-ai h-step" data-at="1"><span data-type>It's going well. Here are the six months at a glance.</span></p>
+                <div class="card h-step" data-at="2">
+                  <div class="card-head"><svg class="ic"><use href="#i-chart"/></svg>Comparison<span class="seg"><b>Chart</b><span>Table</span><span>Data</span></span></div>
+                  <div class="stats">
+                    <div class="stat"><i style="--c:#184687"></i><span>Subscribers</span><strong data-count="3410" data-sep>3,410</strong><em>↗ +85% from 1,840</em></div>
+                    <div class="stat"><i style="--c:#C6811E"></i><span>Open rate</span><strong data-count="46" data-suffix="%">46%</strong><em>↗ +5 pts from 41%</em></div>
+                    <div class="stat"><i style="--c:#247254"></i><span>Paid members</span><strong data-count="171">171</strong><em>↗ +78% from 96</em></div>
                   </div>
                 </div>
-                <div class="composer"><svg class="ic"><use href="#i-plus"/></svg><span>Ask anything</span><span class="send"><svg class="ic"><use href="#i-up"/></svg></span></div>
+                <div class="card h-step" data-at="3">
+                  <div class="card-head"><svg class="ic"><use href="#i-chart"/></svg>Subscribers by month</div>
+                  <svg class="line-chart" viewBox="0 0 600 170" preserveAspectRatio="none">
+                    <g class="grid"><line x1="40" x2="590" y1="20" y2="20"/><line x1="40" x2="590" y1="75" y2="75"/><line x1="40" x2="590" y1="130" y2="130"/></g>
+                    <g class="axis"><text x="0" y="24">4,000</text><text x="0" y="79">3,000</text><text x="0" y="134">2,000</text></g>
+                    <path class="area" d="M60 148 L162 139 L264 125 L366 107 L468 88 L570 61 L570 160 L60 160Z"/>
+                    <path class="line" d="M60 148 L162 139 L264 125 L366 107 L468 88 L570 61"/>
+                    <g class="pts"><circle cx="60" cy="148" r="3.5"/><circle cx="162" cy="139" r="3.5"/><circle cx="264" cy="125" r="3.5"/><circle cx="366" cy="107" r="3.5"/><circle cx="468" cy="88" r="3.5"/><circle cx="570" cy="61" r="4.5"/></g>
+                  </svg>
+                </div>
               </div>
+              <div class="composer"><svg class="ic"><use href="#i-plus"/></svg><span>Ask anything</span><span class="send"><svg class="ic"><use href="#i-up"/></svg></span></div>
             </div>
           </div>
-          <p class="stage-note">An animated model of the desktop app, drawn for this page.</p>
         </div>
+        <p class="stage-note">An animated model of the desktop app, drawn for this page.</p>
       </div>
     </section>
 
@@ -493,6 +484,31 @@
             <li data-i="4"><button type="button"><span class="story-h">It remembers in plain sight</span><p>Two short lists: how you like things done, and notes about your work. Each save shows in the chat, with Undo right there.</p></button></li>
             <li data-i="5"><button type="button"><span class="story-h">Turn off Wi-Fi. Keep going.</span><p>Once your models are downloaded, it keeps writing with no connection.</p></button></li>
           </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sundown. The sky the old first screen had, drawn by sky.js with WebGL: the title stands on the horizon,
+         the light shafts past its letters, and the sun sets as the screen is held. The sun is the theme switch.
+         Without scripts or WebGL it is the still: a CSS sky, sun and rule. -->
+    <section class="interlude" aria-labelledby="sky-title">
+      <div class="sky-pin">
+        <div class="sky sky--hero" data-sky="hero">
+          <div class="sky-air">
+            <div class="sky-still" aria-hidden="true"><span class="sky-still-sun"></span></div>
+            <h2 class="sky-title" id="sky-title"><span class="ln ln-a">Not a cloud</span> <span class="ln ln-b"><span class="ln-b1">in the</span> <span class="ln-b2">sky</span></span></h2>
+          </div>
+          <div class="sky-ground">
+            <div class="sky-copy">
+              <p class="sky-lead">Your chats are answered on the computer in front of you, not in a data center. The sun is a switch too: drag it under the horizon for the dark theme.</p>
+            </div>
+            <p class="sky-note">Your computer drew this sky. It writes the answers too.</p>
+          </div>
+          <canvas class="sky-canvas" aria-hidden="true"></canvas>
+          <button class="sun" type="button" role="switch" aria-checked="false" aria-label="Dark theme" aria-describedby="sky-hint" hidden></button>
+          <!-- A small label tied to the sun. It shows on hover and keyboard focus until the theme first changes. -->
+          <p class="sky-hint" id="sky-hint" hidden></p>
+          <span class="sun-probe" aria-hidden="true"></span>
         </div>
       </div>
     </section>
@@ -954,6 +970,32 @@
       </div>
       <p class="sr-only" id="copy-status" aria-live="polite"></p>
     </section>
+    <!-- The last light. motion.js paints the sky, and it sinks toward night as the page ends. -->
+    <section class="finale" id="download" aria-labelledby="finale-title" data-finale>
+      <canvas class="finale-sky" data-paint="finale" aria-hidden="true"></canvas>
+      <div class="finale-inner">
+        <h2 id="finale-title" class="finale-title">
+          <span class="sr-only">Download Cloudless</span>
+          <span class="finale-kicker" aria-hidden="true">Download</span>
+          <svg class="finale-wm" viewBox="0 0 4203 794" aria-hidden="true" focusable="false"><use href="#i-wordmark"/></svg>
+        </h2>
+        <p class="finale-lead">Free, private AI on your own computer. Setup needs the internet once.</p>
+        <div class="hero-actions">
+          <a class="pill pill--light pill--lg" data-download="finale" href="#releases">
+            <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>
+            <span class="pill-stack"><b class="label">Download Cloudless</b><small data-download-detail>Mac, Windows, Linux, and Android</small></span>
+          </a>
+          <a class="pill pill--glass-dark pill--lg" href="#releases"><span class="pill-stack"><b>All downloads</b><small>Every file, with checksums</small></span><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        </div>
+        <ul class="platforms" aria-label="Direct downloads">
+          <li><a class="platform" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-mac-arm64.dmg">Mac · Apple silicon<small>135 MB</small></a></li>
+          <li><a class="platform" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-mac-x64.dmg">Mac · Intel<small>129 MB</small></a></li>
+          <li><a class="platform" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-win-x64.exe">Windows<small>122 MB</small></a></li>
+          <li><a class="platform" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-linux-x86_64.AppImage">Linux<small>127 MB</small></a></li>
+          <li><a class="platform" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-android-arm64.apk">Android<small>79 MB</small></a></li>
+        </ul>
+      </div>
+    </section>
   </main>
 
   <footer class="foot">
@@ -982,7 +1024,7 @@
       <ul class="ledger-hosts" data-ledger-hosts></ul>
       <p class="ledger-own" data-ledger-own></p>
     </div>
-    <p class="foot-note">Made by Rubix Labs, Inc. Your computer drew this sky.</p>
+    <p class="foot-note">© 2026 Rubix Labs, Inc. Your computer drew these skies.</p>
   </footer>
 
   <a class="float-dl pill pill--ink" href="#releases" data-float data-download="float"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="label">Download</span></a>
