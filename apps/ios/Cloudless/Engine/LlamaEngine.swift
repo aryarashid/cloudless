@@ -48,6 +48,21 @@ func alternateInferenceTurns(_ turns: [InferenceTurn]) -> [InferenceTurn] {
     return result
 }
 
+/// The context size a model gets on this phone: 4096 tokens with 8 GB of memory or more, else 2048.
+public func phoneContextTokens(for model: MobileModelDefinition, ramGB: Int) -> Int {
+    min(model.contextLength, ramGB >= 8 ? 4096 : 2048)
+}
+
+/// What to add after the chat template's reply header to turn thinking on or off.
+/// llama.cpp's built-in templates have no thinking switch, so a Qwen reply header was left bare and
+/// the model thought at length every time, sometimes until the reply ran out of room. Qwen 3.5's own
+/// template ends the header with "<think>\n\n</think>\n\n" for thinking off and "<think>\n" for on.
+/// Other families are left as they are.
+func thinkingPrefill(prompt: String, template: String?, enableThinking: Bool) -> String {
+    guard let template, template.contains("<think>"), prompt.hasSuffix("<|im_start|>assistant\n") else { return "" }
+    return enableThinking ? "<think>\n" : "<think>\n\n</think>\n\n"
+}
+
 public struct InferenceChunk: Sendable {
     public let textDelta: String
     public let reasoningDelta: String
@@ -107,6 +122,7 @@ public actor LlamaEngine {
         modelFileURL: URL,
         turns: [InferenceTurn],
         systemPrompt: String,
+        enableThinking: Bool,
         maxTokens: Int = 1024
     ) -> AsyncThrowingStream<InferenceChunk, Error> {
         AsyncThrowingStream { continuation in
@@ -117,6 +133,7 @@ public actor LlamaEngine {
                         modelFileURL: modelFileURL,
                         turns: turns,
                         systemPrompt: systemPrompt,
+                        enableThinking: enableThinking,
                         maxTokens: maxTokens,
                         yield: { chunk in continuation.yield(chunk) }
                     )
@@ -136,6 +153,7 @@ public actor LlamaEngine {
         modelFileURL: URL,
         turns: [InferenceTurn],
         systemPrompt: String,
+        enableThinking: Bool,
         maxTokens: Int,
         yield: @escaping @Sendable (InferenceChunk) -> Void
     ) async throws {
@@ -156,7 +174,7 @@ public actor LlamaEngine {
             }
             var cParams = llama_context_default_params()
             let ramGB = DeviceHardwareInfo.current().totalMemoryGB
-            cParams.n_ctx = UInt32(min(modelDef.contextLength, ramGB >= 8 ? 4096 : 2048))
+            cParams.n_ctx = UInt32(phoneContextTokens(for: modelDef, ramGB: ramGB))
             cParams.n_batch = 512
             let threads = Int32(max(2, min(6, ProcessInfo.processInfo.activeProcessorCount - 1)))
             cParams.n_threads = threads
@@ -182,7 +200,10 @@ public actor LlamaEngine {
         }
         requestTurns.append(contentsOf: turns)
         let clippedTurns = clipInferenceTurns(requestTurns, contextTokens: Int(llama_n_ctx(context)))
-        let prompt = formatChatPrompt(model: model, turns: clippedTurns)
+        let templated = formatChatPrompt(model: model, turns: clippedTurns)
+        let template = llama_model_chat_template(model, nil).map { String(cString: $0) }
+        let prefill = thinkingPrefill(prompt: templated, template: template, enableThinking: enableThinking)
+        let prompt = templated + prefill
         let promptTokens = tokenize(vocab: vocab, text: prompt, addSpecial: true)
         guard !promptTokens.isEmpty else { throw InferenceError.tokenizationFailed }
 
@@ -227,6 +248,11 @@ public actor LlamaEngine {
         llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.95, 1))
         llama_sampler_chain_add(sampler, llama_sampler_init_temp(0.65))
         llama_sampler_chain_add(sampler, llama_sampler_init_dist(UInt32.random(in: 1...UInt32.max)))
+
+        // The opening think tag was written into the prompt, so pass it on for ThinkParser to see.
+        if prefill.hasPrefix("<think>") && enableThinking {
+            yield(InferenceChunk(textDelta: prefill, reasoningDelta: "", tokensPerSecond: nil))
+        }
 
         var utf8Buffer = Data()
         let startTime = Date()

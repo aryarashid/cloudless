@@ -20,8 +20,19 @@ public final class ChatStore {
     public struct PersistedSettings: Codable, Equatable, Sendable {
         public var appearance: AppearancePreference = .system
         public var storageLimitGB: Int? = 8
+        /// Look things up on the web when a question needs current facts. On by default, as on desktop.
+        public var webSearchEnabled: Bool = true
 
         public init() {}
+
+        // Settings saved before a field existed still load, with that field at its default.
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            appearance = try container.decodeIfPresent(AppearancePreference.self, forKey: .appearance) ?? .system
+            // Unlimited is saved as no key, so a missing limit stays unlimited, as it always has.
+            storageLimitGB = try container.decodeIfPresent(Int.self, forKey: .storageLimitGB)
+            webSearchEnabled = try container.decodeIfPresent(Bool.self, forKey: .webSearchEnabled) ?? true
+        }
     }
 
     public init(baseDirectory: URL? = nil, cacheDirectory: URL? = nil) {

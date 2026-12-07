@@ -20,6 +20,8 @@ public final class CloudlessViewModel {
     public var downloadErrors: [String: String] = [:]
 
     public var isGenerating: Bool = false
+    /// The reply waiting on a web search, while the search runs.
+    public var searchingMessageID: UUID?
     public var activeGenerationError: String?
     public var settings: ChatStore.PersistedSettings
     public var hardware: DeviceHardwareInfo
@@ -28,6 +30,7 @@ public final class CloudlessViewModel {
     public var showSettings: Bool = false
     public var showHistorySheet: Bool = false
 
+    private let webSearch = WebSearchClient()
     private var generationTask: Task<Void, Never>?
     private var activeGenerationID: UUID?
     private var activeDownloadAttempts: [String: UUID] = [:]
@@ -89,7 +92,7 @@ public final class CloudlessViewModel {
             return "Download a local model to begin"
         }
         let count = installedModelIDs.count
-        return "\(count) local \(count == 1 ? "model" : "models") ready. Everything stays on this device."
+        return "\(count) local \(count == 1 ? "model" : "models") ready. Your chats stay on this device."
     }
 
     public func refreshInstalledModels() {
@@ -223,6 +226,8 @@ public final class CloudlessViewModel {
         activeGenerationError = nil
 
         let convID: UUID
+        // The question before this one, for a follow-up such as "search the web for the answer".
+        let previousUserPrompt = activeConversation?.messages.last(where: { $0.role == .user })?.content
         if let existingID = activeConversationID, conversations.contains(where: { $0.id == existingID }) {
             convID = existingID
         } else {
@@ -245,27 +250,55 @@ public final class CloudlessViewModel {
             return
         }
 
+        let webQuery = settings.webSearchEnabled
+            ? WebSearchIntent.query(for: text, previousUserPrompt: previousUserPrompt)
+            : nil
+
         let assistantID = UUID()
         let assistantMsg = ChatMessage(
             id: assistantID,
             role: .assistant,
             content: "",
-            modelLabel: chosenModel.shortName
+            modelLabel: chosenModel.shortName,
+            webQuery: webQuery
         )
         conversations[convIndex].messages.append(assistantMsg)
         store.saveConversations(conversations)
 
+        // A reply that stopped before any answer, such as one that only thought, is left out.
         let historyTurns: [InferenceTurn] = conversations[convIndex].messages
             .dropLast()
+            .filter { $0.role == .user || !$0.content.isEmpty }
             .map { InferenceTurn(role: $0.role.rawValue, content: $0.content) }
 
-        let systemPrompt = buildSystemPrompt(decision: decision)
+        let contextTokens = phoneContextTokens(for: chosenModel, ramGB: hardware.totalMemoryGB)
         let generationID = UUID()
         activeGenerationID = generationID
         isGenerating = true
 
         generationTask = Task { [weak self] in
             guard let self else { return }
+            var web: PhoneWebContext = .none
+            if let webQuery {
+                searchingMessageID = assistantID
+                do {
+                    let sources = try await webSearch.search(webQuery)
+                    web = sources.isEmpty ? .noResults(query: webQuery) : .results(query: webQuery, sources: sources)
+                    updateAssistantSources(conversationID: convID, messageID: assistantID, sources: sources)
+                } catch {
+                    web = .failed(query: webQuery)
+                    updateAssistantSources(conversationID: convID, messageID: assistantID, sources: [])
+                }
+                if searchingMessageID == assistantID { searchingMessageID = nil }
+                // Stop, a new chat or another send while the search ran ends this reply.
+                guard activeGenerationID == generationID, !Task.isCancelled else {
+                    removeEmptyAssistantMessage(conversationID: convID, messageID: assistantID)
+                    store.saveConversations(conversations)
+                    return
+                }
+            }
+
+            let systemPrompt = buildPhoneSystemPrompt(decision: decision, web: web, contextTokens: contextTokens)
             let started = Date()
             var rawBuffer = ""
             var separateReasoning = ""
@@ -277,7 +310,10 @@ public final class CloudlessViewModel {
                     modelDef: chosenModel,
                     modelFileURL: fileURL,
                     turns: historyTurns,
-                    systemPrompt: systemPrompt
+                    systemPrompt: systemPrompt,
+                    enableThinking: decision.enableThinking,
+                    // Thinking takes room of its own, so a thinking reply gets more.
+                    maxTokens: decision.enableThinking ? 2048 : 1024
                 )
                 for try await chunk in stream {
                     guard activeGenerationID == generationID else { break }
@@ -308,6 +344,12 @@ public final class CloudlessViewModel {
                 if !Task.isCancelled && activeGenerationID == generationID {
                     activeGenerationError = error.localizedDescription
                 }
+            }
+
+            if !Task.isCancelled && activeGenerationID == generationID && activeGenerationError == nil,
+               let reply = conversations.first(where: { $0.id == convID })?.messages.first(where: { $0.id == assistantID }),
+               reply.content.isEmpty && !reply.reasoning.isEmpty {
+                activeGenerationError = "The reply ran out of room while thinking. Tap Regenerate to try again."
             }
 
             removeEmptyAssistantMessage(conversationID: convID, messageID: assistantID)
@@ -344,6 +386,7 @@ public final class CloudlessViewModel {
 
     public func stopGeneration() {
         activeGenerationID = nil
+        searchingMessageID = nil
         generationTask?.cancel()
         generationTask = nil
         isGenerating = false
@@ -361,16 +404,10 @@ public final class CloudlessViewModel {
         }
     }
 
-    private func buildSystemPrompt(decision: PromptRouteDecision) -> String {
-        var base = "You are Cloudless, a helpful, concise local AI assistant running privately on the user's device. Answer directly in clear prose without filler."
-        if decision.wantsChart {
-            base += """
-
-When the user asks for a chart or graph, include a fenced ```cloudless-chart block containing valid JSON with keys:
-{"type":"line"|"area"|"bar"|"donut"|"kpi","title":"...","subtitle":"...","unit":"...","labels":["Q1","Q2"],"series":[{"name":"Series","values":[10,20]}],"takeaway":"One concise sentence."}
-"""
-        }
-        return base
+    private func updateAssistantSources(conversationID: UUID, messageID: UUID, sources: [WebSource]) {
+        guard let cIdx = conversations.firstIndex(where: { $0.id == conversationID }),
+              let mIdx = conversations[cIdx].messages.firstIndex(where: { $0.id == messageID }) else { return }
+        conversations[cIdx].messages[mIdx].sources = sources
     }
 
     private func updateAssistantMessage(
@@ -398,4 +435,47 @@ When the user asks for a chart or graph, include a fenced ```cloudless-chart blo
 
 func dropEmptyAssistantMessage(_ messages: [ChatMessage], messageID: UUID) -> [ChatMessage] {
     messages.filter { !($0.id == messageID && $0.role == .assistant && $0.content.isEmpty && $0.reasoning.isEmpty) }
+}
+
+/// What a web search gave a reply.
+enum PhoneWebContext: Equatable {
+    case none
+    case results(query: String, sources: [WebSource])
+    case noResults(query: String)
+    case failed(query: String)
+}
+
+/// The system prompt for a phone reply: who the assistant is, today's date, chart rules when a chart
+/// is wanted, and any web results, cut to fit the phone's context.
+func buildPhoneSystemPrompt(
+    decision: PromptRouteDecision,
+    web: PhoneWebContext,
+    contextTokens: Int,
+    now: Date = Date()
+) -> String {
+    var base = "You are Cloudless, a helpful, concise AI assistant running locally on the user's device. Answer directly in clear prose without filler. \(WebSearchPrompt.todayLine(now))"
+    if decision.wantsChart {
+        base += """
+
+When the user asks for a chart or graph, include a fenced ```cloudless-chart block containing valid JSON with keys:
+{"type":"line"|"area"|"bar"|"donut"|"kpi","title":"...","subtitle":"...","unit":"...","labels":["Q1","Q2"],"series":[{"name":"Series","values":[10,20]}],"takeaway":"One concise sentence."}
+"""
+    }
+    switch web {
+    case .none:
+        break
+    case .results(let query, let sources):
+        base += """
+
+
+You searched the web for this question just now. Answer from the search results below, and name the sites you used. If the results do not fully answer it, say what they do show. Do not say you cannot browse the web or lack real-time access.
+
+\(WebSearchPrompt.resultsBlock(query: query, sources: sources, byteBudget: WebSearchPrompt.byteBudget(contextTokens: contextTokens)))
+"""
+    case .noResults(let query):
+        base += "\n\nYou searched the web for \"\(query)\" just now and found nothing. Say so in one sentence, then answer from what you know and note that it may be out of date."
+    case .failed:
+        base += "\n\nA web search for this question failed just now, perhaps because the device is offline. Say in one sentence that you could not search the web, then answer from what you know and note that it may be out of date."
+    }
+    return base
 }

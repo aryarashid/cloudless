@@ -27,6 +27,10 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     public var thinkingSeconds: Double?
     public var modelLabel: String?
     public var tokensPerSecond: Double?
+    /// The query sent to the web for this reply, when one was.
+    public var webQuery: String?
+    /// The web results the reply was given. Empty when a search found nothing or failed.
+    public var sources: [WebSource]?
     public let createdAt: Date
 
     public init(
@@ -37,6 +41,8 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         thinkingSeconds: Double? = nil,
         modelLabel: String? = nil,
         tokensPerSecond: Double? = nil,
+        webQuery: String? = nil,
+        sources: [WebSource]? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -46,6 +52,8 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         self.thinkingSeconds = thinkingSeconds
         self.modelLabel = modelLabel
         self.tokensPerSecond = tokensPerSecond
+        self.webQuery = webQuery
+        self.sources = sources
         self.createdAt = createdAt
     }
 }
