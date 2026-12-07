@@ -971,6 +971,50 @@ describe("public site metadata", () => {
     expect((hostsEl.children[0] as FakeNode).fullText()).toBe("api.github.com to check for a newer release");
   });
 
+  it("keeps Twilight footer heading contrast, forced-colors Wi-Fi switch contrast, and 320px compare table readability", () => {
+    const css = readSite("styles.css");
+    const chaptersCss = readSite("chapters.css");
+
+    const blockIn = (source: string, selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const match = source.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`));
+      expect(match, `CSS block for ${selector}`).toBeTruthy();
+      return match![1]!;
+    };
+
+    // Twilight's "Good morning." is wider than Daylight's "Good night.", so .footer must widen --title-end
+    // with --n and both the sky glow mask and horizon rim must consume --title-end with >= 92% cap.
+    expect(blockIn(css, ".footer")).toContain("--title-end: calc(max(var(--gutter-x), (100% - 1312px) / 2) + var(--t-night) * (5.3 + 1.4 * var(--n)))");
+    expect(blockIn(css, ".night::after")).toContain("min(var(--title-end), 92%)");
+    expect(blockIn(css, ".night-sky::before,\n.night-sky::after")).toContain("var(--title-end)");
+
+    // In forced-colors mode, the Wi-Fi switch must use W3C system color contrast pairs
+    // (HighlightText on Highlight when checked; ButtonText on ButtonFace when unchecked) rather than var(--bg).
+    const forcedStart = chaptersCss.indexOf("@media (forced-colors: active)");
+    expect(forcedStart).toBeGreaterThan(-1);
+    const forcedEnd = chaptersCss.indexOf("/* Set up in three steps.", forcedStart);
+    const wifiForced = chaptersCss.slice(forcedStart, forcedEnd);
+    const onTrack = blockIn(wifiForced, ".wifi-track");
+    expect(onTrack).toContain("forced-color-adjust: none;");
+    expect(onTrack).toContain("border: 1px solid Highlight;");
+    expect(onTrack).toContain("background: Highlight;");
+    expect(blockIn(wifiForced, ".wifi-thumb")).toContain("background: HighlightText;");
+    expect(blockIn(wifiForced, '.wifi[aria-checked="true"] .wifi-thumb')).toContain("background: HighlightText;");
+    const offTrack = blockIn(wifiForced, '.wifi[aria-checked="false"] .wifi-track');
+    expect(offTrack).toContain("border-color: ButtonText;");
+    expect(offTrack).toContain("background: ButtonFace;");
+    expect(blockIn(wifiForced, '.wifi[aria-checked="false"] .wifi-thumb')).toContain("background: ButtonText;");
+    expect(wifiForced).not.toContain("var(--bg)");
+
+    // .compare sits inside .table-scroll and must keep min-width >= 20.5rem without any narrower override.
+    const compareBlocks = [...chaptersCss.matchAll(/(?:^|\n)\s*\.compare\s*\{([^}]*)\}/g)].map((m) => m[1]!);
+    expect(compareBlocks.length).toBeGreaterThanOrEqual(1);
+    expect(compareBlocks[0]).toMatch(/min-width:\s*20\.5rem;/);
+    for (const block of compareBlocks.slice(1)) {
+      expect(block).not.toMatch(/\bmin-width\s*:/);
+    }
+  });
+
   it("only links to site files that exist", () => {
     for (const url of referencedUrls(html)) {
       const file = siteFile(url);
