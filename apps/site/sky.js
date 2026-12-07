@@ -1162,7 +1162,7 @@ void main() {
     return true;
   }
 
-  // A change from outside this page, such as another tab. It ends any move, so the move cannot undo it.
+  // A change from outside the page, such as the system switching theme. It ends any move, so the move cannot undo it.
   function show(value) {
     state.heading = null;
     for (const s of stages) {

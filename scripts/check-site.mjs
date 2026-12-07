@@ -84,10 +84,19 @@ if (!existsSync(manifestPath)) {
       if (manifest.id !== "/") problems.push('site.webmanifest: id must be "/"');
       if (manifest.lang !== "en" || manifest.dir !== "ltr") problems.push('site.webmanifest: must set lang "en" and dir "ltr"');
       if (!Array.isArray(manifest.categories) || !manifest.categories.length) problems.push("site.webmanifest: missing categories");
+      for (const [sizes, purpose] of [["192x192", "any"], ["512x512", "any"], ["512x512", "maskable"]]) {
+        if (!manifest.icons.some((icon) => icon.type === "image/png" && icon.sizes === sizes && icon.purpose === purpose)) {
+          problems.push(`site.webmanifest: needs a ${sizes} PNG icon with purpose "${purpose}" for installs and Android`);
+        }
+      }
       for (const icon of manifest.icons) {
         const iconFile = sitePath(icon.src, site);
         if (!iconFile || !existsSync(iconFile)) problems.push(`site.webmanifest: icon ${icon.src} is missing`);
         if (!icon.purpose) problems.push(`site.webmanifest: icon ${icon.src} is missing purpose`);
+        if (icon.type === "image/png" && iconFile && existsSync(iconFile)) {
+          const size = imageSize(readFileSync(iconFile));
+          if (!size || icon.sizes !== `${size.width}x${size.height}`) problems.push(`site.webmanifest: icon ${icon.src} sizes does not match the file`);
+        }
       }
     }
   } catch (error) {
@@ -119,7 +128,23 @@ if (manifest && manifest.description !== pageDescription) {
   problems.push("site.webmanifest: description differs from index.html meta description");
 }
 
-// The share card must be a real 1200x630 PNG on this site, and every image tag must point at the same file.
+/** Pixel size of a PNG or baseline/progressive JPEG, or null for anything else. */
+function imageSize(bytes) {
+  if (bytes.subarray(1, 4).toString("latin1") === "PNG") return { type: "image/png", width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    for (let at = 2; at + 9 < bytes.length; ) {
+      if (bytes[at] !== 0xff) return null;
+      const marker = bytes[at + 1];
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        return { type: "image/jpeg", width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) };
+      }
+      at += 2 + bytes.readUInt16BE(at + 2);
+    }
+  }
+  return null;
+}
+
+// The share card must be a real 1200x630 PNG or JPEG on this site, and every image tag must point at the same file.
 const cardUrl = tag(index, "property", "og:image", "content") ?? "";
 if (tag(index, "name", "twitter:image", "content") !== cardUrl) problems.push("index.html: twitter:image differs from og:image");
 if (!cardUrl.startsWith(siteUrl)) {
@@ -129,15 +154,32 @@ if (!cardUrl.startsWith(siteUrl)) {
   if (!existsSync(cardFile)) {
     problems.push(`index.html: og:image file ${path.relative(root, cardFile)} is missing`);
   } else {
-    const png = readFileSync(cardFile);
-    const isPng = png.subarray(1, 4).toString("latin1") === "PNG";
-    const width = isPng ? png.readUInt32BE(16) : 0;
-    const height = isPng ? png.readUInt32BE(20) : 0;
+    const size = imageSize(readFileSync(cardFile));
     const declared = [tag(index, "property", "og:image:width", "content"), tag(index, "property", "og:image:height", "content")];
-    if (!isPng) problems.push("social card is not a PNG");
-    else if (String(width) !== declared[0] || String(height) !== declared[1]) {
-      problems.push(`social card is ${width}x${height}, but og:image:width/height say ${declared.join("x")}`);
+    if (!size) problems.push("social card is not a PNG or JPEG");
+    else {
+      if (String(size.width) !== declared[0] || String(size.height) !== declared[1]) {
+        problems.push(`social card is ${size.width}x${size.height}, but og:image:width/height say ${declared.join("x")}`);
+      }
+      if (size.width !== 1200 || size.height !== 630) problems.push(`social card is ${size.width}x${size.height}, expected 1200x630`);
+      if (tag(index, "property", "og:image:type", "content") !== size.type) problems.push(`index.html: og:image:type must be ${size.type}`);
     }
+  }
+}
+
+// The privacy and terms pages share the home page's card under their own canonical address, title and description.
+for (const page of ["privacy", "terms"]) {
+  const html = read(`apps/site/${page}.html`);
+  const url = `${siteUrl}${page}.html`;
+  if (tag(html, "rel", "canonical", "href") !== url) problems.push(`${page}.html: canonical must be ${url}`);
+  if (tag(html, "property", "og:url", "content") !== url) problems.push(`${page}.html: og:url must be ${url}`);
+  if (tag(html, "property", "og:image", "content") !== cardUrl || tag(html, "name", "twitter:image", "content") !== cardUrl) {
+    problems.push(`${page}.html: og:image and twitter:image must be the home page's card`);
+  }
+  const description = tag(html, "name", "description", "content");
+  if (!description || tag(html, "property", "og:description", "content") !== description) problems.push(`${page}.html: og:description must match the meta description`);
+  if (!tag(html, "property", "og:title", "content") || tag(html, "name", "twitter:card", "content") !== "summary_large_image") {
+    problems.push(`${page}.html: missing og:title or twitter:card summary_large_image`);
   }
 }
 
@@ -428,7 +470,18 @@ if (!/addEventListener\(\s*["']focusin["']/.test(siteAppJs)) {
   problems.push("app.js: mobile menu must close on focusin outside the menu so focus is not obscured");
 }
 if (!/darkQuery\.addEventListener\?\.\(\s*["']change["']/.test(siteAppJs)) {
-  problems.push("app.js: setupTheme must follow live prefers-color-scheme changes when the visitor has not manually pinned a theme");
+  problems.push("app.js: setupTheme must follow live prefers-color-scheme changes");
+}
+// The theme follows the system by default. A manual pick lasts for the tab's visit only, so neither script may
+// keep the theme in localStorage, and the first-paint script clears the pin older visits left there.
+if (/localStorage\.(?:get|set)Item\(\s*themeKey/.test(siteAppJs) || !/sessionStorage\.setItem\(\s*themeKey/.test(siteAppJs)) {
+  problems.push("app.js: a manual theme pick must be kept in sessionStorage, never localStorage, so the site follows the system on the next visit");
+}
+{
+  const firstPaint = read("apps/site/index.html");
+  if (/localStorage\.(?:get|set)Item\(\s*"cloudless-site-theme"/.test(firstPaint) || !/localStorage\.removeItem\(\s*"cloudless-site-theme"/.test(firstPaint)) {
+    problems.push("index.html: the first-paint script must read the theme from sessionStorage and clear the old localStorage pin");
+  }
 }
 const page404 = read("apps/site/404.html");
 if (!page404.includes("overflow-wrap: break-word") || !page404.includes("max-width: 100%")) {

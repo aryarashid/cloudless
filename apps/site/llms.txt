@@ -41,6 +41,15 @@
 - **Optional local memory and chat search:** Stores personal preferences, work notes, and full-text chat history locally in `~/.cloudless` (`%USERPROFILE%\.cloudless` on Windows) with per-save Undo and optional idle learning from finished tasks. Does not sync across devices.
 - **Optional OpenAI-compatible Local API.** Off by default; enable in `Settings > This computer > Advanced` on local loopback for `GET /v1/models` and `POST /v1/chat/completions` (text-only, no API key).
 
+## Common Questions
+
+- **Do I need an account or the internet?** No account, no key, and no subscription. The internet is needed once, during setup, to download the AI. After that it works offline. Web search goes online only when a question needs current facts, and it can be turned off in `Settings > This computer > Advanced`.
+- **What kind of computer do I need?** A Mac, Windows, or Linux computer with at least 4 GB of memory, or an Android phone with 4 GB. More memory gets smarter AI. Models take from about 6 GB of disk space on a small computer to 35 GB or more on a large one.
+- **Is it safe to install?** The Mac app is signed and notarized by Apple, and the Android app is release-signed. The Windows app is not code-signed yet, so Windows SmartScreen may warn: choose More info, then Run anyway. Every model download is checked against a SHA-256 hash before it loads.
+- **Where are chats kept?** In `~/.cloudless` (`%USERPROFILE%\.cloudless` on Windows). Nothing syncs to other devices. To back up, quit the app and copy that folder.
+- **How does it compare with cloud AI?** Cloud services run the largest models in data centers and are stronger at the hardest tasks. Cloudless runs smaller open-weight models that fit on your computer. They handle everyday writing, questions, and code well, and they are private and free.
+- **Is it really free?** Yes. Cloudless is free and open source under the MIT license, with no paid plan and no trial.
+
 ## Documentation Links
 
 - [README and Install Guide](https://github.com/aryarashid/cloudless#install)
