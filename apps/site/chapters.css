@@ -100,9 +100,7 @@ body {
 .horizon--states    { --az: 18%; --dz: #6FA8E6; --db: #AED0F2; --dh: #EEE7DA; --dg: #FFE6BD; --dga: 0.6;  --nz: #070B1A; --nb: #0B1128; --nh: #141C3A; --nga: 0.06; --hd: "09:30"; --hn: "23:30"; }
 .horizon--pages     { --az: 30%; --dz: #5395E4; --db: #9CC4F0; --dh: #DAEAF9; --dg: #FFF3DC; --dga: 0.5;  --nz: #070B1A; --nb: #0B1128; --nh: #141C3A; --nga: 0.06; --hd: "11:00"; --hn: "00:30"; }
 .horizon--projects  { --az: 48%; --dz: #3B82E2; --db: #86B8F0; --dh: #D3E7FA; --dg: #FFFFFF; --dga: 0.75; --nz: #070B1A; --nb: #0B1128; --nh: #141C3A; --nga: 0.06; --hd: "12:30"; --hn: "01:30"; }
-.horizon--approvals { --az: 60%; --dz: #4589E2; --db: #8FBDEF; --dh: #D8E9F8; --dg: #FFF6E4; --dga: 0.55; --nz: #070B1A; --nb: #0B1128; --nh: #151C3A; --nga: 0.08; --hd: "14:00"; --hn: "02:30"; }
-.horizon--more      { --az: 70%; --dz: #5A93DC; --db: #A3C3EA; --dh: #EAE4D6; --dg: #FCE6C0; --dga: 0.6;  --nz: #070C1D; --nb: #0E132E; --nh: #22213F; --nga: 0.14; --hd: "15:30"; --hn: "03:30"; }
-.horizon--models    { --az: 78%; --dz: #6A97D6; --db: #B3C3E0; --dh: #F2D8B4; --dg: #F9CF94; --dga: 0.7;  --nz: #080D22; --nb: #131839; --nh: #352B49; --nga: 0.24; --hd: "16:45"; --hn: "04:15"; }
+.horizon--models    { --az: 78%; --dz: #6A97D6; --db: #B3C3E0; --dh: #F2D8B4; --dg: #F9CF94; --dga: 0.7;  --nz: #080D22; --nb: #131839; --nh: #352B49; --nga: 0.24; --hd: "15:30"; --hn: "03:30"; }
 .horizon--memory    { --az: 86%; --dz: #7A92CA; --db: #CDB6C6; --dh: #F5C38C; --dg: #F6AE66; --dga: 0.8;  --nz: #090F26; --nb: #181D43; --nh: #433353; --nga: 0.34; --hd: "18:00"; --hn: "05:00"; }
 .horizon--privacy   { --az: 92%; --dz: #7083C2; --db: #D69CAB; --dh: #F2A06E; --dg: #EE7F4E; --dga: 0.9;  --nz: #0A1029; --nb: #1A1F47; --nh: #493757; --nga: 0.42; --hd: "19:30"; --hn: "05:40"; }
 
@@ -827,7 +825,8 @@ body {
 }
 
 /* On your computer, not in a data center. The Cloudless column is lit like paper in the sun. */
-.compare-title {
+.compare-title,
+.sub-title {
   margin-top: clamp(72px, 8vw, 120px);
   font-family: var(--brand);
   font-size: clamp(1.75rem, 1.1rem + 2vw, 3rem);
@@ -1117,4 +1116,82 @@ body {
 
 :root[data-theme="daylight"] .say-night {
   display: none;
+}
+
+/* The three times Cloudless goes online, as three short columns under a brass rule. */
+.facts--three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 clamp(20px, 3vw, 40px);
+  margin-top: 32px;
+  border-bottom: 0;
+  font-size: var(--t-body, 1.0625rem);
+}
+
+.facts--three li {
+  padding: 16px 0 0;
+  border-top: 2px solid var(--brass);
+}
+
+.facts--three strong {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--ink);
+  font-family: var(--display, inherit);
+  font-size: 1.25rem;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+@media (max-width: 720px) {
+  .facts--three {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+}
+
+/* Under the hood: the fine print for anyone who wants it, kept below the downloads. */
+.deep-group {
+  margin-top: 48px;
+}
+
+.deep-intro {
+  max-width: 44em;
+  margin: -4px 0 12px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  line-height: 1.55;
+}
+
+.deep-group .more .facts {
+  margin-top: 0;
+  margin-bottom: 18px;
+}
+
+@media (forced-colors: active) {
+  .facts--three li {
+    border-top-color: CanvasText;
+  }
+}
+
+/* A second idea inside a chapter: photos and voice in the chat chapter, approvals in the folder chapter. It opens
+   with the same set heading as the comparison, so two chapters fold into one band without a second sky. */
+.sub {
+  margin-top: clamp(72px, 8vw, 120px);
+}
+
+.sub .sub-title {
+  margin-top: 0;
+}
+
+.chapter-head.sub + .stage {
+  margin-top: clamp(24px, 2.6vw, 36px);
+}
+
+.chapter-head.sub .lead {
+  margin-top: 16px;
+}
+
+.deep-group .verify {
+  margin-top: 0;
 }

@@ -93,42 +93,50 @@
       "mainEntity": [
         {
           "@type": "Question",
-          "name": "Does Cloudless need an account, API key, or internet connection?",
+          "name": "Do I need an account or the internet?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No account, API key, or subscription is required, and there is no telemetry. Desktop setup uses the internet once to download an engine (on Intel Macs, Windows, and Linux) and your first local model. Once your models are downloaded, turn off Wi-Fi and keep working offline. Optional web search uses DuckDuckGo and can be turned off in Settings > This computer > Advanced."
+            "text": "No account, no key, and no subscription. You need the internet once, during setup, to download the AI. After that, turn off Wi-Fi and keep chatting. Web search goes online when a question needs current facts, and you can turn it off in Settings > This computer > Advanced."
           }
         },
         {
           "@type": "Question",
-          "name": "How much memory and disk space do I need?",
+          "name": "What kind of computer do I need?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Cloudless runs on computers with 4 GB RAM or more, and Android requires 4 GB RAM or more. On first launch it checks your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.5 catalog, and sets up up to three models: Fast, Balanced, and Smart. Recommended desktop sets use about 6 GiB on 8 GB Macs up to about 32 GiB on 48 GB Macs, with more free space needed under Automatic storage limits."
+            "text": "A Mac, Windows, or Linux computer with at least 4 GB of memory, or an Android phone with 4 GB. More memory gets you smarter AI. The AI takes from about 6 GB of disk space on a small computer to 35 GB or more on a large one, and setup wants some room to spare."
           }
         },
         {
           "@type": "Question",
-          "name": "Are installers signed, and how do I verify a download?",
+          "name": "Is it safe to install?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "macOS installers are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, and Android APKs are release-signed. Windows installers are not code-signed yet, so SmartScreen may show a warning; choose More info, then Run anyway. Every release publishes a SHA256SUMS.txt manifest for verifying installer hashes, and every downloaded GGUF model is pinned to a 40-character Hugging Face commit and verified against its SHA-256 hash before loading."
+            "text": "The Mac app is signed and checked by Apple, and the Android app is signed. The Windows app is not signed yet, so Windows may warn you: choose More info, then Run anyway. Every AI model download is checked against a known fingerprint before it loads. Under the hood shows how to check a download yourself."
           }
         },
         {
           "@type": "Question",
-          "name": "Where are chats and models stored, and does Cloudless sync across devices?",
+          "name": "Where are my chats kept?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "On Mac, Windows, and Linux, Cloudless stores chats, memory, models, and pictures locally in .cloudless in your home folder and does not sync across devices. Export desktop chats as Markdown or quit the app and copy .cloudless to back up your data, and delete .cloudless after uninstalling to remove everything. On Android, cloud backup is off and uninstalling removes all chats and models."
+            "text": "In a folder called .cloudless in your home folder. Nothing syncs to your other devices. To back up, quit the app and copy that folder. To remove everything, delete it after you uninstall. On Android, uninstalling removes everything."
           }
         },
         {
           "@type": "Question",
-          "name": "Can other apps use Cloudless's local models?",
+          "name": "How does it compare with cloud AI?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Turn on the optional OpenAI-compatible Local API in Settings > This computer > Advanced (it is off by default). It listens on loopback only, preferring http://127.0.0.1:24317/v1 (or another free port if busy), and serves GET /v1/models and POST /v1/chat/completions for text with no API key."
+            "text": "Cloud services run the largest AI models in big data centers, so they are stronger at the hardest tasks. Cloudless runs smaller models that fit on your computer. They handle everyday writing, questions, and code well, and they are private and free."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Is it really free?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Cloudless is free and open source under the MIT license. There is no paid plan and no trial."
           }
         }
       ]
@@ -174,10 +182,10 @@
         android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Smaller app: chat and charts only." },
         ios: { label: "iPhone & iPad", jump: true, note: "No App Store build yet. The source builds in Xcode.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
         mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
-        mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and notarized.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
-        "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and notarized.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
-        "mac-x64": { label: "Download for Intel Mac", asset: "mac-x64", detail: "Intel Macs (macOS 13.3+)", trust: "Signed and notarized." },
-        "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and notarized.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        "mac-x64": { label: "Download for Intel Mac", asset: "mac-x64", detail: "Intel Macs (macOS 13.3+)", trust: "Signed and checked by Apple." },
+        "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
         win: { label: "Download for Windows", asset: "win", detail: "Windows 10 or 11 (64-bit)" },
         linux: { label: "Download for Linux", asset: "linux", detail: "Linux (x86_64 AppImage)" },
         "linux-arm": { label: "Linux downloads", jump: true, note: "No Linux ARM64 build yet. It builds from source.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
@@ -199,7 +207,7 @@
       function formatNote(target, tag, size) {
         if (target.note) return target.note;
         var head = tag ? (target.detail ? tag + " for " + target.detail + (size ? ", " + size : "") + "." : tag + ", the latest release.") : "";
-        var tail = target.tail || (target.trust ? target.trust + " MIT licensed." : "Free and MIT-licensed.");
+        var tail = target.tail || (target.trust ? target.trust + " Free and open source." : "Free and open source.");
         return head ? head + " " + tail : tail;
       }
 
@@ -330,7 +338,7 @@
           </div>
           <div class="sky-ground">
             <div class="sky-copy hero-copy">
-              <p class="sky-lead">A free, <span class="nowrap">open-source</span> app for Mac, Windows, and Linux. It picks <span class="nowrap">open-weight</span> models that fit your machine and runs them there. No account. No telemetry.</p>
+              <p class="sky-lead">A free app that runs AI on your own computer, so your chats stay with you. No account. No subscription. No tracking.</p>
               <div class="actions">
                 <a class="btn btn--primary" id="download" data-download="hero" href="#releases">
                   <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
@@ -338,7 +346,7 @@
                 </a>
                 <a class="quiet" data-download-alt href="https://github.com/aryarashid/cloudless"><span>Source on GitHub</span> <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
               </div>
-              <p class="hero-note" id="download-note">v2.7.5 for Mac, Windows, Linux, and Android. Free and MIT-licensed.</p>
+              <p class="hero-note" id="download-note">v2.7.5 for Mac, Windows, Linux, and Android. Free and open source.</p>
               <script>window.cloudlessDownload.decorate();</script>
             </div>
             <p class="sky-note">Your computer drew this sky. It writes the answers too.</p>
@@ -387,7 +395,7 @@
       </div>
       <div class="wrap">
         <div class="chapter-head">
-          <p class="lead">No account to make and no key to paste. Cloudless sets itself up for the computer it lands on.</p>
+          <p class="lead">No account to make and nothing to set up. Three steps, then you are chatting.</p>
         </div>
 
         <!-- The sun's path from the horizon toward noon, with one stop per step. It draws itself as the steps come
@@ -403,17 +411,17 @@
           <li class="setup-step">
             <p class="step-num" aria-hidden="true">01</p>
             <h3>Download it</h3>
-            <p>Free installers for Mac, Windows, and Linux, and an app for Android. About 135&nbsp;MB on an Apple silicon Mac.</p>
+            <p>Free for Mac, Windows, Linux, and Android.</p>
           </li>
           <li class="setup-step">
             <p class="step-num" aria-hidden="true">02</p>
-            <h3>It picks your models</h3>
-            <p>It reads your memory and free disk space, then picks up to three of the 34 models in its catalog that fit.</p>
+            <h3>It picks your AI</h3>
+            <p>It checks what your computer can handle and chooses AI models that fit.</p>
           </li>
           <li class="setup-step">
             <p class="step-num" aria-hidden="true">03</p>
             <h3>Start a chat</h3>
-            <p>First launch warms up one model before the chat opens. The others download in the background.</p>
+            <p>First launch downloads a few gigabytes, then the chat opens. The rest arrive in the background.</p>
           </li>
         </ol>
 
@@ -429,12 +437,12 @@
               </tr>
             </thead>
             <tbody>
-              <tr><th scope="row">Your chats are kept</th><td>In a folder on your computer</td><td>On the company's servers</td></tr>
+              <tr><th scope="row">Your chats live</th><td>On your computer</td><td>On the company's servers</td></tr>
               <tr><th scope="row">Account</th><td>None</td><td>Usually required</td></tr>
-              <tr><th scope="row">With Wi-Fi off</th><td>Keeps working once models are downloaded</td><td>Stops</td></tr>
-              <tr><th scope="row">Price</th><td>Free and MIT-licensed</td><td>Often a monthly plan</td></tr>
-              <tr><th scope="row">Message limits</th><td>None, beyond your computer's speed</td><td>Usually capped</td></tr>
-              <tr><th scope="row">Model size</th><td>Open-weight models that fit your memory</td><td>The largest models, on their hardware</td></tr>
+              <tr><th scope="row">With Wi-Fi off</th><td>Keeps working once set up</td><td>Stops</td></tr>
+              <tr><th scope="row">Price</th><td>Free and open source</td><td>Often a monthly plan</td></tr>
+              <tr><th scope="row">Message limits</th><td>None</td><td>Usually capped</td></tr>
+              <tr><th scope="row">How big the AI is</th><td>Sized to fit your computer</td><td>The largest models, in their data centers</td></tr>
             </tbody>
           </table>
         </div>
@@ -443,47 +451,60 @@
 
     <section class="section states" aria-labelledby="states-title">
       <div class="horizon horizon--states">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="states-title">A chat that takes on tools as the work grows</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="states-title">Starts as a chat. Grows with the job.</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
-          <p class="lead">Every chat starts plain. It adds tools when the work needs them and keeps them for the rest of that chat.</p>
+          <p class="lead">Ask a question and it answers. Ask for more and it picks up the tools to do it.</p>
         </div>
 
         <ul class="ladder">
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Chat</h3>
-            <p class="rung-text">Up to eight tools, from web search and saved workflows to making a picture.</p>
+            <p class="rung-text">Ask anything. It can search the web or make a picture.</p>
             <p class="rung-num" aria-hidden="true"><span class="count" data-count="10">10</span><span class="rung-unit">steps</span></p>
-            <p class="limit">Up to 10 steps per turn</p>
+            <p class="limit">Up to 10 steps on its own</p>
           </li>
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Page or app</h3>
-            <p class="rung-text">Adds a live preview beside the chat, a page checker, and a plan.</p>
+            <p class="rung-text">Ask for a calculator or a little game, then use it right beside the chat.</p>
             <p class="rung-num" aria-hidden="true"><span class="count" data-count="16">16</span><span class="rung-unit">steps</span></p>
-            <p class="limit">Up to 16 steps per turn</p>
+            <p class="limit">Up to 16 steps on its own</p>
           </li>
           <li class="rung">
             <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
             <h3>Project</h3>
-            <p class="rung-text">Links a folder and adds seven tools, from searching files to running commands.</p>
+            <p class="rung-text">Point it at a folder and it reads, fixes, and tests what is inside.</p>
             <p class="rung-num" aria-hidden="true"><span class="count" data-count="30">30</span><span class="rung-unit">steps</span></p>
-            <p class="limit">Up to 30 steps per turn</p>
+            <p class="limit">Up to 30 steps on its own</p>
           </li>
         </ul>
-        <p class="ladder-note">Run out of steps and the turn pauses. Keep going picks it back up.</p>
+        <p class="ladder-note">A step is one action, like a web search or a file edit. When it runs out, it pauses until you say keep going.</p>
+
+        <div class="chapter-head sub" id="more">
+          <h3 class="sub-title">Show it a photo. Ask about anything in it.</h3>
+          <p class="lead">Drop in a photo or a screenshot and ask what it shows. It can make pictures too, on most computers. Both happen on your computer.</p>
+        </div>
+        <figure class="stage stage--strip">
+          <div class="panel">
+            <picture>
+              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/composer-dark-736.webp 736w, ./screenshots/composer-dark-1472.webp 1472w" sizes="(min-width: 901px) 736px, 92vw" width="1472" height="276">
+              <img class="still still--composer" src="./screenshots/composer-light-1472.webp" srcset="./screenshots/composer-light-736.webp 736w, ./screenshots/composer-light-1472.webp 1472w" sizes="(min-width: 901px) 736px, 92vw" width="1472" height="276" loading="lazy" decoding="async" alt="The message box with a typed request to plan three days in Lisbon. Below it sit the attach button, the Auto model picker, Image, a microphone, and Send.">
+            </picture>
+          </div>
+        </figure>
       </div>
     </section>
 
     <section class="feature" id="pages" aria-labelledby="pages-title">
       <div class="horizon horizon--pages">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="pages-title">A live preview that can't phone home</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="pages-title">Ask for an app. Use it right away.</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
-          <p class="lead">Ask for a tip calculator or a <span class="nowrap">one-page</span> tool. Cloudless writes it and runs it right beside the chat.</p>
+          <p class="lead">Ask for a tip calculator or a quick game. Cloudless builds it and runs it right beside the chat.</p>
         </div>
         <figure class="stage">
           <div class="window">
@@ -500,20 +521,20 @@
           </div>
         </figure>
         <ul class="notes">
-          <li><b>Sealed off</b>The preview can't reach the network. No CDN scripts, web fonts, or remote images.</li>
-          <li><b>Finishes long pages</b>A page that hits the output limit keeps going, then gets an HTML check and one repair pass.</li>
-          <li><b>Errors in view</b>Runtime errors show in a strip under the page, and storage works in memory.</li>
+          <li><b>Stays private</b>The page it builds can't reach the internet.</li>
+          <li><b>Finishes the job</b>Long pages keep going until they are done, then get checked.</li>
+          <li><b>Shows problems</b>If something breaks, the error shows right under the page.</li>
         </ul>
       </div>
     </section>
 
     <section class="feature" id="projects" aria-labelledby="projects-title">
       <div class="horizon horizon--projects">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="projects-title">Link a folder and it works there</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="projects-title">Give it a folder and it works there</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
-          <p class="lead">Link a folder and the chat becomes a project. Cloudless reads the files, changes exact lines, and runs commands in that folder.</p>
+          <p class="lead">Point Cloudless at a folder and it reads the files, makes careful changes, and can test them.</p>
         </div>
         <figure class="stage">
           <div class="window">
@@ -530,74 +551,46 @@
           </div>
         </figure>
         <ul class="notes">
-          <li><b>Every diff, listed</b>In a folder that uses Git, the Changes tab lists what changed.</li>
-          <li><b>Undo that sticks</b>Each turn's file changes are saved to disk, so Undo survives restarts.</li>
-          <li><b>Steer mid-reply</b>Press <code>Enter</code> while it replies to change course. <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up.</li>
-          <li><b>Long commands</b>A command can run for up to 10 minutes. You see how it ended: Finished, Failed, Timed out, or Stopped.</li>
-          <li><b>Reloads are fine</b>A running turn stays with the local server when you switch views or reload.</li>
-          <li><b>Without a linked folder</b>A desktop chat can list folders, find Git repositories, and read <span class="nowrap">non-sensitive</span> text files. It blocks paths like <code>.ssh</code>, <code>.aws</code>, and <code>.env</code>, and asks first once outside content is in the chat.</li>
+          <li><b>See every change</b>It shows the exact lines before it changes them.</li>
+          <li><b>Undo, even later</b>One click puts the files back, even after a restart.</li>
+          <li><b>Steer as it works</b>Type while it replies to change course.</li>
         </ul>
-      </div>
-    </section>
-
-    <section class="feature feature--side" id="approvals" aria-labelledby="approvals-title">
-      <div class="horizon horizon--approvals">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="approvals-title">Nothing changes until you say so</h2></div>
-      </div>
-      <div class="wrap side">
-        <div class="side-copy">
-          <p class="lead">Before Cloudless edits a file or runs anything past a simple <span class="nowrap">read-only</span> command, a card shows the exact lines or command and waits. Cards never time out.</p>
-          <ul class="facts">
-            <li>On Mac and Linux, nine <span class="nowrap">read-only</span> commands such as <code>ls</code>, <code>cat</code>, and <code>grep</code> run without asking while they stay inside the linked folder. On Windows, every command asks until you choose Always allow in this folder. In an unlinked chat, commands always ask.</li>
-            <li>Always allow in this folder remembers one exact command, for that folder only.</li>
-            <li>Some commands never run, even if you approve them: <code>sudo</code>, <code>rm -rf /</code>, <code>mkfs</code>, and others like them.</li>
-          </ul>
-        </div>
-        <figure class="stage stage--cards">
-          <div class="panel panel--card wide-only">
-            <picture>
-              <source media="(max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
-              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/approve-edit-dark-542.webp 542w, ./screenshots/approve-edit-dark-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 37vw, 542px" width="1084" height="830">
-              <img class="still still--approve-edit" src="./screenshots/approve-edit-light-1084.webp" srcset="./screenshots/approve-edit-light-542.webp 542w, ./screenshots/approve-edit-light-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 37vw, 542px" width="1084" height="830" loading="lazy" decoding="async" alt="An approval card that asks: Change 1 line in src/hours.js? It shows the line removed and the line added, above the buttons Allow, Allow for this chat, and Don't allow.">
-            </picture>
+        <div class="side sub" id="approvals">
+          <div class="side-copy">
+            <h3 class="sub-title">Nothing changes until you say so</h3>
+            <p class="lead">Before Cloudless edits a file or runs a command, it shows you exactly what it wants to do and waits for your OK, for as long as you need.</p>
+            <ul class="facts">
+              <li>Trust a command? Let it run in that folder from then on.</li>
+              <li>Risky commands, like erasing a whole drive, never run, even if you say yes.</li>
+            </ul>
           </div>
-          <div class="panel panel--card at-narrow">
-            <picture class="at-narrow">
-              <source media="not all and (max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
-              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/narrow-approve-dark-780.webp" width="780" height="1180">
-              <img class="still still--approve-narrow" src="./screenshots/narrow-approve-light-780.webp" width="780" height="1180" loading="lazy" decoding="async" alt="A project chat in a narrow window, waiting on a card that asks: Run a command? It shows npm test and the folder it runs in, above the buttons Allow, Always allow in this folder, and Don't allow.">
-            </picture>
-          </div>
-        </figure>
-      </div>
-    </section>
-
-    <section class="section" id="more" aria-labelledby="more-title">
-      <div class="horizon horizon--more">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="more-title">Photos and dictation stay on your computer</h2></div>
-      </div>
-      <div class="wrap">
-        <div class="chapter-head">
-          <p class="lead">Drop in a photo or a screenshot and a <span class="nowrap">vision-capable</span> model reads it on your computer. With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone appears in the message box and a local Whisper model types what you say.</p>
+          <figure class="stage stage--cards">
+            <div class="panel panel--card wide-only">
+              <picture>
+                <source media="(max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
+                <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/approve-edit-dark-542.webp 542w, ./screenshots/approve-edit-dark-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 37vw, 542px" width="1084" height="830">
+                <img class="still still--approve-edit" src="./screenshots/approve-edit-light-1084.webp" srcset="./screenshots/approve-edit-light-542.webp 542w, ./screenshots/approve-edit-light-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 37vw, 542px" width="1084" height="830" loading="lazy" decoding="async" alt="An approval card that asks: Change 1 line in src/hours.js? It shows the line removed and the line added, above the buttons Allow, Allow for this chat, and Don't allow.">
+              </picture>
+            </div>
+            <div class="panel panel--card at-narrow">
+              <picture class="at-narrow">
+                <source media="not all and (max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
+                <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/narrow-approve-dark-780.webp" width="780" height="1180">
+                <img class="still still--approve-narrow" src="./screenshots/narrow-approve-light-780.webp" width="780" height="1180" loading="lazy" decoding="async" alt="A project chat in a narrow window, waiting on a card that asks: Run a command? It shows npm test and the folder it runs in, above the buttons Allow, Always allow in this folder, and Don't allow.">
+              </picture>
+            </div>
+          </figure>
         </div>
-        <figure class="stage stage--strip">
-              <div class="panel">
-                <picture>
-                  <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/composer-dark-736.webp 736w, ./screenshots/composer-dark-1472.webp 1472w" sizes="(min-width: 901px) 736px, 92vw" width="1472" height="276">
-                  <img class="still still--composer" src="./screenshots/composer-light-1472.webp" srcset="./screenshots/composer-light-736.webp 736w, ./screenshots/composer-light-1472.webp 1472w" sizes="(min-width: 901px) 736px, 92vw" width="1472" height="276" loading="lazy" decoding="async" alt="The message box with a typed request to plan three days in Lisbon. Below it sit the attach button, the Auto model picker, Image, a microphone, and Send.">
-                </picture>
-              </div>
-            </figure>
       </div>
     </section>
 
     <section class="section" id="models" aria-labelledby="models-title">
       <div class="horizon horizon--models">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="models-title">You don't need to know what a GGUF is</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="models-title">It picks the right AI for your computer</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
-          <p class="lead">Cloudless looks at your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.5 catalog, and picks up to three: Fast, Balanced, and Smart. First launch sets up the engine and warms up one model before the chat opens. The others download in the background.</p>
+          <p class="lead">Bigger computers can run smarter AI. Cloudless checks yours and sets up three models: Fast for quick replies, Balanced for everyday writing, and Smart for hard problems.</p>
         </div>
 
         <!-- Every model in the catalog below, drifting past in two rows. chapters.js makes it from that table, so the
@@ -624,7 +617,7 @@
         <p class="sr-only" id="pick-status" aria-live="polite"></p>
 
         <table class="tiers" id="tiers-table">
-          <caption class="sr-only">The three models v2.7.5 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with each download size</caption>
+          <caption class="sr-only">The three models v2.7.5 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with the rounded download size</caption>
           <thead>
             <tr>
               <th scope="col" class="tiers-mem">Memory</th>
@@ -637,162 +630,35 @@
           <tbody>
             <tr>
               <th scope="row"><span class="mem">8 GB</span></th>
-              <td data-label="Fast"><span class="model">Qwen 3.5 Mini</span> <span class="size">0.50 GiB</span></td>
-              <td data-label="Balanced"><span class="model">Gemma 4 Light</span> <span class="size">2.89 GiB</span></td>
-              <td data-label="Smart"><span class="model">Qwen 3.5 Everyday</span> <span class="size">2.55 GiB</span></td>
-              <td class="total" data-label="Download"><span class="total-num">5.94 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 18.31%"><i style="--part: 0.50"></i><i style="--part: 2.89"></i><i style="--part: 2.55"></i></span></span></td>
+              <td data-label="Fast"><span class="model">Qwen 3.5 Mini</span></td>
+              <td data-label="Balanced"><span class="model">Gemma 4 Light</span></td>
+              <td data-label="Smart"><span class="model">Qwen 3.5 Everyday</span></td>
+              <td class="total" data-label="Download"><span class="total-num">6 GB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 18.31%"><i style="--part: 0.50"></i><i style="--part: 2.89"></i><i style="--part: 2.55"></i></span></span></td>
             </tr>
             <tr>
               <th scope="row"><span class="mem">16 GB</span></th>
-              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
-              <td data-label="Balanced"><span class="model">Gemma 4 Everyday</span> <span class="size">4.64 GiB</span></td>
-              <td data-label="Smart"><span class="model">Qwen 3.5 Plus</span> <span class="size">5.29 GiB</span></td>
-              <td class="total" data-label="Download"><span class="total-num">11.12 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 34.27%"><i style="--part: 1.19"></i><i style="--part: 4.64"></i><i style="--part: 5.29"></i></span></span></td>
+              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span></td>
+              <td data-label="Balanced"><span class="model">Gemma 4 Everyday</span></td>
+              <td data-label="Smart"><span class="model">Qwen 3.5 Plus</span></td>
+              <td class="total" data-label="Download"><span class="total-num">12 GB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 34.27%"><i style="--part: 1.19"></i><i style="--part: 4.64"></i><i style="--part: 5.29"></i></span></span></td>
             </tr>
             <tr>
               <th scope="row"><span class="mem">24 GB</span></th>
-              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
-              <td data-label="Balanced"><span class="model">Gemma 4 Everyday</span> <span class="size">4.64 GiB</span></td>
-              <td data-label="Smart"><span class="model">OpenAI <span class="nowrap">gpt-oss</span> 20B</span> <span class="size">10.83 GiB</span></td>
-              <td class="total" data-label="Download"><span class="total-num">16.65 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 51.31%"><i style="--part: 1.19"></i><i style="--part: 4.64"></i><i style="--part: 10.83"></i></span></span></td>
+              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span></td>
+              <td data-label="Balanced"><span class="model">Gemma 4 Everyday</span></td>
+              <td data-label="Smart"><span class="model">OpenAI <span class="nowrap">gpt-oss</span> 20B</span></td>
+              <td class="total" data-label="Download"><span class="total-num">18 GB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 51.31%"><i style="--part: 1.19"></i><i style="--part: 4.64"></i><i style="--part: 10.83"></i></span></span></td>
             </tr>
             <tr>
               <th scope="row"><span class="mem">48 GB</span></th>
-              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span> <span class="size">1.19 GiB</span></td>
-              <td data-label="Balanced"><span class="model">Gemma 4 Fast Pro</span> <span class="size">15.78 GiB</span></td>
-              <td data-label="Smart"><span class="model">Inkling 2 Mini</span> <span class="size">15.47 GiB</span></td>
-              <td class="total" data-label="Download"><span class="total-num">32.45 GiB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 100%"><i style="--part: 1.19"></i><i style="--part: 15.78"></i><i style="--part: 15.47"></i></span></span></td>
+              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span></td>
+              <td data-label="Balanced"><span class="model">Gemma 4 Fast Pro</span></td>
+              <td data-label="Smart"><span class="model">Inkling 2 Mini</span></td>
+              <td class="total" data-label="Download"><span class="total-num">35 GB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 100%"><i style="--part: 1.19"></i><i style="--part: 15.78"></i><i style="--part: 15.47"></i></span></span></td>
             </tr>
           </tbody>
         </table>
-        <p class="table-note">What v2.7.5 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit. Other computers, or less free space, can get a different set. Sizes are in GiB and leave out vision files and optional MLX copies.</p>
-
-        <div class="split split--notes">
-          <div class="split-head">
-            <p class="takeaway">It picks the best set that fits your memory and disk.</p>
-          </div>
-          <div class="split-body">
-            <ul class="facts">
-              <li>If the top set won't fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B.</li>
-              <li>Every new GGUF download is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash. Apple MLX weights are pinned to fixed <span class="nowrap">40-character</span> commits too.</li>
-            </ul>
-          </div>
-        </div>
-
-        <div class="more-group">
-          <details class="more">
-            <summary><span>All 34 models in the catalog</span></summary>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="All 34 models in the catalog">
-              <table class="table table--catalog">
-                <caption class="sr-only">All 34 models in the v2.7.5 catalog, with catalog minimum memory, model-file size, and photo support</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">Model</th>
-                    <th scope="col">Role</th>
-                    <th scope="col" class="num">Needs</th>
-                    <th scope="col" class="num">Model file</th>
-                    <th scope="col">Reads photos</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr><th scope="row">Qwen 3.5 Mini <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">4 GB</td><td class="num">0.50 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Qwen 3.5 Swift <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">6 GB</td><td class="num">1.19 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Microsoft <span class="nowrap">Phi-4</span> Mini <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">6 GB</td><td class="num">2.32 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Gemma 4 Light <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">6 GB</td><td class="num">2.89 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">MiniCPM5 2B <span class="cat-role">Balanced, coding</span></th><td>Balanced, coding</td><td class="num">8 GB</td><td class="num">1.45 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Qwen 3.5 Everyday <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">8 GB</td><td class="num">2.55 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Gemma 4 Everyday <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">10 GB</td><td class="num">4.64 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">DeepSeek R1 8B <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">12 GB</td><td class="num">4.68 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Ornith 1.0 9B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">12 GB</td><td class="num">5.31 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Xiaomi MiMo 2.6 9B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">12 GB</td><td class="num">5.44 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Qwen 3.5 Plus <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">14 GB</td><td class="num">5.29 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Nemotron 3.5 Bolt <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">5.76 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Gemma 4 12B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">6.63 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Ternary Bonsai 2.5 27B <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">16 GB</td><td class="num">7.15 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Mellum 2.1 Thinking <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">16 GB</td><td class="num">7.52 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Nous Hermes 4 14B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">8.38 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Microsoft <span class="nowrap">Phi-4</span> Reasoning+ <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">16 GB</td><td class="num">8.43 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">OpenAI <span class="nowrap">gpt-oss</span> 20B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">20 GB</td><td class="num">10.83 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Mistral Devstral Small <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">24 GB</td><td class="num">13.35 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Mistral Small 3.2 24B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">24 GB</td><td class="num">13.35 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Gemma 4 Fast Pro <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">24 GB</td><td class="num">15.78 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Inkling 2 Mini <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">28 GB</td><td class="num">15.47 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">GLM 4.7 Flash <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">28 GB</td><td class="num">17.05 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Qwen 3 Coder 30B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">28 GB</td><td class="num">17.28 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Qwen 3.8 Pro <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">15.43 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Qwen 3.5 Max <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">20.50 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">NVIDIA Nemotron 3.5 Lightning <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">23.53 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Gemma 4 Max <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">36 GB</td><td class="num">17.07 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Laguna XS 2.1 <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">18.88 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Qwen 3.6 35B A3B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">20.61 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Recursive Flint 1.1 <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">23.38 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">Qwen 4 35B A3B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">48 GB</td><td class="num">33.60 GiB</td><td>Yes</td></tr>
-                  <tr><th scope="row">Qwen 3 Coder Next 80B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">64 GB</td><td class="num">45.20 GiB</td><td>No</td></tr>
-                  <tr><th scope="row">OpenAI <span class="nowrap">gpt-oss</span> 120B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">80 GB</td><td class="num">59.03 GiB</td><td>No</td></tr>
-                </tbody>
-              </table>
-            </div>
-            <p class="aside">This table shows the catalog in v2.7.5. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. 'Needs' is Cloudless's catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
-          </details>
-          <details class="more">
-            <summary><span>How Auto picks and runs models</span></summary>
-            <p class="more-intro">Auto picks an installed model by rules, with no separate routing call. It leans on Fast for plain chat without a linked folder, can stay on the previous model for a simple follow-up, or move to another installed model that suits the request. Pick a model yourself to override Auto; if it is later removed, Cloudless goes back to Auto. On Apple silicon, compatible models can run on MLX when it is available, and pressing Stop during an MLX model switch clears the loading state right away. Everything else runs on llama.cpp. On Metal, CUDA, and the CPU, llama.cpp drafts ahead from text already in the chat and checks the draft in one pass. A reply that repeats long stretches word for word, such as a revised page, comes out several times faster on a GPU and about twice as fast on the CPU.</p>
-            <table class="table table--stack table--engines">
-              <caption class="sr-only">The engine and acceleration on each kind of computer</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Computer</th>
-                  <th scope="col">Engine</th>
-                  <th scope="col">Acceleration</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <th scope="row">Mac, Apple Silicon</th>
-                  <td data-label="Engine">llama.cpp, inside the installer</td>
-                  <td data-label="Acceleration">Metal</td>
-                </tr>
-                <tr>
-                  <th scope="row">Mac, Apple Silicon, optional</th>
-                  <td data-label="Engine">Apple MLX (optional, when MLX and uv are available)</td>
-                  <td data-label="Acceleration">MLX for compatible text-only models; models without an MLX build and messages with photos run on llama.cpp.</td>
-                </tr>
-                <tr>
-                  <th scope="row">Mac, Intel</th>
-                  <td data-label="Engine">llama.cpp, downloaded on first run</td>
-                  <td data-label="Acceleration">None. Models run on the CPU.</td>
-                </tr>
-                <tr>
-                  <th scope="row">Windows x64</th>
-                  <td data-label="Engine">llama.cpp, downloaded on first run</td>
-                  <td data-label="Acceleration">CUDA 12.4 for NVIDIA, else Vulkan, else CPU</td>
-                </tr>
-                <tr>
-                  <th scope="row">Linux x64</th>
-                  <td data-label="Engine">llama.cpp, downloaded on first run</td>
-                  <td data-label="Acceleration">CUDA 12.8, ROCm, or Vulkan, else CPU</td>
-                </tr>
-              </tbody>
-            </table>
-          </details>
-          <details class="more">
-            <summary><span>Pictures, files, and the Local API</span></summary>
-            <dl class="grid-list grid-list--three">
-              <div>
-                <dt>Pictures</dt>
-                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
-              </div>
-              <div>
-                <dt>Attached files</dt>
-                <dd>17 of the 34 models in v2.7.5 read photos and screenshots. Attach up to five files per message. Images can be 2 MB each and 8 MB together after resizing. PDF, Word, and Excel files can be 10 MB each, and Cloudless pulls out their text. Plain text and code files can be 250 KB.</dd>
-              </div>
-              <div>
-                <dt>Local API</dt>
-                <dd>Off by default. Turn it on in Settings &gt; This computer &gt; Advanced and copy the loopback address shown there (the desktop app prefers <code>http://127.0.0.1:24317/v1</code> and picks another free port if busy). Other apps on this computer can use your installed models through <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code>. Text only, with no API key.</dd>
-              </div>
-            </dl>
-          </details>
-        </div>
+        <p class="table-note">What a Mac with plenty of free space gets, with downloads rounded. Not sure how much memory yours has? It is on your computer's About screen.</p>
       </div>
     </section>
 
@@ -812,9 +678,7 @@
         <div class="side-copy">
           <p class="lead">Cloudless keeps two short lists: how you like things done, and notes about your work. Each time it saves something, the chat says so, with Undo right there.</p>
           <ul class="facts">
-            <li>Read and edit both lists in <span class="nowrap">Settings &gt; Memory</span>, or turn off Remember between chats.</li>
-            <li>Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web content in it, Cloudless asks before saving anything.</li>
-            <li>Turn on Learn from finished tasks when idle and the loaded model reviews finished <span class="nowrap">multi-step</span> tasks on your computer. It stops the moment you start a message, and its notes are marked Learned.</li>
+            <li>See and edit everything it remembers in Settings, or turn memory off.</li>
           </ul>
         </div>
       </div>
@@ -822,21 +686,16 @@
 
     <section class="section" id="privacy" aria-labelledby="privacy-title">
       <div class="horizon horizon--privacy">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="privacy-title">Local first, with clear network boundaries</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="privacy-title">What goes online, and when</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
-          <p class="lead">No account. No telemetry. Every model runs on your computer, and Cloudless uses the network only for the tasks below.</p>
+          <p class="lead">No account and no tracking. Your chats are answered on your computer, and Cloudless goes online for three kinds of things:</p>
         </div>
-        <div class="pair">
-          <p>Models download from pinned public repositories, and new GGUF and image weights are checked against their <span class="nowrap">SHA-256</span> digest before loading. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind. Delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</p>
-          <p>Web search starts on. When a question needs current facts, Cloudless sends the query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in Settings &gt; This computer &gt; Advanced to stop web searches and page loads during chat.</p>
-        </div>
-
-        <ul class="facts">
-          <li><strong>Model and engine downloads.</strong> Downloads open-weight models, inference engines, and optional dictation or MLX runtimes from public repositories during setup or when you add a model.</li>
-          <li><strong>Optional web search.</strong> When web search is on and a question needs current information, sends search queries to DuckDuckGo and loads pages directly from the sites it reads. Turn it off anytime in Settings &gt; This computer &gt; Advanced.</li>
-          <li><strong>Optional catalog and update checks.</strong> Checks for updated model catalog entries and new Cloudless releases when online. Updates are never downloaded or installed without your click.</li>
+        <ul class="facts facts--three">
+          <li><strong>Downloading AI models.</strong> During setup, and when you add one or first use a feature like making pictures.</li>
+          <li><strong>Web search.</strong> When a question needs current facts, it searches DuckDuckGo and opens the pages it reads. It is on to start, and you can turn it off.</li>
+          <li><strong>Checking for updates.</strong> For the app and its list of models. It never installs one without your click.</li>
         </ul>
 
         <div class="split split--notes">
@@ -858,8 +717,8 @@
           </div>
           <div class="split-body">
             <ul class="facts">
-              <li>Prompts, chats, files, and pictures are processed on your computer. The only exception is text the model itself puts into a search query or a page address.</li>
-              <li>Setup, new downloads, web search, and update checks use the network. Read the <a href="/privacy.html">Privacy Policy</a> and <a href="/terms.html">Terms of Use</a> for full details.</li>
+              <li>Your chats, files, and pictures are handled on your computer. The only thing that goes out is what it types into a web search or a web address.</li>
+              <li>See <a href="#details">Under the hood</a> for every detail, or read the <a href="/privacy.html">Privacy Policy</a> and <a href="/terms.html">Terms of Use</a>.</li>
             </ul>
           </div>
         </div>
@@ -878,7 +737,7 @@
           </div>
           <div class="sky-ground">
             <div class="sky-copy band-copy">
-              <p class="sky-lead">Pick your platform below for a direct <span data-release-tag>v2.7.5</span> download. Desktop setup needs the internet once, to download a model (and the engine on Intel Macs, Windows, and Linux).</p>
+              <p class="sky-lead">Pick your computer below for the <span data-release-tag>v2.7.5</span> download. Setup needs the internet once, to download the AI.</p>
               <noscript><p class="noscript-note">JavaScript is off, so the links below download v2.7.5 directly and the page follows your system theme.</p></noscript>
               <div class="actions">
                 <a class="btn btn--primary" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
@@ -913,42 +772,221 @@
                 <tr>
                   <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
                   <td class="req">macOS 13.3 or later, Apple Silicon</td>
-                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
+                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and checked by Apple</td>
                   <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-mac-arm64.dmg"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (135 MB)</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <span class="arch">Intel</span></th>
-                  <td class="req">macOS 13.3 or later, x86_64 (no image generation)</td>
-                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
+                  <td class="req">macOS 13.3 or later, Intel (no picture making)</td>
+                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and checked by Apple</td>
                   <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-mac-x64.dmg"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (129 MB)</span><span class="sr-only"> for macOS on Intel</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows</th>
                   <td class="req">Windows 10 or 11 (<span class="nowrap">64-bit</span>)</td>
-                  <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not <span class="nowrap">code-signed</span> yet</td>
+                  <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed yet</td>
                   <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-win-x64.exe"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe (122 MB)</span><span class="sr-only"> for Windows</span></a></td>
                 </tr>
                 <tr>
-                  <th scope="row">Linux <span class="arch">x86_64</span></th>
-                  <td class="req">x86_64 AppImage (ARM64: build from source)</td>
-                  <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed, checksum only</td>
+                  <th scope="row">Linux <span class="arch">64-bit</span></th>
+                  <td class="req">64-bit Intel or AMD PCs (AppImage)</td>
+                  <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed</td>
                   <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-linux-x86_64.AppImage"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage (127 MB)</span><span class="sr-only"> for Linux</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Android <span class="arch">ARM64</span></th>
-                  <td class="req">Android 10 or later, 4 GB+ RAM, <span class="nowrap">signed .apk.</span> You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
-                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg><span class="nowrap">Release-signed</span></td>
+                  <td class="req">Android 10 or later, 4 GB+ memory. You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
+                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
                   <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-android-arm64.apk"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (79 MB)</span><span class="sr-only"> for Android</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">iPhone &amp; iPad</th>
-                  <td class="req">iOS 17 or later, native SwiftUI + Metal (build from source in Xcode)</td>
+                  <td class="req">iOS 17 or later. No App Store build yet; developers can build it from the source.</td>
                   <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>No build published</td>
                   <td class="file"><a class="dl" href="https://github.com/aryarashid/cloudless/tree/main/apps/ios"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">View the source</span><span class="sr-only"> for iPhone and iPad on GitHub</span></a></td>
                 </tr>
               </tbody>
             </table>
             <p class="aside phones">The phone apps are separate and smaller: chat and charts, with four models. No web search, pictures, folders, photo reading, or dictation.</p>
+            <div class="faq-group" id="faq">
+              <h3 class="faq-heading">Common questions</h3>
+              <details class="more">
+                <summary><span>Do I need an account or the internet?</span></summary>
+                <p class="faq-answer">No account, no key, and no subscription. You need the internet once, during setup, to download the AI. After that, turn off Wi-Fi and keep chatting. Web search goes online when a question needs current facts, and you can turn it off in Settings &gt; This computer &gt; Advanced.</p>
+              </details>
+              <details class="more">
+                <summary><span>What kind of computer do I need?</span></summary>
+                <p class="faq-answer">A Mac, Windows, or Linux computer with at least 4 GB of memory, or an Android phone with 4 GB. More memory gets you smarter AI. The AI takes from about 6 GB of disk space on a small computer to 35 GB or more on a large one, and setup wants some room to spare.</p>
+              </details>
+              <details class="more">
+                <summary><span>Is it safe to install?</span></summary>
+                <p class="faq-answer">The Mac app is signed and checked by Apple, and the Android app is signed. The Windows app is not signed yet, so Windows may warn you: choose More info, then Run anyway. Every AI model download is checked against a known fingerprint before it loads. <a href="#details">Under the hood</a> shows how to check a download yourself.</p>
+              </details>
+              <details class="more">
+                <summary><span>Where are my chats kept?</span></summary>
+                <p class="faq-answer">In a folder called <code>.cloudless</code> in your home folder. Nothing syncs to your other devices. To back up, quit the app and copy that folder. To remove everything, delete it after you uninstall. On Android, uninstalling removes everything.</p>
+              </details>
+              <details class="more">
+                <summary><span>How does it compare with cloud AI?</span></summary>
+                <p class="faq-answer">Cloud services run the largest AI models in big data centers, so they are stronger at the hardest tasks. Cloudless runs smaller models that fit on your computer. They handle everyday writing, questions, and code well, and they are private and free.</p>
+              </details>
+              <details class="more">
+                <summary><span>Is it really free?</span></summary>
+                <p class="faq-answer">Yes. Cloudless is free and open source under the MIT license. There is no paid plan and no trial.</p>
+              </details>
+            </div>
+            <div class="faq-group deep-group" id="details">
+              <h3 class="faq-heading">Under the hood</h3>
+              <p class="deep-intro">For the technically curious: the engines, limits, and network rules behind every chapter above.</p>
+              <details class="more">
+                <summary><span>All 34 models in the catalog</span></summary>
+                <div class="table-scroll" tabindex="0" role="region" aria-label="All 34 models in the catalog">
+                  <table class="table table--catalog">
+                    <caption class="sr-only">All 34 models in the v2.7.5 catalog, with catalog minimum memory, model-file size, and photo support</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Model</th>
+                        <th scope="col">Role</th>
+                        <th scope="col" class="num">Needs</th>
+                        <th scope="col" class="num">Model file</th>
+                        <th scope="col">Reads photos</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr><th scope="row">Qwen 3.5 Mini <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">4 GB</td><td class="num">0.50 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Qwen 3.5 Swift <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">6 GB</td><td class="num">1.19 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Microsoft <span class="nowrap">Phi-4</span> Mini <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">6 GB</td><td class="num">2.32 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Gemma 4 Light <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">6 GB</td><td class="num">2.89 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">MiniCPM5 2B <span class="cat-role">Balanced, coding</span></th><td>Balanced, coding</td><td class="num">8 GB</td><td class="num">1.45 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Qwen 3.5 Everyday <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">8 GB</td><td class="num">2.55 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Gemma 4 Everyday <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">10 GB</td><td class="num">4.64 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">DeepSeek R1 8B <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">12 GB</td><td class="num">4.68 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Ornith 1.0 9B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">12 GB</td><td class="num">5.31 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Xiaomi MiMo 2.6 9B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">12 GB</td><td class="num">5.44 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Qwen 3.5 Plus <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">14 GB</td><td class="num">5.29 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Nemotron 3.5 Bolt <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">5.76 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Gemma 4 12B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">6.63 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Ternary Bonsai 2.5 27B <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">16 GB</td><td class="num">7.15 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Mellum 2.1 Thinking <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">16 GB</td><td class="num">7.52 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Nous Hermes 4 14B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">8.38 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Microsoft <span class="nowrap">Phi-4</span> Reasoning+ <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">16 GB</td><td class="num">8.43 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">OpenAI <span class="nowrap">gpt-oss</span> 20B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">20 GB</td><td class="num">10.83 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Mistral Devstral Small <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">24 GB</td><td class="num">13.35 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Mistral Small 3.2 24B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">24 GB</td><td class="num">13.35 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Gemma 4 Fast Pro <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">24 GB</td><td class="num">15.78 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Inkling 2 Mini <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">28 GB</td><td class="num">15.47 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">GLM 4.7 Flash <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">28 GB</td><td class="num">17.05 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Qwen 3 Coder 30B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">28 GB</td><td class="num">17.28 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Qwen 3.8 Pro <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">15.43 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Qwen 3.5 Max <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">20.50 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">NVIDIA Nemotron 3.5 Lightning <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">23.53 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Gemma 4 Max <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">36 GB</td><td class="num">17.07 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Laguna XS 2.1 <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">18.88 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Qwen 3.6 35B A3B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">20.61 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Recursive Flint 1.1 <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">23.38 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">Qwen 4 35B A3B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">48 GB</td><td class="num">33.60 GiB</td><td>Yes</td></tr>
+                      <tr><th scope="row">Qwen 3 Coder Next 80B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">64 GB</td><td class="num">45.20 GiB</td><td>No</td></tr>
+                      <tr><th scope="row">OpenAI <span class="nowrap">gpt-oss</span> 120B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">80 GB</td><td class="num">59.03 GiB</td><td>No</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="aside">This table shows the catalog in v2.7.5. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. 'Needs' is Cloudless's catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
+              </details>
+              <details class="more">
+                <summary><span>How Auto picks and runs models</span></summary>
+                <p class="more-intro">On first launch Cloudless reads your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.5 catalog, and sets up up to three: Fast, Balanced, and Smart. It sets up the engine and warms up one model before the chat opens, and the others download in the background. The table in the models chapter shows what v2.7.5 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit, with download sizes rounded to GB. Other computers, or less free space, can get a different set. If the top set won't fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B. Every new GGUF download is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash. Apple MLX weights are pinned to fixed <span class="nowrap">40-character</span> commits too.</p>
+                <p class="more-intro">Auto picks an installed model by rules, with no separate routing call. It leans on Fast for plain chat without a linked folder, can stay on the previous model for a simple follow-up, or move to another installed model that suits the request. Pick a model yourself to override Auto; if it is later removed, Cloudless goes back to Auto. On Apple silicon, compatible models can run on MLX when it is available, and pressing Stop during an MLX model switch clears the loading state right away. Everything else runs on llama.cpp. On Metal, CUDA, and the CPU, llama.cpp drafts ahead from text already in the chat and checks the draft in one pass. A reply that repeats long stretches word for word, such as a revised page, comes out several times faster on a GPU and about twice as fast on the CPU.</p>
+                <table class="table table--stack table--engines">
+                  <caption class="sr-only">The engine and acceleration on each kind of computer</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Computer</th>
+                      <th scope="col">Engine</th>
+                      <th scope="col">Acceleration</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <th scope="row">Mac, Apple Silicon</th>
+                      <td data-label="Engine">llama.cpp, inside the installer</td>
+                      <td data-label="Acceleration">Metal</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Mac, Apple Silicon, optional</th>
+                      <td data-label="Engine">Apple MLX (optional, when MLX and uv are available)</td>
+                      <td data-label="Acceleration">MLX for compatible text-only models; models without an MLX build and messages with photos run on llama.cpp.</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Mac, Intel</th>
+                      <td data-label="Engine">llama.cpp, downloaded on first run</td>
+                      <td data-label="Acceleration">None. Models run on the CPU.</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Windows x64</th>
+                      <td data-label="Engine">llama.cpp, downloaded on first run</td>
+                      <td data-label="Acceleration">CUDA 12.4 for NVIDIA, else Vulkan, else CPU</td>
+                    </tr>
+                    <tr>
+                      <th scope="row">Linux x64</th>
+                      <td data-label="Engine">llama.cpp, downloaded on first run</td>
+                      <td data-label="Acceleration">CUDA 12.8, ROCm, or Vulkan, else CPU</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </details>
+              <details class="more">
+                <summary><span>Tools, steps, and approvals</span></summary>
+                <ul class="facts">
+                <li>Up to eight tools, from web search and saved workflows to making a picture, in a plain chat. A page or app chat adds a live preview beside the chat, a page checker, and a plan. A project links a folder and adds seven tools, from searching files to running commands.</li>
+                <li>Each turn can take up to 10 steps in a chat, 16 for a page or app, and 30 in a project. Run out of steps and the turn pauses. Keep going picks it back up.</li>
+                <li>The preview is sealed off: it can't reach the network, so no CDN scripts, web fonts, or remote images. A page that hits the output limit keeps going, then gets an HTML check and one repair pass. Runtime errors show in a strip under the page, and storage works in memory.</li>
+                <li>In a folder that uses Git, the Changes tab lists every diff. Each turn's file changes are saved to disk, so Undo survives restarts.</li>
+                <li>Press <code>Enter</code> while it replies to change course. <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up.</li>
+                <li>A command can run for up to 10 minutes. You see how it ended: Finished, Failed, Timed out, or Stopped. A running turn stays with the local server when you switch views or reload.</li>
+                <li>Without a linked folder, a desktop chat can list folders, find Git repositories, and read <span class="nowrap">non-sensitive</span> text files. It blocks paths like <code>.ssh</code>, <code>.aws</code>, and <code>.env</code>, and asks first once outside content is in the chat.</li>
+                <li>Approval cards never time out. On Mac and Linux, nine <span class="nowrap">read-only</span> commands such as <code>ls</code>, <code>cat</code>, and <code>grep</code> run without asking while they stay inside the linked folder. On Windows, every command asks until you choose Always allow in this folder. In an unlinked chat, commands always ask.</li>
+                <li>Always allow in this folder remembers one exact command, for that folder only. Some commands never run, even if you approve them: <code>sudo</code>, <code>rm -rf /</code>, <code>mkfs</code>, and others like them.</li>
+                </ul>
+              </details>
+              <details class="more">
+                <summary><span>Photos, dictation, pictures, and files</span></summary>
+                <dl class="grid-list grid-list--three">
+                  <div>
+                    <dt>Photos and files</dt>
+                    <dd>17 of the 34 models in v2.7.5 read photos and screenshots. Attach up to five files per message. Images can be 2 MB each and 8 MB together after resizing. PDF, Word, and Excel files can be 10 MB each, and Cloudless pulls out their text. Plain text and code files can be 250 KB.</dd>
+                  </div>
+                  <div>
+                    <dt>Dictation</dt>
+                    <dd>With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone appears in the message box and a local Whisper model types what you say, on your computer.</dd>
+                  </div>
+                  <div>
+                    <dt>Pictures</dt>
+                    <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
+                  </div>
+                </dl>
+              </details>
+              <details class="more">
+                <summary><span>Memory</span></summary>
+                <ul class="facts">
+                <li>Read and edit both lists in <span class="nowrap">Settings &gt; Memory</span>, or turn off Remember between chats.</li>
+                <li>Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web content in it, Cloudless asks before saving anything.</li>
+                <li>Turn on Learn from finished tasks when idle and the loaded model reviews finished <span class="nowrap">multi-step</span> tasks on your computer. It stops the moment you start a message, and its notes are marked Learned.</li>
+                </ul>
+              </details>
+              <details class="more">
+                <summary><span>Network, storage, and privacy</span></summary>
+                <ul class="facts">
+                <li>Models download from pinned public repositories, and new GGUF and image weights are checked against their <span class="nowrap">SHA-256</span> digest before loading. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind. Delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</li>
+                <li>Web search starts on. When a question needs current facts, Cloudless sends the query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in Settings &gt; This computer &gt; Advanced to stop web searches and page loads during chat.</li>
+                <li><strong>Model and engine downloads.</strong> Downloads open-weight models, inference engines, and optional dictation or MLX runtimes from public repositories during setup or when you add a model.</li>
+                <li><strong>Optional web search.</strong> When web search is on and a question needs current information, sends search queries to DuckDuckGo and loads pages directly from the sites it reads. Turn it off anytime in Settings &gt; This computer &gt; Advanced.</li>
+                <li><strong>Optional catalog and update checks.</strong> Checks for updated model catalog entries and new Cloudless releases when online. Updates are never downloaded or installed without your click.</li>
+                </ul>
+              </details>
+              <details class="more">
+                <summary><span>Local API for other apps</span></summary>
+                <p class="more-intro">Off by default. Turn it on in Settings &gt; This computer &gt; Advanced and copy the loopback address shown there (the desktop app prefers <code>http://127.0.0.1:24317/v1</code> and picks another free port if busy). Other apps on this computer can use your installed models through <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code>. Text only, with no API key.</p>
+              </details>
             <details class="more verify">
               <summary><span>Signing, first launch, and <span class="nowrap">SHA-256</span> checks</span></summary>
               <div class="verify-body">
@@ -972,28 +1010,6 @@
                 </div>
               </div>
             </details>
-            <div class="faq-group" id="faq">
-              <h3 class="faq-heading">Common questions</h3>
-              <details class="more">
-                <summary><span>Does Cloudless need an account, API key, or internet connection?</span></summary>
-                <p class="faq-answer">No account, API key, or subscription is required, and there is no telemetry. Desktop setup uses the internet once to download an engine (on Intel Macs, Windows, and Linux) and your first local model. Once your models are downloaded, turn off Wi-Fi and keep working offline. Optional web search uses DuckDuckGo and can be turned off in Settings &gt; This computer &gt; Advanced.</p>
-              </details>
-              <details class="more">
-                <summary><span>How much memory and disk space do I need?</span></summary>
-                <p class="faq-answer">Cloudless runs on computers with 4 GB RAM or more, and Android requires 4 GB RAM or more. On first launch it checks your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.5 catalog, and sets up up to three models: Fast, Balanced, and Smart. Recommended desktop sets use about 6 GiB on 8 GB Macs up to about 32 GiB on 48 GB Macs, with more free space needed under Automatic storage limits.</p>
-              </details>
-              <details class="more">
-                <summary><span>Are installers signed, and how do I verify a download?</span></summary>
-                <p class="faq-answer">macOS installers are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, and Android APKs are release-signed. Windows installers are not <span class="nowrap">code-signed</span> yet, so SmartScreen may show a warning; choose More info, then Run anyway. Every release publishes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for verifying installer hashes, and every downloaded GGUF model is pinned to a <span class="nowrap">40-character</span> Hugging Face commit and verified against its <span class="nowrap">SHA-256</span> hash before loading.</p>
-              </details>
-              <details class="more">
-                <summary><span>Where are chats and models stored, and does Cloudless sync across devices?</span></summary>
-                <p class="faq-answer">On Mac, Windows, and Linux, Cloudless stores chats, memory, models, and pictures locally in <code>.cloudless</code> in your home folder and does not sync across devices. Export desktop chats as Markdown or quit the app and copy <code>.cloudless</code> to back up your data, and delete <code>.cloudless</code> after uninstalling to remove everything. On Android, cloud backup is off and uninstalling removes all chats and models.</p>
-              </details>
-              <details class="more">
-                <summary><span>Can other apps use Cloudless's local models?</span></summary>
-                <p class="faq-answer">Yes. Turn on the optional OpenAI-compatible Local API in Settings &gt; This computer &gt; Advanced (it is off by default). It listens on loopback only, preferring <code>http://127.0.0.1:24317/v1</code> (or another free port if busy), and serves <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code> for text with no API key.</p>
-              </details>
             </div>
             <p class="sr-only" id="copy-status" aria-live="polite"></p>
           </div>
@@ -1052,6 +1068,7 @@
               <li><a href="#models">Models</a></li>
               <li><a href="#privacy">Privacy</a></li>
               <li><a href="#releases">Downloads</a></li>
+              <li><a href="#details">Under the hood</a></li>
             </ul>
             <ul>
               <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
