@@ -207,8 +207,8 @@ class CloudlessAndroidTest {
 
     @Test
     fun statusCaptionUsesSingularAndPluralSentences() {
-        assertEquals("1 local model ready. Everything stays on this device.", CloudlessUiState(installedModelIds = setOf("qwen3.5-2b")).statusCaption)
-        assertEquals("2 local models ready. Everything stays on this device.", CloudlessUiState(installedModelIds = setOf("qwen3.5-2b", "qwen3.5-4b")).statusCaption)
+        assertEquals("1 local model ready. Your chats stay on this device.", CloudlessUiState(installedModelIds = setOf("qwen3.5-2b")).statusCaption)
+        assertEquals("2 local models ready. Your chats stay on this device.", CloudlessUiState(installedModelIds = setOf("qwen3.5-2b", "qwen3.5-4b")).statusCaption)
     }
 
     @Test
