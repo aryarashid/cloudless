@@ -26,17 +26,5 @@
   },
   "engines": {
     "node": ">=22.16.0"
-  },
-  "pnpm": {
-    "overrides": {
-      "tar": "^8.0.2",
-      "minimatch@>=7.0.0 <11.0.8": "^11.0.8",
-      "glob@<=14.0.5": "^14.0.6",
-      "@electron/asar": "^4.3.4",
-      "@electron/universal": "^3.0.6"
-    },
-    "patchedDependencies": {
-      "node-gyp@12.4.0": "patches/node-gyp@12.4.0.patch"
-    }
   }
 }
