@@ -28,7 +28,7 @@
 
   const INK = "#111214";
   const CHALK = "#F2F2F4";
-  const PAPER = { daylight: [255, 255, 255], twilight: [20, 20, 22] };
+  const PAPER = { daylight: [247, 246, 242], twilight: [20, 20, 22] };
 
   // Where the sun rests, in sun radii above the horizon.
   const DAWN = 0.55;   // Daylight at the top of the page: low behind the last line of the headline.
