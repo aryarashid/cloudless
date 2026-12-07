@@ -21,6 +21,9 @@ fi
 export CLOUDLESS_ANDROID_STORE_FILE CLOUDLESS_ANDROID_STORE_PASSWORD
 export CLOUDLESS_ANDROID_KEY_ALIAS="${CLOUDLESS_ANDROID_KEY_ALIAS:-upload}"
 export CLOUDLESS_ANDROID_VERSION_NAME="${1:-${CLOUDLESS_ANDROID_VERSION_NAME:-1.2.0}}"
+# Google Play needs a versionCode above every code it has seen. Tagged CI builds use
+# run number + 100 (see build-android in .github/workflows/release.yml). If you upload
+# this local build to Play, raise ANDROID_PLAY_HIGHEST_VERSION_CODE there to match.
 export CLOUDLESS_ANDROID_VERSION_CODE="${2:-${CLOUDLESS_ANDROID_VERSION_CODE:-1}}"
 
 ./gradlew --quiet --no-daemon testDebugUnitTest assembleRelease bundleRelease
