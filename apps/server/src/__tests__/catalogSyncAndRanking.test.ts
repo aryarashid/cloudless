@@ -107,6 +107,52 @@ async function makeTempDir(prefix: string): Promise<string> {
   return dir;
 }
 
+async function installedOverlayFixture(options: { vision: boolean; renamed?: boolean }) {
+  const dataDir = await makeTempDir("cloudless-overlay-artifact-");
+  const paths = {
+    dataDir,
+    modelsDir: path.join(dataDir, "models"),
+    imageModelsDir: path.join(dataDir, "image-models"),
+    imagesDir: path.join(dataDir, "images"),
+    logsDir: path.join(dataDir, "logs"),
+    runtimeDir: path.join(dataDir, "runtime"),
+    sdRuntimeDir: path.join(dataDir, "sd-runtime"),
+    dbPath: path.join(dataDir, "cloudless.db"),
+  } satisfies CloudlessPaths;
+  const hw = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+  const base = makeFakeModel("artifact-identity", { sizeBytes: 1024 });
+  const projector = (revision: string, name: string): NonNullable<ModelDefinition["mmproj"]> => ({
+    hfFile: name,
+    downloadUrl: `https://huggingface.co/${base.hfRepo}/resolve/${revision}/${name}`,
+    sizeBytes: 512,
+    sha256: "b".repeat(64),
+  });
+  const installed = {
+    ...base,
+    mmproj: options.vision ? projector(base.hfRevision!, "mmproj-original.gguf") : undefined,
+  };
+  const revision = "2".repeat(40);
+  const hfFile = options.renamed ? "new-weights.gguf" : base.hfFile;
+  const overlay = {
+    ...base,
+    hfRevision: revision,
+    hfFile,
+    downloadUrl: `https://huggingface.co/${base.hfRepo}/resolve/${revision}/${hfFile}`,
+    sha256: "c".repeat(64),
+    mmproj: projector(revision, "mmproj-updated.gguf"),
+    tagline: "Updated catalog metadata",
+  };
+  const installedPath = path.join(paths.modelsDir, installed.hfFile);
+  const artifactsPath = path.join(dataDir, "installed-artifacts.json");
+  await mkdir(paths.modelsDir);
+  await writeFile(installedPath, Buffer.concat([Buffer.from("GGUF"), Buffer.alloc(installed.sizeBytes - 4)]));
+  applyCatalogOverlay([installed]);
+  const manager = new ModelManager(paths, hw);
+  await manager.initialize();
+  expect(manager.getModel(installed.id)?.status).toBe("installed");
+  return { paths, hw, installed, overlay, installedPath, artifactsPath, manager };
+}
+
 describe("Qwen 4 and expanded catalog", () => {
   it("pins llama.cpp at or above b12969 for Qwen 4 support", () => {
     expect(PINNED_LLAMA_BUILD).toBeGreaterThanOrEqual(12969);
@@ -612,6 +658,58 @@ describe("dynamic catalog validation and sync", () => {
     // Deleting the model removes the real on-disk file.
     await manager.deleteModel(base.id);
     await expect(stat(installedFile)).rejects.toThrow();
+  });
+
+  it("keeps the original lazy projector pairing, including no projector, on catalog refresh", async () => {
+    for (const vision of [true, false]) {
+      const { installed, overlay, manager } = await installedOverlayFixture({ vision });
+      expect(manager.getModel(installed.id)?.visionReady).toBe(false);
+
+      applyCatalogOverlay([overlay]);
+      await manager.syncCatalog();
+
+      const refreshed = manager.getModel(installed.id)?.definition;
+      expect(refreshed).toMatchObject({ tagline: overlay.tagline, sha256: installed.sha256 });
+      expect(refreshed?.mmproj).toEqual(installed.mmproj);
+    }
+  });
+
+  it("restores persisted identity when refreshed weights have the same name and size", async () => {
+    const { paths, hw, installed, overlay, installedPath, artifactsPath } = await installedOverlayFixture({ vision: true });
+    const persisted = await readFile(artifactsPath, "utf8");
+
+    applyCatalogOverlay([overlay]);
+    const manager = new ModelManager(paths, hw);
+    await manager.initialize();
+
+    expect(manager.getModel(installed.id)).toMatchObject({
+      status: "installed",
+      localPath: installedPath,
+      definition: {
+        tagline: overlay.tagline,
+        hfRevision: installed.hfRevision,
+        sha256: installed.sha256,
+        mmproj: installed.mmproj,
+      },
+    });
+    expect(await readFile(artifactsPath, "utf8")).toBe(persisted);
+  });
+
+  it("restores text-only weights without adopting the overlay projector", async () => {
+    const { paths, hw, installed, overlay, installedPath, artifactsPath } = await installedOverlayFixture({
+      vision: false,
+      renamed: true,
+    });
+    const persisted = await readFile(artifactsPath, "utf8");
+
+    applyCatalogOverlay([overlay]);
+    const manager = new ModelManager(paths, hw);
+    await manager.initialize();
+
+    const restored = manager.getModel(installed.id);
+    expect(restored).toMatchObject({ status: "installed", localPath: installedPath, visionReady: false });
+    expect(restored?.definition.mmproj).toBeUndefined();
+    expect(await readFile(artifactsPath, "utf8")).toBe(persisted);
   });
 
   it("reports updatedIds when a later manifest omits a previously overridden bundled model", () => {

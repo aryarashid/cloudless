@@ -157,6 +157,8 @@ export class StorageManager extends EventEmitter implements IStorageManager {
   private savePromise: Promise<void> = Promise.resolve();
   private hygieneChain: Promise<unknown> = Promise.resolve();
   private admissionChain: Promise<unknown> = Promise.resolve();
+  /** Stop disk-only retries evicting more after enough removal on paper, until the disk reports more space. */
+  private diskEvictionStalledAt: number | null = null;
   private initialized = false;
   private readonly reservedDownloads = new Map<string, number>();
   private readonly reservationReconcilers = new Map<string, () => Promise<number> | number>();
@@ -732,13 +734,23 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     if (chatPartsRemoved) await this.modelManager.initialize().catch(() => undefined);
     if (imagePartsRemoved) await this.imageRuntime?.initialize().catch(() => undefined);
 
-    // 6. Over budget: evict the least recently used models.
+    // 6. Over budget or short on disk for a download: evict the least recently used models.
     const evictedModelIds: string[] = [];
-    if (aggressive && options.autoCleanupEnabled && options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB) {
+    const budgetEnforced = options.budgetGB !== UNLIMITED_STORAGE_BUDGET_GB;
+    const budgetOnly = options.budgetOnly;
+    let reserveBytes = Math.max(0, options.reserveBytes ?? 0);
+    if (aggressive && options.autoCleanupEnabled && (budgetEnforced || (!budgetOnly && reserveBytes > 0))) {
       const before = await this.getSummary(options);
-      let reserveBytes = Math.max(0, options.reserveBytes ?? 0);
-      let overBy = before.totalUsedBytes + reserveBytes - before.budgetBytes;
-      if (overBy > 0) {
+      const budgetOverBy = (summary: StorageSummary) =>
+        budgetEnforced ? summary.totalUsedBytes + reserveBytes - summary.budgetBytes : 0;
+      // A download must also leave room for the system. Unknown free space cannot drive eviction.
+      const diskShortBy = (freeBytes: number) =>
+        !budgetOnly && reserveBytes > 0 && freeBytes > 0 ? reserveBytes + SYSTEM_HEADROOM_BYTES - freeBytes : 0;
+      let overBy = budgetOverBy(before);
+      if (this.diskEvictionStalledAt !== null && before.freeDiskBytes > this.diskEvictionStalledAt) {
+        this.diskEvictionStalledAt = null;
+      }
+      if (overBy > 0 || (diskShortBy(before.freeDiskBytes) > 0 && this.diskEvictionStalledAt === null)) {
         const busy = new Set([
           ...(this.imageRuntime?.getBusyModelIds?.() ?? []),
           ...(this.modelManager.getBusyModelIds?.() ?? []),
@@ -746,17 +758,12 @@ export class StorageManager extends EventEmitter implements IStorageManager {
         ]);
         const protectedIds = new Set([...(options.protectedModelIds ?? []), ...busy]);
         const candidates = await this.evictionCandidates(protectedIds);
-        const budgetOnly = options.budgetOnly;
         if (reserveBytes > 0 && !(await this.evictionMakesRoom(candidates, before, reserveBytes, options.budgetGB, budgetOnly))) {
           // The download cannot fit even with every candidate gone, so no model is removed for it.
           // Usage that is over the limit on its own is still brought back under it.
           reserveBytes = 0;
-          overBy = before.totalUsedBytes - before.budgetBytes;
+          overBy = budgetOverBy(before);
         }
-        // A download also needs the disk to hold it with the system's free space kept. Meeting the
-        // limit alone is not enough: stopping there would lose a model and still refuse the download.
-        const diskShortBy = (freeBytes: number) =>
-          !budgetOnly && reserveBytes > 0 && freeBytes > 0 ? reserveBytes + SYSTEM_HEADROOM_BYTES - freeBytes : 0;
         let diskShort = diskShortBy(before.freeDiskBytes);
         // Free space as it should stand: what was free plus what the removed models held. The measured
         // figure can stay put after a delete (a local snapshot still holds the blocks). Following it alone
@@ -794,8 +801,12 @@ export class StorageManager extends EventEmitter implements IStorageManager {
             // Unknown free space (0) stays unknown, so it never drives a removal.
             if (freeOnPaper > 0) freeOnPaper += actualDelta;
             before.totalUsedBytes = afterDelete.totalUsedBytes;
-            overBy = afterDelete.totalUsedBytes + reserveBytes - afterDelete.budgetBytes;
-            diskShort = Math.min(diskShortBy(afterDelete.freeDiskBytes), diskShortBy(freeOnPaper));
+            overBy = budgetOverBy(afterDelete);
+            const measuredDiskShort = diskShortBy(afterDelete.freeDiskBytes);
+            diskShort = Math.min(measuredDiskShort, diskShortBy(freeOnPaper));
+            if (overBy <= 0 && diskShort <= 0 && measuredDiskShort > 0) {
+              this.diskEvictionStalledAt = afterDelete.freeDiskBytes;
+            }
           } catch {
             // keep going with the next candidate
           }
@@ -842,7 +853,7 @@ export class StorageManager extends EventEmitter implements IStorageManager {
     const limitAfter =
       budgetGB && budgetGB > 0 ? before.budgetBytes : Math.round(smartBudgetGB(freeAfter / GB, usedAfter / GB) * GB);
     const diskFits = budgetOnly || before.freeDiskBytes <= 0 || freeAfter >= reserveBytes + SYSTEM_HEADROOM_BYTES;
-    return diskFits && usedAfter + reserveBytes <= limitAfter;
+    return diskFits && (budgetGB === UNLIMITED_STORAGE_BUDGET_GB || usedAfter + reserveBytes <= limitAfter);
   }
 
   /** Installed models that may be evicted, least recently used first. */

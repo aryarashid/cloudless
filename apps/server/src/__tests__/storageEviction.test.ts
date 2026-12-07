@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, open, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { HardwareProfile, ModelState } from "@cloudless/shared";
+import { UNLIMITED_STORAGE_BUDGET_GB, type HardwareProfile, type ModelState } from "@cloudless/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CloudlessPaths, IModelManager } from "../engineTypes.js";
 import { smartBudgetGB, StorageManager } from "../storage/storageManager.js";
@@ -140,6 +140,19 @@ describe("making room for a download", () => {
     expect(models.deleted).toEqual([]);
   });
 
+  it("evicts only enough idle models for disk room with a roomy or Unlimited limit", async () => {
+    for (const budgetGB of [14, UNLIMITED_STORAGE_BUDGET_GB]) {
+      const { manager, models } = await fixture({ protected: 2, older: 1, newer: 2, active: 5 }, "active", 6);
+      const result = await manager.ensureSpaceForDownload(3 * GB, {
+        budgetGB,
+        autoCleanupEnabled: true,
+        protectedModelIds: new Set(["protected"]),
+      });
+      expect(result, `storage limit ${budgetGB}`).toEqual({ ok: true, freedBytes: GB });
+      expect(models.deleted, `storage limit ${budgetGB}`).toEqual(["older"]);
+    }
+  });
+
   it("removes nothing under the limit for a download that may not make room, as setup's background downloads may not", async () => {
     const { manager, models } = await fixture({ older: 0.75, newer: 1.25, active: 8 }, "active", 6);
     const result = await manager.ensureSpaceForDownload(3 * GB, { budgetGB: 14, autoCleanupEnabled: false });
@@ -149,14 +162,21 @@ describe("making room for a download", () => {
   });
 
   it("removes no more idle models for disk room once a removal did not raise the measured free space", async () => {
-    // 10 GB in use under a 14 GB limit, 6 GB free, 3 GB download, tried three times. The disk never gives the space back.
+    // The first attempt reclaims enough on paper. Retrying cannot reclaim the snapshot's blocks.
     const { manager, models } = await fixture({ idle1: 2, idle2: 2, idle3: 2, active: 4 }, "active", 6);
     disk.heldBySnapshot = true;
     for (let attempt = 0; attempt < 3; attempt++) {
       const result = await manager.ensureSpaceForDownload(3 * GB, { budgetGB: 14, autoCleanupEnabled: true });
       expect(result.ok).toBe(false);
     }
-    expect(models.deleted).toEqual([]);
+    expect(models.deleted).toEqual(["idle1"]);
+
+    // Once the disk reports more space, cleanup can usefully run again.
+    disk.freeBytes += GB / 2;
+    disk.heldBySnapshot = false;
+    const retried = await manager.ensureSpaceForDownload(3 * GB, { budgetGB: 14, autoCleanupEnabled: true });
+    expect(retried.ok).toBe(true);
+    expect(models.deleted).toEqual(["idle1", "idle2"]);
   });
 
   it("does not remove models for disk room when nothing is being downloaded", async () => {

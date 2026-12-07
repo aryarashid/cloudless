@@ -556,6 +556,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         ? this.installedArtifacts[definition.id]
         : undefined;
       const bundled = getBundledModelDefinition(definition.id);
+      let restoredIdentity = false;
 
       // If a remote catalog refresh renamed or resized an installed model's artifact (either a
       // previously downloaded overlay version or a bundled version), preserve the valid file on
@@ -564,15 +565,16 @@ export class ModelManager extends EventEmitter implements IModelManager {
         const activeMatchesDisk =
           finalBytes >= definition.sizeBytes * INSTALLED_MIN_RATIO &&
           (await verifyGgufHeader(finalPath));
-        const persistedMatchesCloser =
+        // When the filename and size tie, the record describes the installed file.
+        const persistedMatchesDisk =
           activeMatchesDisk &&
           persisted &&
           persisted.hfFile === definition.hfFile &&
-          (persisted.sizeBytes !== definition.sizeBytes || (persisted.sha256 ?? "") !== (definition.sha256 ?? "")) &&
           finalBytes >= persisted.sizeBytes * INSTALLED_MIN_RATIO &&
-          Math.abs(finalBytes - persisted.sizeBytes) < Math.abs(finalBytes - definition.sizeBytes);
+          (persisted.sizeBytes === definition.sizeBytes ||
+            Math.abs(finalBytes - persisted.sizeBytes) < Math.abs(finalBytes - definition.sizeBytes));
 
-        if (persistedMatchesCloser) {
+        if (persistedMatchesDisk) {
           definition = {
             ...definition,
             hfRepo: persisted.hfRepo,
@@ -581,9 +583,10 @@ export class ModelManager extends EventEmitter implements IModelManager {
             downloadUrl: persisted.downloadUrl,
             sha256: persisted.sha256,
             sizeBytes: persisted.sizeBytes,
-            ...(persisted.mmproj ? { mmproj: { ...persisted.mmproj } } : {}),
+            mmproj: persisted.mmproj ? { ...persisted.mmproj } : undefined,
           };
           state.definition = definition;
+          restoredIdentity = true;
         } else if (!activeMatchesDisk) {
           const candidates: InstalledArtifactIdentity[] = [];
           if (persisted) candidates.push(persisted);
@@ -617,9 +620,10 @@ export class ModelManager extends EventEmitter implements IModelManager {
                 downloadUrl: candidate.downloadUrl,
                 sha256: candidate.sha256,
                 sizeBytes: candidate.sizeBytes,
-                ...(candidate.mmproj ? { mmproj: { ...candidate.mmproj } } : {}),
+                mmproj: candidate.mmproj ? { ...candidate.mmproj } : undefined,
               };
               state.definition = definition;
+              restoredIdentity = true;
               finalPath = candidatePath;
               partPath = this.partPath(definition);
               finalBytes = candidateBytes;
@@ -647,8 +651,9 @@ export class ModelManager extends EventEmitter implements IModelManager {
           visionReady = true;
         } else {
           const fallbackProjectors: NonNullable<ModelDefinition["mmproj"]>[] = [];
-          if (persisted?.mmproj) fallbackProjectors.push(persisted.mmproj);
-          if (bundled?.mmproj) fallbackProjectors.push(bundled.mmproj);
+          // Restored weights already have their exact pairing, even if they have no projector.
+          if (!restoredIdentity && persisted?.mmproj) fallbackProjectors.push(persisted.mmproj);
+          if (!restoredIdentity && bundled?.mmproj) fallbackProjectors.push(bundled.mmproj);
           for (const fallback of fallbackProjectors) {
             const fallbackName = getMmprojLocalFileName({ id: definition.id, mmproj: fallback });
             if (!fallbackName || !present.has(fallbackName)) continue;
@@ -827,9 +832,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
             downloadUrl: existing.definition.downloadUrl,
             sha256: existing.definition.sha256,
             sizeBytes: existing.definition.sizeBytes,
-            ...((existing.visionReady || this.mmprojDownloads.has(definition.id)) && existing.definition.mmproj
-              ? { mmproj: existing.definition.mmproj }
-              : {}),
+            mmproj: existing.definition.mmproj,
           };
         } else {
           existing.definition = definition;

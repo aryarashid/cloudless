@@ -277,9 +277,22 @@ export async function listWorkspaceFilePaths(
     // Git can list nothing for a folder its parent repo ignores; the walk still sees the files.
     const scan = fromGit && fromGit.files.length ? fromGit : walkFiles(root, base);
     const source = scan === fromGit ? "git" : "walk";
+    if (source === "git") requireStableRoot(root);
+    // Check each parent once, without following symlinks even when they point inside the root.
+    const plainDirs = new Map([[root, true]]);
+    function isPlainDirectory(dir: string): boolean {
+      const cached = plainDirs.get(dir);
+      if (cached !== undefined) return cached;
+      const plain = isPlainDirectory(dirname(dir)) &&
+        lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() === true;
+      plainDirs.set(dir, plain);
+      return plain;
+    }
     // Git lists tracked files that were deleted and files behind links; only plain files are kept.
     const files = (source === "git" ? scan.files.filter((file) => {
-      const info = lstatSync(join(root, ...file.split("/")), { throwIfNoEntry: false });
+      const fullPath = join(root, ...file.split("/"));
+      if (!isPlainDirectory(dirname(fullPath))) return false;
+      const info = lstatSync(fullPath, { throwIfNoEntry: false });
       return Boolean(info?.isFile() && info.nlink === 1);
     }) : scan.files).sort();
     const basePrefix = base === root ? "" : `${relative(root, base).split(sep).join("/")}/`;
