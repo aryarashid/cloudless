@@ -4322,6 +4322,8 @@ export function createApiServer({
     if (route === "/api/health" && method === "GET") {
       return json(res, {
         ok: true, version, readyForChat: setup.getStatus().readyForChat, activeModelId: runtime.getActiveModelId(),
+        // The desktop app tells the person once when this launch had to set damaged saved data aside.
+        ...(db.recovery ? { databaseRecovered: { backupFile: basename(db.recovery.backupPath) } } : {}),
       });
     }
     if (route === "/api/system" && method === "GET") {

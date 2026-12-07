@@ -10,6 +10,7 @@ import { EventEmitter } from "node:events";
 import { constants as fsConstants, createReadStream, createWriteStream, type WriteStream } from "node:fs";
 import { access, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
+import { describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
 import { effectiveContextLength, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
 import { normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
 import path from "node:path";
@@ -1831,6 +1832,12 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       if (error instanceof Error && error.name === "AbortError") {
         aborted = true;
         return finish();
+      }
+      if (isLostEngineConnection(error)) {
+        const lost = await describeLostEngine(server.child);
+        // A worker that dropped the connection but still runs is not trusted with the next turn.
+        if (this.server === server) await this.stop();
+        throw lost;
       }
       throw error;
     } finally {

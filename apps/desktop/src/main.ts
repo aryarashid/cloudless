@@ -9,10 +9,12 @@ import { app, autoUpdater as nativeUpdater, BrowserWindow, dialog, ipcMain, Menu
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions, Rectangle } from "electron";
 import { autoUpdater } from "electron-updater";
 import type { DesktopMenuAction, ThemePreference, UpdateState } from "@cloudless/shared";
+import { databaseRecoveryNotice } from "./databaseNotice";
 import { createExternalLinks, isAppAddress } from "./externalLinks";
 import { folderDialogOptions } from "./folderDialog";
 import { createKeepAwake } from "./keepAwake";
 import { startPreviewBridge } from "./previewBridge";
+import { createRendererCrashPolicy, rendererCrashDialog, type RenderProcessGoneDetails } from "./rendererRecovery";
 import { createOutputTail, describeServerExit } from "./serverFailure";
 import { serverPortEnv } from "./serverPort";
 import { resolveShellPath } from "./shellPath";
@@ -34,6 +36,8 @@ const externalLinks = createExternalLinks({
 });
 
 let previewBridge: ReturnType<typeof startPreviewBridge> | undefined;
+const rendererCrashes = createRendererCrashPolicy();
+let rendererCrashDialogOpen = false;
 let closePreviewWindow: (() => void) | undefined;
 
 const isMac = process.platform === "darwin";
@@ -682,6 +686,10 @@ async function createWindow(): Promise<BrowserWindow> {
   // The same goes for asking before a link opens: a new page says so again once it shows such a chat.
   target.webContents.on("did-navigate", () => externalLinks.setConfirmWindowLinks(false));
   target.webContents.on("render-process-gone", () => externalLinks.setConfirmWindowLinks(false));
+  // A crashed page leaves the window blank, so it is loaded again, a few times on its own and then on request.
+  target.webContents.on("render-process-gone", (_event: unknown, details?: RenderProcessGoneDetails) => {
+    recoverRenderer(target, details);
+  });
   target.on("close", () => saveBounds(target));
   target.on("closed", () => {
     keepAwake.release();
@@ -690,6 +698,55 @@ async function createWindow(): Promise<BrowserWindow> {
   });
   await target.loadURL(rendererUrl);
   return target;
+}
+
+function reloadRenderer(target: BrowserWindow): void {
+  if (shutdown || target.isDestroyed() || window !== target || !rendererUrl) return;
+  void target.loadURL(rendererUrl).catch((error: unknown) => {
+    console.error("Cloudless could not reload the window:", error instanceof Error ? error.message : error);
+  });
+}
+
+function recoverRenderer(target: BrowserWindow, details?: RenderProcessGoneDetails): void {
+  if (shutdown || target.isDestroyed() || window !== target) return;
+  const action = rendererCrashes.onGone(details);
+  if (action === "ignore") return;
+  console.error(`Cloudless: the window's page stopped (${details?.reason ?? "unknown reason"}).`);
+  if (action === "reload") {
+    // Electron is still tearing the old page down while this event runs.
+    setTimeout(() => reloadRenderer(target), 250);
+    return;
+  }
+  if (rendererCrashDialogOpen) return;
+  rendererCrashDialogOpen = true;
+  void dialog.showMessageBox(target, rendererCrashDialog(details))
+    .then(({ response }) => response === 1 ? "quit" : "reload", () => "reload" as const)
+    .then((choice) => {
+      rendererCrashDialogOpen = false;
+      if (choice === "quit") {
+        app.quit();
+        return;
+      }
+      rendererCrashes.reset();
+      reloadRenderer(target);
+    });
+}
+
+/** Tells the person once when the server had to set damaged saved data aside at startup. */
+async function noticeDatabaseRecovery(): Promise<void> {
+  try {
+    const health = await (await fetchLocal("/api/health")).json() as unknown;
+    if (!(health as { databaseRecovered?: unknown } | null)?.databaseRecovered) return;
+    const notice = databaseRecoveryNotice(health, (await systemPaths()).dataDir);
+    if (!notice || shutdown) return;
+    const parent = window && !window.isDestroyed() ? window : undefined;
+    const { response } = parent
+      ? await dialog.showMessageBox(parent, notice.options)
+      : await dialog.showMessageBox(notice.options);
+    if (response === 1) shell.showItemInFolder(notice.backupPath);
+  } catch {
+    // The notice is a courtesy; the app works without it.
+  }
 }
 
 async function showWindow(): Promise<BrowserWindow> {
@@ -732,6 +789,7 @@ async function launch(): Promise<void> {
   nativeTheme.on("updated", syncBackground);
   setMenu();
   await showWindow();
+  void noticeDatabaseRecovery();
   if (app.isPackaged) {
     setTimeout(() => {
       if (!shutdown && updateState.status === "idle") void checkForUpdates(true);
