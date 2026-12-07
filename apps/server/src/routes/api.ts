@@ -1884,13 +1884,7 @@ export function createApiServer({
       let turnPromptText = "";
       let turnWorkspaceName: string | null = null;
       let turnWasTainted = false;
-      let turnReleased = false;
-      const releaseTask = () => {
-        if (turnReleased) return;
-        turnReleased = true;
-        taskRunner.release(task, finalRunStatus);
-        broadcastRunState(id);
-      };
+      let updateTitle: (() => Promise<void>) | undefined;
       try {
         const regenerate = optionalBoolean(body, "regenerate") ?? false;
         const input = optionalString(body, "content") ?? "";
@@ -1951,10 +1945,18 @@ export function createApiServer({
           ? db.findUserMessageByClientId(id, clientMessageId) : undefined;
         if (replay) {
           const replayIndex = history.findIndex((message) => message.id === replay.id);
-          const tail = replayIndex === -1 ? [] : history.slice(replayIndex + 1);
-          const nextUserOffset = tail.findIndex((message) => message.role === "user");
-          const turnReplies = nextUserOffset === -1 ? tail : tail.slice(0, nextUserOffset);
-          const existingReply = turnReplies.findLast((message) => message.role === "assistant");
+          // A steer is stored as another user message, but the run still points to its own reply.
+          const replyId = db.latestRunReplyId(id, replay.id);
+          let existingReply: ChatMessage | undefined;
+          if (replyId !== undefined) {
+            existingReply = history.find((message) => message.id === replyId && message.role === "assistant");
+          } else {
+            // Fall back to message order for older chats without a run record for this question.
+            const tail = replayIndex === -1 ? [] : history.slice(replayIndex + 1);
+            const nextUserOffset = tail.findIndex((message) => message.role === "user");
+            const turnReplies = nextUserOffset === -1 ? tail : tail.slice(0, nextUserOffset);
+            existingReply = turnReplies.findLast((message) => message.role === "assistant");
+          }
           if (existingReply || replayIndex !== history.length - 1) {
             if (res) {
               sseStarted = true;
@@ -1966,7 +1968,7 @@ export function createApiServer({
               resolveReady();
             }
             send({ type: "user_message", message: withoutImageData(replay) });
-            send({ type: "done", message: withoutImageData(existingReply ?? replay) });
+            if (existingReply) send({ type: "done", message: withoutImageData(existingReply) });
             finalRunStatus = "done";
             return;
           }
@@ -3420,7 +3422,6 @@ export function createApiServer({
       if (failure === null && result.aborted && !result.content.trim() && !result.reasoning?.trim() && generatedImages.length === 0 && clarifications.length === 0) {
         const finished = finishRun(abortStatus(), { messageId: null });
         if (finished) send({ type: "run_finished", run: finished });
-        releaseTask();
         return;
       }
       const message = db.addMessage({
@@ -3445,31 +3446,31 @@ export function createApiServer({
         return;
       }
       send({ type: "done", message });
-      releaseTask();
       if (!signal.aborted && !result.aborted && result.content.trim() && firstExchange && conversation.title === "New chat") {
-        // Never overwrite a title the user changed, including while inference was running.
         // The chat is named after its first question, also when that turn's reply was cut off.
         const firstQuestion = savedMessages.find((item) => item.role === "user") ?? userMessage;
         const prompt = firstQuestion.content.trim() || firstQuestion.attachments?.map((file) => file.name).join(", ") || "";
-        let title: string | null = null;
-        try {
-          title = await useRuntime(
-            () => db.hasMessage(id, message.id)
-              ? runtime.generateQuickTitle(modelId, model.localPath, contextLength, prompt, result.content)
-              : Promise.resolve(null),
-            signal,
-          );
-        } catch {
-          // A failed inference title should not leave a completed first chat unnamed.
-        }
-        const cleanTitle = (title?.trim() || prompt.trim().replace(/\s+/g, " ").split(" ").slice(0, 8).join(" "))
-          .slice(0, 80).trim();
-        if (!closing && cleanTitle && db.hasMessage(id, message.id) && db.getConversation(id)?.title === "New chat") {
-          db.updateConversation(id, { title: cleanTitle });
-          if (res && !res.destroyed && !res.writableEnded) {
-            sendSse(res, { type: "title_updated", conversationId: id, title: cleanTitle } satisfies ChatStreamEvent);
+        const isUntitled = () => !closing && db.hasMessage(id, message.id) && db.getConversation(id)?.title === "New chat";
+        updateTitle = async () => {
+          let title: string | null = null;
+          try {
+            title = await useRuntime(
+              () => isUntitled()
+                ? runtime.generateQuickTitle(modelId, model.localPath, contextLength, prompt, result.content)
+                : Promise.resolve(null),
+              signal,
+            );
+          } catch {
+            // A failed inference title should not leave a completed first chat unnamed.
           }
-        }
+          const cleanTitle = (title?.trim() || prompt.trim().replace(/\s+/g, " ").split(" ").slice(0, 8).join(" "))
+            .slice(0, 80).trim();
+          // Never overwrite a title the user changed, including while inference was running.
+          if (cleanTitle && isUntitled()) {
+            db.updateConversation(id, { title: cleanTitle });
+            broadcast({ type: "title_updated", conversationId: id, title: cleanTitle });
+          }
+        };
       }
       } catch (error) {
         const finished = finishRun(signal.aborted ? abortStatus() : "failed", signal.aborted ? {} : { error: errorMessage(error) });
@@ -3519,7 +3520,8 @@ export function createApiServer({
         } finally {
           if (res && onPreSseClose) res.off("close", onPreSseClose);
           controllers.delete(controller);
-          releaseTask();
+          taskRunner.release(task, finalRunStatus);
+          broadcastRunState(id);
           learningQueue.noteTurnFinished();
           sseHandle?.unsubscribe();
           if (res && sseStarted && !res.destroyed && !res.writableEnded) res.end();
@@ -3633,8 +3635,8 @@ export function createApiServer({
                   broadcastRunState(id);
                 }
               } else {
-                // Another turn already claimed this conversation (e.g. during title generation after
-                // releaseTask()): preserve every acknowledged steer in the durable follow-up queue.
+                // If another turn claimed the conversation, preserve the acknowledged steers in
+                // the durable follow-up queue.
                 const activeBeforePersist = taskRunner.get(id);
                 for (const steer of leftoverSteers) {
                   await persistAndEnqueueSteer(steer);
@@ -3707,6 +3709,8 @@ export function createApiServer({
             } catch { /* ignore if chat deleted */ }
           }
         }
+        // This metadata job must not delay releasing the stream or claiming the next queued turn.
+        if (updateTitle) await updateTitle();
       }
     })();
 
@@ -4588,6 +4592,7 @@ export function createApiServer({
             active.emit({ type: "queue_updated", queued: queue });
             return json(res, { ok: true, delivery: result.delivery, steerId: result.steer.id, queue } satisfies SteerResponse & { queue: QueuedFollowUp[] });
           }
+          throw new HttpError(409, "This reply is still stopping. Try again when it finishes.");
         }
         // Conversation became idle before promotion: retain the queued item until the turn accepts it.
         const promotedImageUrls = new Set(

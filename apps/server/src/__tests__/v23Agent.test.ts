@@ -912,9 +912,8 @@ describe("v2.3 run budget and endings", () => {
     });
     expect(db.getConversation(chat.id)?.title).toBe("New chat");
 
-    const events = await streamChat(await send(chat.id, "Continue where you left off."));
-    expect(events.find((event) => event.type === "title_updated")).toMatchObject({ title: "Write a long story about a lighthouse" });
-    expect(db.getConversation(chat.id)?.title).toBe("Write a long story about a lighthouse");
+    await streamChat(await send(chat.id, "Continue where you left off."));
+    await vi.waitFor(() => expect(db.getConversation(chat.id)?.title).toBe("Write a long story about a lighthouse"));
   });
 
   it("R4-S9: keeps the work so far after more picture turns than the activity list holds", async () => {

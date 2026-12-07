@@ -30,6 +30,7 @@ import { mergeAttachments, mergeProblems } from "./attachments";
 import { readWorkflowStep } from "./foundWorkflows";
 import { rememberPreview } from "./preview";
 import { countSteps, isWorkflowLine, stepTotal, undoTokensNewestFirst, usedFoundWorkflow } from "./runActivity";
+import { showError } from "./toast";
 import { errorMessage } from "./utils";
 
 /** What the assistant is doing right now, in the order it usually happens. */
@@ -2137,9 +2138,13 @@ export async function attachToLiveStream(
       }
       case "run_started":
         if (typeof event.runId === "string" && event.runId) {
-          // The stopped run ended before this attach and a newer one is live. That one was not stopped.
-          const newerRun = live?.stopping === true && Boolean(live.runId) && event.runId !== live.runId;
-          patchStream(conversationId, { runId: event.runId, ...(newerRun ? { stopping: false } : {}) });
+          // The snapshot can already be out of date when replay starts. Its cards belong to its run.
+          const previousRunId = getSession(conversationId).stream?.runId;
+          const changedRun = previousRunId && event.runId !== previousRunId;
+          patchStream(conversationId, {
+            runId: event.runId,
+            ...(changedRun ? { stopping: false, pendingApprovals: [], pendingClarify: null, pendingSteers: [] } : {}),
+          });
         }
         break;
       case "run_finished": {
@@ -2501,7 +2506,8 @@ export async function promoteServerFollowUp(
       scheduleAutoAttach(conversationId, { hooks, streamGenBefore, controllerBefore });
     }
     return true;
-  } catch {
+  } catch (error) {
+    showError(errorMessage(error, "Could not send that queued message now."));
     return false;
   }
 }

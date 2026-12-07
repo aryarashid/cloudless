@@ -20,6 +20,7 @@ import {
   useChatSession,
   useStreamingConversationIds,
 } from "../chatStore";
+import * as toast from "../toast";
 import { buildFrameDocument, FALLBACK_THEMES } from "../visualFrame";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -557,6 +558,17 @@ describe("chatStore detached reattach, steer fallback, and visualFrame storage s
     const session = readSession(chatId);
     expect(session.stream).toBeNull();
     expect(session.messages.some((m) => m.id === "m_auto_started")).toBe(true);
+  });
+
+  it("shows the server error when Send now cannot promote a queued follow-up", async () => {
+    const error = "This reply is still stopping. Try again when it finishes.";
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response(JSON.stringify({ error }), { status: 409, headers: { "Content-Type": "application/json" } }),
+    ));
+    const showError = vi.spyOn(toast, "showError").mockImplementation(() => {});
+
+    expect(await promoteServerFollowUp(chatId, "q_1")).toBe(false);
+    expect(showError).toHaveBeenCalledWith(error);
   });
 
   it("attaches to a promoted idle follow-up once an open local stream finishes draining", async () => {
