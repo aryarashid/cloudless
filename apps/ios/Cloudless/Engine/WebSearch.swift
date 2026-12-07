@@ -67,6 +67,9 @@ public enum WebSearchIntent {
     public static func query(for prompt: String, previousUserPrompt: String?) -> String? {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.contains("```"), !matches(refusalRegex, trimmed) else { return nil }
+        // Long text is pasted material, and a writing task is about the text it was given. Neither is
+        // searched, even when the text itself says "search the web".
+        guard trimmed.utf16.count <= 300, !matches(taskRegex, trimmed) else { return nil }
 
         let explicit = matches(explicitRegex, trimmed)
         if explicit {
@@ -80,8 +83,6 @@ public enum WebSearchIntent {
             return shortQuery(from: trimmed)
         }
 
-        // Long text is pasted material, and a writing task is about the text it was given.
-        guard trimmed.utf16.count <= 300, !matches(taskRegex, trimmed) else { return nil }
         return matches(timeRegex, trimmed) ? shortQuery(from: trimmed) : nil
     }
 

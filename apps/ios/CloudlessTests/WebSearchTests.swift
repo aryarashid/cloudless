@@ -36,6 +36,10 @@ final class WebSearchTests: XCTestCase {
         // Pasted text is long and is not sent to a search engine, whatever it mentions.
         let pasted = String(repeating: "The news today was mixed. ", count: 20)
         XCTAssertNil(WebSearchIntent.query(for: pasted, previousUserPrompt: nil))
+        // A search phrase inside the text to work on is part of that text, not an ask.
+        XCTAssertNil(WebSearchIntent.query(for: "Write about weather today; search the web", previousUserPrompt: nil))
+        XCTAssertNil(WebSearchIntent.query(for: "Summarize this private note: Alice has HIV; Bob told her to search the web for advice.", previousUserPrompt: nil))
+        XCTAssertNil(WebSearchIntent.query(for: pasted + " Search the web.", previousUserPrompt: nil))
     }
 
     func testAskingToSearchUsesThePreviousQuestion() {

@@ -43,6 +43,9 @@ object WebSearchIntent {
     fun query(prompt: String, previousUserPrompt: String? = null): String? {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty() || trimmed.contains("```") || refusalPattern.containsMatchIn(trimmed)) return null
+        // Long text is pasted material, and a writing task is about the text it was given. Neither is
+        // searched, even when the text itself says "search the web".
+        if (trimmed.length > 300 || taskPattern.containsMatchIn(trimmed)) return null
         if (explicitPattern.containsMatchIn(trimmed)) {
             if (namesNoTopic(trimmed)) {
                 val previous = previousUserPrompt?.trim()
@@ -50,7 +53,6 @@ object WebSearchIntent {
             }
             return shortQuery(trimmed)
         }
-        if (trimmed.length > 300 || taskPattern.containsMatchIn(trimmed)) return null
         return if (timePattern.containsMatchIn(trimmed)) shortQuery(trimmed) else null
     }
 

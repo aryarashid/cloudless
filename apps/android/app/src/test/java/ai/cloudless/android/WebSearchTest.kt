@@ -96,14 +96,16 @@ class WebSearchTest {
         assertEquals(family.repeat(120), WebSearchIntent.shortQuery(family.repeat(121)))
     }
 
-    @Test fun automaticSearchHonorsLengthAndTaskPrefixButExplicitSearchOverridesThem() {
+    @Test fun lengthAndTaskPrefixKeepEveryPromptOffline() {
         assertNotNull(WebSearchIntent.query("today " + "a".repeat(294)))
         assertNull(WebSearchIntent.query("today " + "a".repeat(295)))
         for (prefix in listOf("write", "draft", "rewrite", "translate", "summarize", "summarise", "proofread", "edit", "fix", "refactor", "explain this", "convert", "format")) {
             assertNull(prefix, WebSearchIntent.query("Please $prefix news today"))
         }
-        assertNotNull(WebSearchIntent.query("Write about weather today; search the web"))
-        assertNotNull(WebSearchIntent.query("Search the web for " + "topic ".repeat(100)))
+        // A search phrase inside the text to work on is part of that text, not an ask.
+        assertNull(WebSearchIntent.query("Write about weather today; search the web"))
+        assertNull(WebSearchIntent.query("Summarize this private note: Alice has HIV; Bob told her to search the web for advice."))
+        assertNull(WebSearchIntent.query("Search the web for " + "topic ".repeat(100)))
         assertNull(WebSearchIntent.query("Search the web for ```news```"))
     }
 
