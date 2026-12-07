@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import type { ChatMessage, ChatStreamEvent } from "@cloudless/shared";
+import type { ChatMessage, ChatStreamEvent, LiveRunSnapshot } from "@cloudless/shared";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { forgetConversation, loadConversation, sendMessage, setConversationRunActive, useChatSession } from "../chatStore";
+import { attachToLiveStream, forgetConversation, loadConversation, sendMessage, setConversationRunActive, useChatSession } from "../chatStore";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,7 +28,7 @@ const message = (id: string, role: ChatMessage["role"], content: string, extra: 
   reasoningDurationMs: null, modelId: null, tokensPerSecond: null, aborted: false, ...extra,
 });
 const conversation = { id: chatId, title: "Chat", modelId: "fast", createdAt: 1, updatedAt: 1 };
-const liveRun = {
+const liveRun: LiveRunSnapshot = {
   active: true, runId: "run_1", surface: "chat", startedAt: 1, seq: 1, stopping: false,
   pendingApprovals: [], pendingClarify: null, pendingSteers: [], queued: [],
 };
@@ -99,6 +99,41 @@ describe("a window that reattaches to a turn another window started", () => {
   }
 
   const contents = () => readSession().messages.map((entry) => [entry.id, entry.content]);
+
+  it("clears pending cards and Stop state when replay starts a different run", async () => {
+    const stream = openSse();
+    vi.stubGlobal("fetch", vi.fn(async () => stream.response));
+    const oldRun: LiveRunSnapshot = {
+      ...liveRun,
+      stopping: true,
+      pendingApprovals: [{
+        id: "old-approval", conversationId: chatId, toolName: "write_file", label: "Write file", detail: "", risk: "write",
+      }],
+      pendingClarify: { id: "old-question", conversationId: chatId, question: "Which file?", options: [] },
+      pendingSteers: [{ id: "old-steer", content: "Use the draft", status: "pending", createdAt: 1 }],
+    };
+    const attached = attachToLiveStream(chatId, oldRun);
+    try {
+      expect(readSession().stream).toMatchObject({
+        runId: oldRun.runId,
+        stopping: true,
+        pendingApprovals: oldRun.pendingApprovals,
+        pendingClarify: oldRun.pendingClarify,
+        pendingSteers: oldRun.pendingSteers,
+      });
+
+      await act(async () => stream.emit({ type: "run_started", runId: "run_2", surface: "chat", seq: 1 }));
+      await vi.waitFor(() => expect(readSession().stream).toMatchObject({
+        runId: "run_2", stopping: false, pendingApprovals: [], pendingClarify: null, pendingSteers: [],
+      }));
+    } finally {
+      await act(async () => {
+        stream.emit({ type: "done", message: message("reply", "assistant", "Done") });
+        stream.close();
+        await attached;
+      });
+    }
+  });
 
   it("shows the edited question and its new answer, not the ones the edit replaced", async () => {
     const original = message("m_q", "user", "Summarise old.txt", {

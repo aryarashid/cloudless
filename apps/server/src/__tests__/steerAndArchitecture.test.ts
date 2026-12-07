@@ -11,6 +11,7 @@ import type {
   ModelState,
   QueuedFollowUp,
   RunRecord,
+  ServerEvent,
   SetupStatus,
 } from "@cloudless/shared";
 import { createApiServer } from "../routes/api.js";
@@ -114,6 +115,12 @@ function okResult(content: string, extra: Partial<StreamCompletionResult> = {}):
   };
 }
 
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 interface StartExtras {
   supportsVision?: boolean;
   imageRuntime?: IImageRuntime;
@@ -176,8 +183,8 @@ function makeDeps(handler: StreamHandler, extras: StartExtras = {}) {
   return { modelManager, runtime, setup, stream, seen };
 }
 
-async function readSseEvents(response: Response, onEvent?: (event: ChatStreamEvent) => void | Promise<void>) {
-  const events: ChatStreamEvent[] = [];
+async function readSseEvents<T = ChatStreamEvent>(response: Response, onEvent?: (event: T) => void | Promise<void>) {
+  const events: T[] = [];
   let buffer = "";
   for await (const chunk of response.body!.pipeThrough(new TextDecoderStream())) {
     buffer += chunk;
@@ -190,7 +197,7 @@ async function readSseEvents(response: Response, onEvent?: (event: ChatStreamEve
         .map((line) => line.slice(5))
         .join("\n");
       if (!data.trim()) continue;
-      const event = JSON.parse(data) as ChatStreamEvent;
+      const event = JSON.parse(data) as T;
       events.push(event);
       await onEvent?.(event);
     }
@@ -359,6 +366,92 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     expect(done?.message.content).toBe("Pivoted to new direction!");
     expect(deps.stream).toHaveBeenCalledTimes(2);
     expect(deps.seen[1]?.messages.some((m) => m.role === "user" && m.content === "Actually make it about stars")).toBe(true);
+  });
+
+  it("replays the saved assistant reply when retrying a send that was steered", async () => {
+    const firstRound = deferred();
+    const deps = await start(async (options, onChunk, index) => {
+      if (index === 0) {
+        firstRound.resolve();
+        await new Promise<void>((resolve) => {
+          options.signal!.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return okResult("", { aborted: true });
+      }
+      onChunk({ type: "content", delta: "Reply to the guidance." });
+      return okResult("Reply to the guidance.");
+    });
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}`;
+    const original = { content: "Write something", clientMessageId: "original-send" };
+    const sent = req(`${route}/messages`, "POST", original);
+    await firstRound.promise;
+    expect((await req(`${route}/steer`, "POST", { content: "Make it about stars" })).status).toBe(200);
+    const initial = await readSseEvents(await sent);
+    const reply = initial.find((event) => event.type === "done");
+    expect(reply).toMatchObject({ message: { role: "assistant", content: "Reply to the guidance." } });
+    const saved = db.listMessages(chat.id);
+    expect(saved.map((message) => message.role)).toEqual(["user", "user", "assistant"]);
+
+    const replayed = await readSseEvents(await req(`${route}/messages`, "POST", original));
+    expect(replayed.filter((event) => event.type === "done")).toEqual([reply]);
+    expect(db.listMessages(chat.id)).toEqual(saved);
+    expect(deps.stream).toHaveBeenCalledTimes(2);
+  });
+
+  it("hands off queued work before a slow first title and broadcasts it to both windows", async () => {
+    const firstReply = deferred();
+    const titleStarted = deferred();
+    const title = deferred<string>();
+    await start(async (_options, emit, index) => {
+      if (index === 0) await firstReply.promise;
+      emit({ type: "content", delta: "Reply." });
+      return okResult("Reply.");
+    }, {
+      generateQuickTitle: () => {
+        titleStarted.resolve();
+        return title.promise;
+      },
+    });
+
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}`;
+    const disconnect = new AbortController();
+    const titleEvents = Array.from({ length: 2 }, () => deferred<ServerEvent>());
+    const feeds = await Promise.all(titleEvents.map(async (seen) => {
+      const response = await req("/api/events", "GET", undefined, {}, disconnect.signal);
+      return { reading: readSseEvents<ServerEvent>(response, (event) => {
+        if (event.type === "title_updated") seen.resolve(event);
+      }).catch(() => {}) };
+    }));
+    try {
+      const original = await req(`${route}/messages`, "POST", { content: "First question" }, { "X-Cloudless-Detached": "1" });
+      const originalEvents = readSseEvents(original);
+      const attached = await req(`${route}/stream?afterSeq=0`);
+      expect(attached.status).toBe(200);
+      const attachedEvents = readSseEvents(attached);
+      expect((await req(`${route}/queue`, "POST", { content: "Queued first" })).status).toBe(201);
+      firstReply.resolve();
+      await titleStarted.promise;
+      const contender = await req(`${route}/messages`, "POST", { content: "Sent later" });
+      title.resolve("First question title");
+      await contender.text();
+      expect([200, 409]).toContain(contender.status);
+      const users = db.listMessages(chat.id).filter((message) => message.role === "user");
+      expect(users.slice(0, 2).map((message) => message.content)).toEqual(["First question", "Queued first"]);
+      expect((await originalEvents).some((event) => event.type === "done")).toBe(true);
+      expect((await attachedEvents).some((event) => event.type === "done")).toBe(true);
+      const updated = { type: "title_updated", conversationId: chat.id, title: "First question title" };
+      for (const seen of titleEvents) {
+        await expect(seen.promise).resolves.toEqual(updated);
+      }
+      expect(db.getConversation(chat.id)?.title).toBe(updated.title);
+    } finally {
+      firstReply.resolve();
+      title.resolve("First question title");
+      disconnect.abort();
+      await Promise.all(feeds.map(({ reading }) => reading));
+    }
   });
 
   it("queues durable follow-ups, supports promote-to-steer, auto-drains FIFO on done, and holds on stop", async () => {
@@ -724,25 +817,11 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     expect((done2?.message.content.match(/```html/g) ?? []).length).toBe(1);
   });
 
-  it("starts an idle queue enqueue immediately, promotes a held text follow-up (mode=null), and returns 409 on stop conflict", async () => {
-    let releaseBlocked!: () => void;
-    let startedBlocked!: () => void;
-    const waitStarted = new Promise<void>((r) => { startedBlocked = r; });
-    const waitRelease = new Promise<void>((r) => { releaseBlocked = r; });
-
+  it("starts an idle queue enqueue immediately and promotes a held text follow-up (mode=null)", async () => {
     await start(async (_opts, onChunk, index) => {
-      if (index === 0) {
-        onChunk({ type: "content", delta: "Auto-started idle follow-up" });
-        return okResult("Auto-started idle follow-up");
-      }
-      if (index === 1) {
-        onChunk({ type: "content", delta: "Resumed held text follow-up" });
-        return okResult("Resumed held text follow-up");
-      }
-      startedBlocked();
-      // Deliberately ignore abort briefly so the task stays claimed after /stop while promote-to-steer runs.
-      await waitRelease;
-      return okResult("", { aborted: true });
+      const content = index === 0 ? "Auto-started idle follow-up" : "Resumed held text follow-up";
+      onChunk({ type: "content", delta: content });
+      return okResult(content);
     });
 
     const chat = db.createConversation(modelId);
@@ -775,27 +854,37 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
       await new Promise((r) => setTimeout(r, 25));
     }
     expect(db.listMessages(chat.id).some((m) => m.content.includes("Resumed held text follow-up"))).toBe(true);
+  });
 
-    // 3. Start a turn, call /stop (so active.steer() returns null while slot is still claimed), then promote a queued item.
-    const blockedStream = req(
-      `/api/conversations/${chat.id}/messages`,
-      "POST",
-      { content: "Long run" },
-      { "X-Cloudless-Detached": "1" },
-    );
-    await waitStarted;
-    const enq2 = (await (await req(`/api/conversations/${chat.id}/queue`, "POST", { content: "Promote during stop" })).json()) as {
-      item: QueuedFollowUp;
-    };
-    await req(`/api/conversations/${chat.id}/stop`, "POST");
-    const conflictRes = await req(`/api/conversations/${chat.id}/queue/${enq2.item.id}/steer`, "POST");
-    expect(conflictRes.status).toBe(409);
-    // Row stays held in queue rather than being dropped or hanging.
-    const remaining = db.listQueuedMessages(chat.id);
-    expect(remaining.some((q) => q.id === enq2.item.id && q.status === "held")).toBe(true);
-
-    releaseBlocked();
-    await readSseEvents(await blockedStream);
+  it("rejects Send now while stopping without marking the queued follow-up failed", async () => {
+    const started = deferred();
+    const finish = deferred();
+    await start(async () => {
+      started.resolve();
+      // Let Stop abort the signal, but keep the run busy until after the promotion attempt.
+      await finish.promise;
+      return okResult("", { aborted: true });
+    });
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}`;
+    const stream = req(`${route}/messages`, "POST", { content: "Long run" });
+    try {
+      await started.promise;
+      const { item } = (await (await req(`${route}/queue`, "POST", { content: "Promote during stop" })).json()) as {
+        item: QueuedFollowUp;
+      };
+      await req(`${route}/stop`, "POST");
+      const conflict = await req(`${route}/queue/${item.id}/steer`, "POST");
+      expect(conflict.status).toBe(409);
+      expect(db.getQueuedMessage(chat.id, item.id)).toMatchObject({ status: "queued", error: null });
+      expect(await conflict.json()).toMatchObject({ error: expect.stringContaining("stopping") });
+      finish.resolve();
+      await readSseEvents(await stream);
+      // It is the completed Stop, not the failed promotion, that holds the follow-up.
+      expect(db.getQueuedMessage(chat.id, item.id)).toMatchObject({ status: "held", error: null });
+    } finally {
+      finish.resolve();
+    }
   });
 
   it("screens raw secrets and multiline injections in learned memories, merges adjacent steered user messages, and emits detached errors", async () => {

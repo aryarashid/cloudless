@@ -67,6 +67,14 @@ export function useCloudless() {
     for (const conversation of list) known.current.set(conversation.id, conversation);
   }, []);
 
+  const patchConversation = useCallback((conversationId: string, patch: Partial<Conversation>) => {
+    const cached = known.current.get(conversationId);
+    if (cached) known.current.set(conversationId, { ...cached, ...patch });
+    setConversations((current) =>
+      current.map((entry) => (entry.id === conversationId ? { ...entry, ...patch } : entry)),
+    );
+  }, []);
+
   const refreshConversations = useCallback(async () => {
     const query = searchRef.current;
     try {
@@ -143,6 +151,11 @@ export function useCloudless() {
             setConversationRunActive(event.conversationId, Boolean(event.active));
           }
           break;
+        case "title_updated":
+          if (typeof event.conversationId === "string" && typeof event.title === "string") {
+            patchConversation(event.conversationId, { title: event.title });
+          }
+          break;
         case "active_runs_snapshot":
           if (Array.isArray(event.activeConversationIds)) {
             reconcileActiveServerRuns(event.activeConversationIds);
@@ -170,7 +183,7 @@ export function useCloudless() {
       window.clearTimeout(retryTimer);
       stop();
     };
-  }, [remember]);
+  }, [patchConversation, remember]);
 
   // Search runs on the server, so it can match what was said and not only the titles.
   const firstSearch = useRef(true);
@@ -201,14 +214,6 @@ export function useCloudless() {
     },
     [remember],
   );
-
-  const patchConversation = useCallback((conversationId: string, patch: Partial<Conversation>) => {
-    const cached = known.current.get(conversationId);
-    if (cached) known.current.set(conversationId, { ...cached, ...patch });
-    setConversations((current) =>
-      current.map((entry) => (entry.id === conversationId ? { ...entry, ...patch } : entry)),
-    );
-  }, []);
 
   const updateConversation = useCallback(
     async (

@@ -1867,6 +1867,22 @@ export class CloudlessDatabase {
     return this.listRuns(conversationId, 1)[0];
   }
 
+  /** The latest run's reply for this question. Null means the run saved no reply. */
+  latestRunReplyId(conversationId: string, userMessageId: string): string | null | undefined {
+    if (this.sqlite) {
+      const row = this.sqlite.prepare(`SELECT message_id FROM runs WHERE conversation_id = ? AND user_message_id = ?
+        ORDER BY started_at DESC, rowid DESC LIMIT 1`).get(conversationId, userMessageId) as
+        { message_id: string | null } | undefined;
+      return row?.message_id;
+    }
+    let latest: RunRecord | undefined;
+    for (const run of this.state.runs) {
+      if (run.conversationId === conversationId && run.userMessageId === userMessageId &&
+          (!latest || run.startedAt >= latest.startedAt)) latest = run;
+    }
+    return latest?.messageId;
+  }
+
   /**
    * The newest run that "work so far" should describe (see `runHoldsWork`), with the same order and
    * the same "user message still exists" rule as `listRuns`. Looks through every run of the
