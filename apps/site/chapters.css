@@ -724,7 +724,7 @@ body {
 
   .wifi[aria-checked="false"] .wifi-track {
     border-color: ButtonText;
-    background: Canvas;
+    background: ButtonFace;
   }
 
   .wifi[aria-checked="false"] .wifi-thumb {
