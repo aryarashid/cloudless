@@ -397,7 +397,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                     val result = try {
                         val sources = webSearch.search(webQuery)
                         if (sources.isEmpty()) PhoneWebContext.NoResults(webQuery)
-                        else PhoneWebContext.Results(webQuery, sources)
+                        else PhoneWebContext.Results(webQuery, sources, webSearch.readPages(sources))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -570,7 +570,7 @@ internal const val THINKING_ONLY_ERROR = "The reply ran out of room while thinki
 
 internal sealed interface PhoneWebContext {
     data object None : PhoneWebContext
-    data class Results(val query: String, val sources: List<WebSource>) : PhoneWebContext
+    data class Results(val query: String, val sources: List<WebSource>, val pages: Map<String, List<String>> = emptyMap()) : PhoneWebContext
     data class NoResults(val query: String) : PhoneWebContext
     data class Failed(val query: String) : PhoneWebContext
 }
@@ -589,8 +589,8 @@ internal fun buildPhoneSystemPrompt(
     }
     base += when (web) {
         PhoneWebContext.None -> ""
-        is PhoneWebContext.Results -> "\n\nYou searched the web for this question just now. Answer from the search results below, and name the sites you used. If the results do not fully answer it, say what they do show. Do not say you cannot browse the web or lack real-time access.\n\n" +
-            WebSearchPrompt.resultsBlock(web.query, web.sources, WebSearchPrompt.byteBudget(contextTokens))
+        is PhoneWebContext.Results -> "\n\nYou searched the web for this question just now. Answer from the search results below and name the sites you used. Copy each name, day and time exactly as the results write it, for example \"Saturday at 11:00 AM\", and list each item once. If the results do not fully answer it, say what they do show. Do not say you cannot browse the web or lack real-time access.\n\n" +
+            WebSearchPrompt.resultsBlock(web.query, web.sources, web.pages, WebSearchPrompt.byteBudget(contextTokens))
         is PhoneWebContext.NoResults -> "\n\nYou searched the web for \"${web.query}\" just now and found nothing. Say so in one sentence, then answer from what you know and note that it may be out of date."
         is PhoneWebContext.Failed -> "\n\nA web search for this question failed just now, perhaps because the device is offline. Say in one sentence that you could not search the web, then answer from what you know and note that it may be out of date."
     }

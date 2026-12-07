@@ -1,6 +1,7 @@
 package ai.cloudless.android
 
 import ai.cloudless.android.engine.DuckDuckGoParser
+import ai.cloudless.android.engine.PageReader
 import ai.cloudless.android.engine.WebSearchClient
 import ai.cloudless.android.engine.WebSearchIntent
 import ai.cloudless.android.engine.WebSearchPrompt
@@ -125,17 +126,83 @@ class WebSearchTest {
 
     @Test fun resultsBlockFitsBudget() {
         val sources = (1..5).map { WebSource("Result $it", "https://site$it.test/page", "snippet text ".repeat(30)) }
-        val small = WebSearchPrompt.resultsBlock("q", sources, 600)
+        val small = WebSearchPrompt.resultsBlock("q", sources, byteBudget = 600)
         assertTrue(small.toByteArray().size <= 600)
         assertTrue(small.contains("[1] Result 1 (site1.test)"))
         assertFalse(small.contains("Result 5"))
-        assertTrue(WebSearchPrompt.resultsBlock("q", sources, 10_000).contains("[5] Result 5 (site5.test)"))
-        val unicode = WebSearchPrompt.resultsBlock("q", listOf(sources[0].copy(snippet = "😀日".repeat(500))), 600)
+        assertTrue(WebSearchPrompt.resultsBlock("q", sources, byteBudget = 10_000).contains("[5] Result 5 (site5.test)"))
+        val unicode = WebSearchPrompt.resultsBlock("q", listOf(sources[0].copy(snippet = "😀日".repeat(500))), byteBudget = 600)
         assertTrue(unicode.toByteArray().size <= 600)
         assertFalse(unicode.contains('\uFFFD'))
-        assertEquals(1024, WebSearchPrompt.byteBudget(2048))
-        assertEquals(3072, WebSearchPrompt.byteBudget(4096))
+        assertEquals(2048, WebSearchPrompt.byteBudget(2048))
+        assertEquals(6144, WebSearchPrompt.byteBudget(4096))
         assertEquals(600, WebSearchPrompt.byteBudget(1024))
+    }
+
+    @Test fun pageLinesShareTheRoomLeftAfterSnippets() {
+        val sources = listOf(
+            WebSource("Events", "https://events.test/week", "Find events this week."),
+            WebSource("Guide", "https://guide.test/", "A city guide."),
+        )
+        val pages = mapOf(
+            "https://events.test/week" to (1..40).map { "Event number $it at the Midtown venue" },
+            "https://guide.test/" to listOf("Holiday market on Saturday at Cesar Chavez Plaza"),
+        )
+        val block = WebSearchPrompt.resultsBlock("q", sources, pages, 1200)
+        assertTrue(block.toByteArray().size <= 1200)
+        assertTrue(block.contains("[1] Events (events.test)\nFind events this week.\nFrom the page:\nEvent number 1 at the Midtown venue\nEvent number 2"))
+        assertTrue(block.contains("[2] Guide (guide.test)\nA city guide.\nFrom the page:\nHoliday market on Saturday at Cesar Chavez Plaza"))
+        assertFalse(block.contains("Event number 40"))
+        // With no room beyond the snippets, pages are left out rather than cut mid-line.
+        assertFalse(WebSearchPrompt.resultsBlock("q", sources, pages, 120).contains("From the page"))
+    }
+
+    @Test fun pageReaderKeepsTextAndDropsPageFurniture() {
+        val html = """
+            <html><head><style>.a{}</style><script>var x = "Christmas";</script></head><body>
+            <nav><a>Home</a><a>Things to do in Sacramento menu link</a></nav>
+            <h1>Things to Do in Sacramento This Week</h1>
+            <div>Your version of Internet Explorer is not longer supported.</div>
+            <div><h3>Christmas at 40 Acres</h3><p>Sacramento &middot; Underground Books</p>
+            <button>Save this event: Christmas at 40 Acres</button></div>
+            <div><h3>Christmas at 40 Acres</h3></div>
+            <p>Short</p><p>Canadian Dollar</p>
+            <footer>Privacy and terms for the whole site</footer>
+            </body></html>
+        """.trimIndent()
+        assertEquals(
+            listOf("Things to Do in Sacramento This Week", "Christmas at 40 Acres", "Sacramento · Underground Books"),
+            PageReader.readableLines(html)
+        )
+        val withMain = "<div>Site-wide banner text here</div><main><p>Holiday market on Saturday downtown</p></main><div>After the main part</div>"
+        assertEquals(listOf("Holiday market on Saturday downtown"), PageReader.readableLines(withMain))
+        assertTrue(PageReader.isReadable("https://www.eventbrite.com/d/ca--sacramento/events--this-week/"))
+        assertFalse(PageReader.isReadable("https://www.reddit.com/r/Sacramento/"))
+        assertFalse(PageReader.isReadable("https://city.test/agenda.pdf"))
+        assertFalse(PageReader.isReadable("ftp://city.test/"))
+    }
+
+    @Test fun readPagesReadsOnePagePerSiteAndSkipsNonHtml() = runBlocking {
+        val opened = mutableListOf<String>()
+        val client = WebSearchClient { url ->
+            synchronized(opened) { opened.add(url.toString()) }
+            val body = "<main><p>Holiday market on Saturday at ${url.path}</p></main>"
+            object : FakeConnection(url, 200, body) {
+                override fun getContentType() = if (url.host == "files.test") "application/pdf" else "text/html; charset=utf-8"
+            }
+        }
+        val pages = client.readPages(listOf(
+            WebSource("A", "https://events.test/one", ""),
+            WebSource("B", "https://events.test/two", ""),
+            WebSource("C", "https://www.reddit.com/r/x", ""),
+            WebSource("D", "https://files.test/page", ""),
+            WebSource("E", "https://guide.test/three", ""),
+        ), maxPages = 3)
+        assertEquals(setOf("https://events.test/one", "https://files.test/page", "https://guide.test/three"), opened.toSet())
+        assertEquals(mapOf(
+            "https://events.test/one" to listOf("Holiday market on Saturday at /one"),
+            "https://guide.test/three" to listOf("Holiday market on Saturday at /three"),
+        ), pages)
     }
 
     @Test fun systemPromptCarriesDateResultsAndFailureStates() {
@@ -148,6 +215,9 @@ class WebSearchTest {
         val withResults = buildPhoneSystemPrompt(decision, PhoneWebContext.Results("Sacramento this week", listOf(source)), 2048, now)
         assertTrue(withResults.contains("[1] Sacramento events (sacbee.com)\nTree lighting Friday."))
         assertTrue(withResults.contains("Do not say you cannot browse the web"))
+        assertTrue(withResults.contains("Copy each name, day and time exactly as the results write it"))
+        val withPage = buildPhoneSystemPrompt(decision, PhoneWebContext.Results("q", listOf(source), mapOf(source.url to listOf("Tree lighting Friday at 6:00 PM downtown"))), 2048, now)
+        assertTrue(withPage.contains("From the page:\nTree lighting Friday at 6:00 PM downtown"))
         val failed = buildPhoneSystemPrompt(decision, PhoneWebContext.Failed("q"), 2048, now)
         assertTrue(failed.contains("could not search the web"))
         val empty = buildPhoneSystemPrompt(decision, PhoneWebContext.NoResults("q"), 2048, now)
@@ -291,6 +361,9 @@ class WebSearchTest {
         val results = WebSearchClient().search("things to do in Sacramento this week")
         assertTrue(results.isNotEmpty())
         assertTrue(results.all { it.url.startsWith("http") && !it.domain.endsWith("duckduckgo.com") })
+        val pages = WebSearchClient().readPages(results)
+        println("Read ${pages.size} pages: " + pages.map { (url, lines) -> "$url (${lines.size} lines)" })
+        println(WebSearchPrompt.resultsBlock("things to do in Sacramento this week", results, pages, WebSearchPrompt.byteBudget(4096)))
     }
 
     private open class FakeConnection(url: URL, private val status: Int, body: String) : HttpURLConnection(url) {

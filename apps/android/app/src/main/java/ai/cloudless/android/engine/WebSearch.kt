@@ -2,9 +2,13 @@ package ai.cloudless.android.engine
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
@@ -135,7 +139,11 @@ object DuckDuckGoParser {
 
     internal fun decodeEntities(input: String): String {
         var text = input
-        for ((entity, value) in listOf("&nbsp;" to " ", "&lt;" to "<", "&gt;" to ">", "&quot;" to "\"", "&#39;" to "'", "&apos;" to "'")) {
+        for ((entity, value) in listOf(
+            "&nbsp;" to " ", "&lt;" to "<", "&gt;" to ">", "&quot;" to "\"", "&#39;" to "'", "&apos;" to "'",
+            "&middot;" to "·", "&mdash;" to "—", "&ndash;" to "–", "&rsquo;" to "’",
+            "&lsquo;" to "‘", "&ldquo;" to "“", "&rdquo;" to "”", "&hellip;" to "…",
+        )) {
             text = text.replace(entity, value, ignoreCase = true)
         }
         text = text.replace(Regex("&#(x[0-9a-fA-F]+|[0-9]+);")) { match ->
@@ -172,6 +180,68 @@ class WebSearchClient internal constructor(
         throw IllegalStateException("The search service is busy. Try again in a moment.")
     }
 
+    /**
+     * Reads the text of the first [maxPages] results that are ordinary pages, side by side.
+     * A page that is slow, large or not HTML is skipped, so the answer never waits long on one site.
+     * Returns the readable lines of each page, by URL.
+     */
+    suspend fun readPages(sources: List<WebSource>, maxPages: Int = 2): Map<String, List<String>> = coroutineScope {
+        // One page per site: two listings from the same site mostly repeat each other.
+        val domains = mutableSetOf<String>()
+        val picked = sources.filter { PageReader.isReadable(it.url) && domains.add(it.domain) }.take(maxPages)
+        picked.map { source ->
+            async {
+                val lines = try {
+                    withTimeoutOrNull(PAGE_TIMEOUT_MS) { readPage(URL(source.url)) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                } catch (_: StackOverflowError) {
+                    null
+                }
+                if (lines.isNullOrEmpty()) null else source.url to lines
+            }
+        }.awaitAll().filterNotNull().toMap()
+    }
+
+    private suspend fun readPage(url: URL): List<String>? = withContext(Dispatchers.IO) {
+        val connection = openConnection(url).apply {
+            requestMethod = "GET"
+            connectTimeout = PAGE_TIMEOUT_MS.toInt()
+            readTimeout = PAGE_TIMEOUT_MS.toInt()
+            useCaches = false
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept", "text/html,application/xhtml+xml;q=0.9")
+            setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        }
+        try {
+            withCancellableClose(closeOnCancel = { connection.disconnect() }) {
+                val status = connection.responseCode
+                val type = connection.contentType ?: "text/html"
+                if (status !in 200..299 || !type.lowercase(Locale.ROOT).contains("html")) return@withCancellableClose null
+                val html = readCapped(connection.inputStream, MAX_PAGE_BYTES)
+                PageReader.readableLines(html)
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private suspend fun readCapped(input: java.io.InputStream?, limit: Int): String {
+        val body = ByteArrayOutputStream()
+        input?.use {
+            val buffer = ByteArray(8192)
+            while (body.size() < limit) {
+                currentCoroutineContext().ensureActive()
+                val count = it.read(buffer, 0, minOf(buffer.size, limit - body.size()))
+                if (count <= 0) break
+                body.write(buffer, 0, count)
+            }
+        }
+        return body.toString("UTF-8")
+    }
+
     private suspend fun fetch(url: URL, maxResults: Int, parser: (String, Int) -> List<WebSource>): Page =
         withContext(Dispatchers.IO) {
             currentCoroutineContext().ensureActive()
@@ -180,7 +250,7 @@ class WebSearchClient internal constructor(
                 connectTimeout = 8_000
                 readTimeout = 8_000
                 useCaches = false
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                setRequestProperty("User-Agent", USER_AGENT)
                 setRequestProperty("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
                 setRequestProperty("Accept-Language", "en-US,en;q=0.9")
             }
@@ -188,17 +258,7 @@ class WebSearchClient internal constructor(
                 withCancellableClose(closeOnCancel = { connection.disconnect() }) {
                     val status = connection.responseCode
                     val input = if (status >= 400) connection.errorStream else connection.inputStream
-                    val body = ByteArrayOutputStream()
-                    input?.use {
-                        val buffer = ByteArray(8192)
-                        while (body.size() < MAX_HTML_BYTES) {
-                            currentCoroutineContext().ensureActive()
-                            val count = it.read(buffer, 0, minOf(buffer.size, MAX_HTML_BYTES - body.size()))
-                            if (count <= 0) break
-                            body.write(buffer, 0, count)
-                        }
-                    }
-                    val html = body.toString("UTF-8")
+                    val html = readCapped(input, MAX_HTML_BYTES)
                     val results = parser(html, maxResults)
                     when {
                         status in listOf(202, 403, 429) -> Page(results, results.isEmpty())
@@ -213,6 +273,59 @@ class WebSearchClient internal constructor(
 
     private companion object {
         const val MAX_HTML_BYTES = 2 * 1024 * 1024
+        const val MAX_PAGE_BYTES = 1024 * 1024
+        const val PAGE_TIMEOUT_MS = 6_000L
+        const val USER_AGENT = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    }
+}
+
+/** Turns a result page into short lines of readable text. Keep in step with the iOS PageReader. */
+object PageReader {
+    private val skippedHosts = listOf(
+        "youtube.com", "youtu.be", "reddit.com", "x.com", "twitter.com", "facebook.com",
+        "instagram.com", "tiktok.com", "pinterest.com", "linkedin.com",
+    )
+    private val fileExtensions = setOf("pdf", "zip", "gz", "dmg", "exe", "png", "jpg", "jpeg", "gif", "webp", "svg", "mp4", "mov", "mp3", "wav")
+    private val mainPattern = Regex("""(?is)<main\b.*?</main\s*>""")
+    private val cleanups = listOf(
+        Regex("""(?is)<(script|style|noscript|svg|nav|footer|header|form|iframe|template|button|select|label)\b.*?</\1\s*>""") to " ",
+        Regex("""(?s)<!--.*?-->""") to " ",
+        Regex("""(?i)<(br|/p|/div|/li|/h[1-6]|/tr|/td|/section|/article|/a)\b[^>]*>""") to "\n",
+        Regex("""<[^>]+>""") to " ",
+    )
+    private val noise = Regex("""(?i)^(?:save this|share this|sign in|log in|sign up|subscribe|accept|cookie|we use cookies|your version of internet explorer|skip to|menu|search|follow us|privacy policy|terms of)""")
+    private val spaces = Regex("""\s+""")
+
+    /** True for an http(s) page on a site that serves readable HTML, not a file or a social feed. */
+    fun isReadable(rawUrl: String): Boolean {
+        val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return false
+        if (uri.scheme?.lowercase(Locale.ROOT) !in listOf("http", "https")) return false
+        val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: return false
+        if (skippedHosts.any { host == it || host.endsWith(".$it") }) return false
+        val extension = (uri.path ?: "").substringAfterLast('/').substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return extension !in fileExtensions
+    }
+
+    /**
+     * Lines that read as text: scripts, styles, menus and footers removed, each line said once,
+     * and share, save, cookie and sign-in prompts left out.
+     */
+    fun readableLines(html: String, maxLines: Int = 80): List<String> {
+        // A page that marks its main content is read from there, past the menus and filters.
+        var text = mainPattern.find(html)?.value ?: html
+        for ((pattern, replacement) in cleanups) text = text.replace(pattern, replacement)
+        text = DuckDuckGoParser.decodeEntities(text)
+        val seen = mutableSetOf<String>()
+        val lines = mutableListOf<String>()
+        for (raw in text.split('\n')) {
+            val line = raw.replace(spaces, " ").trim()
+            // Fewer than three words is a label or a button, not something to read.
+            if (line.length < 12 || line.length > 400 || line.split(' ').size < 3) continue
+            if (noise.containsMatchIn(line) || !seen.add(line.lowercase(Locale.ROOT))) continue
+            lines.add(line)
+            if (lines.size >= maxLines) break
+        }
+        return lines
     }
 }
 
@@ -220,29 +333,56 @@ object WebSearchPrompt {
     fun todayLine(now: LocalDate = LocalDate.now(), locale: Locale = Locale.US): String =
         "Today is ${now.format(DateTimeFormatter.ofPattern("EEEE, MMMM d, yyyy", locale))}."
 
-    fun resultsBlock(query: String, sources: List<WebSource>, byteBudget: Int): String {
+    /**
+     * The results block, cut to [byteBudget] UTF-8 bytes. Titles and snippets come first, dropping whole
+     * results from the end and then shortening the last snippet if even they do not fit. Whatever room is
+     * left is shared between the pages that were read, as whole lines in page order.
+     */
+    fun resultsBlock(query: String, sources: List<WebSource>, pages: Map<String, List<String>> = emptyMap(), byteBudget: Int): String {
         val header = "Web search results for \"$query\":"
         val entries = sources.mapIndexed { index, source ->
             "[${index + 1}] ${source.title} (${source.domain})" + if (source.snippet.isEmpty()) "" else "\n${source.snippet}"
         }.toMutableList()
         fun render(items: List<String>) = (listOf(header) + items).joinToString("\n\n")
-        while (entries.size > 1 && render(entries).toByteArray(Charsets.UTF_8).size > byteBudget) entries.removeAt(entries.lastIndex)
-        var text = render(entries)
-        if (text.toByteArray(Charsets.UTF_8).size > byteBudget && entries.isNotEmpty()) {
+        fun bytes(text: String) = text.toByteArray(Charsets.UTF_8).size
+        while (entries.size > 1 && bytes(render(entries)) > byteBudget) entries.removeAt(entries.lastIndex)
+        if (bytes(render(entries)) > byteBudget && entries.isNotEmpty()) {
             val last = entries.removeAt(entries.lastIndex)
-            val available = byteBudget - render(entries + "…").toByteArray(Charsets.UTF_8).size
+            val available = byteBudget - bytes(render(entries + "…"))
             val prefix = StringBuilder()
-            var bytes = 0
+            var used = 0
             for (character in Regex("""\X""").findAll(last)) {
-                val size = character.value.toByteArray(Charsets.UTF_8).size
-                if (bytes + size > available) break
+                val size = bytes(character.value)
+                if (used + size > available) break
                 prefix.append(character.value)
-                bytes += size
+                used += size
             }
-            text = render(entries + (prefix.toString() + "…"))
+            return render(entries + (prefix.toString() + "…"))
         }
-        return text
+
+        val readIndexes = entries.indices.filter { !pages[sources[it].url].isNullOrEmpty() }
+        if (readIndexes.isEmpty()) return render(entries)
+        val lead = "\nFrom the page:"
+        val room = byteBudget - bytes(render(entries))
+        val share = room / readIndexes.size - bytes(lead)
+        if (share < 80) return render(entries)
+        for (index in readIndexes) {
+            var used = 0
+            val kept = mutableListOf<String>()
+            for (line in pages[sources[index].url].orEmpty()) {
+                val cost = bytes(line) + 1
+                if (used + cost > share) break
+                kept.add(line)
+                used += cost
+            }
+            if (kept.isNotEmpty()) entries[index] += lead + "\n" + kept.joinToString("\n")
+        }
+        return render(entries)
     }
 
-    fun byteBudget(contextTokens: Int): Int = maxOf(600, contextTokens - 1024)
+    /**
+     * Room for results in the prompt, in UTF-8 bytes: two bytes for each token of context left
+     * after the reply's 1024. clipInferenceTurns allows three, so the question and some history still fit.
+     */
+    fun byteBudget(contextTokens: Int): Int = maxOf(600, (contextTokens - 1024) * 2)
 }
