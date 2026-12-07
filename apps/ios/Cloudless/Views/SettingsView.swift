@@ -3,6 +3,7 @@ import SwiftUI
 public struct SettingsView: View {
     @Bindable var vm: CloudlessViewModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let limitOptions: [(label: String, gb: Int?)] = [
         ("4 GB", 4),
@@ -58,19 +59,27 @@ public struct SettingsView: View {
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
+                    if isRecommended {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                Text(model.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                recommendedBadge
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(model.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                                recommendedBadge
+                            }
+                        }
+                    } else {
                         Text(model.displayName)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(CloudlessTheme.inkPrimary)
-                        if isRecommended {
-                            Text("Recommended")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(CloudlessTheme.accent)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(CloudlessTheme.accent.opacity(0.12))
-                                .clipShape(Capsule())
-                        }
                     }
 
                     Text(model.tagline)
@@ -153,6 +162,18 @@ public struct SettingsView: View {
         .padding(.vertical, 4)
     }
 
+    private var recommendedBadge: some View {
+        Text("Recommended")
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(CloudlessTheme.accent)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(CloudlessTheme.accent.opacity(0.12))
+            .clipShape(Capsule())
+    }
+
     private var storageSection: some View {
         let usage = vm.storageUsage
         let totalStr = formatBytes(usage.totalBytes)
@@ -164,18 +185,36 @@ public struct SettingsView: View {
 
         return Section("Storage") {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(totalStr)
-                        .font(.title3.weight(.semibold).monospacedDigit())
-                    if let gb = vm.settings.storageLimitGB {
-                        Text("of \(gb) GB limit")
-                            .font(.caption)
-                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(totalStr)
+                                .font(.title3.weight(.semibold).monospacedDigit())
+                                .fixedSize(horizontal: true, vertical: false)
+                            if let gb = vm.settings.storageLimitGB {
+                                Text("of \(gb) GB limit")
+                                    .font(.caption)
+                                    .foregroundStyle(CloudlessTheme.inkSecondary)
+                            }
+                        }
+                        Text("\(freeStr) free")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CloudlessTheme.inkMuted)
                     }
-                    Spacer()
-                    Text("\(freeStr) free")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CloudlessTheme.inkMuted)
+                } else {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(totalStr)
+                            .font(.title3.weight(.semibold).monospacedDigit())
+                        if let gb = vm.settings.storageLimitGB {
+                            Text("of \(gb) GB limit")
+                                .font(.caption)
+                                .foregroundStyle(CloudlessTheme.inkSecondary)
+                        }
+                        Spacer()
+                        Text("\(freeStr) free")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(CloudlessTheme.inkMuted)
+                    }
                 }
 
                 if usage.limitBytes != nil {
@@ -188,18 +227,21 @@ public struct SettingsView: View {
                     Spacer()
                     Text(formatBytes(usage.modelsBytes))
                         .font(.caption.monospacedDigit())
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 HStack {
                     Text("Chat history").font(.caption).foregroundStyle(CloudlessTheme.inkSecondary)
                     Spacer()
                     Text(formatBytes(usage.historyBytes))
                         .font(.caption.monospacedDigit())
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 HStack {
                     Text("Temporary cache").font(.caption).foregroundStyle(CloudlessTheme.inkSecondary)
                     Spacer()
                     Text(formatBytes(usage.cacheBytes))
                         .font(.caption.monospacedDigit())
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .padding(.vertical, 4)

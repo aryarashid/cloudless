@@ -4,6 +4,7 @@ import SwiftUI
 public struct CloudlessChartView: View {
     public let spec: CloudlessChartSpec
     @State private var showTable = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private static let palette: [Color] = [
         CloudlessTheme.chartCobalt,
@@ -18,25 +19,21 @@ public struct CloudlessChartView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(spec.title)
-                        .font(.system(.subheadline, weight: .semibold))
-                        .foregroundStyle(CloudlessTheme.inkPrimary)
-                    if let subtitle = spec.subtitle, !subtitle.isEmpty {
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(CloudlessTheme.inkSecondary)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 10) {
+                    chartHeaderText
+                    if spec.type.lowercased() != "kpi" {
+                        chartModePicker
                     }
                 }
-                Spacer(minLength: 8)
-                if spec.type.lowercased() != "kpi" {
-                    Picker("View", selection: $showTable) {
-                        Text("Chart").tag(false)
-                        Text("Table").tag(true)
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    chartHeaderText
+                    Spacer(minLength: 8)
+                    if spec.type.lowercased() != "kpi" {
+                        chartModePicker
+                            .frame(width: 124)
                     }
-                    .pickerStyle(.segmented)
-                    .frame(width: 124)
                 }
             }
 
@@ -67,6 +64,27 @@ public struct CloudlessChartView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(CloudlessTheme.hairline, lineWidth: 1)
         )
+    }
+
+    private var chartHeaderText: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(spec.title)
+                .font(.system(.subheadline, weight: .semibold))
+                .foregroundStyle(CloudlessTheme.inkPrimary)
+            if let subtitle = spec.subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(CloudlessTheme.inkSecondary)
+            }
+        }
+    }
+
+    private var chartModePicker: some View {
+        Picker("View", selection: $showTable) {
+            Text("Chart").tag(false)
+            Text("Table").tag(true)
+        }
+        .pickerStyle(.segmented)
     }
 
     private struct ChartPoint: Identifiable {

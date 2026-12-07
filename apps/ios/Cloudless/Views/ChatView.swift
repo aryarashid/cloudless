@@ -4,6 +4,7 @@ import UIKit
 public struct ChatView: View {
     @Bindable var vm: CloudlessViewModel
     @FocusState private var composerFocused: Bool
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let starterPrompts: [(title: String, detail: String, prompt: String)] = [
         ("Chart quarterly output", "Native chart from Q1–Q4 data", "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW): Q1 24, Q2 29, Q3 31, Q4 38."),
@@ -107,15 +108,29 @@ public struct ChatView: View {
                         Button {
                             vm.sendPrompt(item.prompt)
                         } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(item.title)
-                                    .font(.system(.subheadline, weight: .medium))
-                                    .foregroundStyle(CloudlessTheme.inkPrimary)
-                                Spacer(minLength: 8)
-                                Text(item.detail)
-                                    .font(.caption)
-                                    .foregroundStyle(CloudlessTheme.inkMuted)
-                                    .lineLimit(1)
+                            Group {
+                                if dynamicTypeSize.isAccessibilitySize {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.title)
+                                            .font(.system(.subheadline, weight: .medium))
+                                            .foregroundStyle(CloudlessTheme.inkPrimary)
+                                        Text(item.detail)
+                                            .font(.caption)
+                                            .foregroundStyle(CloudlessTheme.inkMuted)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                        Text(item.title)
+                                            .font(.system(.subheadline, weight: .medium))
+                                            .foregroundStyle(CloudlessTheme.inkPrimary)
+                                        Spacer(minLength: 8)
+                                        Text(item.detail)
+                                            .font(.caption)
+                                            .foregroundStyle(CloudlessTheme.inkMuted)
+                                            .lineLimit(1)
+                                    }
+                                }
                             }
                             .padding(.vertical, 13)
                             .contentShape(Rectangle())
@@ -143,15 +158,29 @@ public struct ChatView: View {
         let activeProgress = vm.activeDownloads[starter.id]
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                RoleGlyph(role: starter.role, size: 14)
-                Text("Recommended for this device")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(CloudlessTheme.inkSecondary)
-                Spacer()
-                Text("\(vm.hardware.totalMemoryGB) GB RAM")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(CloudlessTheme.inkMuted)
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        RoleGlyph(role: starter.role, size: 14)
+                        Text("Recommended for this device")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                    }
+                    Text("\(vm.hardware.totalMemoryGB) GB RAM")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(CloudlessTheme.inkMuted)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    RoleGlyph(role: starter.role, size: 14)
+                    Text("Recommended for this device")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CloudlessTheme.inkSecondary)
+                    Spacer()
+                    Text("\(vm.hardware.totalMemoryGB) GB RAM")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(CloudlessTheme.inkMuted)
+                }
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -177,37 +206,15 @@ public struct ChatView: View {
                             .foregroundStyle(CloudlessTheme.inkSecondary)
                     }
                 }
+            } else if dynamicTypeSize.isAccessibilitySize {
+                VStack(spacing: 10) {
+                    setupDownloadButton(for: starter)
+                    setupAllModelsButton(fullWidth: true)
+                }
             } else {
                 HStack(spacing: 10) {
-                    Button {
-                        vm.startDownload(starter)
-                    } label: {
-                        Text("Download \(starter.shortName)")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(CloudlessTheme.inkPrimary)
-                            .foregroundStyle(CloudlessTheme.canvas)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        vm.showSettings = true
-                    } label: {
-                        Text("All models")
-                            .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 10)
-                            .background(CloudlessTheme.canvas)
-                            .foregroundStyle(CloudlessTheme.inkPrimary)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(CloudlessTheme.hairline, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
+                    setupDownloadButton(for: starter)
+                    setupAllModelsButton(fullWidth: false)
                 }
             }
 
@@ -224,6 +231,44 @@ public struct ChatView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(CloudlessTheme.hairline, lineWidth: 1)
         )
+    }
+
+    private func setupDownloadButton(for starter: MobileModelDefinition) -> some View {
+        Button {
+            vm.startDownload(starter)
+        } label: {
+            Text("Download \(starter.shortName)")
+                .font(.subheadline.weight(.semibold))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(CloudlessTheme.inkPrimary)
+                .foregroundStyle(CloudlessTheme.canvas)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func setupAllModelsButton(fullWidth: Bool) -> some View {
+        Button {
+            vm.showSettings = true
+        } label: {
+            Text("All models")
+                .font(.subheadline.weight(.medium))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(CloudlessTheme.canvas)
+                .foregroundStyle(CloudlessTheme.inkPrimary)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(CloudlessTheme.hairline, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
     }
 
     private func conversationTimeline(_ conv: Conversation) -> some View {
@@ -270,7 +315,7 @@ public struct ChatView: View {
             Text(message)
                 .font(.caption)
                 .foregroundStyle(CloudlessTheme.inkPrimary)
-                .lineLimit(3)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
             Spacer()
             Button {
                 vm.activeGenerationError = nil
@@ -278,6 +323,10 @@ public struct ChatView: View {
                 Image(systemName: "xmark")
                     .font(.caption2)
                     .foregroundStyle(CloudlessTheme.inkSecondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    .padding(.vertical, -14)
+                    .padding(.trailing, -10)
             }
             .accessibilityLabel("Dismiss error")
         }
