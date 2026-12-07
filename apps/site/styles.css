@@ -2421,6 +2421,16 @@ html:not(.js) .o-ring {
   margin-top: 16px;
 }
 
+/* The Homebrew command for Macs, under the table. */
+.brew {
+  max-width: 34em;
+  margin-top: 20px;
+}
+
+.brew .cmd {
+  margin-top: 8px;
+}
+
 /* Footer: nightfall, the end of the day. The page ends dark in both themes. In Daylight the sun has set: the sky
    falls from the paper through dusk to deep night, with an afterglow where the sun went down and the stars out.
    In Twilight the night is ending: fewer stars, and a thin line of first light. The closing line stands on the
@@ -3839,6 +3849,7 @@ html:not(.js) .o-ring {
 }
 
 @container band (max-width: 50rem) {
+  .brew,
   .phones {
     max-width: none;
   }
