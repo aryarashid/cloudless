@@ -141,6 +141,16 @@ jobs:
           CLOUDLESS_ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           CLOUDLESS_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           CLOUDLESS_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          # Google Play refuses any versionCode it has already seen on this app.
+          # The run number alone is not enough: 2.7.4 (28) went to Play from a local
+          # release.sh build while this workflow had only reached run #26.
+          # versionCode = run number + offset, so it rises with every run (run #27 -> 127).
+          # The floor is the highest versionCode already on Play. If you upload a build
+          # from outside this workflow, raise the floor to that code, and raise the
+          # offset too if the next run would not clear it. The build fails instead of
+          # producing a code Play would reject.
+          ANDROID_VERSION_CODE_OFFSET: "100"
+          ANDROID_PLAY_HIGHEST_VERSION_CODE: "28"
         run: |
           set -euo pipefail
           if [[ -z "${ANDROID_KEYSTORE_BASE64:-}" || -z "${CLOUDLESS_ANDROID_STORE_PASSWORD:-}" ]]; then
@@ -149,7 +159,17 @@ jobs:
           fi
           version="${TAG_NAME#v}"
           export CLOUDLESS_ANDROID_VERSION_NAME="$version"
-          export CLOUDLESS_ANDROID_VERSION_CODE="${GITHUB_RUN_NUMBER:-1}"
+          if [[ ! "${GITHUB_RUN_NUMBER:-}" =~ ^[0-9]+$ ]]; then
+            echo "::error::GITHUB_RUN_NUMBER is missing; cannot derive the Android versionCode."
+            exit 1
+          fi
+          version_code=$((GITHUB_RUN_NUMBER + ANDROID_VERSION_CODE_OFFSET))
+          if (( version_code <= ANDROID_PLAY_HIGHEST_VERSION_CODE )); then
+            echo "::error::Android versionCode $version_code is not above $ANDROID_PLAY_HIGHEST_VERSION_CODE, the highest code already on Google Play. Raise ANDROID_VERSION_CODE_OFFSET in release.yml."
+            exit 1
+          fi
+          export CLOUDLESS_ANDROID_VERSION_CODE="$version_code"
+          echo "Android versionName $version, versionCode $version_code (run #$GITHUB_RUN_NUMBER + offset $ANDROID_VERSION_CODE_OFFSET)"
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/cloudless-upload.jks"
           trap 'rm -f "$RUNNER_TEMP/cloudless-upload.jks"' EXIT
           export CLOUDLESS_ANDROID_STORE_FILE="$RUNNER_TEMP/cloudless-upload.jks"
