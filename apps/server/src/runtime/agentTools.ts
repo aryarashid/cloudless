@@ -1681,10 +1681,10 @@ async function enrichSearchResultsWithExcerpts(
   return readCount;
 }
 
-const FRESHNESS_QUERY_WORD = /\b(?:latest|newest|recent|current|best|top|today|now)\b/i;
+const FRESHNESS_QUERY_WORD = /\b(?:latest|newest|recent|current|today|now)\b/i;
 
-/** Detects queries that ask for "latest/recent/best" while naming only older years than today's year. */
-function detectStaleYearsInQuery(query: string, currentYear: number): number[] {
+/** Detects queries that ask for present-time freshness while naming only older years than today's year. */
+export function detectStaleYearsInQuery(query: string, currentYear: number): number[] {
   if (!FRESHNESS_QUERY_WORD.test(query)) return [];
   const matches = query.match(/\b(20\d{2})\b/g);
   if (!matches?.length) return [];
@@ -5424,7 +5424,9 @@ async function executeAgentToolInner(
         const currentYear = Number(currentDate.slice(0, 4));
         const requestedRecency = parseWebSearchRecency(str("recency"));
         const staleYears = detectStaleYearsInQuery(queryList.join(" "), currentYear);
-        const effectiveRecency = requestedRecency ?? (staleYears.length > 0 ? "year" : undefined);
+        // Only apply a search-engine recency filter when the caller explicitly asked for one;
+        // inferring `df=y` from an older year in the query can exclude valid historical sources.
+        const effectiveRecency = requestedRecency;
 
         const requiresEgressApproval = Boolean((ctx.webEgressRequiresApproval ?? ctx.pastChatsRequireApproval)?.());
         if (requiresEgressApproval) {
@@ -5490,7 +5492,9 @@ async function executeAgentToolInner(
         if (pagesRead > 0) summaryParts.push(`read ${pagesRead} page${pagesRead === 1 ? "" : "s"}`);
         const noteParts = [`Today is ${currentDate}.`];
         if (staleYears.length > 0) {
-          noteParts.push(`Your query named ${staleYears.join(" and ")}, but today is ${currentDate}.`);
+          noteParts.push(
+            `Your query named ${staleYears.join(" and ")}, but today is ${currentDate}. If you meant current information, search again with ${currentYear}.`,
+          );
         }
         if (recencyRelaxed && effectiveRecency) {
           noteParts.push(`Nothing matched within the past ${effectiveRecency}, so these results are from any time.`);

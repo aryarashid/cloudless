@@ -992,4 +992,129 @@ describe("dynamic catalog validation and sync", () => {
     expect(state?.definition.sizeBytes).toBe(base.sizeBytes);
     await expect(stat(installedFile)).resolves.toBeDefined();
   });
+
+  it("persists healed overlay artifact identities across restarts even when a later overlay resizes the same replacement filename", async () => {
+    const dir = await makeTempDir("cloudless-overlay-restart-");
+    const paths = {
+      dataDir: dir,
+      modelsDir: path.join(dir, "models"),
+      imageModelsDir: path.join(dir, "image-models"),
+      imagesDir: path.join(dir, "images"),
+      logsDir: path.join(dir, "logs"),
+      runtimeDir: path.join(dir, "runtime"),
+      sdRuntimeDir: path.join(dir, "sd-runtime"),
+      dbPath: path.join(dir, "cloudless.db"),
+    } as CloudlessPaths;
+    await mkdir(paths.modelsDir, { recursive: true });
+    const hw = makeHardware({ totalMemoryGB: 16, freeDiskGB: 200 });
+    const base = MODEL_CATALOG.find((m) => m.id === "qwen3.5-0.8b")!;
+
+    const { createHash } = await import("node:crypto");
+    const v1Weights = Buffer.concat([Buffer.from("GGUF", "ascii"), Buffer.alloc(1020, 0x51)]);
+    const v1Sha = createHash("sha256").update(v1Weights).digest("hex");
+    const v1Mmproj = Buffer.concat([Buffer.from("GGUF", "ascii"), Buffer.alloc(508, 0x52)]);
+    const v1MmprojSha = createHash("sha256").update(v1Mmproj).digest("hex");
+
+    const rev1 = "1111111111111111111111111111111111111111";
+    const rev2 = "2222222222222222222222222222222222222222";
+    const healedFile = "Qwen3.5-0.8B-Q4_K_M-healed.gguf";
+    const healedMmprojFile = "mmproj-Qwen3.5-0.8B-healed.gguf";
+
+    // Overlay v1 replaces the bundled artifact with a new filename and tiny synthetic size.
+    const overlayV1: ModelDefinition = {
+      ...base,
+      hfRepo: "lmstudio-community/Qwen3.5-0.8B-GGUF",
+      hfRevision: rev1,
+      hfFile: healedFile,
+      downloadUrl: `https://huggingface.co/lmstudio-community/Qwen3.5-0.8B-GGUF/resolve/${rev1}/${healedFile}`,
+      sizeBytes: v1Weights.length,
+      sha256: v1Sha,
+      mmproj: {
+        hfFile: healedMmprojFile,
+        downloadUrl: `https://huggingface.co/lmstudio-community/Qwen3.5-0.8B-GGUF/resolve/${rev1}/${healedMmprojFile}`,
+        sizeBytes: v1Mmproj.length,
+        sha256: v1MmprojSha,
+      },
+    };
+    // Overlay v2 doubles sizeBytes under the exact same replacement filename (weights + projector).
+    const overlayV2: ModelDefinition = {
+      ...overlayV1,
+      hfRevision: rev2,
+      downloadUrl: `https://huggingface.co/lmstudio-community/Qwen3.5-0.8B-GGUF/resolve/${rev2}/${healedFile}`,
+      sizeBytes: v1Weights.length * 2,
+      sha256: "3".repeat(64),
+      mmproj: {
+        hfFile: healedMmprojFile,
+        downloadUrl: `https://huggingface.co/lmstudio-community/Qwen3.5-0.8B-GGUF/resolve/${rev2}/${healedMmprojFile}`,
+        sizeBytes: v1Mmproj.length * 2,
+        sha256: "4".repeat(64),
+      },
+    };
+
+    applyCatalogOverlay([overlayV1]);
+    const manager1 = new ModelManager(paths, hw);
+    await manager1.initialize();
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === overlayV1.downloadUrl) {
+        return new Response(new Uint8Array(v1Weights), {
+          status: 200,
+          headers: { "Content-Length": String(v1Weights.length) },
+        });
+      }
+      if (url === overlayV1.mmproj!.downloadUrl) {
+        return new Response(new Uint8Array(v1Mmproj), {
+          status: 200,
+          headers: { "Content-Length": String(v1Mmproj.length) },
+        });
+      }
+      return new Response("Unexpected", { status: 500 });
+    });
+
+    try {
+      const done = new Promise<ModelState>((resolve) => {
+        manager1.on("model_update", (s: ModelState) => {
+          if (s.definition.id === base.id && (s.status === "installed" || s.status === "error")) resolve(s);
+        });
+      });
+      await manager1.startDownload(base.id);
+      const installed = await done;
+      expect(installed.status).toBe("installed");
+      await manager1.ensureMmproj(base.id);
+      expect(manager1.getModel(base.id)?.visionReady).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    // Apply overlay v2 (2x larger under the same replacement filename), sync live, then restart.
+    applyCatalogOverlay([overlayV2]);
+    await manager1.syncCatalog();
+    expect(manager1.getModel(base.id)?.status).toBe("installed");
+
+    const manager2 = new ModelManager(paths, hw);
+    await manager2.initialize();
+
+    const afterRestart = manager2.getModel(base.id);
+    const installedPath = path.join(paths.modelsDir, healedFile);
+    expect(afterRestart?.status).toBe("installed");
+    expect(afterRestart?.localPath).toBe(installedPath);
+    expect(afterRestart?.definition.sizeBytes).toBe(v1Weights.length);
+    expect(afterRestart?.definition.sha256).toBe(v1Sha);
+    expect(afterRestart?.visionReady).toBe(true);
+    expect(afterRestart?.definition.mmproj?.sizeBytes).toBe(v1Mmproj.length);
+    await expect(stat(installedPath)).resolves.toBeDefined();
+    expect(manager2.getMmprojPath(base.id)).toBeTruthy();
+
+    // Storage must not misclassify the preserved overlay weights or projector as legacy leftovers.
+    const storage = new StorageManager(paths, hw, { modelManager: manager2 });
+    const summary = await storage.getSummary();
+    expect(summary.items.some((item) => item.id === `legacy:${healedFile}`)).toBe(false);
+
+    // Deleting the model clears the persisted identity and resets the definition to overlay v2.
+    await manager2.deleteModel(base.id);
+    await expect(stat(installedPath)).rejects.toThrow();
+    expect(manager2.getModel(base.id)?.status).toBe("not_installed");
+    expect(manager2.getModel(base.id)?.definition.sizeBytes).toBe(overlayV2.sizeBytes);
+  });
 });

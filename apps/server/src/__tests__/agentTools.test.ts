@@ -4,7 +4,7 @@ import http from "node:http";
 import { gzipSync } from "node:zlib";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BrowserPreviewSnapshot } from "@cloudless/shared";
 import type { GeneratedImage, HardwareProfile, ModelState } from "@cloudless/shared";
 import type {
@@ -40,6 +40,7 @@ import {
   WorkspaceChangedError,
   type ApprovalPrompt,
   isPrivateOrReservedIp,
+  detectStaleYearsInQuery,
   parseDuckDuckGoResults,
   parseDuckDuckGoLiteResults,
   selectRelevantExcerpt,
@@ -1905,5 +1906,73 @@ describe("web search, tool parsing, and prompt routing polish", () => {
     const dateLine = formatCurrentDateLine(new Date(2026, 11, 4));
     expect(dateLine).toContain("2026-12-04");
     expect(dateLine).toContain("December 4, 2026");
+  });
+
+  it("preserves historical searches without inferring a recency filter unless explicitly requested", async () => {
+    expect(detectStaleYearsInQuery("best laptops 2023", 2026)).toEqual([]);
+    expect(detectStaleYearsInQuery("top movies 2022", 2026)).toEqual([]);
+    expect(detectStaleYearsInQuery("latest laptops 2023", 2026)).toEqual([2023]);
+    expect(detectStaleYearsInQuery("latest laptops 2026", 2026)).toEqual([]);
+
+    const requestedUrls: URL[] = [];
+    const ddgHtml = `
+      <div class="result">
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fbest-laptops-2023">Best Laptops of 2023</a>
+        <div class="result__snippet">Original 2023 laptop review roundup.</div>
+      </div>
+    `;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+      requestedUrls.push(url);
+      return new Response(ddgHtml, { status: 200, headers: { "Content-Type": "text/html" } });
+    });
+
+    const ctx = {
+      caps: { imageAvailable: false, webAccessEnabled: true, workspacePath: null },
+      signal: new AbortController().signal,
+      generatedImages: [] as GeneratedImage[],
+    };
+
+    try {
+      // 1. Historical "best ... 2023" query without caller recency: no df=y filter, no stale-year correction note.
+      const historic = await executeAgentTool(
+        { id: "ws-hist", name: "web_search", arguments: JSON.stringify({ query: "best laptops 2023" }) },
+        ctx,
+      );
+      expect(historic.ok).toBe(true);
+      expect(requestedUrls[0]?.searchParams.get("df")).toBeNull();
+      const historicPayload = JSON.parse(historic.content) as {
+        recency?: string;
+        note: string;
+        results: Array<{ title: string; url: string }>;
+      };
+      expect(historicPayload.recency).toBeUndefined();
+      expect(historicPayload.note).not.toContain("2023");
+      expect(historicPayload.results[0]?.url).toBe("https://example.com/best-laptops-2023");
+
+      // 2. Freshness word + older year without caller recency: still does NOT send df=y (preserves historical sources),
+      //    while giving a non-destructive date note so the model can re-query if it wanted current results.
+      const staleFresh = await executeAgentTool(
+        { id: "ws-stale", name: "web_search", arguments: JSON.stringify({ query: "latest laptops 2023" }) },
+        ctx,
+      );
+      expect(staleFresh.ok).toBe(true);
+      expect(requestedUrls[1]?.searchParams.get("df")).toBeNull();
+      const stalePayload = JSON.parse(staleFresh.content) as { recency?: string; note: string };
+      expect(stalePayload.recency).toBeUndefined();
+      expect(stalePayload.note).toContain("2023");
+
+      // 3. Explicit caller recency="year" DOES send df=y.
+      const explicit = await executeAgentTool(
+        { id: "ws-year", name: "web_search", arguments: JSON.stringify({ query: "best laptops 2026", recency: "year" }) },
+        ctx,
+      );
+      expect(explicit.ok).toBe(true);
+      expect(requestedUrls[2]?.searchParams.get("df")).toBe("y");
+      const explicitPayload = JSON.parse(explicit.content) as { recency?: string };
+      expect(explicitPayload.recency).toBe("year");
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
