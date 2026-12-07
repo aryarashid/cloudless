@@ -705,6 +705,8 @@ export class InferenceWatchdog {
   private progressTimer?: NodeJS.Timeout;
   private terminalTimer?: NodeJS.Timeout;
   private terminalSeen = false;
+  /** Prompt tokens the engine last reported as read, so a repeated report is not taken as progress. */
+  private promptProcessed = -1;
 
   constructor(userSignal?: AbortSignal) {
     this.signal = userSignal ? AbortSignal.any([userSignal, this.controller.signal]) : this.controller.signal;
@@ -714,6 +716,7 @@ export class InferenceWatchdog {
     this.signal.throwIfAborted();
     this.clear();
     this.terminalSeen = false;
+    this.promptProcessed = -1;
     this.transportTimer = this.arm(this.firstTokenMs);
     this.progressTimer = this.arm(this.firstTokenMs);
     // The previous round can still be releasing its slot or closing a pooled socket.
@@ -769,6 +772,21 @@ export class InferenceWatchdog {
     if (this.terminalSeen) return;
     clearTimeout(this.progressTimer);
     this.progressTimer = this.arm(this.interTokenMs);
+  }
+
+  /**
+   * The engine reports how much of a long prompt it has read before the first token. Each report
+   * that moves forward grants a fresh first-token budget, so a big prompt on a slow computer is not
+   * mistaken for a hang. A report that repeats the same count is not progress.
+   */
+  receivedPromptProgress(processed: unknown): void {
+    if (this.terminalSeen || typeof processed !== "number" || !Number.isFinite(processed)) return;
+    if (processed <= this.promptProcessed) return;
+    this.promptProcessed = processed;
+    clearTimeout(this.progressTimer);
+    clearTimeout(this.transportTimer);
+    this.progressTimer = this.arm(this.firstTokenMs);
+    this.transportTimer = this.arm(this.firstTokenMs);
   }
 
   /** Starts a non-extendable finish deadline once the first terminal frame arrives. */
@@ -1711,6 +1729,8 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           stream: true,
           temperature: options.temperature ?? 0.7,
           cache_prompt: true,
+          // Reports prompt reading as it goes, so the stall watchdog can tell a long prompt from a hang.
+          return_progress: true,
           ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
           // Qwen3 reads this to skip (or force) its thinking block; templates
@@ -1761,6 +1781,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           }
           if (!parsed) continue;
           if (parsed.error) throw new Error(errorMessageFrom(JSON.stringify(parsed)));
+          if (parsed.prompt_progress) watchdog.receivedPromptProgress(parsed.prompt_progress.processed);
           const tps = parsed.timings?.predicted_per_second;
           if (typeof tps === "number" && Number.isFinite(tps) && tps > 0) serverTps = tps;
           const promptTps = parsed.timings?.prompt_per_second;
@@ -1963,6 +1984,8 @@ interface SseChunk {
     finish_reason?: string | null;
   }>;
   timings?: { predicted_per_second?: number; prompt_per_second?: number };
+  /** Sent while the engine reads the prompt when the request asks for `return_progress`. */
+  prompt_progress?: { processed?: unknown; total?: unknown };
   error?: unknown;
 }
 

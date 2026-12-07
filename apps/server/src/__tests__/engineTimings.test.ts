@@ -64,7 +64,7 @@ describe("llama request options and timings", () => {
     stream();
     await runtime.streamChatCompletion(turn, vi.fn());
     expect(vi.mocked(fetch).mock.calls[0]?.[1]?.body).toBe(JSON.stringify({
-      model: turn.modelId, messages: turn.messages, stream: true, temperature: 0.7, cache_prompt: true,
+      model: turn.modelId, messages: turn.messages, stream: true, temperature: 0.7, cache_prompt: true, return_progress: true,
     }));
   });
 
