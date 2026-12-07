@@ -201,7 +201,23 @@ describe("public site metadata", () => {
     expect(robots).toContain(`Sitemap: ${SITE_URL}sitemap.xml`);
 
     expect(linkHref(html, "manifest")).toBe("./site.webmanifest");
+    expect(html).toContain('<link rel="icon" href="./favicon.ico" sizes="16x16 32x32 48x48">');
     expect(html).toContain('<link rel="apple-touch-icon" href="./apple-touch-icon.png" sizes="180x180">');
+    const faviconIco = readFileSync(path.join(siteDir, "favicon.ico"));
+    expect(faviconIco.readUInt16LE(0), "favicon.ico reserved header").toBe(0);
+    expect(faviconIco.readUInt16LE(2), "favicon.ico ICO type").toBe(1);
+    expect(faviconIco.readUInt16LE(4), "favicon.ico icon count").toBeGreaterThanOrEqual(3);
+
+    const vercelConfig = JSON.parse(readSite("vercel.json")) as {
+      headers?: Array<{ source: string; headers: Array<{ key: string; value: string }> }>;
+    };
+    const rootRule = vercelConfig.headers?.find((entry) => entry.source === "/(.*)");
+    expect(rootRule).toBeDefined();
+    const headerMap = new Map(rootRule!.headers.map((entry) => [entry.key.toLowerCase(), entry.value]));
+    expect(headerMap.get("x-content-type-options")).toBe("nosniff");
+    expect(headerMap.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
+    expect(headerMap.get("x-frame-options")).toBe("DENY");
+    expect(headerMap.get("permissions-policy")).toContain("camera=()");
     const manifest = JSON.parse(readSite("site.webmanifest")) as {
       id?: string;
       name: string;
@@ -989,6 +1005,7 @@ describe("public site 404 page", () => {
     expect(html).toContain(`href="${SITE_PATH}#releases"`);
     expect(readSite("index.html")).toMatch(/id="releases"/);
     expect(linkHref(html, "manifest")).toBe(`${SITE_PATH}site.webmanifest`);
+    expect(html).toContain(`<link rel="icon" href="${SITE_PATH}favicon.ico" sizes="16x16 32x32 48x48">`);
     expect(html).toContain(`<link rel="apple-touch-icon" href="${SITE_PATH}apple-touch-icon.png" sizes="180x180">`);
     expect(meta(html, "viewport")).toContain("viewport-fit=cover");
     expect(html).toContain("min-height: 100svh");
