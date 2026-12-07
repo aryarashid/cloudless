@@ -28,6 +28,8 @@ data class WebSource(val title: String, val url: String, val snippet: String) {
 /** Keep these rules in step with the iOS WebSearchIntent. */
 object WebSearchIntent {
     private val explicitPattern = Regex("""\b(?:search\s+(?:the\s+)?(?:web|internet|online)|search\s+it|web\s+search|online\s+search|look\s+(?:it|this|that|them)\s+up|look\s+online|check\s+online|find\s+online|browse\s+(?:the\s+)?(?:web|internet))\b|^(?:please\s+)?(?:search\s+for|look\s+up|google)\b""", RegexOption.IGNORE_CASE)
+    /** Words that ask to keep this question off the web. They win over every other rule. */
+    private val refusalPattern = Regex("""\b(?:don['’]?t|do\s+not|never|no\s+need\s+to|without)\s+(?:\w+\s+){0,2}?(?:search|google|look\s+(?:\w+\s+)?up|brows|go\s+online|use\s+the\s+(?:web|internet))|\b(?:stay\s+offline|keep\s+(?:it|this)\s+offline|offline\s+only|no\s+(?:web|internet|online)\s+search(?:es|ing)?)\b""", RegexOption.IGNORE_CASE)
     private val timePattern = Regex("""\b(?:today|today's|tonight|tomorrow|yesterday|this\s+(?:week|weekend|month|year|morning|afternoon|evening)|next\s+(?:week|weekend|month)|last\s+night|right\s+now|currently|latest|newest|news|headlines?|happening|weather|forecast|scores?|standings|stock\s+price|share\s+price|exchange\s+rate|election|upcoming|events?\s+(?:in|near)|open\s+now|recent(?:ly)?|20[2-9][0-9])\b""", RegexOption.IGNORE_CASE)
     private val taskPattern = Regex("""^(?:please\s+)?(?:write|draft|rewrite|translate|summari[sz]e|proofread|edit|fix|refactor|explain\s+this|convert|format)\b""", RegexOption.IGNORE_CASE)
     private val fillerWords = setOf(
@@ -40,7 +42,7 @@ object WebSearchIntent {
 
     fun query(prompt: String, previousUserPrompt: String? = null): String? {
         val trimmed = prompt.trim()
-        if (trimmed.isEmpty() || trimmed.contains("```")) return null
+        if (trimmed.isEmpty() || trimmed.contains("```") || refusalPattern.containsMatchIn(trimmed)) return null
         if (explicitPattern.containsMatchIn(trimmed)) {
             if (namesNoTopic(trimmed)) {
                 val previous = previousUserPrompt?.trim()
@@ -61,7 +63,7 @@ object WebSearchIntent {
         val leadIns = listOf(
             """^(?:hey\s+)?(?:can|could|would)\s+you\s+(?:please\s+)?""",
             """^please\s+""",
-            """^(?:search|google|look\s+up|browse|check)\s+(?:the\s+)?(?:web|internet|online)?\s*(?:for|about)?\s*""",
+            """^(?:search|google|look\s+up|browse|check)\s+(?:the\s+)?(?:(?:web|internet|online)\b\s*)?(?:(?:for|about)\b\s*)?""",
             """^(?:find|look)\s+online\s+(?:for\s+)?""",
             """[,.;!?]?\s*\b(?:(?:please\s+)?(?:search|check|look)\s+(?:the\s+)?(?:web|internet|online)|web\s+search)\b(?:\s+for\s+(?:it|this|that|the\s+answer))?""",
         )

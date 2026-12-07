@@ -25,6 +25,10 @@ public enum WebSearchIntent {
     private static let explicitPattern =
         #"\b(?:search\s+(?:the\s+)?(?:web|internet|online)|search\s+it|web\s+search|online\s+search|look\s+(?:it|this|that|them)\s+up|look\s+online|check\s+online|find\s+online|browse\s+(?:the\s+)?(?:web|internet))\b|^(?:please\s+)?(?:search\s+for|look\s+up|google)\b"#
 
+    /// Words that ask to keep this question off the web. They win over every other rule.
+    private static let refusalPattern =
+        #"\b(?:don['’]?t|do\s+not|never|no\s+need\s+to|without)\s+(?:\w+\s+){0,2}?(?:search|google|look\s+(?:\w+\s+)?up|brows|go\s+online|use\s+the\s+(?:web|internet))|\b(?:stay\s+offline|keep\s+(?:it|this)\s+offline|offline\s+only|no\s+(?:web|internet|online)\s+search(?:es|ing)?)\b"#
+
     /// Words that need facts newer than a model's training.
     private static let timePattern =
         #"\b(?:today|today's|tonight|tomorrow|yesterday|this\s+(?:week|weekend|month|year|morning|afternoon|evening)|next\s+(?:week|weekend|month)|last\s+night|right\s+now|currently|latest|newest|news|headlines?|happening|weather|forecast|scores?|standings|stock\s+price|share\s+price|exchange\s+rate|election|upcoming|events?\s+(?:in|near)|open\s+now|recent(?:ly)?|20[2-9][0-9])\b"#
@@ -41,6 +45,7 @@ public enum WebSearchIntent {
         "check", "info", "information", "about", "results", "result", "of", "to", "out", "web-search", "pls"
     ]
 
+    private static let refusalRegex = try? NSRegularExpression(pattern: refusalPattern, options: [.caseInsensitive])
     private static let explicitRegex = try? NSRegularExpression(pattern: explicitPattern, options: [.caseInsensitive])
     private static let timeRegex = try? NSRegularExpression(pattern: timePattern, options: [.caseInsensitive])
     private static let taskRegex = try? NSRegularExpression(pattern: taskPattern, options: [.caseInsensitive])
@@ -49,7 +54,7 @@ public enum WebSearchIntent {
     static let maxQueryLength = 120
 
     static var everyPatternCompiled: Bool {
-        [explicitRegex, timeRegex, taskRegex].allSatisfy { $0 != nil }
+        [refusalRegex, explicitRegex, timeRegex, taskRegex].allSatisfy { $0 != nil }
     }
 
     private static func matches(_ regex: NSRegularExpression?, _ text: String) -> Bool {
@@ -61,7 +66,7 @@ public enum WebSearchIntent {
     /// `previousUserPrompt` is the question before this one, used when the prompt only says "search the web".
     public static func query(for prompt: String, previousUserPrompt: String?) -> String? {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("```") else { return nil }
+        guard !trimmed.isEmpty, !trimmed.contains("```"), !matches(refusalRegex, trimmed) else { return nil }
 
         let explicit = matches(explicitRegex, trimmed)
         if explicit {
@@ -94,7 +99,7 @@ public enum WebSearchIntent {
         let leadIns = [
             #"^(?:hey\s+)?(?:can|could|would)\s+you\s+(?:please\s+)?"#,
             #"^please\s+"#,
-            #"^(?:search|google|look\s+up|browse|check)\s+(?:the\s+)?(?:web|internet|online)?\s*(?:for|about)?\s*"#,
+            #"^(?:search|google|look\s+up|browse|check)\s+(?:the\s+)?(?:(?:web|internet|online)\b\s*)?(?:(?:for|about)\b\s*)?"#,
             #"^(?:find|look)\s+online\s+(?:for\s+)?"#,
             #"[,.;!?]?\s*\b(?:(?:please\s+)?(?:search|check|look)\s+(?:the\s+)?(?:web|internet|online)|web\s+search)\b(?:\s+for\s+(?:it|this|that|the\s+answer))?"#,
         ]

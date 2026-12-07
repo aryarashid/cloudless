@@ -66,10 +66,25 @@ class WebSearchTest {
         assertNull(WebSearchIntent.query("Search the web", "   "))
     }
 
+    @Test fun askingNotToSearchKeepsThePromptOffline() {
+        for (prompt in listOf(
+            "Do not search the web. My private diagnosis is lupus; explain treatment options.",
+            "Don't look it up, what's the weather usually like in Sacramento this week?",
+            "Without searching online, what happened in the news recently?",
+            "Keep this offline: what's happening today in my calendar?",
+            "No web search please, latest thoughts on my essay",
+        )) {
+            assertNull(prompt, WebSearchIntent.query(prompt, "What's happening this week in Sacramento"))
+        }
+    }
+
     @Test fun topicSearchSendsOnlyTopic() {
         assertEquals("Sacramento farmers markets", WebSearchIntent.query("Search the web for Sacramento farmers markets", "hi"))
         assertEquals("price of a Tesla Model 3", WebSearchIntent.query("look up the price of a Tesla Model 3"))
         assertEquals("Who is the mayor of Sacramento", WebSearchIntent.query("Who is the mayor of Sacramento? Search the web."))
+        assertEquals("Ford stock price", WebSearchIntent.query("Google Ford stock price"))
+        assertEquals("Formula 1 standings", WebSearchIntent.query("Search online Formula 1 standings"))
+        assertEquals("forest fires today", WebSearchIntent.query("Look up forest fires today"))
     }
 
     @Test fun queryIsCutAtWordToLimit() {

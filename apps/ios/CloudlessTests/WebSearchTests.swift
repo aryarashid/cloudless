@@ -47,10 +47,25 @@ final class WebSearchTests: XCTestCase {
         XCTAssertNil(WebSearchIntent.query(for: "Search the web for the answer", previousUserPrompt: nil))
     }
 
+    func testAskingNotToSearchKeepsThePromptOffline() {
+        for prompt in [
+            "Do not search the web. My private diagnosis is lupus; explain treatment options.",
+            "Don't look it up, what's the weather usually like in Sacramento this week?",
+            "Without searching online, what happened in the news recently?",
+            "Keep this offline: what's happening today in my calendar?",
+            "No web search please, latest thoughts on my essay",
+        ] {
+            XCTAssertNil(WebSearchIntent.query(for: prompt, previousUserPrompt: "What's happening this week in Sacramento"), prompt)
+        }
+    }
+
     func testAskingToSearchForATopicSendsOnlyTheTopic() {
         XCTAssertEqual(WebSearchIntent.query(for: "Search the web for Sacramento farmers markets", previousUserPrompt: "hi"), "Sacramento farmers markets")
         XCTAssertEqual(WebSearchIntent.query(for: "look up the price of a Tesla Model 3", previousUserPrompt: nil), "price of a Tesla Model 3")
         XCTAssertEqual(WebSearchIntent.query(for: "Who is the mayor of Sacramento? Search the web.", previousUserPrompt: nil), "Who is the mayor of Sacramento")
+        XCTAssertEqual(WebSearchIntent.query(for: "Google Ford stock price", previousUserPrompt: nil), "Ford stock price")
+        XCTAssertEqual(WebSearchIntent.query(for: "Search online Formula 1 standings", previousUserPrompt: nil), "Formula 1 standings")
+        XCTAssertEqual(WebSearchIntent.query(for: "Look up forest fires today", previousUserPrompt: nil), "forest fires today")
     }
 
     func testQueryIsCutAtAWordToTheLimit() {
