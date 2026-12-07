@@ -125,8 +125,54 @@ final class WebSearchTests: XCTestCase {
         XCTAssertFalse(small.contains("Result 5"))
         let roomy = WebSearchPrompt.resultsBlock(query: "q", sources: sources, byteBudget: 10_000)
         XCTAssertTrue(roomy.contains("[5] Result 5 (site5.test)"))
-        XCTAssertEqual(WebSearchPrompt.byteBudget(contextTokens: 2048), 1024)
-        XCTAssertEqual(WebSearchPrompt.byteBudget(contextTokens: 4096), 3072)
+        XCTAssertEqual(WebSearchPrompt.byteBudget(contextTokens: 2048), 2048)
+        XCTAssertEqual(WebSearchPrompt.byteBudget(contextTokens: 4096), 6144)
+    }
+
+    func testPageLinesShareTheRoomLeftAfterSnippets() {
+        let sources = [
+            WebSource(title: "Events", url: "https://events.test/week", snippet: "Find events this week."),
+            WebSource(title: "Guide", url: "https://guide.test/", snippet: "A city guide."),
+        ]
+        let pages = [
+            "https://events.test/week": (1...40).map { "Event number \($0) at the Midtown venue" },
+            "https://guide.test/": ["Holiday market on Saturday at Cesar Chavez Plaza"],
+        ]
+        let block = WebSearchPrompt.resultsBlock(query: "q", sources: sources, pages: pages, byteBudget: 1200)
+        XCTAssertLessThanOrEqual(block.utf8.count, 1200)
+        XCTAssertTrue(block.contains("[1] Events (events.test)\nFind events this week.\nFrom the page:\nEvent number 1 at the Midtown venue\nEvent number 2"))
+        XCTAssertTrue(block.contains("[2] Guide (guide.test)\nA city guide.\nFrom the page:\nHoliday market on Saturday at Cesar Chavez Plaza"))
+        XCTAssertFalse(block.contains("Event number 40"))
+        // With no room beyond the snippets, pages are left out rather than cut mid-line.
+        let tight = WebSearchPrompt.resultsBlock(query: "q", sources: sources, pages: pages, byteBudget: 120)
+        XCTAssertFalse(tight.contains("From the page"))
+    }
+
+    func testPageReaderKeepsTextAndDropsPageFurniture() {
+        let html = """
+        <html><head><style>.a{}</style><script>var x = "Christmas";</script></head><body>
+        <nav><a>Home</a><a>Things to do in Sacramento menu link</a></nav>
+        <h1>Things to Do in Sacramento This Week</h1>
+        <div>Your version of Internet Explorer is not longer supported.</div>
+        <div><h3>Christmas at 40 Acres</h3><p>Sacramento &middot; Underground Books</p>
+        <button>Save this event: Christmas at 40 Acres</button></div>
+        <div><h3>Christmas at 40 Acres</h3></div>
+        <p>Short</p><p>Canadian Dollar</p>
+        <footer>Privacy and terms for the whole site</footer>
+        </body></html>
+        """
+        XCTAssertEqual(PageReader.readableLines(html), [
+            "Things to Do in Sacramento This Week",
+            "Christmas at 40 Acres",
+            "Sacramento · Underground Books",
+        ])
+        // Inside a main element, only the main element is read.
+        let withMain = "<div>Site-wide banner text here</div><main><p>Holiday market on Saturday downtown</p></main><div>After the main part</div>"
+        XCTAssertEqual(PageReader.readableLines(withMain), ["Holiday market on Saturday downtown"])
+        XCTAssertTrue(PageReader.isReadable("https://www.eventbrite.com/d/ca--sacramento/events--this-week/"))
+        XCTAssertFalse(PageReader.isReadable("https://www.reddit.com/r/Sacramento/"))
+        XCTAssertFalse(PageReader.isReadable("https://city.test/agenda.pdf"))
+        XCTAssertFalse(PageReader.isReadable("ftp://city.test/"))
     }
 
     func testSystemPromptCarriesDateAndResults() {
@@ -208,6 +254,16 @@ final class LiveWebSearchTests: XCTestCase {
             print("LIVE RESULT: \(result.domain) | \(result.title) | \(result.snippet.prefix(80))")
             XCTAssertTrue(result.url.hasPrefix("http"))
             XCTAssertFalse(result.domain.hasSuffix("duckduckgo.com"))
+        }
+        // The exact system prompt a phone with 2048 and 4096 tokens of context would send, for checking a model's answer.
+        let pages = await WebSearchClient().readPages(results)
+        print("LIVE PAGES READ: \(pages.map { "\($0.key) (\($0.value.count) lines)" })")
+        let decision = PromptRouter.classify("What's happening this week in Sacramento")
+        for tokens in [2048, 4096] {
+            let prompt = buildPhoneSystemPrompt(decision: decision, web: .results(query: "What's happening this week in Sacramento", sources: results, pages: pages), contextTokens: tokens)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("cloudless-system-\(tokens).txt")
+            try prompt.write(to: file, atomically: true, encoding: .utf8)
+            print("SYSTEM PROMPT FILE: \(file.path)")
         }
     }
 }

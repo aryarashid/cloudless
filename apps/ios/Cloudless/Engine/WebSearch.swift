@@ -205,6 +205,14 @@ public enum DuckDuckGoParser {
             .replacingOccurrences(of: "&gt;", with: ">", options: .caseInsensitive)
             .replacingOccurrences(of: "&quot;", with: "\"", options: .caseInsensitive)
             .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&middot;", with: "·", options: .caseInsensitive)
+            .replacingOccurrences(of: "&mdash;", with: "—", options: .caseInsensitive)
+            .replacingOccurrences(of: "&ndash;", with: "–", options: .caseInsensitive)
+            .replacingOccurrences(of: "&rsquo;", with: "\u{2019}", options: .caseInsensitive)
+            .replacingOccurrences(of: "&lsquo;", with: "\u{2018}", options: .caseInsensitive)
+            .replacingOccurrences(of: "&ldquo;", with: "\u{201C}", options: .caseInsensitive)
+            .replacingOccurrences(of: "&rdquo;", with: "\u{201D}", options: .caseInsensitive)
+            .replacingOccurrences(of: "&hellip;", with: "…", options: .caseInsensitive)
             .replacingOccurrences(of: "&apos;", with: "'", options: .caseInsensitive)
         for match in allMatches(#"&#(x[0-9a-fA-F]+|[0-9]+);"#, in: text).reversed() {
             let code = match.groups[0]
@@ -307,16 +315,47 @@ public final class WebSearchClient: Sendable {
         throw WebSearchError.rateLimited
     }
 
+    /// Reads the text of the first `maxPages` results that are ordinary pages, side by side.
+    /// A page that is slow, large or not HTML is skipped, so the answer never waits long on one site.
+    /// Returns the readable lines of each page, by URL.
+    public func readPages(_ sources: [WebSource], maxPages: Int = 2) async -> [String: [String]] {
+        // One page per site: two listings from the same site mostly repeat each other.
+        var domains = Set<String>()
+        let picked = Array(sources.filter { PageReader.isReadable($0.url) && domains.insert($0.domain).inserted }.prefix(maxPages))
+        return await withTaskGroup(of: (String, [String])?.self) { group in
+            for source in picked {
+                group.addTask { [session] in
+                    guard let url = URL(string: source.url) else { return nil }
+                    var request = URLRequest(url: url, timeoutInterval: 6)
+                    request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+                    request.setValue("text/html,application/xhtml+xml;q=0.9", forHTTPHeaderField: "Accept")
+                    request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+                    guard let (data, response) = try? await session.data(for: request),
+                          let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                          (http.value(forHTTPHeaderField: "Content-Type") ?? "text/html").lowercased().contains("html") else { return nil }
+                    let html = String(decoding: data.prefix(Self.maxPageBytes), as: UTF8.self)
+                    let lines = PageReader.readableLines(html)
+                    return lines.isEmpty ? nil : (source.url, lines)
+                }
+            }
+            var pages: [String: [String]] = [:]
+            for await item in group {
+                if let (url, lines) = item { pages[url] = lines }
+            }
+            return pages
+        }
+    }
+
+    private static let maxPageBytes = 1024 * 1024
+    private static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+
     private func fetch(
         _ url: URL,
         parser: (String, Int) -> [WebSource],
         maxResults: Int
     ) async throws -> (results: [WebSource], challenged: Bool) {
         var request = URLRequest(url: url)
-        request.setValue(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
-            forHTTPHeaderField: "User-Agent"
-        )
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("text/html,application/xhtml+xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
         request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
         let (data, response) = try await session.data(for: request)
@@ -331,6 +370,54 @@ public final class WebSearchClient: Sendable {
     }
 }
 
+/// Turns a result page into short lines of readable text, the way the desktop reader drops page furniture.
+public enum PageReader {
+    private static let skippedHosts = [
+        "youtube.com", "youtu.be", "reddit.com", "x.com", "twitter.com", "facebook.com",
+        "instagram.com", "tiktok.com", "pinterest.com", "linkedin.com",
+    ]
+
+    /// True for an http(s) page on a site that serves readable HTML, not a file or a social feed.
+    public static func isReadable(_ rawURL: String) -> Bool {
+        guard let url = URL(string: rawURL), let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host?.lowercased() else { return false }
+        let bare = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        if skippedHosts.contains(where: { bare == $0 || bare.hasSuffix("." + $0) }) { return false }
+        let fileExtensions: Set<String> = ["pdf", "zip", "gz", "dmg", "exe", "png", "jpg", "jpeg", "gif", "webp", "svg", "mp4", "mov", "mp3", "wav"]
+        return !fileExtensions.contains(url.pathExtension.lowercased())
+    }
+
+    /// Lines that read as text: scripts, styles, menus and footers removed, each line said once,
+    /// and share, save, cookie and sign-in prompts left out.
+    public static func readableLines(_ html: String, maxLines: Int = 80) -> [String] {
+        // A page that marks its main content is read from there, past the menus and filters.
+        var text = html.range(of: #"(?is)<main\b.*?</main\s*>"#, options: .regularExpression).map { String(html[$0]) } ?? html
+        for (pattern, replacement) in [
+            (#"(?is)<(script|style|noscript|svg|nav|footer|header|form|iframe|template|button|select|label)\b.*?</\1\s*>"#, " "),
+            (#"(?is)<!--.*?-->"#, " "),
+            (#"(?i)<(br|/p|/div|/li|/h[1-6]|/tr|/td|/section|/article|/a)\b[^>]*>"#, "\n"),
+            (#"<[^>]+>"#, " "),
+        ] {
+            text = text.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+        }
+        text = DuckDuckGoParser.decodeEntities(text)
+        let noise = #"(?i)^(?:save this|share this|sign in|log in|sign up|subscribe|accept|cookie|we use cookies|your version of internet explorer|skip to|menu|search|follow us|privacy policy|terms of)"#
+        var seen = Set<String>()
+        var lines: [String] = []
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            // Fewer than three words is a label or a button, not something to read.
+            guard line.count >= 12, line.count <= 400, line.split(separator: " ").count >= 3,
+                  line.range(of: noise, options: .regularExpression) == nil,
+                  seen.insert(line.lowercased()).inserted else { continue }
+            lines.append(line)
+            if lines.count >= maxLines { break }
+        }
+        return lines
+    }
+}
+
 /// Builds the text that puts search results in front of the model.
 public enum WebSearchPrompt {
     public static func todayLine(_ now: Date = Date(), locale: Locale = Locale(identifier: "en_US_POSIX")) -> String {
@@ -340,9 +427,10 @@ public enum WebSearchPrompt {
         return "Today is \(formatter.string(from: now))."
     }
 
-    /// The results block, cut to `byteBudget` UTF-8 bytes by dropping whole results from the end
-    /// and then shortening the last snippet. Small phone contexts have little room.
-    public static func resultsBlock(query: String, sources: [WebSource], byteBudget: Int) -> String {
+    /// The results block, cut to `byteBudget` UTF-8 bytes. Titles and snippets come first, dropping whole
+    /// results from the end and then shortening the last snippet if even they do not fit. Whatever room is
+    /// left is shared between the pages that were read, as whole lines in page order.
+    public static func resultsBlock(query: String, sources: [WebSource], pages: [String: [String]] = [:], byteBudget: Int) -> String {
         let header = "Web search results for \"\(query)\":"
         var entries = sources.enumerated().map { index, source in
             var line = "[\(index + 1)] \(source.title) (\(source.domain))"
@@ -355,19 +443,38 @@ public enum WebSearchPrompt {
         while entries.count > 1 && render(entries).utf8.count > byteBudget {
             entries.removeLast()
         }
-        var text = render(entries)
-        if text.utf8.count > byteBudget, var last = entries.popLast() {
+        if render(entries).utf8.count > byteBudget, var last = entries.popLast() {
             while !last.isEmpty && render(entries + [last + "…"]).utf8.count > byteBudget {
                 last.removeLast()
             }
-            text = render(entries + [last + "…"])
+            return render(entries + [last + "…"])
         }
-        return text
+
+        let readIndexes = entries.indices.filter { !(pages[sources[$0].url] ?? []).isEmpty }
+        guard !readIndexes.isEmpty else { return render(entries) }
+        let lead = "\nFrom the page:"
+        let room = byteBudget - render(entries).utf8.count
+        let share = room / readIndexes.count - lead.utf8.count
+        guard share >= 80 else { return render(entries) }
+        for index in readIndexes {
+            var used = 0
+            var kept: [String] = []
+            for line in pages[sources[index].url] ?? [] {
+                let cost = line.utf8.count + 1
+                if used + cost > share { break }
+                kept.append(line)
+                used += cost
+            }
+            if !kept.isEmpty {
+                entries[index] += lead + "\n" + kept.joined(separator: "\n")
+            }
+        }
+        return render(entries)
     }
 
-    /// Room for results in the prompt, in UTF-8 bytes: about a third of what the context holds
-    /// after the reply's share, at three bytes a token as clipInferenceTurns counts.
+    /// Room for results in the prompt, in UTF-8 bytes: two bytes for each token of context left
+    /// after the reply's 1024. clipInferenceTurns allows three, so the question and some history still fit.
     public static func byteBudget(contextTokens: Int) -> Int {
-        max(600, contextTokens - 1024)
+        max(600, (contextTokens - 1024) * 2)
     }
 }

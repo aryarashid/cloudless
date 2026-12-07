@@ -283,7 +283,8 @@ public final class CloudlessViewModel {
                 searchingMessageID = assistantID
                 do {
                     let sources = try await webSearch.search(webQuery)
-                    web = sources.isEmpty ? .noResults(query: webQuery) : .results(query: webQuery, sources: sources)
+                    let pages = sources.isEmpty ? [:] : await webSearch.readPages(sources)
+                    web = sources.isEmpty ? .noResults(query: webQuery) : .results(query: webQuery, sources: sources, pages: pages)
                     updateAssistantSources(conversationID: convID, messageID: assistantID, sources: sources)
                 } catch {
                     web = .failed(query: webQuery)
@@ -440,7 +441,7 @@ func dropEmptyAssistantMessage(_ messages: [ChatMessage], messageID: UUID) -> [C
 /// What a web search gave a reply.
 enum PhoneWebContext: Equatable {
     case none
-    case results(query: String, sources: [WebSource])
+    case results(query: String, sources: [WebSource], pages: [String: [String]] = [:])
     case noResults(query: String)
     case failed(query: String)
 }
@@ -464,13 +465,13 @@ When the user asks for a chart or graph, include a fenced ```cloudless-chart blo
     switch web {
     case .none:
         break
-    case .results(let query, let sources):
+    case .results(let query, let sources, let pages):
         base += """
 
 
-You searched the web for this question just now. Answer from the search results below, and name the sites you used. If the results do not fully answer it, say what they do show. Do not say you cannot browse the web or lack real-time access.
+You searched the web for this question just now. Answer from the search results below and name the sites you used. Copy each name, day and time exactly as the results write it, for example \"Saturday at 11:00 AM\", and list each item once. If the results do not fully answer it, say what they do show. Do not say you cannot browse the web or lack real-time access.
 
-\(WebSearchPrompt.resultsBlock(query: query, sources: sources, byteBudget: WebSearchPrompt.byteBudget(contextTokens: contextTokens)))
+\(WebSearchPrompt.resultsBlock(query: query, sources: sources, pages: pages, byteBudget: WebSearchPrompt.byteBudget(contextTokens: contextTokens)))
 """
     case .noResults(let query):
         base += "\n\nYou searched the web for \"\(query)\" just now and found nothing. Say so in one sentence, then answer from what you know and note that it may be out of date."
