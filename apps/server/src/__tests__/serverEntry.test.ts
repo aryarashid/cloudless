@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,8 +27,9 @@ async function occupyPort(): Promise<number> {
 }
 
 /** Starts the real server entry against a throwaway data folder. */
-async function startServer(port: number, extraEnv: Record<string, string>) {
+async function startServer(port: number, extraEnv: Record<string, string>, seed?: (dataDir: string) => Promise<void>) {
   const dataDir = await mkdtemp(join(tmpdir(), "cloudless-entry-"));
+  await seed?.(dataDir);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     CLOUDLESS_DATA_DIR: dataDir,
@@ -71,7 +72,7 @@ async function startServer(port: number, extraEnv: Record<string, string>) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   };
-  return { child, exited, ready, output: () => ({ stdout, stderr }) };
+  return { child, exited, ready, dataDir, output: () => ({ stdout, stderr }) };
 }
 
 describe("server port", () => {
@@ -104,6 +105,30 @@ describe("server port", () => {
     expect(await server.exited).toBe(1);
     expect(await server.ready()).toBeNull();
     expect(server.output().stderr).toMatch(/Cloudless could not start:.*EADDRINUSE/);
+  }, 60_000);
+});
+
+describe("damaged saved data", () => {
+  it("starts with a damaged cloudless.db, keeps it aside and says so on the health check", async () => {
+    const garbage = Buffer.alloc(16_384, 0x41);
+    const server = await startServer(await occupyPort(), { CLOUDLESS_PORT_FALLBACK: "1" },
+      (dataDir) => writeFile(join(dataDir, "cloudless.db"), garbage));
+    const url = await server.ready();
+    expect(url, server.output().stderr).not.toBeNull();
+
+    const health = (await (await fetch(`${url}/api/health`)).json()) as { ok: boolean; databaseRecovered?: { backupFile: string } };
+    expect(health.ok).toBe(true);
+    expect(health.databaseRecovered?.backupFile).toMatch(/^cloudless\.db\.corrupt-/);
+    expect(await readFile(join(server.dataDir, health.databaseRecovered!.backupFile))).toEqual(garbage);
+    expect(server.output().stderr).toContain("Cloudless could not read its saved data.");
+    // The new database works: a chat can be created.
+    const created = await fetch(`${url}/api/conversations`, {
+      method: "POST", headers: { "Content-Type": "application/json", Origin: url! }, body: JSON.stringify({}),
+    });
+    expect(created.status, await created.clone().text()).toBeLessThan(300);
+
+    server.child.stdin!.end();
+    expect(await server.exited).toBe(0);
   }, 60_000);
 });
 

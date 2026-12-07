@@ -21,6 +21,7 @@ import {
   ToolCallAccumulator,
   type ToolCallDeltaChunk,
 } from "./agentTools.js";
+import { describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import { normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
 import {
@@ -990,6 +991,12 @@ export class MlxRuntime extends EventEmitter {
       if (error instanceof Error && error.name === "AbortError") {
         aborted = true;
         return finish();
+      }
+      if (isLostEngineConnection(error)) {
+        const lost = await describeLostEngine(server.child);
+        // A worker that dropped the connection but still runs is not trusted with the next turn.
+        if (this.server === server) await this.stop();
+        throw lost;
       }
       throw error;
     } finally {

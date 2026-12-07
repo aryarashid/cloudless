@@ -45,6 +45,14 @@ const defaultSettings: StoredSettings = {
  */
 const DAMAGED_SETTINGS_FALLBACK: Partial<AppSettings> = { webAccessEnabled: false, autoCleanupEnabled: false };
 
+/**
+ * Settings for a store started over after damage. Setup already ran on this computer, and the
+ * switches the person may have turned off stay off.
+ */
+function recoveredSettings(): StoredSettings {
+  return { ...defaultSettings, ...DAMAGED_SETTINGS_FALLBACK, autoSetupCompleted: true };
+}
+
 /** A rolling summary of older turns, persisted so a restart never re-summarizes. */
 export interface StoredCompaction {
   /** Keys of the history messages the summary covers, joined. Used as a prefix check. */
@@ -148,6 +156,8 @@ type JsonStore = {
   connectionGrants: StoredConnectionGrant[];
   queuedMessages?: QueuedFollowUp[];
   fileSnapshots?: FileSnapshotRecord[];
+  /** Set when this store replaced a damaged one; see RECOVERED_FROM_KEY. */
+  recoveredFrom?: string;
 };
 
 export class StoreValidationError extends Error {
@@ -448,6 +458,54 @@ function preview(content: string): string {
   return content.replace(/\s+/g, " ").trim().slice(0, 160);
 }
 
+/** What startup did with a saved-data file it could not read. */
+export interface DatabaseRecovery {
+  /** Where the damaged file was moved. Its -wal and -shm files, if any, sit beside it with the same name. */
+  backupPath: string;
+}
+
+/**
+ * True only for SQLite's own "this file is damaged" answers: SQLITE_CORRUPT (11) and SQLITE_NOTADB
+ * (26). A busy, locked, full or unreadable file is not damaged, and must never be moved aside.
+ */
+export function isCorruptDatabaseError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const errcode = (error as { errcode?: unknown }).errcode;
+  if (typeof errcode === "number") return (errcode & 0xff) === 11 || (errcode & 0xff) === 26;
+  return /\b(?:SQLITE_CORRUPT|SQLITE_NOTADB)\b|file is not a database|database disk image is malformed/i.test(error.message);
+}
+
+/**
+ * Moves a damaged saved-data file aside, with its SQLite sidecar files, so the next open starts
+ * fresh and the original bytes stay on disk for recovery. Any rename that fails puts back what
+ * was already moved and throws: a new database beside a stale WAL file is worse than not starting.
+ */
+export function quarantineDamagedFile(file: string, sidecars: readonly string[] = []): DatabaseRecovery {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  let backupPath = `${file}.corrupt-${stamp}`;
+  for (let n = 2; existsSync(backupPath); n++) backupPath = `${file}.corrupt-${stamp}-${n}`;
+  const moves: Array<[string, string]> = [[file, backupPath]];
+  for (const suffix of sidecars) {
+    if (existsSync(`${file}${suffix}`)) moves.push([`${file}${suffix}`, `${backupPath}${suffix}`]);
+  }
+  const done: Array<[string, string]> = [];
+  try {
+    for (const [from, to] of moves) {
+      renameSync(from, to);
+      done.push([from, to]);
+    }
+  } catch (error) {
+    for (const [from, to] of done.reverse()) {
+      try { renameSync(to, from); } catch { /* leave it where it is; the error below says what failed */ }
+    }
+    throw error;
+  }
+  return { backupPath };
+}
+
+/** Marks a database started over after damage, so pictures the old one used are never cleaned up as unused. */
+const RECOVERED_FROM_KEY = "recovered_from";
+
 function loadSqlite(): typeof DatabaseSync | undefined {
   try {
     return (createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite")).DatabaseSync;
@@ -540,7 +598,8 @@ const FTS_TRIGGERS = [
 const staleMemory = () => new MemoryValidationError(409, "This memory was already edited since then.");
 
 export class CloudlessDatabase {
-  private readonly sqlite?: DatabaseSync;
+  /** Set once by the constructor; openSqlite also sets it while it brings the tables up to date. */
+  private sqlite?: DatabaseSync;
   private readonly jsonPath: string;
   private json?: JsonStore;
   private closed = false;
@@ -550,6 +609,10 @@ export class CloudlessDatabase {
   private settingsDamageReported = false;
   /** A message list that picture cleanup cannot read is reported once, not on every scan. */
   private cleanupDamageReported = false;
+  /** Set when this launch found the saved data damaged, moved it aside and started fresh. */
+  readonly recovery: DatabaseRecovery | null = null;
+  /** True when this store replaced a damaged one: pictures it does not know about may belong to the backup. */
+  private replacedDamagedStore = false;
 
   constructor(dbPath: string) {
     this.jsonPath = dbPath === ":memory:" ? dbPath : `${dbPath}.json`;
@@ -561,9 +624,23 @@ export class CloudlessDatabase {
       if (!jsonExists && dbPath !== ":memory:" && existsSync(dbPath)) {
         throw new Error("This Cloudless database requires a Node runtime with built-in SQLite.");
       }
-      const data: Partial<JsonStore> = jsonExists
-        ? JSON.parse(readFileSync(this.jsonPath, "utf8")) as Partial<JsonStore>
-        : { conversations: [], messages: [], settings: defaultSettings };
+      let data: Partial<JsonStore> = { conversations: [], messages: [], settings: defaultSettings };
+      if (jsonExists) {
+        const text = readFileSync(this.jsonPath, "utf8");
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch (error) {
+          if (!(error instanceof SyntaxError)) throw error;
+        }
+        if (isRecord(parsed)) {
+          data = parsed as Partial<JsonStore>;
+        } else {
+          // Unreadable saved data would stop every launch. Keep it aside and start over.
+          this.recovery = quarantineDamagedFile(this.jsonPath);
+          data = { conversations: [], messages: [], settings: recoveredSettings(), recoveredFrom: this.recovery.backupPath };
+        }
+      }
       this.json = {
         conversations: (data.conversations ?? []).map((conversation) => ({ ...conversation, workspacePath: conversation.workspacePath ?? null })),
         messages: data.messages ?? [],
@@ -575,16 +652,47 @@ export class CloudlessDatabase {
         connectionGrants: Array.isArray(data.connectionGrants) ? data.connectionGrants : [],
         queuedMessages: Array.isArray(data.queuedMessages) ? data.queuedMessages : [],
         fileSnapshots: Array.isArray(data.fileSnapshots) ? data.fileSnapshots : [],
+        ...(typeof data.recoveredFrom === "string" ? { recoveredFrom: data.recoveredFrom } : {}),
       };
+      this.replacedDamagedStore = typeof data.recoveredFrom === "string";
+      if (this.recovery) this.writeJson(this.json);
       return;
     }
 
-    this.sqlite = new SQLite(dbPath);
+    let sqlite: DatabaseSync;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        sqlite = this.openSqlite(SQLite, dbPath);
+        break;
+      } catch (error) {
+        // Only a damaged file is moved aside, and only once: a second failure is not about the file.
+        if (attempt || dbPath === ":memory:" || !isCorruptDatabaseError(error)) throw error;
+        this.recovery = quarantineDamagedFile(dbPath, ["-wal", "-shm", "-journal"]);
+        console.error(`Cloudless could not read its saved data. It moved the damaged file to ${this.recovery.backupPath} and started fresh.`);
+      }
+    }
+    this.sqlite = sqlite;
+    if (this.recovery) {
+      // The person may have turned web access or cleanup off, so the new database must not switch them on.
+      sqlite.prepare("UPDATE settings SET value = ? WHERE id = 1").run(JSON.stringify(recoveredSettings()));
+      sqlite.prepare("INSERT OR REPLACE INTO cloudless_meta (key, value) VALUES (?, ?)")
+        .run(RECOVERED_FROM_KEY, this.recovery.backupPath);
+    }
+    this.replacedDamagedStore = Boolean(
+      sqlite.prepare("SELECT 1 FROM cloudless_meta WHERE key = ?").get(RECOVERED_FROM_KEY),
+    );
+    this.fts = this.setupFullTextSearch();
+  }
+
+  /** Opens the SQLite file and brings its tables up to date. Closes it again on any failure. */
+  private openSqlite(SQLite: typeof DatabaseSync, dbPath: string): DatabaseSync {
+    const sqlite = new SQLite(dbPath);
+    this.sqlite = sqlite;
     try {
       // SQLite lower() folds ASCII only; use the same Unicode casing as the JSON store.
-      this.sqlite.function("cloudless_lower", { deterministic: true },
+      sqlite.function("cloudless_lower", { deterministic: true },
         (value) => typeof value === "string" ? value.toLowerCase() : null);
-      this.sqlite.exec(`
+      sqlite.exec(`
         PRAGMA busy_timeout = 5000;
         PRAGMA foreign_keys = ON;
         PRAGMA journal_mode = WAL;
@@ -710,11 +818,14 @@ export class CloudlessDatabase {
         }
         this.sqlite!.prepare("INSERT OR IGNORE INTO settings VALUES (1, ?)").run(JSON.stringify(defaultSettings));
       });
+      // Startup reads the settings first; a damaged settings page must be found here, not there.
+      this.sqlite!.prepare("SELECT value FROM settings WHERE id = 1").get();
     } catch (error) {
-      this.sqlite.close();
+      try { sqlite.close(); } catch { /* already unusable */ }
+      this.sqlite = undefined;
       throw error;
     }
-    this.fts = this.setupFullTextSearch();
+    return sqlite;
   }
 
   /**
@@ -2468,6 +2579,8 @@ export class CloudlessDatabase {
    * row never makes a picture it uses look unused, and never blocks a download or a chat delete.
    */
   listReferencedImageIds(): Set<string> | null {
+    // After a fresh start the damaged backup may still point at pictures this database never saw.
+    if (this.replacedDamagedStore) return null;
     const ids = new Set<string>();
     const rows = this.storedColumn("images", "images IS NOT NULL");
     for (const stored of rows) {

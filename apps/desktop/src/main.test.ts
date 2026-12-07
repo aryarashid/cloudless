@@ -273,6 +273,64 @@ it("stops asking when the window loads a new page or its page crashes, until the
   expect(electron.dialog.showMessageBox).not.toHaveBeenCalled();
 });
 
+// These run before the quit test: once the app is quitting, a crashed window is left alone.
+it("reloads a window whose page crashed, a few times on its own, then asks before reloading again", async () => {
+  const window = electron.windows[0]!;
+  const crash = (reason = "crashed") => electron.contents.emit("render-process-gone", {}, { reason, exitCode: 1 });
+  const loads = () => window.loadURL.mock.calls.length;
+  const RELOAD_BUTTON = 0;
+  electron.dialog.showMessageBox.mockResolvedValue({ response: RELOAD_BUTTON });
+
+  // Let the reload from the earlier test's crash finish first.
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  // A page that closed normally is not reloaded.
+  const before = loads();
+  crash("clean-exit");
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(loads()).toBe(before);
+
+  // Crashes reload on their own until the limit for the minute is reached (an earlier test crashed once already).
+  let reloads = 0;
+  let beforeAsking = 0;
+  for (let i = 0; i < 5 && !electron.dialog.showMessageBox.mock.calls.length; i++) {
+    const start = loads();
+    crash();
+    if (electron.dialog.showMessageBox.mock.calls.length) {
+      beforeAsking = start;
+      break;
+    }
+    await vi.waitFor(() => expect(loads()).toBe(start + 1));
+    expect(window.loadURL).toHaveBeenLastCalledWith(appUrl);
+    reloads += 1;
+  }
+  expect(reloads).toBeGreaterThanOrEqual(2);
+  expect(reloads).toBeLessThanOrEqual(3);
+
+  // Then it asks. Choosing Reload loads the page again and starts the count over.
+  expect(electron.dialog.showMessageBox).toHaveBeenCalledTimes(1);
+  const [parent, options] = electron.dialog.showMessageBox.mock.calls[0]!;
+  expect(parent).toBe(window);
+  expect(options).toMatchObject({ buttons: ["Reload", "Quit Cloudless"], message: "The Cloudless window keeps stopping." });
+  await vi.waitFor(() => expect(loads()).toBe(beforeAsking + 1));
+  expect(window.loadURL).toHaveBeenLastCalledWith(appUrl);
+  expect(electron.module.app.quit).not.toHaveBeenCalled();
+});
+
+it("quits when the person chooses Quit after the window keeps crashing", async () => {
+  electron.dialog.showMessageBox.mockResolvedValue({ response: 1 });
+  const crash = () => electron.contents.emit("render-process-gone", {}, { reason: "oom" });
+  // The count started over after the last Reload: three reloads, then the question.
+  for (let i = 0; i < 3; i++) crash();
+  expect(electron.dialog.showMessageBox).not.toHaveBeenCalled();
+  crash();
+  crash(); // a second crash while the question is open does not ask twice
+  expect(electron.dialog.showMessageBox).toHaveBeenCalledTimes(1);
+  expect(electron.dialog.showMessageBox.mock.calls[0]![1]).toMatchObject({ detail: expect.stringContaining("ran out of memory") });
+  await vi.waitFor(() => expect(electron.module.app.quit).toHaveBeenCalled());
+  electron.module.app.quit.mockClear();
+  await new Promise((resolve) => setTimeout(resolve, 400)); // let the automatic reloads finish
+});
+
 it("defers the second quit until Electron has finished cancelling the first", async () => {
   vi.useFakeTimers({ toFake: ["setImmediate"] });
   try {
