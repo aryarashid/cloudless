@@ -638,6 +638,7 @@ export class CloudlessDatabase {
         } else {
           // Unreadable saved data would stop every launch. Keep it aside and start over.
           this.recovery = quarantineDamagedFile(this.jsonPath);
+          console.error(`Cloudless could not read its saved data. It moved the damaged file to ${this.recovery.backupPath} and started fresh.`);
           data = { conversations: [], messages: [], settings: recoveredSettings(), recoveredFrom: this.recovery.backupPath };
         }
       }
