@@ -148,7 +148,6 @@
   <link rel="manifest" href="./site.webmanifest">
   <link rel="preload" href="./fonts/jost-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles.css">
-  <link rel="stylesheet" href="./chapters.css">
   <script>
     // Runs before first paint. Sets the theme, marks the page as scripted, and picks the download button's words
     // for this visitor's system, so the button never changes its label once it is on screen. The theme follows the
@@ -164,10 +163,9 @@
       root.classList.add("js");
       var metas = document.querySelectorAll('meta[name="theme-color"]');
       for (var i = 0; i < metas.length; i++) metas[i].content = night ? "#111113" : "#FFFFFF";
-      // The load moment plays once, unless the visitor asks for less motion: a sunrise in Daylight, dusk settling
-      // in Twilight. CSS runs it on the still sky and ends it by itself, so it needs nothing else to load. sky.js
-      // joins the same clock.
-      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("sky-intro");
+      // The opening plays once, unless the visitor asks for less motion: first light over the hills, then the
+      // words, then the app. CSS runs the words and ends by itself; motion.js draws the sky.
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("intro");
 
       // One table of targets and verified v2.7.6 direct installers so every OS gets an immediate, zero-flash
       // download button even before or without a GitHub API response. app.js reads the same table and upgrades
@@ -224,6 +222,8 @@
           var band = button.getAttribute("data-download") === "band";
           var label = button.querySelector(".label");
           var icon = button.querySelector("use");
+          var detail = button.querySelector("[data-download-detail]");
+          if (detail) detail.textContent = target.detail || "Every download and the source";
           if (direct) {
             if (label) label.textContent = target.label;
             button.href = direct.url;
@@ -252,25 +252,17 @@
   </script>
   <script src="./app.js" defer onerror="document.documentElement.classList.remove('js')"></script>
   <script src="./sky.js" defer onerror="document.documentElement.classList.add('no-gl', 'sky-off')"></script>
-  <script src="./chapters.js" defer></script>
+  <script src="./motion.js" defer onerror="document.documentElement.classList.add('motion-off')"></script>
 </head>
 <body id="top">
   <a class="skip" href="#main">Skip to content</a>
-
   <svg xmlns="http://www.w3.org/2000/svg" class="symbols" aria-hidden="true" focusable="false">
-    <symbol id="i-mark" viewBox="0 0 32 32">
-      <circle cx="16" cy="11.5" r="5" fill="var(--brass)" stroke="none"/>
-      <line x1="5" y1="23" x2="27" y2="23" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/>
-    </symbol>
-    <!-- The word-mark: Jost Medium outlines, with the o drawn as the sun. The top bar draws the letters alone and
-         keeps its own o, which is a ring while a sky's sun is in view. -->
     <symbol id="i-wordmark" viewBox="38 -780 4203 794">
       <path id="i-letters" fill="currentColor" d="M166 -350Q166 -425 199 -480Q232 -536 287 -566Q341 -597 405 -597Q455 -597 495 -584Q536 -571 568 -549Q600 -526 624 -498V-638Q580 -674 529 -694Q478 -712 401 -712Q324 -712 257 -686Q191 -660 142 -611Q92 -562 65 -496Q38 -430 38 -350Q38 -270 65 -204Q92 -138 142 -89Q191 -40 257 -14Q324 12 401 12Q478 12 529 -7Q580 -26 624 -62V-202Q600 -174 568 -152Q536 -129 495 -116Q455 -103 405 -103Q341 -103 287 -134Q232 -164 199 -220Q166 -276 166 -350ZM760 -780V0H868V-780ZM1681 -180V-460H1570V-168Q1570 -86 1611 -38Q1653 10 1730 10Q1778 10 1812 -10Q1846 -31 1868 -71V0H1977V-460H1868V-180Q1868 -149 1856 -126Q1843 -102 1820 -90Q1797 -77 1766 -77Q1723 -77 1702 -104Q1681 -131 1681 -180ZM2461 -780V0H2570V-780ZM2080 -230Q2080 -155 2111 -101Q2142 -47 2193 -18Q2244 10 2304 10Q2362 10 2406 -19Q2449 -48 2474 -102Q2500 -156 2500 -230Q2500 -305 2474 -358Q2449 -412 2406 -441Q2362 -470 2304 -470Q2244 -470 2193 -442Q2142 -413 2111 -360Q2080 -306 2080 -230ZM2192 -230Q2192 -276 2211 -309Q2230 -342 2262 -359Q2293 -376 2330 -376Q2362 -376 2392 -359Q2422 -342 2442 -310Q2461 -277 2461 -230Q2461 -183 2442 -150Q2422 -118 2392 -101Q2362 -84 2330 -84Q2293 -84 2262 -101Q2230 -118 2211 -151Q2192 -184 2192 -230ZM2704 -780V0H2812V-780ZM3150 10Q3230 10 3287 -21Q3344 -52 3380 -114L3287 -152Q3266 -115 3232 -97Q3200 -79 3155 -79Q3113 -79 3084 -97Q3054 -115 3039 -150Q3024 -184 3024 -234Q3025 -284 3040 -318Q3056 -352 3084 -370Q3113 -388 3154 -388Q3188 -388 3214 -372Q3239 -358 3253 -331Q3268 -304 3268 -267Q3268 -260 3264 -250Q3261 -240 3258 -234L3291 -280H2980V-205H3384Q3384 -209 3384 -218Q3385 -227 3385 -235Q3385 -309 3358 -361Q3330 -414 3279 -442Q3228 -470 3155 -470Q3082 -470 3028 -440Q2974 -411 2944 -357Q2915 -303 2915 -230Q2915 -158 2944 -104Q2973 -50 3026 -20Q3080 10 3150 10ZM3510 -152 3447 -88Q3467 -62 3497 -39Q3526 -15 3566 -1Q3605 14 3652 14Q3728 14 3772 -25Q3817 -64 3817 -130Q3817 -172 3798 -198Q3778 -224 3746 -242Q3714 -260 3676 -274Q3648 -286 3626 -296Q3603 -306 3590 -318Q3576 -330 3576 -347Q3576 -366 3591 -376Q3606 -386 3630 -386Q3664 -386 3696 -369Q3728 -352 3750 -325L3810 -389Q3791 -412 3764 -430Q3737 -448 3703 -459Q3670 -470 3632 -470Q3590 -470 3554 -456Q3517 -442 3495 -415Q3474 -387 3474 -345Q3474 -304 3493 -277Q3513 -250 3544 -233Q3574 -216 3605 -205Q3636 -194 3659 -183Q3682 -172 3695 -158Q3708 -144 3708 -124Q3708 -101 3692 -88Q3675 -75 3646 -75Q3623 -75 3600 -84Q3577 -92 3555 -110Q3532 -127 3510 -152ZM3934 -152 3871 -88Q3891 -62 3921 -39Q3950 -15 3990 -1Q4029 14 4076 14Q4152 14 4196 -25Q4241 -64 4241 -130Q4241 -172 4222 -198Q4202 -224 4170 -242Q4138 -260 4100 -274Q4072 -286 4050 -296Q4027 -306 4014 -318Q4000 -330 4000 -347Q4000 -366 4015 -376Q4030 -386 4054 -386Q4088 -386 4120 -369Q4152 -352 4174 -325L4234 -389Q4215 -412 4188 -430Q4161 -448 4127 -459Q4094 -470 4056 -470Q4014 -470 3978 -456Q3941 -442 3919 -415Q3898 -387 3898 -345Q3898 -304 3917 -277Q3937 -250 3968 -233Q3998 -216 4029 -205Q4060 -194 4083 -183Q4106 -172 4119 -158Q4132 -144 4132 -124Q4132 -101 4116 -88Q4099 -75 4070 -75Q4047 -75 4024 -84Q4001 -92 3979 -110Q3956 -127 3934 -152Z"/>
       <circle cx="1218.8" cy="-230.1" r="240.1" style="fill: var(--brass)"/>
     </symbol>
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19.5h14"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5.5-5.5L19 12l-5.5 5.5"/></symbol>
-    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4.5 8.5h15m-15 7h15"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2m0 15v2M2.5 12h2m15 0h2M5.3 5.3l1.4 1.4m10.6 10.6 1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.6 8.6 0 0 1 9.8 3.5a8.6 8.6 0 1 0 10.7 10.7Z"/></symbol>
     <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.2 18.5h9.6a3.9 3.9 0 0 0 .5-7.77A5.8 5.8 0 0 0 6.3 9.4 4.6 4.6 0 0 0 7.2 18.5Z"/></symbol>
@@ -278,79 +270,237 @@
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-signed" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-unsigned" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.5"/></symbol>
-    <symbol id="i-step" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" style="fill: var(--bg)" stroke="currentColor" stroke-width="1.5"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.3a9.5 9.5 0 0 1 13 0M8.6 15.6a5 5 0 0 1 6.8 0"/><circle cx="12" cy="18.8" r="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-wifi-off" viewBox="0 0 24 24"><path d="M3 3l18 18M8.6 15.6a5 5 0 0 1 6.8 0M5.5 12.3a9.5 9.5 0 0 1 4.2-2.4M14.6 9.9a9.5 9.5 0 0 1 3.9 2.4M2.5 9A14 14 0 0 1 7 6.2M11 5.1A14 14 0 0 1 21.5 9"/><circle cx="12" cy="18.8" r="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4Z"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-10Z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V4m0 16h16M8 16v-4m4 4V8m4 8v-6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M14.5 4.5v15"/></symbol>
+    <symbol id="i-bookmark" viewBox="0 0 24 24"><path d="M7 4.5h10v15l-5-3.5-5 3.5v-15Z"/></symbol>
   </svg>
 
-  <header class="masthead">
-    <div class="wrap masthead-inner">
-      <a class="brand" href="#top" aria-label="Cloudless">
-        <!-- One sun on the screen. While a sky's sun is in view this o is an empty ring. When there is none, the
-             sun comes up into it (sky.js sets is-docked on the top bar). -->
-        <svg class="wordmark" aria-hidden="true" focusable="false" width="101" height="19" viewBox="38 -780 4203 794">
-          <use href="#i-letters"/>
-          <circle class="o-ring" cx="1218.8" cy="-230.1" r="212"/>
-          <circle class="o-sun" cx="1218.8" cy="-230.1" r="240.1"/>
-        </svg>
-      </a>
-      <nav class="nav" aria-label="Main">
-        <a href="#interface">App</a>
+  <header class="nav-wrap masthead">
+    <nav class="nav" aria-label="Main">
+      <a class="nav-brand" href="#top" aria-label="Cloudless, back to top"><svg class="wordmark" viewBox="0 0 4203 794" aria-hidden="true" focusable="false"><use href="#i-wordmark"/></svg></a>
+      <div class="nav-links">
+        <a href="#story">App</a>
         <a href="#models">Models</a>
         <a href="#privacy">Privacy</a>
-        <a href="#releases">Downloads</a>
+        <a href="#faq">Questions</a>
         <a href="https://github.com/aryarashid/cloudless">GitHub</a>
-      </nav>
-      <div class="masthead-end">
-        <span class="theme-slot">
-          <button class="theme" type="button" data-theme-toggle aria-label="Dark theme" aria-pressed="false" title="Switch to dark theme" hidden>
-            <svg class="icon icon-sun" width="20" height="20" aria-hidden="true"><use href="#i-sun"/></svg>
-            <svg class="icon icon-moon" width="20" height="20" aria-hidden="true"><use href="#i-moon"/></svg>
-          </button>
-        </span>
-        <a class="btn btn--quiet" href="#releases">Download</a>
-        <!-- At 900 px and narrower the links move into this menu. It opens and closes with scripts off too. -->
-        <details class="menu">
-          <summary class="menu-button" aria-label="Menu">
-            <svg class="icon" width="22" height="22" aria-hidden="true"><use href="#i-menu"/></svg>
-          </summary>
-          <nav class="menu-panel" aria-label="Mobile menu">
-            <a href="#interface">App</a>
-            <a href="#models">Models</a>
-            <a href="#privacy">Privacy</a>
-            <a href="#releases">Downloads</a>
-            <a href="https://github.com/aryarashid/cloudless">GitHub</a>
-            <button class="menu-theme" type="button" data-theme-toggle aria-pressed="false" hidden>Dark theme<span class="switch" aria-hidden="true"></span></button>
-          </nav>
-        </details>
       </div>
-    </div>
-    <!-- The top bar's rule is a horizon. It draws itself across in brass as the page is read, so its length is
-         how far through the day you are. The sun itself is in the word-mark's o. -->
-    <span class="progress" aria-hidden="true"><span class="progress-sun"></span></span>
+      <button class="theme" type="button" data-theme-toggle aria-pressed="false" aria-label="Dark theme" title="Switch to dark theme" hidden>
+        <svg class="ic ic-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        <svg class="ic ic-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+      </button>
+      <a class="pill pill--ink pill--sm" href="#download"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span>Download</span></a>
+    </nav>
   </header>
 
   <main id="main" tabindex="-1">
     <section class="hero" aria-labelledby="hero-title">
-      <!-- First light. The headline stands on the horizon and the sun sits behind it. sky.js draws the sky, the
-           shafts of light past the letters and their shadows on the ground with WebGL, and holds this screen
-           still while the sun climbs. Without scripts or WebGL it is the still: a CSS sky, sun and rule. -->
+      <!-- First light. motion.js paints the sky on this canvas: before dawn at first, then morning over the hills,
+           and the words and the app rise in after it. In Twilight the sky stays in the blue hour. Without scripts
+           the canvas keeps a still CSS sky and everything shows at once. -->
+      <canvas class="hero-sky" data-paint="hero" aria-hidden="true"></canvas>
+      <div class="hero-veil" aria-hidden="true"></div>
+      <div class="hero-inner">
+        <p class="eyebrow i-1"><span class="dot" aria-hidden="true"></span>Free · open source · v2.7.6</p>
+        <h1 id="hero-title" class="hero-title"><span class="line i-2">AI without</span> <span class="line i-3">the data centers</span></h1>
+        <p class="hero-lead i-4">
+          Runs
+          <span class="ticker" aria-hidden="true"><span class="ticker-track"><span>Qwen 3.5</span><span>Gemma 4</span><span>gpt-oss</span><span>Mistral Small</span><span>DeepSeek R1</span><span>Phi-4</span><span>Qwen 3.5</span></span></span><span class="sr-only">open models like Qwen, Gemma, gpt-oss and Mistral</span>
+          on your own computer.<br class="br-wide"> No account. No subscription. No tracking.
+        </p>
+        <div class="hero-actions i-5">
+          <a class="pill pill--primary pill--lg" data-download="hero" href="#releases">
+            <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>
+            <span class="pill-stack"><b class="label">Download Cloudless</b><small data-download-detail>Mac, Windows, Linux, and Android</small></span>
+          </a>
+          <a class="pill pill--glass pill--lg" href="#story">
+            <span class="pill-stack"><b>See it work offline</b><small>Scroll the story</small></span>
+            <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg>
+          </a>
+        </div>
+        <p class="hero-note i-5" id="download-note">v2.7.6 for Mac, Windows, Linux, and Android. Free and open source.</p>
+        <script>window.cloudlessDownload.decorate();</script>
+      </div>
+
+      <!-- The app, rising over the horizon: an animated model of the desktop app, drawn in HTML. -->
+      <div class="hero-stage i-6">
+        <div class="mac mac--hero" data-hero-app role="img" aria-label="The Cloudless desktop app. A chat turns six months of newsletter numbers into a comparison card and a line chart.">
+          <div class="mac-bar" aria-hidden="true">
+            <span class="lights"><i></i><i></i><i></i></span>
+            <span class="mac-title">Newsletter growth since June</span>
+            <span class="mac-end">
+              <span class="chip-model"><span class="sun-dot"></span>Gemma 4 Everyday</span>
+              <span class="chip-net"><svg class="ic"><use href="#i-wifi"/></svg><span>On this computer</span></span>
+            </span>
+          </div>
+          <div class="mac-body" aria-hidden="true">
+            <aside class="side">
+              <svg class="side-wm" viewBox="0 0 4203 794"><use href="#i-wordmark"/></svg>
+              <div class="side-row side-new"><svg class="ic"><use href="#i-pen"/></svg>New chat<kbd>⌘N</kbd></div>
+              <div class="side-search"><svg class="ic"><use href="#i-search"/></svg>Search</div>
+              <p class="side-h">Today</p>
+              <div class="side-row">Fix noon showing as 12:00 AM</div>
+              <div class="side-row">Tip calculator page</div>
+              <div class="side-row is-on">Newsletter growth since June</div>
+              <div class="side-row">Thank-you note for Priya</div>
+              <p class="side-h">Yesterday</p>
+              <div class="side-row">Grocery spending split</div>
+              <div class="side-row">Weeknight dinners for two</div>
+              <div class="side-row">Boiler email to the landlord</div>
+              <p class="side-h">Previous 7 days</p>
+              <div class="side-row">Packing for Lisbon in March</div>
+              <div class="side-row">Sourdough starter not rising</div>
+            </aside>
+            <div class="chat">
+              <div class="thread">
+                <div class="msg-user h-step" data-at="0">Here are my newsletter numbers since June. Subscribers went from 1,840 to 3,410, open rate from 41% to 46%, paid members from 96 to 171. Show me how it's going.</div>
+                <p class="msg-ai h-step" data-at="1"><span data-type>It's going well. Here are the six months at a glance.</span></p>
+                <div class="card h-step" data-at="2">
+                  <div class="card-head"><svg class="ic"><use href="#i-chart"/></svg>Comparison<span class="seg"><b>Chart</b><span>Table</span><span>Data</span></span></div>
+                  <div class="stats">
+                    <div class="stat"><i style="--c:#184687"></i><span>Subscribers</span><strong data-count="3410" data-sep>3,410</strong><em>↗ +85% from 1,840</em></div>
+                    <div class="stat"><i style="--c:#C6811E"></i><span>Open rate</span><strong data-count="46" data-suffix="%">46%</strong><em>↗ +5 pts from 41%</em></div>
+                    <div class="stat"><i style="--c:#247254"></i><span>Paid members</span><strong data-count="171">171</strong><em>↗ +78% from 96</em></div>
+                  </div>
+                </div>
+                <div class="card h-step" data-at="3">
+                  <div class="card-head"><svg class="ic"><use href="#i-chart"/></svg>Subscribers by month</div>
+                  <svg class="line-chart" viewBox="0 0 600 170" preserveAspectRatio="none">
+                    <g class="grid"><line x1="40" x2="590" y1="20" y2="20"/><line x1="40" x2="590" y1="75" y2="75"/><line x1="40" x2="590" y1="130" y2="130"/></g>
+                    <g class="axis"><text x="0" y="24">4,000</text><text x="0" y="79">3,000</text><text x="0" y="134">2,000</text></g>
+                    <path class="area" d="M60 148 L162 139 L264 125 L366 107 L468 88 L570 61 L570 160 L60 160Z"/>
+                    <path class="line" d="M60 148 L162 139 L264 125 L366 107 L468 88 L570 61"/>
+                    <g class="pts"><circle cx="60" cy="148" r="3.5"/><circle cx="162" cy="139" r="3.5"/><circle cx="264" cy="125" r="3.5"/><circle cx="366" cy="107" r="3.5"/><circle cx="468" cy="88" r="3.5"/><circle cx="570" cy="61" r="4.5"/></g>
+                  </svg>
+                </div>
+              </div>
+              <div class="composer"><svg class="ic"><use href="#i-plus"/></svg><span>Ask anything</span><span class="send"><svg class="ic"><use href="#i-up"/></svg></span></div>
+            </div>
+          </div>
+        </div>
+        <p class="stage-note">An animated model of the desktop app, drawn for this page.</p>
+      </div>
+    </section>
+
+    <!-- 2. The day, pinned. Scrolling moves the sky behind the window and steps through six things Cloudless does. -->
+    <section class="story" id="story" data-idle aria-labelledby="story-title" style="--steps: 6">
+      <header class="sec-head">
+        <h2 id="story-title" class="two-tone" data-reveal><span>Starts as a chat.</span> <span>Grows with the job.</span></h2>
+        <p class="sec-lead" data-reveal style="--d:.1s">Ask a question and it answers. Ask for more and it picks up the tools to do it: up to 10 steps on its own in a chat, 16 for a page or app, and 30 in a project.</p>
+      </header>
+      <div class="story-track">
+        <div class="story-pin">
+          <div class="desk" data-desk>
+            <canvas class="desk-sky" data-paint="desk" aria-hidden="true"></canvas>
+            <div class="mac mac--story" aria-hidden="true">
+              <div class="mac-bar">
+                <span class="lights"><i></i><i></i><i></i></span>
+                <span class="mac-title" data-story-title>Thank-you note for Priya</span>
+                <span class="mac-end">
+                  <span class="chip-model"><span class="sun-dot"></span><span data-story-model>Qwen 3.5 Swift</span></span>
+                  <span class="chip-net" data-story-net><svg class="ic"><use href="#i-wifi"/></svg><span>Wi-Fi on</span></span>
+                </span>
+              </div>
+              <div class="mac-body">
+                <div class="chat chat--story">
+                  <div class="scene" data-scene="0">
+                    <div class="msg-user">Write a short thank-you note to Priya for covering my Saturday shift.</div>
+                    <div class="msg-ai"><p data-stream>Hi Priya, thank you so much for covering my shift on Saturday. You saved my weekend, and I owe you one. Next coffee is on me, and if you ever need a swap, just say the word.</p><p class="sign" data-stream>Thanks again, Sam</p></div>
+                  </div>
+                  <div class="scene" data-scene="1">
+                    <div class="msg-user">Split our grocery spending for November by store.</div>
+                    <p class="msg-ai">Here's where the money went. Market Hall is almost half of it.</p>
+                    <div class="card">
+                      <div class="card-head"><svg class="ic"><use href="#i-chart"/></svg>Bar chart<span class="seg"><b>Chart</b><span>Table</span><span>Data</span></span></div>
+                      <div class="bars">
+                        <div class="bar" style="--v:.92"><span>Market Hall</span><i></i><b>$412</b></div>
+                        <div class="bar" style="--v:.55"><span>Corner Co-op</span><i></i><b>$246</b></div>
+                        <div class="bar" style="--v:.34"><span>Green Street</span><i></i><b>$151</b></div>
+                        <div class="bar" style="--v:.18"><span>Bakery</span><i></i><b>$79</b></div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="scene scene--split" data-scene="2" data-usable>
+                    <div class="split-chat">
+                      <div class="msg-user">Make me a tip calculator I can use at dinner.</div>
+                      <p class="msg-ai">Done. It's open on the right. Try it.</p>
+                      <div class="built"><svg class="ic"><use href="#i-check"/></svg>Built and checked · tip.html</div>
+                    </div>
+                    <div class="preview">
+                      <div class="preview-bar"><svg class="ic"><use href="#i-panel"/></svg>Preview<span class="sandbox">Can't reach the internet</span></div>
+                      <div class="tipcalc" data-tip role="group" aria-label="Tip calculator">
+                        <label>Bill<span class="money"><i>$</i><input type="number" inputmode="decimal" value="86.40" min="0" step="0.01" data-tip-bill aria-label="Bill amount" tabindex="-1"></span></label>
+                        <div class="tip-pcts">
+                          <button type="button" tabindex="-1" data-pct="15">15%</button><button type="button" tabindex="-1" data-pct="18" class="on">18%</button><button type="button" tabindex="-1" data-pct="20">20%</button><button type="button" tabindex="-1" data-pct="25">25%</button>
+                        </div>
+                        <div class="tip-people">People<span><button type="button" tabindex="-1" data-ppl="-1">−</button><b data-tip-n>3</b><button type="button" tabindex="-1" data-ppl="1">+</button></span></div>
+                        <div class="tip-out"><span>Each pays</span><strong data-tip-out aria-live="polite">$33.98</strong></div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="scene" data-scene="3">
+                    <div class="folder-chip"><svg class="ic"><use href="#i-folder"/></svg>harbor-cafe</div>
+                    <div class="msg-user">Noon shows as 12:00 AM on the menu board. Fix it.</div>
+                    <p class="msg-ai">Found it in <code>src/hours.ts</code>. The 12 o'clock case falls through to AM.</p>
+                    <div class="approve" data-approve>
+                      <div class="approve-head"><span class="badge">Edit file</span><code>src/hours.ts</code><span class="diffstat"><b class="add">+1</b> <b class="del">−1</b></span></div>
+                      <pre class="diff"><span class="ctx">  const h = date.getHours();</span><span class="del">- const suffix = h > 12 ? "PM" : "AM";</span><span class="add">+ const suffix = h >= 12 ? "PM" : "AM";</span><span class="ctx">  return `${h % 12 || 12}:${mm} ${suffix}`;</span></pre>
+                      <div class="approve-actions"><span class="btn-ghost">Don't allow</span><span class="btn-allow" data-allow>Allow</span></div>
+                      <div class="approve-done"><svg class="ic"><use href="#i-check"/></svg>Edited src/hours.ts · ran 14 tests, all passed<span class="undo"><svg class="ic"><use href="#i-undo"/></svg>Undo</span></div>
+                    </div>
+                  </div>
+                  <div class="scene" data-scene="4">
+                    <div class="msg-user">Plan five weeknight dinners. I'm vegetarian, and it's usually just the two of us.</div>
+                    <div class="msg-ai"><p data-stream>Here are five dinners for two, each under 40 minutes: chickpea curry with rice, mushroom tacos, a lemony orzo with peas, halloumi traybake, and black bean chili. Shopping list below.</p></div>
+                    <div class="remembered">
+                      <p><svg class="ic"><use href="#i-bookmark"/></svg>Remembered: Is vegetarian<span class="undo"><svg class="ic"><use href="#i-undo"/></svg>Undo</span></p>
+                      <p><svg class="ic"><use href="#i-bookmark"/></svg>Remembered: Usually cooks for two<span class="undo"><svg class="ic"><use href="#i-undo"/></svg>Undo</span></p>
+                    </div>
+                  </div>
+                  <div class="scene" data-scene="5">
+                    <div class="msg-user">Plan my first half marathon. I have 12 weeks.</div>
+                    <div class="msg-ai"><p data-stream>Here's a gentle 12-week plan. Weeks 1 to 4 build the habit: three easy runs and one longer run that grows from 6 to 9 km. Weeks 5 to 8 add a tempo run. Weeks 9 to 11 peak at 18 km, and week 12 tapers so you start fresh.</p></div>
+                    <div class="offline-toast"><svg class="ic"><use href="#i-wifi-off"/></svg>Wi-Fi is off. Still writing, on this computer.</div>
+                  </div>
+                  <div class="composer"><svg class="ic"><use href="#i-plus"/></svg><span>Ask anything</span><span class="send"><svg class="ic"><use href="#i-up"/></svg></span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <ol class="story-list" data-story-list>
+            <li data-i="0"><button type="button"><span class="story-h">Ask anything</span><p>Answers are written by AI that lives on your computer. It can search the web or make a picture too.</p></button></li>
+            <li data-i="1"><button type="button"><span class="story-h">Charts from your numbers</span><p>Paste numbers and get a chart, with a table view and SVG export.</p></button></li>
+            <li data-i="2"><button type="button"><span class="story-h">Ask for an app. Use it right away.</span><p>It builds the page and runs it beside the chat. The page can't reach the internet, and errors show right under it.</p></button></li>
+            <li data-i="3"><button type="button"><span class="story-h">Nothing changes until you say so</span><p>Give it a folder. It shows the exact lines before an edit and waits for your OK. One click undoes it, even after a restart.</p></button></li>
+            <li data-i="4"><button type="button"><span class="story-h">It remembers in plain sight</span><p>Two short lists: how you like things done, and notes about your work. Each save shows in the chat, with Undo right there.</p></button></li>
+            <li data-i="5"><button type="button"><span class="story-h">Turn off Wi-Fi. Keep going.</span><p>Once your models are downloaded, it keeps writing with no connection.</p></button></li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sundown. The sky the old first screen had, drawn by sky.js with WebGL: the title stands on the horizon,
+         the light shafts past its letters, and the sun sets as the screen is held. The sun is the theme switch.
+         Without scripts or WebGL it is the still: a CSS sky, sun and rule. -->
+    <section class="interlude" aria-labelledby="sky-title">
       <div class="sky-pin">
         <div class="sky sky--hero" data-sky="hero">
           <div class="sky-air">
             <div class="sky-still" aria-hidden="true"><span class="sky-still-sun"></span></div>
-            <h1 class="sky-title" id="hero-title"><span class="ln ln-a">AI without</span> <span class="ln ln-b"><span class="ln-b1">the data</span> <span class="ln-b2">centers</span></span></h1>
+            <h2 class="sky-title" id="sky-title"><span class="ln ln-a">Not a cloud</span> <span class="ln ln-b"><span class="ln-b1">in the</span> <span class="ln-b2">sky</span></span></h2>
           </div>
           <div class="sky-ground">
-            <div class="sky-copy hero-copy">
-              <p class="sky-lead">A free app that runs AI on your own computer, so your chats stay with you. No account. No subscription. No tracking.</p>
-              <div class="actions">
-                <a class="btn btn--primary" id="download" data-download="hero" href="#releases">
-                  <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-                  <span class="label">Download v2.7.6</span>
-                </a>
-                <a class="quiet" data-download-alt href="https://github.com/aryarashid/cloudless"><span>Source on GitHub</span> <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
-              </div>
-              <p class="hero-note" id="download-note">v2.7.6 for Mac, Windows, Linux, and Android. Free and open source.</p>
-              <script>window.cloudlessDownload.decorate();</script>
+            <div class="sky-copy">
+              <p class="sky-lead">Your chats are answered on the computer in front of you, not in a data center. The sun is a switch too: drag it under the horizon for the dark theme.</p>
             </div>
             <p class="sky-note">Your computer drew this sky. It writes the answers too.</p>
           </div>
@@ -361,82 +511,112 @@
           <span class="sun-probe" aria-hidden="true"></span>
         </div>
       </div>
-
-      <!-- The page under the horizon. The app window rises over it once the sun has climbed. -->
-      <div class="ground">
-        <div class="wrap">
-          <figure class="stage stage--sky" id="interface">
-            <div class="window">
-              <picture class="wide-only">
-                <source media="(max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
-                <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/hero-dark-800.webp 800w, ./screenshots/hero-dark-1200.webp 1200w, ./screenshots/hero-dark-1600.webp 1600w, ./screenshots/hero-dark-2400.webp 2400w" sizes="(min-width: 1440px) 1184px, (min-width: 1000px) 82vw, 100vw" width="2880" height="1640">
-                <img class="still still--hero" src="./screenshots/hero-light-1600.webp" srcset="./screenshots/hero-light-800.webp 800w, ./screenshots/hero-light-1200.webp 1200w, ./screenshots/hero-light-1600.webp 1600w, ./screenshots/hero-light-2400.webp 2400w" sizes="(min-width: 1440px) 1184px, (min-width: 1000px) 82vw, 100vw" width="2880" height="1640" fetchpriority="high" decoding="async" alt="The Cloudless desktop app. A chat titled Newsletter growth since June answers with three figures, 3,410 subscribers, a 46% open rate and 171 paid members, above a line chart of subscribers by month.">
-              </picture>
-              <picture class="at-narrow">
-                <source media="not all and (max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
-                <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/narrow-hero-dark-780.webp" width="780" height="1150">
-                <img class="still still--hero-narrow" src="./screenshots/narrow-hero-light-780.webp" width="780" height="1150" fetchpriority="high" decoding="async" alt="The Cloudless app in a narrow window. A chat titled Newsletter growth since June shows a line chart of subscribers by month, June to November, then a reply that names two trends: growth is speeding up, and paid members are keeping pace.">
-              </picture>
-            </div>
-          </figure>
-          <script>
-            // The hero still must match a saved theme before it paints. app.js does the same for the stills below.
-            (function () {
-              var night = document.documentElement.dataset.theme === "twilight";
-              var sources = document.querySelectorAll("source[data-dark]");
-              for (var i = 0; i < sources.length; i++) sources[i].media = night ? sources[i].getAttribute("data-dark") : "not all";
-            })();
-          </script>
-          <p class="stage-note">Real screenshots of the desktop app<span class="narrow-only"> in a narrow window</span>. The chats are samples written for this page.</p>
-        </div>
-      </div>
     </section>
 
-    <section class="section start" id="start" aria-labelledby="start-title">
-      <div class="horizon horizon--start">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="start-title">Set up in three steps</h2></div>
+    <!-- 3. Night: the models. A dithered sky over pixel hills, drawn by sky.js. -->
+    <section class="night" id="models" data-idle aria-labelledby="models-title">
+      <canvas class="night-sky" data-dither aria-hidden="true"></canvas>
+      <header class="sec-head">
+        <h2 id="models-title" class="two-tone" data-reveal><span>It picks the right AI for your computer.</span> <span>You never have to.</span></h2>
+        <p class="sec-lead" data-reveal style="--d:.12s">Bigger computers can run smarter AI. Cloudless checks yours and sets up three open models: Fast for quick replies, Balanced for everyday writing, and Smart for hard problems.</p>
+      </header>
+      <div class="rig" data-rig>
+        <svg class="rig-wires" viewBox="0 0 1000 360" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M500 360 C500 250 180 250 180 150"/><path d="M500 360 L500 120"/><path d="M500 360 C500 250 820 250 820 150"/>
+        </svg>
+        <div class="rig-models">
+          <article class="model" data-role="0"><p class="role"><span class="pip" style="--c:#8FB3E6"></span>Fast<small>Quick replies</small></p><h3 data-model-name>Qwen 3.5 Swift</h3><div class="meter" aria-hidden="true"><i></i></div><p class="state" data-model-state>Ready</p></article>
+          <article class="model model--mid" data-role="1"><p class="role"><span class="pip" style="--c:#F2CA7A"></span>Balanced<small>Writing and charts</small></p><h3 data-model-name>Gemma 4 Everyday</h3><div class="meter" aria-hidden="true"><i></i></div><p class="state" data-model-state>Ready</p></article>
+          <article class="model" data-role="2"><p class="role"><span class="pip" style="--c:#E5843F"></span>Smart<small>Hard reasoning and code</small></p><h3 data-model-name>Qwen 3.5 Plus</h3><div class="meter" aria-hidden="true"><i></i></div><p class="state" data-model-state>Ready</p></article>
+        </div>
+        <div class="rig-computer">
+          <p class="rig-label" id="mem-label"><svg class="ic" aria-hidden="true"><use href="#i-chip"/></svg>Your computer's memory</p>
+          <div class="mem" role="radiogroup" aria-labelledby="mem-label" aria-controls="tiers-table">
+            <button type="button" role="radio" data-mem="0" aria-checked="false" tabindex="-1">8 GB</button>
+            <button type="button" role="radio" data-mem="1" aria-checked="true" tabindex="0" class="on">16 GB</button>
+            <button type="button" role="radio" data-mem="2" aria-checked="false" tabindex="-1">24 GB</button>
+            <button type="button" role="radio" data-mem="3" aria-checked="false" tabindex="-1">48 GB</button>
+          </div>
+          <p class="rig-total">Download in total <b data-total>12 GB</b></p>
+        </div>
+        <p class="sr-only" id="pick-status" aria-live="polite"></p>
+        <div class="table-scroll table-scroll--tiers" tabindex="0" role="region" aria-labelledby="tiers-caption">
+          <table class="tiers" id="tiers-table">
+            <caption id="tiers-caption">The three models v2.7.6 sets up, by memory</caption>
+            <thead>
+              <tr><th scope="col">Memory</th><th scope="col">Fast</th><th scope="col">Balanced</th><th scope="col">Smart</th><th scope="col" class="num">Download</th></tr>
+            </thead>
+            <tbody>
+              <tr data-tier="0"><th scope="row">8 GB</th><td>Qwen 3.5 Mini</td><td>Gemma 4 Light</td><td>Qwen 3.5 Everyday</td><td class="num">6 GB</td></tr>
+              <tr data-tier="1" class="on"><th scope="row">16 GB</th><td>Qwen 3.5 Swift</td><td>Gemma 4 Everyday</td><td>Qwen 3.5 Plus</td><td class="num">12 GB</td></tr>
+              <tr data-tier="2"><th scope="row">24 GB</th><td>Qwen 3.5 Swift</td><td>Gemma 4 Everyday</td><td>OpenAI <span class="nowrap">gpt-oss</span> 20B</td><td class="num">18 GB</td></tr>
+              <tr data-tier="3"><th scope="row">48 GB</th><td>Qwen 3.5 Swift</td><td>Gemma 4 Fast Pro</td><td>Inkling 2 Mini</td><td class="num">35 GB</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="rig-note">What v2.7.6 sets up on an Apple silicon Mac with plenty of free disk space. Other computers, or less free space, can get a different set. Not sure how much memory yours has? It is on your computer's About screen.</p>
       </div>
-      <div class="wrap">
-        <div class="chapter-head">
-          <p class="lead">No account to make and nothing to set up. Three steps, then you are chatting.</p>
-        </div>
+      <div class="drift" aria-hidden="true">
+        <div class="drift-row" data-drift="Qwen 3.5 Mini|Qwen 3.5 Swift|Microsoft Phi-4 Mini|Gemma 4 Light|MiniCPM5 2B|Qwen 3.5 Everyday|Gemma 4 Everyday|DeepSeek R1 8B|Ornith 1.0 9B|Xiaomi MiMo 2.6 9B|Qwen 3.5 Plus|Nemotron 3.5 Bolt|Gemma 4 12B|Ternary Bonsai 2.5 27B|Mellum 2.1 Thinking|Nous Hermes 4 14B|Microsoft Phi-4 Reasoning+"></div>
+        <div class="drift-row drift-row--rev" data-drift="OpenAI gpt-oss 20B|Mistral Devstral Small|Mistral Small 3.2 24B|Gemma 4 Fast Pro|Inkling 2 Mini|GLM 4.7 Flash|Qwen 3 Coder 30B|Qwen 3.8 Pro|Qwen 3.5 Max|NVIDIA Nemotron 3.5 Lightning|Gemma 4 Max|Laguna XS 2.1|Qwen 3.6 35B A3B|Recursive Flint 1.1|Qwen 4 35B A3B|Qwen 3 Coder Next 80B|OpenAI gpt-oss 120B"></div>
+      </div>
+      <p class="night-more"><a href="#details">All 34 models in the catalog</a></p>
+    </section>
 
-        <!-- The sun's path from the horizon toward noon, with one stop per step. It draws itself as the steps come
-             into view. On narrow screens the steps stack and the path is left out. -->
-        <div class="path" aria-hidden="true">
-          <svg class="path-arc" viewBox="0 0 1000 200" preserveAspectRatio="none" focusable="false"><polyline points="0,200.0 25,192.5 50,185.1 75,177.7 100,170.3 125,162.9 150,155.6 175,148.4 200,141.3 225,134.2 250,127.3 275,120.5 300,113.7 325,107.2 350,100.7 375,94.4 400,88.3 425,82.4 450,76.6 475,71.0 500,65.6 525,60.5 550,55.5 575,50.8 600,46.3 625,42.0 650,38.0 675,34.2 700,30.7 725,27.5 750,24.5 775,21.7 800,19.3 825,17.1 850,15.2 875,13.7 900,12.3 925,11.3 950,10.6 975,10.1 1000,10.0" pathLength="1"/></svg>
-          <span class="path-stop" style="--x: 16.667%; --y: 75.41%"></span>
-          <span class="path-stop" style="--x: 50%; --y: 32.82%"></span>
-          <span class="path-stop" style="--x: 83.333%; --y: 8.24%"></span>
-        </div>
+    <!-- 4. Three steps, then how it compares. -->
+    <section class="steps" id="start" data-idle aria-labelledby="steps-title">
+      <header class="sec-head">
+        <h2 id="steps-title" class="two-tone" data-reveal><span>Set up in three steps.</span> <span>Then it's yours.</span></h2>
+        <p class="sec-lead" data-reveal style="--d:.1s">No account to make and nothing to set up. Setup needs the internet once, to download the AI.</p>
+      </header>
+      <ol class="step-cards">
+        <li class="step" data-reveal style="--d:.05s">
+          <div class="step-art step-art--dawn" data-step-art="dl" aria-hidden="true">
+            <div class="dl-card">
+              <div class="dl-ring"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18"/><circle class="dl-prog" cx="22" cy="22" r="18" pathLength="1"/></svg><svg class="ic"><use href="#i-download"/></svg></div>
+              <div><b>Cloudless-2.7.6-mac-arm64.dmg</b><small data-dl-mb>0 of 135 MB</small></div>
+            </div>
+            <div class="os-row"><span>Mac</span><span>Windows</span><span>Linux</span><span>Android</span></div>
+          </div>
+          <h3><span class="n" aria-hidden="true">1</span>Download it</h3>
+          <p>Free for Mac, Windows, Linux, and Android. The Mac app is signed and checked by Apple.</p>
+        </li>
+        <li class="step" data-reveal style="--d:.15s">
+          <div class="step-art step-art--noon" data-step-art="scan" aria-hidden="true">
+            <div class="scan-card">
+              <p class="scan-head"><span class="scan-pulse"></span><span data-scan-text>Reading this computer…</span></p>
+              <ul class="scan-list">
+                <li><span>Fast</span><b>Qwen 3.5 Swift</b><svg class="ic"><use href="#i-check"/></svg></li>
+                <li><span>Balanced</span><b>Gemma 4 Everyday</b><svg class="ic"><use href="#i-check"/></svg></li>
+                <li><span>Smart</span><b>Qwen 3.5 Plus</b><svg class="ic"><use href="#i-check"/></svg></li>
+              </ul>
+            </div>
+          </div>
+          <h3><span class="n" aria-hidden="true">2</span>It picks your AI</h3>
+          <p>It checks what your computer can handle and chooses AI models that fit.</p>
+        </li>
+        <li class="step" data-reveal style="--d:.25s">
+          <div class="step-art step-art--dusk" data-step-art="type" aria-hidden="true">
+            <div class="type-card">
+              <p class="type-line"><span data-typer="Plan a weeknight chickpea dinner|Explain compound interest simply|Pack for Lisbon in March"></span><i class="caret"></i></p>
+              <span class="send send--on"><svg class="ic"><use href="#i-up"/></svg></span>
+            </div>
+          </div>
+          <h3><span class="n" aria-hidden="true">3</span>Start a chat</h3>
+          <p>On a computer, first launch downloads a few gigabytes, then the chat opens. The rest arrive in the background. On Android, tap Download on the model it suggests.</p>
+        </li>
+      </ol>
 
-        <ol class="setup-steps">
-          <li class="setup-step">
-            <p class="step-num" aria-hidden="true">01</p>
-            <h3>Download it</h3>
-            <p>Free for Mac, Windows, Linux, and Android.</p>
-          </li>
-          <li class="setup-step">
-            <p class="step-num" aria-hidden="true">02</p>
-            <h3>It picks your AI</h3>
-            <p>It checks what your computer can handle and chooses AI models that fit.</p>
-          </li>
-          <li class="setup-step">
-            <p class="step-num" aria-hidden="true">03</p>
-            <h3>Start a chat</h3>
-            <p>On a computer, first launch downloads a few gigabytes, then the chat opens. The rest arrive in the background. On Android, tap Download on the model it suggests.</p>
-          </li>
-        </ol>
-
+      <div class="compare-wrap" data-reveal>
         <h3 class="compare-title" id="compare-title">On your computer, not in a data center</h3>
-        <div class="table-scroll compare-scroll" tabindex="0" role="region" aria-label="Cloudless compared with a cloud chat service">
-          <table class="table compare">
+        <div class="table-scroll" tabindex="0" role="region" aria-labelledby="compare-title">
+          <table class="compare">
             <caption class="sr-only">How Cloudless compares with a chat service that runs in the cloud</caption>
             <thead>
               <tr>
                 <td></td>
-                <th scope="col" class="compare-us"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-sun"/></svg>Cloudless</th>
-                <th scope="col" class="compare-them"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-cloud"/></svg>A cloud chat service</th>
+                <th scope="col" class="compare-us"><svg class="ic" aria-hidden="true"><use href="#i-sun"/></svg>Cloudless</th>
+                <th scope="col" class="compare-them"><svg class="ic" aria-hidden="true"><use href="#i-cloud"/></svg>A cloud chat service</th>
               </tr>
             </thead>
             <tbody>
@@ -452,280 +632,40 @@
       </div>
     </section>
 
-    <section class="section states" aria-labelledby="states-title">
-      <div class="horizon horizon--states">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="states-title">Starts as a chat. Grows with the job.</h2></div>
-      </div>
-      <div class="wrap">
-        <div class="chapter-head">
-          <p class="lead">Ask a question and it answers. Ask for more and it picks up the tools to do it.</p>
-        </div>
-
-        <ul class="ladder">
-          <li class="rung">
-            <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
-            <h3>Chat</h3>
-            <p class="rung-text">Ask anything. It can search the web or make a picture.</p>
-            <p class="rung-num" aria-hidden="true"><span class="count" data-count="10">10</span><span class="rung-unit">steps</span></p>
-            <p class="limit">Up to 10 steps on its own</p>
-          </li>
-          <li class="rung">
-            <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
-            <h3>Page or app</h3>
-            <p class="rung-text">Ask for a calculator or a little game, then use it right beside the chat.</p>
-            <p class="rung-num" aria-hidden="true"><span class="count" data-count="16">16</span><span class="rung-unit">steps</span></p>
-            <p class="limit">Up to 16 steps on its own</p>
-          </li>
-          <li class="rung">
-            <svg class="rung-dot" width="12" height="12" aria-hidden="true"><use href="#i-step"/></svg>
-            <h3>Project</h3>
-            <p class="rung-text">Point it at a folder and it reads, fixes, and tests what is inside.</p>
-            <p class="rung-num" aria-hidden="true"><span class="count" data-count="30">30</span><span class="rung-unit">steps</span></p>
-            <p class="limit">Up to 30 steps on its own</p>
-          </li>
+    <!-- 5. What goes online, and when. The Wi-Fi switch is a picture of the idea, not a test of the reader's network. -->
+    <section class="privacy" id="privacy" data-idle aria-labelledby="privacy-title">
+      <div class="privacy-copy">
+        <h2 id="privacy-title" class="two-tone" data-reveal><span>What goes online.</span> <span>And when.</span></h2>
+        <p class="sec-lead" data-reveal style="--d:.08s">No account and no tracking. Your chats are answered on your computer, and Cloudless goes online for three kinds of things:</p>
+        <ul class="online" data-reveal style="--d:.14s">
+          <li><b>Downloading AI models.</b> During setup, and when you add one or first use a feature like making pictures.</li>
+          <li><b>Web search.</b> When a question needs current facts, it searches DuckDuckGo and opens the pages it reads. It is on to start, and you can turn it off.</li>
+          <li><b>Checking for updates.</b> For the app and its list of models. It never installs one without your click.</li>
         </ul>
-        <p class="ladder-note">A step is one action, like a web search or a file edit. When it runs out, it pauses until you say keep going.</p>
-
-        <div class="chapter-head sub" id="more">
-          <h3 class="sub-title">Show it a photo. Ask about anything in it.</h3>
-          <p class="lead">Drop in a photo or a screenshot and ask what it shows. It can make pictures too, on most computers. Both happen on your computer.</p>
+        <p class="fine" data-reveal style="--d:.2s">Your chats, files, and pictures are handled on your computer. When web access is on, what goes out is the searches it runs and the pages it opens, including anything it types into a page. See <a href="#details">Under the hood</a> for every detail, or read the <a href="/privacy.html">Privacy Policy</a> and <a href="/terms.html">Terms of Use</a>.</p>
+      </div>
+      <div class="dome-card" data-dome data-reveal style="--d:.1s">
+        <div class="dome-net" aria-hidden="true">
+          <span class="net-node">Model downloads</span><span class="net-node">Web search</span><span class="net-node">Update checks</span>
         </div>
-        <figure class="stage stage--strip">
-          <div class="panel">
-            <picture>
-              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/composer-dark-736.webp 736w, ./screenshots/composer-dark-1472.webp 1472w" sizes="(min-width: 901px) 736px, 92vw" width="1472" height="276">
-              <img class="still still--composer" src="./screenshots/composer-light-1472.webp" srcset="./screenshots/composer-light-736.webp 736w, ./screenshots/composer-light-1472.webp 1472w" sizes="(min-width: 901px) 736px, 92vw" width="1472" height="276" loading="lazy" decoding="async" alt="The message box with a typed request to plan three days in Lisbon. Below it sit the attach button, the Auto model picker, Image, a microphone, and Send.">
-            </picture>
-          </div>
-        </figure>
+        <svg class="dome-lines" viewBox="0 0 300 80" preserveAspectRatio="none" aria-hidden="true"><path d="M50 0 C50 40 150 40 150 80"/><path d="M150 0 L150 80"/><path d="M250 0 C250 40 150 40 150 80"/></svg>
+        <div class="dome">
+          <div class="dome-sun" aria-hidden="true"></div>
+          <p class="dome-label">This computer</p>
+          <div class="dome-items" aria-hidden="true"><span>Chats</span><span>Files</span><span>Photos</span><span>Memory</span><span>Voice</span></div>
+          <p class="dome-reply" data-dome-reply aria-live="polite">Ask anything. Your chats are answered here, on this computer.</p>
+        </div>
+        <button class="wifi" type="button" role="switch" aria-checked="true" aria-describedby="offline-note" data-wifi><span class="wifi-ic" aria-hidden="true"><svg class="ic on"><use href="#i-wifi"/></svg><svg class="ic off"><use href="#i-wifi-off"/></svg></span><span class="wifi-label">Wi-Fi <b data-wifi-state>On</b></span><span class="switch" aria-hidden="true"></span></button>
+        <p class="offline-note" id="offline-note">A sample reply. Once your models are installed, Cloudless keeps writing while Wi-Fi is off.</p>
       </div>
     </section>
 
-    <section class="feature" id="pages" aria-labelledby="pages-title">
-      <div class="horizon horizon--pages">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="pages-title">Ask for an app. Use it right away.</h2></div>
-      </div>
-      <div class="wrap">
-        <div class="chapter-head">
-          <p class="lead">Ask for a tip calculator or a quick game. Cloudless builds it and runs it right beside the chat.</p>
-        </div>
-        <figure class="stage">
-          <div class="window">
-            <picture class="wide-only">
-              <source media="(max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
-              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/page-dark-800.webp 800w, ./screenshots/page-dark-1200.webp 1200w, ./screenshots/page-dark-1600.webp 1600w, ./screenshots/page-dark-2400.webp 2400w" sizes="(min-width: 1440px) 1184px, (min-width: 1000px) 82vw, 100vw" width="2880" height="1540">
-              <img class="still still--page" src="./screenshots/page-light-1600.webp" srcset="./screenshots/page-light-800.webp 800w, ./screenshots/page-light-1200.webp 1200w, ./screenshots/page-light-1600.webp 1600w, ./screenshots/page-light-2400.webp 2400w" sizes="(min-width: 1440px) 1184px, (min-width: 1000px) 82vw, 100vw" width="2880" height="1540" loading="lazy" decoding="async" alt="A chat that asked for a tip calculator page. The code and the reply are on the left. A preview panel on the right runs the page: a bill of 86.40, an 18% tip, split between 3 people, 33.98 each.">
-            </picture>
-            <picture class="at-narrow">
-              <source media="not all and (max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
-              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/narrow-page-dark-780.webp" width="780" height="1280">
-              <img class="still still--page-narrow" src="./screenshots/narrow-page-light-780.webp" width="780" height="1280" loading="lazy" decoding="async" alt="The preview panel in a narrow window, running a tip calculator: a bill of 86.40, an 18% tip, split between 3 people, 33.98 each.">
-            </picture>
-          </div>
-        </figure>
-        <ul class="notes">
-          <li><b>Stays private</b>The page it builds can't reach the internet.</li>
-          <li><b>Finishes the job</b>Long pages keep going until they are done, then get checked.</li>
-          <li><b>Shows problems</b>If something breaks, the error shows right under the page.</li>
-        </ul>
-      </div>
-    </section>
-
-    <section class="feature" id="projects" aria-labelledby="projects-title">
-      <div class="horizon horizon--projects">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="projects-title">Give it a folder and it works there</h2></div>
-      </div>
-      <div class="wrap">
-        <div class="chapter-head">
-          <p class="lead">Point Cloudless at a folder and it reads the files, makes careful changes, and can test them.</p>
-        </div>
-        <figure class="stage">
-          <div class="window">
-            <picture class="wide-only">
-              <source media="(max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
-              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/project-dark-800.webp 800w, ./screenshots/project-dark-1200.webp 1200w, ./screenshots/project-dark-1600.webp 1600w, ./screenshots/project-dark-2400.webp 2400w" sizes="(min-width: 1440px) 1184px, (min-width: 1000px) 82vw, 100vw" width="2880" height="1540">
-              <img class="still still--project" src="./screenshots/project-light-1600.webp" srcset="./screenshots/project-light-800.webp 800w, ./screenshots/project-light-1200.webp 1200w, ./screenshots/project-light-1600.webp 1600w, ./screenshots/project-light-2400.webp 2400w" sizes="(min-width: 1440px) 1184px, (min-width: 1000px) 82vw, 100vw" width="2880" height="1540" loading="lazy" decoding="async" alt="A project chat linked to a folder named harbor-cafe. The reply lists the files it read and changed and the test command it ran, then explains the fix. A Changes panel on the right shows the edited lines in two files.">
-            </picture>
-            <picture class="at-narrow">
-              <source media="not all and (max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
-              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/narrow-project-dark-780.webp" width="780" height="1340">
-              <img class="still still--project-narrow" src="./screenshots/narrow-project-light-780.webp" width="780" height="1340" loading="lazy" decoding="async" alt="A project chat linked to a folder named harbor-cafe, in a narrow window. The reply says Sunday now closes at 12:00 PM and all 5 tests pass, explains what was wrong and what changed in two files, and ends with 2 files changed, Tests pass, and Undo these changes.">
-            </picture>
-          </div>
-        </figure>
-        <ul class="notes">
-          <li><b>See every change</b>It shows the exact lines before it changes them.</li>
-          <li><b>Undo, even later</b>One click puts the files back, even after a restart.</li>
-          <li><b>Steer as it works</b>Type while it replies to change course.</li>
-        </ul>
-        <div class="side sub" id="approvals">
-          <div class="side-copy">
-            <h3 class="sub-title">Nothing changes until you say so</h3>
-            <p class="lead">Before Cloudless edits a file or runs a command, it shows you exactly what it wants to do and waits for your OK, for as long as you need.</p>
-            <ul class="facts">
-              <li>Trust a command? Let it run in that folder from then on.</li>
-              <li>Risky commands, like erasing a whole drive, never run, even if you say yes.</li>
-            </ul>
-          </div>
-          <figure class="stage stage--cards">
-            <div class="panel panel--card wide-only">
-              <picture>
-                <source media="(max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
-                <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/approve-edit-dark-542.webp 542w, ./screenshots/approve-edit-dark-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 37vw, 542px" width="1084" height="830">
-                <img class="still still--approve-edit" src="./screenshots/approve-edit-light-1084.webp" srcset="./screenshots/approve-edit-light-542.webp 542w, ./screenshots/approve-edit-light-1084.webp 1084w" sizes="(min-width: 1440px) 542px, (min-width: 901px) 37vw, 542px" width="1084" height="830" loading="lazy" decoding="async" alt="An approval card that asks: Change 1 line in src/hours.js? It shows the line removed and the line added, above the buttons Allow, Allow for this chat, and Don't allow.">
-              </picture>
-            </div>
-            <div class="panel panel--card at-narrow">
-              <picture class="at-narrow">
-                <source media="not all and (max-width: 720px)" srcset="data:image/webp;base64,UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" width="1" height="1">
-                <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/narrow-approve-dark-780.webp" width="780" height="1180">
-                <img class="still still--approve-narrow" src="./screenshots/narrow-approve-light-780.webp" width="780" height="1180" loading="lazy" decoding="async" alt="A project chat in a narrow window, waiting on a card that asks: Run a command? It shows npm test and the folder it runs in, above the buttons Allow, Always allow in this folder, and Don't allow.">
-              </picture>
-            </div>
-          </figure>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="models" aria-labelledby="models-title">
-      <div class="horizon horizon--models">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="models-title">It picks the right AI for your computer</h2></div>
-      </div>
-      <div class="wrap">
-        <div class="chapter-head">
-          <p class="lead">Bigger computers can run smarter AI. Cloudless checks yours and sets up three models: Fast for quick replies, Balanced for everyday writing, and Smart for hard problems.</p>
-        </div>
-
-        <!-- Every model in the catalog below, drifting past in two rows. chapters.js makes it from that table, so the
-             names are never typed twice. A picture of the catalog; the table is the list. -->
-        <div class="roster" data-roster aria-hidden="true" hidden></div>
-
-        <!-- A horizon with one stop per row of the table below. Choosing a stop raises the sun over it and lights
-             that row. Shown only with scripts on, since app.js does the lighting. The stops sit at their share of
-             48 GB on wide screens and evenly on narrow ones. -->
-        <!-- Every model in the catalog below, as a dot at the memory it needs. chapters.js draws it from that table
-             and lights what fits the memory chosen on the picker. Without scripts it is not shown. -->
-        <div class="field" data-field aria-hidden="true" hidden></div>
-
-        <fieldset class="pick" data-pick aria-controls="tiers-table">
-          <legend class="sr-only">Highlight recommended models by memory</legend>
-          <div class="pick-track">
-            <span class="pick-sky" aria-hidden="true"><span class="pick-sun"></span></span>
-            <label class="pick-stop" style="--at: 0.1667; --even: 0.16"><input type="radio" name="memory" value="0"><span class="pick-name">8 GB</span></label>
-            <label class="pick-stop" style="--at: 0.3333; --even: 0.44"><input type="radio" name="memory" value="1"><span class="pick-name">16 GB</span></label>
-            <label class="pick-stop" style="--at: 0.5; --even: 0.72"><input type="radio" name="memory" value="2"><span class="pick-name">24 GB</span></label>
-            <label class="pick-stop" style="--at: 1; --even: 1"><input type="radio" name="memory" value="3"><span class="pick-name">48 GB</span></label>
-          </div>
-        </fieldset>
-        <p class="sr-only" id="pick-status" aria-live="polite"></p>
-
-        <table class="tiers" id="tiers-table">
-          <caption class="sr-only">The three models v2.7.6 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with the rounded download size</caption>
-          <thead>
-            <tr>
-              <th scope="col" class="tiers-mem">Memory</th>
-              <th scope="col"><span class="role"><svg class="key key--fast" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Fast</span><span class="role-for">Quick replies</span></th>
-              <th scope="col"><span class="role"><svg class="key key--balanced" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Balanced</span><span class="role-for">Writing and charts</span></th>
-              <th scope="col"><span class="role"><svg class="key key--smart" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Smart</span><span class="role-for">Hard reasoning and code</span></th>
-              <th scope="col" class="tiers-total">Download</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row"><span class="mem">8 GB</span></th>
-              <td data-label="Fast"><span class="model">Qwen 3.5 Mini</span></td>
-              <td data-label="Balanced"><span class="model">Gemma 4 Light</span></td>
-              <td data-label="Smart"><span class="model">Qwen 3.5 Everyday</span></td>
-              <td class="total" data-label="Download"><span class="total-num">6 GB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 18.31%"><i style="--part: 0.50"></i><i style="--part: 2.89"></i><i style="--part: 2.55"></i></span></span></td>
-            </tr>
-            <tr>
-              <th scope="row"><span class="mem">16 GB</span></th>
-              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span></td>
-              <td data-label="Balanced"><span class="model">Gemma 4 Everyday</span></td>
-              <td data-label="Smart"><span class="model">Qwen 3.5 Plus</span></td>
-              <td class="total" data-label="Download"><span class="total-num">12 GB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 34.27%"><i style="--part: 1.19"></i><i style="--part: 4.64"></i><i style="--part: 5.29"></i></span></span></td>
-            </tr>
-            <tr>
-              <th scope="row"><span class="mem">24 GB</span></th>
-              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span></td>
-              <td data-label="Balanced"><span class="model">Gemma 4 Everyday</span></td>
-              <td data-label="Smart"><span class="model">OpenAI <span class="nowrap">gpt-oss</span> 20B</span></td>
-              <td class="total" data-label="Download"><span class="total-num">18 GB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 51.31%"><i style="--part: 1.19"></i><i style="--part: 4.64"></i><i style="--part: 10.83"></i></span></span></td>
-            </tr>
-            <tr>
-              <th scope="row"><span class="mem">48 GB</span></th>
-              <td data-label="Fast"><span class="model">Qwen 3.5 Swift</span></td>
-              <td data-label="Balanced"><span class="model">Gemma 4 Fast Pro</span></td>
-              <td data-label="Smart"><span class="model">Inkling 2 Mini</span></td>
-              <td class="total" data-label="Download"><span class="total-num">35 GB</span><span class="bar" aria-hidden="true"><span class="bar-fill" style="--share: 100%"><i style="--part: 1.19"></i><i style="--part: 15.78"></i><i style="--part: 15.47"></i></span></span></td>
-            </tr>
-          </tbody>
-        </table>
-        <p class="table-note">What a Mac with plenty of free space gets, with downloads rounded. Not sure how much memory yours has? It is on your computer's About screen.</p>
-      </div>
-    </section>
-
-    <section class="feature feature--side" id="memory" aria-labelledby="memory-title">
-      <div class="horizon horizon--memory">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="memory-title">It remembers in plain sight</h2></div>
-      </div>
-      <div class="wrap side side--flip">
-        <figure class="stage stage--chat">
-          <div class="panel">
-            <picture>
-              <source data-dark="all" media="(prefers-color-scheme: dark)" srcset="./screenshots/narrow-memory-dark-780.webp" width="780" height="968">
-              <img class="still still--memory-chat" src="./screenshots/narrow-memory-light-780.webp" width="780" height="968" loading="lazy" decoding="async" alt="The end of a recipe reply in a narrow window. Under it, two notices read Remembered: Is vegetarian and Remembered: Usually cooks for two, each with an Undo button.">
-            </picture>
-          </div>
-        </figure>
-        <div class="side-copy">
-          <p class="lead">Cloudless keeps two short lists: how you like things done, and notes about your work. Each time it saves something, the chat says so, with Undo right there.</p>
-          <ul class="facts">
-            <li>See and edit everything it remembers in Settings, or turn memory off.</li>
-          </ul>
-        </div>
-      </div>
-    </section>
-
-    <section class="section" id="privacy" aria-labelledby="privacy-title">
-      <div class="horizon horizon--privacy">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="privacy-title">What goes online, and when</h2></div>
-      </div>
-      <div class="wrap">
-        <div class="chapter-head">
-          <p class="lead">No account and no tracking. Your chats are answered on your computer, and Cloudless goes online for three kinds of things:</p>
-        </div>
-        <ul class="facts facts--three">
-          <li><strong>Downloading AI models.</strong> During setup, and when you add one or first use a feature like making pictures.</li>
-          <li><strong>Web search.</strong> When a question needs current facts, it searches DuckDuckGo and opens the pages it reads. It is on to start, and you can turn it off.</li>
-          <li><strong>Checking for updates.</strong> For the app and its list of models. It never installs one without your click.</li>
-        </ul>
-
-        <div class="split split--notes">
-          <div class="split-head">
-            <p class="takeaway">Once your models are downloaded, turn off Wi-Fi and keep working.</p>
-            <!-- A picture of the idea, not a test of the reader's network. chapters.js shows it and runs it. -->
-            <div class="offline" data-offline hidden>
-              <button class="wifi" type="button" role="switch" aria-checked="true" aria-describedby="offline-note">
-                <span class="wifi-track" aria-hidden="true"><span class="wifi-thumb"></span></span>
-                <span class="wifi-label">Wi-Fi</span>
-                <span class="wifi-state" aria-hidden="true">On</span>
-              </button>
-              <figure class="reply">
-                <figcaption class="reply-head"><span class="reply-dot" aria-hidden="true"></span><span class="reply-status" aria-live="polite">Writing on this computer</span></figcaption>
-                <p class="reply-text" aria-hidden="true"></p>
-              </figure>
-              <p class="offline-note" id="offline-note">A sample reply. Once your models are installed, Cloudless keeps writing while Wi-Fi is off.</p>
-            </div>
-          </div>
-          <div class="split-body">
-            <ul class="facts">
-              <li>Your chats, files, and pictures are handled on your computer. When web access is on, what goes out is the searches it runs and the pages it opens, including anything it types into a page.</li>
-              <li>See <a href="#details">Under the hood</a> for every detail, or read the <a href="/privacy.html">Privacy Policy</a> and <a href="/terms.html">Terms of Use</a>.</li>
-            </ul>
-          </div>
-        </div>
-      </div>
+    <!-- 6. Numbers. -->
+    <section class="numbers" aria-label="Cloudless in numbers">
+      <div class="figure" data-reveal><strong><span data-count="0" data-prefix="$">$0</span></strong><p>Free and MIT-licensed. No paid plan, no trial.</p></div>
+      <div class="figure" data-reveal style="--d:.08s"><strong><span data-count="0">0</span></strong><p>Accounts to make. No key, no sign-in.</p></div>
+      <div class="figure" data-reveal style="--d:.16s"><strong><span data-count="34">34</span></strong><p>Open models in the catalog, from 0.5 to 59 GiB.</p></div>
+      <div class="figure" data-reveal style="--d:.24s"><strong><span data-count="4">4</span></strong><p>Platforms: Mac, Windows, Linux, and Android.</p></div>
     </section>
 
     <section class="band" aria-labelledby="releases-title">
@@ -743,11 +683,11 @@
               <p class="sky-lead">Pick your computer below for the <span data-release-tag>v2.7.6</span> download. Setup needs the internet once, to download the AI.</p>
               <noscript><p class="noscript-note">JavaScript is off, so the links below download v2.7.6 directly and the page follows your system theme.</p></noscript>
               <div class="actions">
-                <a class="btn btn--primary" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
-                  <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-                  <span class="label">All releases on GitHub</span>
+                <a class="pill pill--primary pill--lg" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
+                  <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg>
+                  <span class="pill-stack"><b class="label">All releases on GitHub</b><small data-download-detail>Mac, Windows, Linux, and Android</small></span>
                 </a>
-                <a class="quiet" href="https://github.com/aryarashid/cloudless">Source on GitHub <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+                <a class="quiet" href="https://github.com/aryarashid/cloudless"><span>Source on GitHub</span> <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
               </div>
               <script>window.cloudlessDownload.decorate();</script>
             </div>
@@ -758,337 +698,336 @@
         </div>
       </div>
       <!-- Every file. Links to #releases land here, with the foot of the sky still in view above. -->
-      <div class="wrap">
-        <div class="band-inner" id="releases">
-          <div class="band-table">
-            <table class="downloads">
-              <caption class="sr-only">Downloads by platform, with what each one needs and how it is signed</caption>
+      <div class="releases" id="releases">
+        <div class="releases-body" data-reveal>
+        <div class="table-scroll table-scroll--downloads" tabindex="0" role="region" aria-label="Downloads by platform">
+          <table class="downloads">
+            <caption class="sr-only">Downloads by platform, with what each one needs and how it is signed</caption>
+            <thead>
+              <tr>
+                <th scope="col">Platform</th>
+                <th scope="col">Requirements</th>
+                <th scope="col">Signing</th>
+                <th scope="col"><span class="sr-only">File</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
+                <td class="req">macOS 13.3 or later, Apple Silicon</td>
+                <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and checked by Apple</td>
+                <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-mac-arm64.dmg"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (135 MB)</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
+              </tr>
+              <tr>
+                <th scope="row">macOS <span class="arch">Intel</span></th>
+                <td class="req">macOS 13.3 or later, Intel (no picture making)</td>
+                <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and checked by Apple</td>
+                <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-mac-x64.dmg"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (129 MB)</span><span class="sr-only"> for macOS on Intel</span></a></td>
+              </tr>
+              <tr>
+                <th scope="row">Windows</th>
+                <td class="req">Windows 10 or 11 (<span class="nowrap">64-bit</span>)</td>
+                <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed yet</td>
+                <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-win-x64.exe"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe (122 MB)</span><span class="sr-only"> for Windows</span></a></td>
+              </tr>
+              <tr>
+                <th scope="row">Linux <span class="arch">64-bit</span></th>
+                <td class="req">64-bit Intel or AMD PCs (AppImage)</td>
+                <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed</td>
+                <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-linux-x86_64.AppImage"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage (127 MB)</span><span class="sr-only"> for Linux</span></a></td>
+              </tr>
+              <tr>
+                <th scope="row">Android <span class="arch">ARM64</span></th>
+                <td class="req">Android 10 or later, 4 GB+ memory. You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
+                <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
+                <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-android-arm64.apk"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (79 MB)</span><span class="sr-only"> for Android</span></a></td>
+              </tr>
+              <tr>
+                <th scope="row">iPhone &amp; iPad</th>
+                <td class="req">iOS 17 or later. No App Store build yet; developers can build it from the source.</td>
+                <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>No build published</td>
+                <td class="file"><a class="dl" href="https://github.com/aryarashid/cloudless/tree/main/apps/ios"><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">View the source</span><span class="sr-only"> for iPhone and iPad on GitHub</span></a></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="brew">
+          <p class="aside">Use Homebrew on a Mac? This command installs the same signed .dmg:</p>
+          <div class="cmd"><pre><code>brew install --cask <span class="nowrap">rubix-labs-hq/tap/cloudless</span></code></pre><button class="copy" type="button" hidden><svg class="ic icon-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ic icon-done" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
+        </div>
+        <p class="aside phones">The phone apps are separate and smaller: chat and charts, with four models. No web search, pictures, folders, photo reading, or dictation.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. Questions, then every detail. -->
+    <section class="faq" id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title" class="two-tone" data-reveal><span>Questions,</span> <span>answered.</span></h2>
+      <div class="faq-list" data-reveal style="--d:.08s">
+        <details class="more">
+          <summary><span>Do I need an account or the internet?</span></summary>
+          <p class="faq-answer">No account, no key, and no subscription. You need the internet once, during setup, to download the AI. After that, turn off Wi-Fi and keep chatting. Web search goes online when a question needs current facts, and you can turn it off in Settings &gt; This computer &gt; Advanced.</p>
+        </details>
+        <details class="more">
+          <summary><span>What kind of computer do I need?</span></summary>
+          <p class="faq-answer">A Mac, Windows, or Linux computer with at least 4 GB of memory, or an Android phone with 4 GB. More memory gets you smarter AI. The AI takes from about 6 GB of disk space on a small computer to 35 GB or more on a large one, and setup wants some room to spare.</p>
+        </details>
+        <details class="more">
+          <summary><span>Is it safe to install?</span></summary>
+          <p class="faq-answer">The Mac app is signed and checked by Apple, and the Android app is signed. The Windows app is not signed yet, so Windows may warn you: choose More info, then Run anyway. The chat and picture model files Cloudless downloads are checked against a known fingerprint before they load. Optional Apple MLX copies are pinned to a fixed version instead. <a href="#details">Under the hood</a> shows how to check a download yourself.</p>
+        </details>
+        <details class="more">
+          <summary><span>Where are my chats kept?</span></summary>
+          <p class="faq-answer">In a folder called <code>.cloudless</code> in your home folder. Nothing syncs to your other devices. To back up, quit the app and copy that folder. To remove everything, delete it after you uninstall. On Android, uninstalling removes everything.</p>
+        </details>
+        <details class="more">
+          <summary><span>How does it compare with cloud AI?</span></summary>
+          <p class="faq-answer">Cloud services run the largest AI models in big data centers, so they are stronger at the hardest tasks. Cloudless runs smaller models that fit on your computer. They handle everyday writing, questions, and code well, and they are private and free.</p>
+        </details>
+        <details class="more">
+          <summary><span>Is it really free?</span></summary>
+          <p class="faq-answer">Yes. Cloudless is free and open source under the MIT license. There is no paid plan and no trial.</p>
+        </details>
+      </div>
+
+      <div class="deep" id="details">
+        <h3 class="deep-title">Under the hood</h3>
+        <p class="deep-intro">For the technically curious: the engines, limits, and network rules behind every part of this page.</p>
+        <div class="faq-list">
+          <details class="more">
+            <summary><span>All 34 models in the catalog</span></summary>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="All 34 models in the catalog">
+              <table class="table table--catalog">
+                <caption class="sr-only">All 34 models in the v2.7.6 catalog, with catalog minimum memory, model-file size, and photo support</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Model</th>
+                    <th scope="col">Role</th>
+                    <th scope="col" class="num">Needs</th>
+                    <th scope="col" class="num">Model file</th>
+                    <th scope="col">Reads photos</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><th scope="row">Qwen 3.5 Mini <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">4 GB</td><td class="num">0.50 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Qwen 3.5 Swift <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">6 GB</td><td class="num">1.19 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Microsoft <span class="nowrap">Phi-4</span> Mini <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">6 GB</td><td class="num">2.32 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Gemma 4 Light <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">6 GB</td><td class="num">2.89 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">MiniCPM5 2B <span class="cat-role">Balanced, coding</span></th><td>Balanced, coding</td><td class="num">8 GB</td><td class="num">1.45 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Qwen 3.5 Everyday <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">8 GB</td><td class="num">2.55 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Gemma 4 Everyday <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">10 GB</td><td class="num">4.64 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">DeepSeek R1 8B <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">12 GB</td><td class="num">4.68 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Ornith 1.0 9B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">12 GB</td><td class="num">5.31 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Xiaomi MiMo 2.6 9B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">12 GB</td><td class="num">5.44 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Qwen 3.5 Plus <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">14 GB</td><td class="num">5.29 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Nemotron 3.5 Bolt <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">5.76 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Gemma 4 12B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">6.63 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Ternary Bonsai 2.5 27B <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">16 GB</td><td class="num">7.15 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Mellum 2.1 Thinking <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">16 GB</td><td class="num">7.52 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Nous Hermes 4 14B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">8.38 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Microsoft <span class="nowrap">Phi-4</span> Reasoning+ <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">16 GB</td><td class="num">8.43 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">OpenAI <span class="nowrap">gpt-oss</span> 20B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">20 GB</td><td class="num">10.83 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Mistral Devstral Small <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">24 GB</td><td class="num">13.35 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Mistral Small 3.2 24B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">24 GB</td><td class="num">13.35 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Gemma 4 Fast Pro <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">24 GB</td><td class="num">15.78 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Inkling 2 Mini <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">28 GB</td><td class="num">15.47 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">GLM 4.7 Flash <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">28 GB</td><td class="num">17.05 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Qwen 3 Coder 30B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">28 GB</td><td class="num">17.28 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Qwen 3.8 Pro <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">15.43 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Qwen 3.5 Max <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">20.50 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">NVIDIA Nemotron 3.5 Lightning <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">23.53 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Gemma 4 Max <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">36 GB</td><td class="num">17.07 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Laguna XS 2.1 <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">18.88 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Qwen 3.6 35B A3B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">20.61 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Recursive Flint 1.1 <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">23.38 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">Qwen 4 35B A3B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">48 GB</td><td class="num">33.60 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Qwen 3 Coder Next 80B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">64 GB</td><td class="num">45.20 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">OpenAI <span class="nowrap">gpt-oss</span> 120B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">80 GB</td><td class="num">59.03 GiB</td><td>No</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p class="aside">This table shows the catalog in v2.7.6. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. 'Needs' is Cloudless's catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
+          </details>
+          <details class="more">
+            <summary><span>How Auto picks and runs models</span></summary>
+            <p class="more-intro">On first launch Cloudless reads your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.6 catalog, and sets up up to three: Fast, Balanced, and Smart. It sets up the engine and warms up one model before the chat opens, and the others download in the background. The table in the models section shows what v2.7.6 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit, with download sizes rounded to GB. Other computers, or less free space, can get a different set. If the top set won't fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B. Every new GGUF download is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash. Apple MLX weights are pinned to fixed <span class="nowrap">40-character</span> commits too.</p>
+            <p class="more-intro">Auto picks an installed model by rules, with no separate routing call. It leans on Fast for plain chat without a linked folder, can stay on the previous model for a simple follow-up, or move to another installed model that suits the request. Pick a model yourself to override Auto; if it is later removed, Cloudless goes back to Auto. On Apple silicon, compatible models can run on MLX when it is available, and pressing Stop during an MLX model switch clears the loading state right away. Everything else runs on llama.cpp. On Metal, CUDA, and the CPU, llama.cpp drafts ahead from text already in the chat and checks the draft in one pass. A reply that repeats long stretches word for word, such as a revised page, comes out several times faster on a GPU and about twice as fast on the CPU.</p>
+            <table class="table table--stack table--engines">
+              <caption class="sr-only">The engine and acceleration on each kind of computer</caption>
               <thead>
                 <tr>
-                  <th scope="col">Platform</th>
-                  <th scope="col">Requirements</th>
-                  <th scope="col">Signing</th>
-                  <th scope="col"><span class="sr-only">File</span></th>
+                  <th scope="col">Computer</th>
+                  <th scope="col">Engine</th>
+                  <th scope="col">Acceleration</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
-                  <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
-                  <td class="req">macOS 13.3 or later, Apple Silicon</td>
-                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and checked by Apple</td>
-                  <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-mac-arm64.dmg"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (135 MB)</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
+                  <th scope="row">Mac, Apple Silicon</th>
+                  <td data-label="Engine">llama.cpp, inside the installer</td>
+                  <td data-label="Acceleration">Metal</td>
                 </tr>
                 <tr>
-                  <th scope="row">macOS <span class="arch">Intel</span></th>
-                  <td class="req">macOS 13.3 or later, Intel (no picture making)</td>
-                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and checked by Apple</td>
-                  <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-mac-x64.dmg"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (129 MB)</span><span class="sr-only"> for macOS on Intel</span></a></td>
+                  <th scope="row">Mac, Apple Silicon, optional</th>
+                  <td data-label="Engine">Apple MLX (optional, when MLX and uv are available)</td>
+                  <td data-label="Acceleration">MLX for compatible text-only models; models without an MLX build and messages with photos run on llama.cpp.</td>
                 </tr>
                 <tr>
-                  <th scope="row">Windows</th>
-                  <td class="req">Windows 10 or 11 (<span class="nowrap">64-bit</span>)</td>
-                  <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed yet</td>
-                  <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-win-x64.exe"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe (122 MB)</span><span class="sr-only"> for Windows</span></a></td>
+                  <th scope="row">Mac, Intel</th>
+                  <td data-label="Engine">llama.cpp, downloaded on first run</td>
+                  <td data-label="Acceleration">None. Models run on the CPU.</td>
                 </tr>
                 <tr>
-                  <th scope="row">Linux <span class="arch">64-bit</span></th>
-                  <td class="req">64-bit Intel or AMD PCs (AppImage)</td>
-                  <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed</td>
-                  <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-linux-x86_64.AppImage"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage (127 MB)</span><span class="sr-only"> for Linux</span></a></td>
+                  <th scope="row">Windows x64</th>
+                  <td data-label="Engine">llama.cpp, downloaded on first run</td>
+                  <td data-label="Acceleration">CUDA 12.4 for NVIDIA, else Vulkan, else CPU</td>
                 </tr>
                 <tr>
-                  <th scope="row">Android <span class="arch">ARM64</span></th>
-                  <td class="req">Android 10 or later, 4 GB+ memory. You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
-                  <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
-                  <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-android-arm64.apk"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (79 MB)</span><span class="sr-only"> for Android</span></a></td>
-                </tr>
-                <tr>
-                  <th scope="row">iPhone &amp; iPad</th>
-                  <td class="req">iOS 17 or later. No App Store build yet; developers can build it from the source.</td>
-                  <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>No build published</td>
-                  <td class="file"><a class="dl" href="https://github.com/aryarashid/cloudless/tree/main/apps/ios"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">View the source</span><span class="sr-only"> for iPhone and iPad on GitHub</span></a></td>
+                  <th scope="row">Linux x64</th>
+                  <td data-label="Engine">llama.cpp, downloaded on first run</td>
+                  <td data-label="Acceleration">CUDA 12.8, ROCm, or Vulkan, else CPU</td>
                 </tr>
               </tbody>
             </table>
-            <div class="brew">
-              <p class="aside">Use Homebrew on a Mac? This command installs the same signed .dmg:</p>
-              <div class="cmd"><pre><code>brew install --cask <span class="nowrap">rubix-labs-hq/tap/cloudless</span></code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
-            </div>
-            <p class="aside phones">The phone apps are separate and smaller: chat and charts, with four models. No web search, pictures, folders, photo reading, or dictation.</p>
-            <div class="faq-group" id="faq">
-              <h3 class="faq-heading">Common questions</h3>
-              <details class="more">
-                <summary><span>Do I need an account or the internet?</span></summary>
-                <p class="faq-answer">No account, no key, and no subscription. You need the internet once, during setup, to download the AI. After that, turn off Wi-Fi and keep chatting. Web search goes online when a question needs current facts, and you can turn it off in Settings &gt; This computer &gt; Advanced.</p>
-              </details>
-              <details class="more">
-                <summary><span>What kind of computer do I need?</span></summary>
-                <p class="faq-answer">A Mac, Windows, or Linux computer with at least 4 GB of memory, or an Android phone with 4 GB. More memory gets you smarter AI. The AI takes from about 6 GB of disk space on a small computer to 35 GB or more on a large one, and setup wants some room to spare.</p>
-              </details>
-              <details class="more">
-                <summary><span>Is it safe to install?</span></summary>
-                <p class="faq-answer">The Mac app is signed and checked by Apple, and the Android app is signed. The Windows app is not signed yet, so Windows may warn you: choose More info, then Run anyway. The chat and picture model files Cloudless downloads are checked against a known fingerprint before they load. Optional Apple MLX copies are pinned to a fixed version instead. <a href="#details">Under the hood</a> shows how to check a download yourself.</p>
-              </details>
-              <details class="more">
-                <summary><span>Where are my chats kept?</span></summary>
-                <p class="faq-answer">In a folder called <code>.cloudless</code> in your home folder. Nothing syncs to your other devices. To back up, quit the app and copy that folder. To remove everything, delete it after you uninstall. On Android, uninstalling removes everything.</p>
-              </details>
-              <details class="more">
-                <summary><span>How does it compare with cloud AI?</span></summary>
-                <p class="faq-answer">Cloud services run the largest AI models in big data centers, so they are stronger at the hardest tasks. Cloudless runs smaller models that fit on your computer. They handle everyday writing, questions, and code well, and they are private and free.</p>
-              </details>
-              <details class="more">
-                <summary><span>Is it really free?</span></summary>
-                <p class="faq-answer">Yes. Cloudless is free and open source under the MIT license. There is no paid plan and no trial.</p>
-              </details>
-            </div>
-            <div class="faq-group deep-group" id="details">
-              <h3 class="faq-heading">Under the hood</h3>
-              <p class="deep-intro">For the technically curious: the engines, limits, and network rules behind every chapter above.</p>
-              <details class="more">
-                <summary><span>All 34 models in the catalog</span></summary>
-                <div class="table-scroll" tabindex="0" role="region" aria-label="All 34 models in the catalog">
-                  <table class="table table--catalog">
-                    <caption class="sr-only">All 34 models in the v2.7.6 catalog, with catalog minimum memory, model-file size, and photo support</caption>
-                    <thead>
-                      <tr>
-                        <th scope="col">Model</th>
-                        <th scope="col">Role</th>
-                        <th scope="col" class="num">Needs</th>
-                        <th scope="col" class="num">Model file</th>
-                        <th scope="col">Reads photos</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr><th scope="row">Qwen 3.5 Mini <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">4 GB</td><td class="num">0.50 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Qwen 3.5 Swift <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">6 GB</td><td class="num">1.19 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Microsoft <span class="nowrap">Phi-4</span> Mini <span class="cat-role">Fast</span></th><td>Fast</td><td class="num">6 GB</td><td class="num">2.32 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Gemma 4 Light <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">6 GB</td><td class="num">2.89 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">MiniCPM5 2B <span class="cat-role">Balanced, coding</span></th><td>Balanced, coding</td><td class="num">8 GB</td><td class="num">1.45 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Qwen 3.5 Everyday <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">8 GB</td><td class="num">2.55 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Gemma 4 Everyday <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">10 GB</td><td class="num">4.64 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">DeepSeek R1 8B <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">12 GB</td><td class="num">4.68 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Ornith 1.0 9B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">12 GB</td><td class="num">5.31 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Xiaomi MiMo 2.6 9B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">12 GB</td><td class="num">5.44 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Qwen 3.5 Plus <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">14 GB</td><td class="num">5.29 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Nemotron 3.5 Bolt <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">5.76 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Gemma 4 12B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">6.63 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Ternary Bonsai 2.5 27B <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">16 GB</td><td class="num">7.15 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Mellum 2.1 Thinking <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">16 GB</td><td class="num">7.52 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Nous Hermes 4 14B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">8.38 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Microsoft <span class="nowrap">Phi-4</span> Reasoning+ <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">16 GB</td><td class="num">8.43 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">OpenAI <span class="nowrap">gpt-oss</span> 20B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">20 GB</td><td class="num">10.83 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Mistral Devstral Small <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">24 GB</td><td class="num">13.35 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Mistral Small 3.2 24B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">24 GB</td><td class="num">13.35 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Gemma 4 Fast Pro <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">24 GB</td><td class="num">15.78 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Inkling 2 Mini <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">28 GB</td><td class="num">15.47 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">GLM 4.7 Flash <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">28 GB</td><td class="num">17.05 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Qwen 3 Coder 30B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">28 GB</td><td class="num">17.28 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Qwen 3.8 Pro <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">15.43 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Qwen 3.5 Max <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">20.50 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">NVIDIA Nemotron 3.5 Lightning <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">23.53 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Gemma 4 Max <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">36 GB</td><td class="num">17.07 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Laguna XS 2.1 <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">18.88 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Qwen 3.6 35B A3B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">20.61 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Recursive Flint 1.1 <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">36 GB</td><td class="num">23.38 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">Qwen 4 35B A3B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">48 GB</td><td class="num">33.60 GiB</td><td>Yes</td></tr>
-                      <tr><th scope="row">Qwen 3 Coder Next 80B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">64 GB</td><td class="num">45.20 GiB</td><td>No</td></tr>
-                      <tr><th scope="row">OpenAI <span class="nowrap">gpt-oss</span> 120B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">80 GB</td><td class="num">59.03 GiB</td><td>No</td></tr>
-                    </tbody>
-                  </table>
-                </div>
-                <p class="aside">This table shows the catalog in v2.7.6. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. 'Needs' is Cloudless's catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
-              </details>
-              <details class="more">
-                <summary><span>How Auto picks and runs models</span></summary>
-                <p class="more-intro">On first launch Cloudless reads your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.6 catalog, and sets up up to three: Fast, Balanced, and Smart. It sets up the engine and warms up one model before the chat opens, and the others download in the background. The table in the models chapter shows what v2.7.6 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit, with download sizes rounded to GB. Other computers, or less free space, can get a different set. If the top set won't fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B. Every new GGUF download is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash. Apple MLX weights are pinned to fixed <span class="nowrap">40-character</span> commits too.</p>
-                <p class="more-intro">Auto picks an installed model by rules, with no separate routing call. It leans on Fast for plain chat without a linked folder, can stay on the previous model for a simple follow-up, or move to another installed model that suits the request. Pick a model yourself to override Auto; if it is later removed, Cloudless goes back to Auto. On Apple silicon, compatible models can run on MLX when it is available, and pressing Stop during an MLX model switch clears the loading state right away. Everything else runs on llama.cpp. On Metal, CUDA, and the CPU, llama.cpp drafts ahead from text already in the chat and checks the draft in one pass. A reply that repeats long stretches word for word, such as a revised page, comes out several times faster on a GPU and about twice as fast on the CPU.</p>
-                <table class="table table--stack table--engines">
-                  <caption class="sr-only">The engine and acceleration on each kind of computer</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Computer</th>
-                      <th scope="col">Engine</th>
-                      <th scope="col">Acceleration</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr>
-                      <th scope="row">Mac, Apple Silicon</th>
-                      <td data-label="Engine">llama.cpp, inside the installer</td>
-                      <td data-label="Acceleration">Metal</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Mac, Apple Silicon, optional</th>
-                      <td data-label="Engine">Apple MLX (optional, when MLX and uv are available)</td>
-                      <td data-label="Acceleration">MLX for compatible text-only models; models without an MLX build and messages with photos run on llama.cpp.</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Mac, Intel</th>
-                      <td data-label="Engine">llama.cpp, downloaded on first run</td>
-                      <td data-label="Acceleration">None. Models run on the CPU.</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Windows x64</th>
-                      <td data-label="Engine">llama.cpp, downloaded on first run</td>
-                      <td data-label="Acceleration">CUDA 12.4 for NVIDIA, else Vulkan, else CPU</td>
-                    </tr>
-                    <tr>
-                      <th scope="row">Linux x64</th>
-                      <td data-label="Engine">llama.cpp, downloaded on first run</td>
-                      <td data-label="Acceleration">CUDA 12.8, ROCm, or Vulkan, else CPU</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </details>
-              <details class="more">
-                <summary><span>Tools, steps, and approvals</span></summary>
-                <ul class="facts">
-                <li>Up to eight tools, from web search and saved workflows to making a picture, in a plain chat. A page or app chat adds a live preview beside the chat, a page checker, and a plan. A project links a folder and adds seven tools, from searching files to running commands.</li>
-                <li>Each turn can take up to 10 steps in a chat, 16 for a page or app, and 30 in a project. Run out of steps and the turn pauses. Keep going picks it back up.</li>
-                <li>The preview is sealed off: it can't reach the network, so no CDN scripts, web fonts, or remote images. A page that hits the output limit keeps going, then gets an HTML check and one repair pass. Runtime errors show in a strip under the page, and storage works in memory.</li>
-                <li>In a folder that uses Git, the Changes tab lists every diff. Each turn's file changes are saved to disk, so Undo survives restarts.</li>
-                <li>Press <code>Enter</code> while it replies to change course. <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up.</li>
-                <li>A command can run for up to 10 minutes. You see how it ended: Finished, Failed, Timed out, or Stopped. A running turn stays with the local server when you switch views or reload.</li>
-                <li>Without a linked folder, a desktop chat can list folders, find Git repositories, and read <span class="nowrap">non-sensitive</span> text files. It blocks paths like <code>.ssh</code>, <code>.aws</code>, and <code>.env</code>, and asks first once outside content is in the chat.</li>
-                <li>Approval cards never time out. On Mac and Linux, nine <span class="nowrap">read-only</span> commands such as <code>ls</code>, <code>cat</code>, and <code>grep</code> run without asking while they stay inside the linked folder. On Windows, every command asks until you choose Always allow in this folder. In an unlinked chat, commands always ask.</li>
-                <li>Always allow in this folder remembers one exact command, for that folder only. Some commands never run, even if you approve them: <code>sudo</code>, <code>rm -rf /</code>, <code>mkfs</code>, and others like them.</li>
-                </ul>
-              </details>
-              <details class="more">
-                <summary><span>Photos, dictation, pictures, and files</span></summary>
-                <dl class="grid-list grid-list--three">
-                  <div>
-                    <dt>Photos and files</dt>
-                    <dd>17 of the 34 models in v2.7.6 read photos and screenshots. Attach up to five files per message. Images can be 2 MB each and 8 MB together after resizing. PDF, Word, and Excel files can be 10 MB each, and Cloudless pulls out their text. Plain text and code files can be 250 KB.</dd>
-                  </div>
-                  <div>
-                    <dt>Dictation</dt>
-                    <dd>With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone appears in the message box and a local Whisper model types what you say, on your computer.</dd>
-                  </div>
-                  <div>
-                    <dt>Pictures</dt>
-                    <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
-                  </div>
-                </dl>
-              </details>
-              <details class="more">
-                <summary><span>Memory</span></summary>
-                <ul class="facts">
-                <li>Read and edit both lists in <span class="nowrap">Settings &gt; Memory</span>, or turn off Remember between chats.</li>
-                <li>Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web content in it, Cloudless asks before saving anything.</li>
-                <li>Turn on Learn from finished tasks when idle and the loaded model reviews finished <span class="nowrap">multi-step</span> tasks on your computer. It stops the moment you start a message, and its notes are marked Learned.</li>
-                </ul>
-              </details>
-              <details class="more">
-                <summary><span>Network, storage, and privacy</span></summary>
-                <ul class="facts">
-                <li>Models download from pinned public repositories, and new GGUF and image weights are checked against their <span class="nowrap">SHA-256</span> digest before loading. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind. Delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</li>
-                <li>Web search starts on. When a question needs current facts, Cloudless sends the query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in Settings &gt; This computer &gt; Advanced to stop web searches and page loads during chat.</li>
-                <li><strong>Model and engine downloads.</strong> Downloads open-weight models, inference engines, and optional dictation or MLX runtimes from public repositories during setup or when you add a model.</li>
-                <li><strong>Optional web search.</strong> When web search is on and a question needs current information, sends search queries to DuckDuckGo and loads pages directly from the sites it reads. Turn it off anytime in Settings &gt; This computer &gt; Advanced.</li>
-                <li><strong>Optional catalog and update checks.</strong> Checks for updated model catalog entries and new Cloudless releases when online. Updates are never downloaded or installed without your click.</li>
-                </ul>
-              </details>
-              <details class="more">
-                <summary><span>Local API for other apps</span></summary>
-                <p class="more-intro">Off by default. Turn it on in Settings &gt; This computer &gt; Advanced and copy the loopback address shown there (the desktop app prefers <code>http://127.0.0.1:24317/v1</code> and picks another free port if busy). Other apps on this computer can use your installed models through <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code>. Text only, with no API key.</p>
-              </details>
-            <details class="more verify">
-              <summary><span>Signing, first launch, and <span class="nowrap">SHA-256</span> checks</span></summary>
-              <div class="verify-body">
-                <div class="verify-intro">
-                  <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
-                  <p>Cloudless checks for updates by itself, but never downloads or installs one without a click. Chat models, vision projectors, picture models, engines, and <code>whisper-cli</code> dictation models resume from partial files after drops or stalls, and check their <span class="nowrap">SHA-256</span> hash before loading. Two downloads skip that check: Apple MLX snapshots, which are pinned to fixed commits and checked for completeness instead, and the model the <code>uv</code> dictation fallback fetches for itself. For startup, dictation, or port trouble, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
-                </div>
-                <div class="verify-steps">
-                  <div class="step">
-                    <p>To check a download on macOS or Linux, run this in the folder that holds it and SHA256SUMS.txt (on Linux without <code>shasum</code>, run <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>):</p>
-                    <div class="cmd"><pre><code>shasum -a 256 <span class="nowrap">--ignore-missing</span> -c SHA256SUMS.txt</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
-                  </div>
-                  <div class="step">
-                    <p>Windows installers are not <span class="nowrap">code-signed</span> yet. If SmartScreen says "Windows protected your PC", choose More info, then Run anyway. To check the file first, run this in PowerShell in your downloads folder and compare the result with the .exe line in SHA256SUMS.txt. Letter case does not matter.</p>
-                    <div class="cmd"><pre><code><span class="nowrap">Get-FileHash</span> <span class="nowrap">.\Cloudless-*-win-x64.exe</span> <span class="nowrap">-Algorithm</span> SHA256</code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
-                  </div>
-                  <div class="step">
-                    <p>On Linux, make the AppImage executable, then open it.</p>
-                    <div class="cmd"><pre><code>chmod +x <span class="nowrap">Cloudless-*.AppImage</span></code></pre><button class="copy" type="button" hidden><svg class="icon icon-copy" width="16" height="16" aria-hidden="true"><use href="#i-copy"/></svg><svg class="icon icon-done" width="16" height="16" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
-                  </div>
-                </div>
+          </details>
+          <details class="more">
+            <summary><span>Tools, steps, and approvals</span></summary>
+            <ul class="facts">
+            <li>Up to eight tools, from web search and saved workflows to making a picture, in a plain chat. A page or app chat adds a live preview beside the chat, a page checker, and a plan. A project links a folder and adds seven tools, from searching files to running commands.</li>
+            <li>Each turn can take up to 10 steps in a chat, 16 for a page or app, and 30 in a project. Run out of steps and the turn pauses. Keep going picks it back up.</li>
+            <li>The preview is sealed off: it can't reach the network, so no CDN scripts, web fonts, or remote images. A page that hits the output limit keeps going, then gets an HTML check and one repair pass. Runtime errors show in a strip under the page, and storage works in memory.</li>
+            <li>In a folder that uses Git, the Changes tab lists every diff. Each turn's file changes are saved to disk, so Undo survives restarts.</li>
+            <li>Press <code>Enter</code> while it replies to change course. <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up.</li>
+            <li>A command can run for up to 10 minutes. You see how it ended: Finished, Failed, Timed out, or Stopped. A running turn stays with the local server when you switch views or reload.</li>
+            <li>Without a linked folder, a desktop chat can list folders, find Git repositories, and read <span class="nowrap">non-sensitive</span> text files. It blocks paths like <code>.ssh</code>, <code>.aws</code>, and <code>.env</code>, and asks first once outside content is in the chat.</li>
+            <li>Approval cards never time out. On Mac and Linux, nine <span class="nowrap">read-only</span> commands such as <code>ls</code>, <code>cat</code>, and <code>grep</code> run without asking while they stay inside the linked folder. On Windows, every command asks until you choose Always allow in this folder. In an unlinked chat, commands always ask.</li>
+            <li>Always allow in this folder remembers one exact command, for that folder only. Some commands never run, even if you approve them: <code>sudo</code>, <code>rm -rf /</code>, <code>mkfs</code>, and others like them.</li>
+            </ul>
+          </details>
+          <details class="more">
+            <summary><span>Photos, dictation, pictures, and files</span></summary>
+            <dl class="grid-list grid-list--three">
+              <div>
+                <dt>Photos and files</dt>
+                <dd>17 of the 34 models in v2.7.6 read photos and screenshots. Attach up to five files per message. Images can be 2 MB each and 8 MB together after resizing. PDF, Word, and Excel files can be 10 MB each, and Cloudless pulls out their text. Plain text and code files can be 250 KB.</dd>
               </div>
-            </details>
+              <div>
+                <dt>Dictation</dt>
+                <dd>With <span class="nowrap">whisper-cpp</span> or uv installed, a microphone appears in the message box and a local Whisper model types what you say, on your computer.</dd>
+              </div>
+              <div>
+                <dt>Pictures</dt>
+                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
+              </div>
+            </dl>
+          </details>
+          <details class="more">
+            <summary><span>Memory</span></summary>
+            <ul class="facts">
+            <li>Read and edit both lists in <span class="nowrap">Settings &gt; Memory</span>, or turn off Remember between chats.</li>
+            <li>Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web content in it, Cloudless asks before saving anything.</li>
+            <li>Turn on Learn from finished tasks when idle and the loaded model reviews finished <span class="nowrap">multi-step</span> tasks on your computer. It stops the moment you start a message, and its notes are marked Learned.</li>
+            </ul>
+          </details>
+          <details class="more">
+            <summary><span>Network, storage, and privacy</span></summary>
+            <ul class="facts">
+            <li>Models download from pinned public repositories, and new GGUF and image weights are checked against their <span class="nowrap">SHA-256</span> digest before loading. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind. Delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</li>
+            <li>Web search starts on. When a question needs current facts, Cloudless sends the query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in Settings &gt; This computer &gt; Advanced to stop web searches and page loads during chat.</li>
+            <li><strong>Model and engine downloads.</strong> Downloads open-weight models, inference engines, and optional dictation or MLX runtimes from public repositories during setup or when you add a model.</li>
+            <li><strong>Optional web search.</strong> When web search is on and a question needs current information, sends search queries to DuckDuckGo and loads pages directly from the sites it reads. Turn it off anytime in Settings &gt; This computer &gt; Advanced.</li>
+            <li><strong>Optional catalog and update checks.</strong> Checks for updated model catalog entries and new Cloudless releases when online. Updates are never downloaded or installed without your click.</li>
+            </ul>
+          </details>
+          <details class="more">
+            <summary><span>Local API for other apps</span></summary>
+            <p class="more-intro">Off by default. Turn it on in Settings &gt; This computer &gt; Advanced and copy the loopback address shown there (the desktop app prefers <code>http://127.0.0.1:24317/v1</code> and picks another free port if busy). Other apps on this computer can use your installed models through <code>GET /v1/models</code> and <code>POST /v1/chat/completions</code>. Text only, with no API key.</p>
+          </details>
+        <details class="more verify">
+          <summary><span>Signing, first launch, and <span class="nowrap">SHA-256</span> checks</span></summary>
+          <div class="verify-body">
+            <div class="verify-intro">
+              <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
+              <p>Cloudless checks for updates by itself, but never downloads or installs one without a click. Chat models, vision projectors, picture models, engines, and <code>whisper-cli</code> dictation models resume from partial files after drops or stalls, and check their <span class="nowrap">SHA-256</span> hash before loading. Two downloads skip that check: Apple MLX snapshots, which are pinned to fixed commits and checked for completeness instead, and the model the <code>uv</code> dictation fallback fetches for itself. For startup, dictation, or port trouble, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
             </div>
-            <p class="sr-only" id="copy-status" aria-live="polite"></p>
+            <div class="verify-steps">
+              <div class="verify-step">
+                <p>To check a download on macOS or Linux, run this in the folder that holds it and SHA256SUMS.txt (on Linux without <code>shasum</code>, run <code>sha256sum --ignore-missing -c SHA256SUMS.txt</code>):</p>
+                <div class="cmd"><pre><code>shasum -a 256 <span class="nowrap">--ignore-missing</span> -c SHA256SUMS.txt</code></pre><button class="copy" type="button" hidden><svg class="ic icon-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ic icon-done" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
+              </div>
+              <div class="verify-step">
+                <p>Windows installers are not <span class="nowrap">code-signed</span> yet. If SmartScreen says "Windows protected your PC", choose More info, then Run anyway. To check the file first, run this in PowerShell in your downloads folder and compare the result with the .exe line in SHA256SUMS.txt. Letter case does not matter.</p>
+                <div class="cmd"><pre><code><span class="nowrap">Get-FileHash</span> <span class="nowrap">.\Cloudless-*-win-x64.exe</span> <span class="nowrap">-Algorithm</span> SHA256</code></pre><button class="copy" type="button" hidden><svg class="ic icon-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ic icon-done" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
+              </div>
+              <div class="verify-step">
+                <p>On Linux, make the AppImage executable, then open it.</p>
+                <div class="cmd"><pre><code>chmod +x <span class="nowrap">Cloudless-*.AppImage</span></code></pre><button class="copy" type="button" hidden><svg class="ic icon-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ic icon-done" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
+              </div>
+            </div>
           </div>
+        </details>
         </div>
+      </div>
+      <p class="sr-only" id="copy-status" aria-live="polite"></p>
+    </section>
+    <!-- The last light. motion.js paints the sky, and it sinks toward night as the page ends. -->
+    <section class="finale" id="download" aria-labelledby="finale-title" data-finale>
+      <canvas class="finale-sky" data-paint="finale" aria-hidden="true"></canvas>
+      <div class="finale-inner">
+        <h2 id="finale-title" class="finale-title">
+          <span class="sr-only">Download Cloudless</span>
+          <span class="finale-kicker" aria-hidden="true">Download</span>
+          <svg class="finale-wm" viewBox="0 0 4203 794" aria-hidden="true" focusable="false"><use href="#i-wordmark"/></svg>
+        </h2>
+        <p class="finale-lead">Free, private AI on your own computer. Setup needs the internet once.</p>
+        <div class="hero-actions">
+          <a class="pill pill--light pill--lg" data-download="finale" href="#releases">
+            <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>
+            <span class="pill-stack"><b class="label">Download Cloudless</b><small data-download-detail>Mac, Windows, Linux, and Android</small></span>
+          </a>
+          <a class="pill pill--glass-dark pill--lg" href="#releases"><span class="pill-stack"><b>All downloads</b><small>Every file, with checksums</small></span><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        </div>
+        <ul class="platforms" aria-label="Direct downloads">
+          <li><a class="platform" data-asset="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-mac-arm64.dmg">Mac · Apple silicon<small>135 MB</small></a></li>
+          <li><a class="platform" data-asset="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-mac-x64.dmg">Mac · Intel<small>129 MB</small></a></li>
+          <li><a class="platform" data-asset="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-win-x64.exe">Windows<small>122 MB</small></a></li>
+          <li><a class="platform" data-asset="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-linux-x86_64.AppImage">Linux<small>127 MB</small></a></li>
+          <li><a class="platform" data-asset="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.6/Cloudless-2.7.6-android-arm64.apk">Android<small>79 MB</small></a></li>
+        </ul>
       </div>
     </section>
   </main>
 
-  <footer class="footer">
-    <!-- Nightfall, the end of the day. In Daylight the sun has set: deep night, an afterglow where it went down,
-         stars and a thin moon. In Twilight the night is ending: fewer stars and a line of first light. The sky,
-         stars, shooting star and moon are CSS. There is no sun here: the page has one, and it is home in the
-         word-mark. The count below is the browser's own Resource Timing record, read by app.js. -->
-    <div class="night">
-      <div class="night-sky" aria-hidden="true">
-        <span class="night-stars"><i></i><i></i><i></i></span>
-        <span class="night-meteor"><i></i></span>
-        <span class="night-moon"><span class="moon"><i></i></span></span>
-      </div>
-      <div class="wrap">
-        <span class="hour" aria-hidden="true"></span>
-        <h2 class="night-title" id="night-title"><span class="say-day">Good night.</span><span class="say-night">Good morning.</span></h2>
-      </div>
+  <footer class="foot">
+    <a class="foot-brand" href="#top" aria-label="Cloudless, back to top"><svg class="wordmark" viewBox="0 0 4203 794" aria-hidden="true" focusable="false"><use href="#i-wordmark"/></svg></a>
+    <nav class="foot-nav" aria-label="Footer">
+      <ul>
+        <li><a href="#story">App</a></li>
+        <li><a href="#models">Models</a></li>
+        <li><a href="#privacy">Privacy</a></li>
+        <li><a href="#releases">Downloads</a></li>
+        <li><a href="#details">Under the hood</a></li>
+      </ul>
+      <ul>
+        <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
+        <li><a href="https://github.com/aryarashid/cloudless/releases">All releases<span class="sr-only"> (on GitHub)</span></a></li>
+        <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License<span class="sr-only"> (on GitHub)</span></a></li>
+        <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.6/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
+        <li><a href="/privacy.html">Privacy policy</a></li>
+        <li><a href="/terms.html">Terms of use</a></li>
+      </ul>
+    </nav>
+    <!-- The browser's own count of what this page loaded while it was read (Resource Timing). Nothing is sent. -->
+    <div class="ledger" data-ledger hidden>
+      <h3 class="ledger-label">Your browser kept count while you read</h3>
+      <p class="ledger-line"><span class="ledger-num" data-ledger-count>0</span> <span class="ledger-text" data-ledger-text>requests from this page went to another site.</span></p>
+      <ul class="ledger-hosts" data-ledger-hosts></ul>
+      <p class="ledger-own" data-ledger-own></p>
     </div>
-    <div class="night-ground">
-      <div class="wrap">
-        <div class="night-cols">
-          <div class="night-copy">
-            <p class="night-lead">Your chats stay on your computer.</p>
-            <div class="actions">
-              <a class="btn btn--primary" data-download="footer" href="#releases">
-                <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-                <span class="label">Download v2.7.6</span>
-              </a>
-            </div>
-            <script>window.cloudlessDownload.decorate();</script>
-          </div>
-          <div class="ledger" data-ledger hidden>
-            <h3 class="ledger-label">Your browser kept count while you read</h3>
-            <div class="ledger-row">
-              <p class="ledger-line"><span class="ledger-num" data-ledger-count>0</span> <span class="ledger-text" data-ledger-text>requests from this page went to another site.</span></p>
-              <ul class="ledger-hosts" data-ledger-hosts></ul>
-            </div>
-            <p class="ledger-own" data-ledger-own></p>
-          </div>
-        </div>
-        <div class="footer-inner">
-          <div class="footer-brand">
-            <a class="brand" href="#top" aria-label="Cloudless, back to top">
-              <svg class="wordmark" aria-hidden="true" focusable="false" width="101" height="19"><use href="#i-wordmark"/></svg>
-            </a>
-          </div>
-          <nav class="footer-nav" aria-label="Footer">
-            <ul>
-              <li><a href="#interface">App</a></li>
-              <li><a href="#models">Models</a></li>
-              <li><a href="#privacy">Privacy</a></li>
-              <li><a href="#releases">Downloads</a></li>
-              <li><a href="#details">Under the hood</a></li>
-            </ul>
-            <ul>
-              <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
-              <li><a href="https://github.com/aryarashid/cloudless/releases">All releases<span class="sr-only"> (on GitHub)</span></a></li>
-              <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License<span class="sr-only"> (on GitHub)</span></a></li>
-              <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.6/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
-              <li><a href="/privacy.html">Privacy policy</a></li>
-              <li><a href="/terms.html">Terms of use</a></li>
-            </ul>
-          </nav>
-        </div>
-      </div>
-    </div>
+    <p class="foot-note">© 2026 Rubix Labs, Inc. Your computer drew these skies.</p>
   </footer>
+
+  <a class="float-dl pill pill--ink" href="#releases" data-float data-download="float"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="label">Download</span></a>
+  <script>window.cloudlessDownload.decorate();</script>
 </body>
 </html>

@@ -1,60 +1,15 @@
 "use strict";
 
-// Cloudless site script. It runs the theme toggle and the product stills that follow it, closes the narrow-width
-// menu after a choice, fills the download links from the latest GitHub release, and adds small touches: the top
-// bar's rule on scroll, the reading sun on that rule, stills that fade in as they arrive, and Copy buttons on the
-// commands. The sky at the top is sky.js. The page works without either.
+// Cloudless site script. It runs the theme toggle, fills the download links from the latest GitHub release, adds
+// Copy buttons to the commands, and keeps the request count in the footer. The two skies are sky.js, and the
+// rest of the page's motion is motion.js. The page works without any of them.
 
 const root = document.documentElement;
 const themeKey = "cloudless-site-theme";
 
-// Each <picture> lists its Twilight files behind a prefers-color-scheme query, so they work with scripts off.
-// The toggle can disagree with the system, so point those sources at the chosen theme instead.
-function syncStills(night) {
-  for (const source of document.querySelectorAll("source[data-dark]")) {
-    source.media = night ? source.dataset.dark : "not all";
-  }
-}
-
-// The app picture under the hero crossfades when the theme changes. A copy of the still on screen, already
-// loaded, lies over it while the other theme's file loads, then fades out. Nothing loads early, and the copy sits
-// inside the window's own box, so nothing moves. Only the picture in view does this.
-function holdHeroStill() {
-  const img = Array.from(document.querySelectorAll("#interface img.still")).find(el => el.getClientRects().length);
-  const frame = img?.closest(".window");
-  if (!img || !frame || !img.complete || !img.currentSrc) return;
-  const box = img.getBoundingClientRect();
-  if (box.bottom <= 0 || box.top >= window.innerHeight) return;
-  frame.querySelector(".still-ghost")?.remove();
-
-  const ghost = new Image();
-  ghost.className = "still-ghost";
-  ghost.alt = "";
-  ghost.setAttribute("aria-hidden", "true");
-  ghost.src = img.currentSrc;
-  ghost.style.left = `${img.offsetLeft}px`;
-  ghost.style.top = `${img.offsetTop}px`;
-  ghost.style.width = `${img.offsetWidth}px`;
-  ghost.style.height = `${img.offsetHeight}px`;
-  frame.append(ghost);
-
-  let done = false;
-  const release = () => {
-    if (done) return;
-    done = true;
-    ghost.classList.add("is-out");
-    ghost.addEventListener("transitionend", () => ghost.remove(), { once: true });
-    setTimeout(() => ghost.remove(), 600);
-  };
-  img.addEventListener("load", release, { once: true });
-  img.addEventListener("error", release, { once: true });
-  setTimeout(release, 2000);
-}
-
-// Two toggles share one state: the one in the top bar, and the one in the menu at narrow widths. The sun in the
-// sky is a third (sky.js). Every change goes through apply(), and sky.js gets the same functions through
-// window.cloudlessTheme. When the sky is on screen, a toggle hands the change to it, so the sun crosses the
-// horizon and the theme flips as it does.
+// Two toggles share one state: the button in the top bar, and the sun in each sky (sky.js). Every change goes
+// through apply(), and sky.js gets the same functions through window.cloudlessTheme. When a sky is on screen, the
+// button hands the change to it, so the sun crosses the horizon and the theme flips as it does.
 function setupTheme() {
   const buttons = Array.from(document.querySelectorAll("[data-theme-toggle]"));
   const metas = document.querySelectorAll('meta[name="theme-color"]');
@@ -78,11 +33,9 @@ function setupTheme() {
       root.classList.add("theme-fade");
       clearTimeout(fadeTimer);
       fadeTimer = setTimeout(() => root.classList.remove("theme-fade"), 400);
-      holdHeroStill();
     }
     root.dataset.theme = next;
     for (const meta of metas) meta.content = night ? "#111113" : "#FFFFFF";
-    syncStills(night);
     syncControls(night);
   }
 
@@ -120,38 +73,6 @@ function setupTheme() {
     });
     button.hidden = false;
   }
-}
-
-// The narrow-width menu is a plain <details>, so it opens and closes with scripts off. This adds what a menu is
-// expected to do: close after a link is chosen, on Escape, and on a click anywhere else.
-function setupMenu() {
-  const menu = document.querySelector(".menu");
-  if (!menu) return;
-  const masthead = document.querySelector(".masthead");
-  const syncMastHeight = () => {
-    if (masthead) root.style.setProperty("--mast-actual", `${masthead.offsetHeight}px`);
-  };
-  syncMastHeight();
-  menu.addEventListener("toggle", () => { if (menu.open) syncMastHeight(); });
-  if (masthead && "ResizeObserver" in window) {
-    new ResizeObserver(syncMastHeight).observe(masthead);
-  }
-  const summary = menu.querySelector("summary");
-  for (const link of menu.querySelectorAll("a")) {
-    link.addEventListener("click", () => { menu.open = false; });
-  }
-  document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && menu.open) {
-      menu.open = false;
-      summary?.focus();
-    }
-  });
-  document.addEventListener("click", event => {
-    if (menu.open && !menu.contains(event.target)) menu.open = false;
-  });
-  document.addEventListener("focusin", event => {
-    if (menu.open && !menu.contains(event.target)) menu.open = false;
-  });
 }
 
 // Installer sizes in decimal units, as the visitor's own file manager shows them on macOS and Linux.
@@ -304,6 +225,20 @@ function setupDownload() {
           if (label) label.textContent = "View release on GitHub";
         }
       }
+      // The direct downloads at the end of the page get the same files, with their sizes.
+      for (const anchor of document.querySelectorAll("a.platform[data-asset]")) {
+        const file = findAsset(assets, anchor.dataset.asset);
+        const fileUrl = safeDownloadUrl(file?.browser_download_url);
+        const small = anchor.querySelector("small");
+        if (fileUrl) {
+          anchor.href = fileUrl;
+          const size = formatSize(file?.size);
+          if (small && size) small.textContent = size;
+        } else if (isNewer && releaseUrl) {
+          anchor.href = releaseUrl;
+          if (small) small.textContent = "On GitHub";
+        }
+      }
       const checksums = findAsset(assets, "checksums");
       const checksumsUrl = safeDownloadUrl(checksums?.browser_download_url) || (isNewer ? releaseUrl : null);
       if (checksumsUrl) {
@@ -315,146 +250,6 @@ function setupDownload() {
       /* Offline or rate-limited: every link keeps its verified direct v2.7.6 installer URL. */
     }
   }).catch(() => { /* The controls keep their verified direct v2.7.6 installer URLs. */ });
-}
-
-// Once the page's own download buttons are out of view, the top bar's Download fills in, so the main action
-// is never the faintest control on the screen.
-function setupNavAction() {
-  const masthead = document.querySelector(".masthead");
-  const targets = document.querySelectorAll("[data-download]");
-  if (!masthead || !targets.length || !("IntersectionObserver" in window)) return;
-  const inView = new Set();
-  let queued = false;
-  function sync() {
-    queued = false;
-    masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 4);
-  }
-  const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) {
-      if (entry.isIntersecting) inView.add(entry.target);
-      else inView.delete(entry.target);
-    }
-    sync();
-  }, { rootMargin: "-72px 0px 0px 0px" });
-  for (const target of targets) observer.observe(target);
-  window.addEventListener("scroll", () => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(sync);
-  }, { passive: true });
-  // Narrow screens hide the top bar's Download until this has run, so the first screen shows one.
-  root.classList.add("nav-watch");
-}
-
-// The top bar gains its rule once the page scrolls under it.
-function setupMasthead() {
-  const masthead = document.querySelector(".masthead");
-  if (!masthead) return;
-  let queued = false;
-  function update() {
-    queued = false;
-    masthead.classList.toggle("is-scrolled", window.scrollY > 4);
-  }
-  window.addEventListener("scroll", () => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(update);
-  }, { passive: true });
-  update();
-}
-
-// The reading sun on the top bar's rule. CSS moves it where scroll-driven animation is supported. Elsewhere this
-// sets its place from a passive scroll listener, once per frame at most. Stopped when motion is reduced.
-function setupProgress() {
-  const bar = document.querySelector(".progress");
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
-  if (!bar || reduce.matches || window.CSS?.supports?.("animation-timeline: scroll()")) return;
-  let queued = false;
-  function update() {
-    queued = false;
-    if (reduce.matches) return;
-    const max = document.documentElement.scrollHeight - window.innerHeight;
-    const share = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
-    bar.style.setProperty("--progress", share.toFixed(4));
-  }
-  const queue = () => {
-    if (queued || reduce.matches) return;
-    queued = true;
-    requestAnimationFrame(update);
-  };
-  window.addEventListener("scroll", queue, { passive: true });
-  window.addEventListener("resize", queue, { passive: true });
-  update();
-}
-
-// Stills further down the page fade in once they have loaded. Any still that is already there stays as it is.
-function setupStills() {
-  for (const img of document.querySelectorAll('img.still[loading="lazy"]')) {
-    const show = () => img.classList.add("is-in");
-    if (img.complete && (img.naturalWidth > 0 || img.currentSrc)) {
-      show();
-      continue;
-    }
-    img.addEventListener("load", show, { once: true });
-    img.addEventListener("error", show, { once: true });
-  }
-  root.classList.add("fade");
-}
-
-// The memory picker above the models table. It is a group of plain radios, so arrow keys, Tab, clicks and taps all
-// work as they do in any form. Nothing is chosen at first, so every row reads the same until the visitor picks one.
-// The chosen row is lit and its bar fills from empty on the sunrise curve. Nothing animates when motion is reduced.
-function setupModels() {
-  const pick = document.querySelector("[data-pick]");
-  const rows = Array.from(document.querySelectorAll(".tiers tbody tr"));
-  if (!pick || !rows.length) return;
-  const table = rows[0].closest("table");
-  const status = document.querySelector("#pick-status");
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let fill = null;
-
-  function choose(input, animate) {
-    const row = rows[Number(input.value)];
-    const stop = input.closest(".pick-stop");
-    if (!row || !stop) return;
-    pick.style.setProperty("--sun-at", stop.style.getPropertyValue("--at"));
-    pick.style.setProperty("--sun-even", stop.style.getPropertyValue("--even"));
-    pick.classList.add("is-set");
-    table.classList.add("has-pick");
-    for (const other of rows) {
-      const lit = other === row;
-      other.classList.toggle("is-lit", lit);
-      if (lit) other.setAttribute("aria-current", "true");
-      else other.removeAttribute("aria-current");
-    }
-
-    if (animate && status) {
-      const mem = row.querySelector(".mem")?.textContent?.trim();
-      const fast = row.querySelector('[data-label="Fast"] .model')?.textContent?.trim();
-      const balanced = row.querySelector('[data-label="Balanced"] .model')?.textContent?.trim();
-      const smart = row.querySelector('[data-label="Smart"] .model')?.textContent?.trim();
-      const total = row.querySelector(".total-num")?.textContent?.trim();
-      if (mem && fast && balanced && smart && total) {
-        status.textContent = `${mem} highlighted: Fast ${fast}, Balanced ${balanced}, Smart ${smart}, total download ${total}.`;
-      }
-    }
-
-    // A quick second choice cancels the first fill, so every bar ends full.
-    fill?.cancel();
-    fill = null;
-    const bar = row.querySelector(".bar-fill");
-    if (animate && bar?.animate && !reduce.matches) {
-      fill = bar.animate(
-        [{ clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0 0 0)" }],
-        { duration: 900, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
-      );
-    }
-  }
-
-  pick.addEventListener("change", event => choose(event.target, true));
-  // A browser that restores the form on reload or Back keeps the choice, so the page shows it.
-  const restored = pick.querySelector("input:checked");
-  if (restored) choose(restored, false);
 }
 
 // A Copy button on each command. It shows only where the browser lets the page write to the clipboard.
@@ -506,13 +301,7 @@ function setupCopy() {
 }
 
 setupTheme();
-setupMenu();
 setupDownload();
-setupNavAction();
-setupMasthead();
-setupProgress();
-setupStills();
-setupModels();
 setupCopy();
 
 // The request ledger in the footer: the browser's own count of what this page has loaded while it was read,

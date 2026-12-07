@@ -258,7 +258,7 @@ describe("public site metadata", () => {
       expect(manifest.icons.some((icon) => icon.type === "image/png" && icon.sizes === sizes && icon.purpose === purpose), `${sizes} ${purpose} icon`).toBe(true);
     }
 
-    for (const scriptFile of ["app.js", "sky.js", "chapters.js"]) {
+    for (const scriptFile of ["app.js", "sky.js", "motion.js"]) {
       expect(() => new Script(readSite(scriptFile), { filename: scriptFile })).not.toThrow();
     }
   });
@@ -268,10 +268,10 @@ describe("public site metadata", () => {
     expect(html).toMatch(/<main\s+id="main"\s+tabindex="-1">/);
 
     const navLabels = [...html.matchAll(/<nav\b[^>]*aria-label="([^"]+)"/g)].map((m) => m[1]!);
-    expect(navLabels.length).toBeGreaterThanOrEqual(3);
+    expect(navLabels.length).toBeGreaterThanOrEqual(2);
     expect(new Set(navLabels).size).toBe(navLabels.length);
 
-    const brandLinks = [...html.matchAll(/<a\s+class="brand"[^>]*>[\s\S]*?<\/a>/g)].map((m) => m[0]);
+    const brandLinks = [...html.matchAll(/<a\s+class="(?:nav|foot)-brand"[^>]*>[\s\S]*?<\/a>/g)].map((m) => m[0]);
     expect(brandLinks.length).toBe(2);
     for (const link of brandLinks) {
       expect(link).toMatch(/aria-label="Cloudless/);
@@ -279,12 +279,14 @@ describe("public site metadata", () => {
       expect(link).not.toContain('role="img"');
     }
 
-    const scrollRegion = html.match(/<div\b[^>]*\sclass="(?:[^"]*\s)?table-scroll(?:\s[^"]*)?"[^>]*>/)?.[0] ?? "";
-    expect(scrollRegion).toMatch(/\s+tabindex="0"(?=[\s>])/);
-    expect(scrollRegion).toMatch(/\s+role="region"(?=[\s>])/);
-    expect(scrollRegion).toMatch(/\s+aria-label="[^"]+"(?=[\s>])/);
+    const scrollRegions = [...html.matchAll(/<div\b[^>]*\sclass="(?:[^"]*\s)?table-scroll(?:\s[^"]*)?"[^>]*>/g)].map((m) => m[0]);
+    expect(scrollRegions.length).toBeGreaterThanOrEqual(3);
+    for (const scrollRegion of scrollRegions) {
+      expect(scrollRegion).toMatch(/\s+tabindex="0"(?=[\s>])/);
+      expect(scrollRegion).toMatch(/\s+role="region"(?=[\s>])/);
+      expect(scrollRegion).toMatch(/\s+aria-(?:label|labelledby)="[^"]+"(?=[\s>])/);
+    }
   });
-
   it("keeps README troubleshooting, internal anchors, and Local API port aligned with the codebase", () => {
     const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
     const portSource = readFileSync(path.join(repoRoot, "apps/desktop/src/serverPort.ts"), "utf8");
@@ -331,15 +333,23 @@ describe("public site metadata", () => {
     expect(html).toContain(localApiUrl);
   });
 
-  it("gates scroll-driven progress animations on prefers-reduced-motion", () => {
+  it("gates scroll-held skies and endless loops on prefers-reduced-motion", () => {
     const css = readSite("styles.css");
-    const js = readSite("app.js");
+    const motionJs = readSite("motion.js");
 
-    expect(css).toMatch(/@supports\s*\(animation-timeline:\s*scroll\(\)\)\s*\{\s*@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.progress-sun\b/);
-    expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.progress\s*\{\s*display:\s*none;/);
-    expect(js).toMatch(/function setupProgress\(\)\s*\{[\s\S]*?prefers-reduced-motion:\s*reduce/);
+    // The skies hold for a stretch of scrolling only when motion is welcome; otherwise the page scrolls straight on.
+    const motionStart = css.indexOf("@media (prefers-reduced-motion: no-preference)");
+    expect(motionStart).toBeGreaterThan(-1);
+    expect(css.slice(0, motionStart)).not.toMatch(/--scrub:\s*\d/);
+    expect(css.slice(motionStart)).toMatch(/\.js:not\(\.no-gl\) \.sky-pin \{ --scrub: 90svh; \}/);
+    // Loops stop for reduced motion, and pause while their section is off screen.
+    expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\.ticker-track, \.drift-row[^{]*\{\s*animation:\s*none !important;/);
+    expect(css).toContain(".is-idle *, .is-idle *::before, .is-idle *::after { animation-play-state: paused !important; }");
+    // motion.js follows the setting live, and falls back to a still page if it fails.
+    expect(motionJs).toMatch(/prefers-reduced-motion: reduce/);
+    expect(motionJs).toMatch(/reduce\.addEventListener\("change"/);
+    expect(motionJs).toContain("motion-off");
   });
-
   it("keeps mobile/touch controls at least 44px and preserves WCAG AA contrast on twilight sky and switch", () => {
     const css = readSite("styles.css");
     const blockFor = (selector: string) => {
@@ -350,20 +360,22 @@ describe("public site metadata", () => {
     };
     const px = (block: string, prop: string) => Number(block.match(new RegExp(`\\b${prop}:\\s*(\\d+)px`))?.[1] ?? 0);
 
-    expect(px(blockFor(".brand"), "min-height")).toBeGreaterThanOrEqual(44);
-    expect(px(blockFor(".nav a"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".nav-brand"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".nav-links a"), "min-height")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".theme"), "height")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".theme"), "width")).toBeGreaterThanOrEqual(44);
-    expect(px(blockFor(".btn--quiet"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".pill"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".pill--sm"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".quiet"), "min-height")).toBeGreaterThanOrEqual(44);
     expect(px(blockFor(".copy"), "min-height")).toBeGreaterThanOrEqual(44);
-    expect(px(blockFor(".footer-nav a"), "min-height")).toBeGreaterThanOrEqual(44);
-    expect(px(blockFor(".footer-nav a"), "min-width")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".mem button"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".foot-nav a"), "min-height")).toBeGreaterThanOrEqual(44);
+    expect(px(blockFor(".foot-nav a"), "min-width")).toBeGreaterThanOrEqual(44);
 
     // 200% text scaling & 320px reflow guardrails: buttons wrap cleanly inside the viewport, picker height scales with rem, and unfocused skip link hides relative to its own height.
     const dlBlock = blockFor(".dl");
     expect(dlBlock).toContain("max-width: 100%");
     expect(dlBlock).toContain("white-space: normal");
-    expect(blockFor(".pick-track")).toContain("max(48px, 3.25rem)");
     expect(blockFor(".skip")).toContain("translateY(calc(-100%");
 
     // WCAG contrast helper on hex colors.
@@ -390,10 +402,7 @@ describe("public site metadata", () => {
     expect(blockFor(".sky-note")).not.toContain("color:");
 
     // Active and inactive mobile dark-theme switch states must both contrast >= 3:1 (WCAG 1.4.11).
-    const switchTrack = blockFor(".switch");
-    expect(switchTrack).toContain("background: var(--switch-off)");
-    const switchActiveThumb = blockFor('.menu-theme[aria-pressed="true"] .switch::after');
-    expect(switchActiveThumb).toContain("background: var(--bg)");
+    expect(blockFor(".dome-card.is-off .switch")).toContain("background: var(--switch-off)");
     const daylightBlock = blockFor(":root");
     const daylightBg = daylightBlock.match(/--bg:\s*(#[0-9A-Fa-f]{6})/)![1]!;
     const daylightSwitchOff = daylightBlock.match(/--switch-off:\s*(#[0-9A-Fa-f]{6})/)![1]!;
@@ -430,45 +439,26 @@ describe("public site metadata", () => {
     const forcedColorsBlock = css.slice(forcedColorsStart);
     expect(forcedColorsBlock).toContain(".sky-canvas");
     expect(forcedColorsBlock).toContain(".sky-still-sun");
-    expect(forcedColorsBlock).toContain("--brass: currentColor");
-    expect(forcedColorsBlock).toContain(".btn,");
+    expect(forcedColorsBlock).toContain(".desk-sky, .night-sky");
+    expect(forcedColorsBlock).toContain(".nav, .pill,");
     expect(forcedColorsBlock).toContain(".switch");
-    expect(forcedColorsBlock).toContain(".pick-sun");
-    expect(forcedColorsBlock).toContain(".tiers tbody tr.is-lit");
-    expect(forcedColorsBlock).toContain(".bar i,");
-    expect(forcedColorsBlock).toContain(".bar i:nth-child(n)");
-    expect(forcedColorsBlock).toContain(".js .masthead:is(:not(.is-scrolled), .is-over-sky)");
-    expect(forcedColorsBlock).toContain("html:not(.js) .masthead");
-    expect(forcedColorsBlock).toContain(".rung-dot");
-    expect(forcedColorsBlock).toContain(".menu[open] .menu-button");
-    expect(forcedColorsBlock).toContain(".progress-sun");
-    expect(forcedColorsBlock).toContain(".pick-stop:has(input:checked) {");
+    expect(forcedColorsBlock).toContain(".mem button.on, .tiers tbody tr.on, .dl--match");
+    expect(forcedColorsBlock).toContain(".bar i, .bar:nth-child(n) i");
     expect(forcedColorsBlock).toContain(":focus-visible,");
-
-    expect(css).toContain(".menu:not([open]) .menu-panel");
-    const mastheadInnerCss = css.match(/(?:^|\n)\.masthead-inner\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(mastheadInnerCss).toContain("flex-wrap: wrap");
     const navCss = css.match(/(?:^|\n)\.nav\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(navCss).toContain("flex-wrap: wrap");
-    const hostCss = css.match(/(?:^|\n)\.host\s*\{([^}]*)\}/)?.[1] ?? "";
+    const hostCss = css.match(/(?:^|\n)\.ledger-host\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(hostCss).toContain("overflow-wrap: anywhere");
-    const bandInnerCss = css.match(/(?:^|\n)\.band-inner\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(bandInnerCss).toContain("container: band / inline-size");
-    expect(css).toContain("width: min(15rem, 24%)");
-    expect(css).toContain("width: min(17.5rem, 28%)");
-    expect(css).toContain("@container band (max-width: 65rem)");
-    expect(css).toContain("@container band (max-width: 50rem)");
-    expect(css).toContain("@container band (max-width: 34rem)");
-    expect(css).toContain("@container band (max-width: 30rem)");
-    const menuPanelCss = css.match(/(?:^|\n)\.menu-panel\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(menuPanelCss).toContain("overflow-y: auto");
-    expect(menuPanelCss).toContain("--mast-actual");
+    const releasesCss = css.match(/(?:^|\n)\.releases-body\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(releasesCss).toContain("container: band / inline-size");
+    expect(css).toContain("@container band (max-width: 46rem)");
+    expect(css).toContain("@container ground (max-width: 30rem)");
+    const memCss = css.match(/(?:^|\n)\.mem\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(memCss).toContain("flex-wrap: wrap");
     const cmdCss = css.match(/(?:^|\n)\.cmd\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(cmdCss).toContain("flex-wrap: wrap");
     const catalogCss = css.match(/(?:^|\n)\.table--catalog\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(catalogCss).toContain("min-width: 40rem");
-    expect(css).toContain("@container (max-width: 44rem)");
-    expect(css).toContain("@container (max-width: 17rem)");
+    expect(catalogCss).toContain("min-width: 36rem");
 
     expect(html).toContain('<noscript><p class="noscript-note">');
     expect(html).toContain('All releases<span class="sr-only"> (on GitHub)</span>');
@@ -476,7 +466,6 @@ describe("public site metadata", () => {
     expect(html).toContain('Model licenses<span class="sr-only"> (on GitHub)</span>');
     expect(html).toContain('for iPhone and iPad on GitHub</span>');
 
-    expect(appJs).toMatch(/addEventListener\("focusin",\s*event\s*=>/);
     expect(appJs).toContain("syncControls(value === \"twilight\")");
     expect(skyJs).toMatch(/reduce\.addEventListener\?\.\("change"/);
     expect(skyJs).toContain('const night = (state.heading || root.dataset.theme) === "twilight";');
@@ -598,7 +587,6 @@ describe("public site metadata", () => {
     for (const fn of mediaListeners.get("(prefers-color-scheme: dark)") ?? []) fn({ matches: true });
     expect(rootEl.dataset.theme).toBe("twilight");
     expect(metaEl.content).toBe("#111113");
-    expect(sourceEl.media).toBe("all");
     expect(buttonAttrs["aria-pressed"]).toBe("true");
     expect(skyShows).toEqual(["twilight"]);
 
@@ -675,35 +663,25 @@ describe("public site metadata", () => {
 
   it("wires accessible live-region feedback for the memory picker, offline demo, and copy buttons", () => {
     const js = readSite("app.js");
-    const chaptersCss = readSite("chapters.css");
-    const chaptersJs = readSite("chapters.js");
+    const motionJs = readSite("motion.js");
 
-    expect(html).toMatch(/<fieldset\b[^>]*\sdata-pick[^>]*\saria-controls="tiers-table"/);
-    expect(html).toContain('<legend class="sr-only">Highlight recommended models by memory</legend>');
+    // The memory picker is a radio group that drives the tiers table and announces only the visitor's own picks.
+    expect(html).toMatch(/<div\b[^>]*\srole="radiogroup"[^>]*\saria-controls="tiers-table"/);
     expect(html).toMatch(/<p\b[^>]*\sid="pick-status"[^>]*\saria-live="polite"/);
     expect(html).toMatch(/<table\b[^>]*\sclass="tiers"[^>]*\sid="tiers-table"/);
-    expect(html).toMatch(/<span\b[^>]*\sclass="reply-status"[^>]*\saria-live="polite"/);
-    expect(js).toContain('document.querySelector("#pick-status")');
+    expect(motionJs).toContain("#pick-status");
+    expect(motionJs).toContain('"aria-checked"');
+    expect(motionJs).toMatch(/ArrowRight|ArrowDown/);
+
+    // The offline demo is a real switch, and its reply is announced.
+    expect(html).toMatch(/<button class="wifi" type="button" role="switch" aria-checked="true"/);
+    expect(html).toMatch(/<p\b[^>]*\sdata-dome-reply[^>]*\saria-live="polite"/);
+
+    // Copy buttons and the download row for this computer.
+    expect(html).toMatch(/<p\b[^>]*\sid="copy-status"[^>]*\saria-live="polite"/);
     expect(js).toContain('setAttribute("aria-current", "true")');
     expect(js).toContain("let statusTimer = 0;");
-
-    // Offline demo keeps >= 4.5:1 contrast on struck-out rows, >= 3:1 thumb contrast on the Wi-Fi switch in Twilight,
-    // realigns stacked strike-through rules when labels sit above values, and honors live reduced-motion updates.
-    expect(chaptersCss).toContain("color-mix(in srgb, var(--ink-2) 85%, var(--bg))");
-    expect(chaptersCss).toMatch(/\.wifi\[aria-checked="true"\]\s*\.wifi-thumb\s*\{\s*background:\s*var\(--bg\);/);
-    expect(chaptersCss).toMatch(/@container\s*\(max-width:\s*17rem\)\s*\{\s*\.table--leaves\s+tbody\s+td::after\s*\{[^}]*left:\s*0;/);
-    expect(chaptersJs).toMatch(/reduce\.addEventListener\?\.\("change"/);
-
-    // Memory field scales axis clearance, hides colliding ticks by container width, bounds pills inside the field,
-    // and layers lower pick rows above upper stems.
-    expect(chaptersCss).toContain("container: field / inline-size;");
-    expect(chaptersCss).toContain("--axis-h: max(28px, 1.5rem);");
-    expect(chaptersCss).toContain("z-index: calc(2 + var(--row));");
-    expect(chaptersCss).toContain("max-width: 100%;");
-    expect(chaptersCss).toContain("@container field (max-width: 35rem)");
-    expect(chaptersCss).toContain("@container field (max-width: 18rem)");
   });
-
   it("keeps iOS minimum version and no-sync / backup behavior aligned across docs and mobile code", () => {
     const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
     const iosYml = readFileSync(path.join(repoRoot, "apps/ios/project.yml"), "utf8");
@@ -909,28 +887,74 @@ describe("public site metadata", () => {
     expect(macIcon.getAttribute("href")).toBe("#i-arrow");
   });
 
-  it("keeps the masthead Download button high-contrast and synced with scroll at short or zoomed viewports", () => {
+  it("opens on first light, keeps the WebGL sky as a sundown mid-page, and ends on the last light", () => {
     const css = readSite("styles.css");
-    const js = readSite("app.js");
-    expect(css).toContain(".js .masthead:is(:not(.is-scrolled), .is-over-sky):not(.is-past-action) .btn--quiet");
-    expect(css).toContain(".js .masthead:is(:not(.is-scrolled), .is-over-sky):not(.is-past-action) .btn--quiet:hover");
-    expect(css).toMatch(/\.masthead-inner\s*\{[^}]*padding-block:\s*6px;/);
-    expect(js).toContain('masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 4);');
+    const motionJs = readSite("motion.js");
+    // The page runs from the first-light hero, through the story, the WebGL sky and the night, to the last light.
+    const order = ["hero", "story", "interlude", "night", "band", "faq", "finale"].map((name) => html.indexOf(`<section class="${name}"`));
+    for (const at of order) expect(at).toBeGreaterThan(-1);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(html.match(/<h1[\s>]/g)).toHaveLength(1);
+    // motion.js paints the first and last skies; sky.js only draws the two held skies further down.
+    const hero = html.slice(order[0], order[1]);
+    expect(hero).toContain('<canvas class="hero-sky" data-paint="hero" aria-hidden="true"></canvas>');
+    expect(hero).not.toContain("data-sky");
+    expect(motionJs).toContain(`paint('[data-paint="hero"]'`);
+    expect(motionJs).toContain(`paint('[data-paint="finale"]'`);
+    // In Twilight the first sky rests in the blue hour.
+    expect(motionJs).toMatch(/REST = \{ daylight: 0\.2, twilight: 0\.86 \}/);
+    // The opening plays in six staged pieces, only when motion is welcome, and ends by itself in CSS.
+    for (let i = 1; i <= 6; i++) expect(hero).toMatch(new RegExp(`class="[^"]*\\bi-${i}\\b`));
+    expect(html).toContain('if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("intro");');
+    const motionStart = css.indexOf("@media (prefers-reduced-motion: no-preference)");
+    expect(css.indexOf(".intro .i-6 { animation: stageUp")).toBeGreaterThan(motionStart);
+    // Without motion.js the dawn still gives way to the morning one, so the dark headline stays readable.
+    expect(css).toContain(".motion-off .hero-sky { background: var(--hero-still); }");
+    // The last light is the Download target, and its button is picked for the visitor's system.
+    expect(html.slice(order[6])).toMatch(/<section class="finale" id="download"/);
+    expect(html.slice(order[6])).toContain('data-download="finale"');
   });
 
-  it("finishes chapter horizon head-rise during entry and keeps footer ledger host text spaced", () => {
-    const chaptersCss = readSite("chapters.css");
-    const appJs = readSite("app.js");
+  it("lets keyboards reach the story's calculator and stops every loop when less motion is asked for", () => {
+    const html = readSite("index.html");
+    const motionJs = readSite("motion.js");
+    // The tip calculator is the one scene a visitor can use. Once the story runs it joins the tab order while on screen.
+    expect(html).toMatch(/data-scene="2" data-usable>/);
+    expect(html).toContain('<div class="tipcalc" data-tip role="group" aria-label="Tip calculator">');
+    expect(motionJs).toContain('mac.removeAttribute("aria-hidden")');
+    expect(motionJs).toContain("s.inert = !on;");
+    expect(motionJs).toContain("c.tabIndex = open ? 0 : -1;");
+    // Turning on reduced motion mid-visit stops the download ring, the scan, the typing and the model picker.
+    expect(motionJs.match(/calm\.push\(/g)?.length).toBe(4);
+    expect(motionJs).toContain("calm.forEach(function (f) { f(); });");
+    expect(motionJs).toContain("if (es[0].isIntersecting && !still) on(); else off();");
+    // A card that keeps its model after a quick second pick settles to Ready.
+    expect(motionJs).toContain('if (h.textContent === name) { h.classList.remove("swap"); st.textContent = "Ready"; return; }');
+  });
 
-    // Chapter headings and hour stamps must finish uncovering as the band enters so landscape and short
-    // viewports never land on an anchor with the lower line clipped.
-    expect(chaptersCss).toMatch(
-      /\.js\s+\.horizon\s+h2\s*\{[^}]*animation:\s*head-rise[^}]*animation-range:\s*entry\s+\d+%\s+entry\s+\d+%;/,
-    );
-    expect(chaptersCss).toMatch(
-      /\.js\s+\.horizon\s+\.hour\s*\{[^}]*animation:\s*head-rise[^}]*animation-range:\s*entry\s+\d+%\s+entry\s+\d+%;/,
-    );
-    expect(chaptersCss).toMatch(/@media\s*\(max-height:\s*540px\)\s*\{\s*\.horizon\s*\{[^}]*padding-top:/);
+  it("keeps the closing direct downloads on the latest release, like the table", () => {
+    const html = readSite("index.html");
+    const appJs = readSite("app.js");
+    const finale = html.slice(html.indexOf('<section class="finale"'));
+    for (const asset of ["mac-arm64", "mac-x64", "win", "linux", "android"]) {
+      expect(finale).toContain(`<a class="platform" data-asset="${asset}" href="https://github.com/aryarashid/cloudless/releases/download/`);
+    }
+    expect(appJs).toContain('document.querySelectorAll("a.platform[data-asset]")');
+  });
+
+  it("keeps the top bar readable over the night sections and the floating Download out of the way", () => {
+    const css = readSite("styles.css");
+    const motionJs = readSite("motion.js");
+    // Over the always-dark night and footer, the glass bar turns dark so its links keep their contrast.
+    expect(css).toContain(".on-dark .nav {");
+    expect(motionJs).toContain('"on-dark"');
+    // The floating Download appears only after the first screen and hides on narrow screens and without motion.js.
+    expect(css).toMatch(/@media \(max-width: 760px\) \{ \.float-dl \{ display: none; \} \}/);
+    expect(css).toContain("html:not(.motion-on) .float-dl { display: none; }");
+    expect(html).toMatch(/<a class="float-dl[^"]*"[^>]*data-float/);
+  });
+  it("keeps footer ledger host text spaced", () => {
+    const appJs = readSite("app.js");
 
     // Execute setupLedger in a minimal DOM sandbox and verify host + reason text keeps whitespace separation.
     interface FakeNode {
@@ -1002,9 +1026,8 @@ describe("public site metadata", () => {
     expect((hostsEl.children[0] as FakeNode).fullText()).toBe("api.github.com to check for a newer release");
   });
 
-  it("keeps Twilight footer heading contrast, forced-colors Wi-Fi switch contrast, and 320px compare table readability", () => {
+  it("keeps the footer dark in both themes, forced-colors Wi-Fi switch contrast, and 320px compare table readability", () => {
     const css = readSite("styles.css");
-    const chaptersCss = readSite("chapters.css");
 
     const blockIn = (source: string, selector: string) => {
       const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1013,39 +1036,34 @@ describe("public site metadata", () => {
       return match![1]!;
     };
 
-    // Twilight's "Good morning." is wider than Daylight's "Good night.", so .footer must widen --title-end
-    // with --n and both the sky glow mask and horizon rim must consume --title-end with >= 92% cap.
-    expect(blockIn(css, ".footer")).toContain("--title-end: calc(max(var(--gutter-x), (100% - 1312px) / 2) + var(--t-night) * (5.3 + 1.4 * var(--n)))");
-    expect(blockIn(css, ".night::after")).toContain("min(var(--title-end), 92%)");
-    expect(blockIn(css, ".night-sky::before,\n.night-sky::after")).toContain("var(--title-end)");
+    // The page ends at night in both themes, so the footer and the models section never take the theme's paper.
+    expect(blockIn(css, ".foot")).toContain("background: var(--night);");
+    expect(blockIn(css, ".foot")).toContain("color-scheme: dark;");
+    expect(css).toMatch(/\.night \{[^}]*background: var\(--night\);/);
 
-    // In forced-colors mode, the Wi-Fi switch must use W3C system color contrast pairs
-    // (HighlightText on Highlight when checked; ButtonText on ButtonFace when unchecked) rather than var(--bg).
-    const forcedStart = chaptersCss.indexOf("@media (forced-colors: active)");
+    // In forced-colors mode, the Wi-Fi switch must use W3C system color pairs
+    // (HighlightText on Highlight when checked; ButtonText on ButtonFace when unchecked).
+    const forcedStart = css.indexOf("@media (forced-colors: active)");
     expect(forcedStart).toBeGreaterThan(-1);
-    const forcedEnd = chaptersCss.indexOf("/* Set up in three steps.", forcedStart);
-    const wifiForced = chaptersCss.slice(forcedStart, forcedEnd);
-    const onTrack = blockIn(wifiForced, ".wifi-track");
+    const forced = css.slice(forcedStart);
+    const onTrack = blockIn(forced, ".switch");
     expect(onTrack).toContain("forced-color-adjust: none;");
     expect(onTrack).toContain("border: 1px solid Highlight;");
     expect(onTrack).toContain("background: Highlight;");
-    expect(blockIn(wifiForced, ".wifi-thumb")).toContain("background: HighlightText;");
-    expect(blockIn(wifiForced, '.wifi[aria-checked="true"] .wifi-thumb')).toContain("background: HighlightText;");
-    const offTrack = blockIn(wifiForced, '.wifi[aria-checked="false"] .wifi-track');
+    expect(blockIn(forced, ".switch::after")).toContain("background: HighlightText;");
+    const offTrack = blockIn(forced, '.wifi[aria-checked="false"] .switch');
     expect(offTrack).toContain("border-color: ButtonText;");
     expect(offTrack).toContain("background: ButtonFace;");
-    expect(blockIn(wifiForced, '.wifi[aria-checked="false"] .wifi-thumb')).toContain("background: ButtonText;");
-    expect(wifiForced).not.toContain("var(--bg)");
+    expect(blockIn(forced, '.wifi[aria-checked="false"] .switch::after')).toContain("background: ButtonText;");
 
     // .compare sits inside .table-scroll and must keep min-width >= 20.5rem without any narrower override.
-    const compareBlocks = [...chaptersCss.matchAll(/(?:^|\n)\s*\.compare\s*\{([^}]*)\}/g)].map((m) => m[1]!);
+    const compareBlocks = [...css.matchAll(/(?:^|\n)\s*\.compare\s*\{([^}]*)\}/g)].map((m) => m[1]!);
     expect(compareBlocks.length).toBeGreaterThanOrEqual(1);
     expect(compareBlocks[0]).toMatch(/min-width:\s*20\.5rem;/);
     for (const block of compareBlocks.slice(1)) {
       expect(block).not.toMatch(/\bmin-width\s*:/);
     }
   });
-
   it("only links to site files that exist", () => {
     for (const url of referencedUrls(html)) {
       const file = siteFile(url);

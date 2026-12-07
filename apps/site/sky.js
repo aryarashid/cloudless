@@ -1,8 +1,8 @@
 "use strict";
 
-// Cloudless sky. Two screens of this page are skies: the first one, where the headline stands on the horizon with
-// the sun behind it, and the download band, where the sun comes back along the horizon and lands in the o of the
-// word-mark. Both are drawn here with WebGL, by one context whose canvas moves to whichever sky is on screen.
+// Cloudless sky. Two screens of this page are held skies: the one after the story, where its title stands on the
+// horizon with the sun behind it, and the download band, where the sun comes back along the horizon and lands in
+// the o of the word-mark. Both are drawn here with WebGL, by one context whose canvas moves to whichever sky is on screen.
 //
 // Each frame is two passes. The first, at low resolution, works out how much of the sun the letters hide from
 // every pixel, by walking toward the sun through a mask drawn from the real text. The second draws the sky, the
@@ -28,7 +28,7 @@
 
   const INK = "#111214";
   const CHALK = "#F2F2F4";
-  const PAPER = { daylight: [255, 255, 255], twilight: [20, 20, 22] };
+  const PAPER = { daylight: [247, 246, 242], twilight: [20, 20, 22] };
 
   // Where the sun rests, in sun radii above the horizon.
   const DAWN = 0.55;   // Daylight at the top of the page: low behind the last line of the headline.
@@ -1384,19 +1384,6 @@ void main() {
       }, { rootMargin: "-64px 0px 0px 0px" });
       for (const el of suns) sunWatch.observe(el);
     }
-
-    // The app window rises over the ground as it comes into view, once.
-    const shot = document.querySelector("#interface");
-    if (shot && !reduce.matches) {
-      root.classList.add("sky-rises");
-      const reveal = new IntersectionObserver(entries => {
-        if (entries.some(entry => entry.isIntersecting)) {
-          shot.classList.add("is-in");
-          reveal.disconnect();
-        }
-      }, { threshold: 0.08 });
-      reveal.observe(shot);
-    }
   } else {
     for (const s of stages) s.visible = true;
   }
@@ -1412,7 +1399,6 @@ void main() {
   reduce.addEventListener?.("change", () => {
     for (const s of stages) settle(s);
     clearTimeout(timer);
-    root.classList.remove("sky-rises");
     measureAll();
     for (const s of stages) if (!s.drag) snap(s);
     request();

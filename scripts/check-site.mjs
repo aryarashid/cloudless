@@ -105,7 +105,7 @@ if (!existsSync(manifestPath)) {
 }
 
 // Every public site script must parse cleanly as valid JavaScript.
-for (const scriptFile of ["apps/site/app.js", "apps/site/sky.js", "apps/site/chapters.js"]) {
+for (const scriptFile of ["apps/site/app.js", "apps/site/sky.js", "apps/site/motion.js"]) {
   try {
     new Script(read(scriptFile), { filename: scriptFile });
   } catch (error) {
@@ -377,18 +377,21 @@ if (!existsSync(llmsPath)) {
 if (!/<a[^>]*class="skip"[^>]*href="#main"/.test(index) || !/<main[^>]*id="main"[^>]*tabindex="-1"/.test(index)) {
   problems.push("index.html: skip link must target <main id=\"main\" tabindex=\"-1\">");
 }
-const scrollRegionTag = index.match(/<div\b[^>]*\sclass="(?:[^"]*\s)?table-scroll(?:\s[^"]*)?"[^>]*>/)?.[0] ?? "";
+const scrollRegionTags = [...index.matchAll(/<div\b[^>]*\sclass="(?:[^"]*\s)?table-scroll(?:\s[^"]*)?"[^>]*>/g)].map((match) => match[0]);
 if (
-  !scrollRegionTag ||
-  !/\s+tabindex="0"(?=[\s>])/.test(scrollRegionTag) ||
-  !/\s+role="region"(?=[\s>])/.test(scrollRegionTag) ||
-  !/\s+aria-label="[^"]+"(?=[\s>])/.test(scrollRegionTag)
+  !scrollRegionTags.length ||
+  scrollRegionTags.some(
+    (scrollRegionTag) =>
+      !/\s+tabindex="0"(?=[\s>])/.test(scrollRegionTag) ||
+      !/\s+role="region"(?=[\s>])/.test(scrollRegionTag) ||
+      !/\s+aria-(?:label|labelledby)="[^"]+"(?=[\s>])/.test(scrollRegionTag),
+  )
 ) {
-  problems.push('index.html: .table-scroll must include tabindex="0", role="region", and aria-label for keyboard scrolling');
+  problems.push('index.html: every .table-scroll must include tabindex="0", role="region", and an aria-label or aria-labelledby for keyboard scrolling');
 }
-const pickFieldsetTag = index.match(/<fieldset\b[^>]*\sdata-pick(?=[\s>])[^>]*>/)?.[0] ?? "";
-if (!pickFieldsetTag || !/\s+aria-controls="tiers-table"(?=[\s>])/.test(pickFieldsetTag) || !/<table\b[^>]*\sid="tiers-table"/.test(index)) {
-  problems.push('index.html: memory picker fieldset must reference <table id="tiers-table"> with aria-controls="tiers-table"');
+const pickGroupTag = index.match(/<div\b[^>]*\srole="radiogroup"[^>]*>/)?.[0] ?? "";
+if (!pickGroupTag || !/\s+aria-controls="tiers-table"(?=[\s>])/.test(pickGroupTag) || !/<table\b[^>]*\sid="tiers-table"/.test(index)) {
+  problems.push('index.html: memory picker radiogroup must reference <table id="tiers-table"> with aria-controls="tiers-table"');
 }
 if (!/<p\b[^>]*\sid="pick-status"[^>]*\saria-live="polite"/.test(index)) {
   problems.push('index.html: missing <p id="pick-status" aria-live="polite"> live region for the memory picker');
@@ -412,37 +415,24 @@ if (!siteCss.includes("@media (forced-colors: active)")) {
   if (!forcedCss.includes(".sky-canvas")) {
     problems.push("styles.css: @media (forced-colors: active) must hide .sky-canvas so forced CanvasText stays readable");
   }
-  if (!forcedCss.includes(".bar i:nth-child(n)")) {
-    problems.push("styles.css: @media (forced-colors: active) must override .bar i:nth-child(1..3) specificity so bar fills use Highlight");
+  if (!forcedCss.includes(".bar:nth-child(n) i")) {
+    problems.push("styles.css: @media (forced-colors: active) must give .bar fills Highlight at the specificity of their delayed rules");
   }
-  if (!forcedCss.includes(".menu[open] .menu-button") || !forcedCss.includes(".progress-sun") || !forcedCss.includes(".pick-stop:has(input:checked) {")) {
-    problems.push("styles.css: @media (forced-colors: active) must keep open menu button, progress sun, and selected memory-picker pill distinct");
+  if (!forcedCss.includes(".mem button.on") || !forcedCss.includes(".tiers tbody tr.on") || !forcedCss.includes(".dl--match")) {
+    problems.push("styles.css: @media (forced-colors: active) must keep the selected memory button, its lit tiers row and this computer's download distinct");
   }
-}
-const mastheadInnerBlock = siteCss.match(/(?:^|\n)\.masthead-inner\s*\{([^}]*)\}/)?.[1] ?? "";
-if (!mastheadInnerBlock.includes("flex-wrap: wrap")) {
-  problems.push("styles.css: .masthead-inner must set flex-wrap: wrap so masthead controls do not overflow horizontally at 200% text scaling");
 }
 const navBlock = siteCss.match(/(?:^|\n)\.nav\s*\{([^}]*)\}/)?.[1] ?? "";
 if (!navBlock.includes("flex-wrap: wrap")) {
   problems.push("styles.css: .nav must set flex-wrap: wrap so navigation links do not overflow horizontally at 200% text scaling");
 }
-const hostBlock = siteCss.match(/(?:^|\n)\.host\s*\{([^}]*)\}/)?.[1] ?? "";
+const hostBlock = siteCss.match(/(?:^|\n)\.ledger-host\s*\{([^}]*)\}/)?.[1] ?? "";
 if (!hostBlock.includes("overflow-wrap: anywhere")) {
-  problems.push("styles.css: .host must set overflow-wrap: anywhere so hostnames do not overflow narrow 320px table cells");
+  problems.push("styles.css: .ledger-host must set overflow-wrap: anywhere so hostnames do not overflow a 320px screen");
 }
-const bandInnerBlock = siteCss.match(/(?:^|\n)\.band-inner\s*\{([^}]*)\}/)?.[1] ?? "";
-if (!bandInnerBlock.includes("container: band / inline-size")) {
-  problems.push("styles.css: .band-inner must declare container: band / inline-size for 200% text scaling reflow");
-}
-for (const query of ["@container band (max-width: 65rem)", "@container band (max-width: 50rem)", "@container band (max-width: 34rem)", "@container band (max-width: 30rem)"]) {
-  if (!siteCss.includes(query)) {
-    problems.push(`styles.css: missing ${query} reflow rules so .downloads and .band-ground do not crush columns at 200% text scaling`);
-  }
-}
-const menuPanelBlock = siteCss.match(/(?:^|\n)\.menu-panel\s*\{([^}]*)\}/)?.[1] ?? "";
-if (!menuPanelBlock.includes("overflow-y: auto") || !menuPanelBlock.includes("max-height:")) {
-  problems.push("styles.css: .menu-panel must set max-height and overflow-y: auto so mobile menu items stay reachable on short or zoomed viewports");
+const releasesBodyBlock = siteCss.match(/(?:^|\n)\.releases-body\s*\{([^}]*)\}/)?.[1] ?? "";
+if (!releasesBodyBlock.includes("container: band / inline-size") || !siteCss.includes("@container band (max-width: 46rem)")) {
+  problems.push("styles.css: .releases-body must declare container: band / inline-size and turn .downloads rows into cards under @container band (max-width: 46rem) for 200% text scaling");
 }
 const cmdBlock = siteCss.match(/(?:^|\n)\.cmd\s*\{([^}]*)\}/)?.[1] ?? "";
 if (!cmdBlock.includes("flex-wrap: wrap")) {
@@ -452,8 +442,9 @@ const catalogBlock = siteCss.match(/(?:^|\n)\.table--catalog\s*\{([^}]*)\}/)?.[1
 if (!catalogBlock.includes("min-width:")) {
   problems.push("styles.css: .table--catalog must set min-width inside .table-scroll so columns do not collapse to 0px at 200% text scaling");
 }
-if (!siteCss.includes("@container (max-width: 17rem)")) {
-  problems.push("styles.css: missing @container (max-width: 17rem) reflow rules for 200% text scaling on mobile");
+const memBlock = siteCss.match(/(?:^|\n)\.mem\s*\{([^}]*)\}/)?.[1] ?? "";
+if (!memBlock.includes("flex-wrap: wrap")) {
+  problems.push("styles.css: .mem must set flex-wrap: wrap so the memory buttons reflow at 320px and 200% text scaling");
 }
 if (!index.includes("<noscript>")) {
   problems.push("index.html: missing <noscript> fallback note for visitors with JavaScript disabled");
@@ -466,9 +457,6 @@ for (const inset of ["safe-area-inset-top", "safe-area-inset-right", "safe-area-
   if (!read("apps/site/404.html").includes(inset)) problems.push(`404.html: missing env(${inset})`);
 }
 const siteAppJs = read("apps/site/app.js");
-if (!/addEventListener\(\s*["']focusin["']/.test(siteAppJs)) {
-  problems.push("app.js: mobile menu must close on focusin outside the menu so focus is not obscured");
-}
 if (!/darkQuery\.addEventListener\?\.\(\s*["']change["']/.test(siteAppJs)) {
   problems.push("app.js: setupTheme must follow live prefers-color-scheme changes");
 }
@@ -495,7 +483,7 @@ if (!/state\.heading\s*\|\|\s*root\.dataset\.theme/.test(siteSkyJs.match(/functi
   problems.push("sky.js: label() must reflect state.heading immediately so aria-checked updates as soon as the theme switch is activated");
 }
 if (!siteCss.includes("--switch-off:")) {
-  problems.push("styles.css: missing --switch-off high-contrast token for unchecked mobile theme switch");
+  problems.push("styles.css: missing --switch-off high-contrast token for the unchecked Wi-Fi switch");
 }
 
 // Keep user-facing docs and site copy free of em dashes.

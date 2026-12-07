@@ -1,5 +1,6 @@
-/* Cloudless site. No imports and no outside requests. Body text is the system font; the h1 and h2 headings are
-   Jost, served from this site (SIL Open Font License, fonts/OFL.txt). */
+/* Cloudless site. No imports and no outside requests. Body text is the system font; display type is Jost, served
+   from this site (SIL Open Font License, fonts/OFL.txt). Two themes: Daylight and Twilight. sky.js draws the two
+   skies (the first screen and the download band) and motion.js runs the rest of the page's motion. */
 
 @font-face {
   font-family: "Jost";
@@ -9,54 +10,66 @@
   font-display: swap;
 }
 
-/* The first stage's sky stops. Registered, so the gradient can fade when the theme changes. */
-@property --stage-sky-a { syntax: "<color>"; inherits: true; initial-value: #DCE5F2; }
-@property --stage-sky-b { syntax: "<color>"; inherits: true; initial-value: #E8EDF5; }
-@property --stage-sky-c { syntax: "<color>"; inherits: true; initial-value: #F5F5F7; }
-
 /* Tokens: Daylight */
 :root {
   color-scheme: light;
-  --bg: #FFFFFF;
-  /* Recessed Chrome from the brief. Stages, the closing band, code and the quiet buttons use it. */
-  --surface: #F5F5F7;
-  --surface-hover: #EBEBEE;
+  --bg: #F7F6F2;
+  --card: #FFFFFF;
   --ink: #111214;
   --ink-2: #555961;
+  --ink-3: #8A8D93;
+  --ink-quiet: #686C73;
+  --lead: #2F3238;
   --line: rgba(17, 18, 20, 0.09);
-  --line-strong: rgba(17, 18, 20, 0.18);
-  --switch-off: #767B85;
+  --line-2: rgba(17, 18, 20, 0.16);
+  --wash: rgba(17, 18, 20, 0.05);
+  --blue: #184687;
   --link: #184687;
   --focus: #184687;
-  --select: rgba(24, 70, 135, 0.18);
-  --brass: #C6811E;
-  --sage: #247254;
-  /* Clear Sky Blue, the app's own Allow button. Used for the download action only. */
   --btn-bg: #184687;
   --btn-bg-hover: #10356A;
-  --btn-ink: #FFFFFF;
-  --btn-edge: none;
-  /* Image outline from the brief, drawn over the edge of every window. */
-  --ring: rgba(0, 0, 0, 0.1);
-  --edge: rgba(255, 255, 255, 0);
-  --lift: 0 1px 1px rgba(17, 18, 20, 0.04), 0 8px 20px -6px rgba(17, 18, 20, 0.05), 0 32px 72px -20px rgba(17, 18, 20, 0.06);
-  /* Sky: the morning above the first window and the last band. Text never sits on it. */
-  --sky: linear-gradient(180deg, #DCE5F2 0%, #E8EDF5 46%, #F5F5F7 100%);
-  --stage-sky-a: #DCE5F2;
-  --stage-sky-b: #E8EDF5;
-  --stage-sky-c: #F5F5F7;
-  --glow: radial-gradient(70% 42% at 50% 100%, rgba(198, 129, 30, 0.07), rgba(198, 129, 30, 0) 100%);
-  /* Feature stages: light from above, so the floor sits a little deeper. */
-  --overhead: linear-gradient(180deg, rgba(17, 18, 20, 0) 45%, rgba(17, 18, 20, 0.025) 100%);
-  /* Model bars: each fill keeps 3:1 or more against the track it sits in. */
-  --track: #ECEEF2;
-  --bar-fast: #647FA8;
-  --bar-balanced: #3F6399;
-  --bar-smart: #184687;
-  /* The row lit by the memory picker. Secondary text keeps 4.5:1 or more on it. */
-  --spot: #F3F4F7;
-  --sun: 0;
-  --moon: 1;
+  --btn-glow: rgba(24, 70, 135, 0.7);
+  --btn-ink: #111214;
+  --btn-ink-text: #FFFFFF;
+  --btn-ink-hover: #26282C;
+  --brass: #C6811E;
+  --sun: #F2CA7A;
+  --sage: #247254;
+  --red: #C4362C;
+  --night: #0B0E1C;
+  /* The off state of a switch: 3:1 against the card behind it in both themes. */
+  --switch-off: #767B85;
+  --sage-ink: #1C5A42;
+  --brass-ink: #8F5A10;
+  --red-ink: #9B261D;
+  --chart: #184687;
+  --chart-2: #3F6399;
+  --chart-wash: rgba(24, 70, 135, 0.07);
+
+  /* The app's own surfaces (apps/web/src/index.css), for the drawn windows. */
+  --app-bg: #FFFFFF;
+  --app-side: #F5F5F7;
+  --app-bubble: #EFF0F3;
+  --app-muted: #F2F2F5;
+  --app-line: rgba(17, 18, 20, 0.09);
+  --app-head: #FAFAFB;
+  --app-soft: #FBFBFC;
+  --app-raise: #FFFFFF;
+  --app-text: #26282C;
+  --app-dim: #6B6F76;
+  --app-sel: rgba(17, 18, 20, 0.065);
+  --mac-shadow: 0 0 0 1px rgba(17, 18, 20, 0.1), 0 2px 2px rgba(17, 18, 20, 0.03), 0 24px 60px -20px rgba(17, 18, 20, 0.28), 0 60px 120px -40px rgba(17, 18, 20, 0.22);
+  --card-shadow: 0 0 0 1px var(--line), 0 24px 50px -36px rgba(17, 18, 20, 0.4);
+
+  /* Frosted glass, for controls that sit over a picture. */
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass-hi: rgba(255, 255, 255, 0.82);
+  --glass-edge: rgba(255, 255, 255, 0.7);
+  --glass-soft: rgba(255, 255, 255, 0.75);
+  --glass-nav: rgba(255, 255, 255, 0.66);
+  --glass-card: rgba(255, 255, 255, 0.88);
+  --dome-bg: linear-gradient(180deg, #DCE5F2, #F6E2C8);
+
   /* The two skies, on the first screen and in the download band. sky.js draws them with WebGL. These are the
      still under it, for a browser with no WebGL or no scripts: a low morning sun. */
   --still-sky: linear-gradient(180deg, #5D86CE 0%, #7F9AD6 34%, #B7B4D2 66%, #EFC79A 90%, #F7C987 100%);
@@ -71,51 +84,40 @@
   --horizon: rgba(17, 18, 20, 0.5);
   /* Copy that sits on the lit ground. It keeps 4.5:1 on the deepest shadow the letters can cast there. */
   --ink-ground: #34373E;
+  /* The first screen: its still sky before motion.js paints it, and the chip over it. */
+  --hero-still: linear-gradient(180deg, #CFDCEE 0%, #E4E9F2 48%, #F6E2C8 79%, #A9C3DA 80%, #DCE6EE 100%);
+  --chip: rgba(255, 255, 255, 0.5);
 
   --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-  --brand: "Jost", var(--display);
+  --brand: "Jost", -apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif;
 
-  /* Type scale. Display sizes step by about 1.5, text sizes by about 1.125. */
-  /* Display type on the two skies. Sized to the width and capped by the height, so the lines always stand above
-     the horizon. */
-  --t-hero: clamp(2.75rem, min(10.2vw, 19.5vh), 11.5rem);
-  --t-h2: clamp(2.25rem, 1.3rem + 3.1vw, 4.25rem);
-  --t-h3: clamp(1.375rem, 1.2rem + 0.6vw, 1.625rem);
-  --t-lead: clamp(1.125rem, 1.06rem + 0.25vw, 1.25rem);
-  --t-body: clamp(1rem, 0.96rem + 0.15vw, 1.0625rem);
-  --t-small: 0.9375rem;
-  --t-label: 0.8125rem;
-
-  --gutter: clamp(20px, 4.5vw, 64px);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --snap: cubic-bezier(0.32, 0.72, 0, 1);
+  /* The sunrise curve, for the skies. */
+  --sunrise: cubic-bezier(0.22, 1, 0.36, 1);
+  --gutter: clamp(16px, 4vw, 56px);
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-r: env(safe-area-inset-right, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-l: env(safe-area-inset-left, 0px);
   --gutter-x: max(var(--gutter), var(--safe-l), var(--safe-r));
-  --stage-pad: clamp(20px, 4.5vw, 64px);
-  --col-gap: clamp(24px, 4.5vw, 64px);
-  --sec-gap: clamp(64px, 6.7vw, 96px);
-  --head-gap: clamp(64px, 8.9vw, 128px);
-  --measure: 31em;
-  /* How far the stage floor rises over the foot of a window that runs off it. */
-  --fade: clamp(40px, 4.5vw, 64px);
-
-  --r-stage: 28px;
-  --r-window: 14px;
+  --t-h2: clamp(2.1rem, 1.1rem + 3.6vw, 4.6rem);
+  --t-lead: clamp(1.125rem, 1.06rem + 0.25vw, 1.25rem);
+  --t-label: 0.8125rem;
   --r-control: 10px;
-  --r-chip: 6px;
 
-  /* The two skies: the top bar, a full screen each, the page below the horizon inside it, and the size of the sun. */
+  /* The two skies: a full screen each, the page below the horizon inside it, and the size of the sun. The top
+     bar floats, so the sky runs under it. */
   --mast-h: 64px;
+  --t-hero: clamp(2.75rem, min(10.2vw, 19.5vh), 11.5rem);
+  /* The first screen's headline, a little smaller than the skies' titles so the app shows under it. */
+  --t-display: clamp(3rem, min(9.4vw, 15vh), 8.5rem);
   --stage-h: max(560px, 100vh);
   --ground: clamp(250px, 36vh, 400px);
   --sun-r: clamp(32px, calc(var(--t-hero) * 0.46), 84px);
   /* Jost at line-height 0.9: the baseline sits this share of the font size above the line box's foot. */
   --drop: 0.1055;
-  /* The sunrise curve, for brand moments only. */
-  --sunrise: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @supports (height: 1svh) {
@@ -141,42 +143,59 @@
   }
 }
 
-/* Tokens: Twilight. Used when the system prefers dark and no theme is set, and when the toggle sets it. */
+/* Tokens: Twilight. Used when the system prefers dark and no theme is set, and when the toggle sets it. The two
+   blocks hold the same values. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="daylight"]) {
     color-scheme: dark;
     --bg: #141416;
-    --surface: #0E0E10;
-    --surface-hover: #26262A;
+    --switch-off: #767B85;
+    --card: #1B1B1E;
     --ink: #F2F2F4;
     --ink-2: #9A9EA8;
+    --ink-3: #6E727B;
+    --ink-quiet: #8E929B;
+    --lead: #C9CCD3;
     --line: rgba(255, 255, 255, 0.09);
-    --line-strong: rgba(255, 255, 255, 0.18);
-    --switch-off: #6E727C;
+    --line-2: rgba(255, 255, 255, 0.16);
+    --wash: rgba(255, 255, 255, 0.06);
+    --blue: #5E9CF0;
     --link: #5E9CF0;
     --focus: #5E9CF0;
-    --select: rgba(94, 156, 240, 0.32);
-    --brass: #E0A347;
-    --sage: #52A885;
-    /* A deep steel button with Chalk ink (7.5:1), so the action is clear without being the brightest thing here. */
     --btn-bg: #1E4D8F;
     --btn-bg-hover: #275CA6;
+    --btn-glow: rgba(30, 77, 143, 0.6);
     --btn-ink: #F2F2F4;
-    --btn-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-    /* In the dark a window stands out by its crisp ring, a lit top edge, and a floor darker than itself. */
-    --ring: rgba(255, 255, 255, 0.12);
-    --edge: rgba(255, 255, 255, 0.16);
-    --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 56px -16px rgba(0, 0, 0, 0.06);
-    --sky: linear-gradient(180deg, #151A25 0%, #11141B 50%, #0E0E10 100%);
-    --glow: radial-gradient(70% 42% at 50% 100%, rgba(224, 163, 71, 0.09), rgba(224, 163, 71, 0) 100%);
-    --overhead: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 55%);
-    --track: #232328;
-    --bar-fast: #5A79A6;
-    --bar-balanced: #4F84D0;
-    --bar-smart: #5E9CF0;
-    --spot: #1F1F23;
-    --sun: 1;
-    --moon: 0;
+    --btn-ink-text: #111214;
+    --btn-ink-hover: #FFFFFF;
+    --brass: #E0A347;
+    --sage: #52A885;
+    --sage-ink: #7CC9A4;
+    --brass-ink: #E8B66A;
+    --red-ink: #F08A80;
+    --chart: #8FB3E6;
+    --chart-2: #5E86C4;
+    --chart-wash: rgba(143, 179, 230, 0.1);
+    --app-bg: #18181B;
+    --app-side: #0E0E10;
+    --app-bubble: #232327;
+    --app-muted: #1F1F23;
+    --app-line: rgba(255, 255, 255, 0.085);
+    --app-head: #1B1B1E;
+    --app-soft: #1B1B1E;
+    --app-raise: #2A2A2F;
+    --app-text: #E4E4E8;
+    --app-dim: #8E929B;
+    --app-sel: rgba(255, 255, 255, 0.07);
+    --mac-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 24px 60px -20px rgba(0, 0, 0, 0.6), 0 60px 120px -40px rgba(0, 0, 0, 0.5);
+    --card-shadow: 0 0 0 1px var(--line), 0 24px 50px -36px rgba(0, 0, 0, 0.8);
+    --glass: rgba(28, 30, 38, 0.62);
+    --glass-hi: rgba(36, 38, 48, 0.82);
+    --glass-edge: rgba(255, 255, 255, 0.1);
+    --glass-soft: rgba(255, 255, 255, 0.08);
+    --glass-nav: rgba(20, 22, 30, 0.66);
+    --glass-card: rgba(22, 24, 32, 0.86);
+    --dome-bg: linear-gradient(180deg, #141A36, #2B2C52 70%, #4E3F5E);
     --still-sky: linear-gradient(180deg, #0A1029 0%, #141A3C 46%, #2A2750 76%, #4A3858 94%, #6B4A58 100%);
     --still-sun: #B9722E;
     --still-u: -0.5;
@@ -184,44 +203,61 @@
     --sky-from: linear-gradient(180deg, #3A4E8E 0%, #6A6AA6 50%, #A07E8C 82%, #C98660 100%);
     --horizon: rgba(242, 242, 244, 0.34);
     --ink-ground: #B9BDC7;
-    --stage-sky-a: #151A25;
-    --stage-sky-b: #11141B;
-    --stage-sky-c: #0E0E10;
+    --hero-still: linear-gradient(180deg, #1B2350 0%, #463F72 55%, #B9735F 79%, #2A3060 80%, #141A3A 100%);
+    --chip: rgba(28, 30, 38, 0.5);
   }
 }
 
 :root[data-theme="twilight"] {
   color-scheme: dark;
   --bg: #141416;
-  --surface: #0E0E10;
-  --surface-hover: #26262A;
+  --switch-off: #767B85;
+  --card: #1B1B1E;
   --ink: #F2F2F4;
   --ink-2: #9A9EA8;
+  --ink-3: #6E727B;
+  --ink-quiet: #8E929B;
+  --lead: #C9CCD3;
   --line: rgba(255, 255, 255, 0.09);
-  --line-strong: rgba(255, 255, 255, 0.18);
-  --switch-off: #6E727C;
+  --line-2: rgba(255, 255, 255, 0.16);
+  --wash: rgba(255, 255, 255, 0.06);
+  --blue: #5E9CF0;
   --link: #5E9CF0;
   --focus: #5E9CF0;
-  --select: rgba(94, 156, 240, 0.32);
-  --brass: #E0A347;
-  --sage: #52A885;
   --btn-bg: #1E4D8F;
   --btn-bg-hover: #275CA6;
+  --btn-glow: rgba(30, 77, 143, 0.6);
   --btn-ink: #F2F2F4;
-  --btn-edge: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-  --ring: rgba(255, 255, 255, 0.12);
-  --edge: rgba(255, 255, 255, 0.16);
-  --lift: 0 1px 2px rgba(0, 0, 0, 0.06), 0 24px 56px -16px rgba(0, 0, 0, 0.06);
-  --sky: linear-gradient(180deg, #151A25 0%, #11141B 50%, #0E0E10 100%);
-  --glow: radial-gradient(70% 42% at 50% 100%, rgba(224, 163, 71, 0.09), rgba(224, 163, 71, 0) 100%);
-  --overhead: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 55%);
-  --track: #232328;
-  --bar-fast: #5A79A6;
-  --bar-balanced: #4F84D0;
-  --bar-smart: #5E9CF0;
-  --spot: #1F1F23;
-  --sun: 1;
-  --moon: 0;
+  --btn-ink-text: #111214;
+  --btn-ink-hover: #FFFFFF;
+  --brass: #E0A347;
+  --sage: #52A885;
+  --sage-ink: #7CC9A4;
+  --brass-ink: #E8B66A;
+  --red-ink: #F08A80;
+  --chart: #8FB3E6;
+  --chart-2: #5E86C4;
+  --chart-wash: rgba(143, 179, 230, 0.1);
+  --app-bg: #18181B;
+  --app-side: #0E0E10;
+  --app-bubble: #232327;
+  --app-muted: #1F1F23;
+  --app-line: rgba(255, 255, 255, 0.085);
+  --app-head: #1B1B1E;
+  --app-soft: #1B1B1E;
+  --app-raise: #2A2A2F;
+  --app-text: #E4E4E8;
+  --app-dim: #8E929B;
+  --app-sel: rgba(255, 255, 255, 0.07);
+  --mac-shadow: 0 0 0 1px rgba(255, 255, 255, 0.1), 0 1px 0 rgba(255, 255, 255, 0.08) inset, 0 24px 60px -20px rgba(0, 0, 0, 0.6), 0 60px 120px -40px rgba(0, 0, 0, 0.5);
+  --card-shadow: 0 0 0 1px var(--line), 0 24px 50px -36px rgba(0, 0, 0, 0.8);
+  --glass: rgba(28, 30, 38, 0.62);
+  --glass-hi: rgba(36, 38, 48, 0.82);
+  --glass-edge: rgba(255, 255, 255, 0.1);
+  --glass-soft: rgba(255, 255, 255, 0.08);
+  --glass-nav: rgba(20, 22, 30, 0.66);
+  --glass-card: rgba(22, 24, 32, 0.86);
+  --dome-bg: linear-gradient(180deg, #141A36, #2B2C52 70%, #4E3F5E);
   --still-sky: linear-gradient(180deg, #0A1029 0%, #141A3C 46%, #2A2750 76%, #4A3858 94%, #6B4A58 100%);
   --still-sun: #B9722E;
   --still-u: -0.5;
@@ -229,618 +265,146 @@
   --sky-from: linear-gradient(180deg, #3A4E8E 0%, #6A6AA6 50%, #A07E8C 82%, #C98660 100%);
   --horizon: rgba(242, 242, 244, 0.34);
   --ink-ground: #B9BDC7;
-  --stage-sky-a: #151A25;
-  --stage-sky-b: #11141B;
-  --stage-sky-c: #0E0E10;
+  --hero-still: linear-gradient(180deg, #1B2350 0%, #463F72 55%, #B9735F 79%, #2A3060 80%, #141A3A 100%);
+  --chip: rgba(28, 30, 38, 0.5);
 }
 
 /* Base */
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-/* The hidden attribute beats every display rule, so controls that need app.js stay out of sight until it runs. */
-[hidden] {
-  display: none !important;
-}
-
-html {
-  scroll-padding-top: calc(88px + var(--safe-t));
-  -webkit-text-size-adjust: 100%;
-  text-size-adjust: 100%;
-}
-
+*, *::before, *::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-padding-top: 84px; }
 body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font-family: var(--sans);
-  font-size: var(--t-body);
-  line-height: 1.6;
+  font: 400 16px/1.5 var(--sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-wrap: break-word;
+  overflow-x: clip;
 }
+[hidden] { display: none !important; }
+a { color: inherit; text-decoration: none; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+h1, h2, h3, p, dl, dd { margin: 0; }
+code, pre, kbd { font-family: var(--mono); }
+::selection { background: rgba(94, 156, 240, 0.28); }
+.symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.ic { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 6px; }
+main:focus { outline: none; }
+.nowrap { white-space: nowrap; }
 
-h1,
-h2,
-h3,
-p,
-ul,
-dl,
-dd,
-figure,
-pre,
-table {
-  margin: 0;
-}
-
-ul {
-  padding: 0;
-  list-style: none;
-}
-
-/* Display sizes are set at 500, so large type stays calm. Headings at text size go to 600. */
-h1,
-h2,
-h3 {
-  font-family: var(--display);
-  font-weight: 500;
-  text-wrap: balance;
-}
-
-h2 {
-  font-family: var(--brand);
-  font-size: var(--t-h2);
-  line-height: 1.02;
-  letter-spacing: -0.022em;
-}
-
-h3 {
-  font-size: var(--t-h3);
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.012em;
-}
-
-p,
-li,
-dd {
-  text-wrap: pretty;
-}
-
-a {
+/* Prose links: underlined, in the link colour. */
+main :is(p, li, dd) a:not([class]) {
   color: var(--link);
+  text-decoration: underline;
   text-decoration-thickness: 1px;
-  text-underline-offset: 0.2em;
+  text-underline-offset: 3px;
 }
-
-img {
-  display: block;
-  max-width: 100%;
-  height: auto;
-}
-
-code,
-pre {
-  font-family: var(--mono);
-}
-
-/* A chip with an edge, so a command reads as one on white, on the grey band, and in the dark. */
-code {
-  padding: 0.12em 0.4em;
-  border: 1px solid var(--line);
-  border-radius: var(--r-chip);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 0.85em;
+main :is(p, li, dd) a:not([class]):hover { text-decoration-thickness: 2px; }
+main :is(p, li, dd, td) code {
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--wash);
   overflow-wrap: anywhere;
-}
-
-pre {
-  padding: 16px;
-  border-radius: var(--r-control);
-  background: var(--surface);
-  font-size: var(--t-label);
-  line-height: 1.6;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-pre code {
-  padding: 0;
-  border: 0;
-  background: none;
-  font-size: inherit;
-  white-space: inherit;
-}
-
-:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-  border-radius: var(--r-chip);
-}
-
-::selection {
-  background: var(--select);
-}
-
-.symbols {
-  position: absolute;
-  width: 0;
-  height: 0;
-  overflow: hidden;
-}
-
-.icon {
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.75;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-  border: 0;
-}
-
-.narrow-only {
-  display: none;
-}
-
-.nowrap {
-  white-space: nowrap;
-}
-
-.wrap {
-  width: min(100% - 2 * var(--gutter-x), 1312px);
-  margin-inline: auto;
 }
 
 .skip {
-  position: absolute;
-  left: max(16px, var(--safe-l));
-  top: calc(10px + var(--safe-t));
-  z-index: 20;
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  padding: 8px 16px;
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  z-index: 100;
+  padding: 10px 14px;
   border-radius: var(--r-control);
-  background: var(--btn-bg);
-  color: var(--btn-ink);
-  font-weight: 500;
-  text-decoration: none;
-  transform: translateY(calc(-100% - 24px - var(--safe-t)));
+  background: var(--ink);
+  color: var(--bg);
+  font-weight: 600;
+  transform: translateY(calc(-100% - 20px));
 }
+.skip:focus { transform: none; }
 
-.skip:focus {
-  transform: none;
+/* Buttons */
+.pill {
+  display: inline-flex; align-items: center; gap: 10px;
+  min-height: 44px; padding: 0 18px; border-radius: 999px;
+  font-weight: 600; font-size: 15px; letter-spacing: -0.01em; white-space: nowrap;
+  transition: transform .4s var(--snap), background-color .2s, box-shadow .3s, color .2s;
 }
-
-.skip:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 2px var(--bg);
+.pill:active { transform: scale(0.97); }
+.pill--sm { min-height: 44px; padding: 0 14px; font-size: 14px; gap: 7px; }
+.pill--sm .ic { width: 16px; height: 16px; }
+.pill--lg { min-height: 60px; padding: 8px 26px 8px 22px; gap: 14px; min-width: 248px; justify-content: center; }
+.pill-stack { display: flex; flex-direction: column; line-height: 1.15; text-align: left; }
+.pill-stack b { font-size: 16px; font-weight: 600; }
+.pill-stack small { font-size: 12.5px; font-weight: 450; opacity: .78; }
+.pill--ink { background: var(--btn-ink); color: var(--btn-ink-text); }
+.pill--ink:hover { background: var(--btn-ink-hover); }
+.pill--primary {
+  background: var(--btn-bg); color: #fff;
+  box-shadow: 0 1px 0 rgba(255,255,255,.18) inset, 0 10px 30px -10px var(--btn-glow);
 }
-
-#main:focus {
-  outline: none;
-}
-
-/* Masthead. With scripts on, its rule appears once the page has scrolled under it. */
-.masthead {
-  position: sticky;
-  top: 0;
-  z-index: 10;
-  padding-top: var(--safe-t);
-  border-bottom: 1px solid var(--line);
-  background: var(--bg);
-}
-
-@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
-  .masthead {
-    background: color-mix(in srgb, var(--bg) 82%, transparent);
-    -webkit-backdrop-filter: saturate(1.6) blur(16px);
-    backdrop-filter: saturate(1.6) blur(16px);
-  }
-}
-
-/* At the top of the page, and wherever it lies over one of the two skies (sky.js sets is-over-sky), the bar is
-   clear, so its links take full ink. It gains its ground once the page scrolls under it. */
-.js .masthead:is(:not(.is-scrolled), .is-over-sky) {
-  border-bottom-color: transparent;
-  background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-.js .masthead:is(:not(.is-scrolled), .is-over-sky) .nav a,
-.js .masthead:is(:not(.is-scrolled), .is-over-sky) .theme {
-  color: var(--ink);
-}
-
-/* Without scripts nothing can tell when the page has scrolled, so the bar stays clear and scrolls away with the
-   sky instead of sitting frosted over it. */
-html:not(.js) .masthead {
-  position: relative;
-  border-bottom-color: transparent;
-  background: transparent;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
-
-html:not(.js) .masthead .nav a {
-  color: var(--ink);
-}
-
-/* Over the sky the bar's controls take a thin, see-through fill, so they sit in the sky and not on it. */
-.js .masthead:is(:not(.is-scrolled), .is-over-sky):not(.is-past-action) .btn--quiet,
-html:not(.js) .masthead .btn--quiet {
-  background: color-mix(in srgb, var(--bg) 30%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 14%, transparent);
-}
-
-.masthead-inner {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 24px;
-  min-height: var(--mast-h);
-  padding-block: 6px;
-}
-
-.brand {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  margin-left: -4px;
-  padding: 12px 4px;
-  color: var(--ink);
-  text-decoration: none;
-}
-
-.wordmark {
-  display: block;
-  flex: none;
-  overflow: visible;
-}
-
-/* One sun on the screen. While a sky's sun is in view the word-mark's o is an empty ring. When there is none,
-   the sun comes up into the o (sky.js sets is-docked). If sky.js cannot run, the o is the sun, as in the mark.
-   Without scripts the bar scrolls away with the first sky, so it is only ever seen beside that sky's sun. */
-.o-sun {
-  fill: var(--brass);
-  transform-box: fill-box;
-  transform-origin: 50% 50%;
-}
-
-.o-ring {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 56;
-  opacity: 0;
-}
-
-.js:not(.sky-off) .masthead:not(.is-docked) .o-sun,
-html:not(.js) .o-sun {
-  transform: translateY(70%) scale(0.2);
-  opacity: 0;
-}
-
-.js:not(.sky-off) .masthead:not(.is-docked) .o-ring,
-html:not(.js) .o-ring {
-  opacity: 0.36;
-}
-
-/* The reading rule. The bar's own rule is a horizon, and it draws itself across in brass from the left as the
-   page is read. Scroll-driven where the browser has it, set by app.js elsewhere. The moving part keeps the name
-   it had when it was a small sun. */
-.progress {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  overflow: hidden;
-  pointer-events: none;
-  opacity: 0;
-}
-
-.progress-sun {
-  position: absolute;
-  inset: 0;
-  background: var(--brass);
-  transform-origin: 0 50%;
-  transform: scaleX(var(--progress, 0));
-}
-
-.js .masthead.is-scrolled:not(.is-over-sky) .progress {
-  opacity: 1;
-}
-
-@supports (animation-timeline: scroll()) {
-  @media (prefers-reduced-motion: no-preference) {
-    .progress-sun {
-      animation: progress-rule linear both;
-      animation-timeline: scroll(root block);
-    }
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .progress {
-    display: none;
-  }
-}
-
-@keyframes progress-rule {
-  from { transform: scaleX(0); }
-  to { transform: scaleX(1); }
-}
-
-.nav {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin-left: 16px;
-}
-
-.nav a {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 8px 12px;
-  border-radius: var(--r-control);
-  color: var(--ink-2);
-  font-size: var(--t-small);
-  text-decoration: none;
-}
-
-.masthead-end {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-left: auto;
-}
-
-/* A fixed slot, so showing the theme button moves nothing. */
-.theme-slot {
-  display: none;
-  width: 44px;
-  height: 44px;
-}
-
-.js .theme-slot {
-  display: block;
-}
-
-.theme {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-control);
-  background: none;
-  color: var(--ink-2);
-  cursor: pointer;
-}
-
-.theme .icon {
-  position: absolute;
-  stroke-width: 1.5;
-}
-
-.icon-sun {
-  opacity: var(--sun);
-  transform: scale(calc(0.25 + 0.75 * var(--sun)));
-  filter: blur(calc(4px * var(--moon)));
-}
-
-.icon-moon {
-  opacity: var(--moon);
-  transform: scale(calc(0.25 + 0.75 * var(--moon)));
-  filter: blur(calc(4px * var(--sun)));
-}
-
-/* Buttons and links. One filled button style, used for the download action only. */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 48px;
-  padding: 10px 24px 10px 18px;
-  border-radius: var(--r-control);
-  background: var(--btn-bg);
-  box-shadow: var(--btn-edge);
-  color: var(--btn-ink);
-  font-size: 1rem;
-  font-weight: 500;
-  letter-spacing: -0.005em;
-  text-align: center;
-  text-decoration: none;
-  white-space: normal;
-}
-
-.btn:focus-visible {
-  border-radius: var(--r-control);
-}
-
-/* Wide enough for the longest label the script can set, so a new label never moves its neighbours. */
-.btn--primary {
-  min-width: min(100%, 16.5rem);
-}
-
-/* The top bar repeats the action quietly, so the first screen has one filled button. */
-.btn--quiet {
-  min-height: 44px;
-  padding: 8px 16px;
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--line);
-  color: var(--ink);
-  font-size: 0.875rem;
-}
-
-/* Once the page's own download buttons have scrolled away, the top bar's action takes the fill. */
-.is-past-action .btn--quiet {
-  background: var(--btn-bg);
-  box-shadow: var(--btn-edge);
-  color: var(--btn-ink);
-}
-
-/* The menu that holds the links at 900 px and narrower. A <details>, so it works with scripts off. */
-.menu {
-  display: none;
-}
-
-.menu-button {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: var(--r-control);
-  color: var(--ink);
-  cursor: pointer;
-  list-style: none;
-}
-
-.menu-button::-webkit-details-marker {
-  display: none;
-}
-
-.menu[open] .menu-button {
-  background: var(--surface);
-}
-
-/* The panel hangs from the bottom of the top bar, spans it, and scrolls internally on short viewports. */
-.menu:not([open]) .menu-panel {
-  display: none;
-}
-
-.menu-panel {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  display: grid;
-  max-height: calc(100vh - var(--mast-actual, calc(var(--mast-h) + var(--safe-t))));
-  max-height: calc(100dvh - var(--mast-actual, calc(var(--mast-h) + var(--safe-t))));
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 8px max(var(--gutter), var(--safe-r)) calc(20px + var(--safe-b)) max(var(--gutter), var(--safe-l));
-  border-bottom: 1px solid var(--line);
-  background: var(--bg);
-  box-shadow: 0 24px 32px -24px rgba(0, 0, 0, 0.06);
-}
-
-.menu-panel a,
-.menu-theme {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 52px;
-  border-bottom: 1px solid var(--line);
-  color: var(--ink);
-  font-size: 1.0625rem;
-  font-weight: 500;
-  text-decoration: none;
-}
-
-.menu-theme {
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: none;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-/* A small switch: off in Daylight, on in Twilight. Track and thumb keep >= 3:1 contrast in both states. */
-.switch {
-  position: relative;
-  flex: none;
-  width: 40px;
-  height: 24px;
-  border-radius: 12px;
-  background: var(--switch-off);
-}
-
-.switch::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: var(--bg);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-}
-
-.menu-theme[aria-pressed="true"] .switch {
-  background: var(--link);
-}
-
-.menu-theme[aria-pressed="true"] .switch::after {
-  left: 19px;
-  background: var(--bg);
-}
-
+.pill--primary:hover { background: var(--btn-bg-hover); transform: translateY(-1px); }
 .quiet {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  color: var(--ink);
-  font-weight: 500;
-  text-decoration: none;
+  display: inline-flex; align-items: center; gap: 6px;
+  min-height: 44px; padding: 0 4px;
+  color: inherit; font-weight: 550;
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
 }
+.quiet .ic { width: 16px; height: 16px; transition: transform .3s var(--snap); }
+.quiet:hover .ic { transform: translateX(3px); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 22px; }
 
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 12px 28px;
+/* Top bar. It floats over the page as a pill of glass. sky.js reads its height and marks it is-over-sky while it
+   lies over one of the two skies. */
+.nav-wrap {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 50;
+  display: flex; justify-content: center;
+  padding: calc(14px + var(--safe-t)) max(12px, var(--safe-r)) 0 max(12px, var(--safe-l));
+  pointer-events: none;
 }
+.nav {
+  pointer-events: auto;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px;
+  max-width: 100%;
+  padding: 4px 4px 4px 18px; border-radius: 26px;
+  background: var(--glass-nav);
+  -webkit-backdrop-filter: blur(18px) saturate(1.5); backdrop-filter: blur(18px) saturate(1.5);
+  box-shadow: 0 0 0 1px var(--glass-edge) inset, 0 0 0 1px var(--line), 0 12px 32px -14px rgba(17,18,20,.28);
+  transition: background-color .5s, box-shadow .5s, color .5s;
+}
+.nav-brand { display: flex; align-items: center; min-height: 44px; padding-right: 10px; }
+.wordmark { display: block; width: 100px; height: 19px; color: var(--ink); overflow: visible; }
+.nav-links { display: flex; }
+.nav-links a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 999px; font-size: 14.5px; font-weight: 500; color: var(--ink-2); transition: color .2s, background-color .2s; }
+.nav-links a:hover { color: var(--ink); background: var(--wash); }
+.nav .pill { margin-left: 4px; }
+.theme {
+  position: relative; display: grid; place-items: center;
+  width: 44px; height: 44px; border-radius: 999px; color: var(--ink-2);
+  transition: color .2s, background-color .2s;
+}
+.theme:hover { color: var(--ink); background: var(--wash); }
+.theme .ic { position: absolute; width: 18px; height: 18px; transition: opacity .3s, transform .5s var(--snap); }
+.theme .ic-sun { opacity: 0; transform: rotate(-60deg) scale(.5); }
+:root[data-theme="twilight"] .theme .ic-sun { opacity: 1; transform: none; }
+:root[data-theme="twilight"] .theme .ic-moon { opacity: 0; transform: rotate(60deg) scale(.5); }
+.on-dark .nav { background: rgba(20,22,32,.6); box-shadow: 0 0 0 1px rgba(255,255,255,.1) inset, 0 12px 32px -14px rgba(0,0,0,.6); }
+.on-dark .nav .wordmark, .on-dark .nav-links a:hover, .on-dark .theme:hover { color: #fff; }
+.on-dark .nav-links a, .on-dark .theme { color: rgba(255,255,255,.7); }
+.on-dark .nav-links a:hover, .on-dark .theme:hover { background: rgba(255,255,255,.08); }
+.on-dark .nav .pill--ink { background: #fff; color: #111214; }
+@media (max-width: 860px) { .nav-links { display: none; } .nav { padding-left: 16px; } }
 
 /* The two skies. The first screen and the download band are each one full screen: a clear sky over one horizon,
    display type standing on the rule, and the page as the ground under it. With scripts on, each holds still for
    a stretch of scrolling (position: sticky inside a taller box) while its sun moves. */
-.hero {
-  margin-top: calc(-1 * var(--mast-actual, calc(var(--mast-h) + var(--safe-t))));
-}
-
-.sky-pin {
-  position: relative;
-}
+.sky-pin { position: relative; }
 
 /* The stretch of scrolling a sky holds for. Set only where it will be used (see the motion block). sky.js sets
    it to nothing for a sky too tall to hold. */
-.sky-pin::after {
-  content: "";
-  display: block;
-  height: var(--scrub, 0px);
-}
+.sky-pin::after { content: ""; display: block; height: var(--scrub, 0px); }
 
 .sky {
   position: relative;
@@ -857,11 +421,7 @@ html:not(.js) .o-ring {
   /* The radius of the sun's control. */
   --ctl-r: var(--sun-r);
 }
-
-.js .sky {
-  position: sticky;
-  top: 0;
-}
+.js .sky { position: sticky; top: 0; }
 
 /* The air: everything above the horizon. The headline stands at its foot. */
 .sky-air {
@@ -870,26 +430,14 @@ html:not(.js) .o-ring {
   flex-direction: column;
   justify-content: flex-end;
   min-width: 0;
-  padding: calc(var(--mast-actual, calc(var(--mast-h) + var(--safe-t))) + 16px) var(--gutter-x) 0;
+  padding: calc(var(--mast-h) + var(--safe-t) + 16px) var(--gutter-x) 0;
 }
 
 /* The still: a CSS sky and sun, drawn first and kept under the canvas. */
-.sky-still {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  overflow: hidden;
-  background: var(--still-sky);
-}
+.sky-still { position: absolute; inset: 0; z-index: 0; overflow: hidden; background: var(--still-sky); }
 
 /* The sky the load moment starts from. It fades out as the sun moves, so the still changes with it. */
-.sky-still::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--sky-from);
-  opacity: 0;
-}
+.sky-still::before { content: ""; position: absolute; inset: 0; background: var(--sky-from); opacity: 0; }
 
 .sky-still-sun {
   position: absolute;
@@ -916,23 +464,14 @@ html:not(.js) .o-ring {
   opacity: 0;
   pointer-events: none;
 }
-
-.sky.is-live .sky-canvas {
-  opacity: 1;
-}
+.sky.is-live .sky-canvas { opacity: 1; }
 
 /* How sky.js reads the size of the sun. */
-.sun-probe {
-  position: absolute;
-  width: var(--sun-r);
-  height: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
+.sun-probe { position: absolute; width: var(--sun-r); height: 0; visibility: hidden; pointer-events: none; }
 
 /* Display type on the horizon. Its last baseline is the rule: the margin pulls the foot of its line box down by
    the gap between the two. It is real text, and sky.js draws its letters into the light's mask from where the
-   page put them. */
+   page put them, so nothing here or above it may move or scale. */
 .sky-title {
   position: relative;
   z-index: 1;
@@ -950,23 +489,12 @@ html:not(.js) .o-ring {
 }
 
 /* Each line takes dark or light ink from the sky behind it. sky.js sets these two as the sun moves. */
-.sky-title .ln {
-  display: block;
-}
-
-.sky-title .ln-a {
-  color: var(--head-a, var(--ink));
-}
-
-.sky-title .ln-b {
-  color: var(--head-b, var(--ink));
-}
+.sky-title .ln { display: block; }
+.sky-title .ln-a { color: var(--head-a, var(--ink)); }
+.sky-title .ln-b { color: var(--head-b, var(--ink)); }
 
 @media (max-width: 640px) {
-  .sky-title .ln-b1,
-  .sky-title .ln-b2 {
-    display: block;
-  }
+  .sky-title .ln-b1, .sky-title .ln-b2 { display: block; }
 }
 
 /* The sun is the theme switch. The canvas draws the disc and this button is its handle: sky.js places it over
@@ -988,28 +516,12 @@ html:not(.js) .o-ring {
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
 }
-
-.sun.is-dragging {
-  cursor: grabbing;
-}
+.sun.is-dragging { cursor: grabbing; }
 
 /* The focus ring is a circle round the sun, drawn inside the square target. */
-.sun::before {
-  content: "";
-  position: absolute;
-  inset: 6px;
-  border-radius: 50%;
-}
-
-.sun:focus-visible {
-  outline: none;
-}
-
-.sun:focus-visible::before {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 2px var(--bg);
-}
+.sun::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; }
+.sun:focus-visible { outline: none; }
+.sun:focus-visible::before { outline: 2px solid var(--focus); outline-offset: 2px; box-shadow: 0 0 0 2px var(--bg); }
 
 /* The label tied to the sun. sky.js keeps it above the sun and inside the sky. */
 .sky-hint {
@@ -1032,24 +544,11 @@ html:not(.js) .o-ring {
   visibility: hidden;
   pointer-events: none;
 }
-
-.sun:focus-visible + .sky-hint {
-  opacity: 1;
-  visibility: visible;
-}
-
+.sun:focus-visible + .sky-hint { opacity: 1; visibility: visible; }
 @media (hover: hover) {
-  .sun:hover + .sky-hint {
-    opacity: 1;
-    visibility: visible;
-  }
+  .sun:hover + .sky-hint { opacity: 1; visibility: visible; }
 }
-
-.sky.is-hint-done .sky-hint,
-.sun.is-dragging + .sky-hint {
-  opacity: 0;
-  visibility: hidden;
-}
+.sky.is-hint-done .sky-hint, .sun.is-dragging + .sky-hint { opacity: 0; visibility: hidden; }
 
 /* The ground: the page below the horizon, inside the sky's screen. Its top edge is the rule. The canvas draws
    its own rule over this one, with the light and the letters' shadows on the paper under it. */
@@ -1066,16 +565,7 @@ html:not(.js) .o-ring {
   text-align: center;
   container: ground / inline-size;
 }
-
-.sky-ground::before {
-  content: "";
-  position: absolute;
-  top: -0.5px;
-  left: 0;
-  right: 0;
-  height: 1.5px;
-  background: var(--horizon);
-}
+.sky-ground::before { content: ""; position: absolute; top: -0.5px; left: 0; right: 0; height: 1.5px; background: var(--horizon); }
 
 /* The copy sits on the ground, in the light, above the sun's handle. A sun that is under the rule can be taken
    hold of in the gaps, but a press on a word or a link always goes to the word or the link. */
@@ -1088,22 +578,10 @@ html:not(.js) .o-ring {
   max-width: 100%;
   pointer-events: none;
 }
-
-.sky-copy > * {
-  pointer-events: auto;
-}
-
-.sky-lead {
-  max-width: 33em;
-  font-size: var(--t-lead);
-  line-height: 1.5;
-  /* Centred lines of even length, with no short last line. */
-  text-wrap: balance;
-}
-
-.sky-copy .actions {
-  margin-top: clamp(14px, 2.6vh, 26px);
-}
+.sky-copy > * { pointer-events: auto; }
+.sky-lead { max-width: 34em; font-size: var(--t-lead); line-height: 1.55; text-wrap: balance; }
+.sky-copy .actions { margin-top: clamp(14px, 2.6vh, 26px); }
+.sky-copy .quiet { color: var(--ink-ground); }
 
 /* Room for two lines of small print on narrow screens, so a late answer from GitHub moves nothing. */
 .hero-note {
@@ -1129,31 +607,39 @@ html:not(.js) .o-ring {
 
 /* Measured in the text's own size, so larger text moves the caption under the copy sooner. */
 @container ground (max-width: 69rem) {
-  .sky-note {
-    position: relative;
-    left: auto;
-    bottom: auto;
-    max-width: 22em;
-    margin-top: 10px;
-    text-align: center;
-  }
+  .sky-note { position: relative; left: auto; bottom: auto; max-width: 22em; margin-top: 10px; text-align: center; }
+}
+
+/* The actions on a sky's ground stack once the ground is narrow for its text size, at any zoom. */
+@container ground (max-width: 30rem) {
+  .sky-copy .actions { flex-direction: column; gap: 6px; width: 100%; }
+  .sky-copy .pill--lg { width: 100%; min-width: 0; }
+}
+
+/* Open models, turning over in the first screen's sentence. */
+.ticker {
+  display: inline-block; vertical-align: middle; height: 1.9em; line-height: 1.9em; position: relative; top: -0.08em; overflow: hidden;
+  margin: 0 2px; padding: 0 14px; border-radius: 999px;
+  background: var(--glass-hi); box-shadow: 0 0 0 1px var(--glass-edge) inset, 0 0 0 1px var(--line), 0 4px 14px -6px rgba(17,18,20,.2);
+}
+.ticker-track { display: block; animation: tick 14s var(--snap) infinite; }
+.ticker-track span { display: block; height: 1.9em; line-height: 1.9em; font-weight: 600; color: var(--ink); white-space: nowrap; text-align: center; }
+@keyframes tick {
+  0%, 13% { transform: translateY(0); }
+  16.6%, 29.6% { transform: translateY(-1.9em); }
+  33.3%, 46.3% { transform: translateY(-3.8em); }
+  50%, 63% { transform: translateY(-5.7em); }
+  66.6%, 79.6% { transform: translateY(-7.6em); }
+  83.3%, 96.3% { transform: translateY(-9.5em); }
+  100% { transform: translateY(-11.4em); }
 }
 
 /* The download band's sky. The word-mark is real text. Its o is where the sun lands, so the letter itself is
    left out and a ring stands in for it: an inline box the width of the o, with the ring centred on the glyph and
    its centre 0.23 em above the baseline, as in the mark. */
-.sky--home {
-  --ctl-r: calc(var(--t-hero) * 0.24);
-}
-
-.mark-o {
-  position: relative;
-  display: inline-block;
-  color: transparent;
-}
-
-.mark-o::before,
-.mark-o::after {
+.sky--home { --ctl-r: calc(var(--t-hero) * 0.24); }
+.mark-o { position: relative; display: inline-block; color: transparent; }
+.mark-o::before, .mark-o::after {
   content: "";
   position: absolute;
   /* Half the letter-spacing back, since the box ends where the spacing does. */
@@ -1165,2979 +651,768 @@ html:not(.js) .o-ring {
   margin-left: -0.24em;
   border-radius: 50%;
 }
-
-.mark-o::before {
-  border: 0.05em solid var(--head-b, var(--ink));
-  opacity: 0.42;
-}
+.mark-o::before { border: 0.05em solid var(--head-b, var(--ink)); opacity: 0.42; }
 
 /* The still's sun, in the o. Once the canvas can draw (sky-on), the canvas draws the sun and this is not used. */
-.mark-o::after {
-  background: var(--still-sun);
-  opacity: var(--still-home);
-}
-
-.sky-on .mark-o::after {
-  display: none;
-}
+.mark-o::after { background: var(--still-sun); opacity: var(--still-home); }
+.sky-on .mark-o::after { display: none; }
 
 /* The sun is in the o: the ring has done its work. */
-.sky.is-home .mark-o::before {
-  opacity: 0;
-}
+.sky.is-home .mark-o::before { opacity: 0; }
 
 /* The page under the first horizon. The app window rises over it once the sun has climbed. */
-.ground {
-  position: relative;
-  z-index: 1;
-  padding: clamp(8px, 2vh, 24px) 0 var(--sec-gap);
-  background: var(--bg);
-}
-
-.stage-note {
-  max-width: 44rem;
-  margin: 24px auto 0;
-  color: var(--ink-2);
-  font-size: 0.875rem;
-  line-height: 1.5;
-  text-align: center;
-}
-
-/* Stage: the real app on a quiet ground */
-.stage {
-  position: relative;
-  overflow: hidden;
-  padding: var(--stage-pad) var(--stage-pad) 0;
-  border-radius: var(--r-stage);
-  background: var(--overhead), var(--surface);
-}
-
-/* Where a window runs off the stage, the stage's own ground rises over its foot, so the window fades into the
-   floor instead of stopping on a hard line. The layer repeats the stage's background exactly, sky and glow
-   included, and a mask shows only its lowest strip. Its ring and shadow fade with it. */
-.stage::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: inherit;
-  -webkit-mask-image: linear-gradient(180deg, transparent calc(100% - var(--fade)), #000);
-  mask-image: linear-gradient(180deg, transparent calc(100% - var(--fade)), #000);
-  pointer-events: none;
-}
-
-/* These stages hold cards that stand clear of the floor, so there is nothing to fade. */
-.stage--cards::after,
-.stage--strip::after {
-  content: none;
-}
-
-/* The first stage is a clear sky with a little sun low on the horizon. A narrow band of sky above the window. */
-.stage--sky {
-  margin-top: clamp(24px, 2vw, 28px);
-  padding-top: clamp(24px, 2.2vw, 32px);
-  background: var(--glow), linear-gradient(180deg, var(--stage-sky-a) 0%, var(--stage-sky-b) 46%, var(--stage-sky-c) 100%);
-}
-
-
-.window,
-.panel {
-  position: relative;
-  overflow: hidden;
-  background: var(--bg);
-  box-shadow: var(--lift);
-}
-
-/* The outline sits over the picture's edge, with a lit top edge in Twilight. */
-.window::after,
-.panel:not(.panel--card)::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  box-shadow: inset 0 0 0 1px var(--ring), inset 0 1px 0 var(--edge);
-  pointer-events: none;
-}
-
-/* A window stands on the stage floor and runs off it. */
-.window {
-  margin-bottom: -1px;
-  border-radius: var(--r-window) var(--r-window) 0 0;
-}
-
-.still {
-  width: 100%;
-}
-
-.still--hero { aspect-ratio: 2880 / 1640; }
-.still--page,
-.still--project { aspect-ratio: 2880 / 1540; }
-.still--approve-edit { aspect-ratio: 1084 / 830; }
-.still--memory-chat { aspect-ratio: 780 / 968; }
-.still--composer { aspect-ratio: 1472 / 276; }
-.still--hero-narrow { aspect-ratio: 780 / 1150; }
-.still--page-narrow { aspect-ratio: 780 / 1280; }
-.still--project-narrow { aspect-ratio: 780 / 1340; }
-.still--approve-narrow { aspect-ratio: 780 / 1180; }
-
-/* Each wide still has a narrow twin with its own words. The one not in use points at a blank pixel, so it costs
-   no download. */
-.at-narrow {
-  display: none;
-}
-
-/* Below 1,000 px a full window would shrink its text too far. The window then leaves out the app's sidebar,
-   which ends 18.67% of the way across each still, and shows everything to the right of it. The cut falls on
-   the sidebar's own edge, so no word is cut in half. */
-@media (min-width: 721px) and (max-width: 999px) {
-  .window .still--hero,
-  .window .still--page,
-  .window .still--project {
-    width: calc(100% / 0.8133);
-    max-width: none;
-    margin-left: calc(100% / 0.8133 * -0.1867);
-  }
-}
-
-.panel {
-  border-radius: var(--r-window);
-}
-
-/* An approval card is cut out along its own corners, so it needs no ground of its own. */
-.panel--card {
-  border-radius: var(--r-control);
-  background: none;
-  box-shadow: 0 0 0 1px var(--ring), var(--lift);
-}
-
-/* A chat in a narrow window, at its real size of 390 px. It stands on the stage floor, as the windows do. */
-.stage--chat {
-  display: grid;
-  justify-items: center;
-}
-
-.stage--chat .panel {
-  width: 100%;
-  max-width: 390px;
-  margin-bottom: -1px;
-  border-radius: var(--r-window) var(--r-window) 0 0;
-}
-
-/* The message box, as a strip under its heading. */
-.stage--strip {
-  margin-top: 32px;
-  padding: 32px;
-}
-
-/* The message box keeps its real size: 736 px, the 2x picture at 1x. */
-.stage--strip .panel {
-  max-width: 736px;
-  margin-inline: auto;
-}
-
-/* The file-change card. At 1440 and wider it is 542 px, its real size. */
-.stage--cards {
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  gap: 24px;
-  padding-bottom: var(--stage-pad);
-}
-
-.stage--cards .panel {
-  width: 100%;
-  max-width: 542px;
-}
-
-/* Sections. A chapter of facts opens with a rule across the page. */
-.section {
-  padding-bottom: var(--sec-gap);
-}
-
-.section > .wrap {
-  padding-top: var(--head-gap);
-  border-top: 1px solid var(--line);
-}
-
-/* A feature opens with its heading and words, then its stage. */
-.feature {
-  padding-top: clamp(24px, 2.3vw, 32px);
-  padding-bottom: var(--sec-gap);
-}
-
-.split + .stage {
-  margin-top: clamp(32px, 3.4vw, 48px);
-}
-
-/* The page's one axis: the right column starts at the middle of the container. */
-.split,
-.side,
-.grid-list {
-  display: grid;
-  grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
-  column-gap: var(--col-gap);
-  align-items: start;
-}
-
-.split {
-  row-gap: 24px;
-}
-
-/* The two product features set their heading in a narrower column and give the words more room, so the page
-   does not run on one 50/50 stamp from top to bottom. */
-@media (min-width: 901px) {
-  .feature .split {
-    grid-template-columns: minmax(0, 5fr) minmax(0, 8fr);
-  }
-}
-
-.split-head h2,
-.side-copy h2 {
-  max-width: 13em;
-}
-
-.split-head h3 {
-  max-width: 16em;
-}
-
-.split-body > p {
-  max-width: var(--measure);
-  color: var(--ink-2);
-}
-
-.split-body > p:first-child {
-  color: var(--ink);
-}
-
-.split-body > p + p {
-  margin-top: 16px;
-}
-
-.lead,
-.split-body > .lead {
-  color: var(--ink);
-  font-size: var(--t-lead);
-  line-height: 1.5;
-}
-
-.aside {
-  color: var(--ink-2);
-  font-size: var(--t-small);
-}
-
-/* Two paragraphs of equal weight, one each side of the axis. */
-.pair {
-  display: grid;
-  grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
-  column-gap: var(--col-gap);
-  row-gap: 16px;
-  margin-top: 32px;
-}
-
-.pair p {
-  max-width: var(--measure);
-  color: var(--ink-2);
-}
-
-.split--notes {
-  margin-top: clamp(32px, 3.4vw, 48px);
-}
-
-/* The one sentence a section leaves you with, under a short brass rule. */
-.takeaway {
-  max-width: 19em;
-  color: var(--ink);
-  font-family: var(--display);
-  font-size: var(--t-lead);
-  font-weight: 500;
-  line-height: 1.4;
-  letter-spacing: -0.01em;
-}
-
-.takeaway::before {
-  content: "";
-  display: block;
-  width: 32px;
-  height: 2px;
-  margin-bottom: 16px;
-  background: var(--brass);
-}
-
-/* A chapter: the heading runs wide, the lead sits under it at a reading measure, the picture follows, and the
-   small print hangs under the picture as captions. One reading direction, top to bottom. */
-.chapter-head h2 {
-  max-width: 14em;
-}
-
-.chapter-head .lead {
-  max-width: 34em;
-  margin-top: clamp(20px, 2vw, 28px);
-  color: var(--ink-2);
-  font-size: clamp(1.1875rem, 1.05rem + 0.5vw, 1.4375rem);
-  line-height: 1.45;
-}
-
-.chapter-head .lead strong {
-  color: var(--ink);
-  font-weight: 500;
-}
-
-.chapter-head + .stage {
-  margin-top: clamp(40px, 4.5vw, 64px);
-}
-
-/* Captions under a picture: short notes side by side, each opened by a hairline. Never cards. */
-.notes {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(20px, 2.5vw, 32px) var(--col-gap);
-  margin-top: clamp(28px, 3vw, 40px);
-}
-
-@media (max-width: 720px) {
-  .notes {
-    grid-template-columns: 1fr;
-    row-gap: 0;
-  }
-}
-
-.notes li {
-  padding: 16px 0 8px;
-  border-top: 1px solid var(--line-strong);
-  color: var(--ink-2);
-  font-size: var(--t-small);
-  line-height: 1.55;
-}
-
-.notes b {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--ink);
-  font-weight: 600;
-}
-
-/* Hairline lists. The rules run the width of the column. The text keeps to a reading measure. */
-.facts {
-  margin-top: 24px;
-  border-bottom: 1px solid var(--line);
-  color: var(--ink-2);
-  font-size: var(--t-small);
-  line-height: 1.55;
-}
-
-.facts li {
-  padding: 12px max(0px, 100% - 33em) 12px 0;
-  border-top: 1px solid var(--line);
-}
-
-.split--notes .facts {
-  margin-top: 0;
-  border-bottom: 0;
-}
-
-.split--notes .facts li:first-child {
-  padding-top: 0;
-  border-top: 0;
-}
-
-/* One chat, three states: a line the chat climbs along, left to right. */
-.ladder {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  column-gap: var(--col-gap);
-  margin-top: clamp(48px, 5vw, 72px);
-  border-top: 1px solid var(--line-strong);
-  border-bottom: 1px solid var(--line);
-}
-
-.rung {
-  position: relative;
-  padding: 36px 0 40px;
-}
-
-/* Three equal markers on the line. The state names lead; nothing else is large. */
-.rung-dot {
-  position: absolute;
-  top: -6.5px;
-  left: 0;
-  color: var(--ink-2);
-}
-
-.rung h3 {
-  font-weight: 500;
-  line-height: 1.15;
-  letter-spacing: -0.02em;
-}
-
-.rung-text {
-  max-width: 24em;
-  margin-top: 12px;
-  color: var(--ink-2);
-  font-size: var(--t-small);
-  line-height: 1.55;
-}
-
-/* The step limit, as a quiet line of small print. */
-.limit {
-  margin-top: 12px;
-  color: var(--ink-2);
-  font-family: var(--mono);
-  font-size: 0.875rem;
-  font-variant-numeric: tabular-nums;
-}
-
-.ladder-note {
-  max-width: 44em;
-  margin-top: 16px;
-  color: var(--ink-2);
-  font-size: var(--t-small);
-}
-
-/* Approvals and memory: the words beside the picture, centred on it. */
-.side {
-  align-items: center;
-}
-
-.side-copy .lead {
-  max-width: var(--measure);
-  margin-top: 24px;
-}
-
-.side-copy .lead + p {
-  max-width: var(--measure);
-  margin-top: 12px;
-  color: var(--ink-2);
-}
-
-.side-copy .facts {
-  margin-top: 32px;
-}
-
-/* Also in the app: short entries in three columns, as the three states are. */
-.grid-list {
-  margin-top: clamp(40px, 4.45vw, 64px);
-}
-
-.grid-list--three {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.more .grid-list {
-  margin-top: 0;
-}
-
-.more .grid-list > div {
-  padding: 4px 0 32px;
-  border-top: 0;
-}
-
-.grid-list > div {
-  padding: 28px 0 40px;
-  border-top: 1px solid var(--line);
-}
-
-.grid-list dt {
-  font-family: var(--display);
-  font-size: var(--t-lead);
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: -0.012em;
-}
-
-.grid-list dd {
-  max-width: 30em;
-  margin-top: 8px;
-  color: var(--ink-2);
-  font-size: var(--t-small);
-  line-height: 1.6;
-}
-
-/* The memory picker: a horizon with one stop per row of the table. The sun waits at dawn on the left end until a
-   stop is chosen, then rises and rests over it, as the mark's sun rests over its rule. Without scripts it is not shown. */
-.pick {
-  display: none;
-  min-width: 0;
-  margin: clamp(48px, 5vw, 72px) 0 0;
-  padding: 0;
-  border: 0;
-}
-
-.js .pick {
-  display: block;
-}
-
-.pick-track {
-  --r: clamp(9px, 0.35rem + 0.5vw, 12px);
-  --sky: calc(var(--r) * 4.5);
-  /* Room on the left for the waiting sun, and on the right for the last stop's name. */
-  --in-l: calc(var(--r) * 1.6);
-  --in-r: 1.75rem;
-  position: relative;
-  display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  align-items: center;
-  gap: 8px;
-  min-height: calc(var(--sky) + max(48px, 3.25rem));
-  container-type: inline-size;
-}
-
-/* The sky above the rule clips the waiting sun, so only its crown shows, and carries the horizon rule. */
-.pick-sky {
-  position: absolute;
-  inset: 0 0 auto;
-  height: calc(var(--sky) + 1px);
-  border-bottom: 2px solid var(--ink);
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.pick-sun {
-  position: absolute;
-  top: calc(var(--sky) - 1px - var(--r));
-  left: calc(var(--in-l) - var(--r));
-  width: calc(var(--r) * 2);
-  height: calc(var(--r) * 2);
-  border-radius: 50%;
-  background: var(--brass);
-  /* A faint halo, as the sun in the sky above has. */
-  box-shadow: 0 0 0 calc(var(--r) * 0.55) color-mix(in srgb, var(--brass) 14%, transparent);
-  translate: calc((100cqw - var(--in-l) - var(--in-r)) * var(--sun-at, 0)) var(--sun-y, 0);
-}
-
-/* Once a stop is chosen the sun clears the rule by one radius. */
-.pick.is-set .pick-sun {
-  --sun-y: calc(var(--r) * -2);
-}
-
-/* Each stop is its whole column of the track: the mark on the rule and the name under it, 44 px wide or more. */
-.pick-stop {
-  position: absolute;
-  top: calc(var(--sky) - 16px);
-  left: calc(var(--in-l) + (100% - var(--in-l) - var(--in-r)) * var(--at));
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  min-width: 48px;
-  padding: 0 4px;
-  translate: -50% 0;
-  color: var(--ink-2);
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-
-/* The mark on the rule: an open ring that fills in when chosen. */
-.pick-stop::before {
-  content: "";
-  width: 11px;
-  height: 11px;
-  margin: 10.5px 0 9px;
-  border: 2px solid var(--ink);
-  border-radius: 50%;
-  background: var(--bg);
-}
-
-.pick-stop:has(input:checked)::before {
-  background: var(--ink);
-}
-
-.pick-stop input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.pick-name {
-  padding: 1px 6px 3px;
-  border-radius: var(--r-chip);
-  font-size: var(--t-small);
-  font-weight: 500;
-  line-height: 1.35;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.pick-stop:has(input:checked) {
-  color: var(--ink);
-}
-
-.pick-stop:has(input:checked) .pick-name {
-  font-weight: 600;
-}
-
-.pick-stop input:focus-visible + .pick-name {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-@media (hover: hover) {
-  .pick-stop:hover {
-    color: var(--ink);
-  }
-}
-
-/* Models: one row per amount of memory. */
-.tiers {
-  width: 100%;
-  margin-top: clamp(48px, 5vw, 72px);
-  border-collapse: collapse;
-  table-layout: fixed;
-  text-align: left;
-  font-variant-numeric: tabular-nums;
-}
-
-.tiers th,
-.tiers td {
-  padding: 28px 24px 28px 0;
-  border-top: 1px solid var(--line);
-  vertical-align: top;
-  font-weight: 400;
-}
-
-.tiers tr > :last-child {
-  padding-right: 0;
-}
-
-.tiers thead th {
-  padding-block: 0 16px;
-  border-top: 0;
-  vertical-align: top;
-}
-
-.tiers tbody tr:first-child > * {
-  border-top-color: var(--line-strong);
-}
-
-.tiers tbody tr:last-child > * {
-  border-bottom: 1px solid var(--line);
-}
-
-.tiers-mem {
-  width: 16%;
-}
-
-.tiers-total {
-  width: 24%;
-}
-
-.role {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--t-small);
-  font-weight: 600;
-}
-
-.key {
-  flex: none;
-}
-
-.key--fast { color: var(--bar-fast); }
-.key--balanced { color: var(--bar-balanced); }
-.key--smart { color: var(--bar-smart); }
-
-.role-for,
-.tiers-mem,
-.tiers-total {
-  color: var(--ink-2);
-  font-size: var(--t-label);
-  font-weight: 500;
-}
-
-.role-for {
-  display: block;
-  margin-top: 2px;
-  font-weight: 400;
-}
-
-.mem {
-  display: inline-block;
-  font-family: var(--display);
-  font-size: clamp(1.625rem, 1.4rem + 0.8vw, 2.125rem);
-  font-weight: 500;
-  line-height: 1.05;
-  letter-spacing: -0.03em;
-}
-
-.mem-up {
-  display: inline-block;
-  margin-left: 8px;
-  color: var(--ink-2);
-  font-size: var(--t-label);
-}
-
-.model {
-  display: block;
-  line-height: 1.4;
-}
-
-.size {
-  display: block;
-  margin-top: 2px;
-  color: var(--ink-2);
-  font-size: var(--t-label);
-}
-
-.total-num {
-  display: block;
-  font-weight: 500;
-  line-height: 1.4;
-}
-
-.table-note {
-  margin-top: 12px;
-  color: var(--ink-2);
-  font-size: 0.875rem;
-}
-
-/* Each bar runs in a full-width track, drawn to scale against the largest set, 32.45 GiB, and split by model. */
-.bar {
-  display: block;
-  height: 8px;
-  margin-top: 10px;
-  overflow: hidden;
-  background: var(--track);
-}
-
-.bar-fill {
-  display: flex;
-  gap: 2px;
-  width: var(--share);
-  height: 100%;
-}
-
-.bar i {
-  flex: var(--part) 1 0%;
-  min-width: 2px;
-}
-
-.bar i:nth-child(1) { background: var(--bar-fast); }
-.bar i:nth-child(2) { background: var(--bar-balanced); }
-.bar i:nth-child(3) { background: var(--bar-smart); }
-
-/* With a stop chosen, its row is lit and the others step back to the quiet ink, which keeps 4.5:1 or more. Their
-   bars lose their colour but keep their length. The tint reaches past the text edge, so nothing moves. */
-.js .pick ~ .tiers {
-  margin-top: 24px;
-}
-
-.tiers.has-pick tbody tr:not(.is-lit) :is(.mem, .model, .total-num) {
-  color: var(--ink-2);
-}
-
-.tiers.has-pick tbody tr:not(.is-lit) .bar-fill {
-  opacity: 0.4;
-  filter: grayscale(1);
-}
-
-.tiers tbody tr.is-lit {
-  background: var(--spot);
-}
-
-.tiers tbody tr.is-lit > :first-child {
-  box-shadow: -16px 0 0 var(--spot);
-}
-
-.tiers tbody tr.is-lit > :last-child {
-  box-shadow: 16px 0 0 var(--spot);
-}
-
-/* Reference tables: the first column ends on the page axis, so the second starts where the right column does. */
-.table {
-  width: 100%;
-  margin-top: clamp(32px, 3.4vw, 48px);
-  border-collapse: collapse;
-  table-layout: fixed;
-  font-variant-numeric: tabular-nums;
+/* The first screen: first light over the hills, the words, and the app rising over the horizon. */
+.hero { position: relative; min-height: 100vh; min-height: 100svh; padding: 132px var(--gutter-x) 0; isolation: isolate; overflow: clip; }
+.hero-sky { position: absolute; inset: 0 0 auto; width: 100%; height: 100vh; height: 100svh; z-index: -2; display: block; background: var(--hero-still); }
+.hero-veil {
+  position: absolute; left: 0; right: 0; top: 68vh; top: 68svh; height: 32.5vh; height: 32.5svh; z-index: -1;
+  background: linear-gradient(180deg, transparent 0%, color-mix(in srgb, var(--bg) 55%, transparent) 55%, var(--bg) 100%);
+}
+.hero-inner { max-width: 1100px; margin: 0 auto; text-align: center; }
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 8px; margin-bottom: 26px;
+  padding: 6px 14px 6px 10px; border-radius: 999px;
+  font-size: 13px; font-weight: 550; color: var(--ink-2);
+  background: var(--chip); box-shadow: 0 0 0 1px var(--glass-soft) inset;
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+}
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--brass); box-shadow: 0 0 0 4px rgba(198,129,30,.18); animation: breathe 2.6s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 7px rgba(198,129,30,0); } }
+.hero-title { font: 600 var(--t-display)/0.92 var(--brand); letter-spacing: -0.045em; text-wrap: balance; }
+.hero-title .line { display: block; }
+.hero-lead { margin: 28px auto 0; max-width: 40em; font-size: clamp(17px, 1.05rem + .35vw, 21px); line-height: 1.55; color: var(--lead); font-weight: 450; }
+.br-wide { display: none; }
+@media (min-width: 720px) { .br-wide { display: inline; } }
+.hero-actions { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin-top: 36px; }
+.hero .hero-note { max-width: 46rem; margin: 12px auto 0; color: var(--ink-2); font-size: 13px; }
+.hero-stage { position: relative; max-width: 1240px; margin: 72px auto 0; padding-bottom: 24px; }
+@media (max-width: 560px) {
+  .hero-actions .pill--lg { width: 100%; min-width: 0; }
+}
+.stage-note { margin-top: 16px; text-align: center; font-size: 13px; color: var(--ink-2); }
+
+/* The app model */
+.mac {
+  --r: 16px;
+  position: relative; border-radius: var(--r); overflow: hidden;
+  background: var(--app-bg); color: var(--ink);
+  box-shadow: var(--mac-shadow);
+  font-size: 14px;
   text-align: left;
 }
-
-.table th,
-.table td {
-  padding: 16px 24px 16px 0;
-  border-top: 1px solid var(--line);
-  vertical-align: top;
-  font-weight: 400;
-}
-
-.table tr > :last-child {
-  padding-right: 0;
-}
-
-.table thead th {
-  padding-block: 0 12px;
-  border-top: 0;
-  color: var(--ink-2);
-  font-size: var(--t-label);
-  font-weight: 500;
-}
-
-.table tbody th {
-  font-weight: 500;
-}
-
-.table tbody tr:last-child > * {
-  border-bottom: 1px solid var(--line);
-}
-
-.table tbody tr:first-child > * {
-  border-top-color: var(--line-strong);
-}
-
-.table th:first-child {
-  width: 50%;
-}
-
-/* What runs where: the computer, the engine, then the widest column for acceleration. */
-.table--engines th:first-child {
-  width: 28%;
-}
-
-.table--engines thead th:nth-child(2) {
-  width: 32%;
-}
-
-.table td {
-  color: var(--ink-2);
-  text-wrap: pretty;
-}
-
-.table .num {
-  text-align: right;
-  white-space: nowrap;
-}
-
-/* Outside requests: sized to their words, so no column ends in a wide empty gap. */
-.table--leaves th:first-child {
-  width: 28%;
-}
-
-.table--leaves thead th:nth-child(2) {
-  width: 32%;
-}
-
-.host {
-  color: var(--ink);
-  font-family: var(--mono);
-  font-size: 0.875em;
-  overflow-wrap: anywhere;
-}
-
-/* All 34 models, and what runs where: closed by default, full width once open. */
-.more {
-  border-bottom: 1px solid var(--line);
-}
-
-.more-group {
-  margin-top: clamp(32px, 3.4vw, 48px);
-}
-
-.more + .more summary {
-  border-top: 0;
-}
-
-.more-intro {
-  max-width: 33em;
-  color: var(--ink-2);
-  font-size: var(--t-small);
-}
-
-.more .table--engines {
-  margin-top: 16px;
-}
-
-/* The disclosure's own rule closes a table inside it. */
-.more .table tbody tr:last-child > * {
-  border-bottom: 0;
-}
-
-/* The chevron sits beside its words, not at the far end of the rule. */
-.more summary {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 12px;
-  min-height: 48px;
-  padding: 12px 0;
-  border-top: 1px solid var(--line);
-  color: var(--ink);
-  font-weight: 500;
-  cursor: pointer;
-  list-style: none;
-}
-
-.more summary::-webkit-details-marker {
-  display: none;
-}
-
-.more summary::after {
-  content: "";
-  flex: none;
-  width: 9px;
-  height: 9px;
-  margin-right: 4px;
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: translateY(-2px) rotate(45deg);
-}
-
-.more[open] summary::after {
-  transform: translateY(2px) rotate(-135deg);
-}
-
-.table-scroll {
-  overflow-x: auto;
-}
-
-.table--catalog {
-  min-width: 40rem;
-  max-width: 60rem;
-  margin-top: 4px;
-  font-size: 0.875rem;
-  line-height: 1.45;
-}
-
-.table--catalog th,
-.table--catalog td {
-  padding: 8px 16px 8px 0;
-}
-
-.table--catalog thead th {
-  padding-block: 8px;
-}
-
-.table--catalog th:first-child {
-  width: 36%;
-}
-
-/* On phones each model's role sits under its name, in place of the Role column. */
-.cat-role {
-  display: none;
-  color: var(--ink-2);
-  font-weight: 400;
-}
-
-.table--catalog .num {
-  width: 5.5rem;
-}
-
-.table--catalog th:last-child,
-.table--catalog td:last-child {
-  width: 4.5rem;
-  padding-left: 16px;
-}
-
-.more .aside {
-  max-width: 34em;
-  padding: 16px 0;
-  font-size: 0.875rem;
-}
-
-/* Downloads: what each file needs, how it is signed, and the file itself. */
-.downloads {
-  width: 100%;
-  margin-top: clamp(40px, 4.45vw, 64px);
-  border-collapse: collapse;
-  table-layout: fixed;
-  text-align: left;
-}
-
-.downloads th,
-.downloads td {
-  padding: 14px 24px 14px 0;
-  border-top: 1px solid var(--line);
-  vertical-align: middle;
-  font-weight: 400;
-}
-
-.downloads tr > :last-child {
-  padding-right: 0;
-}
-
-.downloads thead th {
-  padding-block: 0 12px;
-  border-top: 0;
-  color: var(--ink-2);
-  font-size: var(--t-label);
-  font-weight: 500;
-}
-
-.downloads thead th:nth-child(1) { width: 20%; }
-.downloads thead th:nth-child(3) { width: min(15rem, 24%); }
-.downloads thead th:nth-child(4) { width: min(17.5rem, 28%); }
-
-
-.downloads tbody tr:first-child > * {
-  border-top-color: var(--line-strong);
-}
-
-.downloads tbody tr:last-child > * {
-  border-bottom: 1px solid var(--line);
-}
-
-.downloads tbody th {
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.arch {
-  display: block;
-  color: var(--ink-2);
-  font-size: var(--t-small);
-  font-weight: 400;
-}
-
-.req {
-  color: var(--ink-2);
-  font-size: var(--t-small);
-  line-height: 1.5;
-}
-
-.sign {
-  font-size: var(--t-small);
-  line-height: 1.5;
-}
-
-.sign-dot {
-  display: inline-block;
-  margin-right: 10px;
-  color: var(--ink-2);
-  vertical-align: 0;
-}
-
-.sign-dot--yes {
-  color: var(--sage);
-}
-
-.downloads .file {
-  text-align: right;
-}
-
-/* A file button: sized to its words and set right, with an edge, so it reads as a button and not a field. */
-.dl {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-width: min(100%, 12rem);
-  max-width: 100%;
-  min-height: 44px;
-  padding: 10px 16px 10px 14px;
-  border-radius: var(--r-control);
-  background: var(--bg);
-  box-shadow: 0 0 0 1px var(--line-strong), 0 1px 2px rgba(17, 18, 20, 0.05);
-  color: var(--ink);
-  font-size: var(--t-small);
-  font-weight: 500;
-  text-align: center;
-  text-decoration: none;
-  white-space: normal;
-}
-
-.dl .icon {
-  color: var(--ink-2);
-}
-
-/* Verification, in a disclosure as before, laid out as three steps once open. */
-.verify {
-  margin-top: 16px;
-}
-
-.verify-body {
-  padding: 8px 0 40px;
-}
-
-.verify-intro p {
-  max-width: 33em;
-  color: var(--ink-2);
-}
-
-.verify-intro p + p {
-  margin-top: 12px;
-}
-
-.verify-steps {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  column-gap: var(--col-gap);
-  margin-top: 32px;
-}
-
-/* Each step keeps its command at the foot, so the three commands line up across the row. */
-.step {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding-top: 20px;
-  border-top: 1px solid var(--line);
-}
-
-.step p {
-  max-width: 33em;
-  color: var(--ink-2);
-  font-size: var(--t-small);
-  line-height: 1.55;
-}
-
-/* The command and its Copy button, which appears once app.js knows the clipboard is there. Wraps cleanly on
-   narrow screens and at 200% text scaling so long commands never collide with Copy. */
-.cmd {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  margin-top: 16px;
-  padding: 6px;
-  border-radius: var(--r-control);
-  background: var(--surface);
-}
-
-.cmd pre {
-  flex: 1 1 11rem;
-  min-width: 0;
-  padding: 10px;
-  background: none;
-}
-
-.cmd pre .nowrap {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.cmd .copy {
-  margin-left: auto;
-}
-
-.copy {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 10px 14px 10px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-control);
-  background: var(--bg);
-  color: var(--ink-2);
-  font: 500 0.875rem / 1 var(--sans);
-  cursor: pointer;
-}
-
-.copy .icon {
-  stroke-width: 1.6;
-}
-
-.copy .icon-done,
-.copy.is-done .icon-copy {
-  display: none;
-}
-
-.copy.is-done .icon-done {
-  display: block;
-  color: var(--sage);
-}
-
-/* The download band: its sky (above), then every file on a quiet ground. Links to #releases land on the files,
-   with the foot of the sky, the word-mark and the button still in view above them. */
-.band > .wrap {
-  padding-top: clamp(8px, 2vh, 24px);
-}
-
-.band-inner {
-  overflow: hidden;
-  border-radius: var(--r-stage);
-  background: var(--surface);
-  container: band / inline-size;
-  scroll-margin-top: calc(var(--ground) + var(--t-hero) * 0.9);
-}
-
-.noscript-note {
-  max-width: 33em;
-  margin-top: 12px;
-  font-size: var(--t-small);
-  line-height: 1.5;
-}
-
-/* Every file, on the same ground as the button above it. */
-.band-table {
-  padding: clamp(24px, 2.8vw, 40px) var(--stage-pad);
-  text-align: left;
-}
-
-.band-table .downloads {
-  margin-top: 0;
-}
-
-.band-inner .dl,
-.band-inner .cmd,
-.band-inner code {
-  background: var(--bg);
-}
-
-.band-inner .dl.dl--match {
-  background: var(--btn-bg);
-  box-shadow: var(--btn-edge);
-  color: var(--btn-ink);
-}
-
-.band-inner .dl.dl--match .icon {
-  color: currentColor;
-}
-
-.faq-group {
-  margin-top: 32px;
-}
-
-.faq-heading {
-  margin-bottom: 12px;
-  color: var(--ink-2);
-  font-size: var(--t-small);
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-
-.faq-answer {
-  max-width: 44em;
-  padding: 0 0 18px;
-  color: var(--ink-2);
-  font-size: var(--t-small);
-  line-height: 1.6;
-}
-
-.band-inner .copy {
-  background: var(--surface);
-}
-
-.band-inner pre code {
-  background: none;
-}
-
-.phones {
-  max-width: 34em;
-  margin-top: 16px;
-}
-
-/* The Homebrew command for Macs, under the table. */
-.brew {
-  max-width: 34em;
-  margin-top: 20px;
-}
-
-.brew .cmd {
-  margin-top: 8px;
-}
-
-/* Footer: nightfall, the end of the day. The page ends dark in both themes. In Daylight the sun has set: the sky
-   falls from the paper through dusk to deep night, with an afterglow where the sun went down and the stars out.
-   In Twilight the night is ending: fewer stars, and a thin line of first light. The closing line stands on the
-   horizon, as every chapter heading does, and the copy, the count and the links sit on the dark ground under it.
-   There is no sun here. The page has one. Colours follow --night from chapters.css, as the chapter bands do. */
-.footer {
-  --n: var(--night, 0);
-  --at: calc(var(--n) * 100%);
-  /* The same tokens the page uses, set for the dark, so the button, links and focus rings need no rules of
-     their own. The button is moonlight: Clear Sky Blue is under 3:1 against the night ground. */
-  --ink: #F2F2F4;
-  --ink-2: #A9AEBA;
-  --line: rgba(255, 255, 255, 0.1);
-  --line-strong: rgba(255, 255, 255, 0.2);
-  --link: #8DB8F5;
-  --focus: #8DB8F5;
-  --select: rgba(94, 156, 240, 0.34);
-  --btn-bg: #E9EBF3;
-  --btn-bg-hover: #FFFFFF;
-  --btn-ink: #0B1030;
-  --btn-edge: none;
-  --t-night: clamp(2.75rem, 1.2rem + 7vw, 9rem);
-  --t-ledger: clamp(3.5rem, 2rem + 5vw, 7.5rem);
-  /* Where the light is on the horizon: the west after sunset, the east before dawn. */
-  --az: 84%;
-  --glow-w: 46%;
-  /* Where the closing line ends, measured from the left edge. The light is held back as far as this, so the
-     letters keep their contrast on a narrow screen, where they reach under it. Twilight says "Good morning."
-     (~6.4em) instead of "Good night." (~5.0em), so the mask widens with --n. */
-  --title-end: calc(max(var(--gutter-x), (100% - 1312px) / 2) + var(--t-night) * (5.3 + 1.4 * var(--n)));
-  --rim: color-mix(in srgb, #F7C894 var(--at), #E58F7C);
-  --land: color-mix(in srgb, #0A0A0F var(--at), #06070C);
-  --land-lit: color-mix(in srgb, #121118 var(--at), #0C0E1A);
-  color-scheme: dark;
-  /* A plain colour first, so light text never lies on the paper where color-mix() is unknown. */
-  background: #07080D;
-  color: var(--ink-2);
-  font-size: var(--t-small);
-}
-
-/* The sky. Its top third only fades in from the paper and holds no text. */
-.night {
-  position: relative;
-  isolation: isolate;
-  padding-top: clamp(300px, 58vh, 620px);
-  background: linear-gradient(
-    180deg,
-    var(--bg) 0%,
-    color-mix(in srgb, #131420 var(--at), #F6F0F1) 7%,
-    color-mix(in srgb, #111327 var(--at), #DFD8E6) 14%,
-    color-mix(in srgb, #0E1129 var(--at), #AEB4D8) 21%,
-    color-mix(in srgb, #0B0F29 var(--at), #6C7EBC) 28%,
-    color-mix(in srgb, #0A1029 var(--at), #35488E) 36%,
-    color-mix(in srgb, #0C1230 var(--at), #17225A) 45%,
-    color-mix(in srgb, #10163A var(--at), #0C1338) 56%,
-    color-mix(in srgb, #181D48 var(--at), #0C1234) 70%,
-    color-mix(in srgb, #262653 var(--at), #15173F) 86%,
-    color-mix(in srgb, #3F3660 var(--at), #2B2350) 100%
-  );
-  color: var(--ink);
-}
-
-@supports (height: 1svh) {
-  .night {
-    padding-top: clamp(300px, 58svh, 620px);
-  }
-}
-
-/* The horizon rule, edge to edge. It is brightest where the light is. */
-.night::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: linear-gradient(90deg, rgba(242, 242, 244, 0.2) 0%, rgba(242, 242, 244, 0.28) min(var(--title-end), 92%), var(--rim) max(var(--az), var(--title-end) + 8%), color-mix(in srgb, var(--rim) 70%, transparent) 100%);
-}
-
-/* Everything drawn in the sky. overflow: clip, not hidden, so the moon's view() timeline still finds the page. */
-.night-sky {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  overflow: hidden;
-  overflow: clip;
-  pointer-events: none;
-}
-
-.night-sky::before,
-.night-sky::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.3) 0, rgba(0, 0, 0, 0.3) var(--title-end), #000 calc(var(--title-end) + 14%));
-  mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.3) 0, rgba(0, 0, 0, 0.3) var(--title-end), #000 calc(var(--title-end) + 14%));
-}
-
-/* Daylight: the afterglow, rose over ember, low in the west. */
-.night-sky::before {
-  background:
-    radial-gradient(var(--glow-w) clamp(92px, 24vw, 340px) at var(--az) 100%, rgba(228, 116, 88, 0.46) 0%, rgba(182, 82, 112, 0.22) 40%, rgba(120, 62, 124, 0) 78%),
-    linear-gradient(0deg, rgba(150, 74, 116, 0.28) 0%, rgba(150, 74, 116, 0) 24%);
-  opacity: calc(1 - var(--n));
-}
-
-/* Twilight: first light, a thin peach line that is widest in the east. */
-.night-sky::after {
-  background:
-    radial-gradient(calc(var(--glow-w) + 6%) 20% at var(--az) 100%, rgba(247, 196, 138, 0.62) 0%, rgba(226, 142, 116, 0.2) 48%, rgba(170, 110, 130, 0) 80%),
-    linear-gradient(0deg, rgba(214, 142, 126, 0.2) 0%, rgba(214, 142, 126, 0) 14%);
-  opacity: var(--n);
-}
-
-/* Stars: the chapter bands' tiles, in four layers of different sizes, so the pattern never visibly repeats. They
-   stay out of the fade above and thin out toward the horizon. Twilight keeps about a third of them. */
-.night-stars {
-  position: absolute;
-  inset: 0;
-  -webkit-mask-image: linear-gradient(180deg, transparent 30%, #000 50%, #000 68%, transparent 95%);
-  mask-image: linear-gradient(180deg, transparent 30%, #000 50%, #000 68%, transparent 95%);
-  opacity: calc(1 - 0.2 * var(--n));
-}
-
-.night-stars::before,
-.night-stars i {
-  content: "";
-  position: absolute;
-  inset: 0;
-}
-
-.night-stars::before {
-  background:
-    radial-gradient(1px 1px at 23px 31px, rgba(230, 232, 240, 0.9), transparent),
-    radial-gradient(1px 1px at 71px 13px, rgba(230, 232, 240, 0.6), transparent),
-    radial-gradient(1px 1px at 113px 67px, rgba(255, 240, 215, 0.8), transparent),
-    radial-gradient(1px 1px at 41px 97px, rgba(200, 216, 255, 0.7), transparent),
-    radial-gradient(1px 1px at 157px 141px, rgba(230, 232, 240, 0.55), transparent),
-    radial-gradient(1px 1px at 199px 23px, rgba(220, 230, 255, 0.75), transparent);
-  background-size: 173px 151px, 211px 197px, 263px 241px, 191px 179px, 307px 283px, 349px 311px;
-  opacity: calc(1 - 0.7 * var(--n));
-}
-
-.night-stars i:nth-child(1) {
-  background:
-    radial-gradient(1.5px 1.5px at 61px 47px, rgba(255, 244, 224, 0.95), transparent),
-    radial-gradient(1px 1px at 229px 181px, rgba(226, 232, 255, 0.85), transparent),
-    radial-gradient(1px 1px at 127px 263px, rgba(236, 238, 246, 0.8), transparent);
-  background-size: 397px 331px, 433px 367px, 479px 409px;
-}
-
-.night-stars i:nth-child(2) {
-  background:
-    radial-gradient(1.5px 1.5px at 283px 89px, rgba(214, 226, 255, 0.95), transparent),
-    radial-gradient(1px 1px at 97px 211px, rgba(240, 240, 246, 0.85), transparent),
-    radial-gradient(1px 1px at 353px 307px, rgba(255, 238, 214, 0.8), transparent);
-  background-size: 461px 373px, 521px 419px, 557px 443px;
-}
-
-.night-stars i:nth-child(3) {
-  background:
-    radial-gradient(2px 2px at 173px 139px, rgba(255, 250, 240, 0.95), transparent),
-    radial-gradient(1.5px 1.5px at 419px 59px, rgba(224, 232, 255, 0.9), transparent);
-  background-size: 613px 487px, 701px 541px;
-}
-
-/* A shooting star: one thin streak, out of sight for all but the last second of its turn. */
-.night-meteor {
-  position: absolute;
-  inset: 0;
-}
-
-.night-meteor i {
-  position: absolute;
-  left: 9%;
-  top: 41%;
-  width: clamp(84px, 10vw, 156px);
-  height: 1.5px;
-  border-radius: 2px;
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 252, 244, 0.95));
-  transform: rotate(17deg);
-  opacity: 0;
-}
-
-/* The moon: a thin crescent, lit from below the horizon on the side where the light is. The track around it is
-   as tall as the sky, so its view() timeline runs for as long as the sky takes to come into view. */
-.night-moon {
-  position: absolute;
-  inset: 0;
-}
-
-.moon {
-  position: absolute;
-  top: 47%;
-  right: max(var(--gutter-x) + 5vw, 17%);
-  width: 1em;
-  height: 1em;
-  border-radius: 50%;
-  /* Earthshine: the dark of the disc, just visible. */
-  background: rgba(206, 214, 240, 0.035);
-  font-size: clamp(42px, 5.2vw, 80px);
-}
-
-.moon::before {
-  content: "";
-  position: absolute;
-  inset: -1.7em;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(232, 228, 240, 0.12) 0%, rgba(232, 228, 240, 0.045) 42%, rgba(232, 228, 240, 0) 100%);
-}
-
-.moon i {
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  background: radial-gradient(circle at 66% 78%, #FFF9EC 0%, #EFE7D8 55%, #D8D2CB 100%);
-  -webkit-mask-image: radial-gradient(circle 0.5em at 0.41em 0.375em, transparent calc(100% - 0.8px), #000 100%);
-  mask-image: radial-gradient(circle 0.5em at 0.41em 0.375em, transparent calc(100% - 0.8px), #000 100%);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .night-stars i {
-    animation: night-twinkle 5.3s ease-in-out infinite alternate;
-  }
-
-  .night-stars i:nth-child(2) {
-    animation-duration: 7.9s;
-    animation-delay: -3.1s;
-  }
-
-  .night-stars i:nth-child(3) {
-    animation-duration: 11.3s;
-    animation-delay: -6.4s;
-  }
-
-  /* The streak falls once every 12 seconds. Its track steps to a new place while it is out of sight. */
-  .night-meteor {
-    animation: night-meteor-place 36s step-end infinite;
-  }
-
-  .night-meteor i {
-    animation: night-meteor 12s linear infinite;
-  }
-
-  @media (max-width: 640px) {
-    .night-meteor {
-      animation-name: night-meteor-place-narrow;
-    }
-
-    .night-meteor i {
-      animation-name: night-meteor-narrow;
-    }
-  }
-
-  @supports (animation-timeline: view()) {
-    .night-moon {
-      animation: night-moonrise linear both;
-      animation-timeline: view(block);
-      animation-range: entry 0% entry 100%;
-    }
-  }
-}
-
-@keyframes night-twinkle {
-  from { opacity: 1; }
-  to { opacity: 0.18; }
-}
-
-@keyframes night-meteor {
-  0%, 91% { opacity: 0; transform: rotate(17deg) translateX(-70%) scaleX(0.4); }
-  92.4% { opacity: 1; }
-  96% { opacity: 0.9; transform: rotate(17deg) translateX(150%) scaleX(1); }
-  98%, 100% { opacity: 0; transform: rotate(17deg) translateX(230%) scaleX(0.5); }
-}
-
-@keyframes night-meteor-place {
-  0% { transform: translate(0, 0); }
-  33.333% { transform: translate(30%, -8%); }
-  66.667% { transform: translate(15%, 4%); }
-}
-
-/* On a narrow sky the streak falls a shorter way and its three places sit closer together, so it stays clear of
-   the moon. */
-@keyframes night-meteor-narrow {
-  0%, 91% { opacity: 0; transform: rotate(17deg) translateX(-40%) scaleX(0.4); }
-  92.4% { opacity: 1; }
-  96% { opacity: 0.9; transform: rotate(17deg) translateX(70%) scaleX(1); }
-  98%, 100% { opacity: 0; transform: rotate(17deg) translateX(120%) scaleX(0.5); }
-}
-
-@keyframes night-meteor-place-narrow {
-  0% { transform: translate(-5%, 0); }
-  33.333% { transform: translate(5%, -13%); }
-  66.667% { transform: translate(0, 13%); }
-}
-
-@keyframes night-moonrise {
-  from { transform: translateY(clamp(64px, 16vh, 150px)); opacity: 0.55; }
-  to { transform: translateY(0); opacity: 1; }
-}
-
-/* The closing line stands on the rule, its baseline on the horizon. */
-.night-title {
-  position: relative;
-  max-width: 9em;
-  margin-bottom: -0.17em;
-  font-size: var(--t-night);
-  line-height: 0.96;
-  letter-spacing: -0.03em;
-  color: inherit;
-}
-
-/* The ground: dark land, a little lighter under the horizon, with the faintest wash of the sky's light. */
-.night-ground {
-  padding: clamp(36px, 4.6vw, 64px) 0 calc(28px + var(--safe-b));
-  background:
-    radial-gradient(54% 200px at var(--az) 0, color-mix(in srgb, var(--rim) 7%, transparent), transparent 100%),
-    linear-gradient(180deg, var(--land-lit) 0, var(--land) 260px);
-}
-
-/* The call to action and the count share the columns of the links under them. */
-.night-cols {
-  display: grid;
-  grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
-  column-gap: var(--col-gap);
-  row-gap: 44px;
-  align-items: start;
-}
-
-.night-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  min-width: 0;
-}
-
-.night-lead {
-  max-width: 17em;
-  color: var(--ink);
-  font-size: var(--t-h3);
-  line-height: 1.3;
-  letter-spacing: -0.012em;
-  text-wrap: balance;
-}
-
-.night-copy .actions {
-  justify-content: flex-start;
-  width: 100%;
-  margin-top: clamp(18px, 2vw, 26px);
-}
-
-/* The count: what this page asked the network for while it was read, from the browser's own record. app.js
-   fills it in and shows it. Figures are tabular and the list keeps its line, so a late request moves nothing. */
-.ledger {
-  min-width: 0;
-}
-
-.ledger-label {
-  margin-bottom: clamp(12px, 1.4vw, 18px);
-  color: var(--ink-2);
-  font-family: var(--sans);
-  font-size: var(--t-label);
-  font-weight: 500;
-  line-height: 1.4;
-  letter-spacing: 0.01em;
-}
-
-.ledger-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: clamp(16px, 2vw, 28px);
-  align-items: start;
-}
-
-/* The sentence stays one paragraph for a screen reader. Its figure and its words take a column each. */
-.ledger-line {
-  display: contents;
-}
-
-.ledger-num {
-  grid-row: 1 / span 2;
-  margin-top: -0.02em;
-  color: var(--ink);
-  font-family: var(--brand);
-  font-size: var(--t-ledger);
-  font-weight: 500;
-  line-height: 0.85;
-  letter-spacing: -0.04em;
-  font-variant-numeric: tabular-nums;
-}
-
-.ledger-text {
-  color: var(--ink);
-  font-size: var(--t-lead);
-  line-height: 1.4;
-}
-
-.ledger-hosts {
-  min-height: 1.6em;
-  margin-top: 6px;
-  line-height: 1.6;
-}
-
-.ledger-hosts li {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 0.75em;
-}
-
-.ledger-host {
-  color: var(--ink);
-  font-family: var(--mono);
-  font-size: 0.9em;
-  overflow-wrap: anywhere;
-}
-
-.ledger-own {
-  min-height: 1.6em;
-  margin-top: clamp(14px, 1.6vw, 20px);
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
-
-.footer-inner {
-  display: grid;
-  grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
-  column-gap: var(--col-gap);
-  row-gap: 8px;
-  margin-top: clamp(36px, 4.6vw, 64px);
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-
-/* Two groups of links: the page's own sections, then the project on GitHub. They share a row where it fits. */
-.footer-nav {
-  display: flex;
-  flex-wrap: wrap;
-  align-content: start;
-  column-gap: var(--col-gap);
-}
-
-.footer-nav ul {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 12px;
-  margin-left: -6px;
-}
-
-.footer-nav a {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 44px;
-  min-height: 44px;
-  padding: 10px 6px;
-  color: var(--ink-2);
-  text-decoration: none;
-}
+.mac--hero { transform-origin: 50% 0; will-change: transform; }
+.mac-bar { position: relative; display: flex; align-items: center; gap: 14px; height: 46px; padding: 0 14px; border-bottom: 1px solid var(--app-line); background: var(--app-bg); }
+.lights { display: flex; gap: 8px; position: relative; z-index: 2; }
+.lights i { width: 12px; height: 12px; border-radius: 50%; background: #FF5F57; box-shadow: inset 0 0 0 .5px rgba(0,0,0,.12); }
+.lights i:nth-child(2) { background: #FEBC2E; }
+.lights i:nth-child(3) { background: #28C840; }
+.mac-title { font-weight: 550; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mac--hero .mac-title { margin-left: 220px; }
+.mac-end { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.chip-model, .chip-net { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; font-weight: 550; color: var(--ink-2); background: var(--app-muted); white-space: nowrap; }
+.chip-net .ic { width: 15px; height: 15px; }
+.chip-net { transition: background-color .4s, color .4s; }
+.chip-net.is-off { background: rgba(198,129,30,.12); color: var(--brass-ink); }
+.sun-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--brass); }
+.mac-body { display: flex; height: min(640px, 72vh); }
+.side { width: 220px; flex: none; padding: 58px 10px 14px; margin-top: -46px; background: var(--app-side); border-right: 1px solid var(--app-line); overflow: hidden; position: relative; z-index: 1; }
+.side-wm { position: absolute; top: 15px; left: 84px; width: 84px; height: 16px; color: var(--ink); }
+.side-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 8px; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--app-text); }
+.side-row.is-on { background: var(--app-sel); font-weight: 500; }
+.side-new { font-weight: 500; }
+.side-new .ic { width: 16px; height: 16px; }
+.side-new kbd { margin-left: auto; font-size: 11.5px; color: var(--app-dim); font-family: var(--sans); }
+.side-search { display: flex; gap: 8px; align-items: center; margin: 6px 0 10px; padding: 6px 10px; border-radius: 8px; background: var(--wash); color: var(--app-dim); font-size: 13.5px; }
+.side-search .ic { width: 15px; height: 15px; }
+.side-h { margin: 12px 10px 4px; font-size: 11.5px; font-weight: 550; color: var(--app-dim); }
+
+.chat { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--app-bg); }
+.thread { flex: 1; padding: 28px clamp(18px, 5%, 64px) 10px; overflow: hidden; display: flex; flex-direction: column; gap: 16px; max-width: 820px; margin: 0 auto; width: 100%; }
+.msg-user { align-self: flex-end; max-width: 78%; padding: 11px 16px; border-radius: 18px; background: var(--app-bubble); line-height: 1.5; }
+.msg-ai { line-height: 1.6; max-width: 92%; }
+.msg-ai p + p { margin-top: 10px; }
+.card { border: 1px solid var(--app-line); border-radius: 14px; overflow: hidden; background: var(--app-bg); box-shadow: 0 1px 2px rgba(17,18,20,.04); }
+.card-head { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; background: var(--app-head); border-bottom: 1px solid var(--app-line); font-size: 13px; font-weight: 500; color: var(--ink-2); }
+.card-head .ic { width: 15px; height: 15px; }
+.seg { margin-left: auto; display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--app-muted); font-size: 12px; }
+.seg > * { padding: 3px 9px; border-radius: 6px; font-weight: 500; }
+.seg b { background: var(--app-raise); color: var(--ink); box-shadow: 0 1px 2px rgba(17,18,20,.1); }
+.stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; padding: 14px; }
+.stat { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--app-line); background: var(--app-soft); display: flex; flex-direction: column; gap: 2px; }
+.stat i { width: 16px; height: 3px; border-radius: 2px; background: var(--c); margin-bottom: 6px; }
+.stat span { font-size: 12.5px; color: var(--ink-2); }
+.stat strong { font: 500 clamp(20px, 2.2vw, 28px)/1.2 var(--mono); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.stat em { font-style: normal; font-size: 11.5px; color: var(--sage-ink); }
+.line-chart { display: block; width: 100%; height: 150px; padding: 10px 14px 6px; overflow: visible; }
+.line-chart .grid line { stroke: var(--app-line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.line-chart .axis text { font: 11px var(--mono); fill: var(--app-dim); }
+.line-chart .line { fill: none; stroke: var(--chart); stroke-width: 2.25; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.line-chart .area { fill: var(--chart-wash); }
+.line-chart .pts circle { fill: var(--chart); }
+.composer { display: flex; align-items: center; gap: 10px; margin: 8px auto 18px; width: calc(100% - 2 * clamp(18px, 5%, 64px)); max-width: 760px; height: 52px; padding: 0 8px 0 16px; border-radius: 16px; border: 1px solid var(--line-2); background: var(--app-bg); color: var(--app-dim); box-shadow: 0 6px 20px -12px rgba(17,18,20,.25); }
+.composer span:first-of-type { flex: 1; }
+.send { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--app-muted); color: var(--app-dim); }
+.send .ic { width: 16px; height: 16px; }
+
+/* The first window's chat: each part waits for its beat. */
+.js .h-step { opacity: 0; transform: translateY(14px); transition: opacity .7s var(--ease), transform .9s var(--ease); }
+.js .h-step.is-in { opacity: 1; transform: none; }
+.js .h-step .line, .js .h-step .area { clip-path: inset(0 100% 0 0); transition: clip-path 2.2s var(--ease) .2s; }
+.js .h-step.is-in .line, .js .h-step.is-in .area { clip-path: inset(0 0 0 0); }
+.js .h-step .pts circle { opacity: 0; transition: opacity .5s ease; }
+.js .h-step.is-in .pts circle { opacity: 1; }
+.js .h-step .pts circle:nth-child(2) { transition-delay: .5s; }
+.js .h-step .pts circle:nth-child(3) { transition-delay: .8s; }
+.js .h-step .pts circle:nth-child(4) { transition-delay: 1.1s; }
+.js .h-step .pts circle:nth-child(5) { transition-delay: 1.4s; }
+.js .h-step .pts circle:nth-child(6) { transition-delay: 1.9s; }
+[data-type] .w, [data-stream] .w { opacity: 0; transition: opacity .35s ease; }
+[data-type] .w.on, [data-stream] .w.on { opacity: 1; }
 
 @media (max-width: 900px) {
-  .night-cols {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .side { display: none; }
+  .mac--hero .mac-title { margin-left: 0; }
+  .chip-model { display: none; }
+}
+@media (max-width: 560px) {
+  .stats { grid-template-columns: 1fr; }
+  .stat:nth-child(n+2) { display: none; }
+  .mac-body { height: 560px; }
 }
 
-/* On a narrow screen the light spreads wider along the horizon, so it stays a glow and not a disc. */
+/* Section heads */
+.sec-head { max-width: 1100px; margin: 0 auto; padding: 0 var(--gutter-x); text-align: center; }
+.two-tone { font: 600 var(--t-h2)/1 var(--brand); letter-spacing: -0.04em; text-wrap: balance; }
+.two-tone span + span { color: var(--ink-3); }
+.sec-lead { margin: 22px auto 0; max-width: 34em; font-size: clamp(17px, 1rem + .3vw, 20px); color: var(--ink-2); text-wrap: pretty; }
+
+/* Reveal on scroll, only when motion.js runs. */
+.motion-on [data-reveal] { opacity: 0; transform: translateY(28px); filter: blur(8px); transition: opacity .9s var(--ease) var(--d, 0s), transform 1.1s var(--ease) var(--d, 0s), filter .9s var(--ease) var(--d, 0s); }
+.motion-on [data-reveal].is-in { opacity: 1; transform: none; filter: none; }
+
+/* The day, pinned */
+.story { padding-top: clamp(80px, 12vw, 160px); }
+.story-track { position: relative; height: calc(var(--steps) * 90vh + 100vh); margin-top: clamp(32px, 5vw, 64px); }
+.story-pin { position: sticky; top: 0; height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: clamp(24px, 4vw, 64px); align-items: center; padding: 80px var(--gutter-x) 40px; max-width: 1480px; margin: 0 auto; }
+.desk { position: relative; height: min(100%, 760px); border-radius: 28px; overflow: hidden; display: grid; place-items: center; padding: clamp(20px, 6%, 72px) clamp(20px, 7%, 88px); box-shadow: 0 0 0 1px var(--line), 0 40px 80px -40px rgba(17,18,20,.35); background: linear-gradient(180deg, #C9D8EE, #E1E8F3 50%, #F7E3C9 70%, #A7C2DA 71%, #D9E4EE); }
+.desk-sky { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.mac--story { width: 100%; height: 100%; max-width: 900px; display: flex; flex-direction: column; --r: 14px; }
+.mac--story .mac-body { flex: 1; height: auto; min-height: 0; }
+.chat--story { overflow: hidden; }
+.scene {
+  position: absolute; inset: 0 0 78px; padding: 28px clamp(18px, 6%, 56px) 0;
+  display: flex; flex-direction: column; gap: 16px;
+  opacity: 0; transform: translateY(26px) scale(.985); filter: blur(6px); pointer-events: none;
+  transition: opacity .55s var(--ease), transform .8s var(--ease), filter .55s var(--ease);
+}
+.scene.is-on { opacity: 1; transform: none; filter: none; pointer-events: auto; }
+.scene.is-past { transform: translateY(-26px) scale(.985); }
+.chat--story .composer { position: absolute; left: 0; right: 0; bottom: 0; }
+.sign { color: var(--ink-2); }
+
+.bars { padding: 16px 16px 18px; display: grid; gap: 10px; }
+.bar { display: grid; grid-template-columns: 110px 1fr 52px; gap: 12px; align-items: center; font-size: 13px; }
+.bar span { color: var(--ink-2); }
+.bar i { height: 22px; border-radius: 6px; background: linear-gradient(90deg, var(--chart), var(--chart-2)); transform-origin: left; transform: scaleX(var(--v)); }
+.bar b { font: 500 13px var(--mono); text-align: right; }
+.motion-on .scene .bar i { transform: scaleX(0); transition: transform 1.1s var(--ease); }
+.motion-on .scene .bar:nth-child(2) i { transition-delay: .1s; }
+.motion-on .scene .bar:nth-child(3) i { transition-delay: .2s; }
+.motion-on .scene .bar:nth-child(4) i { transition-delay: .3s; }
+.motion-on .scene.is-on .bar i { transform: scaleX(var(--v)); }
+
+.scene--split { flex-direction: row; gap: 18px; padding-right: 18px; }
+.split-chat { flex: 1; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.built { align-self: flex-start; display: inline-flex; gap: 7px; align-items: center; padding: 6px 10px; border-radius: 8px; background: rgba(36,114,84,.12); color: var(--sage-ink); font-size: 12.5px; font-weight: 550; }
+.built .ic { width: 15px; height: 15px; }
+.preview { flex: 1.15; min-width: 0; border-radius: 14px; border: 1px solid var(--app-line); overflow: hidden; background: var(--app-soft); display: flex; flex-direction: column; margin-bottom: 8px; }
+.preview-bar { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 12px; border-bottom: 1px solid var(--app-line); font-size: 12.5px; font-weight: 550; color: var(--ink-2); background: var(--app-bg); }
+.preview-bar .ic { width: 15px; height: 15px; }
+.sandbox { margin-left: auto; font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 999px; background: var(--app-muted); }
+.tipcalc { margin: auto; width: min(100% - 32px, 300px); display: grid; gap: 14px; padding: 18px; border-radius: 18px; background: var(--app-raise); box-shadow: 0 0 0 1px var(--app-line), 0 16px 40px -20px rgba(17,18,20,.3); font-size: 13px; }
+.tipcalc label { display: grid; gap: 6px; color: var(--ink-2); font-weight: 500; }
+.money { display: flex; align-items: center; gap: 6px; height: 42px; padding: 0 12px; border-radius: 10px; background: var(--app-muted); }
+.money:focus-within { box-shadow: 0 0 0 2px var(--focus); }
+.money i { font-style: normal; color: var(--ink-2); }
+.money input { flex: 1; min-width: 0; border: 0; background: none; font: 600 18px var(--mono); color: var(--ink); outline: none; }
+.tip-pcts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 3px; border-radius: 10px; background: var(--app-muted); }
+.tip-pcts button { height: 32px; border-radius: 8px; font-weight: 600; color: var(--ink-2); transition: background-color .2s, color .2s; }
+.tip-pcts button.on { background: var(--app-bg); color: var(--ink); box-shadow: 0 1px 3px rgba(17,18,20,.12); }
+.tip-people { display: flex; justify-content: space-between; align-items: center; color: var(--ink-2); font-weight: 500; }
+.tip-people span { display: flex; align-items: center; gap: 10px; }
+.tip-people button { width: 30px; height: 30px; border-radius: 50%; background: var(--app-muted); font-size: 17px; font-weight: 600; }
+.tip-people b { min-width: 1.2em; text-align: center; font: 600 16px var(--mono); color: var(--ink); }
+.tip-out { display: flex; justify-content: space-between; align-items: baseline; padding-top: 12px; border-top: 1px dashed var(--line-2); }
+.tip-out strong { font: 600 28px var(--mono); letter-spacing: -0.03em; color: var(--blue); }
+
+.folder-chip { align-self: flex-start; display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px; border-radius: 8px; background: rgba(198,129,30,.12); color: var(--brass-ink); font-size: 12.5px; font-weight: 600; }
+.folder-chip .ic { width: 15px; height: 15px; }
+.msg-ai code, .approve code { font-size: 12.5px; padding: 1px 5px; border-radius: 5px; background: var(--app-muted); }
+.approve { border-radius: 14px; border: 1px solid color-mix(in srgb, var(--blue) 35%, transparent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--blue) 7%, transparent), 0 12px 30px -18px rgba(24,70,135,.5); overflow: hidden; background: var(--app-bg); transition: border-color .5s, box-shadow .5s; }
+.approve-head { display: flex; align-items: center; gap: 10px; padding: 10px 12px; font-size: 13px; border-bottom: 1px solid var(--app-line); }
+.badge { padding: 2px 8px; border-radius: 6px; background: color-mix(in srgb, var(--blue) 14%, transparent); color: var(--blue); font-weight: 600; font-size: 12px; }
+.diffstat { margin-left: auto; font: 500 12px var(--mono); }
+.add { color: var(--sage-ink); }
+.del { color: var(--red-ink); }
+.diff { margin: 0; padding: 10px 0; font-size: 12.5px; line-height: 1.75; overflow: hidden; }
+.diff span { display: block; padding: 0 14px; white-space: pre; }
+.diff .ctx { color: var(--app-dim); }
+.diff .del { background: rgba(196,54,44,.1); }
+.diff .add { background: rgba(36,114,84,.12); }
+.approve-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--app-line); background: var(--app-head); }
+.btn-ghost, .btn-allow { padding: 7px 14px; border-radius: 9px; font-size: 13px; font-weight: 600; }
+.btn-ghost { background: var(--app-muted); color: var(--ink-2); }
+.btn-allow { background: var(--btn-bg); color: #fff; position: relative; transition: transform .2s var(--snap), box-shadow .3s; }
+.btn-allow.is-press { transform: scale(.94); box-shadow: 0 0 0 6px rgba(24,70,135,.18); }
+.approve-done { display: none; align-items: center; gap: 8px; padding: 10px 12px; font-size: 13px; font-weight: 550; color: var(--sage-ink); border-top: 1px solid var(--app-line); background: rgba(36,114,84,.08); }
+.approve-done .ic { width: 16px; height: 16px; }
+.undo { margin-left: auto; display: inline-flex; gap: 5px; align-items: center; color: var(--ink-2); font-weight: 500; }
+.undo .ic { width: 14px; height: 14px; }
+.approve.is-done { border-color: rgba(36,114,84,.35); box-shadow: 0 0 0 4px rgba(36,114,84,.07); }
+.approve.is-done .approve-actions { display: none; }
+.approve.is-done .approve-done { display: flex; animation: rise .5s var(--ease); }
+.remembered { display: grid; gap: 6px; justify-items: start; }
+.remembered p { display: inline-flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 10px; background: rgba(198,129,30,.1); color: var(--brass-ink); font-size: 12.5px; font-weight: 550; }
+.remembered .ic { width: 15px; height: 15px; }
+.remembered .undo { margin-left: 12px; }
+
+.offline-toast { align-self: center; display: inline-flex; gap: 8px; align-items: center; padding: 9px 14px; border-radius: 999px; background: #1B1C22; color: #fff; font-size: 13px; font-weight: 550; box-shadow: 0 0 0 1px rgba(255,255,255,.08) inset, 0 12px 30px -12px rgba(0,0,0,.5); margin-top: auto; margin-bottom: 8px; opacity: 0; transform: translateY(10px); transition: opacity .6s var(--ease) .6s, transform .8s var(--ease) .6s; }
+.offline-toast .ic { width: 16px; height: 16px; color: var(--sun); }
+.scene.is-on .offline-toast { opacity: 1; transform: none; }
+
+.story-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.story-list button { display: block; width: 100%; text-align: left; padding: 14px 0 14px 22px; position: relative; color: var(--ink-quiet); transition: color .5s var(--ease); }
+.story-list button::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 2px; border-radius: 2px; background: var(--ink); transform: scaleY(0); transform-origin: top; transition: transform .6s var(--ease); }
+.story-list .story-h { display: block; font: 500 21px/1.2 var(--brand); letter-spacing: -0.02em; transition: font-size .5s var(--ease); }
+.story-list p { font-size: 14.5px; line-height: 1.5; max-height: 0; overflow: hidden; opacity: 0; transition: max-height .6s var(--ease), opacity .5s, margin .5s; }
+.story-list li.is-on button { color: var(--ink); }
+.story-list li.is-on button::before { transform: scaleY(1); }
+.story-list li.is-on .story-h { font-size: clamp(26px, 2.2vw, 34px); font-weight: 550; }
+.story-list li.is-on p { max-height: 6em; opacity: 1; margin-top: 8px; color: var(--ink-2); }
+.story-list li:hover button { color: var(--ink-2); }
+
+@media (max-width: 980px) {
+  .story-track { height: calc(var(--steps) * 80vh + 100vh); }
+  .story-pin { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; padding: 72px 12px 16px; gap: 14px; align-items: stretch; }
+  .desk { height: 100%; padding: 12px; border-radius: 20px; }
+  .story-list { position: relative; min-height: 104px; }
+  .story-list li { display: none; }
+  .story-list li.is-on { display: block; animation: rise .5s var(--ease); }
+  .story-list button { padding: 4px 0 0 16px; }
+  .story-list button::before { top: 6px; bottom: 4px; }
+  .story-list li.is-on .story-h { font-size: 22px; }
+  .story-list li.is-on p { margin-top: 4px; }
+  .scene { padding: 18px 16px 0; inset: 0 0 68px; gap: 12px; }
+  .scene--split { flex-direction: column; padding-right: 16px; }
+  .scene--split .split-chat .msg-ai, .scene--split .built { display: none; }
+  .chat--story .composer { width: calc(100% - 24px); height: 46px; margin-bottom: 12px; }
+  .mac--story { font-size: 13px; }
+  .bar { grid-template-columns: 84px 1fr 44px; }
+  .diff { font-size: 11px; }
+  .preview { min-height: 0; margin-bottom: 4px; }
+  .tipcalc { gap: 8px; padding: 12px; font-size: 12px; width: min(100% - 20px, 280px); }
+  .money { height: 34px; }
+  .money input { font-size: 15px; }
+  .tip-pcts button { height: 26px; }
+  .tip-people button { width: 26px; height: 26px; }
+  .tip-out { padding-top: 8px; }
+  .tip-out strong { font-size: 21px; }
+}
+
+/* Night: the models. It stays night in both themes. */
+.night { position: relative; background: var(--night); color: #fff; padding: clamp(110px, 14vw, 180px) 0 clamp(120px, 14vw, 200px); overflow: clip; isolation: isolate; color-scheme: dark; --focus: #8FB8F2; }
+.night-sky { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; image-rendering: pixelated; display: block; }
+.night .two-tone span + span { color: rgba(255,255,255,.5); }
+.night .sec-lead { color: rgba(255,255,255,.72); }
+.rig { position: relative; max-width: 1040px; margin: clamp(56px, 7vw, 96px) auto 0; padding: 0 var(--gutter-x); }
+.rig-wires { position: absolute; left: var(--gutter-x); right: var(--gutter-x); top: 60px; width: calc(100% - 2 * var(--gutter-x)); height: 360px; z-index: 0; overflow: visible; }
+.rig-wires path { fill: none; stroke: rgba(242,202,122,.5); stroke-width: 1.5; stroke-dasharray: 3 7; vector-effect: non-scaling-stroke; animation: flow 1.4s linear infinite; }
+@keyframes flow { to { stroke-dashoffset: -20; } }
+.rig-models { position: relative; z-index: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(12px, 2vw, 24px); align-items: start; }
+.model--mid { margin-top: -28px; }
+.model {
+  padding: 18px 18px 16px; border-radius: 18px;
+  background: rgba(22, 26, 46, .72); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  box-shadow: 0 0 0 1px rgba(255,255,255,.1) inset, 0 30px 60px -30px rgba(0,0,0,.8);
+}
+.role { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: rgba(255,255,255,.9); }
+.role small { font-weight: 450; color: rgba(255,255,255,.6); font-size: 12.5px; }
+.pip { width: 9px; height: 9px; border-radius: 50%; background: var(--c); box-shadow: 0 0 12px var(--c); }
+.model h3 { margin-top: 12px; font: 550 clamp(19px, 1.2rem + .5vw, 26px)/1.15 var(--brand); letter-spacing: -0.02em; transition: opacity .35s, filter .35s, transform .45s var(--ease); min-height: 2.3em; }
+.model h3.swap { opacity: 0; filter: blur(8px); transform: translateY(8px); }
+.meter { margin-top: 14px; height: 4px; border-radius: 4px; background: rgba(255,255,255,.1); overflow: hidden; }
+.meter i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #F2CA7A, #E5843F); transform-origin: left; }
+.model.is-loading .meter i { animation: load 1.3s var(--ease) both; }
+@keyframes load { from { transform: scaleX(0); } }
+.state { margin-top: 8px; font: 500 11.5px var(--mono); letter-spacing: .06em; text-transform: uppercase; color: rgba(255,255,255,.6); }
+.rig-computer { position: relative; z-index: 1; margin: clamp(90px, 12vw, 150px) auto 0; width: fit-content; max-width: 100%; text-align: center; padding: 18px 18px 16px; border-radius: 22px; background: rgba(22, 26, 46, .8); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 0 0 1px rgba(255,255,255,.12) inset, 0 0 80px -10px rgba(242,202,122,.25); }
+.rig-label { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 600; color: rgba(255,255,255,.78); }
+.rig-label .ic { width: 16px; height: 16px; color: var(--sun); }
+.mem { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; margin-top: 12px; padding: 4px; border-radius: 14px; background: rgba(255,255,255,.06); }
+.mem button { min-height: 44px; padding: 10px 16px; border-radius: 10px; font-weight: 600; font-size: 15px; color: rgba(255,255,255,.7); font-variant-numeric: tabular-nums; transition: background-color .3s, color .3s; }
+.mem button:hover { color: #fff; }
+.mem button.on { background: #fff; color: #111214; }
+.rig-total { margin-top: 12px; font-size: 13px; color: rgba(255,255,255,.65); }
+.rig-total b { color: #fff; font-weight: 600; }
+.rig-note { max-width: 46em; margin: 18px auto 0; text-align: center; font-size: 13px; color: rgba(255,255,255,.6); }
+
+/* The table the rig reads from, on glass in the night. The row the rig shows is lit. */
+.table-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+.table-scroll:focus-visible { outline-offset: 2px; border-radius: 12px; }
+.table-scroll--tiers { position: relative; z-index: 1; max-width: 820px; margin: 40px auto 0; border-radius: 18px; background: rgba(22, 26, 46, .62); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 0 0 1px rgba(255,255,255,.1) inset; }
+.tiers { width: 100%; min-width: 560px; border-collapse: collapse; font-size: 14px; color: rgba(255,255,255,.78); }
+.tiers caption { padding: 14px 18px 4px; text-align: left; font-size: 12.5px; font-weight: 600; color: rgba(255,255,255,.62); }
+.tiers th, .tiers td { padding: 11px 18px; text-align: left; border-bottom: 1px solid rgba(255,255,255,.07); }
+.tiers thead th { font-size: 12px; font-weight: 600; color: rgba(255,255,255,.62); }
+.tiers tbody tr:last-child > * { border-bottom: 0; }
+.tiers tbody th { font-weight: 600; color: #fff; font-variant-numeric: tabular-nums; }
+.tiers .num { text-align: right; font-variant-numeric: tabular-nums; }
+.tiers tbody tr { transition: background-color .4s; }
+.tiers tbody tr.on { background: rgba(242,202,122,.1); color: #fff; }
+.tiers tbody tr.on th { color: var(--sun); }
+.night-more { position: relative; z-index: 1; margin-top: 28px; text-align: center; font-size: 14px; }
+.night-more a { color: rgba(255,255,255,.82); text-decoration: underline; text-underline-offset: 4px; text-decoration-color: rgba(255,255,255,.35); }
+.night-more a:hover { color: #fff; }
+@media (max-width: 760px) {
+  .rig-models { grid-template-columns: 1fr; }
+  .model--mid { margin-top: 0; }
+  .rig-wires { display: none; }
+  .rig-computer { margin-top: 24px; }
+  .mem button { padding: 9px 11px; font-size: 14px; }
+  .model h3 { min-height: 0; }
+  .table-scroll--tiers { margin-left: var(--gutter-x); margin-right: var(--gutter-x); }
+}
+.drift { margin-top: clamp(64px, 8vw, 110px); display: grid; gap: 12px; mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent); -webkit-mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent); }
+.drift-row { display: flex; width: max-content; gap: 10px; animation: drift 70s linear infinite; }
+.drift-row--rev { animation-direction: reverse; animation-duration: 80s; }
+.drift-row span { padding: 8px 14px; border-radius: 999px; font-size: 14px; font-weight: 500; color: rgba(255,255,255,.75); background: rgba(255,255,255,.05); box-shadow: 0 0 0 1px rgba(255,255,255,.09) inset; white-space: nowrap; }
+@keyframes drift { to { transform: translateX(-50%); } }
+.drift:hover .drift-row { animation-play-state: paused; }
+
+/* Three steps */
+.steps { padding: clamp(100px, 12vw, 170px) var(--gutter-x) clamp(60px, 8vw, 110px); }
+.step-cards { list-style: none; margin: clamp(48px, 6vw, 80px) auto 0; padding: 0; max-width: 1180px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.step { padding: 8px 8px 26px; border-radius: 24px; background: var(--card); box-shadow: var(--card-shadow); }
+.step h3 { display: flex; align-items: center; gap: 10px; margin: 22px 18px 0; font: 600 22px/1.2 var(--brand); letter-spacing: -0.02em; }
+.step p { margin: 8px 18px 0; color: var(--ink-2); font-size: 15px; }
+.n { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; font: 600 12px var(--sans); color: var(--ink-2); box-shadow: 0 0 0 1px var(--line-2) inset; }
+.step-art { position: relative; height: 230px; border-radius: 18px; overflow: hidden; display: grid; place-items: center; padding: 20px; color: #111214; }
+.step-art::after { content: ""; position: absolute; inset: 0; background-image: radial-gradient(rgba(255,255,255,.18) 1px, transparent 1px); background-size: 4px 4px; mix-blend-mode: soft-light; pointer-events: none; }
+.step-art--dawn { background: linear-gradient(180deg, #55568F 0%, #9A7480 55%, #E8A36F 100%); }
+.step-art--noon { background: linear-gradient(180deg, #8FB3E6 0%, #C1D6F1 60%, #EEF2F7 100%); }
+.step-art--dusk { background: linear-gradient(180deg, #6C8CCB 0%, #B7A9C9 50%, #F3C58E 100%); }
+.dl-card, .scan-card, .type-card { position: relative; z-index: 1; width: 100%; max-width: 290px; padding: 14px; border-radius: 16px; background: rgba(255,255,255,.88); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: 0 20px 40px -20px rgba(17,18,20,.45); color: #111214; }
+.dl-card { display: flex; align-items: center; gap: 12px; }
+.dl-card b { display: block; font-size: 14px; }
+.dl-card small { font: 500 12px var(--mono); color: #555961; }
+.dl-ring { position: relative; width: 44px; height: 44px; flex: none; display: grid; place-items: center; color: #184687; }
+.dl-ring svg:first-child { position: absolute; inset: 0; transform: rotate(-90deg); }
+.dl-ring circle { fill: none; stroke: rgba(24,70,135,.14); stroke-width: 3.5; }
+.dl-ring .dl-prog { stroke: #184687; stroke-linecap: round; stroke-dasharray: 1; stroke-dashoffset: var(--p, 1); }
+.dl-ring .ic { width: 18px; height: 18px; }
+.os-row { position: absolute; z-index: 1; bottom: 18px; display: flex; gap: 6px; }
+.os-row span { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #fff; background: rgba(255,255,255,.16); box-shadow: 0 0 0 1px rgba(255,255,255,.25) inset; }
+.scan-head { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.scan-pulse { width: 8px; height: 8px; border-radius: 50%; background: #C6811E; animation: breathe 1.4s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 7px rgba(198,129,30,0); } }
+.scan-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.scan-list li { display: grid; grid-template-columns: 62px 1fr 16px; align-items: center; gap: 8px; padding: 7px 9px; border-radius: 9px; background: rgba(17,18,20,.04); font-size: 12.5px; opacity: .3; transition: opacity .5s, background-color .5s; }
+.scan-list li span { color: #555961; }
+.scan-list li .ic { width: 15px; height: 15px; color: #247254; opacity: 0; transition: opacity .4s; }
+.scan-list li.on { opacity: 1; background: rgba(36,114,84,.08); }
+.scan-list li.on .ic { opacity: 1; }
+.type-card { display: flex; align-items: center; gap: 10px; padding: 10px 10px 10px 16px; border-radius: 18px; }
+.type-line { flex: 1; font-size: 15px; min-height: 1.5em; white-space: nowrap; overflow: hidden; }
+.caret { display: inline-block; width: 2px; height: 1.1em; vertical-align: -0.18em; margin-left: 1px; background: #184687; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.type-card .send--on { background: #184687; color: #fff; }
+@media (max-width: 900px) { .step-cards { grid-template-columns: 1fr; max-width: 520px; } }
+
+/* How it compares */
+.compare-wrap { max-width: 880px; margin: clamp(72px, 9vw, 120px) auto 0; }
+.compare-title { text-align: center; font: 600 clamp(24px, 1.2rem + 1.2vw, 34px)/1.15 var(--brand); letter-spacing: -0.025em; text-wrap: balance; }
+.compare-wrap .table-scroll { margin-top: 28px; border-radius: 22px; background: var(--card); box-shadow: var(--card-shadow); }
+.compare { width: 100%; min-width: 20.5rem; border-collapse: collapse; font-size: 15px; }
+.compare th, .compare td { padding: 15px 20px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.compare tbody tr:last-child > * { border-bottom: 0; }
+.compare thead th { font-size: 14px; font-weight: 600; white-space: nowrap; }
+.compare thead .ic { width: 17px; height: 17px; margin-right: 8px; vertical-align: -3px; }
+.compare-us { color: var(--ink); }
+.compare-us .ic { color: var(--brass); }
+.compare-them { color: var(--ink-2); }
+.compare tbody th { width: 28%; font-weight: 500; color: var(--ink-2); }
+.compare tbody td:nth-child(2) { font-weight: 600; }
+.compare tbody td:nth-child(3) { color: var(--ink-2); }
+
+/* What goes online */
+.privacy { max-width: 1180px; margin: 0 auto; padding: clamp(70px, 9vw, 130px) var(--gutter-x); display: grid; grid-template-columns: 1fr 1fr; gap: clamp(32px, 6vw, 90px); align-items: center; }
+.privacy .two-tone { text-align: left; font-size: clamp(2.1rem, 1rem + 3vw, 3.8rem); }
+.privacy .sec-lead { margin-left: 0; }
+.online { list-style: none; margin: 26px 0 0; padding: 0; display: grid; gap: 12px; }
+.online li { position: relative; padding-left: 26px; color: var(--ink-2); }
+.online li::before { content: ""; position: absolute; left: 2px; top: .5em; width: 10px; height: 10px; border-radius: 50%; background: var(--brass); box-shadow: 0 0 0 4px rgba(198,129,30,.15); }
+.online b { color: var(--ink); font-weight: 600; }
+.fine { margin-top: 22px; font-size: 14px; color: var(--ink-2); }
+.dome-card { position: relative; padding: 26px; border-radius: 28px; background: var(--dome-bg); box-shadow: 0 0 0 1px var(--line), 0 40px 80px -50px rgba(17,18,20,.5); overflow: hidden; }
+.dome-card::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, #121733, #3B3566 70%, #7E5D73); opacity: 0; transition: opacity .9s ease; }
+.dome-card.is-off::before { opacity: 1; }
+.dome-card > * { position: relative; }
+.dome-net { display: flex; justify-content: space-between; gap: 8px; }
+.net-node { flex: 1; text-align: center; padding: 8px 6px; border-radius: 10px; font-size: 12.5px; font-weight: 600; background: var(--glass-soft); box-shadow: 0 0 0 1px var(--glass-edge) inset; transition: opacity .6s, transform .6s var(--ease); }
+.dome-lines { display: block; width: 100%; height: 70px; }
+.dome-lines path { fill: none; stroke: var(--blue); stroke-width: 1.5; stroke-dasharray: 4 6; vector-effect: non-scaling-stroke; animation: flow 1.2s linear infinite reverse; transition: opacity .6s; }
+.dome { position: relative; padding: 26px 20px 22px; border-radius: 120px 120px 22px 22px; background: var(--glass-card); box-shadow: 0 0 0 1px var(--glass-edge) inset, 0 20px 40px -24px rgba(17,18,20,.4); text-align: center; overflow: hidden; }
+.dome-sun { width: 44px; height: 44px; margin: 0 auto 10px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #F7D998, #E0A243); box-shadow: 0 0 0 8px rgba(242,202,122,.25), 0 0 40px rgba(242,202,122,.8); animation: glow 4s ease-in-out infinite; transition: background .6s; }
+@keyframes glow { 50% { box-shadow: 0 0 0 14px rgba(242,202,122,.12), 0 0 60px rgba(242,202,122,.9); } }
+.dome-label { font: 600 20px var(--brand); letter-spacing: -0.02em; }
+.dome-items { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 14px; }
+.dome-items span { padding: 5px 11px; border-radius: 999px; background: var(--app-muted); font-size: 12.5px; font-weight: 550; color: var(--ink-2); animation: bob 5s ease-in-out infinite; }
+.dome-items span:nth-child(2) { animation-delay: -1s; }
+.dome-items span:nth-child(3) { animation-delay: -2s; }
+.dome-items span:nth-child(4) { animation-delay: -3s; }
+.dome-items span:nth-child(5) { animation-delay: -4s; }
+@keyframes bob { 50% { transform: translateY(-4px); } }
+.dome-reply { margin-top: 14px; min-height: 4.6em; font-size: 14px; line-height: 1.55; color: var(--ink-2); text-align: left; }
+.wifi { margin: 18px auto 0; display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 12px 8px 14px; border-radius: 999px; background: var(--glass-card); color: var(--ink); box-shadow: 0 0 0 1px var(--glass-edge) inset, 0 8px 24px -12px rgba(17,18,20,.4); font-weight: 600; font-size: 14px; }
+.wifi-ic { display: grid; }
+.wifi-ic .ic { width: 18px; height: 18px; }
+.wifi .off { display: none; }
+.switch { width: 44px; height: 26px; border-radius: 999px; background: var(--sage); position: relative; transition: background-color .3s; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 21px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: left .35s var(--snap); }
+.offline-note { margin-top: 12px; text-align: center; font-size: 12.5px; color: var(--ink-2); }
+.dome-card.is-off .offline-note { color: rgba(255,255,255,.72); }
+.dome-card.is-off .wifi .on { display: none; }
+.dome-card.is-off .wifi .off { display: block; }
+.dome-card.is-off .switch { background: var(--switch-off); }
+.dome-card.is-off .switch::after { left: 3px; }
+.dome-card.is-off .net-node { opacity: .25; transform: translateY(-4px); }
+.dome-card.is-off .dome-lines path { opacity: 0; }
+.dome-card.is-off .dome-sun { background: radial-gradient(circle at 40% 35%, #F2EEDF, #C9C3AE); box-shadow: 0 0 0 8px rgba(242,238,223,.12), 0 0 30px rgba(242,238,223,.4); }
+@media (max-width: 900px) { .privacy { grid-template-columns: 1fr; } }
+
+/* Numbers */
+.numbers { max-width: 1180px; margin: 0 auto; padding: clamp(40px, 6vw, 80px) var(--gutter-x) clamp(90px, 10vw, 140px); display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+.figure { padding: 24px 22px 26px; border-top: 1px solid var(--line-2); }
+.figure strong { display: block; font: 600 clamp(54px, 6vw, 88px)/1 var(--brand); letter-spacing: -0.05em; font-variant-numeric: tabular-nums; }
+.figure p { margin-top: 12px; color: var(--ink-2); font-size: 15px; max-width: 18em; }
+@media (max-width: 900px) { .numbers { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 420px) { .figure { padding: 20px 4px 22px; } }
+
+/* The download band: its sky (above), then every file. Links to #releases land on the files, with the foot of
+   the sky still in view above. */
+.band { position: relative; }
+.releases { position: relative; z-index: 1; background: var(--bg); padding: clamp(32px, 5vw, 64px) var(--gutter-x) clamp(100px, 12vw, 160px); scroll-margin-top: 30vh; }
+.releases-body { max-width: 1080px; margin: 0 auto; container: band / inline-size; }
+.noscript-note { margin-top: 10px; font-size: 14px; }
+.table-scroll--downloads { border-radius: 22px; background: var(--card); box-shadow: var(--card-shadow); }
+.downloads { width: 100%; border-collapse: collapse; font-size: 15px; }
+.downloads th, .downloads td { padding: 16px 20px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--line); }
+.downloads thead th { padding-block: 12px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.downloads tbody tr:last-child > * { border-bottom: 0; }
+.downloads tbody th { font-weight: 600; white-space: nowrap; }
+.arch { display: block; font-size: 13px; font-weight: 450; color: var(--ink-2); }
+.req, .sign { color: var(--ink-2); font-size: 14px; }
+.sign-dot { margin-right: 8px; vertical-align: 0; color: var(--ink-3); }
+.sign-dot--yes { color: var(--sage); }
+.file { text-align: right; white-space: nowrap; }
+.dl {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-height: 44px; max-width: 100%; padding: 6px 16px; border-radius: 22px;
+  font-size: 14px; font-weight: 600; color: var(--ink); white-space: normal; text-align: left;
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+  transition: background-color .2s, box-shadow .2s, color .2s;
+}
+.dl:hover { background: var(--wash); }
+.dl .ic { width: 17px; height: 17px; }
+/* app.js lights the row for this visitor's computer. */
+.downloads tr.is-match { background: color-mix(in srgb, var(--blue) 6%, transparent); }
+.dl--match { background: var(--btn-bg); color: #fff; box-shadow: 0 10px 24px -12px var(--btn-glow); }
+.dl--match:hover { background: var(--btn-bg-hover); }
+.brew { margin-top: 28px; display: grid; gap: 10px; justify-items: start; }
+.aside { font-size: 14px; color: var(--ink-2); }
+.phones { margin-top: 16px; }
+/* Measured in the text's own size, so larger text turns the rows into cards sooner. */
+@container band (max-width: 46rem) {
+  .table-scroll--downloads { overflow: visible; background: none; box-shadow: none; border-radius: 0; }
+  .downloads, .downloads tbody, .downloads tr, .downloads th, .downloads td { display: block; }
+  .downloads thead { display: none; }
+  .downloads tbody { display: grid; gap: 10px; }
+  .downloads tr { padding: 16px 18px; border-radius: 18px; background: var(--card); box-shadow: var(--card-shadow); }
+  .downloads tr.is-match { background: var(--card); box-shadow: 0 0 0 2px var(--blue), var(--card-shadow); }
+  .downloads th, .downloads td { padding: 0; border: 0; }
+  .downloads tbody th { white-space: normal; }
+  .downloads .req { margin-top: 6px; }
+  .downloads .sign { margin-top: 4px; }
+  .downloads .file { margin-top: 12px; text-align: left; }
+}
+
+/* Wide enough for one line each, the download buttons keep to one. */
+@container band (min-width: 46.01rem) { .downloads .file .dl { white-space: nowrap; } }
+
+/* Commands, with a Copy button once app.js knows the clipboard is there. */
+.cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; padding: 6px 6px 6px 14px; border-radius: 12px; background: var(--card); box-shadow: 0 0 0 1px var(--line-2) inset; }
+.cmd pre { margin: 0; min-width: min(100%, 12rem); flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.5; }
+.copy { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 44px; padding: 0 14px; border-radius: 9px; background: var(--wash); font-size: 13px; font-weight: 600; color: var(--ink); transition: background-color .2s; }
+.copy:hover { background: var(--line-2); }
+.copy .ic { width: 15px; height: 15px; }
+.copy .icon-done, .copy.is-done .icon-copy { display: none; }
+.copy.is-done .icon-done { display: block; color: var(--sage); }
+
+/* Questions, then every detail */
+.faq { max-width: 880px; margin: 0 auto; padding: clamp(40px, 6vw, 80px) var(--gutter-x) clamp(100px, 12vw, 170px); }
+.faq .two-tone { text-align: center; }
+.faq-list { margin-top: 48px; display: grid; gap: 10px; }
+.faq details { border-radius: 18px; background: var(--card); box-shadow: 0 0 0 1px var(--line); overflow: hidden; transition: box-shadow .3s; }
+.faq details[open] { box-shadow: 0 0 0 1px var(--line-2), 0 20px 40px -30px rgba(17,18,20,.35); }
+.faq summary { list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 20px 22px; font-weight: 600; font-size: 17px; border-radius: 18px; }
+.faq summary::-webkit-details-marker { display: none; }
+.faq summary::after { content: ""; flex: none; width: 10px; height: 10px; border-right: 2px solid var(--ink-2); border-bottom: 2px solid var(--ink-2); transform: rotate(45deg) translate(-2px, -2px); transition: transform .4s var(--snap); }
+.faq details[open] > summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
+.faq details > :not(summary) { margin: 0 22px 18px; }
+.faq details > :not(summary):last-child { margin-bottom: 22px; }
+.faq details > .table { width: calc(100% - 44px); }
+.faq details[open] > :not(summary) { animation: rise .5s var(--ease); }
+.faq-answer, .more-intro { color: var(--ink-2); }
+.deep { margin-top: clamp(64px, 8vw, 100px); }
+.deep-title { text-align: center; font: 600 clamp(26px, 1.3rem + 1.2vw, 36px)/1.1 var(--brand); letter-spacing: -0.025em; }
+.deep-intro { max-width: 34em; margin: 12px auto 0; text-align: center; color: var(--ink-2); }
+.deep .faq-list { margin-top: 32px; }
+.deep summary { font-size: 16px; }
+.facts { padding-left: 1.1em; display: grid; gap: 8px; color: var(--ink-2); font-size: 15px; }
+.facts li::marker { color: var(--ink-3); }
+.grid-list { display: grid; gap: 18px; font-size: 15px; }
+.grid-list dt { font-weight: 600; }
+.grid-list dd { margin-top: 4px; color: var(--ink-2); }
+@media (min-width: 760px) { .grid-list--three { grid-template-columns: repeat(3, 1fr); } }
+
+/* Reference tables inside the details */
+.table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.table caption { text-align: left; }
+.table th, .table td { padding: 9px 12px 9px 0; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); }
+.table thead th { font-size: 12.5px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+.table tbody th { font-weight: 550; }
+.table td { color: var(--ink-2); }
+.table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.table tbody tr:last-child > * { border-bottom: 0; }
+.table--catalog { min-width: 36rem; }
+.cat-role { display: none; }
 @media (max-width: 640px) {
-  .footer {
-    --glow-w: 78%;
-  }
+  .table--catalog { min-width: 21.5rem; }
+  .table--catalog th:nth-child(2), .table--catalog td:nth-child(2) { display: none; }
+  .cat-role { display: block; font-size: 12.5px; font-weight: 450; color: var(--ink-2); }
+  .table--stack, .table--stack tbody, .table--stack tr, .table--stack th, .table--stack td { display: block; }
+  .table--stack thead { display: none; }
+  .table--stack tr { padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .table--stack tbody tr:last-child { border-bottom: 0; }
+  .table--stack th, .table--stack td { padding: 2px 0; border: 0; }
+  .table--stack td[data-label]::before { content: attr(data-label) ": "; font-weight: 600; color: var(--ink); }
 }
 
-/* Forced colors: the sky, the stars and the moon drop out, and the text takes the visitor's own colours. */
-@media (forced-colors: active) {
-  .footer,
-  .night,
-  .night-ground {
-    background: Canvas;
-    color: CanvasText;
-  }
+/* Signing and checksums: three steps once open. */
+.verify-body { display: grid; gap: 18px; }
+.verify-intro { display: grid; gap: 10px; color: var(--ink-2); font-size: 15px; }
+.verify-steps { display: grid; gap: 14px; }
+.verify-step { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; font-size: 14px; color: var(--ink-2); }
+@media (min-width: 860px) { .verify-steps { grid-template-columns: repeat(3, 1fr); } }
 
-  .night-sky {
-    display: none;
-  }
+/* Buttons over the skies */
+.pill--glass {
+  background: var(--glass); color: var(--ink);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: 0 0 0 1px var(--glass-edge) inset, 0 10px 30px -12px rgba(17,18,20,.25);
+}
+.pill--glass:hover { background: var(--glass-hi); transform: translateY(-1px); }
+.pill--light { background: #fff; color: #111214; box-shadow: 0 10px 40px -10px rgba(242, 202, 122, .55); }
+.pill--light:hover { transform: translateY(-1px); }
+.pill--glass-dark { background: rgba(255,255,255,.1); color: #fff; box-shadow: 0 0 0 1px rgba(255,255,255,.18) inset; -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+.pill--glass-dark:hover { background: rgba(255,255,255,.16); }
 
-  /* With no sky to show, the closing line needs only a little room above it. */
-  .night {
-    padding-top: clamp(48px, 8vw, 96px);
-  }
+/* The last light. Dark in both themes, so the footer carries straight on from it. */
+.finale { position: relative; min-height: 112vh; min-height: 112svh; display: flex; flex-direction: column; color: #fff; isolation: isolate; overflow: clip; color-scheme: dark; --focus: #8FB8F2; }
+.finale-sky { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; display: block; background: linear-gradient(180deg, #232C5C, #5A4F86 50%, #D98A63 63%, #2E3768 64%, #1A2142); }
+.finale-inner { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: clamp(120px, 16vh, 200px) var(--gutter-x) 40px; text-align: center; }
+.finale-title { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.finale-kicker { font: 500 clamp(18px, 1rem + .6vw, 24px) var(--brand); letter-spacing: .02em; color: rgba(255,255,255,.75); }
+.finale-wm { width: min(84vw, 760px); height: auto; aspect-ratio: 4203 / 794; color: #fff; overflow: visible; filter: drop-shadow(0 10px 40px rgba(0,0,0,.25)); }
+.finale-lead { margin-top: 28px; font-size: clamp(17px, 1rem + .3vw, 20px); color: rgba(255,255,255,.8); }
+.finale .hero-actions { margin-top: 30px; }
+.platforms { list-style: none; margin: 36px 0 0; padding: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.platforms a { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; padding: 8px 14px; border-radius: 999px; font-size: 13.5px; font-weight: 550; color: rgba(255,255,255,.85); background: rgba(255,255,255,.08); box-shadow: 0 0 0 1px rgba(255,255,255,.14) inset; transition: background-color .2s; }
+.platforms a:hover { background: rgba(255,255,255,.16); }
+.platforms small { font: 500 11.5px var(--mono); color: rgba(255,255,255,.6); }
 
-  .night::after {
-    background: CanvasText;
-  }
+/* Footer: nightfall, the end of the day. The page ends dark in both themes. */
+.foot {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 28px 48px;
+  align-items: start;
+  padding: clamp(56px, 7vw, 88px) var(--gutter-x) calc(32px + var(--safe-b));
+  background: var(--night);
+  color: rgba(255,255,255,.72);
+  font-size: 14px;
+  color-scheme: dark;
+  --focus: #8FB8F2;
+}
+.foot-brand { display: inline-flex; align-items: center; min-height: 44px; }
+.foot .wordmark { width: 128px; height: 24px; color: #fff; }
+.foot-nav { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: 12px 56px; }
+.foot-nav ul { list-style: none; margin: 0; padding: 0; display: grid; align-content: start; gap: 0; }
+.foot-nav a { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; color: rgba(255,255,255,.75); }
+.foot-nav a:hover { color: #fff; text-decoration: underline; text-underline-offset: 4px; }
+.foot-note { grid-column: 1 / -1; padding-top: 22px; border-top: 1px solid rgba(255,255,255,.1); color: rgba(255,255,255,.6); font-size: 13px; }
 
-  /* The figure's line is shorter than its letters, so a backplate behind it would cover the label above. */
-  .ledger-num {
-    forced-color-adjust: none;
-    color: CanvasText;
-  }
+/* The count: what this page asked the network for while it was read, from the browser's own record. */
+.ledger { grid-column: 1 / -1; max-width: 640px; }
+.ledger-label { font-size: 12.5px; font-weight: 600; letter-spacing: .02em; color: rgba(255,255,255,.62); }
+.ledger-line { display: flex; align-items: baseline; gap: 14px; margin-top: 8px; color: #fff; font-size: 16px; }
+.ledger-num { font: 600 clamp(40px, 5vw, 56px)/1 var(--brand); letter-spacing: -0.04em; color: var(--sun); font-variant-numeric: tabular-nums; }
+.ledger-hosts { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; font-size: 13px; }
+.ledger-hosts li { color: rgba(255,255,255,.62); }
+.ledger-host { font-family: var(--mono); color: rgba(255,255,255,.85); overflow-wrap: anywhere; }
+.ledger-own { margin-top: 8px; font-size: 13px; color: rgba(255,255,255,.62); }
+@media (max-width: 760px) {
+  .foot { grid-template-columns: 1fr; }
+  .foot-nav { justify-content: flex-start; gap: 12px 40px; }
 }
 
-/* Product stills that load late fade in once, when app.js has seen them arrive. */
-/* The copy of the app picture that lies over it while the theme changes (see holdHeroStill in app.js). */
-.still-ghost {
-  position: absolute;
-  max-width: none;
-  pointer-events: none;
-}
+/* The floating download */
+.float-dl { position: fixed; right: max(20px, var(--safe-r)); bottom: max(20px, var(--safe-b)); z-index: 40; min-height: 52px; padding: 0 22px 0 18px; font-size: 15.5px; box-shadow: 0 16px 40px -12px rgba(17,18,20,.55); transform: translateY(140%); opacity: 0; visibility: hidden; transition: transform .7s var(--snap), opacity .5s, visibility .7s; }
+.float-dl.is-on { transform: none; opacity: 1; visibility: visible; }
+html:not(.motion-on) .float-dl { display: none; }
+/* Over the night sections the dark pill would vanish, so it turns light with the top bar. */
+:root:has(.masthead.on-dark) .float-dl { background: #fff; color: #111214; }
+@media (max-width: 760px) { .float-dl { display: none; } }
 
-.still-ghost.is-out {
-  opacity: 0;
-}
+@keyframes rise { from { opacity: 0; transform: translateY(18px); } }
 
-.fade .still[loading="lazy"]:not(.is-in) {
-  opacity: 0;
-}
+/* Endless loops rest while their section is off screen (motion.js sets is-idle). */
+.is-idle *, .is-idle *::before, .is-idle *::after { animation-play-state: paused !important; }
 
-/* Hover, only where a pointer can hover */
-@media (hover: hover) {
-  .nav a:hover,
-  .footer-nav a:hover {
-    color: var(--ink);
-  }
-
-  .nav a:hover,
-  .theme:hover {
-    background: var(--surface);
-  }
-
-  .theme:hover {
-    color: var(--ink);
-  }
-
-  .btn:hover {
-    background: var(--btn-bg-hover);
-  }
-
-  .btn--quiet:hover,
-  .dl:hover {
-    background: var(--surface-hover);
-  }
-
-  .band-inner .dl.dl--match:hover {
-    background: var(--btn-bg-hover);
-  }
-
-  .is-past-action .btn--quiet:hover {
-    background: var(--btn-bg-hover);
-  }
-
-  /* Over the sky, hover fills stay see-through too. */
-  .js .masthead:is(:not(.is-scrolled), .is-over-sky) .nav a:hover,
-  .js .masthead:is(:not(.is-scrolled), .is-over-sky) .theme:hover {
-    background: color-mix(in srgb, var(--ink) 8%, transparent);
-  }
-
-  .js .masthead:is(:not(.is-scrolled), .is-over-sky):not(.is-past-action) .btn--quiet:hover {
-    background: color-mix(in srgb, var(--bg) 50%, transparent);
-  }
-
-  .dl:hover .icon,
-  .copy:hover {
-    color: var(--ink);
-  }
-
-  .band-inner .dl.dl--match:hover .icon {
-    color: var(--btn-ink);
-  }
-
-  .copy:hover {
-    border-color: var(--line-strong);
-  }
-
-  .quiet:hover,
-  .more summary:hover {
-    text-decoration: underline;
-    text-decoration-thickness: 1px;
-    text-underline-offset: 0.25em;
-  }
+/* Without scripts, or if motion.js stops: the story is a plain column of its six scenes, and everything that
+   waits for a beat is shown. */
+html:not(.js) .story-track, .motion-off .story-track { height: auto; }
+html:not(.js) .story-pin, .motion-off .story-pin { position: relative; height: auto; grid-template-columns: 1fr; }
+html:not(.js) .desk, .motion-off .desk { height: auto; }
+html:not(.js) .chat--story, .motion-off .chat--story { display: grid; gap: 28px; padding-bottom: 78px; }
+html:not(.js) .scene, .motion-off .scene { position: relative; inset: auto; opacity: 1; transform: none; filter: none; pointer-events: auto; padding-bottom: 8px; }
+html:not(.js) .scene + .scene, .motion-off .scene + .scene { border-top: 1px solid var(--app-line); padding-top: 24px; }
+html:not(.js) .story-list li, .motion-off .story-list li { display: block; }
+html:not(.js) .story-list button, .motion-off .story-list button { color: var(--ink); cursor: default; }
+html:not(.js) .story-list p, .motion-off .story-list p { max-height: none; opacity: 1; margin-top: 6px; color: var(--ink-2); }
+html:not(.js) .offline-toast, .motion-off .offline-toast { opacity: 1; transform: none; }
+html:not(.js) .approve-actions, .motion-off .approve-actions { display: none; }
+html:not(.js) .approve-done, .motion-off .approve-done { display: flex; }
+.motion-off .h-step, .motion-off .h-step .line, .motion-off .h-step .area, .motion-off .h-step .pts circle { opacity: 1; transform: none; clip-path: none; }
+.motion-off [data-reveal] { opacity: 1; transform: none; filter: none; }
+.motion-off [data-type] .w, .motion-off [data-stream] .w { opacity: 1; }
+@media (max-width: 980px) {
+  html:not(.js) .story-list, .motion-off .story-list { min-height: 0; }
 }
 
 /* Motion, only when the visitor has not asked for less */
 @media (prefers-reduced-motion: no-preference) {
-  html {
-    scroll-behavior: smooth;
-  }
+  html { scroll-behavior: smooth; }
 
-  .btn,
-  .dl {
-    transition: background-color 150ms ease-out, color 150ms ease-out, transform 150ms ease-out;
-  }
-
-  .btn:active,
-  .dl:active,
-  .copy:active {
-    transform: scale(0.97);
-  }
-
-  .masthead {
-    transition: border-color 200ms ease-out, background-color 200ms ease-out;
-  }
-
-  .sky-canvas {
-    transition: opacity 400ms ease-out;
-  }
+  .sky-canvas { transition: opacity 400ms ease-out; }
 
   /* The two skies hold still for this much scrolling while their suns move: the first while its sun climbs,
      the download band while its sun comes home. Only with scripts and WebGL, where something moves. */
-  .js:not(.no-gl) .sky-pin {
-    --scrub: 90vh;
-  }
-
-  .js:not(.no-gl) .band .sky-pin {
-    --scrub: 60vh;
-  }
-
+  .js:not(.no-gl) .sky-pin { --scrub: 90vh; }
+  .js:not(.no-gl) .band .sky-pin { --scrub: 60vh; }
   @supports (height: 1svh) {
-    .js:not(.no-gl) .sky-pin {
-      --scrub: 90svh;
-    }
-
-    .js:not(.no-gl) .band .sky-pin {
-      --scrub: 60svh;
-    }
+    .js:not(.no-gl) .sky-pin { --scrub: 90svh; }
+    .js:not(.no-gl) .band .sky-pin { --scrub: 60svh; }
   }
 
   /* A screen too short to show a sky whole does not hold it. */
   @media (max-height: 520px) {
-    .js:not(.no-gl) .sky-pin,
-    .js:not(.no-gl) .band .sky-pin {
-      --scrub: 0px;
-    }
+    .js:not(.no-gl) .sky-pin, .js:not(.no-gl) .band .sky-pin { --scrub: 0px; }
   }
 
-  .sky-title .ln {
-    transition: color 260ms linear;
-  }
+  .sky-title .ln { transition: color 260ms linear; }
+  .mark-o::before { transition: opacity 300ms linear, border-color 260ms linear; }
 
-  .mark-o::before {
-    transition: opacity 300ms linear, border-color 260ms linear;
-  }
+  /* The opening, once. A dawn sky first (motion.js paints it), then the words, then the app rising. Each piece
+     has a delay and ends by itself, so nothing waits on a script. */
+  .intro .nav { animation: rise 1s var(--ease) 1.5s both; }
+  .intro .i-1 { animation: rise 1s var(--ease) 1.25s both; }
+  .intro .i-2 { animation: riseBlur 1.2s var(--ease) 1.4s both; }
+  .intro .i-3 { animation: riseBlur 1.2s var(--ease) 1.55s both; }
+  .intro .i-4 { animation: rise 1.1s var(--ease) 1.8s both; }
+  .intro .i-5 { animation: rise 1.1s var(--ease) 1.95s both; }
+  .intro .i-6 { animation: stageUp 1.6s var(--ease) 2.05s both; }
+  .intro .hero-sky { background: linear-gradient(180deg, #141B3E 0%, #3A3E72 55%, #B87468 79%, #2B3361 80%, #141A3C 100%); }
+  .intro .hero-veil { animation: fade 1.6s ease 1s both; }
+  /* Without motion.js nothing paints over the dawn still, so the morning one stays. */
+  .motion-off .hero-sky { background: var(--hero-still); }
+  @keyframes rise { from { opacity: 0; transform: translateY(18px); } }
+  @keyframes riseBlur { from { opacity: 0; transform: translateY(32px); filter: blur(14px); } }
+  @keyframes stageUp { from { opacity: 0; transform: translateY(120px) scale(.94); } }
+  @keyframes fade { from { opacity: 0; } }
 
-  /* The sun comes up into the word-mark's o on the sunrise curve, and the ring comes back plainly. */
-  .o-sun {
-    transition: transform 900ms var(--sunrise), opacity 300ms linear;
-  }
-
-  .o-ring {
-    transition: opacity 400ms linear;
-  }
-
-  .progress {
-    transition: opacity 200ms ease-out;
-  }
-
-  /* The load moment, once, in 2 s from first paint. The horizon draws from the centre out, the sun comes up from
-     under it as first light turns to morning, and the copy on the ground arrives with the light. In Twilight
-     the same beat is dusk settling: the sun sinks to its crown. CSS runs all of it on the still, so it plays and
-     ends by itself. sky.js follows the still sun's clock, so the canvas joins the moment where it is. */
-  .sky-intro .sky--hero .sky-ground::before {
-    animation: horizon-draw 840ms var(--sunrise) both;
-  }
-
-  .sky-intro .sky--hero .sky-still-sun {
-    animation: sky-rise 1800ms var(--sunrise) 200ms both;
-  }
-
-  :root.sky-intro[data-theme="twilight"] .sky--hero .sky-still-sun {
-    animation-name: sky-settle;
-  }
-
-  .sky-intro .sky--hero .sky-still::before {
-    animation: sky-from 1800ms var(--sunrise) 200ms both;
-  }
-
-  .sky-intro .sky--hero .sky-copy,
-  .sky-intro .sky--hero .sky-note {
-    animation: copy-in 900ms linear 600ms both;
-  }
-
-  /* The app window rises over the ground as it comes into view (sky.js adds both classes). */
-  .sky-rises #interface {
-    transition: transform 1100ms var(--sunrise), opacity 500ms linear;
-  }
-
-  .sky-rises #interface:not(.is-in) {
-    opacity: 0;
-    transform: translateY(48px) scale(0.975);
-  }
-
-  .sky-hint {
-    transition: opacity 150ms ease-out, visibility 150ms;
-  }
-
-  .nav-watch .masthead .btn--quiet {
-    transition: background-color 150ms ease-out, color 150ms ease-out, transform 150ms ease-out, opacity 200ms ease-out, visibility 200ms;
-  }
+  .sky-hint { transition: opacity 150ms ease-out, visibility 150ms; }
 
   /* As the sun crosses the horizon the page's colours fade over 300 ms instead of cutting. app.js sets the class
-     for the length of the fade. Text colour fades where it is set, never on an ancestor as well. */
-  .theme-fade body,
-  .theme-fade .sky,
-  .theme-fade .ground,
-  .theme-fade .masthead,
-  .theme-fade .menu-panel {
-    transition: background-color 300ms ease-out, border-color 300ms ease-out;
+     for the length of the fade. */
+  .theme-fade body, .theme-fade .sky, .theme-fade .releases,
+  .theme-fade .step, .theme-fade .faq details, .theme-fade .mac, .theme-fade .chat, .theme-fade .mac-bar,
+  .theme-fade .card, .theme-fade .nav, .theme-fade .table-scroll--downloads {
+    transition: background-color 300ms ease-out, color 300ms ease-out, box-shadow 300ms ease-out;
   }
-
-  .theme-fade .stage--sky {
-    transition: --stage-sky-a 300ms ease-out, --stage-sky-b 300ms ease-out, --stage-sky-c 300ms ease-out;
-  }
-
-  .theme-fade .sky-ground::before {
-    transition: background-color 300ms ease-out;
-  }
-
-  .theme-fade .sky-ground,
-  .theme-fade .stage-note,
-  .theme-fade .quiet,
-  .theme-fade .brand,
-  .theme-fade .menu-button {
-    transition: color 300ms ease-out;
-  }
-
-  .theme-fade .nav a,
-  .theme-fade .theme {
+  .theme-fade .sky-ground::before { transition: background-color 300ms ease-out; }
+  .theme-fade .sky-ground, .theme-fade .stage-note, .theme-fade .quiet, .theme-fade .sec-lead,
+  .theme-fade .two-tone span, .theme-fade .sky-hint {
     transition: color 300ms ease-out, background-color 300ms ease-out;
   }
-
-  .theme-fade .btn,
-  .theme-fade .sky-hint {
-    transition: color 300ms ease-out, background-color 300ms ease-out, box-shadow 300ms ease-out, opacity 150ms ease-out;
-  }
-
-  .nav a,
-  .theme,
-  .footer-nav a {
-    transition: background-color 150ms ease-out, color 150ms ease-out;
-  }
-
-  .copy {
-    transition: color 150ms ease-out, border-color 150ms ease-out, transform 150ms ease-out;
-  }
-
-  .dl .icon {
-    transition: color 150ms ease-out;
-  }
-
-  .theme .icon {
-    transition: opacity 200ms cubic-bezier(0.2, 0, 0, 1), transform 200ms cubic-bezier(0.2, 0, 0, 1), filter 200ms cubic-bezier(0.2, 0, 0, 1);
-  }
-
-  .quiet .icon,
-  .more summary::after {
-    transition: transform 150ms ease-out;
-  }
-
-  .fade .still[loading="lazy"] {
-    transition: opacity 600ms cubic-bezier(0.2, 0, 0, 1);
-  }
-
-  .still-ghost {
-    transition: opacity 300ms ease-out;
-  }
-
-  /* The picker's sun moves on the sunrise curve. The table follows at the speed of the theme fade. */
-  .pick-sun {
-    transition: translate 900ms var(--sunrise);
-  }
-
-  .pick-stop,
-  .pick-stop::before {
-    transition: color 200ms ease-out, background-color 200ms ease-out;
-  }
-
-  .tiers :is(.mem, .model, .total-num) {
-    transition: color 300ms ease-out;
-  }
-
-  .tiers tbody tr,
-  .tiers tbody tr > * {
-    transition: background-color 300ms ease-out, box-shadow 300ms ease-out;
-  }
-
-  .tiers .bar-fill {
-    transition: opacity 300ms ease-out, filter 300ms ease-out;
-  }
 }
 
-@keyframes horizon-draw {
-  from { transform: scaleX(0); }
-}
-
+@keyframes horizon-draw { from { transform: scaleX(0); } }
 /* The still sun starts 1.12 radii under the rule in Daylight, and 0.3 above it in Twilight. Each ends where the
    sun rests, which CSS or sky.js has set. */
-@keyframes sky-rise {
-  from { transform: translateY(calc(var(--sun-r) * 2.12)); }
+@keyframes sky-rise { from { transform: translateY(calc(var(--sun-r) * 2.12)); } }
+@keyframes sky-settle { from { transform: translateY(calc(var(--sun-r) * 0.7)); } }
+@keyframes sky-from { from { opacity: 1; } to { opacity: 0; } }
+@keyframes copy-in { from { opacity: 0; } }
+
+/* Less motion: loops stop, and what moves on scroll is set where it ends. */
+@media (prefers-reduced-motion: reduce) {
+  .dot { animation: none; }
+  html { scroll-behavior: auto; }
+  .ticker-track, .drift-row, .rig-wires path, .dome-lines path, .dome-items span, .dome-sun, .scan-pulse, .caret { animation: none !important; }
+  .drift { overflow-x: auto; mask-image: none; -webkit-mask-image: none; }
+  .drift-row { flex-wrap: wrap; width: auto; justify-content: center; padding: 0 var(--gutter-x); }
+  .drift-row span:nth-child(n + 18) { display: none; }
+  .motion-on [data-reveal] { transform: none; filter: none; transition: opacity .3s linear; }
+  .scene, .scene.is-past { transform: none; filter: none; transition: opacity .2s linear; }
+  .js .h-step { transform: none; transition: opacity .3s linear; }
+  .js .h-step .line, .js .h-step .area { clip-path: none; }
+  .model h3, .model h3.swap { transform: none; filter: none; }
+  .story-list li.is-on { animation: none; }
 }
 
-@keyframes sky-settle {
-  from { transform: translateY(calc(var(--sun-r) * 0.7)); }
-}
-
-@keyframes sky-from {
-  from { opacity: 1; }
-  to { opacity: 0; }
-}
-
-@keyframes copy-in {
-  from { opacity: 0; }
-}
-
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .quiet:hover .icon {
-    transform: translateX(2px);
-  }
-}
-
-/* Medium widths: table columns stop following the axis so every cell keeps room, and downloads become rows. */
-@media (max-width: 1150px) {
-  .table th:first-child {
-    width: 34%;
-  }
-
-  .verify-steps {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 24px;
-    max-width: 42rem;
-  }
-
-
-  .tiers-mem {
-    width: 14%;
-  }
-
-  .tiers-total {
-    width: 20%;
-  }
-
-  .downloads,
-  .downloads tbody,
-  .downloads tr,
-  .downloads th,
-  .downloads td {
-    display: block;
-  }
-
-  .downloads thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .downloads tbody tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: 24px;
-    row-gap: 4px;
-    align-items: center;
-    padding: 18px 0;
-    border-top: 1px solid var(--line);
-  }
-
-  .downloads tbody tr:first-child {
-    border-top-color: var(--line-strong);
-  }
-
-  .downloads tbody tr:last-child {
-    border-bottom: 1px solid var(--line);
-  }
-
-  .downloads tbody tr > *,
-  .downloads tbody tr:first-child > *,
-  .downloads tbody tr:last-child > * {
-    padding: 0;
-    border: 0;
-  }
-
-  .downloads tbody th,
-  .downloads .req,
-  .downloads .sign {
-    grid-column: 1;
-  }
-
-  .downloads .arch {
-    display: inline;
-    margin-left: 4px;
-  }
-
-  .downloads .file {
-    grid-column: 2;
-    grid-row: 1 / span 3;
-  }
-
-}
-
-/* One column. Tables become stacked rows. */
-/* The memory column is too narrow here to hold "and up" beside its number, so it always sits under it. */
-@media (min-width: 901px) and (max-width: 1150px) {
-  .tiers .mem-up {
-    display: block;
-    margin: 2px 0 0;
-  }
-}
-
-@media (max-width: 900px) {
-  .nav,
-  .js .theme-slot {
-    display: none;
-  }
-
-  /* One Download on the first screen: the top bar's waits until the hero's has scrolled away. */
-  .nav-watch .masthead:not(.is-past-action) .btn--quiet {
-    visibility: hidden;
-    opacity: 0;
-  }
-
-  .menu {
-    display: block;
-  }
-
-  .split,
-  .side,
-  .grid-list,
-  .footer-inner {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .split-head h2,
-  .split-head h3,
-  .side-copy h2 {
-    max-width: 18em;
-  }
-
-  .ladder {
-    grid-template-columns: minmax(0, 1fr);
-    border-top: 0;
-  }
-
-  .rung:last-child {
-    padding-bottom: 24px;
-  }
-
-  .rung {
-    padding: 28px 0 32px 28px;
-    border-top: 1px solid var(--line-strong);
-  }
-
-  .rung-dot {
-    top: 32px;
-  }
-
-  .rung h3 {
-    line-height: 1.1;
-  }
-
-  /* Heading and words first, then the picture, as in every other chapter. */
-  .side {
-    row-gap: 32px;
-  }
-
-  .side-copy {
-    padding-top: 0;
-  }
-
-  .grid-list > div:last-child {
-    padding-bottom: 8px;
-  }
-
-  .pair {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .verify-steps {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 24px;
-    margin-top: 8px;
-  }
-
-  /* Models: one block per amount of memory, each model on its own line. */
-  .tiers,
-  .tiers tbody,
-  .tiers tr,
-  .tiers th,
-  .tiers td {
-    display: block;
-  }
-
-  .tiers,
-  .table--stack {
-    container-type: inline-size;
-  }
-
-  .tiers thead,
-  .table--stack thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .tiers tbody tr {
-    padding: 24px 0;
-    border-top: 1px solid var(--line);
-  }
-
-  .tiers tbody tr:first-child {
-    border-top-color: var(--line-strong);
-  }
-
-  .tiers tbody tr:last-child {
-    border-bottom: 1px solid var(--line);
-  }
-
-  .tiers tbody tr > * {
-    padding: 0;
-    border: 0;
-  }
-
-  .tiers tbody tr:last-child > * {
-    border-bottom: 0;
-  }
-
-  /* Here the row is one block, so the row carries the tint. */
-  .tiers tbody tr.is-lit {
-    background: var(--spot);
-    box-shadow: -12px 0 0 var(--spot), 12px 0 0 var(--spot);
-  }
-
-  .tiers tbody tr.is-lit > *,
-  .tiers tbody tr.is-lit > :first-child,
-  .tiers tbody tr.is-lit > :last-child {
-    background: none;
-    box-shadow: none;
-  }
-
-  .tiers tbody th {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    margin-bottom: 16px;
-  }
-
-  .tiers .mem-up {
-    margin-top: 0;
-  }
-
-  .tiers td[data-label] {
-    position: relative;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    column-gap: 10px;
-    padding: 5px 0 5px 6.5rem;
-  }
-
-  .tiers td[data-label]::before {
-    content: attr(data-label);
-    position: absolute;
-    left: 0;
-    color: var(--ink-2);
-    font-size: var(--t-small);
-  }
-
-  .tiers .model {
-    display: inline;
-  }
-
-  .tiers .size {
-    display: inline;
-    margin-top: 0;
-  }
-
-  /* Each label keeps its colour key, since the column heads are hidden at this width. */
-  .tiers td[data-label]::before {
-    padding-left: 16px;
-    background: radial-gradient(circle at 4.5px 50%, var(--key) 4.5px, transparent 5px) no-repeat;
-  }
-
-  .tiers td:nth-of-type(1) { --key: var(--bar-fast); }
-  .tiers td:nth-of-type(2) { --key: var(--bar-balanced); }
-  .tiers td:nth-of-type(3) { --key: var(--bar-smart); }
-  .tiers td:nth-of-type(4) { --key: transparent; }
-
-  .tiers td.total {
-    flex-wrap: nowrap;
-    align-items: center;
-    gap: 16px;
-    margin-top: 8px;
-  }
-
-  .tiers .bar {
-    flex: 1 1 auto;
-    max-width: 18rem;
-    margin-top: 0;
-  }
-
-  .tiers .total-num {
-    flex: none;
-    color: var(--ink-2);
-    font-size: var(--t-small);
-  }
-
-  .table--stack,
-  .table--stack tbody,
-  .table--stack tr,
-  .table--stack th,
-  .table--stack td {
-    display: block;
-  }
-
-  .table--stack th:first-child,
-  .table--stack th:nth-child(n) {
-    width: auto;
-  }
-
-  .table--stack tbody tr {
-    padding: 16px 0;
-    border-top: 1px solid var(--line);
-  }
-
-  .table--stack tbody tr:first-child {
-    border-top-color: var(--line-strong);
-  }
-
-  .table--stack tbody tr:last-child {
-    border-bottom: 1px solid var(--line);
-  }
-
-  /* The row carries the rule and the space. Its cells carry neither, in the first and last rows too. */
-  .table--stack tbody tr > *,
-  .table--stack tbody tr:first-child > *,
-  .table--stack tbody tr:last-child > * {
-    border: 0;
-  }
-
-  .table--stack tbody th {
-    margin-bottom: 8px;
-    padding: 0;
-  }
-
-  /* Each cell names its column in a 7rem gutter on its left. */
-  .table--stack tbody td,
-  .table--stack tbody td.num {
-    position: relative;
-    padding: 4px 0 4px calc(7rem + 16px);
-    color: var(--ink);
-    text-align: left;
-  }
-
-  .table--stack tbody td::before {
-    content: attr(data-label);
-    position: absolute;
-    left: 0;
-    color: var(--ink-2);
-  }
-}
-
-/* Small screens: a narrow-window still, edge to edge */
-@media (max-width: 720px) {
-  html {
-    scroll-padding-top: calc(72px + var(--safe-t));
-  }
-
-  .narrow-only {
-    display: inline;
-  }
-
-  .wide-only,
-  .stage.wide-only {
-    display: none;
-  }
-
-  .at-narrow {
-    display: block;
-  }
-
-  :root {
-    --mast-h: 56px;
-  }
-
-  .masthead-inner {
-    gap: 12px;
-  }
-
-  .masthead-end {
-    gap: 8px;
-  }
-
-  .stage,
-  .stage--chat,
-  .stage--cards {
-    display: block;
-    margin-inline: calc(var(--gutter-x) * -1);
-    padding: 24px max(var(--gutter), var(--safe-r)) 0 max(var(--gutter), var(--safe-l));
-    border-radius: 0;
-  }
-
-  .stage--sky {
-    padding-top: 32px;
-  }
-
-  .stage--chat .panel,
-  .stage--cards .panel {
-    max-width: none;
-    margin-bottom: -1px;
-    border-radius: var(--r-window) var(--r-window) 0 0;
-    background: var(--bg);
-    box-shadow: var(--lift);
-  }
-
-  /* The command card stands clear of the floor with all four corners, and one edge only. */
-  .stage--cards,
-  .stage--strip {
-    padding-bottom: 24px;
-  }
-
-  /* The narrow page picture ends just under its last card, so only a thin strip of it fades. */
-  #pages .stage {
-    --fade: 12px;
-  }
-
-  .stage--cards .panel {
-    margin-bottom: 0;
-    border-radius: var(--r-window);
-  }
-
-  .stage--cards .panel::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    border-radius: inherit;
-    box-shadow: inset 0 0 0 1px var(--ring), inset 0 1px 0 var(--edge);
-    pointer-events: none;
-  }
-
-  .stage-note {
-    max-width: 34em;
-    margin: 16px 0 0;
-    text-align: left;
-  }
-
-  /* The stops sit evenly here, so each keeps a wide enough place to tap. */
-  .pick-stop {
-    left: calc(var(--in-l) + (100% - var(--in-l) - var(--in-r)) * var(--even));
-  }
-
-  .pick-sun {
-    --sun-at: var(--sun-even, 0);
-  }
-
-  .band .wrap {
-    width: 100%;
-  }
-
-  .band-inner {
-    border-radius: 0;
-  }
-
-  .band-table {
-    padding-left: max(var(--gutter), var(--safe-l));
-    padding-right: max(var(--gutter), var(--safe-r));
-  }
-
-}
-
-@media (max-width: 560px) {
-  .hero-note {
-    min-height: 3em;
-  }
-
-  .pick-track {
-    --in-l: 12px;
-    --in-r: max(22px, 1.75rem);
-  }
-
-  /* The role column moves under each model so the table stays compact, while min-width keeps columns readable inside .table-scroll. */
-  .table--catalog {
-    min-width: 21.5rem;
-  }
-
-  .table--catalog th:nth-child(2),
-  .table--catalog td:nth-child(2) {
-    display: none;
-  }
-
-  .cat-role {
-    display: block;
-  }
-
-  .table--catalog th:first-child {
-    width: 46%;
-  }
-
-  .table--catalog th,
-  .table--catalog td {
-    padding-right: 8px;
-  }
-
-  .table--catalog .num {
-    width: 4.75rem;
-  }
-
-  .table--catalog th:last-child,
-  .table--catalog td:last-child {
-    width: 3.75rem;
-    padding-left: 8px;
-    padding-right: 0;
-  }
-
-  /* Each download button moves under its platform, so every one stays in view. */
-  .downloads tbody tr {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .downloads .file {
-    grid-column: 1;
-    grid-row: auto;
-    margin-top: 10px;
-    text-align: left;
-  }
-
-  .downloads .dl {
-    width: auto;
-  }
-
-  .tiers td[data-label],
-  .tiers .total {
-    padding-left: 5.75rem;
-  }
-}
-
-@media (max-width: 480px) {
-  .masthead-inner {
-    flex-wrap: wrap;
-    row-gap: 4px;
-  }
-
-  .actions {
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .btn--primary {
-    width: 100%;
-  }
-
-}
-
-/* Container-based reflow for 200% text scaling on desktop, tablet, and mobile: stack the closing band and
-   downloads table before fixed rem columns collapse Requirements, switch memory picker to even stops when tight,
-   reflow stops into a wrapping row when four inline labels cannot fit, and stack table labels above values so narrow
-   cells never crush or overflow horizontally. */
-@container band (max-width: 65rem) {
-  .downloads,
-  .downloads tbody,
-  .downloads tr,
-  .downloads th,
-  .downloads td {
-    display: block;
-  }
-
-  .downloads thead {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-
-  .downloads tbody tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: 24px;
-    row-gap: 4px;
-    align-items: center;
-    padding: 18px 0;
-    border-top: 1px solid var(--line);
-  }
-
-  .downloads tbody tr:first-child {
-    border-top-color: var(--line-strong);
-  }
-
-  .downloads tbody tr:last-child {
-    border-bottom: 1px solid var(--line);
-  }
-
-  .downloads tbody tr > *,
-  .downloads tbody tr:first-child > *,
-  .downloads tbody tr:last-child > * {
-    padding: 0;
-    border: 0;
-  }
-
-  .downloads tbody th,
-  .downloads .req,
-  .downloads .sign {
-    grid-column: 1;
-  }
-
-  .downloads .arch {
-    display: inline;
-    margin-left: 4px;
-  }
-
-  .downloads .file {
-    grid-column: 2;
-    grid-row: 1 / span 3;
-  }
-}
-
-@container band (max-width: 50rem) {
-  .brew,
-  .phones {
-    max-width: none;
-  }
-}
-
-@container band (max-width: 34rem) {
-  .downloads tbody tr {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .downloads .file {
-    grid-column: 1;
-    grid-row: auto;
-    margin-top: 10px;
-    text-align: left;
-  }
-
-  .downloads .dl {
-    width: auto;
-  }
-}
-
-/* A narrow file list, at any zoom, gives its side padding back to the rows. */
-@container band (max-width: 30rem) {
-  .band-table {
-    padding-left: max(var(--gutter), var(--safe-l));
-    padding-right: max(var(--gutter), var(--safe-r));
-  }
-}
-
-/* The actions on a sky's ground stack once the ground is narrow for its text size, at any zoom. */
-@container ground (max-width: 30rem) {
-  .sky-copy .actions {
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .sky-copy .btn--primary {
-    width: 100%;
-  }
-}
-
-@container (max-width: 44rem) {
-  .pick-stop {
-    left: calc(var(--in-l) + (100% - var(--in-l) - var(--in-r)) * var(--even));
-  }
-
-  .pick-sun {
-    --sun-at: var(--sun-even, 0);
-  }
-}
-
-@container (max-width: 17rem) {
-  .pick-sky {
-    display: none;
-  }
-
-  .pick-stop {
-    position: static;
-    flex: 1 1 auto;
-    flex-direction: row;
-    justify-content: center;
-    gap: 6px;
-    min-width: 44px;
-    min-height: 44px;
-    padding: 6px 10px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-control);
-    background: var(--bg);
-    translate: none;
-  }
-
-  .pick-stop::before {
-    flex: none;
-    margin: 0;
-  }
-
-  .tiers td[data-label],
-  .tiers .total,
-  .table--stack tbody td,
-  .table--stack tbody td.num {
-    padding-left: 0;
-  }
-
-  .tiers td[data-label] {
-    flex-direction: column;
-    align-items: flex-start;
-    row-gap: 2px;
-  }
-
-  .tiers td[data-label]::before,
-  .table--stack tbody td::before {
-    position: static;
-    display: block;
-    margin-bottom: 2px;
-  }
-
-  .tiers td.total {
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: 6px 12px;
-  }
-
-  .tiers .bar {
-    width: 100%;
-    max-width: none;
-  }
-}
-
-/* Forced colors (Windows High Contrast): keep interactive boundaries, switches, horizon rules, picker markers,
-   download bars, and lit rows visible when backgrounds and box-shadows are stripped. */
+/* Forced colors (Windows High Contrast): the skies and pictures drop out and the text takes the visitor's own
+   colours. */
 @media (forced-colors: active) {
-  /* The skies take the visitor's own colours: no canvas, a plain rule, and a sun with an edge. sky.js does not
-     start WebGL here. The word-mark's o is forced back to a visible letter, so its ring and sun are not needed. */
-  .sky-canvas,
-  .sky-still::before,
-  .mark-o::before,
-  .mark-o::after {
-    display: none;
-  }
-
-  .sky-still {
-    background: Canvas;
-  }
-
-  .brand {
-    --brass: currentColor;
-  }
-
-  .rung-dot {
-    --bg: Canvas;
-    color: CanvasText;
-  }
-
-  .sign-dot,
-  .key {
-    color: CanvasText;
-  }
-
-  .takeaway::before {
-    forced-color-adjust: none;
-    background: CanvasText;
-  }
-
-  .sky-still-sun {
-    forced-color-adjust: none;
-    border: 2px solid ButtonText;
-    background: ButtonFace;
-  }
-
-  /* The edge of the sun's control, drawn over the headline, whose letters stand on a solid plate here. */
-  .sun::before {
-    border: 2px solid ButtonText;
-  }
-
-  .o-sun {
-    fill: currentColor;
-  }
-
-  .masthead,
-  .js .masthead:is(:not(.is-scrolled), .is-over-sky),
-  html:not(.js) .masthead,
-  .menu-panel {
-    background: Canvas;
-    border-bottom: 1px solid CanvasText;
-  }
-
-  .btn,
-  .btn--quiet,
-  .dl,
-  .skip,
-  .menu-button,
-  .theme,
-  .copy {
-    border: 1px solid ButtonText;
-  }
-
-  .menu[open] .menu-button {
-    border-color: Highlight;
-  }
-
-  .progress-sun {
-    forced-color-adjust: none;
-    background: Highlight;
-  }
-
-  .cmd {
-    border: 1px solid CanvasText;
-  }
-
-  .switch {
-    border: 1px solid ButtonText;
-    background: Canvas;
-  }
-
-  .switch::after {
-    forced-color-adjust: none;
-    top: 2px;
-    left: 2px;
-    background: ButtonText;
-  }
-
-  .menu-theme[aria-pressed="true"] .switch {
-    forced-color-adjust: none;
-    border-color: Highlight;
-    background: Highlight;
-  }
-
-  .menu-theme[aria-pressed="true"] .switch::after {
-    forced-color-adjust: none;
-    left: 18px;
-    background: HighlightText;
-  }
-
-  .sky-ground::before {
-    top: 0;
-    height: 0;
-    background: none;
-    border-top: 1px solid CanvasText;
-  }
-
-  .pick-sky {
-    border-bottom-color: CanvasText;
-  }
-
-  .pick-sun {
-    forced-color-adjust: none;
-    border: 2px solid CanvasText;
-    background: Highlight;
-    box-shadow: none;
-  }
-
-  .pick-stop::before {
-    border-color: CanvasText;
-    background: Canvas;
-  }
-
-  .pick-stop:has(input:checked) {
-    border-color: Highlight;
-  }
-
-  .pick-stop:has(input:checked)::before {
-    forced-color-adjust: none;
-    border-color: Highlight;
-    background: Highlight;
-  }
-
-  .tiers tbody tr.is-lit,
-  .downloads tbody tr.is-match {
-    outline: 2px solid Highlight;
-    outline-offset: -2px;
-  }
-
-  .band-inner .dl.dl--match {
-    border-color: Highlight;
-  }
-
-  .bar {
-    border: 1px solid CanvasText;
-    background: Canvas;
-  }
-
-  .bar i,
-  .bar i:nth-child(n) {
-    forced-color-adjust: none;
-    background: Highlight;
-  }
-
-  .window,
-  .panel--card,
-  .band-inner {
-    border: 1px solid CanvasText;
-  }
-
-  :focus-visible,
-  .pick-stop input:focus-visible + .pick-name {
-    outline-color: Highlight;
-  }
-
-  .sun:focus-visible::before {
-    outline: 2px solid Highlight;
-    box-shadow: none;
-  }
-
-  .sky-hint {
-    border: 1px solid CanvasText;
-    background: Canvas;
-    color: CanvasText;
-  }
+  .sky-canvas, .sky-still::before, .mark-o::before, .mark-o::after, .desk-sky, .night-sky, .hero-sky, .hero-veil, .finale-sky { display: none; }
+  .finale { background: Canvas; color: CanvasText; }
+  .finale-kicker, .finale-lead, .platforms a, .platforms small { color: CanvasText; }
+  .finale-wm { color: CanvasText; }
+  .sky-still { background: Canvas; }
+  .sky-still-sun { forced-color-adjust: none; border: 2px solid ButtonText; background: ButtonFace; }
+  .sun::before { border: 2px solid ButtonText; }
+  .sun:focus-visible::before { outline: 2px solid Highlight; box-shadow: none; }
+  .sky-ground::before { top: 0; height: 0; background: none; border-top: 1px solid CanvasText; }
+  .sky-hint { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
+  .mark-o { color: CanvasText; }
+  .nav, .pill, .dl, .copy, .cmd, .mem, .wifi, .faq details, .step, .mac, .model, .rig-computer { border: 1px solid CanvasText; }
+  .mem button.on, .tiers tbody tr.on, .dl--match { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  .bar i, .bar:nth-child(n) i { forced-color-adjust: none; background: Highlight; }
+  .meter i, .tip-pcts button.on { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  :focus-visible, .sun:focus-visible::before { outline: 2px solid Highlight; }
+  .switch { forced-color-adjust: none; border: 1px solid Highlight; background: Highlight; }
+  .switch::after { background: HighlightText; }
+  .wifi[aria-checked="false"] .switch { border-color: ButtonText; background: ButtonFace; }
+  .wifi[aria-checked="false"] .switch::after { background: ButtonText; }
 }
