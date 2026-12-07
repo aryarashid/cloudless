@@ -971,6 +971,31 @@ describe("public site metadata", () => {
     expect((hostsEl.children[0] as FakeNode).fullText()).toBe("api.github.com to check for a newer release");
   });
 
+  it("keeps Twilight footer heading contrast, forced-colors Wi-Fi switch contrast, and 320px compare table readability", () => {
+    const css = readSite("styles.css");
+    const chaptersCss = readSite("chapters.css");
+
+    // Twilight's "Good morning." is wider than Daylight's "Good night.", so the footer glow mask and rim stop
+    // must widen with --n to keep WCAG AA contrast on narrow phone viewports.
+    expect(css).toContain("var(--t-night) * (5.3 + 1.4 * var(--n))");
+    expect(css).toContain("min(var(--title-end), 92%)");
+
+    // In forced-colors mode, the Wi-Fi switch must use OS system colors rather than var(--bg) so the thumb
+    // stays high-contrast even when the site theme disagrees with the High Contrast palette.
+    const forcedStart = chaptersCss.indexOf("@media (forced-colors: active)");
+    expect(forcedStart).toBeGreaterThan(-1);
+    const forcedEnd = chaptersCss.indexOf("/* Set up in three steps.", forcedStart);
+    const wifiForced = chaptersCss.slice(forcedStart, forcedEnd);
+    expect(wifiForced).toContain("background: HighlightText;");
+    expect(wifiForced).toContain("background: ButtonText;");
+    expect(wifiForced).toContain("background: Canvas;");
+    expect(wifiForced).not.toContain("var(--bg)");
+
+    // .compare sits inside .table-scroll and needs a minimum width so 320px viewports scroll cleanly
+    // instead of breaking words mid-syllable.
+    expect(chaptersCss).toMatch(/\.compare\s*\{[^}]*min-width:\s*20\.5rem;/);
+  });
+
   it("only links to site files that exist", () => {
     for (const url of referencedUrls(html)) {
       const file = siteFile(url);

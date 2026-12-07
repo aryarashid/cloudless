@@ -2448,8 +2448,9 @@ html:not(.js) .o-ring {
   --az: 84%;
   --glow-w: 46%;
   /* Where the closing line ends, measured from the left edge. The light is held back as far as this, so the
-     letters keep their contrast on a narrow screen, where they reach under it. */
-  --title-end: calc(max(var(--gutter-x), (100% - 1312px) / 2) + var(--t-night) * 5.3);
+     letters keep their contrast on a narrow screen, where they reach under it. Twilight says "Good morning."
+     (~6.4em) instead of "Good night." (~5.0em), so the mask widens with --n. */
+  --title-end: calc(max(var(--gutter-x), (100% - 1312px) / 2) + var(--t-night) * (5.3 + 1.4 * var(--n)));
   --rim: color-mix(in srgb, #F7C894 var(--at), #E58F7C);
   --land: color-mix(in srgb, #0A0A0F var(--at), #06070C);
   --land-lit: color-mix(in srgb, #121118 var(--at), #0C0E1A);
@@ -2496,7 +2497,7 @@ html:not(.js) .o-ring {
   right: 0;
   bottom: 0;
   height: 1px;
-  background: linear-gradient(90deg, rgba(242, 242, 244, 0.2) 0%, rgba(242, 242, 244, 0.28) min(var(--title-end), 74%), var(--rim) max(var(--az), var(--title-end) + 8%), color-mix(in srgb, var(--rim) 70%, transparent) 100%);
+  background: linear-gradient(90deg, rgba(242, 242, 244, 0.2) 0%, rgba(242, 242, 244, 0.28) min(var(--title-end), 92%), var(--rim) max(var(--az), var(--title-end) + 8%), color-mix(in srgb, var(--rim) 70%, transparent) 100%);
 }
 
 /* Everything drawn in the sky. overflow: clip, not hidden, so the moon's view() timeline still finds the page. */

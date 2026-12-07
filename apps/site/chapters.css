@@ -706,16 +706,29 @@ body {
   }
 
   .wifi-track {
-    background: Highlight;
     forced-color-adjust: none;
+    border: 1px solid Highlight;
+    background: Highlight;
+  }
+
+  .wifi-thumb {
+    forced-color-adjust: none;
+    top: 2px;
+    left: 2px;
+    background: HighlightText;
   }
 
   .wifi[aria-checked="true"] .wifi-thumb {
-  background: var(--bg);
-}
+    background: HighlightText;
+  }
 
-.wifi[aria-checked="false"] .wifi-track {
-    background: GrayText;
+  .wifi[aria-checked="false"] .wifi-track {
+    border-color: ButtonText;
+    background: Canvas;
+  }
+
+  .wifi[aria-checked="false"] .wifi-thumb {
+    background: ButtonText;
   }
 
   .field-dot,
@@ -828,6 +841,7 @@ body {
 }
 
 .compare {
+  min-width: 20.5rem;
   margin-top: 0;
 }
 
