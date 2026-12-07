@@ -148,6 +148,23 @@ final class WebSearchTests: XCTestCase {
         XCTAssertFalse(tight.contains("From the page"))
     }
 
+    func testDownloadsStopAtTheByteLimit() async throws {
+        // An endless body: reading must stop at the limit instead of buffering it all.
+        var produced = 0
+        let endless = AsyncStream<UInt8> { produced += 1; return 0x61 }
+        var stopped = false
+        let data = try await WebSearchClient.read(endless, limit: 1000, onLimit: { stopped = true })
+        XCTAssertEqual(data.count, 1000)
+        XCTAssertTrue(stopped)
+        XCTAssertLessThanOrEqual(produced, 1001)
+        let short = AsyncStream<UInt8> { continuation in
+            for byte in Array("hi".utf8) { continuation.yield(byte) }
+            continuation.finish()
+        }
+        let small = try await WebSearchClient.read(short, limit: 1000)
+        XCTAssertEqual(String(decoding: small, as: UTF8.self), "hi")
+    }
+
     func testPageReaderKeepsTextAndDropsPageFurniture() {
         let html = """
         <html><head><style>.a{}</style><script>var x = "Christmas";</script></head><body>

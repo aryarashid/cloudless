@@ -330,10 +330,14 @@ public final class WebSearchClient: Sendable {
                     request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
                     request.setValue("text/html,application/xhtml+xml;q=0.9", forHTTPHeaderField: "Accept")
                     request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
-                    guard let (data, response) = try? await session.data(for: request),
-                          let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                          (http.value(forHTTPHeaderField: "Content-Type") ?? "text/html").lowercased().contains("html") else { return nil }
-                    let html = String(decoding: data.prefix(Self.maxPageBytes), as: UTF8.self)
+                    guard let (bytes, response) = try? await session.bytes(for: request) else { return nil }
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                          (http.value(forHTTPHeaderField: "Content-Type") ?? "text/html").lowercased().contains("html") else {
+                        bytes.task.cancel()
+                        return nil
+                    }
+                    guard let data = try? await Self.read(bytes, limit: Self.maxPageBytes) else { return nil }
+                    let html = String(decoding: data, as: UTF8.self)
                     let lines = PageReader.readableLines(html)
                     return lines.isEmpty ? nil : (source.url, lines)
                 }
@@ -344,6 +348,24 @@ public final class WebSearchClient: Sendable {
             }
             return pages
         }
+    }
+
+    /// Reads at most `limit` bytes and then stops the download, so a huge page never sits in memory whole.
+    static func read<S: AsyncSequence>(_ bytes: S, limit: Int, onLimit: () -> Void = {}) async throws -> Data where S.Element == UInt8 {
+        var data = Data()
+        data.reserveCapacity(min(limit, 64 * 1024))
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count >= limit {
+                onLimit()
+                break
+            }
+        }
+        return data
+    }
+
+    private static func read(_ bytes: URLSession.AsyncBytes, limit: Int) async throws -> Data {
+        try await read(bytes, limit: limit, onLimit: { bytes.task.cancel() })
     }
 
     private static let maxPageBytes = 1024 * 1024
@@ -358,9 +380,9 @@ public final class WebSearchClient: Sendable {
         request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("text/html,application/xhtml+xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
         request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
-        let (data, response) = try await session.data(for: request)
+        let (bytes, response) = try await session.bytes(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        let html = String(decoding: data.prefix(Self.maxHTMLBytes), as: UTF8.self)
+        let html = String(decoding: try await Self.read(bytes, limit: Self.maxHTMLBytes), as: UTF8.self)
         let results = parser(html, maxResults)
         if status == 202 || status == 403 || status == 429 {
             return (results, results.isEmpty)
