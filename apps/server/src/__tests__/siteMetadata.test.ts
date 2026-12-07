@@ -768,6 +768,10 @@ describe("public site metadata", () => {
     }
     expect(llms).not.toContain("—");
     expect(llms).toContain(SITE_URL);
+
+    // The Homebrew cask for Macs, with a Copy button on the page.
+    expect(html).toMatch(/<div class="cmd"><pre><code>brew install --cask <span class="nowrap">rubix-labs-hq\/tap\/cloudless<\/span><\/code><\/pre><button class="copy"/);
+    expect(llms).toContain("`brew install --cask rubix-labs-hq/tap/cloudless`");
   });
 
   it("highlights the detected platform row and upgrades direct download links when a newer release ships", async () => {

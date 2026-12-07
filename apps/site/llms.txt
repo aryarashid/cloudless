@@ -17,6 +17,7 @@
 - [Windows 64-bit (.exe, 122 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-win-x64.exe): Windows 10 or 11 (64-bit), not code-signed yet
 - [Linux x86_64 (.AppImage, 127 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-linux-x86_64.AppImage): Linux x86_64, checksum verified
 - [Android ARM64 (.apk, 79 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-android-arm64.apk): Android 10 or later, 4 GB RAM or more, release-signed (smaller app for chat and charts only, not on Google Play)
+- Homebrew (macOS): `brew install --cask rubix-labs-hq/tap/cloudless` installs the same signed and notarized .dmg
 - [SHA-256 Checksums (SHA256SUMS.txt)](https://github.com/aryarashid/cloudless/releases/download/v2.7.5/SHA256SUMS.txt): Verification hashes for v2.7.5 installers
 
 ## Requirements
