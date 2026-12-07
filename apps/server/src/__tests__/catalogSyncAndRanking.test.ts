@@ -973,13 +973,23 @@ describe("dynamic catalog validation and sync", () => {
       await fh.close();
     }
 
-    // Trusted overlay keeps the exact same hfFile but replaces it with a much larger artifact.
+    // Trusted overlay keeps the exact same hfFile but replaces it with a much larger artifact and new projector.
     const largerOverlay: ModelDefinition = {
       ...base,
       hfRevision: "2222222222222222222222222222222222222222",
       downloadUrl: `https://huggingface.co/${base.hfRepo}/resolve/2222222222222222222222222222222222222222/${base.hfFile}`,
       sizeBytes: base.sizeBytes * 2,
       sha256: "2".repeat(64),
+      ...(base.mmproj
+        ? {
+            mmproj: {
+              ...base.mmproj,
+              downloadUrl: `https://huggingface.co/${base.hfRepo}/resolve/2222222222222222222222222222222222222222/${base.mmproj.hfFile}`,
+              sizeBytes: base.mmproj.sizeBytes * 2,
+              sha256: "3".repeat(64),
+            },
+          }
+        : {}),
     };
     applyCatalogOverlay([largerOverlay]);
 
@@ -990,6 +1000,8 @@ describe("dynamic catalog validation and sync", () => {
     expect(state?.status).toBe("installed");
     expect(state?.localPath).toBe(installedFile);
     expect(state?.definition.sizeBytes).toBe(base.sizeBytes);
+    // Paired bundled projector metadata is also restored even before its file is downloaded.
+    expect(state?.definition.mmproj).toEqual(base.mmproj);
     await expect(stat(installedFile)).resolves.toBeDefined();
   });
 

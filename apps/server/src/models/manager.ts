@@ -140,10 +140,7 @@ async function writeInstalledArtifacts(
   }
 }
 
-function artifactIdentityFromDefinition(
-  definition: ModelDefinition,
-  includeMmproj: boolean,
-): InstalledArtifactIdentity {
+function artifactIdentityFromDefinition(definition: ModelDefinition): InstalledArtifactIdentity {
   return {
     hfRepo: definition.hfRepo,
     ...(definition.hfRevision ? { hfRevision: definition.hfRevision } : {}),
@@ -151,7 +148,7 @@ function artifactIdentityFromDefinition(
     downloadUrl: definition.downloadUrl,
     ...(definition.sha256 ? { sha256: definition.sha256 } : {}),
     sizeBytes: definition.sizeBytes,
-    ...(includeMmproj && definition.mmproj ? { mmproj: { ...definition.mmproj } } : {}),
+    ...(definition.mmproj ? { mmproj: { ...definition.mmproj } } : {}),
   };
 }
 
@@ -431,9 +428,9 @@ export class ModelManager extends EventEmitter implements IModelManager {
     return this.artifactPersistQueue;
   }
 
-  private async recordInstalledArtifact(definition: ModelDefinition, includeMmproj: boolean): Promise<void> {
+  private async recordInstalledArtifact(definition: ModelDefinition): Promise<void> {
     if (definition.source) return;
-    const next = artifactIdentityFromDefinition(definition, includeMmproj);
+    const next = artifactIdentityFromDefinition(definition);
     const current = Object.hasOwn(this.installedArtifacts, definition.id)
       ? this.installedArtifacts[definition.id]
       : undefined;
@@ -584,6 +581,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
             downloadUrl: persisted.downloadUrl,
             sha256: persisted.sha256,
             sizeBytes: persisted.sizeBytes,
+            ...(persisted.mmproj ? { mmproj: { ...persisted.mmproj } } : {}),
           };
           state.definition = definition;
         } else if (!activeMatchesDisk) {
@@ -619,6 +617,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
                 downloadUrl: candidate.downloadUrl,
                 sha256: candidate.sha256,
                 sizeBytes: candidate.sizeBytes,
+                ...(candidate.mmproj ? { mmproj: { ...candidate.mmproj } } : {}),
               };
               state.definition = definition;
               finalPath = candidatePath;
@@ -690,7 +689,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
           error: null,
         } satisfies Partial<ModelState>);
         if (!definition.source) {
-          const nextIdentity = artifactIdentityFromDefinition(definition, visionReady);
+          const nextIdentity = artifactIdentityFromDefinition(definition);
           if (!sameArtifactIdentity(this.installedArtifacts[definition.id], nextIdentity)) {
             this.installedArtifacts[definition.id] = nextIdentity;
             artifactsDirty = true;
@@ -878,7 +877,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
             visionReady,
             error: null,
           } satisfies Partial<ModelState>);
-          await this.recordInstalledArtifact(definition, visionReady);
+          await this.recordInstalledArtifact(definition);
         } else {
           state.visionReady = visionReady;
         }
@@ -1300,7 +1299,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
       if (signal.aborted) throw new DownloadCancelled();
       await rename(partPath, finalPath);
       await rm(partMetaPath(partPath), { force: true }).catch(() => undefined);
-      await this.recordInstalledArtifact(state.definition, true);
+      await this.recordInstalledArtifact(state.definition);
       this.update(state, { visionReady: true });
       return finalPath;
     } finally {
@@ -1867,7 +1866,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     if (signal.aborted) throw new DownloadCancelled();
     await rename(partPath, finalPath);
     await rm(partMetaPath(partPath), { force: true }).catch(() => undefined);
-    await this.recordInstalledArtifact(state.definition, Boolean(state.visionReady));
+    await this.recordInstalledArtifact(state.definition);
   }
 
   private update(state: ModelState, patch: Partial<ModelState>, throttle = false): void {
