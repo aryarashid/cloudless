@@ -70,7 +70,7 @@ describe("public site metadata", () => {
 
     const sitemap = readSite("sitemap.xml");
     const sitemapLocs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]);
-    expect(sitemapLocs).toEqual([SITE_URL]);
+    expect(sitemapLocs).toEqual([SITE_URL, `${SITE_URL}privacy.html`, `${SITE_URL}terms.html`]);
     expect(sitemap).toMatch(/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/);
   });
 
@@ -141,9 +141,9 @@ describe("public site metadata", () => {
       dateModified: sitemapLastmod,
     });
     expect(jsonLd.author).toEqual({
-      "@type": "Person",
-      name: "Arya Rashid",
-      url: "https://github.com/aryarashid",
+      "@type": "Organization",
+      name: "Rubix Labs, Inc.",
+      url: "https://rubixlabs.org",
     });
     expect(jsonLd.publisher).toEqual(jsonLd.author);
     expect(jsonLd.applicationSubCategory).toBe("Local AI Assistant");
@@ -466,18 +466,18 @@ describe("public site metadata", () => {
     expect(skyJs).toContain('const night = (state.heading || root.dataset.theme) === "twilight";');
   });
 
-  it("keeps the README documenting post-v2.6.1 PR #78 and PR #79 focus restoration, 320px reflow, steer recovery, startup queue holding, and detached reconnect", () => {
+  it("keeps the README documenting durable runs, queued follow-ups, keyboard focus, and 320px reflow", () => {
     const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
     const database = readFileSync(path.join(repoRoot, "apps/server/src/storage/database.ts"), "utf8");
     const composer = readFileSync(path.join(repoRoot, "apps/web/src/components/chat/Composer.tsx"), "utf8");
 
     expect(database).toContain("holdAllQueuedMessages");
     expect(composer).toContain('"Held:"');
-    expect(readme).toMatch(/cancels stale pending approval or clarification prompts/i);
-    expect(readme).toMatch(/placed on hold \(\*\*Held\*\*\) at startup/i);
-    expect(readme).toMatch(/clearing stale disconnect errors and avoiding duplicate partial replies/i);
-    expect(readme).toMatch(/keeps keyboard focus in place/i);
-    expect(readme).toMatch(/reflow cleanly down to 320px width/i);
+    expect(readme).toMatch(/guide the turn in place/i);
+    expect(readme).toMatch(/queue a follow-up saved on disk/i);
+    expect(readme).toMatch(/Undo snapshots persisted across restarts/i);
+    expect(readme).toMatch(/keyboard controls that preserve focus/i);
+    expect(readme).toMatch(/reflows cleanly down to 320px width/i);
   });
 
   it("follows live prefers-color-scheme changes in app.js until the visitor manually pins a theme", () => {
@@ -597,7 +597,7 @@ describe("public site metadata", () => {
     expect(skyShows).toEqual(["twilight", "twilight"]);
   });
 
-  it("keeps the README documenting post-v2.6.1 PR #81 and PR #82 download holds, stop reattach, Workbench tree/reflow, and forced-colors meters", () => {
+  it("keeps the README documenting cancel-safe download holds, Workbench keyboard navigation, and forced-colors support", () => {
     const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
     const modelManager = readFileSync(path.join(repoRoot, "apps/server/src/models/manager.ts"), "utf8");
     const chatStore = readFileSync(path.join(repoRoot, "apps/web/src/lib/chatStore.ts"), "utf8");
@@ -614,10 +614,8 @@ describe("public site metadata", () => {
 
     expect(readme).toMatch(/cancelling a chat or picture model download stops cleanup right away without deleting other models/i);
     expect(readme).toMatch(/chat waiting its turn holds onto its model during automatic download cleanup/i);
-    expect(readme).toMatch(/keeping a stopped reply in \*\*Stopping\*\* until the server finishes/i);
-    expect(readme).toMatch(/\*\*Workbench\*\* folder tree support Arrow, Home, and End keyboard navigation/i);
-    expect(readme).toMatch(/Back to files/i);
-    expect(readme).toMatch(/Storage usage meters/i);
+    expect(readme).toMatch(/\*\*Workbench\*\* folder tree/i);
+    expect(readme).toMatch(/forced-colors/i);
   });
 
   it("documents post-v2.6.1 steer-first guidance, follow-up queue, durable undo, and idle learning", () => {

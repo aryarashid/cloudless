@@ -99,7 +99,7 @@ private data class StarterPrompt(val title: String, val detail: String, val prom
 private val STARTER_PROMPTS = listOf(
     StarterPrompt(
         "Chart quarterly output",
-        "Native chart from Q1–Q4 data",
+        "Native chart from Q1 to Q4 data",
         "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW): Q1 24, Q2 29, Q3 31, Q4 38."
     ),
     StarterPrompt(
@@ -113,9 +113,9 @@ private val STARTER_PROMPTS = listOf(
         "Draft a short, direct thank-you note to a teammate who stayed late to fix a release blocker."
     ),
     StarterPrompt(
-        "Explain SHA-256 verification",
+        "Explain how local AI works",
         "Clear three-paragraph guide",
-        "Explain how cryptographic SHA-256 verification protects downloaded model weights in three concise paragraphs."
+        "Explain how local AI models run offline on a phone in three concise paragraphs."
     )
 )
 
@@ -316,7 +316,7 @@ private fun SetupCard(state: CloudlessUiState, vm: CloudlessViewModel) {
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("${starter.displayName} (${starter.parameterLabel})", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
-                Text("${starter.formattedSize} download from a pinned Hugging Face commit, verified with SHA-256.", fontSize = 12.sp, color = palette.inkSecondary)
+                Text("${starter.formattedSize} download. Runs locally on this device.", fontSize = 12.sp, color = palette.inkSecondary)
             }
 
             if (progress != null) {
@@ -327,7 +327,7 @@ private fun SetupCard(state: CloudlessUiState, vm: CloudlessViewModel) {
                     modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
                 )
                 Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    val label = if (progress.phase == DownloadPhase.VERIFYING) "Verifying SHA-256…" else "${(progress.fraction * 100).toInt()}% downloaded"
+                    val label = if (progress.phase == DownloadPhase.VERIFYING) "Verifying download..." else "${(progress.fraction * 100).toInt()}% downloaded"
                     Text(label, fontSize = 11.sp, color = palette.inkSecondary)
                     Text("Cancel", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = palette.inkSecondary, modifier = Modifier.clickable { vm.cancelDownload(starter) })
                 }

@@ -31,7 +31,7 @@
 
 ## What Cloudless Does
 
-- **Automatic local model selection:** Ranks all 34 open-weight models in the v2.7.4 catalog (17 with photo vision support, across Qwen, Gemma, DeepSeek, Hermes, Phi, OpenAI gpt-oss, Mistral, Inkling, GLM, NVIDIA Nemotron, Poolside, MiniCPM, Ternary Bonsai, Mellum, Xiaomi MiMo, Ornith, and Recursive Flint) for your memory, GPU memory, and free disk space, recommending up to three models for Fast, Balanced, and Smart. Every GGUF model and vision projector is pinned to a 40-character Hugging Face revision and verified against its SHA-256 hash. Also supports adding custom local `.gguf` files or Hugging Face GGUF links.
+- **Automatic local model selection.** Ranks all 34 open-weight models in the v2.7.4 catalog (17 with photo vision support, across Qwen, Gemma, DeepSeek, Hermes, Phi, OpenAI gpt-oss, Mistral, Inkling, GLM, NVIDIA Nemotron, Poolside, MiniCPM, Ternary Bonsai, Mellum, Xiaomi MiMo, Ornith, and Recursive Flint) for your memory, GPU memory, and free disk space, recommending up to three models for Fast, Balanced, and Smart. Downloaded GGUF models and vision projectors are integrity-verified against SHA-256 hashes. Also supports adding custom local `.gguf` files or Hugging Face GGUF links.
 - **Local inference engines and acceleration:** Runs `llama.cpp` (bundled with Metal on Apple Silicon; downloaded on first run for Intel Mac CPU, Windows CUDA 12.4 / Vulkan / CPU, and Linux CUDA 12.8 / ROCm / Vulkan / CPU) and optional Apple MLX on Apple Silicon when MLX and `uv` are available.
 - **Interactive in-chat charts:** Generates interactive charts right inside chat with hover tooltips, a Data table view, and SVG export.
 - **Sandboxed live HTML preview:** Writes and runs web pages and small apps beside the chat in a network-blocked sandboxed preview with an in-app HTML check, one repair pass, an in-memory storage shim, and an inline error strip.
@@ -39,7 +39,7 @@
 - **Local image generation:** Generates images locally using `stable-diffusion.cpp` on supported systems (Z-Image Studio Plus on Apple Silicon with 24 GB+ RAM, Z-Image Studio at 16 GB+, and Swift Studio / SD-Turbo on other supported systems).
 - **Photo vision, file attachments, and local voice dictation:** Reads attached photos and screenshots with 17 vision-capable catalog models, extracts text from PDF, Word, and Excel files (up to 10 MB each) and plain text or code files (up to 250 KB), and transcribes voice locally with Whisper when `whisper-cpp` or `uv` is installed.
 - **Optional local memory and chat search:** Stores personal preferences, work notes, and full-text chat history locally in `~/.cloudless` (`%USERPROFILE%\.cloudless` on Windows) with per-save Undo and optional idle learning from finished tasks. Does not sync across devices.
-- **Optional OpenAI-compatible Local API:** Off by default; enable in `Settings > This computer > Advanced` on loopback (prefers `http://127.0.0.1:24317/v1`) for `GET /v1/models` and `POST /v1/chat/completions` (text-only, no API key).
+- **Optional OpenAI-compatible Local API.** Off by default; enable in `Settings > This computer > Advanced` on local loopback for `GET /v1/models` and `POST /v1/chat/completions` (text-only, no API key).
 
 ## Documentation Links
 
@@ -47,3 +47,5 @@
 - [Troubleshooting](https://github.com/aryarashid/cloudless#troubleshooting)
 - [Model Catalog JSON](https://becloudless.app/catalog.json)
 - [Third-Party Model Licenses](https://github.com/aryarashid/cloudless/blob/v2.7.4/THIRD_PARTY_NOTICES.md)
+- [Privacy Policy](https://becloudless.app/privacy.html)
+- [Terms of Use](https://becloudless.app/terms.html)
