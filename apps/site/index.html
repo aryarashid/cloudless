@@ -261,6 +261,7 @@
     <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4.5 8.5h15m-15 7h15"/></symbol>
     <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2m0 15v2M2.5 12h2m15 0h2M5.3 5.3l1.4 1.4m10.6 10.6 1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
     <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.6 8.6 0 0 1 9.8 3.5a8.6 8.6 0 1 0 10.7 10.7Z"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7.2 18.5h9.6a3.9 3.9 0 0 0 .5-7.77A5.8 5.8 0 0 0 6.3 9.4 4.6 4.6 0 0 0 7.2 18.5Z"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6a1.5 1.5 0 0 0-1.5-1.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
     <symbol id="i-signed" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.5" fill="currentColor" stroke="none"/></symbol>
@@ -379,9 +380,69 @@
       </div>
     </section>
 
+    <section class="section start" id="start" aria-labelledby="start-title">
+      <div class="horizon horizon--start">
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="start-title">Set up in three steps</h2></div>
+      </div>
+      <div class="wrap">
+        <div class="chapter-head">
+          <p class="lead">No account to make and no key to paste. Cloudless sets itself up for the computer it lands on.</p>
+        </div>
+
+        <!-- The sun's path from the horizon toward noon, with one stop per step. It draws itself as the steps come
+             into view. On narrow screens the steps stack and the path is left out. -->
+        <div class="path" aria-hidden="true">
+          <svg class="path-arc" viewBox="0 0 1000 200" preserveAspectRatio="none" focusable="false"><polyline points="0,200.0 25,192.5 50,185.1 75,177.7 100,170.3 125,162.9 150,155.6 175,148.4 200,141.3 225,134.2 250,127.3 275,120.5 300,113.7 325,107.2 350,100.7 375,94.4 400,88.3 425,82.4 450,76.6 475,71.0 500,65.6 525,60.5 550,55.5 575,50.8 600,46.3 625,42.0 650,38.0 675,34.2 700,30.7 725,27.5 750,24.5 775,21.7 800,19.3 825,17.1 850,15.2 875,13.7 900,12.3 925,11.3 950,10.6 975,10.1 1000,10.0" pathLength="1"/></svg>
+          <span class="path-stop" style="--x: 16.667%; --y: 75.41%"></span>
+          <span class="path-stop" style="--x: 50%; --y: 32.82%"></span>
+          <span class="path-stop" style="--x: 83.333%; --y: 8.24%"></span>
+        </div>
+
+        <ol class="setup-steps">
+          <li class="setup-step">
+            <p class="step-num" aria-hidden="true">01</p>
+            <h3>Download it</h3>
+            <p>Free installers for Mac, Windows, and Linux, and an app for Android. About 135&nbsp;MB on an Apple silicon Mac.</p>
+          </li>
+          <li class="setup-step">
+            <p class="step-num" aria-hidden="true">02</p>
+            <h3>It picks your models</h3>
+            <p>It reads your memory and free disk space, then picks up to three of the 34 models in its catalog that fit.</p>
+          </li>
+          <li class="setup-step">
+            <p class="step-num" aria-hidden="true">03</p>
+            <h3>Start a chat</h3>
+            <p>First launch warms up one model before the chat opens. The others download in the background.</p>
+          </li>
+        </ol>
+
+        <h3 class="compare-title" id="compare-title">On your computer, not in a data center</h3>
+        <div class="table-scroll compare-scroll" tabindex="0" role="region" aria-label="Cloudless compared with a cloud chat service">
+          <table class="table compare">
+            <caption class="sr-only">How Cloudless compares with a chat service that runs in the cloud</caption>
+            <thead>
+              <tr>
+                <td></td>
+                <th scope="col" class="compare-us"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-sun"/></svg>Cloudless</th>
+                <th scope="col" class="compare-them"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-cloud"/></svg>A cloud chat service</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">Your chats are kept</th><td>In a folder on your computer</td><td>On the company&rsquo;s servers</td></tr>
+              <tr><th scope="row">Account</th><td>None</td><td>Required</td></tr>
+              <tr><th scope="row">With Wi-Fi off</th><td>Keeps working once models are downloaded</td><td>Stops</td></tr>
+              <tr><th scope="row">Price</th><td>Free and MIT-licensed</td><td>Often a monthly plan</td></tr>
+              <tr><th scope="row">Message limits</th><td>None, beyond your computer&rsquo;s speed</td><td>Usually capped</td></tr>
+              <tr><th scope="row">Model size</th><td>Open-weight models that fit your memory</td><td>The largest models, on their hardware</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
     <section class="section states" aria-labelledby="states-title">
       <div class="horizon horizon--states">
-        <div class="wrap"><h2 id="states-title">A chat that takes on tools as the work grows</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="states-title">A chat that takes on tools as the work grows</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
@@ -417,7 +478,7 @@
 
     <section class="feature" id="pages" aria-labelledby="pages-title">
       <div class="horizon horizon--pages">
-        <div class="wrap"><h2 id="pages-title">A live preview that can&rsquo;t phone home</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="pages-title">A live preview that can&rsquo;t phone home</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
@@ -447,7 +508,7 @@
 
     <section class="feature" id="projects" aria-labelledby="projects-title">
       <div class="horizon horizon--projects">
-        <div class="wrap"><h2 id="projects-title">Link a folder and it works there</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="projects-title">Link a folder and it works there</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
@@ -480,7 +541,7 @@
 
     <section class="feature feature--side" id="approvals" aria-labelledby="approvals-title">
       <div class="horizon horizon--approvals">
-        <div class="wrap"><h2 id="approvals-title">Nothing changes until you say so</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="approvals-title">Nothing changes until you say so</h2></div>
       </div>
       <div class="wrap side">
         <div class="side-copy">
@@ -512,7 +573,7 @@
 
     <section class="section" id="more" aria-labelledby="more-title">
       <div class="horizon horizon--more">
-        <div class="wrap"><h2 id="more-title">Photos and dictation stay on your computer</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="more-title">Photos and dictation stay on your computer</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
@@ -531,12 +592,16 @@
 
     <section class="section" id="models" aria-labelledby="models-title">
       <div class="horizon horizon--models">
-        <div class="wrap"><h2 id="models-title">You don&rsquo;t need to know what a GGUF is</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="models-title">You don&rsquo;t need to know what a GGUF is</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
           <p class="lead">Cloudless looks at your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.4 catalog, and picks up to three: Fast, Balanced, and Smart. First launch sets up the engine and warms up one model before the chat opens. The others download in the background.</p>
         </div>
+
+        <!-- Every model in the catalog below, drifting past in two rows. chapters.js makes it from that table, so the
+             names are never typed twice. A picture of the catalog; the table is the list. -->
+        <div class="roster" data-roster aria-hidden="true" hidden></div>
 
         <!-- A horizon with one stop per row of the table below. Choosing a stop raises the sun over it and lights
              that row. Shown only with scripts on, since app.js does the lighting. The stops sit at their share of
@@ -732,7 +797,7 @@
 
     <section class="feature feature--side" id="memory" aria-labelledby="memory-title">
       <div class="horizon horizon--memory">
-        <div class="wrap"><h2 id="memory-title">It remembers in plain sight</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="memory-title">It remembers in plain sight</h2></div>
       </div>
       <div class="wrap side side--flip">
         <figure class="stage stage--chat">
@@ -756,7 +821,7 @@
 
     <section class="section" id="privacy" aria-labelledby="privacy-title">
       <div class="horizon horizon--privacy">
-        <div class="wrap"><h2 id="privacy-title">Every network call, in one table</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="privacy-title">Every network call, in one table</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">

@@ -1,9 +1,10 @@
 "use strict";
 
-// Cloudless site: the chapters between the first screen and the closing band. Three small pieces, each optional.
+// Cloudless site: the chapters between the first screen and the closing band. Four small pieces, each optional.
 // The step limits count up as the ladder comes into view. The memory field draws every catalog model as a dot and
-// lights what fits the memory chosen on the picker. The Wi-Fi switch strikes out every outside request while a
-// sample reply keeps writing. Without this file the page reads the same, minus those three. No outside requests.
+// lights what fits the memory chosen on the picker. The roster sends every catalog model's name drifting past. The
+// Wi-Fi switch strikes out every outside request while a sample reply keeps writing. Without this file the page
+// reads the same, minus those four. No outside requests.
 
 (() => {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -110,6 +111,7 @@
       list.forEach(m => {
         const dot = document.createElement("span");
         dot.className = "field-dot";
+        dot.style.setProperty("--wave", `${Math.round((key / TOP) * 900)}ms`);
         m.dot = dot;
         col.append(dot);
       });
@@ -191,6 +193,50 @@
     const restored = pick.querySelector("input:checked");
     if (restored) light(restored);
     field.hidden = false;
+    // Before anything is chosen, one wave of light runs across the dots when the field first comes into view, so
+    // it reads as something to try. A choice made first, or reduced motion, skips it.
+    if (!restored && !reduce.matches) {
+      onceInView(field, () => {
+        if (field.classList.contains("is-set")) return;
+        field.classList.add("is-glimpse");
+        setTimeout(() => field.classList.remove("is-glimpse"), 2200);
+      }, "0px 0px -30% 0px");
+    }
+  }
+
+  // The roster: every catalog model, in two rows that drift in opposite directions. Each row holds its names twice,
+  // so the loop has no seam. It is decoration: the catalog table is the list for every reader.
+  function setupRoster() {
+    const roster = document.querySelector("[data-roster]");
+    const rows = Array.from(document.querySelectorAll(".table--catalog tbody th"));
+    if (!roster || rows.length < 4) return;
+    const names = rows.map(th => {
+      let text = "";
+      for (const node of th.childNodes) {
+        if (node.nodeType === Node.ELEMENT_NODE && node.classList.contains("cat-role")) continue;
+        text += node.textContent;
+      }
+      return text.replace(/\s+/g, " ").trim();
+    }).filter(Boolean);
+    const half = Math.ceil(names.length / 2);
+    // Small models on the first row, large on the second, so each row reads as a size of computer.
+    for (const list of [names.slice(0, half), names.slice(half)]) {
+      const row = document.createElement("div");
+      row.className = "roster-row";
+      for (let copy = 0; copy < 2; copy++) {
+        const run = document.createElement("div");
+        run.className = "roster-run";
+        for (const name of list) {
+          const item = document.createElement("span");
+          item.className = "roster-name";
+          item.textContent = name;
+          run.append(item);
+        }
+        row.append(run);
+      }
+      roster.append(row);
+    }
+    roster.hidden = false;
   }
 
   // Turn off Wi-Fi. A picture of the idea, not a test of the reader's network.
@@ -275,5 +321,6 @@
 
   setupCounts();
   setupField();
+  setupRoster();
   setupOffline();
 })();
