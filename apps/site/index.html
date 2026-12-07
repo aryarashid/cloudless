@@ -112,7 +112,7 @@
           "name": "Is it safe to install?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The Mac app is signed and checked by Apple, and the Android app is signed. The Windows app is not signed yet, so Windows may warn you: choose More info, then Run anyway. Every AI model download is checked against a known fingerprint before it loads. Under the hood shows how to check a download yourself."
+            "text": "The Mac app is signed and checked by Apple, and the Android app is signed. The Windows app is not signed yet, so Windows may warn you: choose More info, then Run anyway. Every chat and picture model Cloudless downloads is checked against a known fingerprint before it loads. Under the hood shows how to check a download yourself."
           }
         },
         {
@@ -424,7 +424,7 @@
           <li class="setup-step">
             <p class="step-num" aria-hidden="true">03</p>
             <h3>Start a chat</h3>
-            <p>First launch downloads a few gigabytes, then the chat opens. The rest arrive in the background.</p>
+            <p>On a computer, first launch downloads a few gigabytes, then the chat opens. The rest arrive in the background. On Android, tap Download on the model it suggests.</p>
           </li>
         </ol>
 
@@ -720,7 +720,7 @@
           </div>
           <div class="split-body">
             <ul class="facts">
-              <li>Your chats, files, and pictures are handled on your computer. The only thing that goes out is what it types into a web search or a web address.</li>
+              <li>Your chats, files, and pictures are handled on your computer. When web access is on, what goes out is the searches it runs and the pages it opens, including anything it types into a page.</li>
               <li>See <a href="#details">Under the hood</a> for every detail, or read the <a href="/privacy.html">Privacy Policy</a> and <a href="/terms.html">Terms of Use</a>.</li>
             </ul>
           </div>
@@ -823,7 +823,7 @@
               </details>
               <details class="more">
                 <summary><span>Is it safe to install?</span></summary>
-                <p class="faq-answer">The Mac app is signed and checked by Apple, and the Android app is signed. The Windows app is not signed yet, so Windows may warn you: choose More info, then Run anyway. Every AI model download is checked against a known fingerprint before it loads. <a href="#details">Under the hood</a> shows how to check a download yourself.</p>
+                <p class="faq-answer">The Mac app is signed and checked by Apple, and the Android app is signed. The Windows app is not signed yet, so Windows may warn you: choose More info, then Run anyway. Every chat and picture model Cloudless downloads is checked against a known fingerprint before it loads. <a href="#details">Under the hood</a> shows how to check a download yourself.</p>
               </details>
               <details class="more">
                 <summary><span>Where are my chats kept?</span></summary>
@@ -995,7 +995,7 @@
               <div class="verify-body">
                 <div class="verify-intro">
                   <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
-                  <p>Cloudless checks for updates by itself, but never downloads or installs one without a click. Chat models, vision projectors, picture models, engines, and <code>whisper-cli</code> dictation models resume from partial files after drops or stalls, and check their <span class="nowrap">SHA-256</span> hash before loading. For startup, dictation, or port trouble, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
+                  <p>Cloudless checks for updates by itself, but never downloads or installs one without a click. Chat models, vision projectors, picture models, engines, and <code>whisper-cli</code> dictation models resume from partial files after drops or stalls, and check their <span class="nowrap">SHA-256</span> hash before loading. Two downloads skip that check: Apple MLX snapshots, which are pinned to fixed commits and checked for completeness instead, and the model the <code>uv</code> dictation fallback fetches for itself. For startup, dictation, or port trouble, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
                 </div>
                 <div class="verify-steps">
                   <div class="step">
