@@ -2421,18 +2421,438 @@ html:not(.js) .o-ring {
   margin-top: 16px;
 }
 
-/* Footer */
+/* Footer: nightfall, the end of the day. The page ends dark in both themes. In Daylight the sun has set: the sky
+   falls from the paper through dusk to deep night, with an afterglow where the sun went down and the stars out.
+   In Twilight the night is ending: fewer stars, and a thin line of first light. The closing line stands on the
+   horizon, as every chapter heading does, and the copy, the count and the links sit on the dark ground under it.
+   There is no sun here. The page has one. Colours follow --night from chapters.css, as the chapter bands do. */
 .footer {
-  padding: var(--sec-gap) 0 calc(64px + var(--safe-b));
+  --n: var(--night, 0);
+  --at: calc(var(--n) * 100%);
+  /* The same tokens the page uses, set for the dark, so the button, links and focus rings need no rules of
+     their own. The button is moonlight: Clear Sky Blue is under 3:1 against the night ground. */
+  --ink: #F2F2F4;
+  --ink-2: #A9AEBA;
+  --line: rgba(255, 255, 255, 0.1);
+  --line-strong: rgba(255, 255, 255, 0.2);
+  --link: #8DB8F5;
+  --focus: #8DB8F5;
+  --select: rgba(94, 156, 240, 0.34);
+  --btn-bg: #E9EBF3;
+  --btn-bg-hover: #FFFFFF;
+  --btn-ink: #0B1030;
+  --btn-edge: none;
+  --t-night: clamp(2.75rem, 1.2rem + 7vw, 9rem);
+  --t-ledger: clamp(3.5rem, 2rem + 5vw, 7.5rem);
+  /* Where the light is on the horizon: the west after sunset, the east before dawn. */
+  --az: 84%;
+  --glow-w: 46%;
+  /* Where the closing line ends, measured from the left edge. The light is held back as far as this, so the
+     letters keep their contrast on a narrow screen, where they reach under it. */
+  --title-end: calc(max(var(--gutter-x), (100% - 1312px) / 2) + var(--t-night) * 5.3);
+  --rim: color-mix(in srgb, #F7C894 var(--at), #E58F7C);
+  --land: color-mix(in srgb, #0A0A0F var(--at), #06070C);
+  --land-lit: color-mix(in srgb, #121118 var(--at), #0C0E1A);
+  color-scheme: dark;
+  /* A plain colour first, so light text never lies on the paper where color-mix() is unknown. */
+  background: #07080D;
   color: var(--ink-2);
   font-size: var(--t-small);
+}
+
+/* The sky. Its top third only fades in from the paper and holds no text. */
+.night {
+  position: relative;
+  isolation: isolate;
+  padding-top: clamp(300px, 58vh, 620px);
+  background: linear-gradient(
+    180deg,
+    var(--bg) 0%,
+    color-mix(in srgb, #131420 var(--at), #F6F0F1) 7%,
+    color-mix(in srgb, #111327 var(--at), #DFD8E6) 14%,
+    color-mix(in srgb, #0E1129 var(--at), #AEB4D8) 21%,
+    color-mix(in srgb, #0B0F29 var(--at), #6C7EBC) 28%,
+    color-mix(in srgb, #0A1029 var(--at), #35488E) 36%,
+    color-mix(in srgb, #0C1230 var(--at), #17225A) 45%,
+    color-mix(in srgb, #10163A var(--at), #0C1338) 56%,
+    color-mix(in srgb, #181D48 var(--at), #0C1234) 70%,
+    color-mix(in srgb, #262653 var(--at), #15173F) 86%,
+    color-mix(in srgb, #3F3660 var(--at), #2B2350) 100%
+  );
+  color: var(--ink);
+}
+
+@supports (height: 1svh) {
+  .night {
+    padding-top: clamp(300px, 58svh, 620px);
+  }
+}
+
+/* The horizon rule, edge to edge. It is brightest where the light is. */
+.night::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(242, 242, 244, 0.2) 0%, rgba(242, 242, 244, 0.28) min(var(--title-end), 74%), var(--rim) max(var(--az), var(--title-end) + 8%), color-mix(in srgb, var(--rim) 70%, transparent) 100%);
+}
+
+/* Everything drawn in the sky. overflow: clip, not hidden, so the moon's view() timeline still finds the page. */
+.night-sky {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  overflow: clip;
+  pointer-events: none;
+}
+
+.night-sky::before,
+.night-sky::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.3) 0, rgba(0, 0, 0, 0.3) var(--title-end), #000 calc(var(--title-end) + 14%));
+  mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0.3) 0, rgba(0, 0, 0, 0.3) var(--title-end), #000 calc(var(--title-end) + 14%));
+}
+
+/* Daylight: the afterglow, rose over ember, low in the west. */
+.night-sky::before {
+  background:
+    radial-gradient(var(--glow-w) clamp(92px, 24vw, 340px) at var(--az) 100%, rgba(228, 116, 88, 0.46) 0%, rgba(182, 82, 112, 0.22) 40%, rgba(120, 62, 124, 0) 78%),
+    linear-gradient(0deg, rgba(150, 74, 116, 0.28) 0%, rgba(150, 74, 116, 0) 24%);
+  opacity: calc(1 - var(--n));
+}
+
+/* Twilight: first light, a thin peach line that is widest in the east. */
+.night-sky::after {
+  background:
+    radial-gradient(calc(var(--glow-w) + 6%) 20% at var(--az) 100%, rgba(247, 196, 138, 0.62) 0%, rgba(226, 142, 116, 0.2) 48%, rgba(170, 110, 130, 0) 80%),
+    linear-gradient(0deg, rgba(214, 142, 126, 0.2) 0%, rgba(214, 142, 126, 0) 14%);
+  opacity: var(--n);
+}
+
+/* Stars: the chapter bands' tiles, in four layers of different sizes, so the pattern never visibly repeats. They
+   stay out of the fade above and thin out toward the horizon. Twilight keeps about a third of them. */
+.night-stars {
+  position: absolute;
+  inset: 0;
+  -webkit-mask-image: linear-gradient(180deg, transparent 30%, #000 50%, #000 68%, transparent 95%);
+  mask-image: linear-gradient(180deg, transparent 30%, #000 50%, #000 68%, transparent 95%);
+  opacity: calc(1 - 0.2 * var(--n));
+}
+
+.night-stars::before,
+.night-stars i {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.night-stars::before {
+  background:
+    radial-gradient(1px 1px at 23px 31px, rgba(230, 232, 240, 0.9), transparent),
+    radial-gradient(1px 1px at 71px 13px, rgba(230, 232, 240, 0.6), transparent),
+    radial-gradient(1px 1px at 113px 67px, rgba(255, 240, 215, 0.8), transparent),
+    radial-gradient(1px 1px at 41px 97px, rgba(200, 216, 255, 0.7), transparent),
+    radial-gradient(1px 1px at 157px 141px, rgba(230, 232, 240, 0.55), transparent),
+    radial-gradient(1px 1px at 199px 23px, rgba(220, 230, 255, 0.75), transparent);
+  background-size: 173px 151px, 211px 197px, 263px 241px, 191px 179px, 307px 283px, 349px 311px;
+  opacity: calc(1 - 0.7 * var(--n));
+}
+
+.night-stars i:nth-child(1) {
+  background:
+    radial-gradient(1.5px 1.5px at 61px 47px, rgba(255, 244, 224, 0.95), transparent),
+    radial-gradient(1px 1px at 229px 181px, rgba(226, 232, 255, 0.85), transparent),
+    radial-gradient(1px 1px at 127px 263px, rgba(236, 238, 246, 0.8), transparent);
+  background-size: 397px 331px, 433px 367px, 479px 409px;
+}
+
+.night-stars i:nth-child(2) {
+  background:
+    radial-gradient(1.5px 1.5px at 283px 89px, rgba(214, 226, 255, 0.95), transparent),
+    radial-gradient(1px 1px at 97px 211px, rgba(240, 240, 246, 0.85), transparent),
+    radial-gradient(1px 1px at 353px 307px, rgba(255, 238, 214, 0.8), transparent);
+  background-size: 461px 373px, 521px 419px, 557px 443px;
+}
+
+.night-stars i:nth-child(3) {
+  background:
+    radial-gradient(2px 2px at 173px 139px, rgba(255, 250, 240, 0.95), transparent),
+    radial-gradient(1.5px 1.5px at 419px 59px, rgba(224, 232, 255, 0.9), transparent);
+  background-size: 613px 487px, 701px 541px;
+}
+
+/* A shooting star: one thin streak, out of sight for all but the last second of its turn. */
+.night-meteor {
+  position: absolute;
+  inset: 0;
+}
+
+.night-meteor i {
+  position: absolute;
+  left: 9%;
+  top: 41%;
+  width: clamp(84px, 10vw, 156px);
+  height: 1.5px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0), rgba(255, 252, 244, 0.95));
+  transform: rotate(17deg);
+  opacity: 0;
+}
+
+/* The moon: a thin crescent, lit from below the horizon on the side where the light is. The track around it is
+   as tall as the sky, so its view() timeline runs for as long as the sky takes to come into view. */
+.night-moon {
+  position: absolute;
+  inset: 0;
+}
+
+.moon {
+  position: absolute;
+  top: 47%;
+  right: max(var(--gutter-x) + 5vw, 17%);
+  width: 1em;
+  height: 1em;
+  border-radius: 50%;
+  /* Earthshine: the dark of the disc, just visible. */
+  background: rgba(206, 214, 240, 0.035);
+  font-size: clamp(42px, 5.2vw, 80px);
+}
+
+.moon::before {
+  content: "";
+  position: absolute;
+  inset: -1.7em;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(232, 228, 240, 0.12) 0%, rgba(232, 228, 240, 0.045) 42%, rgba(232, 228, 240, 0) 100%);
+}
+
+.moon i {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 66% 78%, #FFF9EC 0%, #EFE7D8 55%, #D8D2CB 100%);
+  -webkit-mask-image: radial-gradient(circle 0.5em at 0.41em 0.375em, transparent calc(100% - 0.8px), #000 100%);
+  mask-image: radial-gradient(circle 0.5em at 0.41em 0.375em, transparent calc(100% - 0.8px), #000 100%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .night-stars i {
+    animation: night-twinkle 5.3s ease-in-out infinite alternate;
+  }
+
+  .night-stars i:nth-child(2) {
+    animation-duration: 7.9s;
+    animation-delay: -3.1s;
+  }
+
+  .night-stars i:nth-child(3) {
+    animation-duration: 11.3s;
+    animation-delay: -6.4s;
+  }
+
+  /* The streak falls once every 12 seconds. Its track steps to a new place while it is out of sight. */
+  .night-meteor {
+    animation: night-meteor-place 36s step-end infinite;
+  }
+
+  .night-meteor i {
+    animation: night-meteor 12s linear infinite;
+  }
+
+  @media (max-width: 640px) {
+    .night-meteor {
+      animation-name: night-meteor-place-narrow;
+    }
+
+    .night-meteor i {
+      animation-name: night-meteor-narrow;
+    }
+  }
+
+  @supports (animation-timeline: view()) {
+    .night-moon {
+      animation: night-moonrise linear both;
+      animation-timeline: view(block);
+      animation-range: entry 0% entry 100%;
+    }
+  }
+}
+
+@keyframes night-twinkle {
+  from { opacity: 1; }
+  to { opacity: 0.18; }
+}
+
+@keyframes night-meteor {
+  0%, 91% { opacity: 0; transform: rotate(17deg) translateX(-70%) scaleX(0.4); }
+  92.4% { opacity: 1; }
+  96% { opacity: 0.9; transform: rotate(17deg) translateX(150%) scaleX(1); }
+  98%, 100% { opacity: 0; transform: rotate(17deg) translateX(230%) scaleX(0.5); }
+}
+
+@keyframes night-meteor-place {
+  0% { transform: translate(0, 0); }
+  33.333% { transform: translate(30%, -8%); }
+  66.667% { transform: translate(15%, 4%); }
+}
+
+/* On a narrow sky the streak falls a shorter way and its three places sit closer together, so it stays clear of
+   the moon. */
+@keyframes night-meteor-narrow {
+  0%, 91% { opacity: 0; transform: rotate(17deg) translateX(-40%) scaleX(0.4); }
+  92.4% { opacity: 1; }
+  96% { opacity: 0.9; transform: rotate(17deg) translateX(70%) scaleX(1); }
+  98%, 100% { opacity: 0; transform: rotate(17deg) translateX(120%) scaleX(0.5); }
+}
+
+@keyframes night-meteor-place-narrow {
+  0% { transform: translate(-5%, 0); }
+  33.333% { transform: translate(5%, -13%); }
+  66.667% { transform: translate(0, 13%); }
+}
+
+@keyframes night-moonrise {
+  from { transform: translateY(clamp(64px, 16vh, 150px)); opacity: 0.55; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+/* The closing line stands on the rule, its baseline on the horizon. */
+.night-title {
+  position: relative;
+  max-width: 9em;
+  margin-bottom: -0.17em;
+  font-size: var(--t-night);
+  line-height: 0.96;
+  letter-spacing: -0.03em;
+  color: inherit;
+}
+
+/* The ground: dark land, a little lighter under the horizon, with the faintest wash of the sky's light. */
+.night-ground {
+  padding: clamp(36px, 4.6vw, 64px) 0 calc(28px + var(--safe-b));
+  background:
+    radial-gradient(54% 200px at var(--az) 0, color-mix(in srgb, var(--rim) 7%, transparent), transparent 100%),
+    linear-gradient(180deg, var(--land-lit) 0, var(--land) 260px);
+}
+
+/* The call to action and the count share the columns of the links under them. */
+.night-cols {
+  display: grid;
+  grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
+  column-gap: var(--col-gap);
+  row-gap: 44px;
+  align-items: start;
+}
+
+.night-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.night-lead {
+  max-width: 17em;
+  color: var(--ink);
+  font-size: var(--t-h3);
+  line-height: 1.3;
+  letter-spacing: -0.012em;
+  text-wrap: balance;
+}
+
+.night-copy .actions {
+  justify-content: flex-start;
+  width: 100%;
+  margin-top: clamp(18px, 2vw, 26px);
+}
+
+/* The count: what this page asked the network for while it was read, from the browser's own record. app.js
+   fills it in and shows it. Figures are tabular and the list keeps its line, so a late request moves nothing. */
+.ledger {
+  min-width: 0;
+}
+
+.ledger-label {
+  margin-bottom: clamp(12px, 1.4vw, 18px);
+  color: var(--ink-2);
+  font-family: var(--sans);
+  font-size: var(--t-label);
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+}
+
+.ledger-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: clamp(16px, 2vw, 28px);
+  align-items: start;
+}
+
+/* The sentence stays one paragraph for a screen reader. Its figure and its words take a column each. */
+.ledger-line {
+  display: contents;
+}
+
+.ledger-num {
+  grid-row: 1 / span 2;
+  margin-top: -0.02em;
+  color: var(--ink);
+  font-family: var(--brand);
+  font-size: var(--t-ledger);
+  font-weight: 500;
+  line-height: 0.85;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.ledger-text {
+  color: var(--ink);
+  font-size: var(--t-lead);
+  line-height: 1.4;
+}
+
+.ledger-hosts {
+  min-height: 1.6em;
+  margin-top: 6px;
+  line-height: 1.6;
+}
+
+.ledger-hosts li {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.75em;
+}
+
+.ledger-host {
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+.ledger-own {
+  min-height: 1.6em;
+  margin-top: clamp(14px, 1.6vw, 20px);
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .footer-inner {
   display: grid;
   grid-template-columns: calc(50% - var(--col-gap)) minmax(0, 1fr);
   column-gap: var(--col-gap);
-  row-gap: 48px;
+  row-gap: 8px;
+  margin-top: clamp(36px, 4.6vw, 64px);
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
 }
 
 /* Two groups of links: the page's own sections, then the project on GitHub. They share a row where it fits. */
@@ -2459,6 +2879,48 @@ html:not(.js) .o-ring {
   padding: 10px 6px;
   color: var(--ink-2);
   text-decoration: none;
+}
+
+@media (max-width: 900px) {
+  .night-cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* On a narrow screen the light spreads wider along the horizon, so it stays a glow and not a disc. */
+@media (max-width: 640px) {
+  .footer {
+    --glow-w: 78%;
+  }
+}
+
+/* Forced colors: the sky, the stars and the moon drop out, and the text takes the visitor's own colours. */
+@media (forced-colors: active) {
+  .footer,
+  .night,
+  .night-ground {
+    background: Canvas;
+    color: CanvasText;
+  }
+
+  .night-sky {
+    display: none;
+  }
+
+  /* With no sky to show, the closing line needs only a little room above it. */
+  .night {
+    padding-top: clamp(48px, 8vw, 96px);
+  }
+
+  .night::after {
+    background: CanvasText;
+  }
+
+  /* The figure's line is shorter than its letters, so a backplate behind it would cover the label above. */
+  .ledger-num {
+    forced-color-adjust: none;
+    color: CanvasText;
+  }
 }
 
 /* Product stills that load late fade in once, when app.js has seen them arrive. */

@@ -1049,26 +1049,64 @@
   </main>
 
   <footer class="footer">
-    <div class="wrap footer-inner">
-      <div class="footer-brand">
-        <a class="brand" href="#top" aria-label="Cloudless, back to top">
-          <svg class="wordmark" aria-hidden="true" focusable="false" width="101" height="19"><use href="#i-wordmark"/></svg>
-        </a>
+    <!-- Nightfall, the end of the day. In Daylight the sun has set: deep night, an afterglow where it went down,
+         stars and a thin moon. In Twilight the night is ending: fewer stars and a line of first light. The sky,
+         stars, shooting star and moon are CSS. There is no sun here: the page has one, and it is home in the
+         word-mark. The count below is the browser's own Resource Timing record, read by app.js. -->
+    <div class="night">
+      <div class="night-sky" aria-hidden="true">
+        <span class="night-stars"><i></i><i></i><i></i></span>
+        <span class="night-meteor"><i></i></span>
+        <span class="night-moon"><span class="moon"><i></i></span></span>
       </div>
-      <nav class="footer-nav" aria-label="Footer">
-        <ul>
-          <li><a href="#interface">App</a></li>
-          <li><a href="#models">Models</a></li>
-          <li><a href="#privacy">Privacy</a></li>
-          <li><a href="#releases">Downloads</a></li>
-        </ul>
-        <ul>
-          <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/releases">All releases<span class="sr-only"> (on GitHub)</span></a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License<span class="sr-only"> (on GitHub)</span></a></li>
-          <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.4/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
-        </ul>
-      </nav>
+      <div class="wrap">
+        <h2 class="night-title" id="night-title">Good night.</h2>
+      </div>
+    </div>
+    <div class="night-ground">
+      <div class="wrap">
+        <div class="night-cols">
+          <div class="night-copy">
+            <p class="night-lead">Your chats stay on your computer.</p>
+            <div class="actions">
+              <a class="btn btn--primary" data-download="footer" href="#releases">
+                <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
+                <span class="label">Download v2.7.4</span>
+              </a>
+            </div>
+            <script>window.cloudlessDownload.decorate();</script>
+          </div>
+          <div class="ledger" data-ledger hidden>
+            <h3 class="ledger-label">Your browser kept count while you read</h3>
+            <div class="ledger-row">
+              <p class="ledger-line"><span class="ledger-num" data-ledger-count>0</span> <span class="ledger-text" data-ledger-text>requests from this page went to another site.</span></p>
+              <ul class="ledger-hosts" data-ledger-hosts></ul>
+            </div>
+            <p class="ledger-own" data-ledger-own></p>
+          </div>
+        </div>
+        <div class="footer-inner">
+          <div class="footer-brand">
+            <a class="brand" href="#top" aria-label="Cloudless, back to top">
+              <svg class="wordmark" aria-hidden="true" focusable="false" width="101" height="19"><use href="#i-wordmark"/></svg>
+            </a>
+          </div>
+          <nav class="footer-nav" aria-label="Footer">
+            <ul>
+              <li><a href="#interface">App</a></li>
+              <li><a href="#models">Models</a></li>
+              <li><a href="#privacy">Privacy</a></li>
+              <li><a href="#releases">Downloads</a></li>
+            </ul>
+            <ul>
+              <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
+              <li><a href="https://github.com/aryarashid/cloudless/releases">All releases<span class="sr-only"> (on GitHub)</span></a></li>
+              <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License<span class="sr-only"> (on GitHub)</span></a></li>
+              <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.4/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
+            </ul>
+          </nav>
+        </div>
+      </div>
     </div>
   </footer>
 </body>
