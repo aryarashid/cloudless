@@ -659,6 +659,21 @@ describe("workspace helpers", () => {
     expect(listing.source).toBe("git");
     expect(listing.entries.map((entry) => entry.path)).toEqual([".gitignore", "notes.md", "src/app.ts"]);
   });
+
+  it.skipIf(!hasGit())("omits tracked files whose parent path now crosses a symlink", async () => {
+    const dir = makeTmpDir();
+    const outside = makeTmpDir();
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    writeFiles(dir, { "src/sub/nested/target.txt": "tracked", "src/keep.txt": "keep" });
+    execFileSync("git", ["add", "--", "src"], { cwd: dir });
+    writeFiles(outside, { "nested/target.txt": "outside" });
+    rmSync(path.join(dir, "src", "sub"), { recursive: true });
+    symlinkSync(outside, path.join(dir, "src", "sub"), "junction");
+
+    const listing = await listWorkspaceFiles(dir);
+    expect(listing.source).toBe("git");
+    expect(listing.entries).toEqual([{ path: "src/keep.txt", kind: "file" }]);
+  });
 });
 
 const PEM = [
