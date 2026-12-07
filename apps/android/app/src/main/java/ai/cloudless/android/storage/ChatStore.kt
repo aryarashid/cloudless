@@ -1,5 +1,6 @@
 package ai.cloudless.android.storage
 
+import ai.cloudless.android.engine.WebSource
 import ai.cloudless.android.models.AppearancePreference
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.Conversation
@@ -12,7 +13,8 @@ import java.io.File
 
 data class PersistedSettings(
     val appearance: AppearancePreference = AppearancePreference.SYSTEM,
-    val storageLimitGB: Int? = 8
+    val storageLimitGB: Int? = 8,
+    val webSearchEnabled: Boolean = true
 )
 
 data class StorageUsageSnapshot(
@@ -65,7 +67,15 @@ class ChatStore(private val baseDir: File) {
                                     thinkingSeconds = if (m.has("thinkingSeconds") && !m.isNull("thinkingSeconds")) m.optDouble("thinkingSeconds") else null,
                                     modelLabel = m.optString("modelLabel", "").ifBlank { null },
                                     tokensPerSecond = if (m.has("tokensPerSecond") && !m.isNull("tokensPerSecond")) m.optDouble("tokensPerSecond") else null,
-                                    createdAtMs = m.optLong("createdAtMs", System.currentTimeMillis())
+                                    createdAtMs = m.optLong("createdAtMs", System.currentTimeMillis()),
+                                    webQuery = if (m.isNull("webQuery")) null else m.optString("webQuery").ifBlank { null },
+                                    sources = m.optJSONArray("sources")?.let { sources ->
+                                        (0 until sources.length()).mapNotNull { index ->
+                                            sources.optJSONObject(index)?.let { source ->
+                                                WebSource(source.optString("title"), source.optString("url"), source.optString("snippet"))
+                                            }
+                                        }
+                                    }
                                 )
                             )
                         }
@@ -108,6 +118,12 @@ class ChatStore(private val baseDir: File) {
                 if (m.thinkingSeconds != null) mObj.put("thinkingSeconds", m.thinkingSeconds)
                 if (m.modelLabel != null) mObj.put("modelLabel", m.modelLabel)
                 if (m.tokensPerSecond != null) mObj.put("tokensPerSecond", m.tokensPerSecond)
+                if (m.webQuery != null) mObj.put("webQuery", m.webQuery)
+                if (m.sources != null) mObj.put("sources", JSONArray().apply {
+                    m.sources.forEach { source ->
+                        put(JSONObject().put("title", source.title).put("url", source.url).put("snippet", source.snippet))
+                    }
+                })
                 msgs.put(mObj)
             }
             arr.put(
@@ -128,7 +144,8 @@ class ChatStore(private val baseDir: File) {
             val obj = JSONObject(settingsFile.readText())
             PersistedSettings(
                 appearance = AppearancePreference.fromStored(obj.optString("appearance")),
-                storageLimitGB = if (obj.has("storageLimitGB") && !obj.isNull("storageLimitGB")) obj.optInt("storageLimitGB") else null
+                storageLimitGB = if (obj.has("storageLimitGB") && !obj.isNull("storageLimitGB")) obj.optInt("storageLimitGB") else null,
+                webSearchEnabled = obj.optBoolean("webSearchEnabled", true)
             )
         }.getOrDefault(PersistedSettings())
     }
@@ -138,6 +155,7 @@ class ChatStore(private val baseDir: File) {
         val obj = JSONObject()
             .put("appearance", settings.appearance.name)
             .put("storageLimitGB", settings.storageLimitGB ?: JSONObject.NULL)
+            .put("webSearchEnabled", settings.webSearchEnabled)
         writeAtomic(settingsFile, obj.toString())
     }
 

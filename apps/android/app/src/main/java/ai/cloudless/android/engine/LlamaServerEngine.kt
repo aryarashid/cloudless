@@ -30,6 +30,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class InferenceTurn(val role: String, val content: String)
 
+internal fun phoneContextTokens(model: MobileModelDefinition, ramGB: Int): Int =
+    minOf(model.contextLength, if (ramGB >= 8) 4096 else 2048)
+
 /** Room kept free in the context for the reply when older turns are trimmed. */
 private const val REPLY_TOKEN_RESERVE = 1024
 
@@ -194,7 +197,7 @@ class LlamaServerEngine(
             modelId = modelDef.id,
             turns = turns,
             systemPrompt = systemPrompt,
-            contextTokens = minOf(modelDef.contextLength, if (ramGB >= 8) 4096 else 2048),
+            contextTokens = phoneContextTokens(modelDef, ramGB),
             enableThinking = enableThinking,
             onChunk = onChunk
         )
@@ -228,7 +231,7 @@ class LlamaServerEngine(
 
         val socketFile = File(runtimeSocketDir, "llama-${UUID.randomUUID().toString().take(12)}.sock")
         val sessionKey = generateApiKey()
-        val ctxSize = minOf(modelDef.contextLength, if (ramGB >= 8) 4096 else 2048)
+        val ctxSize = phoneContextTokens(modelDef, ramGB)
         val threads = (Runtime.getRuntime().availableProcessors() - 1).coerceIn(2, 6)
 
         val pb = ProcessBuilder(

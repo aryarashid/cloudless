@@ -314,7 +314,9 @@ data class ChatMessage(
     val thinkingSeconds: Double? = null,
     val modelLabel: String? = null,
     val tokensPerSecond: Double? = null,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val webQuery: String? = null,
+    val sources: List<ai.cloudless.android.engine.WebSource>? = null
 )
 
 data class Conversation(

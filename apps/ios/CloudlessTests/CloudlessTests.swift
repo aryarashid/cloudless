@@ -130,9 +130,9 @@ final class CloudlessTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tmp) }
         let vm = CloudlessViewModel(store: ChatStore(baseDirectory: tmp))
         vm.installedModelIDs = ["qwen3.5-2b"]
-        XCTAssertEqual(vm.statusCaption, "1 local model ready. Everything stays on this device.")
+        XCTAssertEqual(vm.statusCaption, "1 local model ready. Your chats stay on this device.")
         vm.installedModelIDs.insert("qwen3.5-4b")
-        XCTAssertEqual(vm.statusCaption, "2 local models ready. Everything stays on this device.")
+        XCTAssertEqual(vm.statusCaption, "2 local models ready. Your chats stay on this device.")
     }
 
     func testMutedAndWarningTextMeetContrastOnTheirBackgrounds() {

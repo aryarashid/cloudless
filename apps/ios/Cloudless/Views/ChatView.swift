@@ -281,6 +281,7 @@ public struct ChatView: View {
                             message: msg,
                             isLastAssistant: msg.id == conv.messages.last?.id && msg.role == .assistant,
                             isStreaming: vm.isGenerating && msg.id == conv.messages.last?.id,
+                            isSearching: vm.searchingMessageID == msg.id,
                             showsTryAgain: tryAgain && msg.id == conv.messages.last?.id,
                             onRegenerate: { vm.regenerateLastReply() }
                         )
@@ -482,6 +483,7 @@ private struct MessageRow: View {
     let message: ChatMessage
     let isLastAssistant: Bool
     let isStreaming: Bool
+    var isSearching = false
     var showsTryAgain = false
     let onRegenerate: () -> Void
 
@@ -547,7 +549,7 @@ private struct MessageRow: View {
                 if message.content.isEmpty && isStreaming {
                     HStack(spacing: 8) {
                         ProgressView().scaleEffect(0.75)
-                        Text("Generating locally…")
+                        Text(isSearching ? "Searching the web for \u{201C}\(message.webQuery ?? "")\u{201D}…" : "Generating locally…")
                             .font(.caption)
                             .foregroundStyle(CloudlessTheme.inkSecondary)
                     }
@@ -573,6 +575,10 @@ private struct MessageRow: View {
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                     }
+                }
+
+                if let sources = message.sources, !sources.isEmpty, !message.content.isEmpty {
+                    WebSourcesList(sources: sources)
                 }
 
                 let actions = ReplyActions(
@@ -649,6 +655,47 @@ private struct MessageRow: View {
                 .foregroundStyle(CloudlessTheme.inkPrimary)
                 .lineSpacing(3)
         }
+    }
+}
+
+/// The pages a reply's web search found, each one opens in the browser.
+private struct WebSourcesList: View {
+    let sources: [WebSource]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Sources from the web", systemImage: "globe")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(CloudlessTheme.inkSecondary)
+            ForEach(Array(sources.enumerated()), id: \.offset) { index, source in
+                if let url = URL(string: source.url) {
+                    Link(destination: url) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("\(index + 1)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(CloudlessTheme.inkMuted)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(source.title)
+                                    .font(.caption)
+                                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Text(source.domain)
+                                    .font(.caption2)
+                                    .foregroundStyle(CloudlessTheme.inkMuted)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("\(source.title), \(source.domain)")
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(CloudlessTheme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 

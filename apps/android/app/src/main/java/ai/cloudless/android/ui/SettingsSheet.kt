@@ -201,6 +201,28 @@ fun SettingsSheet(
                 }
             }
 
+            SectionBlock("Web") {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.surface,
+                    border = BorderStroke(1.dp, palette.hairline)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Web search", fontSize = 15.sp, color = palette.inkPrimary)
+                        Switch(checked = state.settings.webSearchEnabled, onCheckedChange = vm::setWebSearchEnabled)
+                    }
+                }
+                Text(
+                    "When a question needs current facts, such as news, weather or events, Cloudless sends a short search query to DuckDuckGo and gives the results to the local model. Your chats stay on this device. Turn this off to keep every question offline.",
+                    fontSize = 12.sp,
+                    color = palette.inkMuted
+                )
+            }
+
             // Appearance
             SectionBlock("Appearance") {
                 Row(
@@ -243,7 +265,7 @@ fun SettingsSheet(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         StorageLine("Engine", if (state.localBinaryReady) "llama.cpp b12973 (arm64)" else "Bundled runtime unavailable")
                         StorageLine("Memory", "${state.deviceRamGB} GB")
-                        StorageLine("Privacy", "Local only, no telemetry")
+                        StorageLine("Privacy", if (state.settings.webSearchEnabled) "Chats on device, no telemetry" else "Local only, no telemetry")
                     }
                 }
             }

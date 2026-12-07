@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -74,6 +75,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
@@ -84,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import ai.cloudless.android.CloudlessUiState
 import ai.cloudless.android.CloudlessViewModel
 import ai.cloudless.android.engine.DownloadPhase
+import ai.cloudless.android.engine.WebSource
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.CloudlessChartParser
 import ai.cloudless.android.models.Conversation
@@ -160,7 +163,7 @@ fun ChatScreen(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val conv = state.activeConversation
                 if (conv != null && conv.messages.isNotEmpty()) {
-                    ConversationTimeline(conv, state.isGenerating, onRegenerate = { vm.regenerateLastReply() })
+                    ConversationTimeline(conv, state.isGenerating, state.searchingMessageId, onRegenerate = { vm.regenerateLastReply() })
                 } else {
                     EmptyState(state, vm)
                 }
@@ -386,6 +389,7 @@ internal fun lastMessageScrollOffset(role: MessageRole): Int =
 private fun ConversationTimeline(
     conversation: Conversation,
     isGenerating: Boolean,
+    searchingMessageId: String?,
     onRegenerate: () -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -431,6 +435,7 @@ private fun ConversationTimeline(
                 message = msg,
                 isLastAssistant = isLast && msg.role == MessageRole.ASSISTANT,
                 isStreaming = isGenerating && isLast,
+                isSearching = searchingMessageId == msg.id,
                 showsTryAgain = tryAgain && isLast,
                 onRegenerate = onRegenerate
             )
@@ -443,6 +448,7 @@ private fun MessageRow(
     message: ChatMessage,
     isLastAssistant: Boolean,
     isStreaming: Boolean,
+    isSearching: Boolean,
     showsTryAgain: Boolean,
     onRegenerate: () -> Unit
 ) {
@@ -531,7 +537,11 @@ private fun MessageRow(
             if (message.content.isEmpty() && isStreaming) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(14.dp))
-                    Text("Generating locally…", fontSize = 13.sp, color = palette.inkSecondary)
+                    Text(
+                        if (isSearching) "Searching the web for “${message.webQuery.orEmpty()}”…" else "Generating locally…",
+                        fontSize = 13.sp,
+                        color = palette.inkSecondary
+                    )
                 }
             } else {
                 val segments = remember(message.content, isStreaming) {
@@ -564,6 +574,10 @@ private fun MessageRow(
                         }
                     }
                 }
+            }
+
+            if (!isStreaming && message.content.isNotEmpty() && !message.sources.isNullOrEmpty()) {
+                WebSourcesCard(message.sources)
             }
 
             val actions = replyActions(message.content, isLastAssistant, isStreaming)
@@ -806,6 +820,35 @@ private fun HistoryDrawer(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebSourcesCard(sources: List<WebSource>) {
+    val palette = LocalCloudlessPalette.current
+    val uriHandler = LocalUriHandler.current
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.hairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text("Sources from the web", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.inkSecondary)
+            sources.forEachIndexed { index, source ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button) { uriHandler.openUri(source.url) }
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text("${index + 1}. ${source.title}", fontSize = 13.sp, color = palette.accent)
+                    Text(source.domain, fontSize = 11.sp, color = palette.inkMuted)
                 }
             }
         }

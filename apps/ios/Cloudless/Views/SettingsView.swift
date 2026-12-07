@@ -21,6 +21,7 @@ public struct SettingsView: View {
             List {
                 modelsSection
                 storageSection
+                webSection
                 appearanceSection
                 deviceSection
             }
@@ -285,6 +286,20 @@ public struct SettingsView: View {
         .textCase(nil)
     }
 
+    private var webSection: some View {
+        Section {
+            Toggle("Web search", isOn: Binding(
+                get: { vm.settings.webSearchEnabled },
+                set: { on in vm.updateSettings { $0.webSearchEnabled = on } }
+            ))
+            .tint(CloudlessTheme.accent)
+        } header: {
+            Text("Web").textCase(nil)
+        } footer: {
+            Text("When a question needs current facts, such as news, weather or events, Cloudless sends a short search query to DuckDuckGo and gives the results to the local model. Your chats stay on this device. Turn this off to keep every question offline.")
+        }
+    }
+
     private var appearanceSection: some View {
         Section("Appearance") {
             Picker("Theme", selection: Binding(
@@ -304,7 +319,7 @@ public struct SettingsView: View {
         Section("This device") {
             LabeledContent("Engine", value: vm.hardware.engineLabel)
             LabeledContent("Memory", value: "\(vm.hardware.totalMemoryGB) GB")
-            LabeledContent("Privacy", value: "Local only, no telemetry")
+            LabeledContent("Privacy", value: vm.settings.webSearchEnabled ? "Chats on device, no telemetry" : "Local only, no telemetry")
         }
         .textCase(nil)
     }
