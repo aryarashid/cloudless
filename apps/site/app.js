@@ -531,3 +531,107 @@ setupProgress();
 setupStills();
 setupModels();
 setupCopy();
+
+// The request ledger in the footer: the browser's own count of what this page has loaded while it was read,
+// split into this site and everywhere else. It reads the Resource Timing record, so it counts the release check
+// above like any other request, and it keeps counting as late pictures arrive. Nothing here is sent anywhere.
+(function setupLedger() {
+  const box = typeof document !== "undefined" && typeof document.querySelector === "function" ? document.querySelector("[data-ledger]") : null;
+  if (!box || typeof performance === "undefined" || typeof performance.getEntriesByType !== "function" || typeof location === "undefined" || typeof URL !== "function") return;
+  const countEl = box.querySelector("[data-ledger-count]");
+  const textEl = box.querySelector("[data-ledger-text]");
+  const hostsEl = box.querySelector("[data-ledger-hosts]");
+  const ownEl = box.querySelector("[data-ledger-own]");
+  if (!countEl || !textEl || !hostsEl || !ownEl) return;
+
+  // Why this page talks to a host that is not its own. A host with no entry here is listed with no reason.
+  const reasons = { "api.github.com": "to check for a newer release" };
+  const maxHosts = 6;
+  const seen = new Set();
+  const others = new Map();
+  let own = 0;
+  let queued = false;
+  let shown = "";
+
+  function add(entry) {
+    const key = `${entry.entryType}|${entry.name}|${entry.startTime}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    let url;
+    try {
+      url = new URL(entry.name, location.href);
+    } catch {
+      return;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    if (url.host === location.host) own += 1;
+    else others.set(url.host, (others.get(url.host) || 0) + 1);
+  }
+
+  function addAll(entries) {
+    for (const entry of entries) add(entry);
+  }
+
+  function render() {
+    queued = false;
+    const hosts = Array.from(others).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+    const total = hosts.reduce((sum, host) => sum + host[1], 0);
+    const state = `${own}|${hosts.map(host => host.join(":")).join(",")}`;
+    if (state === shown) return;
+    shown = state;
+
+    countEl.textContent = String(total);
+    textEl.textContent = total === 1
+      ? "request from this page went to another site."
+      : hosts.length > 1
+        ? "requests from this page went to other sites."
+        : "requests from this page went to another site.";
+
+    const items = hosts.slice(0, maxHosts).map(([host, count]) => {
+      const item = document.createElement("li");
+      const name = document.createElement("span");
+      name.className = "ledger-host";
+      name.textContent = host;
+      item.append(name);
+      const notes = [];
+      if (count > 1) notes.push(`${count} requests`);
+      if (reasons[host]) notes.push(reasons[host]);
+      if (notes.length) {
+        const note = document.createElement("span");
+        note.textContent = notes.join(", ");
+        item.append(note);
+      }
+      return item;
+    });
+    if (hosts.length > maxHosts) {
+      const more = document.createElement("li");
+      more.textContent = `and ${hosts.length - maxHosts} more`;
+      items.push(more);
+    }
+    hostsEl.replaceChildren(...items);
+
+    ownEl.textContent = `${own} ${own === 1 ? "file" : "files"} came from ${location.host}, this site.`;
+    box.hidden = false;
+  }
+
+  function schedule() {
+    if (queued) return;
+    queued = true;
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(render);
+    else render();
+  }
+
+  // The page itself, then everything it has asked for so far.
+  addAll(performance.getEntriesByType("navigation"));
+  addAll(performance.getEntriesByType("resource"));
+  render();
+
+  if (typeof PerformanceObserver === "function") {
+    try {
+      new PerformanceObserver(list => {
+        addAll(list.getEntries());
+        schedule();
+      }).observe({ type: "resource", buffered: true });
+    } catch { /* An older browser: the count stays as it was when this script ran. */ }
+  }
+})();
