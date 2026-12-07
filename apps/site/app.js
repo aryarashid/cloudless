@@ -599,7 +599,7 @@ setupCopy();
       if (notes.length) {
         const note = document.createElement("span");
         note.textContent = notes.join(", ");
-        item.append(note);
+        item.append(" ", note);
       }
       return item;
     });

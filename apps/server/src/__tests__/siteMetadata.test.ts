@@ -871,6 +871,90 @@ describe("public site metadata", () => {
     expect(js).toContain('masthead.classList.toggle("is-past-action", inView.size === 0 && window.scrollY > 4);');
   });
 
+  it("finishes chapter horizon head-rise during entry and keeps footer ledger host text spaced", () => {
+    const chaptersCss = readSite("chapters.css");
+    const appJs = readSite("app.js");
+
+    // Chapter headings and hour stamps must finish uncovering as the band enters so landscape and short
+    // viewports never land on an anchor with the lower line clipped.
+    expect(chaptersCss).toMatch(
+      /\.js\s+\.horizon\s+h2\s*\{[^}]*animation:\s*head-rise[^}]*animation-range:\s*entry\s+\d+%\s+entry\s+\d+%;/,
+    );
+    expect(chaptersCss).toMatch(
+      /\.js\s+\.horizon\s+\.hour\s*\{[^}]*animation:\s*head-rise[^}]*animation-range:\s*entry\s+\d+%\s+entry\s+\d+%;/,
+    );
+    expect(chaptersCss).toMatch(/@media\s*\(max-height:\s*540px\)\s*\{\s*\.horizon\s*\{[^}]*padding-top:/);
+
+    // Execute setupLedger in a minimal DOM sandbox and verify host + reason text keeps whitespace separation.
+    interface FakeNode {
+      className: string;
+      textContent: string;
+      hidden?: boolean;
+      children: Array<FakeNode | string>;
+      append: (...items: Array<FakeNode | string>) => void;
+      replaceChildren: (...items: Array<FakeNode | string>) => void;
+      querySelector: (sel: string) => FakeNode | null;
+      fullText: () => string;
+    }
+    const makeNode = (): FakeNode => {
+      const node: FakeNode = {
+        className: "",
+        textContent: "",
+        children: [],
+        append(...items) {
+          this.children.push(...items);
+        },
+        replaceChildren(...items) {
+          this.children = [...items];
+        },
+        querySelector: () => null,
+        fullText() {
+          if (this.children.length === 0) return this.textContent;
+          return this.children.map((c) => (typeof c === "string" ? c : c.fullText())).join("");
+        },
+      };
+      return node;
+    };
+
+    const countEl = makeNode();
+    const textEl = makeNode();
+    const hostsEl = makeNode();
+    const ownEl = makeNode();
+    const ledgerBox = makeNode();
+    ledgerBox.hidden = true;
+    ledgerBox.querySelector = (sel: string) => {
+      if (sel === "[data-ledger-count]") return countEl;
+      if (sel === "[data-ledger-text]") return textEl;
+      if (sel === "[data-ledger-hosts]") return hostsEl;
+      if (sel === "[data-ledger-own]") return ownEl;
+      return null;
+    };
+
+    const ledgerSrc = appJs.slice(appJs.indexOf("(function setupLedger()"));
+    new Script(ledgerSrc, { filename: "app.js#setupLedger" }).runInNewContext({
+      document: {
+        querySelector: (sel: string) => (sel === "[data-ledger]" ? ledgerBox : null),
+        createElement: () => makeNode(),
+      },
+      location: { href: "https://becloudless.app/", host: "becloudless.app" },
+      URL,
+      performance: {
+        getEntriesByType: (type: string) =>
+          type === "navigation"
+            ? [{ entryType: "navigation", name: "https://becloudless.app/", startTime: 0 }]
+            : [
+                { entryType: "resource", name: "https://becloudless.app/styles.css", startTime: 1 },
+                { entryType: "resource", name: "https://api.github.com/repos/aryarashid/cloudless/releases/latest", startTime: 2 },
+              ],
+      },
+    });
+
+    expect(ledgerBox.hidden).toBe(false);
+    expect(countEl.textContent).toBe("1");
+    expect(hostsEl.children.length).toBe(1);
+    expect((hostsEl.children[0] as FakeNode).fullText()).toBe("api.github.com to check for a newer release");
+  });
+
   it("only links to site files that exist", () => {
     for (const url of referencedUrls(html)) {
       const file = siteFile(url);
