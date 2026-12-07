@@ -966,7 +966,21 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   }
 
   async ensureRuntime(onProgress?: (progress: number, detail: string) => void): Promise<string> {
-    if (this.binaryPath && this.source !== "downloading") return this.binaryPath;
+    const known = this.binaryPath;
+    if (known && this.source !== "downloading") {
+      if (await isExecutable(known)) return known;
+      // The engine went away while the app was open (uninstalled, quarantined by antivirus, its
+      // folder removed). Forget it and find or fetch it again, instead of failing every load.
+      // Another caller may have started a fresh install during the check; leave that alone.
+      if (this.binaryPath === known && (this.source as RuntimeSource) !== "downloading") {
+        this.writeLog(`[${new Date().toISOString()}] engine at ${known} is gone; looking for it again\n`);
+        this.features.delete(known);
+        this.binaryPath = null;
+        this.source = "missing";
+        this.progress = 0;
+        this.emitRuntime();
+      }
+    }
     if (!this.ensurePromise) {
       this.ensurePromise = this.doEnsureRuntime(onProgress).finally(() => {
         this.ensurePromise = null;
