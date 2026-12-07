@@ -2,10 +2,16 @@ name: GitHub Pages (old address)
 
 # becloudless.app is served by Vercel. This keeps aryarashid.github.io/cloudless/ alive:
 # catalog.json for app releases before v2.7.4, and redirects for every page.
+# Do not delete it while those releases are in use: they read the catalog only from here.
 
 on:
   push:
     branches: [main]
+    # The stub only changes when one of these does, so other pushes skip the deploy.
+    paths:
+      - apps/site/catalog.json
+      - scripts/build-pages-stub.mjs
+      - .github/workflows/pages.yml
   workflow_dispatch:
 
 concurrency:
@@ -24,7 +30,10 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy-retry.outputs.page_url }}
+    env:
+      # A rerun keeps the artifacts of earlier attempts, so each attempt gets its own name.
+      ARTIFACT_NAME: github-pages-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -35,5 +44,18 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: pages-stub
+          name: ${{ env.ARTIFACT_NAME }}
+      # The Pages backend sometimes answers "Deployment failed, try again later."
+      # Try once more after a short wait; a second failure still fails the job.
       - uses: actions/deploy-pages@v5
-        id: deployment
+        id: deploy
+        continue-on-error: true
+        with:
+          artifact_name: ${{ env.ARTIFACT_NAME }}
+      - if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+      - uses: actions/deploy-pages@v5
+        id: deploy-retry
+        if: steps.deploy.outcome == 'failure'
+        with:
+          artifact_name: ${{ env.ARTIFACT_NAME }}
