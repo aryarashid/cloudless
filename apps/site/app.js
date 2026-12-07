@@ -225,6 +225,20 @@ function setupDownload() {
           if (label) label.textContent = "View release on GitHub";
         }
       }
+      // The direct downloads at the end of the page get the same files, with their sizes.
+      for (const anchor of document.querySelectorAll("a.platform[data-asset]")) {
+        const file = findAsset(assets, anchor.dataset.asset);
+        const fileUrl = safeDownloadUrl(file?.browser_download_url);
+        const small = anchor.querySelector("small");
+        if (fileUrl) {
+          anchor.href = fileUrl;
+          const size = formatSize(file?.size);
+          if (small && size) small.textContent = size;
+        } else if (isNewer && releaseUrl) {
+          anchor.href = releaseUrl;
+          if (small) small.textContent = "On GitHub";
+        }
+      }
       const checksums = findAsset(assets, "checksums");
       const checksumsUrl = safeDownloadUrl(checksums?.browser_download_url) || (isNewer ? releaseUrl : null);
       if (checksumsUrl) {

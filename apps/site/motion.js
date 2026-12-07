@@ -517,7 +517,7 @@
         cards.forEach(function (card, j) {
           var h = $("[data-model-name]", card), st = $("[data-model-state]", card), name = SETS[i].names[j];
           /* Timers are cleared above, so the text on screen is what this card shows. */
-          if (h.textContent === name) { h.classList.remove("swap"); return; }
+          if (h.textContent === name) { h.classList.remove("swap"); st.textContent = "Ready"; return; }
           h.classList.add("swap");
           swaps.push(setTimeout(function () {
             h.textContent = name; h.classList.remove("swap");

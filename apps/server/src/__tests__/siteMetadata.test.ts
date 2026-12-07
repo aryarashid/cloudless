@@ -928,6 +928,18 @@ describe("public site metadata", () => {
     expect(motionJs.match(/calm\.push\(/g)?.length).toBe(4);
     expect(motionJs).toContain("calm.forEach(function (f) { f(); });");
     expect(motionJs).toContain("if (es[0].isIntersecting && !still) on(); else off();");
+    // A card that keeps its model after a quick second pick settles to Ready.
+    expect(motionJs).toContain('if (h.textContent === name) { h.classList.remove("swap"); st.textContent = "Ready"; return; }');
+  });
+
+  it("keeps the closing direct downloads on the latest release, like the table", () => {
+    const html = readSite("index.html");
+    const appJs = readSite("app.js");
+    const finale = html.slice(html.indexOf('<section class="finale"'));
+    for (const asset of ["mac-arm64", "mac-x64", "win", "linux", "android"]) {
+      expect(finale).toContain(`<a class="platform" data-asset="${asset}" href="https://github.com/aryarashid/cloudless/releases/download/`);
+    }
+    expect(appJs).toContain('document.querySelectorAll("a.platform[data-asset]")');
   });
 
   it("keeps the top bar readable over the night sections and the floating Download out of the way", () => {
