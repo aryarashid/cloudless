@@ -443,29 +443,64 @@ void main() {
   let lit = "";
   const maskCanvas = document.createElement("canvas");
 
+  // The shaders compile beside the page, off its main thread. Asking whether a compile worked waits for it to
+  // finish, and on a first visit that wait was a third of a second with nothing on screen able to respond. So the
+  // programs are only started here. linked() reads the answer once the browser says it is ready, and the canvas
+  // draws nothing until then: the still sky stands in, as it does while the font loads.
+  let parallel = null;
+
   function compile(type, source) {
     const shader = gl.createShader(type);
     gl.shaderSource(shader, source);
     gl.compileShader(shader);
-    return gl.getShaderParameter(shader, gl.COMPILE_STATUS) ? shader : null;
+    return shader;
   }
 
   function program(fragment, names) {
-    const vs = compile(gl.VERTEX_SHADER, VERTEX);
-    const fs = compile(gl.FRAGMENT_SHADER, fragment);
-    if (!vs || !fs) return null;
     const prog = gl.createProgram();
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
+    if (!prog) return null;
+    gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERTEX));
+    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fragment));
     gl.bindAttribLocation(prog, 0, "aPos");
     gl.linkProgram(prog);
-    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
-    const uni = {};
-    for (const name of names) uni[name] = gl.getUniformLocation(prog, name);
-    return { prog, uni };
+    return { prog, names, uni: null };
+  }
+
+  // True once both programs are linked, false if one failed, null while the browser is still compiling.
+  function linked() {
+    const list = [progs.light, progs.scene];
+    if (list.every(p => p.uni)) return true;
+    if (gl.isContextLost()) return null;
+    if (parallel && !list.every(p => gl.getProgramParameter(p.prog, parallel.COMPLETION_STATUS_KHR))) return null;
+    if (!list.every(p => gl.getProgramParameter(p.prog, gl.LINK_STATUS))) return false;
+    for (const p of list) {
+      p.uni = {};
+      for (const name of p.names) p.uni[name] = gl.getUniformLocation(p.prog, name);
+    }
+    return true;
+  }
+
+  // Calls then() once the programs are settled. If they failed, the page keeps its still sky for good.
+  function whenLinked(then) {
+    const check = () => {
+      const state = gl ? linked() : true;
+      if (state === null) {
+        if (gl && !gl.isContextLost()) requestAnimationFrame(check);
+        return;
+      }
+      if (!state) {
+        gl = null;
+        root.classList.add("no-gl");
+        root.classList.remove("sky-on");
+      }
+      then();
+    };
+    check();
   }
 
   function setupGL() {
+    // Must be asked for before the first compile.
+    parallel = gl.getExtension("KHR_parallel_shader_compile");
     // Reading a softer copy of the letters needs explicit mip levels. Without the extension the shadows are
     // the same shape, only a little grainier.
     const lod = gl.getExtension("EXT_shader_texture_lod");
@@ -1397,8 +1432,13 @@ void main() {
   canvas.addEventListener("webglcontextrestored", () => {
     if (setupGL()) {
       root.classList.add("sky-on");
-      measureAll();
-      request();
+      // Nothing is drawn until the new programs are linked, and not before the font has settled either.
+      ready = false;
+      whenLinked(() => {
+        ready = begun;
+        measureAll();
+        request();
+      });
     } else {
       gl = null;
       root.classList.add("no-gl");
@@ -1460,8 +1500,10 @@ void main() {
   const begin = () => {
     if (begun) return;
     begun = true;
-    ready = true;
-    remeasure();
+    whenLinked(() => {
+      ready = true;
+      remeasure();
+    });
   };
   if (document.fonts && document.fonts.load) {
     document.fonts.load('500 1em "Jost"').then(begin, begin);
