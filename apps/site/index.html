@@ -17,16 +17,16 @@
   <meta property="og:url" content="https://becloudless.app/">
   <meta property="og:title" content="Cloudless: Private local AI without the data centers">
   <meta property="og:description" content="Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
-  <meta property="og:image" content="https://becloudless.app/screenshots/social-card.png">
-  <meta property="og:image:type" content="image/png">
+  <meta property="og:image" content="https://becloudless.app/screenshots/share-card.jpg">
+  <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="The Cloudless desktop app answering a question with a chart">
+  <meta property="og:image:alt" content="Cloudless: AI without the data centers. A free app that runs AI on your own computer, for Mac, Windows, Linux and Android.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Cloudless: Private local AI without the data centers">
   <meta name="twitter:description" content="Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
-  <meta name="twitter:image" content="https://becloudless.app/screenshots/social-card.png">
-  <meta name="twitter:image:alt" content="The Cloudless desktop app answering a question with a chart">
+  <meta name="twitter:image" content="https://becloudless.app/screenshots/share-card.jpg">
+  <meta name="twitter:image:alt" content="Cloudless: AI without the data centers. A free app that runs AI on your own computer, for Mac, Windows, Linux and Android.">
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -40,7 +40,7 @@
       "keywords": "local AI, offline AI, private AI, open-weight models, llama.cpp, MLX, GGUF, desktop AI assistant",
       "inLanguage": "en",
       "author": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org"},
-      "publisher": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org"},
+      "publisher": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org", "logo": "https://becloudless.app/icon-512.png"},
       "applicationCategory": "UtilitiesApplication",
       "applicationSubCategory": "Local AI Assistant",
       "softwareVersion": "2.7.5",
@@ -58,8 +58,8 @@
         "Local photo vision and voice dictation",
         "Optional OpenAI-compatible Local API"
       ],
-      "image": "https://becloudless.app/screenshots/social-card.png",
-      "screenshot": "https://becloudless.app/screenshots/social-card.png",
+      "image": "https://becloudless.app/screenshots/share-card.jpg",
+      "screenshot": "https://becloudless.app/screenshots/share-card.jpg",
       "downloadUrl": "https://github.com/aryarashid/cloudless/releases/latest",
       "installUrl": "https://github.com/aryarashid/cloudless/releases/latest",
       "releaseNotes": "https://github.com/aryarashid/cloudless/releases/latest",
@@ -150,12 +150,15 @@
   <link rel="stylesheet" href="./styles.css">
   <link rel="stylesheet" href="./chapters.css">
   <script>
-    // Runs before first paint. Sets the saved or system theme, marks the page as scripted, and picks the download
-    // button's words for this visitor's system, so the button never changes its label once it is on screen.
+    // Runs before first paint. Sets the theme, marks the page as scripted, and picks the download button's words
+    // for this visitor's system, so the button never changes its label once it is on screen. The theme follows the
+    // system unless the visitor picked one in this tab (sessionStorage). Older visits pinned a theme for good in
+    // localStorage; that pin is dropped so the system wins again.
     (function () {
       var root = document.documentElement;
       var saved = null;
-      try { saved = localStorage.getItem("cloudless-site-theme"); } catch (error) { /* storage may be blocked */ }
+      try { localStorage.removeItem("cloudless-site-theme"); } catch (error) { /* storage may be blocked */ }
+      try { saved = sessionStorage.getItem("cloudless-site-theme"); } catch (error) { /* storage may be blocked */ }
       var night = saved === "twilight" || (saved !== "daylight" && window.matchMedia("(prefers-color-scheme: dark)").matches);
       root.dataset.theme = night ? "twilight" : "daylight";
       root.classList.add("js");

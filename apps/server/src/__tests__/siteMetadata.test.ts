@@ -52,11 +52,20 @@ function siteFile(url: string, base = SITE_URL): string | null {
   return relative;
 }
 
-/** Width and height from a PNG's IHDR chunk. */
-function pngSize(file: string): { width: number; height: number } {
+/** Type, width and height of a PNG (IHDR chunk) or JPEG (first SOF marker). */
+function imageSize(file: string): { type: string; width: number; height: number } {
   const bytes = readFileSync(path.join(siteDir, file));
-  expect(bytes.subarray(1, 4).toString("latin1"), `${file} is a PNG`).toBe("PNG");
-  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  if (bytes.subarray(1, 4).toString("latin1") === "PNG") {
+    return { type: "image/png", width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  }
+  expect(bytes[0] === 0xff && bytes[1] === 0xd8, `${file} is a PNG or JPEG`).toBe(true);
+  for (let at = 2; at + 9 < bytes.length; at += 2 + bytes.readUInt16BE(at + 2)) {
+    const marker = bytes[at + 1]!;
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      return { type: "image/jpeg", width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) };
+    }
+  }
+  throw new Error(`${file}: no JPEG size marker`);
 }
 
 describe("public site metadata", () => {
@@ -98,10 +107,11 @@ describe("public site metadata", () => {
 
     const file = siteFile(image)!;
     expect(existsSync(path.join(siteDir, file)), `${file} exists`).toBe(true);
-    expect(meta(html, "og:image:type")).toBe("image/png");
-    const { width, height } = pngSize(file);
+    const { type, width, height } = imageSize(file);
+    expect(meta(html, "og:image:type")).toBe(type);
     expect(meta(html, "og:image:width")).toBe(String(width));
     expect(meta(html, "og:image:height")).toBe(String(height));
+    expect([width, height]).toEqual([1200, 630]);
 
     const alt = meta(html, "og:image:alt");
     expect(alt).toMatch(/\S/);
@@ -145,7 +155,8 @@ describe("public site metadata", () => {
       name: "Rubix Labs, Inc.",
       url: "https://rubixlabs.org",
     });
-    expect(jsonLd.publisher).toEqual(jsonLd.author);
+    expect(jsonLd.publisher).toEqual({ ...(jsonLd.author as object), logo: `${SITE_URL}icon-512.png` });
+    expect(existsSync(path.join(siteDir, "icon-512.png"))).toBe(true);
     expect(jsonLd.applicationSubCategory).toBe("Local AI Assistant");
     expect(jsonLd.memoryRequirements).toBe("4 GB RAM or more");
     expect(typeof jsonLd.storageRequirements).toBe("string");
@@ -239,7 +250,12 @@ describe("public site metadata", () => {
     for (const icon of manifest.icons) {
       const file = siteFile(icon.src)!;
       expect(existsSync(path.join(siteDir, file)), `manifest icon ${icon.src}`).toBe(true);
-      expect(icon.purpose).toBe("any");
+      expect(["any", "maskable"]).toContain(icon.purpose);
+      if (icon.type === "image/png") expect(icon.sizes, `manifest icon ${icon.src} size`).toBe(`${imageSize(file).width}x${imageSize(file).height}`);
+    }
+    // Android and install prompts want 192 and 512 PNG icons, plus a maskable one.
+    for (const [sizes, purpose] of [["192x192", "any"], ["512x512", "any"], ["512x512", "maskable"]]) {
+      expect(manifest.icons.some((icon) => icon.type === "image/png" && icon.sizes === sizes && icon.purpose === purpose), `${sizes} ${purpose} icon`).toBe(true);
     }
 
     for (const scriptFile of ["app.js", "sky.js", "chapters.js"]) {
@@ -480,7 +496,7 @@ describe("public site metadata", () => {
     expect(readme).toMatch(/reflows cleanly down to 320px width/i);
   });
 
-  it("follows live prefers-color-scheme changes in app.js until the visitor manually pins a theme", () => {
+  it("follows the system theme in app.js; a manual pick lasts for the tab's visit until the system changes", () => {
     const appJs = readSite("app.js");
     const windowListeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
     const mediaListeners = new Map<string, Array<(event: { matches: boolean }) => void>>();
@@ -489,6 +505,7 @@ describe("public site metadata", () => {
       "(prefers-reduced-motion: reduce)": true,
     };
     const storage = new Map<string, string>();
+    const localWrites: string[] = [];
     const classSet = new Set<string>(["js"]);
     const rootEl = {
       dataset: { theme: "daylight" } as Record<string, string>,
@@ -555,9 +572,15 @@ describe("public site metadata", () => {
     const sandbox = {
       window: sandboxWindow,
       document: sandboxDoc,
-      localStorage: {
+      sessionStorage: {
         getItem: (key: string) => storage.get(key) ?? null,
         setItem: (key: string, val: string) => storage.set(key, val),
+        removeItem: (key: string) => storage.delete(key),
+      },
+      localStorage: {
+        getItem: () => null,
+        setItem: (key: string) => localWrites.push(key),
+        removeItem: () => {},
       },
       navigator: {},
       setTimeout,
@@ -579,22 +602,28 @@ describe("public site metadata", () => {
     expect(buttonAttrs["aria-pressed"]).toBe("true");
     expect(skyShows).toEqual(["twilight"]);
 
-    // Manual toggle pins the visitor's choice so later OS changes do not override it.
+    // A manual toggle holds for this tab's visit (sessionStorage), never in localStorage.
     buttonListeners[0]!();
     expect(rootEl.dataset.theme).toBe("daylight");
     expect(storage.get("cloudless-site-theme")).toBe("daylight");
+    expect(localWrites).toEqual([]);
 
+    // The system changing its theme ends the pick and the page follows the system again.
+    mediaState["(prefers-color-scheme: dark)"] = false;
+    for (const fn of mediaListeners.get("(prefers-color-scheme: dark)") ?? []) fn({ matches: false });
     mediaState["(prefers-color-scheme: dark)"] = true;
     for (const fn of mediaListeners.get("(prefers-color-scheme: dark)") ?? []) fn({ matches: true });
-    expect(rootEl.dataset.theme).toBe("daylight");
-
-    // Clearing storage from another tab unpins and follows the current OS preference again.
-    storage.delete("cloudless-site-theme");
-    for (const fn of windowListeners.get("storage") ?? []) {
-      fn({ key: "cloudless-site-theme", newValue: null });
-    }
     expect(rootEl.dataset.theme).toBe("twilight");
-    expect(skyShows).toEqual(["twilight", "twilight"]);
+    expect(storage.has("cloudless-site-theme")).toBe(false);
+    expect(skyShows).toEqual(["twilight", "daylight", "twilight"]);
+    expect(windowListeners.has("storage")).toBe(false);
+  });
+
+  it("clears the old permanent localStorage theme pin before first paint and reads the pick from sessionStorage", () => {
+    const firstPaint = html.match(/<script>\s*\/\/ Runs before first paint[\s\S]*?<\/script>/)![0];
+    expect(firstPaint).toContain('localStorage.removeItem("cloudless-site-theme")');
+    expect(firstPaint).toContain('sessionStorage.getItem("cloudless-site-theme")');
+    expect(firstPaint).not.toContain('localStorage.getItem("cloudless-site-theme")');
   });
 
   it("keeps the README documenting cancel-safe download holds, Workbench keyboard navigation, and forced-colors support", () => {
