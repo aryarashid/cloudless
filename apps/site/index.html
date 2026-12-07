@@ -43,7 +43,7 @@
       "publisher": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org"},
       "applicationCategory": "UtilitiesApplication",
       "applicationSubCategory": "Local AI Assistant",
-      "softwareVersion": "2.7.4",
+      "softwareVersion": "2.7.5",
       "operatingSystem": ["macOS", "Windows", "Linux", "Android"],
       "memoryRequirements": "4 GB RAM or more",
       "storageRequirements": "About 6 GiB to 32 GiB for recommended desktop models (more free space under Automatic storage limits)",
@@ -104,7 +104,7 @@
           "name": "How much memory and disk space do I need?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Cloudless runs on computers with 4 GB RAM or more, and Android requires 4 GB RAM or more. On first launch it checks your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.4 catalog, and sets up up to three models: Fast, Balanced, and Smart. Recommended desktop sets use about 6 GiB on 8 GB Macs up to about 32 GiB on 48 GB Macs, with more free space needed under Automatic storage limits."
+            "text": "Cloudless runs on computers with 4 GB RAM or more, and Android requires 4 GB RAM or more. On first launch it checks your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.5 catalog, and sets up up to three models: Fast, Balanced, and Smart. Recommended desktop sets use about 6 GiB on 8 GB Macs up to about 32 GiB on 48 GB Macs, with more free space needed under Automatic storage limits."
           }
         },
         {
@@ -158,17 +158,17 @@
       // joins the same clock.
       if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("sky-intro");
 
-      // One table of targets and verified v2.7.4 direct installers so every OS gets an immediate, zero-flash
+      // One table of targets and verified v2.7.5 direct installers so every OS gets an immediate, zero-flash
       // download button even before or without a GitHub API response. app.js reads the same table and upgrades
       // links automatically when a newer release ships.
-      var releaseTag = "v2.7.4";
+      var releaseTag = "v2.7.5";
       var releaseBase = "https://github.com/aryarashid/cloudless/releases/download/" + releaseTag + "/";
       var assets = {
-        "mac-arm64": { url: releaseBase + "Cloudless-2.7.4-mac-arm64.dmg", size: "135 MB" },
-        "mac-x64": { url: releaseBase + "Cloudless-2.7.4-mac-x64.dmg", size: "129 MB" },
-        win: { url: releaseBase + "Cloudless-2.7.4-win-x64.exe", size: "122 MB" },
-        linux: { url: releaseBase + "Cloudless-2.7.4-linux-x86_64.AppImage", size: "127 MB" },
-        android: { url: releaseBase + "Cloudless-2.7.4-android-arm64.apk", size: "79 MB" }
+        "mac-arm64": { url: releaseBase + "Cloudless-2.7.5-mac-arm64.dmg", size: "135 MB" },
+        "mac-x64": { url: releaseBase + "Cloudless-2.7.5-mac-x64.dmg", size: "129 MB" },
+        win: { url: releaseBase + "Cloudless-2.7.5-win-x64.exe", size: "122 MB" },
+        linux: { url: releaseBase + "Cloudless-2.7.5-linux-x86_64.AppImage", size: "127 MB" },
+        android: { url: releaseBase + "Cloudless-2.7.5-android-arm64.apk", size: "79 MB" }
       };
       var targets = {
         android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Smaller app: chat and charts only." },
@@ -334,11 +334,11 @@
               <div class="actions">
                 <a class="btn btn--primary" id="download" data-download="hero" href="#releases">
                   <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-                  <span class="label">Download v2.7.4</span>
+                  <span class="label">Download v2.7.5</span>
                 </a>
                 <a class="quiet" data-download-alt href="https://github.com/aryarashid/cloudless"><span>Source on GitHub</span> <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
               </div>
-              <p class="hero-note" id="download-note">v2.7.4 for Mac, Windows, Linux, and Android. Free and MIT-licensed.</p>
+              <p class="hero-note" id="download-note">v2.7.5 for Mac, Windows, Linux, and Android. Free and MIT-licensed.</p>
               <script>window.cloudlessDownload.decorate();</script>
             </div>
             <p class="sky-note">Your computer drew this sky. It writes the answers too.</p>
@@ -597,7 +597,7 @@
       </div>
       <div class="wrap">
         <div class="chapter-head">
-          <p class="lead">Cloudless looks at your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.4 catalog, and picks up to three: Fast, Balanced, and Smart. First launch sets up the engine and warms up one model before the chat opens. The others download in the background.</p>
+          <p class="lead">Cloudless looks at your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.5 catalog, and picks up to three: Fast, Balanced, and Smart. First launch sets up the engine and warms up one model before the chat opens. The others download in the background.</p>
         </div>
 
         <!-- Every model in the catalog below, drifting past in two rows. chapters.js makes it from that table, so the
@@ -624,7 +624,7 @@
         <p class="sr-only" id="pick-status" aria-live="polite"></p>
 
         <table class="tiers" id="tiers-table">
-          <caption class="sr-only">The three models v2.7.4 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with each download size</caption>
+          <caption class="sr-only">The three models v2.7.5 sets up on an Apple silicon Mac with plenty of free disk space, for four amounts of memory, with each download size</caption>
           <thead>
             <tr>
               <th scope="col" class="tiers-mem">Memory</th>
@@ -665,7 +665,7 @@
             </tr>
           </tbody>
         </table>
-        <p class="table-note">What v2.7.4 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit. Other computers, or less free space, can get a different set. Sizes are in GiB and leave out vision files and optional MLX copies.</p>
+        <p class="table-note">What v2.7.5 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit. Other computers, or less free space, can get a different set. Sizes are in GiB and leave out vision files and optional MLX copies.</p>
 
         <div class="split split--notes">
           <div class="split-head">
@@ -684,7 +684,7 @@
             <summary><span>All 34 models in the catalog</span></summary>
             <div class="table-scroll" tabindex="0" role="region" aria-label="All 34 models in the catalog">
               <table class="table table--catalog">
-                <caption class="sr-only">All 34 models in the v2.7.4 catalog, with catalog minimum memory, model-file size, and photo support</caption>
+                <caption class="sr-only">All 34 models in the v2.7.5 catalog, with catalog minimum memory, model-file size, and photo support</caption>
                 <thead>
                   <tr>
                     <th scope="col">Model</th>
@@ -732,7 +732,7 @@
                 </tbody>
               </table>
             </div>
-            <p class="aside">This table shows the catalog in v2.7.4. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. 'Needs' is Cloudless's catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
+            <p class="aside">This table shows the catalog in v2.7.5. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. 'Needs' is Cloudless's catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
           </details>
           <details class="more">
             <summary><span>How Auto picks and runs models</span></summary>
@@ -784,7 +784,7 @@
               </div>
               <div>
                 <dt>Attached files</dt>
-                <dd>17 of the 34 models in v2.7.4 read photos and screenshots. Attach up to five files per message. Images can be 2 MB each and 8 MB together after resizing. PDF, Word, and Excel files can be 10 MB each, and Cloudless pulls out their text. Plain text and code files can be 250 KB.</dd>
+                <dd>17 of the 34 models in v2.7.5 read photos and screenshots. Attach up to five files per message. Images can be 2 MB each and 8 MB together after resizing. PDF, Word, and Excel files can be 10 MB each, and Cloudless pulls out their text. Plain text and code files can be 250 KB.</dd>
               </div>
               <div>
                 <dt>Local API</dt>
@@ -878,8 +878,8 @@
           </div>
           <div class="sky-ground">
             <div class="sky-copy band-copy">
-              <p class="sky-lead">Pick your platform below for a direct <span data-release-tag>v2.7.4</span> download. Desktop setup needs the internet once, to download a model (and the engine on Intel Macs, Windows, and Linux).</p>
-              <noscript><p class="noscript-note">JavaScript is off, so the links below download v2.7.4 directly and the page follows your system theme.</p></noscript>
+              <p class="sky-lead">Pick your platform below for a direct <span data-release-tag>v2.7.5</span> download. Desktop setup needs the internet once, to download a model (and the engine on Intel Macs, Windows, and Linux).</p>
+              <noscript><p class="noscript-note">JavaScript is off, so the links below download v2.7.5 directly and the page follows your system theme.</p></noscript>
               <div class="actions">
                 <a class="btn btn--primary" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
                   <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
@@ -914,31 +914,31 @@
                   <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
                   <td class="req">macOS 13.3 or later, Apple Silicon</td>
                   <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
-                  <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-mac-arm64.dmg"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (135 MB)</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-mac-arm64.dmg"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (135 MB)</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <span class="arch">Intel</span></th>
                   <td class="req">macOS 13.3 or later, x86_64 (no image generation)</td>
                   <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and notarized</td>
-                  <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-mac-x64.dmg"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (129 MB)</span><span class="sr-only"> for macOS on Intel</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-mac-x64.dmg"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (129 MB)</span><span class="sr-only"> for macOS on Intel</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows</th>
                   <td class="req">Windows 10 or 11 (<span class="nowrap">64-bit</span>)</td>
                   <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not <span class="nowrap">code-signed</span> yet</td>
-                  <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-win-x64.exe"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe (122 MB)</span><span class="sr-only"> for Windows</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-win-x64.exe"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe (122 MB)</span><span class="sr-only"> for Windows</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Linux <span class="arch">x86_64</span></th>
                   <td class="req">x86_64 AppImage (ARM64: build from source)</td>
                   <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed, checksum only</td>
-                  <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-linux-x86_64.AppImage"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage (127 MB)</span><span class="sr-only"> for Linux</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-linux-x86_64.AppImage"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage (127 MB)</span><span class="sr-only"> for Linux</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">Android <span class="arch">ARM64</span></th>
                   <td class="req">Android 10 or later, 4 GB+ RAM, <span class="nowrap">signed .apk.</span> You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
                   <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg><span class="nowrap">Release-signed</span></td>
-                  <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-android-arm64.apk"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (79 MB)</span><span class="sr-only"> for Android</span></a></td>
+                  <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-android-arm64.apk"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (79 MB)</span><span class="sr-only"> for Android</span></a></td>
                 </tr>
                 <tr>
                   <th scope="row">iPhone &amp; iPad</th>
@@ -953,7 +953,7 @@
               <summary><span>Signing, first launch, and <span class="nowrap">SHA-256</span> checks</span></summary>
               <div class="verify-body">
                 <div class="verify-intro">
-                  <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
+                  <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
                   <p>Cloudless checks for updates by itself, but never downloads or installs one without a click. Chat models, vision projectors, picture models, engines, and <code>whisper-cli</code> dictation models resume from partial files after drops or stalls, and check their <span class="nowrap">SHA-256</span> hash before loading. For startup, dictation, or port trouble, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
                 </div>
                 <div class="verify-steps">
@@ -980,11 +980,11 @@
               </details>
               <details class="more">
                 <summary><span>How much memory and disk space do I need?</span></summary>
-                <p class="faq-answer">Cloudless runs on computers with 4 GB RAM or more, and Android requires 4 GB RAM or more. On first launch it checks your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.4 catalog, and sets up up to three models: Fast, Balanced, and Smart. Recommended desktop sets use about 6 GiB on 8 GB Macs up to about 32 GiB on 48 GB Macs, with more free space needed under Automatic storage limits.</p>
+                <p class="faq-answer">Cloudless runs on computers with 4 GB RAM or more, and Android requires 4 GB RAM or more. On first launch it checks your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.5 catalog, and sets up up to three models: Fast, Balanced, and Smart. Recommended desktop sets use about 6 GiB on 8 GB Macs up to about 32 GiB on 48 GB Macs, with more free space needed under Automatic storage limits.</p>
               </details>
               <details class="more">
                 <summary><span>Are installers signed, and how do I verify a download?</span></summary>
-                <p class="faq-answer">macOS installers are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, and Android APKs are release-signed. Windows installers are not <span class="nowrap">code-signed</span> yet, so SmartScreen may show a warning; choose More info, then Run anyway. Every release publishes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.4/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for verifying installer hashes, and every downloaded GGUF model is pinned to a <span class="nowrap">40-character</span> Hugging Face commit and verified against its <span class="nowrap">SHA-256</span> hash before loading.</p>
+                <p class="faq-answer">macOS installers are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, and Android APKs are release-signed. Windows installers are not <span class="nowrap">code-signed</span> yet, so SmartScreen may show a warning; choose More info, then Run anyway. Every release publishes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.5/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for verifying installer hashes, and every downloaded GGUF model is pinned to a <span class="nowrap">40-character</span> Hugging Face commit and verified against its <span class="nowrap">SHA-256</span> hash before loading.</p>
               </details>
               <details class="more">
                 <summary><span>Where are chats and models stored, and does Cloudless sync across devices?</span></summary>
@@ -1026,7 +1026,7 @@
             <div class="actions">
               <a class="btn btn--primary" data-download="footer" href="#releases">
                 <svg class="icon" width="20" height="20" aria-hidden="true"><use href="#i-arrow"/></svg>
-                <span class="label">Download v2.7.4</span>
+                <span class="label">Download v2.7.5</span>
               </a>
             </div>
             <script>window.cloudlessDownload.decorate();</script>
@@ -1057,7 +1057,7 @@
               <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
               <li><a href="https://github.com/aryarashid/cloudless/releases">All releases<span class="sr-only"> (on GitHub)</span></a></li>
               <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License<span class="sr-only"> (on GitHub)</span></a></li>
-              <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.4/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
+              <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.5/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
               <li><a href="/privacy.html">Privacy policy</a></li>
               <li><a href="/terms.html">Terms of use</a></li>
             </ul>

@@ -3,21 +3,21 @@
 > Free, open-source app that runs open-weight AI models locally on your own computer. Chat, generate charts and images, preview web pages, and work on local folders with no account and no telemetry.
 
 - Website: https://becloudless.app/
-- Current release: v2.7.4 (https://github.com/aryarashid/cloudless/releases/tag/v2.7.4)
+- Current release: v2.7.5 (https://github.com/aryarashid/cloudless/releases/tag/v2.7.5)
 - GitHub repository: https://github.com/aryarashid/cloudless
 - Latest release and installers: https://github.com/aryarashid/cloudless/releases/latest
 - All releases: https://github.com/aryarashid/cloudless/releases
 - Model catalog JSON: https://becloudless.app/catalog.json
 - License: MIT (https://github.com/aryarashid/cloudless/blob/main/LICENSE)
 
-## Direct Downloads (v2.7.4)
+## Direct Downloads (v2.7.5)
 
-- [macOS Apple Silicon (.dmg, 135 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-mac-arm64.dmg): macOS 13.3 or later, signed and notarized
-- [macOS Intel (.dmg, 129 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-mac-x64.dmg): macOS 13.3 or later, signed and notarized (no automatic image-generation engine download)
-- [Windows 64-bit (.exe, 122 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-win-x64.exe): Windows 10 or 11 (64-bit), not code-signed yet
-- [Linux x86_64 (.AppImage, 127 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-linux-x86_64.AppImage): Linux x86_64, checksum verified
-- [Android ARM64 (.apk, 79 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.4/Cloudless-2.7.4-android-arm64.apk): Android 10 or later, 4 GB RAM or more, release-signed (smaller app for chat and charts only, not on Google Play)
-- [SHA-256 Checksums (SHA256SUMS.txt)](https://github.com/aryarashid/cloudless/releases/download/v2.7.4/SHA256SUMS.txt): Verification hashes for v2.7.4 installers
+- [macOS Apple Silicon (.dmg, 135 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-mac-arm64.dmg): macOS 13.3 or later, signed and notarized
+- [macOS Intel (.dmg, 129 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-mac-x64.dmg): macOS 13.3 or later, signed and notarized (no automatic image-generation engine download)
+- [Windows 64-bit (.exe, 122 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-win-x64.exe): Windows 10 or 11 (64-bit), not code-signed yet
+- [Linux x86_64 (.AppImage, 127 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-linux-x86_64.AppImage): Linux x86_64, checksum verified
+- [Android ARM64 (.apk, 79 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.5/Cloudless-2.7.5-android-arm64.apk): Android 10 or later, 4 GB RAM or more, release-signed (smaller app for chat and charts only, not on Google Play)
+- [SHA-256 Checksums (SHA256SUMS.txt)](https://github.com/aryarashid/cloudless/releases/download/v2.7.5/SHA256SUMS.txt): Verification hashes for v2.7.5 installers
 
 ## Requirements
 
@@ -31,7 +31,7 @@
 
 ## What Cloudless Does
 
-- **Automatic local model selection.** Ranks all 34 open-weight models in the v2.7.4 catalog (17 with photo vision support, across Qwen, Gemma, DeepSeek, Hermes, Phi, OpenAI gpt-oss, Mistral, Inkling, GLM, NVIDIA Nemotron, Poolside, MiniCPM, Ternary Bonsai, Mellum, Xiaomi MiMo, Ornith, and Recursive Flint) for your memory, GPU memory, and free disk space, recommending up to three models for Fast, Balanced, and Smart. Downloaded GGUF models and vision projectors are integrity-verified against SHA-256 hashes. Also supports adding custom local `.gguf` files or Hugging Face GGUF links.
+- **Automatic local model selection.** Ranks all 34 open-weight models in the v2.7.5 catalog (17 with photo vision support, across Qwen, Gemma, DeepSeek, Hermes, Phi, OpenAI gpt-oss, Mistral, Inkling, GLM, NVIDIA Nemotron, Poolside, MiniCPM, Ternary Bonsai, Mellum, Xiaomi MiMo, Ornith, and Recursive Flint) for your memory, GPU memory, and free disk space, recommending up to three models for Fast, Balanced, and Smart. Downloaded GGUF models and vision projectors are integrity-verified against SHA-256 hashes. Also supports adding custom local `.gguf` files or Hugging Face GGUF links.
 - **Local inference engines and acceleration:** Runs `llama.cpp` (bundled with Metal on Apple Silicon; downloaded on first run for Intel Mac CPU, Windows CUDA 12.4 / Vulkan / CPU, and Linux CUDA 12.8 / ROCm / Vulkan / CPU) and optional Apple MLX on Apple Silicon when MLX and `uv` are available.
 - **Interactive in-chat charts:** Generates interactive charts right inside chat with hover tooltips, a Data table view, and SVG export.
 - **Sandboxed live HTML preview:** Writes and runs web pages and small apps beside the chat in a network-blocked sandboxed preview with an in-app HTML check, one repair pass, an in-memory storage shim, and an inline error strip.
@@ -46,6 +46,6 @@
 - [README and Install Guide](https://github.com/aryarashid/cloudless#install)
 - [Troubleshooting](https://github.com/aryarashid/cloudless#troubleshooting)
 - [Model Catalog JSON](https://becloudless.app/catalog.json)
-- [Third-Party Model Licenses](https://github.com/aryarashid/cloudless/blob/v2.7.4/THIRD_PARTY_NOTICES.md)
+- [Third-Party Model Licenses](https://github.com/aryarashid/cloudless/blob/v2.7.5/THIRD_PARTY_NOTICES.md)
 - [Privacy Policy](https://becloudless.app/privacy.html)
 - [Terms of Use](https://becloudless.app/terms.html)
