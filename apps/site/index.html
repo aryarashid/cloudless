@@ -182,10 +182,10 @@
         android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Smaller app: chat and charts only." },
         ios: { label: "iPhone & iPad", jump: true, note: "No App Store build yet. The source builds in Xcode.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
         mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
-        mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and notarized.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
-        "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and notarized.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
-        "mac-x64": { label: "Download for Intel Mac", asset: "mac-x64", detail: "Intel Macs (macOS 13.3+)", trust: "Signed and notarized." },
-        "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and notarized.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        "mac-x64": { label: "Download for Intel Mac", asset: "mac-x64", detail: "Intel Macs (macOS 13.3+)", trust: "Signed and checked by Apple." },
+        "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
         win: { label: "Download for Windows", asset: "win", detail: "Windows 10 or 11 (64-bit)" },
         linux: { label: "Download for Linux", asset: "linux", detail: "Linux (x86_64 AppImage)" },
         "linux-arm": { label: "Linux downloads", jump: true, note: "No Linux ARM64 build yet. It builds from source.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
@@ -207,7 +207,7 @@
       function formatNote(target, tag, size) {
         if (target.note) return target.note;
         var head = tag ? (target.detail ? tag + " for " + target.detail + (size ? ", " + size : "") + "." : tag + ", the latest release.") : "";
-        var tail = target.tail || (target.trust ? target.trust + " MIT licensed." : "Free and MIT-licensed.");
+        var tail = target.tail || (target.trust ? target.trust + " Free and open source." : "Free and open source.");
         return head ? head + " " + tail : tail;
       }
 
@@ -346,7 +346,7 @@
                 </a>
                 <a class="quiet" data-download-alt href="https://github.com/aryarashid/cloudless"><span>Source on GitHub</span> <svg class="icon" width="16" height="16" aria-hidden="true"><use href="#i-arrow"/></svg></a>
               </div>
-              <p class="hero-note" id="download-note">v2.7.5 for Mac, Windows, Linux, and Android. Free and MIT-licensed.</p>
+              <p class="hero-note" id="download-note">v2.7.4 for Mac, Windows, Linux, and Android. Free and open source.</p>
               <script>window.cloudlessDownload.decorate();</script>
             </div>
             <p class="sky-note">Your computer drew this sky. It writes the answers too.</p>
@@ -484,8 +484,8 @@
         <p class="ladder-note">A step is one action, like a web search or a file edit. When it runs out, it pauses until you say keep going.</p>
 
         <div class="chapter-head sub" id="more">
-          <h3 class="sub-title">Show it a photo. Talk instead of typing.</h3>
-          <p class="lead">Drop in a photo or a screenshot and ask about it. Tap the microphone to talk instead of type, with a free add-on. It can make pictures too, on most computers. All of it happens on your computer.</p>
+          <h3 class="sub-title">Show it a photo. Ask about anything in it.</h3>
+          <p class="lead">Drop in a photo or a screenshot and ask what it shows. It can make pictures too, on most computers. Both happen on your computer.</p>
         </div>
         <figure class="stage stage--strip">
           <div class="panel">
@@ -551,7 +551,7 @@
           </div>
         </figure>
         <ul class="notes">
-          <li><b>See every change</b>A list shows exactly which lines changed.</li>
+          <li><b>See every change</b>It shows the exact lines before it changes them.</li>
           <li><b>Undo, even later</b>One click puts the files back, even after a restart.</li>
           <li><b>Steer as it works</b>Type while it replies to change course.</li>
         </ul>
@@ -686,15 +686,15 @@
 
     <section class="section" id="privacy" aria-labelledby="privacy-title">
       <div class="horizon horizon--privacy">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="privacy-title">Here is everything that goes online</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="privacy-title">What goes online, and when</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
-          <p class="lead">No account and no tracking. Your chats are answered on your computer, and Cloudless goes online for only three things:</p>
+          <p class="lead">No account and no tracking. Your chats are answered on your computer, and Cloudless goes online for three kinds of things:</p>
         </div>
         <ul class="facts facts--three">
-          <li><strong>Downloading AI models.</strong> During setup, and when you add one.</li>
-          <li><strong>Web search.</strong> When a question needs current facts, it searches DuckDuckGo. It is on to start, and you can turn it off.</li>
+          <li><strong>Downloading AI models.</strong> During setup, and when you add one or first use a feature like making pictures.</li>
+          <li><strong>Web search.</strong> When a question needs current facts, it searches DuckDuckGo and opens the pages it reads. It is on to start, and you can turn it off.</li>
           <li><strong>Checking for updates.</strong> For the app and its list of models. It never installs one without your click.</li>
         </ul>
 
@@ -808,7 +808,6 @@
               </tbody>
             </table>
             <p class="aside phones">The phone apps are separate and smaller: chat and charts, with four models. No web search, pictures, folders, photo reading, or dictation.</p>
-            <div class="fine-print">
             <div class="faq-group" id="faq">
               <h3 class="faq-heading">Common questions</h3>
               <details class="more">
@@ -1011,7 +1010,6 @@
                 </div>
               </div>
             </details>
-            </div>
             </div>
             <p class="sr-only" id="copy-status" aria-live="polite"></p>
           </div>
