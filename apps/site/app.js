@@ -161,7 +161,7 @@ function formatSize(bytes) {
   return mb >= 1000 ? `${(mb / 1000).toFixed(2)} GB` : `${Math.round(mb)} MB`;
 }
 
-// Every download control works from first paint with direct verified v2.7.5 installers. With scripts on,
+// Every download control works from first paint with direct verified v2.7.6 installers. With scripts on,
 // the head script sets the OS-aware CTA immediately, and this refines Chromium architecture detection,
 // highlights the matching row in #releases, and upgrades links automatically when a newer release ships.
 function setupDownload() {
@@ -312,9 +312,9 @@ function setupDownload() {
         }
       }
     } catch {
-      /* Offline or rate-limited: every link keeps its verified direct v2.7.5 installer URL. */
+      /* Offline or rate-limited: every link keeps its verified direct v2.7.6 installer URL. */
     }
-  }).catch(() => { /* The controls keep their verified direct v2.7.5 installer URLs. */ });
+  }).catch(() => { /* The controls keep their verified direct v2.7.6 installer URLs. */ });
 }
 
 // Once the page's own download buttons are out of view, the top bar's Download fills in, so the main action
