@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createReadStream, createWriteStream, rmSync } from "node:fs";
 import { mkdir, open, readdir, readFile, rename, rm, stat, truncate, writeFile, type FileHandle } from "node:fs/promises";
@@ -43,6 +43,141 @@ const USER_AGENT = "Cloudless/1.0 (local model downloader)";
  * discarded instead of spliced with the new artifact.
  */
 const LEGACY_PART_SHA_CHANGED = new Set<string>(["qwen4-35b-a3b"]);
+const INSTALLED_ARTIFACTS_FILE = "installed-artifacts.json";
+
+interface InstalledArtifactIdentity {
+  hfRepo: string;
+  hfRevision?: string;
+  hfFile: string;
+  downloadUrl: string;
+  sha256?: string;
+  sizeBytes: number;
+  mmproj?: NonNullable<ModelDefinition["mmproj"]>;
+}
+
+function isSafeArtifactFileName(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 255 &&
+    path.basename(value) === value &&
+    !value.includes("/") &&
+    !value.includes("\\") &&
+    value !== "." &&
+    value !== ".." &&
+    !/[\x00-\x1f\x7f]/.test(value)
+  );
+}
+
+function parseInstalledArtifactIdentity(raw: unknown): InstalledArtifactIdentity | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  if (
+    typeof rec.hfRepo !== "string" || !rec.hfRepo ||
+    (rec.hfRevision !== undefined && typeof rec.hfRevision !== "string") ||
+    !isSafeArtifactFileName(rec.hfFile) ||
+    typeof rec.downloadUrl !== "string" || !rec.downloadUrl ||
+    typeof rec.sizeBytes !== "number" || !Number.isFinite(rec.sizeBytes) || rec.sizeBytes <= 0
+  ) {
+    return null;
+  }
+  let mmproj: NonNullable<ModelDefinition["mmproj"]> | undefined;
+  if (rec.mmproj && typeof rec.mmproj === "object" && !Array.isArray(rec.mmproj)) {
+    const m = rec.mmproj as Record<string, unknown>;
+    if (
+      isSafeArtifactFileName(m.hfFile) &&
+      typeof m.downloadUrl === "string" && m.downloadUrl &&
+      typeof m.sha256 === "string" && m.sha256 &&
+      typeof m.sizeBytes === "number" && Number.isFinite(m.sizeBytes) && m.sizeBytes > 0
+    ) {
+      mmproj = {
+        hfFile: m.hfFile,
+        downloadUrl: m.downloadUrl,
+        sha256: m.sha256,
+        sizeBytes: m.sizeBytes,
+      };
+    }
+  }
+  return {
+    hfRepo: rec.hfRepo,
+    ...(typeof rec.hfRevision === "string" && rec.hfRevision ? { hfRevision: rec.hfRevision } : {}),
+    hfFile: rec.hfFile,
+    downloadUrl: rec.downloadUrl,
+    ...(typeof rec.sha256 === "string" && rec.sha256 ? { sha256: rec.sha256 } : {}),
+    sizeBytes: rec.sizeBytes,
+    ...(mmproj ? { mmproj } : {}),
+  };
+}
+
+async function readInstalledArtifacts(filePath: string): Promise<Record<string, InstalledArtifactIdentity>> {
+  try {
+    const parsed = JSON.parse(await readFile(filePath, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, InstalledArtifactIdentity> = {};
+    for (const [id, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!id || id === "__proto__" || id === "constructor" || id === "prototype") continue;
+      const valid = parseInstalledArtifactIdentity(entry);
+      if (valid) out[id] = valid;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+async function writeInstalledArtifacts(
+  filePath: string,
+  records: Readonly<Record<string, InstalledArtifactIdentity>>,
+): Promise<void> {
+  const dir = path.dirname(filePath);
+  await mkdir(dir, { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmpPath, JSON.stringify(records, null, 2), "utf8");
+    await rename(tmpPath, filePath);
+  } catch {
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+  }
+}
+
+function artifactIdentityFromDefinition(definition: ModelDefinition): InstalledArtifactIdentity {
+  return {
+    hfRepo: definition.hfRepo,
+    ...(definition.hfRevision ? { hfRevision: definition.hfRevision } : {}),
+    hfFile: definition.hfFile,
+    downloadUrl: definition.downloadUrl,
+    ...(definition.sha256 ? { sha256: definition.sha256 } : {}),
+    sizeBytes: definition.sizeBytes,
+    ...(definition.mmproj ? { mmproj: { ...definition.mmproj } } : {}),
+  };
+}
+
+function sameArtifactIdentity(
+  a: InstalledArtifactIdentity | undefined,
+  b: InstalledArtifactIdentity,
+): boolean {
+  if (!a) return false;
+  if (
+    a.hfRepo !== b.hfRepo ||
+    (a.hfRevision ?? "") !== (b.hfRevision ?? "") ||
+    a.hfFile !== b.hfFile ||
+    a.downloadUrl !== b.downloadUrl ||
+    (a.sha256 ?? "") !== (b.sha256 ?? "") ||
+    a.sizeBytes !== b.sizeBytes
+  ) {
+    return false;
+  }
+  const am = a.mmproj;
+  const bm = b.mmproj;
+  if (!am && !bm) return true;
+  if (!am || !bm) return false;
+  return (
+    am.hfFile === bm.hfFile &&
+    am.downloadUrl === bm.downloadUrl &&
+    am.sha256 === bm.sha256 &&
+    am.sizeBytes === bm.sizeBytes
+  );
+}
 
 interface PartSidecarMeta {
   downloadUrl: string;
@@ -276,6 +411,39 @@ export class ModelManager extends EventEmitter implements IModelManager {
   > | null = null;
   /** Optional hook to force-refresh the live catalog when a pinned HF URL returns 404/410. */
   private catalogRefresher: (() => Promise<unknown>) | null = null;
+  /** Persisted on-disk artifact identities for installed catalog models so restarts preserve overlay versions. */
+  private installedArtifacts: Record<string, InstalledArtifactIdentity> = {};
+  private artifactPersistQueue: Promise<void> = Promise.resolve();
+
+  private installedArtifactsPath(): string {
+    return path.join(this.paths.dataDir, INSTALLED_ARTIFACTS_FILE);
+  }
+
+  private persistInstalledArtifacts(): Promise<void> {
+    const snapshot = { ...this.installedArtifacts };
+    const filePath = this.installedArtifactsPath();
+    this.artifactPersistQueue = this.artifactPersistQueue
+      .catch(() => undefined)
+      .then(() => writeInstalledArtifacts(filePath, snapshot));
+    return this.artifactPersistQueue;
+  }
+
+  private async recordInstalledArtifact(definition: ModelDefinition): Promise<void> {
+    if (definition.source) return;
+    const next = artifactIdentityFromDefinition(definition);
+    const current = Object.hasOwn(this.installedArtifacts, definition.id)
+      ? this.installedArtifacts[definition.id]
+      : undefined;
+    if (sameArtifactIdentity(current, next)) return;
+    this.installedArtifacts[definition.id] = next;
+    await this.persistInstalledArtifacts();
+  }
+
+  private async removeInstalledArtifact(modelId: string): Promise<void> {
+    if (!Object.hasOwn(this.installedArtifacts, modelId)) return;
+    delete this.installedArtifacts[modelId];
+    await this.persistInstalledArtifacts();
+  }
 
   setStorageManager(
     manager: Pick<IStorageManager, "ensureSpaceForDownload" | "reserveDownloadBytes" | "releaseDownloadBytes">,
@@ -367,6 +535,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
   private async scanModelsDir(): Promise<void> {
     await mkdir(this.paths.modelsDir, { recursive: true });
+    this.installedArtifacts = await readInstalledArtifacts(this.installedArtifactsPath());
     let entries: string[] = [];
     try {
       entries = await readdir(this.paths.modelsDir);
@@ -375,6 +544,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     }
     const present = new Set(entries);
     let bytesOnDisk = 0;
+    let artifactsDirty = false;
 
     for (const state of this.states.values()) {
       let definition = state.definition;
@@ -382,23 +552,43 @@ export class ModelManager extends EventEmitter implements IModelManager {
       let partPath = this.partPath(definition);
       let finalBytes = present.has(definition.hfFile) ? await fileSize(finalPath) : 0;
       let partBytes = present.has(`${definition.hfFile}.part`) ? await fileSize(partPath) : 0;
-      // If a remote catalog refresh renamed or resized a bundled model's artifact, preserve any
-      // valid bundled file already on disk so restarts never orphan or delete an installed model.
-      if (finalBytes < definition.sizeBytes * INSTALLED_MIN_RATIO && !this.downloads.has(definition.id)) {
-        const bundled = getBundledModelDefinition(definition.id);
-        if (
-          bundled &&
-          (bundled.hfFile !== definition.hfFile || bundled.sizeBytes < definition.sizeBytes) &&
-          present.has(bundled.hfFile)
-        ) {
-          const bundledFinalPath = this.finalPath(bundled);
-          const bundledBytes = await fileSize(bundledFinalPath);
-          if (
-            bundledBytes >= bundled.sizeBytes * INSTALLED_MIN_RATIO &&
-            (await verifyGgufHeader(bundledFinalPath))
-          ) {
-            definition = {
-              ...definition,
+      const persisted = Object.hasOwn(this.installedArtifacts, definition.id)
+        ? this.installedArtifacts[definition.id]
+        : undefined;
+      const bundled = getBundledModelDefinition(definition.id);
+
+      // If a remote catalog refresh renamed or resized an installed model's artifact (either a
+      // previously downloaded overlay version or a bundled version), preserve the valid file on
+      // disk so restarts never orphan or delete working weights.
+      if (!this.downloads.has(definition.id)) {
+        const activeMatchesDisk =
+          finalBytes >= definition.sizeBytes * INSTALLED_MIN_RATIO &&
+          (await verifyGgufHeader(finalPath));
+        const persistedMatchesCloser =
+          activeMatchesDisk &&
+          persisted &&
+          persisted.hfFile === definition.hfFile &&
+          (persisted.sizeBytes !== definition.sizeBytes || (persisted.sha256 ?? "") !== (definition.sha256 ?? "")) &&
+          finalBytes >= persisted.sizeBytes * INSTALLED_MIN_RATIO &&
+          Math.abs(finalBytes - persisted.sizeBytes) < Math.abs(finalBytes - definition.sizeBytes);
+
+        if (persistedMatchesCloser) {
+          definition = {
+            ...definition,
+            hfRepo: persisted.hfRepo,
+            hfRevision: persisted.hfRevision,
+            hfFile: persisted.hfFile,
+            downloadUrl: persisted.downloadUrl,
+            sha256: persisted.sha256,
+            sizeBytes: persisted.sizeBytes,
+            ...(persisted.mmproj ? { mmproj: { ...persisted.mmproj } } : {}),
+          };
+          state.definition = definition;
+        } else if (!activeMatchesDisk) {
+          const candidates: InstalledArtifactIdentity[] = [];
+          if (persisted) candidates.push(persisted);
+          if (bundled) {
+            candidates.push({
               hfRepo: bundled.hfRepo,
               hfRevision: bundled.hfRevision,
               hfFile: bundled.hfFile,
@@ -406,26 +596,75 @@ export class ModelManager extends EventEmitter implements IModelManager {
               sha256: bundled.sha256,
               sizeBytes: bundled.sizeBytes,
               ...(bundled.mmproj ? { mmproj: bundled.mmproj } : {}),
-            };
-            state.definition = definition;
-            finalPath = bundledFinalPath;
-            partPath = this.partPath(definition);
-            finalBytes = bundledBytes;
-            partBytes = 0;
+            });
+          }
+          for (const candidate of candidates) {
+            if (candidate.hfFile === definition.hfFile && candidate.sizeBytes >= definition.sizeBytes) {
+              continue;
+            }
+            if (!present.has(candidate.hfFile)) continue;
+            const candidatePath = path.join(this.paths.modelsDir, candidate.hfFile);
+            const candidateBytes = await fileSize(candidatePath);
+            if (
+              candidateBytes >= candidate.sizeBytes * INSTALLED_MIN_RATIO &&
+              (await verifyGgufHeader(candidatePath))
+            ) {
+              definition = {
+                ...definition,
+                hfRepo: candidate.hfRepo,
+                hfRevision: candidate.hfRevision,
+                hfFile: candidate.hfFile,
+                downloadUrl: candidate.downloadUrl,
+                sha256: candidate.sha256,
+                sizeBytes: candidate.sizeBytes,
+                ...(candidate.mmproj ? { mmproj: { ...candidate.mmproj } } : {}),
+              };
+              state.definition = definition;
+              finalPath = candidatePath;
+              partPath = this.partPath(definition);
+              finalBytes = candidateBytes;
+              partBytes = 0;
+              break;
+            }
           }
         }
       }
+
       const mmprojName = getMmprojLocalFileName(definition);
       const mmprojPath = this.mmprojFinalPath(definition);
       let visionReady = false;
-      if (definition.mmproj && mmprojName && mmprojPath && !this.mmprojDownloads.has(definition.id)) {
-        const mmprojBytes = present.has(mmprojName) ? await fileSize(mmprojPath) : 0;
-        // Projector sizes are pinned exactly, so anything else is a truncated or foreign file.
-        if (mmprojBytes === definition.mmproj.sizeBytes && (await verifyGgufHeader(mmprojPath))) {
+      if (!this.mmprojDownloads.has(definition.id)) {
+        const mmprojBytes = mmprojName && mmprojPath && present.has(mmprojName) ? await fileSize(mmprojPath) : 0;
+        // Projector sizes are pinned exactly, so anything else is a truncated or foreign file
+        // unless it matches a previously installed overlay/bundled projector.
+        if (
+          definition.mmproj &&
+          mmprojPath &&
+          mmprojBytes === definition.mmproj.sizeBytes &&
+          (await verifyGgufHeader(mmprojPath))
+        ) {
           bytesOnDisk += mmprojBytes;
           visionReady = true;
-        } else if (mmprojBytes > 0) {
-          await rm(mmprojPath, { force: true });
+        } else {
+          const fallbackProjectors: NonNullable<ModelDefinition["mmproj"]>[] = [];
+          if (persisted?.mmproj) fallbackProjectors.push(persisted.mmproj);
+          if (bundled?.mmproj) fallbackProjectors.push(bundled.mmproj);
+          for (const fallback of fallbackProjectors) {
+            const fallbackName = getMmprojLocalFileName({ id: definition.id, mmproj: fallback });
+            if (!fallbackName || !present.has(fallbackName)) continue;
+            const fallbackPath = path.join(this.paths.modelsDir, fallbackName);
+            const fallbackBytes = await fileSize(fallbackPath);
+            if (fallbackBytes === fallback.sizeBytes && (await verifyGgufHeader(fallbackPath))) {
+              definition = { ...definition, mmproj: { ...fallback } };
+              state.definition = definition;
+              bytesOnDisk += fallbackBytes;
+              visionReady = true;
+              break;
+            }
+          }
+          if (!visionReady && mmprojPath && mmprojBytes > 0) {
+            await rm(mmprojPath, { force: true });
+          }
         }
       }
       if (this.downloads.has(definition.id)) {
@@ -449,7 +688,18 @@ export class ModelManager extends EventEmitter implements IModelManager {
           visionReady,
           error: null,
         } satisfies Partial<ModelState>);
+        if (!definition.source) {
+          const nextIdentity = artifactIdentityFromDefinition(definition);
+          if (!sameArtifactIdentity(this.installedArtifacts[definition.id], nextIdentity)) {
+            this.installedArtifacts[definition.id] = nextIdentity;
+            artifactsDirty = true;
+          }
+        }
         continue;
+      }
+      if (Object.hasOwn(this.installedArtifacts, definition.id)) {
+        delete this.installedArtifacts[definition.id];
+        artifactsDirty = true;
       }
       if (finalBytes > 0) {
         // Truncated, or not a GGUF at all (an HTML error page, say). Never load it.
@@ -480,6 +730,10 @@ export class ModelManager extends EventEmitter implements IModelManager {
         localPath: null,
         visionReady,
       } satisfies Partial<ModelState>);
+    }
+
+    if (artifactsDirty) {
+      await this.persistInstalledArtifacts();
     }
 
     // Count bytes we already hold as available, so the recommendation does not
@@ -623,6 +877,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
             visionReady,
             error: null,
           } satisfies Partial<ModelState>);
+          await this.recordInstalledArtifact(definition);
         } else {
           state.visionReady = visionReady;
         }
@@ -1044,6 +1299,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
       if (signal.aborted) throw new DownloadCancelled();
       await rename(partPath, finalPath);
       await rm(partMetaPath(partPath), { force: true }).catch(() => undefined);
+      await this.recordInstalledArtifact(state.definition);
       this.update(state, { visionReady: true });
       return finalPath;
     } finally {
@@ -1218,6 +1474,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         }
       }
     }
+    await this.removeInstalledArtifact(modelId);
     const latestDefinition = getModelDefinition(modelId);
     if (latestDefinition) state.definition = latestDefinition;
     this.update(state, {
@@ -1609,6 +1866,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     if (signal.aborted) throw new DownloadCancelled();
     await rename(partPath, finalPath);
     await rm(partMetaPath(partPath), { force: true }).catch(() => undefined);
+    await this.recordInstalledArtifact(state.definition);
   }
 
   private update(state: ModelState, patch: Partial<ModelState>, throttle = false): void {
