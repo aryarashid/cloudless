@@ -7,10 +7,10 @@ public struct ChatView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private let starterPrompts: [(title: String, detail: String, prompt: String)] = [
-        ("Chart quarterly output", "Native chart from Q1–Q4 data", "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW): Q1 24, Q2 29, Q3 31, Q4 38."),
+        ("Chart quarterly output", "Native chart from Q1 to Q4 data", "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW): Q1 24, Q2 29, Q3 31, Q4 38."),
         ("Summarize meeting notes", "Action items and decisions", "Help me turn raw meeting notes into three crisp sections: Decisions, Action Items, and Open Questions."),
         ("Draft a concise note", "Plain prose without filler", "Draft a short, direct thank-you note to a teammate who stayed late to fix a release blocker."),
-        ("Explain a concept clearly", "Step-by-step mental model", "Explain how cryptographic SHA-256 verification protects downloaded files in three concise paragraphs."),
+        ("Explain how local AI works", "Clear three-paragraph guide", "Explain how local AI models run offline on a phone in three concise paragraphs."),
     ]
 
     public init(vm: CloudlessViewModel) {
@@ -187,7 +187,7 @@ public struct ChatView: View {
                 Text("\(starter.displayName) (\(starter.parameterLabel))")
                     .font(.system(.headline, weight: .semibold))
                     .foregroundStyle(CloudlessTheme.inkPrimary)
-                Text("\(starter.formattedSize) download from a pinned Hugging Face commit, verified with SHA-256.")
+                Text("\(starter.formattedSize) download. Runs locally on this device.")
                     .font(.caption)
                     .foregroundStyle(CloudlessTheme.inkSecondary)
             }
@@ -197,7 +197,7 @@ public struct ChatView: View {
                     ProgressView(value: progress.fraction)
                         .tint(CloudlessTheme.accent)
                     HStack {
-                        Text(progress.phase == .verifying ? "Verifying SHA-256…" : "\(Int(progress.fraction * 100))% downloaded")
+                        Text(progress.phase == .verifying ? "Verifying download..." : "\(Int(progress.fraction * 100))% downloaded")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(CloudlessTheme.inkSecondary)
                         Spacer()

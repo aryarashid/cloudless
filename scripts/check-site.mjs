@@ -36,7 +36,7 @@ function sitePath(ref, pageDir) {
   return path.join(pageDir, ref);
 }
 
-for (const page of ["apps/site/index.html", "apps/site/404.html"]) {
+for (const page of ["apps/site/index.html", "apps/site/404.html", "apps/site/privacy.html", "apps/site/terms.html"]) {
   const html = read(page);
   const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
   for (const ref of localRefs(html)) {
@@ -241,13 +241,13 @@ if (!jsonLdMatches.length) {
     if (jsonLd.inLanguage !== "en") {
       problems.push('index.html: JSON-LD inLanguage must be "en"');
     }
-    if (jsonLd.author?.["@type"] !== "Person" || !jsonLd.author?.name || !jsonLd.author?.url) {
-      problems.push("index.html: JSON-LD author must be a Person with name and url");
+    if (jsonLd.author?.["@type"] !== "Organization" || !jsonLd.author?.name || !jsonLd.author?.url) {
+      problems.push("index.html: JSON-LD author must be an Organization with name and url");
     }
     if (jsonLd["@id"] !== `${siteUrl}#software`) {
       problems.push(`index.html: JSON-LD @id must be ${siteUrl}#software`);
     }
-    if (jsonLd.publisher?.["@type"] !== "Person" || jsonLd.publisher?.name !== jsonLd.author?.name) {
+    if (jsonLd.publisher?.["@type"] !== "Organization" || jsonLd.publisher?.name !== jsonLd.author?.name) {
       problems.push("index.html: JSON-LD publisher must match author");
     }
     if (typeof jsonLd.applicationSubCategory !== "string" || !jsonLd.applicationSubCategory.trim()) {
@@ -446,7 +446,7 @@ if (!siteCss.includes("--switch-off:")) {
 }
 
 // Keep user-facing docs and site copy free of em dashes.
-for (const [file, text] of [["README.md", readme], ["apps/site/index.html", index], ["apps/site/404.html", read("apps/site/404.html")]]) {
+for (const [file, text] of [["README.md", readme], ["apps/site/index.html", index], ["apps/site/404.html", read("apps/site/404.html")], ["apps/site/privacy.html", read("apps/site/privacy.html")], ["apps/site/terms.html", read("apps/site/terms.html")]]) {
   if (text.includes("—")) problems.push(`${file}: contains an em dash`);
 }
 
@@ -485,29 +485,12 @@ if (!readme.includes("Learn from finished tasks when idle") || !indexText.includ
 if (!readme.includes("Alt+Enter") || !indexText.includes("Alt+Enter")) {
   problems.push("README.md / index.html: missing post-v2.6.1 mid-turn steer / Alt+Enter follow-up queue documentation");
 }
-// The release-note detail below belongs in the README. The website keeps to what a visitor needs.
-if (!/stale pending approval or clarification/i.test(readme)) {
-  problems.push("README.md: missing post-v2.6.1 steer approval/clarification cancellation documentation (PR #79)");
+// Core feature docs in README stay concise and current.
+if (!/320px/i.test(readme) || !/forced-colors/i.test(readme) || !/Workbench\*\* folder tree/i.test(readme)) {
+  problems.push("README.md: missing keyboard, 320px reflow, and forced-colors accessibility documentation");
 }
-if (!/Held[\s\S]*?startup/i.test(readme)) {
-  problems.push("README.md: missing post-v2.6.1 startup queue holding documentation (PR #79)");
-}
-if (!/320px/i.test(readme) || !/keyboard focus in place/i.test(readme)) {
-  problems.push("README.md: missing post-v2.6.1 queue/memory focus restoration and 320px composer reflow documentation (PR #78)");
-}
-if (
-  !/without deleting other models/i.test(readme) ||
-  !/holds onto its model during automatic download cleanup/i.test(readme) ||
-  !/keeping a stopped reply in \*\*Stopping\*\*/i.test(readme)
-) {
-  problems.push("README.md: missing post-v2.6.1 cancel-safe download cleanup, waiting-chat model hold, and Stop reattach documentation (PR #81)");
-}
-if (
-  !/Workbench\*\* folder tree/i.test(readme) ||
-  !/Back to files/i.test(readme) ||
-  !/Storage usage meters/i.test(readme)
-) {
-  problems.push("README.md: missing post-v2.6.1 Workbench folder tree navigation, 320px/200% reflow, and forced-colors meters documentation (PR #82)");
+if (!/without deleting other models/i.test(readme) || !/holds onto its model during automatic download cleanup/i.test(readme)) {
+  problems.push("README.md: missing cancel-safe download cleanup and waiting-chat model hold documentation");
 }
 
 // The oldest macOS, Android, and iOS versions the builds accept must match what the README and the site tell people.

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Privacy Policy: Cloudless</title>
+  <meta name="description" content="How Rubix Labs, Inc. handles information for the Cloudless desktop and mobile apps and website.">
+  <meta name="robots" content="index, follow">
+  <meta name="color-scheme" content="light dark">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+  <link rel="canonical" href="https://becloudless.app/privacy.html">
+  <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180">
+  <link rel="manifest" href="/site.webmanifest">
+  <style>
+    :root {
+      --bg: #FFFFFF;
+      --ink: #1A1A1C;
+      --muted: #5C5C63;
+      --hairline: #E5E5E7;
+      --brass: #C6811E;
+      --focus: #184687;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111113;
+        --ink: #F2F2F3;
+        --muted: #A3A3AA;
+        --hairline: #27272A;
+        --brass: #E0A347;
+        --focus: #5E9CF0;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--ink); }
+    body {
+      padding: max(32px, env(safe-area-inset-top, 0px)) max(20px, env(safe-area-inset-right, 0px)) max(48px, env(safe-area-inset-bottom, 0px)) max(20px, env(safe-area-inset-left, 0px));
+      font: 1.0625rem/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      overflow-wrap: break-word;
+    }
+    main { width: 100%; max-width: 44rem; margin: 0 auto; }
+    nav { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding-bottom: 20px; margin-bottom: 28px; border-bottom: 1px solid var(--hairline); }
+    nav a { color: var(--ink); text-decoration: none; font-weight: 600; min-height: 44px; display: inline-flex; align-items: center; }
+    nav a:hover { text-decoration: underline; }
+    h1 { font-size: 2rem; line-height: 1.2; margin: 0 0 8px; font-weight: 600; }
+    h2 { font-size: 1.25rem; line-height: 1.3; margin: 28px 0 8px; font-weight: 600; }
+    p, li { color: var(--muted); margin: 0 0 14px; }
+    ul { padding-left: 1.25rem; margin: 0 0 16px; }
+    .meta { font-size: 0.9375rem; margin-bottom: 24px; }
+    a { color: var(--ink); }
+    a:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+    footer { margin-top: 40px; padding-top: 20px; border-top: 1px solid var(--hairline); font-size: 0.9375rem; color: var(--muted); display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; }
+    @media (forced-colors: active) {
+      a:focus-visible { outline-color: Highlight; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <nav aria-label="Breadcrumb">
+      <a href="/">Cloudless</a>
+      <a href="/terms.html">Terms of use</a>
+      <a href="/#releases">Downloads</a>
+    </nav>
+    <h1>Privacy Policy</h1>
+    <p class="meta">Effective date: December 7, 2026. Operated by Rubix Labs, Inc.</p>
+
+    <h2>Local-first processing</h2>
+    <p>Cloudless runs open-weight AI models locally on your computer or mobile device. Your prompts, conversations, memory notes, linked folder edits, voice transcriptions, and generated images stay on your device and are not sent to Rubix Labs, Inc. Cloudless does not require an account and does not sync your data across devices.</p>
+
+    <h2>Analytics and tracking</h2>
+    <p>Cloudless is designed to operate without user accounts, advertising scripts, third-party tracking cookies, or behavioral analytics in the apps or on this website.</p>
+
+    <h2>Network requests</h2>
+    <p>When online, the app may connect to third-party services for the following purposes, subject to those services' own privacy policies:</p>
+    <ul>
+      <li>Downloading open-weight models, inference engines, and optional runtimes from public repositories during setup or when you add models.</li>
+      <li>Optional web search and page reading when enabled, which sends search queries to DuckDuckGo and loads requested pages directly from their publishers. You can disable this feature in Settings.</li>
+      <li>Optional model catalog refreshes and application update checks.</li>
+    </ul>
+
+    <h2>Website hosting</h2>
+    <p>This website and release downloads are hosted by third-party cloud hosting and software distribution providers, which process standard HTTP request metadata (such as IP address and browser user agent) under their own privacy policies.</p>
+
+    <h2>Data deletion</h2>
+    <p>On desktop systems, removing your local Cloudless data directory deletes your conversations, memory notes, and downloaded models. On mobile devices, uninstalling the app removes its local data.</p>
+
+    <h2>Changes and contact</h2>
+    <p>We may update this policy as the software evolves. Material changes will be posted on this page with an updated effective date. For privacy questions, contact Rubix Labs, Inc. at <a href="mailto:support@rubixlabs.org">support@rubixlabs.org</a>.</p>
+
+    <footer>
+      <span>&copy; 2026 Rubix Labs, Inc.</span>
+      <a href="/terms.html">Terms of use</a>
+    </footer>
+  </main>
+</body>
+</html>

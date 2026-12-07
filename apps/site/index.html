@@ -34,13 +34,13 @@
       "@id": "https://becloudless.app/#software",
       "name": "Cloudless",
       "url": "https://becloudless.app/",
-      "mainEntityOfPage": {"@type": "WebPage", "@id": "https://becloudless.app/#webpage", "url": "https://becloudless.app/", "isPartOf": {"@id": "https://becloudless.app/#website"}, "dateModified": "2026-12-06"},
-      "dateModified": "2026-12-06",
+      "mainEntityOfPage": {"@type": "WebPage", "@id": "https://becloudless.app/#webpage", "url": "https://becloudless.app/", "isPartOf": {"@id": "https://becloudless.app/#website"}, "dateModified": "2026-12-07"},
+      "dateModified": "2026-12-07",
       "description": "Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
       "keywords": "local AI, offline AI, private AI, open-weight models, llama.cpp, MLX, GGUF, desktop AI assistant",
       "inLanguage": "en",
-      "author": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
-      "publisher": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
+      "author": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org"},
+      "publisher": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org"},
       "applicationCategory": "UtilitiesApplication",
       "applicationSubCategory": "Local AI Assistant",
       "softwareVersion": "2.7.4",
@@ -79,7 +79,7 @@
       "name": "Cloudless",
       "description": "Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
       "inLanguage": "en",
-      "publisher": {"@type": "Person", "name": "Arya Rashid", "url": "https://github.com/aryarashid"},
+      "publisher": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org"},
       "mainEntity": {"@id": "https://becloudless.app/#software"}
     }
   </script>
@@ -429,11 +429,11 @@
               </tr>
             </thead>
             <tbody>
-              <tr><th scope="row">Your chats are kept</th><td>In a folder on your computer</td><td>On the company&rsquo;s servers</td></tr>
+              <tr><th scope="row">Your chats are kept</th><td>In a folder on your computer</td><td>On the company's servers</td></tr>
               <tr><th scope="row">Account</th><td>None</td><td>Usually required</td></tr>
               <tr><th scope="row">With Wi-Fi off</th><td>Keeps working once models are downloaded</td><td>Stops</td></tr>
               <tr><th scope="row">Price</th><td>Free and MIT-licensed</td><td>Often a monthly plan</td></tr>
-              <tr><th scope="row">Message limits</th><td>None, beyond your computer&rsquo;s speed</td><td>Usually capped</td></tr>
+              <tr><th scope="row">Message limits</th><td>None, beyond your computer's speed</td><td>Usually capped</td></tr>
               <tr><th scope="row">Model size</th><td>Open-weight models that fit your memory</td><td>The largest models, on their hardware</td></tr>
             </tbody>
           </table>
@@ -479,7 +479,7 @@
 
     <section class="feature" id="pages" aria-labelledby="pages-title">
       <div class="horizon horizon--pages">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="pages-title">A live preview that can&rsquo;t phone home</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="pages-title">A live preview that can't phone home</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
@@ -500,7 +500,7 @@
           </div>
         </figure>
         <ul class="notes">
-          <li><b>Sealed off</b>The preview can&rsquo;t reach the network. No CDN scripts, web fonts, or remote images.</li>
+          <li><b>Sealed off</b>The preview can't reach the network. No CDN scripts, web fonts, or remote images.</li>
           <li><b>Finishes long pages</b>A page that hits the output limit keeps going, then gets an HTML check and one repair pass.</li>
           <li><b>Errors in view</b>Runtime errors show in a strip under the page, and storage works in memory.</li>
         </ul>
@@ -531,7 +531,7 @@
         </figure>
         <ul class="notes">
           <li><b>Every diff, listed</b>In a folder that uses Git, the Changes tab lists what changed.</li>
-          <li><b>Undo that sticks</b>Each turn&rsquo;s file changes are saved to disk, so Undo survives restarts.</li>
+          <li><b>Undo that sticks</b>Each turn's file changes are saved to disk, so Undo survives restarts.</li>
           <li><b>Steer mid-reply</b>Press <code>Enter</code> while it replies to change course. <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up.</li>
           <li><b>Long commands</b>A command can run for up to 10 minutes. You see how it ended: Finished, Failed, Timed out, or Stopped.</li>
           <li><b>Reloads are fine</b>A running turn stays with the local server when you switch views or reload.</li>
@@ -593,7 +593,7 @@
 
     <section class="section" id="models" aria-labelledby="models-title">
       <div class="horizon horizon--models">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="models-title">You don&rsquo;t need to know what a GGUF is</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="models-title">You don't need to know what a GGUF is</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
@@ -673,7 +673,7 @@
           </div>
           <div class="split-body">
             <ul class="facts">
-              <li>If the top set won&rsquo;t fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B.</li>
+              <li>If the top set won't fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B.</li>
               <li>Every new GGUF download is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash. Apple MLX weights are pinned to fixed <span class="nowrap">40-character</span> commits too.</li>
             </ul>
           </div>
@@ -732,7 +732,7 @@
                 </tbody>
               </table>
             </div>
-            <p class="aside">This table shows the catalog in v2.7.4. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. ‘Needs’ is Cloudless’s catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
+            <p class="aside">This table shows the catalog in v2.7.4. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. 'Needs' is Cloudless's catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
           </details>
           <details class="more">
             <summary><span>How Auto picks and runs models</span></summary>
@@ -822,69 +822,22 @@
 
     <section class="section" id="privacy" aria-labelledby="privacy-title">
       <div class="horizon horizon--privacy">
-        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="privacy-title">Every network call, in one table</h2></div>
+        <div class="wrap"><span class="hour" aria-hidden="true"></span><h2 id="privacy-title">Local first, with clear network boundaries</h2></div>
       </div>
       <div class="wrap">
         <div class="chapter-head">
-          <p class="lead">No account. No telemetry. Every model runs on your computer, and every request Cloudless&rsquo;s own code makes is listed below.</p>
+          <p class="lead">No account. No telemetry. Every model runs on your computer, and Cloudless uses the network only for the tasks below.</p>
         </div>
         <div class="pair">
-          <p>Models download straight from pinned Hugging Face commits, and every new GGUF and image weight is checked against its <span class="nowrap">SHA-256</span> digest before it loads. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind. Delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</p>
+          <p>Models download from pinned public repositories, and new GGUF and image weights are checked against their <span class="nowrap">SHA-256</span> digest before loading. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind. Delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</p>
           <p>Web search starts on. When a question needs current facts, Cloudless sends the query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in Settings &gt; This computer &gt; Advanced to stop web searches and page loads during chat.</p>
         </div>
 
-        <table class="table table--stack table--leaves">
-          <caption class="sr-only">Requests Cloudless's own code makes to another computer</caption>
-          <thead>
-            <tr>
-              <th scope="col">What</th>
-              <th scope="col">Goes to</th>
-              <th scope="col">When</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row">Model files</th>
-              <td data-label="Goes to"><span class="host">huggingface.co</span></td>
-              <td data-label="When">During setup, and when you add a model</td>
-            </tr>
-            <tr>
-              <th scope="row">Engine downloads</th>
-              <td data-label="Goes to"><span class="host">github.com</span></td>
-              <td data-label="When">First run on Intel Macs, Windows, and Linux. First picture on Apple silicon Macs, Windows, and Linux.</td>
-            </tr>
-            <tr>
-              <th scope="row">Model list</th>
-              <td data-label="Goes to"><span class="host">becloudless.app</span> (<span class="host">aryarashid.github.io</span> before version 2.7.4)</td>
-              <td data-label="When">In the background when web access is on, or when you choose Check for new models</td>
-            </tr>
-            <tr>
-              <th scope="row">Update check</th>
-              <td data-label="Goes to"><span class="host">api.github.com</span> or GitHub release files, with the app version</td>
-              <td data-label="When">15 seconds after the app starts, and when you choose Check for Updates</td>
-            </tr>
-            <tr>
-              <th scope="row">Search queries</th>
-              <td data-label="Goes to"><span class="host">html.duckduckgo.com</span> (fallback <span class="host">lite.duckduckgo.com</span>)</td>
-              <td data-label="When">When the model searches and web search is on</td>
-            </tr>
-            <tr>
-              <th scope="row">Page requests</th>
-              <td data-label="Goes to">The site being read</td>
-              <td data-label="When">When the model reads a page</td>
-            </tr>
-            <tr>
-              <th scope="row">Dictation model or package</th>
-              <td data-label="Goes to"><span class="host">huggingface.co</span>, or PyPI through uv</td>
-              <td data-label="When">First use of dictation, then in the background for a more accurate model when the computer has the memory and disk space for one</td>
-            </tr>
-            <tr>
-              <th scope="row">MLX runtime and model copies</th>
-              <td data-label="Goes to">PyPI through uv, and <span class="host">huggingface.co</span></td>
-              <td data-label="When">On Apple Silicon with uv installed</td>
-            </tr>
-          </tbody>
-        </table>
+        <ul class="facts">
+          <li><strong>Model and engine downloads.</strong> Downloads open-weight models, inference engines, and optional dictation or MLX runtimes from public repositories during setup or when you add a model.</li>
+          <li><strong>Optional web search.</strong> When web search is on and a question needs current information, sends search queries to DuckDuckGo and loads pages directly from the sites it reads. Turn it off anytime in Settings &gt; This computer &gt; Advanced.</li>
+          <li><strong>Optional catalog and update checks.</strong> Checks for updated model catalog entries and new Cloudless releases when online. Updates are never downloaded or installed without your click.</li>
+        </ul>
 
         <div class="split split--notes">
           <div class="split-head">
@@ -900,13 +853,13 @@
                 <figcaption class="reply-head"><span class="reply-dot" aria-hidden="true"></span><span class="reply-status" aria-live="polite">Writing on this computer</span></figcaption>
                 <p class="reply-text" aria-hidden="true"></p>
               </figure>
-              <p class="offline-note" id="offline-note">A sample reply. The rows above are struck out while Wi-Fi is off.</p>
+              <p class="offline-note" id="offline-note">A sample reply. Once your models are installed, Cloudless keeps writing while Wi-Fi is off.</p>
             </div>
           </div>
           <div class="split-body">
             <ul class="facts">
               <li>Prompts, chats, files, and pictures are processed on your computer. The only exception is text the model itself puts into a search query or a page address.</li>
-              <li>Setup, new downloads, web search, and update checks use the network. DuckDuckGo and the sites Cloudless reads see your IP address, as they would in a browser.</li>
+              <li>Setup, new downloads, web search, and update checks use the network. Read the <a href="/privacy.html">Privacy Policy</a> and <a href="/terms.html">Terms of Use</a> for full details.</li>
             </ul>
           </div>
         </div>
@@ -1105,6 +1058,8 @@
               <li><a href="https://github.com/aryarashid/cloudless/releases">All releases<span class="sr-only"> (on GitHub)</span></a></li>
               <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License<span class="sr-only"> (on GitHub)</span></a></li>
               <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.4/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
+              <li><a href="/privacy.html">Privacy policy</a></li>
+              <li><a href="/terms.html">Terms of use</a></li>
             </ul>
           </nav>
         </div>

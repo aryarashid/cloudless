@@ -44,7 +44,7 @@ const GEMMA_4_LICENSE: ModelLicense = Object.freeze({
   url: "https://ai.google.dev/gemma/docs/gemma_4_license",
   notice: "Gemma is a model family from Google.",
 });
-/** The Linux Foundation's Open Model, Data and Weights licence. It asks for a copy of its text to travel with the model. */
+/** The Linux Foundation's Open Model, Data and Weights license. It asks for a copy of its text to travel with the model. */
 const OPENMDW_1_1: ModelLicense = Object.freeze({ name: "OpenMDW 1.1", url: "https://openmdw.ai/license/1-1/" });
 
 type MmprojSeed = Omit<ModelMmprojDefinition, "downloadUrl">;
@@ -238,9 +238,9 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     family: "DeepSeek",
     role: "smart",
     specialty: "reasoning",
-    tagline: "Works through maths and logic step by step.",
+    tagline: "Works through math and logic step by step.",
     description:
-      "DeepSeek's R1-0528 reasoning model distilled into a compact 8B footprint. Optional specialist: once installed on 12–16 GB machines, Auto routes math, proofs, and multi-step logic here.",
+      "DeepSeek's R1-0528 reasoning model distilled to 8B parameters. Optional specialist: once installed on 12 to 16 GB machines, Auto routes math, proofs, and multi-step logic here.",
     supportsReasoning: true,
     contextLength: 131072,
     parameterLabel: "8B",
@@ -289,7 +289,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     role: "balanced",
     tagline: "Careful writing and analysis.",
     description:
-      "Google's 12B Gemma 4 sits right in the 16 GB laptop sweet spot. Stronger nuance, long-document synthesis, and clean structured outputs.",
+      "Google's 12B Gemma 4 for 16 GB laptops. Handles long-document synthesis, nuanced writing, and structured outputs.",
     supportsReasoning: true,
     contextLength: 262144,
     parameterLabel: "12B",
@@ -316,7 +316,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     role: "balanced",
     tagline: "Follows detailed instructions through long, multi-step jobs.",
     description:
-      "Nous Research's 14B Hermes 4 excels at structured tool calling, following nuanced instructions, and long agentic loops on 16–24 GB machines.",
+      "Nous Research's 14B Hermes 4 for structured tool calling, detailed instruction following, and multi-step tasks on 16 to 24 GB machines.",
     supportsReasoning: true,
     contextLength: 131072,
     parameterLabel: "14B",
@@ -337,9 +337,9 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     family: "Phi",
     role: "smart",
     specialty: "reasoning",
-    tagline: "Strong at science, maths and structured problems.",
+    tagline: "Strong at science, math and structured problems.",
     description:
-      "Microsoft's reinforcement-learned Phi-4 reasoning specialist. Punching far above its 14B size on math proofs, algorithms, and scientific analysis.",
+      "Microsoft's reinforcement-learned 14B Phi-4 reasoning model for math proofs, algorithms, and scientific analysis.",
     supportsReasoning: true,
     contextLength: 32768,
     parameterLabel: "14B",
@@ -361,7 +361,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     role: "balanced",
     tagline: "Quick, capable reasoning from OpenAI's open model.",
     description:
-      "OpenAI's Apache 2.0 mixture-of-experts model. Activates just 3.6B parameters per token so it streams rapidly on 24 GB laptops while reasoning sharply through code and analysis.",
+      "OpenAI's Apache 2.0 mixture-of-experts model activating 3.6B parameters per token. Streams fast on 24 GB laptops for coding and technical analysis.",
     supportsReasoning: true,
     contextLength: 131072,
     parameterLabel: "21B (3.6B active)",
@@ -433,7 +433,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     role: "smart",
     tagline: "Strong reasoning and coding at laptop speed.",
     description:
-      "Thinking Machines Lab's Apache 2.0 looped-layer MoE (~4B active, 1M native context). Delivers top-tier software engineering and agentic reasoning on 32–48 GB+ machines.",
+      "Thinking Machines Lab's Apache 2.0 looped-layer MoE (~4B active parameters, 1M native context) for software engineering and multi-step reasoning on 32 to 48 GB+ machines.",
     supportsReasoning: true,
     contextLength: 1048576,
     parameterLabel: "26B (~4B active)",
@@ -810,7 +810,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     specialty: "coding",
     tagline: "Sharp coding, tools and picture help on everyday laptops.",
     description:
-      "Xiaomi MiMo's compact 9B model tuned for coding, tool use, and visual problem solving on 12–16 GB computers.",
+      "Xiaomi MiMo's compact 9B model tuned for coding, tool use, and visual problem solving on 12 to 16 GB computers.",
     supportsReasoning: true,
     contextLength: 262144,
     parameterLabel: "9B",
@@ -838,7 +838,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     specialty: "coding",
     tagline: "Works through terminal, repo and debugging tasks cleanly.",
     description:
-      "Deep Reinforce's 9B coding model trained for multi-step repository work, debugging, and picture understanding on 12–16 GB computers.",
+      "Deep Reinforce's 9B coding model trained for multi-step repository work, debugging, and picture understanding on 12 to 16 GB computers.",
     supportsReasoning: true,
     contextLength: 262144,
     parameterLabel: "9B",
@@ -939,7 +939,7 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     role: "smart",
     tagline: "OpenAI's largest open model for high-memory workstations.",
     description:
-      "OpenAI's 117B Apache 2.0 workstation model activating 5.1B parameters per token. Deep reasoning and analysis for 96–128 GB computers.",
+      "OpenAI's 117B Apache 2.0 workstation model activating 5.1B parameters per token. Deep reasoning and analysis for 96 to 128 GB computers.",
     supportsReasoning: true,
     contextLength: 131072,
     parameterLabel: "117B (5.1B active)",
