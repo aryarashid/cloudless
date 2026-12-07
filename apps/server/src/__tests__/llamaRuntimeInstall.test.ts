@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -142,6 +143,28 @@ describe.skipIf(process.platform === "win32" || !plan)("managed llama.cpp update
     expect(await instance.ensureRuntime()).not.toBe(old);
     expect(JSON.parse(await readFile(markerPath(), "utf8"))).toMatchObject(marker());
     await expect(readdir(path.dirname(old))).rejects.toThrow();
+  });
+
+  it("finds or fetches the engine again when its file goes away while the app is open", async () => {
+    const first = await executable(path.join(dir, "engine-that-goes-away"));
+    vi.stubEnv("CLOUDLESS_LLAMA_SERVER_PATH", first);
+    const instance = runtime();
+    const download = successfulDownload(instance);
+    vi.spyOn(internals(instance).probes, "exec").mockRejectedValue(new Error("not on PATH"));
+    expect(await instance.ensureRuntime()).toBe(first);
+    // Antivirus quarantine, an uninstall or a cleaned folder removes the engine mid-session.
+    await rm(first, { force: true });
+
+    const again = await instance.ensureRuntime();
+
+    // It used to hand back the removed path, so every model load failed with spawn ENOENT until a restart.
+    expect(again).not.toBe(first);
+    await expect(access(again, fsConstants.X_OK)).resolves.toBeUndefined();
+    expect(instance.getRuntimeInfo()).toMatchObject({ ready: true, path: again });
+    // With no other engine on the machine (CI) a fresh managed build is installed. A Mac with
+    // Homebrew's llama-server picks that up instead.
+    if (instance.getRuntimeInfo().source === "managed") expect(download).toHaveBeenCalledTimes(1);
+    else expect(again).toMatch(/homebrew|usr\/local/);
   });
 
   it("keeps the old engine and marker after a failed download, retrying only next app start", async () => {

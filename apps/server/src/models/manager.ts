@@ -1167,7 +1167,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         { downloadUrl: mmproj.downloadUrl, sha256: mmproj.sha256, sizeBytes: mmproj.sizeBytes },
         definition.id,
       );
-      if (!compatible || !(await verifyGgufHeader(partPath))) {
+      if (!compatible || existingPart > mmproj.sizeBytes || !(await verifyGgufHeader(partPath))) {
         await removePartWithMeta(partPath);
       }
     }
@@ -1184,99 +1184,101 @@ export class ModelManager extends EventEmitter implements IModelManager {
 
     try {
       if (signal.aborted) throw new DownloadCancelled();
-      if (this.storageManager) {
-        const space = await this.storageManager.ensureSpaceForDownload(needed, {
-          // `keep` is the model that answers once this one has looked. It is not loaded yet.
-          protectedModelIds: new Set([...this.modelsKeptFor(state), ...getKeep()]),
-          reservationId,
-          signal,
-        });
-        if (signal.aborted) throw new DownloadCancelled();
-        if (!space.ok) {
-          throw new FatalDownloadError(
-            space.message ?? `Not enough space to download the vision projector for ${definition.displayName}.`,
-          );
+      // A `.part` that already holds every byte (the app quit while checking it) needs no server:
+      // check it and install it below, so this works offline too.
+      if (offset !== mmproj.sizeBytes) {
+        if (this.storageManager) {
+          const space = await this.storageManager.ensureSpaceForDownload(needed, {
+            // `keep` is the model that answers once this one has looked. It is not loaded yet.
+            protectedModelIds: new Set([...this.modelsKeptFor(state), ...getKeep()]),
+            reservationId,
+            signal,
+          });
+          if (signal.aborted) throw new DownloadCancelled();
+          if (!space.ok) {
+            throw new FatalDownloadError(
+              space.message ?? `Not enough space to download the vision projector for ${definition.displayName}.`,
+            );
+          }
+          this.storageManager.reserveDownloadBytes?.(reservationId, needed);
         }
-        this.storageManager.reserveDownloadBytes?.(reservationId, needed);
-      }
-      if (signal.aborted) throw new DownloadCancelled();
-      armStall();
-      const headers: Record<string, string> = { "User-Agent": USER_AGENT };
-      if (offset > 0) headers.Range = `bytes=${offset}-`;
-      const response = await fetch(mmproj.downloadUrl, {
-        headers,
-        redirect: "follow",
-        signal: attemptSignal,
-      });
-      if (signal.aborted) {
-        await response.body?.cancel().catch(() => undefined);
-        throw new DownloadCancelled();
-      }
-      if (response.status === 416) {
-        await response.body?.cancel().catch(() => undefined);
-        // The server says the `.part` already covers the file. Only an exact match can be checked.
-        if (offset !== mmproj.sizeBytes) {
+        if (signal.aborted) throw new DownloadCancelled();
+        armStall();
+        const headers: Record<string, string> = { "User-Agent": USER_AGENT };
+        if (offset > 0) headers.Range = `bytes=${offset}-`;
+        const response = await fetch(mmproj.downloadUrl, {
+          headers,
+          redirect: "follow",
+          signal: attemptSignal,
+        });
+        if (signal.aborted) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new DownloadCancelled();
+        }
+        if (response.status === 416) {
+          await response.body?.cancel().catch(() => undefined);
+          // The bytes on disk do not fit the file the server has (a complete `.part` never asks). Start over.
           await removePartWithMeta(partPath);
           throw new Error("Vision projector partial file mismatch; please retry.");
-        }
-      } else {
-        if (response.status !== 200 && response.status !== 206) {
-          await response.body?.cancel().catch(() => undefined);
-          if (response.status === 404 || response.status === 410) {
-            throw new MissingArtifactError(response.status);
-          }
-          const err = `Vision projector download failed (${response.status})`;
-          if (response.status === 429) {
-            const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
-            if (retryAfterMs !== null) throw new RetryAfterError(err, retryAfterMs);
-          }
-          const fatal = response.status === 401 || response.status === 403;
-          throw fatal ? new FatalDownloadError(err) : new Error(err);
-        }
-        if (!response.body) throw new Error("Vision projector download returned no data");
-        if (/text\/html/i.test(response.headers.get("content-type") ?? "")) {
-          await response.body.cancel().catch(() => undefined);
-          throw new Error("The download server sent a web page instead of the vision projector file");
-        }
-
-        let resumeOffset = offset;
-        if (response.status === 206) {
-          const range = parseContentRange(response.headers.get("content-range"));
-          if (range.start !== offset) {
-            await response.body.cancel().catch(() => undefined);
-            await removePartWithMeta(partPath);
-            throw new Error("Vision projector download range mismatch");
-          }
         } else {
-          if (resumeOffset > 0) await truncate(partPath, 0).catch(() => undefined);
-          resumeOffset = 0;
-        }
-        await writePartMeta(partPath, {
-          downloadUrl: mmproj.downloadUrl,
-          sha256: mmproj.sha256,
-          sizeBytes: mmproj.sizeBytes,
-        });
-
-        let downloaded = resumeOffset;
-        let lastReserveAt = Date.now();
-        const watchdog = new Transform({
-          transform: (chunk: Buffer, _encoding, callback) => {
-            armStall();
-            downloaded += chunk.length;
-            const now = Date.now();
-            if (now - lastReserveAt >= 500) {
-              lastReserveAt = now;
-              this.storageManager?.reserveDownloadBytes?.(reservationId, Math.max(0, mmproj.sizeBytes - downloaded));
+          if (response.status !== 200 && response.status !== 206) {
+            await response.body?.cancel().catch(() => undefined);
+            if (response.status === 404 || response.status === 410) {
+              throw new MissingArtifactError(response.status);
             }
-            callback(null, chunk);
-          },
-        });
-        await pipeline(
-          Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>),
-          watchdog,
-          createWriteStream(partPath, { flags: resumeOffset > 0 ? "a" : "w" }),
-          { signal: attemptSignal },
-        );
+            const err = `Vision projector download failed (${response.status})`;
+            if (response.status === 429) {
+              const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+              if (retryAfterMs !== null) throw new RetryAfterError(err, retryAfterMs);
+            }
+            const fatal = response.status === 401 || response.status === 403;
+            throw fatal ? new FatalDownloadError(err) : new Error(err);
+          }
+          if (!response.body) throw new Error("Vision projector download returned no data");
+          if (/text\/html/i.test(response.headers.get("content-type") ?? "")) {
+            await response.body.cancel().catch(() => undefined);
+            throw new Error("The download server sent a web page instead of the vision projector file");
+          }
+
+          let resumeOffset = offset;
+          if (response.status === 206) {
+            const range = parseContentRange(response.headers.get("content-range"));
+            if (range.start !== offset) {
+              await response.body.cancel().catch(() => undefined);
+              await removePartWithMeta(partPath);
+              throw new Error("Vision projector download range mismatch");
+            }
+          } else {
+            if (resumeOffset > 0) await truncate(partPath, 0).catch(() => undefined);
+            resumeOffset = 0;
+          }
+          await writePartMeta(partPath, {
+            downloadUrl: mmproj.downloadUrl,
+            sha256: mmproj.sha256,
+            sizeBytes: mmproj.sizeBytes,
+          });
+
+          let downloaded = resumeOffset;
+          let lastReserveAt = Date.now();
+          const watchdog = new Transform({
+            transform: (chunk: Buffer, _encoding, callback) => {
+              armStall();
+              downloaded += chunk.length;
+              const now = Date.now();
+              if (now - lastReserveAt >= 500) {
+                lastReserveAt = now;
+                this.storageManager?.reserveDownloadBytes?.(reservationId, Math.max(0, mmproj.sizeBytes - downloaded));
+              }
+              callback(null, chunk);
+            },
+          });
+          await pipeline(
+            Readable.fromWeb(response.body as unknown as WebReadableStream<Uint8Array>),
+            watchdog,
+            createWriteStream(partPath, { flags: resumeOffset > 0 ? "a" : "w" }),
+            { signal: attemptSignal },
+          );
+        }
       }
 
       clearTimeout(stallTimer);
@@ -1674,10 +1676,16 @@ export class ModelManager extends EventEmitter implements IModelManager {
           { downloadUrl: definition.downloadUrl, sha256: definition.sha256, sizeBytes: definition.sizeBytes },
           definition.id,
         );
-        if (!compatible || !(await verifyGgufHeader(partPath))) {
+        if (!compatible || offset > definition.sizeBytes || !(await verifyGgufHeader(partPath))) {
           await removePartWithMeta(partPath);
           offset = 0;
         }
+      }
+      if (offset > 0 && offset === definition.sizeBytes) {
+        // Every byte is already here: the app quit, or Pause was pressed, while the file was being
+        // checked. Check it and install it without asking the server again, so this works offline.
+        await this.finalize(state, partPath, finalPath, offset, signal);
+        return finalPath;
       }
       const estimatedRemaining = Math.max(0, definition.sizeBytes - offset);
       // Enforce storage budget and disk headroom before opening any remote download connection.
