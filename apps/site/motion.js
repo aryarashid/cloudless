@@ -262,7 +262,11 @@
         if (i === current) return; current = i;
         timers.forEach(clearTimeout); timers = [];
         scenes.forEach(function (s, j) { s.classList.toggle("is-on", j === i); s.classList.toggle("is-past", j < i); });
-        items.forEach(function (li, j) { li.classList.toggle("is-on", j === i); });
+        items.forEach(function (li, j) {
+          li.classList.toggle("is-on", j === i);
+          var b = li.querySelector("button");
+          if (j === i) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current");
+        });
         if (title) title.textContent = titles[i] || "";
         if (model) model.textContent = models[i] || "";
         // The last scene is the one with Wi-Fi off.
@@ -406,9 +410,11 @@
       ];
       var btns = $$("[data-mem]", box), cards = $$(".model", box), total = $("[data-total]", box);
       var rows = $$("#tiers-table [data-tier]"), status = $("#pick-status");
-      var current = 1, auto = !still, visible = false, timer = null;
+      var current = 1, auto = !still, visible = false, timer = null, swaps = [];
       function pick(i, byVisitor) {
         if (i === current) return; current = i;
+        /* A quick second pick cancels the name swaps the first one queued. */
+        swaps.forEach(clearTimeout); swaps = [];
         btns.forEach(function (b, j) {
           var on = j === i;
           b.classList.toggle("on", on);
@@ -420,14 +426,15 @@
         if (byVisitor && status) status.textContent = SETS[i].mem + ": " + SETS[i].names.join(", ") + ". " + SETS[i].total + " to download.";
         cards.forEach(function (card, j) {
           var h = $("[data-model-name]", card), st = $("[data-model-state]", card), name = SETS[i].names[j];
-          if (h.textContent === name) return;
+          /* Timers are cleared above, so the text on screen is what this card shows. */
+          if (h.textContent === name) { h.classList.remove("swap"); return; }
           h.classList.add("swap");
-          setTimeout(function () {
+          swaps.push(setTimeout(function () {
             h.textContent = name; h.classList.remove("swap");
             card.classList.remove("is-loading"); void card.offsetWidth; card.classList.add("is-loading");
             st.textContent = still ? "Ready" : "Downloading…";
-            if (!still) setTimeout(function () { st.textContent = "Ready"; }, 1300);
-          }, still ? 0 : 260 + j * 90);
+            if (!still) swaps.push(setTimeout(function () { st.textContent = "Ready"; }, 1300));
+          }, still ? 0 : 260 + j * 90));
         });
       }
       function choose(i) { auto = false; if (timer) { clearInterval(timer); timer = null; } pick(i, true); }
@@ -442,6 +449,8 @@
           btns[to].focus();
         });
       });
+      /* The picker stops cycling for good once keyboard focus is inside it, so nothing moves under a screen reader. */
+      box.addEventListener("focusin", function () { auto = false; if (timer) { clearInterval(timer); timer = null; } });
       function loop() { if (auto && visible) pick((current + 1) % SETS.length, false); }
       if (watch) new IntersectionObserver(function (es) {
         visible = es[0].isIntersecting;

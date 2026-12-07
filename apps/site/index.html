@@ -253,7 +253,7 @@
   </script>
   <script src="./app.js" defer onerror="document.documentElement.classList.remove('js')"></script>
   <script src="./sky.js" defer onerror="document.documentElement.classList.add('no-gl', 'sky-off')"></script>
-  <script src="./motion.js" defer></script>
+  <script src="./motion.js" defer onerror="document.documentElement.classList.add('motion-off')"></script>
 </head>
 <body id="top">
   <a class="skip" href="#main">Skip to content</a>
@@ -486,12 +486,12 @@
             </div>
           </div>
           <ol class="story-list" data-story-list>
-            <li data-i="0"><button type="button"><h3>Ask anything</h3><p>Answers are written by AI that lives on your computer. It can search the web or make a picture too.</p></button></li>
-            <li data-i="1"><button type="button"><h3>Charts from your numbers</h3><p>Paste numbers and get a chart, with a table view and SVG export.</p></button></li>
-            <li data-i="2"><button type="button"><h3>Ask for an app. Use it right away.</h3><p>It builds the page and runs it beside the chat. The page can't reach the internet, and errors show right under it.</p></button></li>
-            <li data-i="3"><button type="button"><h3>Nothing changes until you say so</h3><p>Give it a folder. It shows the exact lines before an edit and waits for your OK. One click undoes it, even after a restart.</p></button></li>
-            <li data-i="4"><button type="button"><h3>It remembers in plain sight</h3><p>Two short lists: how you like things done, and notes about your work. Each save shows in the chat, with Undo right there.</p></button></li>
-            <li data-i="5"><button type="button"><h3>Turn off Wi-Fi. Keep going.</h3><p>Once your models are downloaded, it keeps writing with no connection.</p></button></li>
+            <li data-i="0"><button type="button"><span class="story-h">Ask anything</span><p>Answers are written by AI that lives on your computer. It can search the web or make a picture too.</p></button></li>
+            <li data-i="1"><button type="button"><span class="story-h">Charts from your numbers</span><p>Paste numbers and get a chart, with a table view and SVG export.</p></button></li>
+            <li data-i="2"><button type="button"><span class="story-h">Ask for an app. Use it right away.</span><p>It builds the page and runs it beside the chat. The page can't reach the internet, and errors show right under it.</p></button></li>
+            <li data-i="3"><button type="button"><span class="story-h">Nothing changes until you say so</span><p>Give it a folder. It shows the exact lines before an edit and waits for your OK. One click undoes it, even after a restart.</p></button></li>
+            <li data-i="4"><button type="button"><span class="story-h">It remembers in plain sight</span><p>Two short lists: how you like things done, and notes about your work. Each save shows in the chat, with Undo right there.</p></button></li>
+            <li data-i="5"><button type="button"><span class="story-h">Turn off Wi-Fi. Keep going.</span><p>Once your models are downloaded, it keeps writing with no connection.</p></button></li>
           </ol>
         </div>
       </div>

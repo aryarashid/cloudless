@@ -848,11 +848,11 @@ main :is(p, li, dd, td) code {
 .story-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .story-list button { display: block; width: 100%; text-align: left; padding: 14px 0 14px 22px; position: relative; color: var(--ink-quiet); transition: color .5s var(--ease); }
 .story-list button::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 2px; border-radius: 2px; background: var(--ink); transform: scaleY(0); transform-origin: top; transition: transform .6s var(--ease); }
-.story-list h3 { font: 500 21px/1.2 var(--brand); letter-spacing: -0.02em; transition: font-size .5s var(--ease); }
+.story-list .story-h { display: block; font: 500 21px/1.2 var(--brand); letter-spacing: -0.02em; transition: font-size .5s var(--ease); }
 .story-list p { font-size: 14.5px; line-height: 1.5; max-height: 0; overflow: hidden; opacity: 0; transition: max-height .6s var(--ease), opacity .5s, margin .5s; }
 .story-list li.is-on button { color: var(--ink); }
 .story-list li.is-on button::before { transform: scaleY(1); }
-.story-list li.is-on h3 { font-size: clamp(26px, 2.2vw, 34px); font-weight: 550; }
+.story-list li.is-on .story-h { font-size: clamp(26px, 2.2vw, 34px); font-weight: 550; }
 .story-list li.is-on p { max-height: 6em; opacity: 1; margin-top: 8px; color: var(--ink-2); }
 .story-list li:hover button { color: var(--ink-2); }
 
@@ -865,7 +865,7 @@ main :is(p, li, dd, td) code {
   .story-list li.is-on { display: block; animation: rise .5s var(--ease); }
   .story-list button { padding: 4px 0 0 16px; }
   .story-list button::before { top: 6px; bottom: 4px; }
-  .story-list li.is-on h3 { font-size: 22px; }
+  .story-list li.is-on .story-h { font-size: 22px; }
   .story-list li.is-on p { margin-top: 4px; }
   .scene { padding: 18px 16px 0; inset: 0 0 68px; gap: 12px; }
   .scene--split { flex-direction: column; padding-right: 16px; }
