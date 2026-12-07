@@ -974,7 +974,8 @@ body {
     animation-duration: 130s;
   }
 
-  .roster:hover .roster-row {
+  .roster:hover .roster-row,
+  .roster.is-idle .roster-row {
     animation-play-state: paused;
   }
 

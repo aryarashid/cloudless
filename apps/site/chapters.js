@@ -237,6 +237,13 @@
       roster.append(row);
     }
     roster.hidden = false;
+    // The drift runs only while the roster is on screen, so a reader far down the page pays nothing for it.
+    if ("IntersectionObserver" in window) {
+      roster.classList.add("is-idle");
+      new IntersectionObserver(entries => {
+        roster.classList.toggle("is-idle", !entries[entries.length - 1].isIntersecting);
+      }).observe(roster);
+    }
   }
 
   // Turn off Wi-Fi. A picture of the idea, not a test of the reader's network.
