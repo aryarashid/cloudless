@@ -66,14 +66,21 @@ public struct SettingsView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(CloudlessTheme.inkPrimary)
                                     .fixedSize(horizontal: true, vertical: false)
-                                recommendedBadge
+                                recommendedBadge(singleLine: true)
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(model.displayName)
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(CloudlessTheme.inkPrimary)
-                                recommendedBadge
+                                recommendedBadge(singleLine: true)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(model.displayName)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(CloudlessTheme.inkPrimary)
+                                recommendedBadge(singleLine: false)
                             }
                         }
                     } else {
@@ -110,13 +117,13 @@ public struct SettingsView: View {
                     }
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Delete \(model.displayName)")
-                } else if download != nil {
+                } else if download != nil && !dynamicTypeSize.isAccessibilitySize {
                     Button("Cancel") {
                         vm.cancelDownload(model)
                     }
                     .font(.caption.weight(.medium))
                     .buttonStyle(.borderless)
-                } else {
+                } else if download == nil {
                     Button {
                         vm.startDownload(model)
                     } label: {
@@ -150,6 +157,14 @@ public struct SettingsView: View {
                             }
                         }
                     }
+                    if dynamicTypeSize.isAccessibilitySize {
+                        Button("Cancel") {
+                            vm.cancelDownload(model)
+                        }
+                        .font(.caption.weight(.medium))
+                        .buttonStyle(.borderless)
+                        .padding(.top, 2)
+                    }
                 }
             }
 
@@ -162,16 +177,22 @@ public struct SettingsView: View {
         .padding(.vertical, 4)
     }
 
-    private var recommendedBadge: some View {
-        Text("Recommended")
+    @ViewBuilder
+    private func recommendedBadge(singleLine: Bool) -> some View {
+        let label = Text("Recommended")
             .font(.caption2.weight(.medium))
             .foregroundStyle(CloudlessTheme.accent)
-            .lineLimit(1)
-            .minimumScaleFactor(0.75)
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
             .background(CloudlessTheme.accent.opacity(0.12))
-            .clipShape(Capsule())
+        if singleLine {
+            label
+                .lineLimit(1)
+                .clipShape(Capsule())
+        } else {
+            label
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
     }
 
     private var storageSection: some View {

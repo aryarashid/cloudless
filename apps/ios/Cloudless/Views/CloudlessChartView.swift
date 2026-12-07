@@ -197,29 +197,47 @@ public struct CloudlessChartView: View {
     }
 
     private var tableView: some View {
+        ViewThatFits(in: .horizontal) {
+            tableGrid(expand: true)
+            ScrollView(.horizontal, showsIndicators: true) {
+                tableGrid(expand: false)
+            }
+        }
+    }
+
+    private func tableGrid(expand: Bool) -> some View {
         let labels = spec.labels ?? []
-        let allSeries = spec.series ?? []
-        return VStack(spacing: 0) {
-            HStack {
-                Text("Item").font(.caption.weight(.semibold)).foregroundStyle(CloudlessTheme.inkSecondary)
-                Spacer()
-                ForEach(allSeries, id: \.name) { s in
+        let allSeries = Array((spec.series ?? []).enumerated())
+        return Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 0) {
+            GridRow {
+                Text("Item")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CloudlessTheme.inkSecondary)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(maxWidth: expand ? .infinity : nil, alignment: .leading)
+                ForEach(allSeries, id: \.offset) { _, s in
                     Text(s.name)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CloudlessTheme.inkSecondary)
+                        .fixedSize(horizontal: true, vertical: false)
                         .frame(minWidth: 56, alignment: .trailing)
+                        .gridColumnAlignment(.trailing)
                 }
             }
             .padding(.vertical, 6)
             Divider()
             ForEach(Array(labels.enumerated()), id: \.offset) { idx, label in
-                HStack {
-                    Text(label).font(.caption).foregroundStyle(CloudlessTheme.inkPrimary)
-                    Spacer()
-                    ForEach(allSeries, id: \.name) { s in
+                GridRow {
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(CloudlessTheme.inkPrimary)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .frame(maxWidth: expand ? .infinity : nil, alignment: .leading)
+                    ForEach(allSeries, id: \.offset) { _, s in
                         Text(s.tableValue(at: idx))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(CloudlessTheme.inkPrimary)
+                            .fixedSize(horizontal: true, vertical: false)
                             .frame(minWidth: 56, alignment: .trailing)
                     }
                 }

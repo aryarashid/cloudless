@@ -109,7 +109,7 @@ public struct ChatView: View {
                             vm.sendPrompt(item.prompt)
                         } label: {
                             Group {
-                                if dynamicTypeSize.isAccessibilitySize {
+                                if dynamicTypeSize >= .xxLarge {
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(item.title)
                                             .font(.system(.subheadline, weight: .medium))
@@ -128,7 +128,7 @@ public struct ChatView: View {
                                         Text(item.detail)
                                             .font(.caption)
                                             .foregroundStyle(CloudlessTheme.inkMuted)
-                                            .lineLimit(1)
+                                            .multilineTextAlignment(.trailing)
                                     }
                                 }
                             }
@@ -316,6 +316,7 @@ public struct ChatView: View {
                 .font(.caption)
                 .foregroundStyle(CloudlessTheme.inkPrimary)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
+                .padding(.vertical, 6)
             Spacer()
             Button {
                 vm.activeGenerationError = nil
@@ -325,13 +326,12 @@ public struct ChatView: View {
                     .foregroundStyle(CloudlessTheme.inkSecondary)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
-                    .padding(.vertical, -14)
-                    .padding(.trailing, -10)
             }
             .accessibilityLabel("Dismiss error")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.leading, 14)
+        .padding(.trailing, 4)
+        .padding(.vertical, 4)
         .background(CloudlessTheme.surface)
         .overlay(alignment: .top) { Divider().overlay(CloudlessTheme.hairline) }
     }
