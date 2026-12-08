@@ -33,6 +33,9 @@ import {
   renderProjectInstructions,
   renderWorkflowIndex,
   routingHintFrom,
+  withRequestNotes,
+  requestContent,
+  extractCompactionFacts,
   runSubagent,
   SUMMARIZER_SYSTEM_PROMPT,
   SUMMARY_HEADER,
@@ -987,15 +990,55 @@ function toolRound(i: number, size = 2_000): ChatCompletionInputMessage[] {
 }
 
 describe("prompt layout", () => {
+  it("puts per-turn notes on the newest request and leaves the rest alone", () => {
+    const earlier = [
+      { role: "user" as const, content: "first" },
+      { role: "assistant" as const, content: "reply" },
+    ];
+    const notes = ["[Work so far]\nDONE", "", "  [Note from Cloudless] Reply in prose.  "];
+    expect(withRequestNotes([...earlier, { role: "user", content: "second" }], notes)).toEqual([
+      ...earlier, { role: "user", content: "second\n\n[Work so far]\nDONE\n\n[Note from Cloudless] Reply in prose." },
+    ]);
+    // Pictures keep their parts; the note is one more text part.
+    const picture = { type: "image_url" as const, image_url: { url: "data:image/png;base64,AA==" } };
+    expect(withRequestNotes([{ role: "user", content: [{ type: "text", text: "what?" }, picture] }], ["NOTE"])).toEqual([
+      { role: "user", content: [{ type: "text", text: "what?" }, picture, { type: "text", text: "NOTE" }] },
+    ]);
+    // An empty request carries just the note; no notes, or no request, changes nothing.
+    expect(withRequestNotes([{ role: "user", content: "" }], ["NOTE"])).toEqual([{ role: "user", content: "NOTE" }]);
+    const unchanged = [...earlier, { role: "user" as const, content: "second" }];
+    expect(withRequestNotes(unchanged, ["", "  "])).toBe(unchanged);
+    expect(withRequestNotes(earlier.slice(1), ["NOTE"])).toEqual(earlier.slice(1));
+    // Leading spaces are the user's: indented code keeps its shape.
+    const indented = "    first_line()\n    second_line()";
+    expect(withRequestNotes([{ role: "user", content: indented }], ["NOTE"])[0]!.content).toBe(`${indented}\n\nNOTE`);
+    // The user's words read back exactly, even when they contain the notes' own headers.
+    const typed = "Here is my log:\n\n[Work so far]\nstep 1 done\n\nNever touch the database.";
+    const [sent] = withRequestNotes([{ role: "user", content: typed }], ["[Work so far]\nDONE", "[Note from Cloudless] Reply in prose."]);
+    expect(requestContent(sent!)).toBe(typed);
+    expect(requestContent(withRequestNotes([{ role: "user", content: "" }], ["NOTE"])[0]!)).toBe("");
+    const [pictured] = withRequestNotes([{ role: "user", content: [{ type: "text", text: "what?" }, picture] }], ["NOTE"]);
+    expect(requestContent(pictured!)).toEqual([{ type: "text", text: "what?" }, picture]);
+    // A message that never had a note reads as it is.
+    expect(requestContent({ role: "user", content: "[Note from Cloudless] typed by me" })).toBe("[Note from Cloudless] typed by me");
+    // A note's "do not" is not a rule the person set; the user's own rules, typed headers and all, are.
+    const facts = extractCompactionFacts([
+      ...withRequestNotes([{ role: "user", content: "Fix the login page." }], ["[Note from Cloudless] Do not use headings. Always answer in prose."]),
+      sent!,
+    ]);
+    expect(facts.constraints).toEqual(["Never touch the database."]);
+  });
+
   it("orders stable, context and volatile layers", () => {
     const prompt = buildLayeredSystemPrompt({
       capabilityGuidance: "CAPS", customInstructions: "CUSTOM", memorySnapshot: "MEMORY", workflowIndex: "WORKFLOWS",
-      workspaceContext: "WORKSPACE", routingHint: "HINT",
+      workspaceContext: "WORKSPACE",
     });
-    expect(prompt).toBe([CLOUDLESS_IDENTITY, "CAPS", "CUSTOM", "MEMORY", "WORKFLOWS", "WORKSPACE", "HINT"].join("\n\n"));
-    expect(buildLayeredSystemPrompt({ capabilityGuidance: "CAPS", memorySnapshot: "  ", routingHint: "" }))
+    expect(prompt).toBe([CLOUDLESS_IDENTITY, "CAPS", "CUSTOM", "MEMORY", "WORKFLOWS", "WORKSPACE"].join("\n\n"));
+    expect(buildLayeredSystemPrompt({ capabilityGuidance: "CAPS", memorySnapshot: "  " }))
       .toBe(`${CLOUDLESS_IDENTITY}\n\nCAPS`);
-    expect(routingHintFrom("You are Cloudless, a helper. Reply in prose.")).toBe("Reply in prose.");
+    expect(routingHintFrom("You are Cloudless, a helper. Reply in prose.")).toBe("[Note from Cloudless] Reply in prose.");
+    expect(routingHintFrom("You are Cloudless.")).toBe("");
   });
 
   it("renders plans, memory and the workflow index deterministically within caps", () => {
@@ -2906,7 +2949,7 @@ describe("untrusted-input gates", () => {
       expect(finalMsgs[0]).toEqual(h2.calls[1]!.messages[0]);
       expect(String(finalMsgs.at(-1)?.content)).toContain("Tool calls are finished for this turn");
       const userMsgs = finalMsgs.filter((m) => m.role === "user");
-      expect(userMsgs.at(-1)?.content).toBe("ORIGINAL_USER_REQUEST_SENTINEL");
+      expect(userMsgs.at(-1)?.content).toMatch(/^ORIGINAL_USER_REQUEST_SENTINEL\n\n\[Note from Cloudless\] /);
     } finally {
       await h2.close();
     }

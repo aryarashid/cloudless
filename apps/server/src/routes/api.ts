@@ -50,6 +50,8 @@ import {
   renderWorkflowIndex,
   renderWorkSoFar,
   routingHintFrom,
+  joinRequestNotes,
+  withNoteAt,
   SUMMARIZER_SYSTEM_PROMPT,
   estimateTokens,
   TRUNCATION_NOTICE,
@@ -935,6 +937,10 @@ export function createApiServer({
   const compactionThrash = new Map<string, CompactionThrashState>();
   /** The active update_plan checklist per conversation. Cleared on edit, regenerate and delete. */
   const activePlans = new Map<string, PlanStep[]>();
+  // The notes each request went out with, by user message id, so later turns send it exactly as
+  // the engine saw it and its cache still matches. Held in memory: the engine's cache does not
+  // outlive the server either. Bounded, oldest dropped first.
+  const sentRequestNotes = new Map<string, string>();
   /** Long tool output kept in memory so the model can page through it with read_output. */
   const outputStore = new OutputStore();
   // A turn still marked running was cut off when the app last quit. Its record stays, marked interrupted,
@@ -2399,7 +2405,8 @@ export function createApiServer({
       // Taken before any trimming, so a block cut later can be told from a message that quotes the tag.
       let fences = pictureFences(rawMessages);
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);
-      // Stable layer, then context, then the volatile routing hint. The summary and plan follow.
+      // The same on every turn of the chat, so the engine keeps its cache of it. Notes for this one
+      // request (the routing hint, the work so far after a pause) go on the request itself below.
       const promptParts = {
         currentDate: formatCurrentDateLine(),
         capabilityGuidance: buildCapabilityGuidance(caps, surfaceState),
@@ -2408,11 +2415,21 @@ export function createApiServer({
         workflowIndex: workflowSnapshot,
         workspaceContext,
         ...(projectBrief ? { projectBrief } : {}),
-        routingHint: routingHintFrom(routed.systemGuidance),
-        ...(workSoFar ? { workSoFar } : {}),
       };
       // Built without a workflow's card. A card goes in further down, once the room for it is known.
       const systemPrompt = buildLayeredSystemPrompt(promptParts);
+      historyMessages.forEach((message, index) => {
+        if (message.role !== "user" || index === latestUserIndex) return;
+        rawMessages = withNoteAt(rawMessages, index, sentRequestNotes.get(message.id) ?? "");
+      });
+      const requestNote = joinRequestNotes([workSoFar ?? "", routingHintFrom(routed.systemGuidance)]);
+      rawMessages = withNoteAt(rawMessages, latestUserIndex, requestNote);
+      if (latestUserIndex !== -1) {
+        const requestId = historyMessages[latestUserIndex]!.id;
+        sentRequestNotes.delete(requestId);
+        if (requestNote) sentRequestNotes.set(requestId, requestNote);
+        while (sentRequestNotes.size > 2_000) sentRequestNotes.delete(sentRequestNotes.keys().next().value!);
+      }
       rawMessages.unshift({ role: "system", content: systemPrompt });
       // Every user turn starts with an empty plan: a checklist from an earlier (stopped or finished)
       // turn never carries into a new request. Within this turn it survives tool rounds and pruning.

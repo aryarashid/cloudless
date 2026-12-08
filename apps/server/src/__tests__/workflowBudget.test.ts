@@ -4,7 +4,7 @@ import type { ChatCompletionInputMessage } from "../engineTypes.js";
 import {
   ATTACHED_WORKFLOW_FRAME_TOKENS, attachedWorkflowCardCap, attachedWorkflowCharLimit, attachedWorkflowFits, buildLayeredSystemPrompt,
   buildOrchestratorToolDefinitions, compactHistoryIfNeeded, estimateTokens, messageBudget, messageTokenCost, prefixBlockCharLimit,
-  renderAttachedWorkflow, renderMemorySnapshot, renderProjectInstructions, renderWorkflowIndex, routingHintFrom,
+  renderAttachedWorkflow, renderMemorySnapshot, renderProjectInstructions, renderWorkflowIndex, routingHintFrom, withRequestNotes,
 } from "../runtime/agentOrchestrator.js";
 import { buildCapabilityGuidance, buildToolDefinitions, type AgentCapabilities } from "../runtime/agentTools.js";
 import { SYSTEM_GUIDANCE } from "../runtime/promptRouter.js";
@@ -60,10 +60,10 @@ function turn(input: Turn) {
     memorySnapshot: renderMemorySnapshot(input.memories ?? [], contextLength),
     workflowIndex: renderWorkflowIndex(saved, contextLength),
     workspaceContext: workspaceLines.join("\n"),
-    routingHint: routingHintFrom(SYSTEM_GUIDANCE[input.folder ? "coding" : "chat"]),
   });
-  const history: ChatCompletionInputMessage[] = [...(input.earlier ?? []), NEWEST]
-    .map((content, index, all) => ({ role: (all.length - index) % 2 === 1 ? "user" : "assistant", content }) as ChatCompletionInputMessage);
+  const history = withRequestNotes([...(input.earlier ?? []), NEWEST]
+    .map((content, index, all) => ({ role: (all.length - index) % 2 === 1 ? "user" : "assistant", content }) as ChatCompletionInputMessage),
+  [routingHintFrom(SYSTEM_GUIDANCE[input.folder ? "coding" : "chat"])]);
   const summaryLine = messageBudget(contextLength, toolReserve);
   const promptTokens = messageTokenCost({ role: "system", content: prompt });
   const historyTokens = history.reduce((sum, message) => sum + messageTokenCost(message), 0);
