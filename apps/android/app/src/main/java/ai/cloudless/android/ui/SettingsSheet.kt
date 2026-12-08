@@ -1,5 +1,9 @@
 package ai.cloudless.android.ui
 
+import ai.cloudless.android.models.PictureSupport
+import ai.cloudless.android.models.PictureCatalog
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -123,6 +127,10 @@ fun SettingsSheet(
                     fontSize = 12.sp,
                     color = palette.inkMuted
                 )
+            }
+
+            SectionBlock("Pictures") {
+                PicturesBlock(state, vm)
             }
 
             // Storage
@@ -273,6 +281,57 @@ fun SettingsSheet(
             Spacer(Modifier.height(16.dp))
         }
     }
+}
+
+/** Which picture model this phone uses, or why it can't make pictures. */
+@Composable
+private fun PicturesBlock(state: CloudlessUiState, vm: CloudlessViewModel) {
+    val palette = LocalCloudlessPalette.current
+    val uriHandler = LocalUriHandler.current
+    val model = PictureCatalog.pocketStudio
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.hairline)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (val support = state.pictureSupport) {
+                is PictureSupport.Available -> {
+                    StorageLine("Picture model", model.displayName)
+                    StorageLine(
+                        "Status",
+                        if (state.pictureModelInstalled) "Downloaded, ${model.formattedSize}"
+                        else "Downloads on your first picture (${model.formattedSize})"
+                    )
+                    if (state.pictureModelInstalled) {
+                        OutlinedButton(
+                            onClick = { vm.deletePictureModel() },
+                            enabled = state.pictureWork == null,
+                            border = BorderStroke(1.dp, palette.hairline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Remove picture model", color = palette.inkPrimary, fontSize = 13.sp)
+                        }
+                    }
+                }
+                is PictureSupport.Unavailable -> {
+                    Text(support.reason, fontSize = 13.sp, lineHeight = 19.sp, color = palette.inkSecondary)
+                }
+            }
+        }
+    }
+    Text(
+        "Ask in plain words, such as \"draw a lighthouse at dusk\". Pictures are made on this phone at 512 by 512 and never leave it unless you save or share them. ${model.displayName} is SDXS-512 DreamShaper under the ${PictureCatalog.LICENSE_NAME} licence.",
+        fontSize = 12.sp,
+        color = palette.inkMuted
+    )
+    Text(
+        "Read the licence",
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        color = palette.inkPrimary,
+        modifier = Modifier.clickable(role = Role.Button) { uriHandler.openUri(PictureCatalog.LICENSE_URL) }
+    )
 }
 
 @Composable

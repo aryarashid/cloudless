@@ -283,6 +283,8 @@ public struct ChatView: View {
                             isStreaming: vm.isGenerating && msg.id == conv.messages.last?.id,
                             isSearching: vm.searchingMessageID == msg.id,
                             showsTryAgain: tryAgain && msg.id == conv.messages.last?.id,
+                            picture: msg.pictureFile == nil ? nil : vm.pictureURL(for: msg),
+                            pictureStatus: vm.pictureWork?.messageID == msg.id ? vm.pictureWork?.status : nil,
                             onRegenerate: { vm.regenerateLastReply() }
                         )
                         .id(msg.id)
@@ -298,7 +300,7 @@ public struct ChatView: View {
                     proxy.scrollTo(lastID, anchor: .bottom)
                 }
             }
-            .onChange(of: conv.messages.last?.content) { _, _ in
+            .onChange(of: "\(conv.messages.last?.content ?? "")\(conv.messages.last?.pictureFile ?? "")") { _, _ in
                 if let lastID = conv.messages.last?.id {
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo(lastID, anchor: .bottom)
@@ -485,6 +487,8 @@ private struct MessageRow: View {
     let isStreaming: Bool
     var isSearching = false
     var showsTryAgain = false
+    var picture: URL?
+    var pictureStatus: String?
     let onRegenerate: () -> Void
 
     @State private var showThinking = false
@@ -546,7 +550,22 @@ private struct MessageRow: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
-                if message.content.isEmpty && isStreaming {
+                if let picture {
+                    PictureCard(url: picture, description: message.content)
+                }
+
+                if message.content.isEmpty && isStreaming, let pictureStatus {
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.75)
+                        Text(pictureStatus)
+                            .font(.caption)
+                            .foregroundStyle(CloudlessTheme.inkSecondary)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(CloudlessTheme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                } else if message.content.isEmpty && isStreaming {
                     HStack(spacing: 8) {
                         ProgressView().scaleEffect(0.75)
                         Text(isSearching ? "Searching the web for \u{201C}\(message.webQuery ?? "")\u{201D}…" : "Generating locally…")
@@ -608,6 +627,21 @@ private struct MessageRow: View {
                             .accessibilityLabel("Copy reply")
                         }
 
+                        if let picture, !isStreaming, let image = UIImage(contentsOfFile: picture.path) {
+                            ShareLink(
+                                item: Image(uiImage: image),
+                                preview: SharePreview(message.content, image: Image(uiImage: image))
+                            ) {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.caption)
+                                    .foregroundStyle(CloudlessTheme.inkMuted)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                                    .padding(.vertical, -15)
+                            }
+                            .accessibilityLabel("Share or save picture")
+                        }
+
                         if actions.regenerate {
                             Button(action: onRegenerate) {
                                 Image(systemName: "arrow.clockwise")
@@ -659,6 +693,34 @@ private struct MessageRow: View {
 }
 
 /// The pages a reply's web search found, each one opens in the browser.
+/// A picture made on this device, at its own shape and at most the width of the reply.
+private struct PictureCard: View {
+    let url: URL
+    let description: String
+    @State private var image: UIImage?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+            } else {
+                Rectangle()
+                    .fill(CloudlessTheme.surface)
+                    .aspectRatio(1, contentMode: .fit)
+            }
+        }
+        .frame(maxWidth: 420)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityLabel(description)
+        .task(id: url) {
+            let path = url.path
+            image = await Task.detached { UIImage(contentsOfFile: path) }.value
+        }
+    }
+}
+
 private struct WebSourcesList: View {
     let sources: [WebSource]
 

@@ -14,6 +14,8 @@ public final class ChatStore {
     public let baseDirectory: URL
     public let modelsDirectory: URL
     public let cacheDirectory: URL
+    /// Pictures made on this device, one PNG per reply.
+    public let picturesDirectory: URL
     private let conversationsFile: URL
     private let settingsFile: URL
 
@@ -55,6 +57,7 @@ public final class ChatStore {
         self.baseDirectory = root
         self.modelsDirectory = root.appendingPathComponent("Models", isDirectory: true)
         self.cacheDirectory = cacheRoot
+        self.picturesDirectory = root.appendingPathComponent("Pictures", isDirectory: true)
         self.conversationsFile = root.appendingPathComponent("conversations.json")
         self.settingsFile = root.appendingPathComponent("settings.json")
         ensureDirectories()
@@ -72,6 +75,7 @@ public final class ChatStore {
         try? fm.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
         try? fm.createDirectory(at: modelsDirectory, withIntermediateDirectories: true)
         try? fm.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: picturesDirectory, withIntermediateDirectories: true)
         // Exclude local chats and multi-GB redownloadable weights from iCloud Backup
         // so everything stays strictly on this device.
         excludeFromBackup(baseDirectory)
@@ -175,7 +179,7 @@ public final class ChatStore {
     public func storageUsage(limitGB: Int?) -> StorageUsageSnapshot {
         let models = directorySize(modelsDirectory)
         let cache = directorySize(cacheDirectory)
-        let history = fileSize(conversationsFile) + fileSize(settingsFile)
+        let history = fileSize(conversationsFile) + fileSize(settingsFile) + directorySize(picturesDirectory)
         let free = DeviceHardwareInfo.current().freeDiskBytes
         let limit = limitGB.map { Int64($0) * 1_073_741_824 }
         return StorageUsageSnapshot(
@@ -204,6 +208,27 @@ public final class ChatStore {
             }
         }
         return total
+    }
+
+    /// The file behind a reply's picture. Only a plain file name inside the Pictures folder is accepted.
+    public func pictureURL(named name: String) -> URL? {
+        guard !name.isEmpty, !name.hasPrefix("."), !name.contains("/"), !name.contains("\\") else { return nil }
+        return picturesDirectory.appendingPathComponent(name)
+    }
+
+    /// Saves a picture for a reply and returns its file name.
+    public func savePicture(_ data: Data, for messageID: UUID) throws -> String {
+        ensureDirectories()
+        let name = "\(messageID.uuidString).png"
+        try data.write(to: picturesDirectory.appendingPathComponent(name), options: .atomic)
+        return name
+    }
+
+    /// Removes the pictures these messages made.
+    public func deletePictures(of messages: [ChatMessage]) {
+        for name in messages.compactMap(\.pictureFile) {
+            if let url = pictureURL(named: name) { try? FileManager.default.removeItem(at: url) }
+        }
     }
 
     public static func makeTitle(from firstPrompt: String) -> String {

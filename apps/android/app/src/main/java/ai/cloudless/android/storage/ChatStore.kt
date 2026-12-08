@@ -30,6 +30,7 @@ data class StorageUsageSnapshot(
 class ChatStore(private val baseDir: File) {
     val modelsDir: File = File(baseDir, "models")
     val cacheDir: File = File(baseDir, "cache")
+    val picturesDir: File = File(baseDir, "pictures")
     private val conversationsFile: File = File(baseDir, "conversations.json")
     private val settingsFile: File = File(baseDir, "settings.json")
 
@@ -43,6 +44,7 @@ class ChatStore(private val baseDir: File) {
         baseDir.mkdirs()
         modelsDir.mkdirs()
         cacheDir.mkdirs()
+        picturesDir.mkdirs()
     }
 
     fun loadConversations(): List<Conversation> {
@@ -68,6 +70,7 @@ class ChatStore(private val baseDir: File) {
                                     modelLabel = m.optString("modelLabel", "").ifBlank { null },
                                     tokensPerSecond = if (m.has("tokensPerSecond") && !m.isNull("tokensPerSecond")) m.optDouble("tokensPerSecond") else null,
                                     createdAtMs = m.optLong("createdAtMs", System.currentTimeMillis()),
+                                    pictureFile = if (m.isNull("pictureFile")) null else m.optString("pictureFile").ifBlank { null },
                                     webQuery = if (m.isNull("webQuery")) null else m.optString("webQuery").ifBlank { null },
                                     sources = m.optJSONArray("sources")?.let { sources ->
                                         (0 until sources.length()).mapNotNull { index ->
@@ -119,6 +122,7 @@ class ChatStore(private val baseDir: File) {
                 if (m.modelLabel != null) mObj.put("modelLabel", m.modelLabel)
                 if (m.tokensPerSecond != null) mObj.put("tokensPerSecond", m.tokensPerSecond)
                 if (m.webQuery != null) mObj.put("webQuery", m.webQuery)
+                if (m.pictureFile != null) mObj.put("pictureFile", m.pictureFile)
                 if (m.sources != null) mObj.put("sources", JSONArray().apply {
                     m.sources.forEach { source ->
                         put(JSONObject().put("title", source.title).put("url", source.url).put("snippet", source.snippet))
@@ -170,6 +174,17 @@ class ChatStore(private val baseDir: File) {
 
     fun modelFile(model: MobileModelDefinition): File = File(modelsDir, model.hfFile)
 
+    /** The file for a picture a reply names. Only a plain name inside the pictures folder counts. */
+    fun pictureFile(name: String): File? {
+        if (name.isEmpty() || name.contains('/') || name.contains('\\') || name.startsWith(".")) return null
+        return File(picturesDir, name)
+    }
+
+    /** Removes the pictures these messages made, as when their chat is deleted. */
+    fun deletePictures(messages: List<ChatMessage>) {
+        messages.mapNotNull { it.pictureFile }.forEach { name -> pictureFile(name)?.delete() }
+    }
+
     fun isModelInstalled(model: MobileModelDefinition): Boolean {
         val f = modelFile(model)
         return f.isFile && f.length() > 0L
@@ -201,7 +216,8 @@ class ChatStore(private val baseDir: File) {
         val stagingBytes = modelFiles.filter { it.name.endsWith(".part") }.sumOf { it.length() }
         val cacheBytes = dirSize(cacheDir) + stagingBytes
         val historyBytes = (if (conversationsFile.isFile) conversationsFile.length() else 0L) +
-            (if (settingsFile.isFile) settingsFile.length() else 0L)
+            (if (settingsFile.isFile) settingsFile.length() else 0L) +
+            dirSize(picturesDir)
         val freeBytes = runCatching { baseDir.usableSpace }.getOrDefault(0L)
         val limitBytes = limitGB?.let { it.toLong() * 1_073_741_824L }
         return StorageUsageSnapshot(modelsBytes, historyBytes, cacheBytes, limitBytes, freeBytes)

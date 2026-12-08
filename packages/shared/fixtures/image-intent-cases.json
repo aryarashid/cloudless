@@ -1,0 +1,602 @@
+[
+  {
+    "text": "draw a sunlit coastal lighthouse",
+    "isImageRequest": true,
+    "imagePrompt": "drawing of a sunlit coastal lighthouse"
+  },
+  {
+    "text": "Generate an image of a red fox in the snow",
+    "isImageRequest": true,
+    "imagePrompt": "a red fox in the snow"
+  },
+  {
+    "text": "create a picture of a cozy cabin at night",
+    "isImageRequest": true,
+    "imagePrompt": "a cozy cabin at night"
+  },
+  {
+    "text": "make me an illustration of a dragon reading",
+    "isImageRequest": true,
+    "imagePrompt": "an illustration of a dragon reading"
+  },
+  {
+    "text": "paint a watercolor cat",
+    "isImageRequest": true,
+    "imagePrompt": "a watercolor cat"
+  },
+  {
+    "text": "Can you draw me a robot gardener?",
+    "isImageRequest": true,
+    "imagePrompt": "drawing of a robot gardener"
+  },
+  {
+    "text": "please generate a logo for my coffee shop called Ember",
+    "isImageRequest": true,
+    "imagePrompt": "a logo for my coffee shop called Ember"
+  },
+  {
+    "text": "make a wallpaper of a neon city skyline",
+    "isImageRequest": true,
+    "imagePrompt": "a wallpaper of a neon city skyline"
+  },
+  {
+    "text": "create a portrait of an old sailor, oil painting style",
+    "isImageRequest": true,
+    "imagePrompt": "a portrait of an old sailor, oil painting style"
+  },
+  {
+    "text": "Render a photorealistic scene of a mountain lake at dawn",
+    "isImageRequest": true,
+    "imagePrompt": "a photorealistic scene of a mountain lake at dawn"
+  },
+  {
+    "text": "I'm bored. Sketch a fox wearing a scarf.",
+    "isImageRequest": true,
+    "imagePrompt": "sketch of a fox wearing a scarf"
+  },
+  {
+    "text": "an image of a tiny house on a cliff please",
+    "isImageRequest": true,
+    "imagePrompt": "a tiny house on a cliff"
+  },
+  {
+    "text": "generate an app icon of a paper plane",
+    "isImageRequest": true,
+    "imagePrompt": "an app icon of a paper plane"
+  },
+  {
+    "text": "show me a picture of a golden retriever puppy",
+    "isImageRequest": true,
+    "imagePrompt": "a golden retriever puppy"
+  },
+  {
+    "text": "could you illustrate a cat astronaut floating in space",
+    "isImageRequest": true,
+    "imagePrompt": "illustration of a cat astronaut floating in space"
+  },
+  {
+    "text": "create a scene of a medieval market at dusk",
+    "isImageRequest": true,
+    "imagePrompt": "a scene of a medieval market at dusk"
+  },
+  {
+    "text": "draw a cat sitting on a table",
+    "isImageRequest": true,
+    "imagePrompt": "drawing of a cat sitting on a table"
+  },
+  {
+    "text": "paint a sunset on canvas",
+    "isImageRequest": true,
+    "imagePrompt": "painting of a sunset on canvas"
+  },
+  {
+    "text": "generate an image of a programmer writing code at night",
+    "isImageRequest": true,
+    "imagePrompt": "a programmer writing code at night"
+  },
+  {
+    "text": "make a desktop background of misty pine forests",
+    "isImageRequest": true,
+    "imagePrompt": "a desktop background of misty pine forests"
+  },
+  {
+    "text": "create a logo.",
+    "isImageRequest": true,
+    "imagePrompt": "a logo"
+  },
+  {
+    "text": "draw a bar chart of monthly sales",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "write python code to generate an image",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "draw a flowchart for the checkout process",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "create an HTML page with a picture gallery",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "draw a conclusion from these results",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "don't make a scene",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "how do I draw a cat?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "generate a caption for this image",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "create a plot of sin(x)",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "illustrate how TCP handshakes work",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "create a new project",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "what is the best picture editing app?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "make a pie chart of my expenses",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "create a background job that syncs users",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "create an icon button",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "give me the big picture",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "create a logo component",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "cudart-sd-bin-win-cu12-x64.zip",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "sd-master-b3319c0-bin-Linux-Ubuntu-24.04-x86_64-rocm-10.1.0.zip",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "sd-master-b3319c0-bin-Linux-Ubuntu-26.04-x86_64.zip",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "sd-master-b3319c0-bin-win-cuda12-x64.zip",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "sd-master-b3319c0-bin-win-vulkan-x64.zip",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "hi there!",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "What's the capital of France?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Explain the plot of Inception",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "What is a pie chart?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Explain how a scatter plot works",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Write a thank-you note to my neighbor for watering my plants.",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Write a thank-you note to Alex for making the chart.",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Write a thank-you note to my team for the app launch",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Draft an email to my landlord about the broken heater",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Make this sound more professional: hey can u send the file",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Write a blog post about React hooks",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Make a bar chart of US solar capacity from 2010 to 2024",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Show me a pie chart of my monthly budget: rent 1500, food 600, fun 300",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Compare EV sales across countries over the years",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Plot revenue by quarter for 2023",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Write matplotlib code to plot sales by month",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Write a Python script that emails me every morning",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Build a landing page for my bakery",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Fix this bug: TypeError: cannot read properties of undefined",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Generate an image of a cat in a spacesuit",
+    "isImageRequest": true,
+    "imagePrompt": "a cat in a spacesuit"
+  },
+  {
+    "text": "Draw a picture of a pie on a windowsill",
+    "isImageRequest": true,
+    "imagePrompt": "drawing of a pie on a windowsill"
+  },
+  {
+    "text": "What is 17*23?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Prove that the square root of 2 is irrational",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "What are the tradeoffs between Postgres and MongoDB for a chat app?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "What does this do? I am new to the project.",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "gemma4-e4b",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "devstral-small-2507",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "deepseek-r1-8b",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "gemma4-26b-a4b",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Is a photo of my passport enough for the visa?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Why is the picture of the black hole orange?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Explain the art of negotiation",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "What does the portrait of Dorian Gray symbolize?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Do photos of receipts count as proof of purchase?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "I have a photo of my grandmother. What year do you think it is from?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Can I get a picture of a cat?",
+    "isImageRequest": true,
+    "imagePrompt": "a cat"
+  },
+  {
+    "text": "i want a wallpaper of mountains",
+    "isImageRequest": true,
+    "imagePrompt": "a wallpaper of mountains"
+  },
+  {
+    "text": "a cute cartoon picture of a dog",
+    "isImageRequest": true,
+    "imagePrompt": "a cute cartoon picture of a dog"
+  },
+  {
+    "text": "the best possible photo of a mountain at dawn",
+    "isImageRequest": true,
+    "imagePrompt": "the best possible photo of a mountain at dawn"
+  },
+  {
+    "text": "Do a sketch of my dog",
+    "isImageRequest": true,
+    "imagePrompt": "Do a sketch of my dog"
+  },
+  {
+    "text": "do me a picture of a cat",
+    "isImageRequest": true,
+    "imagePrompt": "do me a picture of a cat"
+  },
+  {
+    "text": "do two sketches of a dog",
+    "isImageRequest": true,
+    "imagePrompt": "do two sketches of a dog"
+  },
+  {
+    "text": "do me 3 pictures of cats",
+    "isImageRequest": true,
+    "imagePrompt": "do me 3 pictures of cats"
+  },
+  {
+    "text": "do pixel art of a dragon",
+    "isImageRequest": true,
+    "imagePrompt": "do pixel art of a dragon"
+  },
+  {
+    "text": "Would you do pixel art of a dragon?",
+    "isImageRequest": true,
+    "imagePrompt": "do pixel art of a dragon"
+  },
+  {
+    "text": "do fan art of Pikachu",
+    "isImageRequest": true,
+    "imagePrompt": "do fan art of Pikachu"
+  },
+  {
+    "text": "do five sketches of a dog",
+    "isImageRequest": true,
+    "imagePrompt": "do five sketches of a dog"
+  },
+  {
+    "text": "do more pictures of the fox",
+    "isImageRequest": true,
+    "imagePrompt": "do more pictures of the fox"
+  },
+  {
+    "text": "do portraits of my three cats",
+    "isImageRequest": true,
+    "imagePrompt": "do portraits of my three cats"
+  },
+  {
+    "text": "Why not a picture of a fox?",
+    "isImageRequest": true,
+    "imagePrompt": "Why not a picture of a fox"
+  },
+  {
+    "text": "Wouldn't hate a logo of a fox",
+    "isImageRequest": true,
+    "imagePrompt": "Wouldn't hate a logo of a fox"
+  },
+  {
+    "text": "a how-to poster showing knots",
+    "isImageRequest": true,
+    "imagePrompt": "a how-to poster showing knots"
+  },
+  {
+    "text": "a tell-tale heart illustration of Poe",
+    "isImageRequest": true,
+    "imagePrompt": "a tell-tale heart illustration of Poe"
+  },
+  {
+    "text": "a had-to-be-there photo of a party",
+    "isImageRequest": true,
+    "imagePrompt": "a had-to-be-there photo of a party"
+  },
+  {
+    "text": "Isn't a photo of my passport enough?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Doesn't a picture of an ID count as valid ID?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Don't photos of receipts count as proof?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Won't a picture of the damage be enough for the claim?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "isnt a photo of my passport enough?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "dont photos of receipts count as proof?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "wont a picture of the form do?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "arent photos of documents accepted?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "do I need photos of my receipts",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "do they accept photos of documents",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Do we need pictures of the damage",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Do photos of receipts count?)",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Do photos of receipts count as proof of purchase? 🤔",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "make the scene in 3d in 3js",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "build a 3D scene with interactive camera orbit",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Can you make an image of a beach",
+    "isImageRequest": true,
+    "imagePrompt": "a beach"
+  },
+  {
+    "text": "can you make an image of a beach?",
+    "isImageRequest": true,
+    "imagePrompt": "a beach"
+  },
+  {
+    "text": "make me a picture of a beach at sunset",
+    "isImageRequest": true,
+    "imagePrompt": "a beach at sunset"
+  },
+  {
+    "text": "What can we make?",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "Draw me a cat",
+    "isImageRequest": true,
+    "imagePrompt": "drawing of a cat"
+  },
+  {
+    "text": "write a poem about the beach",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "create a cyberpunk city scene in threejs",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  },
+  {
+    "text": "render this in webgl canvas",
+    "isImageRequest": false,
+    "imagePrompt": ""
+  }
+]

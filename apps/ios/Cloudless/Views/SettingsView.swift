@@ -20,6 +20,7 @@ public struct SettingsView: View {
         NavigationStack {
             List {
                 modelsSection
+                picturesSection
                 storageSection
                 webSection
                 appearanceSection
@@ -284,6 +285,29 @@ public struct SettingsView: View {
             }
         }
         .textCase(nil)
+    }
+
+    private var picturesSection: some View {
+        Section {
+            switch vm.pictureSupport {
+            case .none:
+                HStack(spacing: 8) {
+                    ProgressView().scaleEffect(0.75)
+                    Text("Checking this device…").foregroundStyle(CloudlessTheme.inkSecondary)
+                }
+            case .some(.available):
+                LabeledContent("Picture engine", value: PictureMaker.engineName)
+                LabeledContent("Status", value: "Ready, nothing to download")
+            case .some(.unavailable(let reason)):
+                Text(reason)
+                    .font(.callout)
+                    .foregroundStyle(CloudlessTheme.inkSecondary)
+            }
+        } header: {
+            Text("Pictures").textCase(nil)
+        } footer: {
+            Text("Ask in plain words, such as \u{201C}draw a lighthouse at dusk\u{201D}. Pictures are made on this device and stay in the chat unless you share or save them.")
+        }
     }
 
     private var webSection: some View {

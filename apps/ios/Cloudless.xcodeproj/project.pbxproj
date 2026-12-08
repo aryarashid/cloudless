@@ -7,12 +7,14 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		142846F9D3C6603F0B489766 /* PictureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F7F3DB1B20995DF5E5CDC29E /* PictureTests.swift */; };
 		3119D7A45BA0FC808F54ACDE /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A6FD5419BAFB9C3F4D32234 /* SettingsView.swift */; };
 		426723E1EBCC56F7B4155683 /* ModelDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E602655A72208A0B972E9F6 /* ModelDownloader.swift */; };
 		4E790129854BAE222894950E /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0823344DBC7B47093DD27B20 /* Theme.swift */; };
 		4F749EBC477DB1F6A0FD643A /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 462D4056CF84C59F74DEA101 /* Assets.xcassets */; };
 		53798B90C5ECC37D7C4D457D /* MobileCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D14DDD98F6ADA14EFEC101AD /* MobileCatalog.swift */; };
 		74E47B4FB2889FF899692E9E /* CloudlessApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9114C381E5EC610A49D522A4 /* CloudlessApp.swift */; };
+		78AAF860C635613749A3853E /* PictureMaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31D6A96CF604D37AA4165587 /* PictureMaker.swift */; };
 		8C7572753098D5FD0B3B50A0 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 6F1BB402995AB79839CEDEAB /* PrivacyInfo.xcprivacy */; };
 		8F807169189879B94B5DF81B /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 758057F6993D20F6BA36AA8D /* ChatStore.swift */; };
 		A0EA33DF46A1598DE6311A91 /* WebSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A86659F8A9267B3E5F12943B /* WebSearch.swift */; };
@@ -23,6 +25,7 @@
 		E6DE898DF9326ECA6D20898E /* CloudlessViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BAEBC43CCE0E08F18E7B9FC /* CloudlessViewModel.swift */; };
 		E827C9A4EB8C71B86408A7EA /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E9FDCD635ED27035D3F99F /* ChatModels.swift */; };
 		F266E15036B4E2F089146C12 /* CloudlessChartView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B1385F17EC40D404EB43F8 /* CloudlessChartView.swift */; };
+		F661F00916CB5B635B2F6587 /* ImageIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56AE81D8E0E21894902A0C94 /* ImageIntent.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -39,9 +42,11 @@
 		0823344DBC7B47093DD27B20 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		0F5834DC7F3FAA43DC024CA7 /* ChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatView.swift; sourceTree = "<group>"; };
 		1A314A52FAD576EE6D98BC1E /* WebSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSearchTests.swift; sourceTree = "<group>"; };
+		31D6A96CF604D37AA4165587 /* PictureMaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureMaker.swift; sourceTree = "<group>"; };
 		3A6FD5419BAFB9C3F4D32234 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		3DE17E7618CCAA8AD6AE35BD /* CloudlessTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CloudlessTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		462D4056CF84C59F74DEA101 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		56AE81D8E0E21894902A0C94 /* ImageIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageIntent.swift; sourceTree = "<group>"; };
 		6BAEBC43CCE0E08F18E7B9FC /* CloudlessViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessViewModel.swift; sourceTree = "<group>"; };
 		6F1BB402995AB79839CEDEAB /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		758057F6993D20F6BA36AA8D /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
@@ -54,6 +59,7 @@
 		D14DDD98F6ADA14EFEC101AD /* MobileCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCatalog.swift; sourceTree = "<group>"; };
 		F0CAA2D446D9145DB544891D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		F31306376BD9F319FEFDCE6C /* LlamaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaEngine.swift; sourceTree = "<group>"; };
+		F7F3DB1B20995DF5E5CDC29E /* PictureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureTests.swift; sourceTree = "<group>"; };
 		FA611F3039895DAA91253BF9 /* CloudlessTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -95,6 +101,7 @@
 			children = (
 				F31306376BD9F319FEFDCE6C /* LlamaEngine.swift */,
 				7E602655A72208A0B972E9F6 /* ModelDownloader.swift */,
+				31D6A96CF604D37AA4165587 /* PictureMaker.swift */,
 				A86659F8A9267B3E5F12943B /* WebSearch.swift */,
 			);
 			path = Engine;
@@ -121,6 +128,7 @@
 			isa = PBXGroup;
 			children = (
 				78E9FDCD635ED27035D3F99F /* ChatModels.swift */,
+				56AE81D8E0E21894902A0C94 /* ImageIntent.swift */,
 				D14DDD98F6ADA14EFEC101AD /* MobileCatalog.swift */,
 			);
 			path = Models;
@@ -141,6 +149,7 @@
 			isa = PBXGroup;
 			children = (
 				FA611F3039895DAA91253BF9 /* CloudlessTests.swift */,
+				F7F3DB1B20995DF5E5CDC29E /* PictureTests.swift */,
 				1A314A52FAD576EE6D98BC1E /* WebSearchTests.swift */,
 			);
 			path = CloudlessTests;
@@ -279,9 +288,11 @@
 				74E47B4FB2889FF899692E9E /* CloudlessApp.swift in Sources */,
 				F266E15036B4E2F089146C12 /* CloudlessChartView.swift in Sources */,
 				E6DE898DF9326ECA6D20898E /* CloudlessViewModel.swift in Sources */,
+				F661F00916CB5B635B2F6587 /* ImageIntent.swift in Sources */,
 				A27A3F2522E931DBED028821 /* LlamaEngine.swift in Sources */,
 				53798B90C5ECC37D7C4D457D /* MobileCatalog.swift in Sources */,
 				426723E1EBCC56F7B4155683 /* ModelDownloader.swift in Sources */,
+				78AAF860C635613749A3853E /* PictureMaker.swift in Sources */,
 				3119D7A45BA0FC808F54ACDE /* SettingsView.swift in Sources */,
 				4E790129854BAE222894950E /* Theme.swift in Sources */,
 				A0EA33DF46A1598DE6311A91 /* WebSearch.swift in Sources */,
@@ -293,6 +304,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				CB0DAAC5B93F7E0225A2304E /* CloudlessTests.swift in Sources */,
+				142846F9D3C6603F0B489766 /* PictureTests.swift in Sources */,
 				BC111381130A7DC1605969FD /* WebSearchTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -383,7 +395,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.2;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -530,7 +542,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 1.0.1;
+				MARKETING_VERSION = 1.0.2;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

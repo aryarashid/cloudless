@@ -23,6 +23,10 @@ public final class CloudlessViewModel {
     /// The reply waiting on a web search, while the search runs.
     public var searchingMessageID: UUID?
     public var activeGenerationError: String?
+    /// Whether this device can make pictures. Nil until the first check finishes.
+    public var pictureSupport: PhonePictureSupport?
+    /// The reply a picture is being made for, and what is happening.
+    public var pictureWork: PictureWork?
     public var settings: ChatStore.PersistedSettings
     public var hardware: DeviceHardwareInfo
     public var storageUsage: StorageUsageSnapshot
@@ -68,6 +72,10 @@ public final class CloudlessViewModel {
             .sorted { $0.updatedAt > $1.updatedAt }
         self.activeConversationID = conversations.first?.id
         refreshInstalledModels()
+        Task { [weak self] in
+            let support = await PictureMaker.support()
+            self?.pictureSupport = support
+        }
     }
 
     public var activeConversation: Conversation? {
@@ -124,6 +132,9 @@ public final class CloudlessViewModel {
             stopGeneration()
             activeConversationID = nil
             composerText = drafts[draftKey(for: nil)] ?? ""
+        }
+        if let removed = conversations.first(where: { $0.id == id }) {
+            store.deletePictures(of: removed.messages)
         }
         conversations.removeAll { $0.id == id }
         store.saveConversations(conversations)
@@ -212,6 +223,13 @@ public final class CloudlessViewModel {
         let text = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isGenerating else { return }
 
+        // A picture request is answered with a picture, or with why this device can't make one.
+        let picture = ImageIntentDetector.detect(text)
+        if picture.isImageRequest {
+            sendPictureRequest(text: text, prompt: picture.imagePrompt, overrideText: overrideText)
+            return
+        }
+
         if !isReadyToChat {
             showSettings = true
             return
@@ -299,7 +317,12 @@ public final class CloudlessViewModel {
                 }
             }
 
-            let systemPrompt = buildPhoneSystemPrompt(decision: decision, web: web, contextTokens: contextTokens)
+            let systemPrompt = buildPhoneSystemPrompt(
+                decision: decision,
+                web: web,
+                contextTokens: contextTokens,
+                picturesAvailable: pictureSupport?.isAvailable
+            )
             let started = Date()
             var rawBuffer = ""
             var separateReasoning = ""
@@ -366,17 +389,19 @@ public final class CloudlessViewModel {
 
     public func regenerateLastReply() {
         guard !isGenerating else { return }
-        // Guard before modifying or persisting history so removing the last model never erases a turn.
-        guard isReadyToChat else {
-            showSettings = true
-            return
-        }
         guard let convID = activeConversationID,
               let idx = conversations.firstIndex(where: { $0.id == convID }),
               let lastUser = conversations[idx].messages.last(where: { $0.role == .user }) else { return }
+        // Guard before modifying or persisting history so removing the last model never erases a turn.
+        // Pictures don't use the chat models, so a picture request can be asked again without one.
+        guard isReadyToChat || ImageIntentDetector.detect(lastUser.content).isImageRequest else {
+            showSettings = true
+            return
+        }
 
         if conversations[idx].messages.last?.role == .assistant {
-            conversations[idx].messages.removeLast()
+            let removed = conversations[idx].messages.removeLast()
+            store.deletePictures(of: [removed])
         }
         if conversations[idx].messages.last?.id == lastUser.id {
             conversations[idx].messages.removeLast()
@@ -391,6 +416,100 @@ public final class CloudlessViewModel {
         generationTask?.cancel()
         generationTask = nil
         isGenerating = false
+        pictureWork = nil
+    }
+
+    /// Answers a picture request with a picture made on this device, or says why it can't.
+    private func sendPictureRequest(text: String, prompt: String, overrideText: String?) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        drafts.removeValue(forKey: draftKey(for: activeConversationID))
+        if overrideText == nil {
+            composerText = ""
+        }
+        activeGenerationError = nil
+
+        let convID: UUID
+        if let existingID = activeConversationID, conversations.contains(where: { $0.id == existingID }) {
+            convID = existingID
+        } else {
+            let created = Conversation(title: ChatStore.makeTitle(from: text))
+            conversations.insert(created, at: 0)
+            activeConversationID = created.id
+            convID = created.id
+        }
+        guard let convIndex = conversations.firstIndex(where: { $0.id == convID }) else { return }
+        conversations[convIndex].messages.append(ChatMessage(role: .user, content: text))
+        if conversations[convIndex].messages.count == 1 {
+            conversations[convIndex].title = ChatStore.makeTitle(from: text)
+        }
+        let assistantID = UUID()
+        conversations[convIndex].messages.append(ChatMessage(id: assistantID, role: .assistant, content: "", modelLabel: "Image Playground"))
+        conversations[convIndex].updatedAt = Date()
+        store.saveConversations(conversations)
+
+        let generationID = UUID()
+        activeGenerationID = generationID
+        isGenerating = true
+        pictureWork = PictureWork(messageID: assistantID, status: "Getting ready to draw…")
+
+        generationTask = Task { [weak self] in
+            guard let self else { return }
+            let support: PhonePictureSupport
+            if let known = pictureSupport {
+                support = known
+            } else {
+                support = await PictureMaker.support()
+                pictureSupport = support
+            }
+            switch support {
+            case .unavailable(let reason):
+                setAssistantPicture(conversationID: convID, messageID: assistantID, content: reason, pictureFile: nil)
+            case .available:
+                // The chat model makes room, so the two never compete for memory.
+                await llamaEngine.unload()
+                if activeGenerationID == generationID {
+                    pictureWork = PictureWork(messageID: assistantID, status: "Drawing \u{201C}\(prompt)\u{201D}…")
+                }
+                do {
+                    let data = try await PictureMaker.makePicture(prompt: prompt)
+                    if activeGenerationID == generationID, !Task.isCancelled {
+                        let name = try store.savePicture(data, for: assistantID)
+                        setAssistantPicture(conversationID: convID, messageID: assistantID, content: PictureMaker.caption(for: prompt), pictureFile: name)
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    }
+                } catch {
+                    if !Task.isCancelled && activeGenerationID == generationID {
+                        setAssistantPicture(conversationID: convID, messageID: assistantID, content: error.localizedDescription, pictureFile: nil)
+                    }
+                }
+            }
+
+            removeEmptyAssistantMessage(conversationID: convID, messageID: assistantID)
+            if pictureWork?.messageID == assistantID { pictureWork = nil }
+            if activeGenerationID == generationID {
+                isGenerating = false
+                generationTask = nil
+                activeGenerationID = nil
+            }
+            store.saveConversations(conversations)
+            storageUsage = store.storageUsage(limitGB: settings.storageLimitGB)
+        }
+    }
+
+    private func setAssistantPicture(conversationID: UUID, messageID: UUID, content: String, pictureFile: String?) {
+        guard let cIdx = conversations.firstIndex(where: { $0.id == conversationID }),
+              let mIdx = conversations[cIdx].messages.firstIndex(where: { $0.id == messageID }) else { return }
+        conversations[cIdx].messages[mIdx].content = content
+        conversations[cIdx].messages[mIdx].pictureFile = pictureFile
+        if pictureFile == nil { conversations[cIdx].messages[mIdx].modelLabel = nil }
+        conversations[cIdx].updatedAt = Date()
+    }
+
+    /// The file behind a reply's picture, when it is still on the device.
+    public func pictureURL(for message: ChatMessage) -> URL? {
+        guard let name = message.pictureFile, let url = store.pictureURL(named: name),
+              FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return url
     }
 
     private func resolveModel(for decision: PromptRouteDecision) -> MobileModelDefinition? {
@@ -434,6 +553,12 @@ public final class CloudlessViewModel {
     }
 }
 
+/// A picture on its way: which reply it is for and what is happening.
+public struct PictureWork: Equatable, Sendable {
+    public let messageID: UUID
+    public let status: String
+}
+
 func dropEmptyAssistantMessage(_ messages: [ChatMessage], messageID: UUID) -> [ChatMessage] {
     messages.filter { !($0.id == messageID && $0.role == .assistant && $0.content.isEmpty && $0.reasoning.isEmpty) }
 }
@@ -452,9 +577,11 @@ func buildPhoneSystemPrompt(
     decision: PromptRouteDecision,
     web: PhoneWebContext,
     contextTokens: Int,
-    now: Date = Date()
+    now: Date = Date(),
+    picturesAvailable: Bool? = nil
 ) -> String {
     var base = "You are Cloudless, a helpful, concise AI assistant running locally on the user's device. Answer directly in clear prose without filler. \(WebSearchPrompt.todayLine(now))"
+    base += picturePromptLine(picturesAvailable)
     if decision.wantsChart {
         base += """
 
@@ -479,4 +606,16 @@ You searched the web for this question just now. Answer from the search results 
         base += "\n\nA web search for this question failed just now, perhaps because the device is offline. Say in one sentence that you could not search the web, then answer from what you know and note that it may be out of date."
     }
     return base
+}
+
+/// What the chat model is told about pictures, so it neither offers code instead nor promises one it can't make.
+func picturePromptLine(_ picturesAvailable: Bool?) -> String {
+    switch picturesAvailable {
+    case .some(true):
+        return " Cloudless also makes pictures on this device: when someone asks for one in words such as \"draw a cat\" or \"make an image of a beach\", the app draws it. Never offer code, ASCII art or a written description in place of a picture."
+    case .some(false):
+        return " This device can't make pictures. If asked for one, say so in one sentence and mention that Cloudless on a Mac or PC can make them."
+    case .none:
+        return ""
+    }
 }

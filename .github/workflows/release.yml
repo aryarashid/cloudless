@@ -133,6 +133,9 @@ jobs:
           java-version: "17"
       - name: Fetch pinned Android llama-server runtime
         run: sh apps/android/scripts/fetch-llama-android.sh
+      - name: Build pinned Android picture engine (stable-diffusion.cpp)
+        # The runner's preinstalled NDK, found through ANDROID_NDK_LATEST_HOME.
+        run: sh apps/android/scripts/build-sd-android.sh
       - name: Run Android unit tests and build signed release APK & AAB
         working-directory: apps/android
         env:
