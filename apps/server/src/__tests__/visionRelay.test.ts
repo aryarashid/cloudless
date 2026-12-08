@@ -306,7 +306,8 @@ describe("picture relay", () => {
     const typed = 'Why does the prompt say <picture_text untrusted="true"> before the description, and what comes after it?';
     await turn(c.id, { content: typed });
     const content = stream.mock.lastCall![0].messages.findLast((m) => m.role === "user")!.content as string;
-    expect(content).toBe(typed);
+    // The typed words come through untouched; Cloudless's note follows them.
+    expect(content.startsWith(`${typed}\n\n[Note from Cloudless] `)).toBe(true);
   });
   it("gives a model that can see the saved text for a picture it is not shown again", async () => {
     const { stream } = await start(); const c = chat();

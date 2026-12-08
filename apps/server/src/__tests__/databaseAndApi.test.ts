@@ -360,7 +360,7 @@ describe("local HTTP API", () => {
         { type: "done", message: { role: "assistant", ...completion, modelId } },
       ]);
     expect(stream).toHaveBeenCalledOnce();
-    expect(stream.mock.calls[0]?.[0].messages).toContainEqual({ role: "user", content: text.prompt });
+    expect(stream.mock.calls[0]?.[0].messages.at(-1)?.content).toMatch(/^What is two plus two\?\n\n\[Note from Cloudless\] /);
     const messages = events.flatMap(e => e.type === "user_message" || e.type === "done" ? [e.message] : []);
     expect(db.listMessages(conversation.id)).toEqual(messages);
   });
@@ -451,10 +451,14 @@ const systemPromptFor = (intent: keyof typeof SYSTEM_GUIDANCE, customInstruction
   content: buildLayeredSystemPrompt({
     currentDate: formatCurrentDateLine(),
     capabilityGuidance: guidanceFor(intent === "coding" ? "make" : "chat"), customInstructions,
-    routingHint: routingHintFrom(SYSTEM_GUIDANCE[intent]),
   }),
 });
 const guidance = systemPromptFor("chat");
+/** The request as the engine gets it: the user's words, then the note on how to answer this kind of request. */
+const asked = (content: string, intent: keyof typeof SYSTEM_GUIDANCE = "chat") => ({
+  role: "user",
+  content: [content, routingHintFrom(SYSTEM_GUIDANCE[intent])].filter(Boolean).join("\n\n"),
+});
 
 describe("chat contracts", () => {
   it.each(["", "Read this"])("persists attachments and sends escaped file contents with prompt %j", async (content) => {
@@ -464,10 +468,10 @@ describe("chat contracts", () => {
     const events = await readChat(await request(route + "/messages", "POST", { content, attachments: [attachment] }));
     expect(events[0]).toMatchObject({ type: "user_message", message: { content, attachments: [attachment] } });
     const prompt = [content, wrapped].filter(Boolean).join("\n\n");
-    expect(stream.mock.calls[0]?.[0].messages).toEqual([guidance, { role: "user", content: prompt }]);
+    expect(stream.mock.calls[0]?.[0].messages).toEqual([guidance, asked(prompt)]);
     if (!content) expect(db.getConversation(chat.id)?.title).toBe(attachment.name);
     await readChat(await request(route + "/messages", "POST", { regenerate: true }));
-    expect(stream.mock.calls[1]?.[0].messages).toEqual([guidance, { role: "user", content: prompt }]);
+    expect(stream.mock.calls[1]?.[0].messages).toEqual([guidance, asked(prompt)]);
     db.close();
     db = new CloudlessDatabase(paths.dbPath);
     expect(db.listMessages(chat.id)).toMatchObject([{ content, attachments: [attachment] }, { role: "assistant" }]);
@@ -530,7 +534,7 @@ describe("chat contracts", () => {
     const edited = { ...anchor, content: "", attachments: [attachment] };
     expect(events[0]).toEqual({ type: "user_message", message: edited });
     expect(stream.mock.calls[0]?.[0].messages).toEqual([
-      guidance, { role: "user", content: "Keep" }, { role: "user", content: wrapped },
+      guidance, { role: "user", content: "Keep" }, asked(wrapped),
     ]);
     db.close();
     db = new CloudlessDatabase(paths.dbPath);
@@ -584,12 +588,23 @@ describe("chat contracts", () => {
     const engine = fakeEngine(dataDir);
     await startApi(engine);
     const chat = db.createConversation(modelId);
-    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Write a thank-you note to Alex for making the chart." }));
+    const note = "Write a thank-you note to Alex for making the chart.";
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: note }));
     expect(engine.stream.mock.calls[0]?.[0].messages[0]).toEqual(systemPromptFor("writing"));
-    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Make a bar chart of solar growth from 2010 to 2024" }));
+    expect(engine.stream.mock.calls[0]?.[0].messages.at(-1)).toEqual(asked(note, "writing"));
+    const chart = "Make a bar chart of solar growth from 2010 to 2024";
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: chart }));
+    // The system prompt stays the same across intents, so the engine reuses its cache; the note changes.
     expect(engine.stream.mock.calls[1]?.[0].messages[0]).toEqual(systemPromptFor("chart"));
-    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Build a landing page in React" }));
+    expect(engine.stream.mock.calls[1]?.[0].messages[0]).toEqual(engine.stream.mock.calls[0]?.[0].messages[0]);
+    expect(engine.stream.mock.calls[1]?.[0].messages.at(-1)).toEqual(asked(chart, "chart"));
+    // Earlier requests go back with the notes they were sent with, so the engine's cache of them still matches.
+    expect(engine.stream.mock.calls[1]?.[0].messages[1]).toEqual(engine.stream.mock.calls[0]?.[0].messages.at(-1));
+    expect(engine.stream.mock.calls[1]?.[0].messages.slice(0, 2)).toEqual(engine.stream.mock.calls[0]?.[0].messages);
+    const react = "Build a landing page in React";
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: react }));
     expect(engine.stream.mock.calls[2]?.[0].messages[0]).toEqual(systemPromptFor("coding"));
+    expect(engine.stream.mock.calls[2]?.[0].messages.at(-1)).toEqual(asked(react, "coding"));
   });
 
   it("keeps the system prompt and recent complete turns within the running model's context", async () => {
@@ -619,7 +634,7 @@ describe("chat contracts", () => {
       content: systemPromptFor("chat", "remember system").content + "\n\n[Earlier conversation summary]\nIt is four.",
     });
     expect(input.messages[1]?.role).toBe("user");
-    expect(input.messages.at(-1)).toEqual({ role: "user", content: "latest" });
+    expect(input.messages.at(-1)).toEqual(asked("latest"));
     expect(db.listMessages(chat.id)).toHaveLength(14);
   });
 
