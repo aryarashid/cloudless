@@ -3017,7 +3017,8 @@ export function createApiServer({
           const finalNote = (retriedEmptyFinal ? "Your last reply was a tool call, and tool calls cannot run now. Answer in plain text. " : "") + (budgetReached
             ? "This turn has used its steps. Do not call any tools. In a few short lines, say what is done and what is left, so the user can say keep going."
             : "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply. If live lookup failed or returned nothing relevant, say so clearly instead of presenting older knowledge as current.");
-          const roundNote = round > 0 && isFinalRound ? finalNote : recoveryNote;
+          // A continuation round already carries its own "continue from the last character" request.
+          const roundNote = round > 0 && isFinalRound && !isContinuationRound ? finalNote : recoveryNote;
           recoveryNote = null;
           // The plan stays out of the system prompt while the model can read it in its own call, so
           // ticking a step does not make the engine read the whole conversation again.
@@ -3186,8 +3187,12 @@ export function createApiServer({
               // Still nothing to show: say why the turn ended rather than leave an empty reply.
               partialContent = budgetReached
                 ? "I used all the steps for this turn before writing an answer. Say keep going and I'll continue from here."
-                : "I stopped because I kept repeating the same step without getting further. Tell me what to try next, or say keep going.";
+                : loopGuardStuck
+                  ? "I stopped because I kept repeating the same step without getting further. Tell me what to try next, or say keep going."
+                  : "I finished the steps for this turn but didn't write an answer. Ask again, or say keep going.";
               send({ type: "content_delta", delta: partialContent });
+              artifactBaseContent = null;
+              break;
             }
             if (!isFinalRound && !usedToolRecovery && roundResult.finishReason === "tool_calls") {
               usedToolRecovery = true;
