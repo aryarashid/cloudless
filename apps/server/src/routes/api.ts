@@ -50,7 +50,8 @@ import {
   renderWorkflowIndex,
   renderWorkSoFar,
   routingHintFrom,
-  withRequestNotes,
+  joinRequestNotes,
+  withNoteAt,
   SUMMARIZER_SYSTEM_PROMPT,
   estimateTokens,
   TRUNCATION_NOTICE,
@@ -936,6 +937,10 @@ export function createApiServer({
   const compactionThrash = new Map<string, CompactionThrashState>();
   /** The active update_plan checklist per conversation. Cleared on edit, regenerate and delete. */
   const activePlans = new Map<string, PlanStep[]>();
+  // The notes each request went out with, by user message id, so later turns send it exactly as
+  // the engine saw it and its cache still matches. Held in memory: the engine's cache does not
+  // outlive the server either. Bounded, oldest dropped first.
+  const sentRequestNotes = new Map<string, string>();
   /** Long tool output kept in memory so the model can page through it with read_output. */
   const outputStore = new OutputStore();
   // A turn still marked running was cut off when the app last quit. Its record stays, marked interrupted,
@@ -2413,7 +2418,18 @@ export function createApiServer({
       };
       // Built without a workflow's card. A card goes in further down, once the room for it is known.
       const systemPrompt = buildLayeredSystemPrompt(promptParts);
-      rawMessages = withRequestNotes(rawMessages, [workSoFar ?? "", routingHintFrom(routed.systemGuidance)]);
+      historyMessages.forEach((message, index) => {
+        if (message.role !== "user" || index === latestUserIndex) return;
+        rawMessages = withNoteAt(rawMessages, index, sentRequestNotes.get(message.id) ?? "");
+      });
+      const requestNote = joinRequestNotes([workSoFar ?? "", routingHintFrom(routed.systemGuidance)]);
+      rawMessages = withNoteAt(rawMessages, latestUserIndex, requestNote);
+      if (latestUserIndex !== -1) {
+        const requestId = historyMessages[latestUserIndex]!.id;
+        sentRequestNotes.delete(requestId);
+        if (requestNote) sentRequestNotes.set(requestId, requestNote);
+        while (sentRequestNotes.size > 2_000) sentRequestNotes.delete(sentRequestNotes.keys().next().value!);
+      }
       rawMessages.unshift({ role: "system", content: systemPrompt });
       // Every user turn starts with an empty plan: a checklist from an earlier (stopped or finished)
       // turn never carries into a new request. Within this turn it survives tool rounds and pruning.

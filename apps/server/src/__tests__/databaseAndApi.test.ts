@@ -598,8 +598,9 @@ describe("chat contracts", () => {
     expect(engine.stream.mock.calls[1]?.[0].messages[0]).toEqual(systemPromptFor("chart"));
     expect(engine.stream.mock.calls[1]?.[0].messages[0]).toEqual(engine.stream.mock.calls[0]?.[0].messages[0]);
     expect(engine.stream.mock.calls[1]?.[0].messages.at(-1)).toEqual(asked(chart, "chart"));
-    // Earlier requests go back without their notes.
-    expect(engine.stream.mock.calls[1]?.[0].messages[1]).toEqual({ role: "user", content: note });
+    // Earlier requests go back with the notes they were sent with, so the engine's cache of them still matches.
+    expect(engine.stream.mock.calls[1]?.[0].messages[1]).toEqual(engine.stream.mock.calls[0]?.[0].messages.at(-1));
+    expect(engine.stream.mock.calls[1]?.[0].messages.slice(0, 2)).toEqual(engine.stream.mock.calls[0]?.[0].messages);
     const react = "Build a landing page in React";
     await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: react }));
     expect(engine.stream.mock.calls[2]?.[0].messages[0]).toEqual(systemPromptFor("coding"));

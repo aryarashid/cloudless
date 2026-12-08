@@ -34,6 +34,8 @@ import {
   renderWorkflowIndex,
   routingHintFrom,
   withRequestNotes,
+  withoutRequestNotes,
+  extractCompactionFacts,
   runSubagent,
   SUMMARIZER_SYSTEM_PROMPT,
   SUMMARY_HEADER,
@@ -1007,6 +1009,16 @@ describe("prompt layout", () => {
     const unchanged = [...earlier, { role: "user" as const, content: "second" }];
     expect(withRequestNotes(unchanged, ["", "  "])).toBe(unchanged);
     expect(withRequestNotes(earlier.slice(1), ["NOTE"])).toEqual(earlier.slice(1));
+    // The user's words can be read back out, for summaries and the facts kept through compaction.
+    expect(withoutRequestNotes("second\n\n[Work so far]\nDONE\n\n[Note from Cloudless] Reply in prose.")).toBe("second");
+    expect(withoutRequestNotes("second\n\n[Note from Cloudless] Reply in prose.")).toBe("second");
+    expect(withoutRequestNotes("a [Note from Cloudless] typed inline")).toBe("a [Note from Cloudless] typed inline");
+    // A note's "do not" is not a rule the person set.
+    const facts = extractCompactionFacts([
+      { role: "user", content: "Fix the login page.\n\n[Note from Cloudless] Do not use headings. Always answer in prose." },
+      { role: "user", content: "Never touch the database." },
+    ]);
+    expect(facts.constraints).toEqual(["Never touch the database."]);
   });
 
   it("orders stable, context and volatile layers", () => {
