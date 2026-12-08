@@ -321,6 +321,58 @@ describe("v2.3 run budget and endings", () => {
     expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\][\s\S]*paused|\[Work so far\][\s\S]*steps/i);
   });
 
+  it("keeps a productive project turn going past its step budget, with a digest of dropped steps", async () => {
+    // Each step writes a new file with a bulky body, so the turn outgrows its window too.
+    const engine = await startApi((options, _emit, index) => options.tools && index < 44
+      ? callTool("workspace_write_file", { path: `notes/step${index}.txt`, content: `${"line\n".repeat(400)}step ${index}\n` }, `call_${index}`)
+      : answer("Wrote all 44 notes."), "v23-long-horizon");
+    const chat = db.createConversation(modelId);
+    const root = await linkedProject(chat.id);
+    const events = await streamChat(await send(chat.id, "Write a note for each step of the plan"), async (event) => {
+      if (event.type !== "approval_required") return;
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "allow" });
+    });
+    await expect(readFile(join(root, "notes", "step43.txt"), "utf8")).resolves.toContain("step 43");
+    // A project turn starts with 30 steps. It went past them without pausing.
+    expect(engine.stream).toHaveBeenCalledTimes(45);
+    const finished = events.find((event) => event.type === "run_finished");
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "done", budgetReached: false, rounds: 45 });
+    const lastSystem = engine.stream.mock.calls[44]![0].messages[0];
+    const systemText = typeof lastSystem?.content === "string" ? lastSystem.content : "";
+    expect(systemText).not.toMatch(/used its steps/);
+    // The early steps were trimmed to fit the window, and the prompt still says what they did.
+    expect(engine.stream.mock.calls[44]![0].messages.length).toBeLessThan(2 * 44);
+    expect(systemText).toMatch(/\[Earlier steps this turn\][\s\S]*workspace_write_file notes\/step0\.txt: ok/);
+    expect(systemText).toMatch(/Files changed in these steps: [^\n]*notes\/step0\.txt/);
+  });
+
+  it("still pauses a project turn that only reads", async () => {
+    const engine = await startApi((options, _emit, index) => options.tools
+      ? callTool("workspace_search", { query: `term ${index}` }, `call_${index}`)
+      : answer("Searched a lot. Next: the rest."), "v23-long-horizon-reads");
+    const chat = db.createConversation(modelId);
+    await linkedProject(chat.id);
+    const events = await streamChat(await send(chat.id, "Find every place that mentions the answer"));
+    expect(engine.stream).toHaveBeenCalledTimes(30);
+    const finished = events.find((event) => event.type === "run_finished");
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "paused", budgetReached: true });
+  });
+
+  it("does not count shell reads as progress", async () => {
+    const engine = await startApi((options, _emit, index) => options.tools
+      ? callTool("workspace_run_command", { command: `echo step${index}` }, `call_${index}`)
+      : answer("Listed a lot. Next: the rest."), "v23-long-horizon-shell-reads");
+    const chat = db.createConversation(modelId);
+    await linkedProject(chat.id);
+    const events = await streamChat(await send(chat.id, "List every folder"), async (event) => {
+      if (event.type !== "approval_required") return;
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "allow" });
+    });
+    expect(engine.stream).toHaveBeenCalledTimes(30);
+    const finished = events.find((event) => event.type === "run_finished");
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "paused", budgetReached: true });
+  });
+
   it("ends the run as failed when the engine errors, and says so before the error", async () => {
     await startApi(() => { throw new Error("The engine fell over."); });
     const chat = db.createConversation(modelId);

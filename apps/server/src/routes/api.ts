@@ -111,6 +111,7 @@ import { TaskRunner, type ActiveTask } from "../runtime/taskRunner.js";
 import { WORKFLOW_FOLLOW_UP_MAX_TURNS, isShortFollowUp } from "../runtime/workflowFollowUp.js";
 import { pickWorkflow, turnsDownWorkflow } from "../runtime/workflowPicker.js";
 import { MAX_SPEECH_WAV_BYTES } from "../runtime/speechRuntime.js";
+import { TurnProgress } from "../runtime/turnBudget.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
 import { StoreValidationError, type CloudlessDatabase } from "../storage/database.js";
 import { applyWorkspaceEdit, detectWorkspaceInstructionFile, getWorkspaceGitStatus, inspectWorkspace, listWorkspaceTree,
@@ -2613,6 +2614,8 @@ export function createApiServer({
         }
       }
       const planState: { steps: PlanStep[] } = { steps: [] };
+      /** Whether the turn is still getting work done, so a long task in a linked folder can keep going on its own. */
+      const turnProgress = new TurnProgress();
       const systemWithSummary = typeof rawMessages[0]?.content === "string" ? rawMessages[0].content : systemPrompt;
       let renderedPlan = "";
       /** The plan sits at the very end of the system prompt, so updating it never shifts the cached prefix. */
@@ -2649,8 +2652,15 @@ export function createApiServer({
         conversationId: id,
         contextLength,
         outputStore,
-        onFileChanged: (change) => turnRecorder.recordFile(change),
-        onCommandFinished: (check) => turnRecorder.recordCheck(check),
+        onFileChanged: (change) => {
+          turnRecorder.recordFile(change);
+          turnProgress.noteProgress();
+        },
+        onCommandFinished: (check) => {
+          turnRecorder.recordCheck(check);
+          // A passing test, build or lint run is progress; `ls`, `cat` and `grep` are not.
+          if (check.outcome === "exit_ok" && check.kind !== "other") turnProgress.noteProgress();
+        },
         onCommandProgress: (progress) => {
           if (activeToolCallId) send({ type: "tool_progress", id: activeToolCallId, ...progress });
         },
@@ -2758,6 +2768,9 @@ export function createApiServer({
         : ROUND_BUDGET[surfaceState.surface];
       let budgetReached = false;
       const loopGuard = new TurnLoopGuard();
+      /** The loop guard nudged or stopped the turn since the last steer, so it is not making progress. */
+      let loopGuardStuck = false;
+      let plannedStepsDone = 0;
       let forceFinalRound = false;
       let usedToolRecovery = false;
       let usedHtmlSelfRepair = false;
@@ -2927,6 +2940,7 @@ export function createApiServer({
           throw err;
         }
         loopGuard.resetOnSteer();
+        loopGuardStuck = false;
         forceFinalRound = false;
         budgetReached = false;
         artifactBaseContent = null;
@@ -2961,12 +2975,23 @@ export function createApiServer({
           // Apply any guidance that arrived before this round starts.
           if (task.hasPendingSteer()) {
             await applyPendingSteers("next_step");
-            if (round >= roundBudget - 2) roundBudget = Math.min(roundBudget + 6, 40);
+            if (round >= roundBudget - 2) roundBudget = Math.min(roundBudget + 6, turnProgress.ceiling());
           }
           const isContinuationRound = seamlessContinuation;
           seamlessContinuation = false;
           const isRepairRound = isHtmlRepairNext;
           isHtmlRepairNext = false;
+          turnProgress.setRound(round);
+          // Out of steps while the work is still moving: keep going instead of pausing for "keep going".
+          if (round === roundBudget - 1 && round > 0 && !forceFinalRound && !isContinuationRound && !task.hasPendingSteer()) {
+            const extended = turnProgress.tryExtend(roundBudget, {
+              round,
+              eligible: surfaceState.surface === "project" || (surfaceState.surface === "chat" && surfaceState.groups.includes("computer")),
+              stuck: loopGuardStuck,
+              plan: planState.steps,
+            });
+            if (extended !== null) roundBudget = extended;
+          }
           const budgetRound = round === roundBudget - 1 && !forceFinalRound && !isContinuationRound;
           const isFinalRound = budgetRound || forceFinalRound || isContinuationRound;
           if (budgetRound && round > 0) budgetReached = true;
@@ -3112,7 +3137,7 @@ export function createApiServer({
             const draftBeforeSteer = partialContent.slice(contentBeforeRound.length);
             resetRoundContent();
             await applyPendingSteers("redirect", draftBeforeSteer);
-            if (round >= roundBudget - 2) roundBudget = Math.min(roundBudget + 6, 40);
+            if (round >= roundBudget - 2) roundBudget = Math.min(roundBudget + 6, turnProgress.ceiling());
             continue;
           }
 
@@ -3138,7 +3163,7 @@ export function createApiServer({
                 rawLoopMessages = [...rawLoopMessages, { role: "assistant", content: roundResult.content }];
               }
               await applyPendingSteers("next_step");
-              if (round >= roundBudget - 2) roundBudget = Math.min(roundBudget + 6, 40);
+              if (round >= roundBudget - 2) roundBudget = Math.min(roundBudget + 6, turnProgress.ceiling());
               continue;
             }
             const trimmedContent = roundResult.content.trim();
@@ -3182,7 +3207,7 @@ export function createApiServer({
                   content: "Your previous reply stopped early. Continue seamlessly from the exact last character without repeating anything already written, finish the remaining code, and close any open tags and code fences.",
                 },
               ];
-              if (round >= roundBudget - 1) roundBudget = Math.min(roundBudget + 1, 40);
+              if (round >= roundBudget - 1) roundBudget = Math.min(roundBudget + 1, turnProgress.ceiling());
               continue;
             }
             // Silent one-shot self-repair when a generated standalone HTML artifact has a JS syntax
@@ -3219,7 +3244,7 @@ export function createApiServer({
                     },
                   ];
                   forceFinalRound = true;
-                  if (round >= roundBudget - 1) roundBudget = Math.min(roundBudget + 1, 40);
+                  if (round >= roundBudget - 1) roundBudget = Math.min(roundBudget + 1, turnProgress.ceiling());
                   continue;
                 }
               }
@@ -3390,14 +3415,19 @@ export function createApiServer({
           // If the user steered during tool execution, inject guidance right now before loop-guard or next round.
           if (task.hasPendingSteer()) {
             await applyPendingSteers("next_step");
-            if (round >= roundBudget - 2) roundBudget = Math.min(roundBudget + 6, 40);
+            if (round >= roundBudget - 2) roundBudget = Math.min(roundBudget + 6, turnProgress.ceiling());
             continue;
           }
+          const doneNow = planState.steps.filter((step) => step.status === "done").length;
+          if (doneNow > plannedStepsDone) turnProgress.noteProgress();
+          plannedStepsDone = doneNow;
           const verdict = loopGuard.observeRound(roundSummaries);
           if (verdict.action === "force_final") {
             forceFinalRound = true;
+            loopGuardStuck = true;
           } else if (verdict.action === "nudge") {
             recoveryNote = verdict.note;
+            loopGuardStuck = true;
           }
         }
       } catch (error) {
