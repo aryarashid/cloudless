@@ -5120,6 +5120,89 @@ export function spillLongResult(name: string, content: string, ctx: ToolExecutio
   });
 }
 
+/**
+ * A tool name with the spelling noise local models add taken out: a `functions.` or `tools.`
+ * prefix, camelCase, other case, and dashes, dots or spaces where the schema has underscores.
+ */
+function toolNameKey(name: string): string {
+  return name
+    .trim()
+    .replace(/^(?:functions?|tools?|default_api)[.:/]+(?=\S)/i, "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+    .toLowerCase()
+    .replace(/[\s.:/-]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "");
+}
+
+/**
+ * The offered tool a call plainly means when the model spelled its name differently, for example
+ * `functions.workspace_read_file` or `Workspace-Read-File`. The name comes back unchanged when it
+ * is already offered, or when no offered tool, or more than one, has the same spelling key. Only
+ * spelling is forgiven: a different word (`bash` for a command tool) is never guessed.
+ */
+export function resolveOfferedToolName(name: string, offered: ReadonlySet<string>): string {
+  if (offered.has(name)) return name;
+  const key = toolNameKey(name);
+  if (!key) return name;
+  let match: string | null = null;
+  for (const candidate of offered) {
+    if (toolNameKey(candidate) !== key) continue;
+    if (match !== null) return name;
+    match = candidate;
+  }
+  return match ?? name;
+}
+
+/** The same call with its name resolved by `resolveOfferedToolName`. */
+export function resolveToolCallName<T extends ToolCallRecord>(call: T, offered: ReadonlySet<string>): T {
+  const name = resolveOfferedToolName(call.name, offered);
+  return name === call.name ? call : { ...call, name };
+}
+
+function editDistance(a: string, b: string): number {
+  let previous = Uint16Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = new Uint16Array(b.length + 1);
+    current[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      current[j] = Math.min(previous[j]! + 1, current[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previous = current;
+  }
+  return previous[b.length]!;
+}
+
+const MAX_LISTED_TOOL_NAMES = 30;
+
+/**
+ * What to tell a model that called a tool it was not offered: the offered tools whose names are
+ * close to the one it wrote, or else the names it can call. Only offered names are ever listed.
+ */
+export function unknownToolMessage(name: string, offered: ReadonlySet<string>): string {
+  const shown = name.slice(0, 80);
+  const head = `Tool "${shown}" is not available here.`;
+  if (!offered.size) return head;
+  const key = toolNameKey(shown);
+  const words = new Set(key.split("_").filter((word) => word.length > 2));
+  const close = [...offered]
+    .map((candidate) => {
+      const candidateKey = toolNameKey(candidate);
+      const shared = candidateKey.split("_").filter((word) => words.has(word)).length;
+      return { candidate, distance: editDistance(key, candidateKey), shared, length: candidateKey.length };
+    })
+    .filter(({ distance, shared, length }) => shared >= Math.min(2, words.size) && shared > 0
+      || distance <= Math.max(2, Math.floor(Math.min(key.length, length) / 4)))
+    .sort((a, b) => b.shared - a.shared || a.distance - b.distance || a.candidate.localeCompare(b.candidate))
+    .slice(0, 3)
+    .map(({ candidate }) => candidate);
+  if (close.length) return `${head} Did you mean ${close.join(" or ")}?`;
+  const names = [...offered].sort();
+  const listed = names.slice(0, MAX_LISTED_TOOL_NAMES);
+  const more = names.length > listed.length ? ` and ${names.length - listed.length} more` : "";
+  return `${head} Tools you can call: ${listed.join(", ")}${more}.`;
+}
+
 async function executeAgentToolInner(
   call: ToolCallRecord,
   ctx: ToolExecutionContext,
@@ -5133,8 +5216,7 @@ async function executeAgentToolInner(
   );
   // Checked first, so a hidden tool is never described to the model.
   if (ctx.allowedTools && !ctx.allowedTools.has(call.name)) {
-    const msg = `Tool "${call.name}" is not available here.`;
-    return failed(msg.slice(0, 80), msg);
+    return failed(`Tool "${call.name.slice(0, 60)}" is not available here.`.slice(0, 80), unknownToolMessage(call.name, ctx.allowedTools));
   }
   const parsedArgs = parseToolArguments(call.arguments);
   if (!parsedArgs.ok) return invalid("Invalid arguments", parsedArgs.error);
