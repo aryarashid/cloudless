@@ -206,7 +206,7 @@
       var releaseTag = "v2.7.10";
       var releaseBase = "https://github.com/aryarashid/cloudless/releases/download/" + releaseTag + "/";
       var assets = {
-        "mac-arm64": { url: releaseBase + "Cloudless-2.7.10-mac-arm64.dmg", size: "135 MB" },
+        "mac-arm64": { url: releaseBase + "Cloudless-2.7.10-mac-arm64.dmg", size: "136 MB" },
         "mac-x64": { url: releaseBase + "Cloudless-2.7.10-mac-x64.dmg", size: "129 MB" },
         win: { url: releaseBase + "Cloudless-2.7.10-win-x64.exe", size: "122 MB" },
         linux: { url: releaseBase + "Cloudless-2.7.10-linux-x86_64.AppImage", size: "127 MB" },
@@ -214,16 +214,16 @@
       };
       var targets = {
         android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Local chat, charts, and Pocket Studio pictures on your phone." },
-        ios: { label: "Get it on the App Store", jump: true, href: "https://apps.apple.com/app/id6840865350", detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0): local chat and charts. On-device pictures with Image Playground are in testing for v1.0.2.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
-        mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
-        mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
-        "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        ios: { label: "Get it on the App Store", jump: true, href: "https://apps.apple.com/app/id6840865350", detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0): local chat and charts. On-device pictures with Image Playground are in testing for v1.0.2." },
+        mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android" },
+        mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
+        "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
         "mac-x64": { label: "Download for Intel Mac", asset: "mac-x64", detail: "Intel Macs (macOS 13.3+)", trust: "Signed and checked by Apple." },
-        "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
+        "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", alt: "mac-x64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
         win: { label: "Download for Windows", asset: "win", detail: "Windows 10 or 11 (64-bit)" },
         linux: { label: "Download for Linux", asset: "linux", detail: "Linux (x86_64 AppImage)" },
-        "linux-arm": { label: "Linux downloads", jump: true, note: "No Linux ARM64 build yet. It builds from source.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
-        desktop: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" }
+        "linux-arm": { label: "Linux downloads", jump: true, note: "No Linux ARM64 build yet. It builds from source." },
+        desktop: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android" }
       };
       var ua = navigator.userAgent;
       var hints = navigator.userAgentData;
@@ -276,11 +276,16 @@
             if (icon) icon.setAttribute("href", "#i-arrow");
           }
         }
+        // Safari and Firefox do not say which chip a Mac has, so beside the Apple Silicon button the hero offers the
+        // Intel build too. Chromium reports the chip (app.js), so it never needs the second link.
         var alt = document.querySelector("[data-download-alt]");
         if (alt) {
-          alt.href = target.altHref || "#releases";
-          var altText = alt.querySelector("span");
-          if (altText) altText.textContent = target.altLabel || "All downloads";
+          var altAsset = target.alt ? assets[target.alt] : null;
+          var altLink = alt.querySelector("a");
+          var altSize = alt.querySelector("[data-download-alt-size]");
+          if (altAsset && altLink) altLink.href = altAsset.url;
+          if (altAsset && altSize) altSize.textContent = altAsset.size;
+          alt.hidden = !altAsset;
         }
         var note = document.getElementById("download-note");
         if (note) note.textContent = formatNote(target, releaseTag, direct ? direct.size : "");
@@ -367,6 +372,7 @@
           </a>
         </div>
         <p class="hero-note i-5" id="download-note">v2.7.10 for Mac, Windows, Linux, and Android. Free and open source.</p>
+        <p class="hero-alt i-5" data-download-alt hidden>On an Intel Mac? <a data-asset="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-mac-x64.dmg">Download for Intel Mac (<span data-download-alt-size>129 MB</span>)</a></p>
         <script>window.cloudlessDownload.decorate();</script>
       </div>
 
@@ -613,7 +619,7 @@
           <div class="step-art step-art--dawn" data-step-art="dl" aria-hidden="true">
             <div class="dl-card">
               <div class="dl-ring"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18"/><circle class="dl-prog" cx="22" cy="22" r="18" pathLength="1"/></svg><svg class="ic"><use href="#i-download"/></svg></div>
-              <div><b>Cloudless-2.7.10-mac-arm64.dmg</b><small data-dl-mb>0 of 135 MB</small></div>
+              <div><b>Cloudless-2.7.10-mac-arm64.dmg</b><small data-dl-mb>0 of 136 MB</small></div>
             </div>
             <div class="os-row"><span>Mac</span><span>Windows</span><span>Linux</span><span>Android</span><span>iOS</span></div>
           </div>
@@ -755,7 +761,7 @@
                 <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
                 <td class="req">macOS 13.3 or later, Apple Silicon</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and checked by Apple</td>
-                <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-mac-arm64.dmg"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (135 MB)</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
+                <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-mac-arm64.dmg"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (136 MB)</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
               </tr>
               <tr>
                 <th scope="row">macOS <span class="arch">Intel</span></th>
@@ -1068,7 +1074,7 @@
           <a class="pill pill--glass-dark pill--lg" href="#releases"><span class="pill-stack"><b>All downloads</b><small>Every file, with checksums</small></span><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
         </div>
         <ul class="platforms" aria-label="Direct downloads">
-          <li><a class="platform" data-asset="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-mac-arm64.dmg">Mac · Apple silicon<small>135 MB</small></a></li>
+          <li><a class="platform" data-asset="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-mac-arm64.dmg">Mac · Apple silicon<small>136 MB</small></a></li>
           <li><a class="platform" data-asset="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-mac-x64.dmg">Mac · Intel<small>129 MB</small></a></li>
           <li><a class="platform" data-asset="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-win-x64.exe">Windows<small>122 MB</small></a></li>
           <li><a class="platform" data-asset="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-linux-x86_64.AppImage">Linux<small>127 MB</small></a></li>

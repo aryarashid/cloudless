@@ -239,6 +239,21 @@ function setupDownload() {
           if (small) small.textContent = "On GitHub";
         }
       }
+      // The hero's Intel Mac link, shown beside the Apple Silicon button when the browser hides the chip.
+      const altLink = document.querySelector("[data-download-alt] a[data-asset]");
+      if (altLink) {
+        const file = findAsset(assets, altLink.dataset.asset);
+        const fileUrl = safeDownloadUrl(file?.browser_download_url);
+        const sizeEl = altLink.querySelector("[data-download-alt-size]");
+        if (fileUrl) {
+          altLink.href = fileUrl;
+          const size = formatSize(file?.size);
+          if (sizeEl && size) sizeEl.textContent = size;
+        } else if (isNewer && releaseUrl) {
+          altLink.href = releaseUrl;
+          if (sizeEl) sizeEl.textContent = "on GitHub";
+        }
+      }
       const checksums = findAsset(assets, "checksums");
       const checksumsUrl = safeDownloadUrl(checksums?.browser_download_url) || (isNewer ? releaseUrl : null);
       if (checksumsUrl) {

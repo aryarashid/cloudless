@@ -218,6 +218,16 @@ describe("SetupView activation & recovery", () => {
     expect(friendlySetupError("Model file missing").body).toContain("couldn't start");
   });
 
+  it("tells a first run that is short on disk to free up space, not that trying again usually fixes it", () => {
+    // The exact text storageManager.ensureSpaceForDownload returns, which setup passes through as the model error.
+    const message =
+      "This download needs 2.1 GB plus 4 GB kept free for your system, but only 3.2 GB is available. Remove a model in Storage or free up some disk space.";
+    const result = friendlySetupError(message, message);
+    expect(result.body).toContain("enough free space");
+    expect(result.body).not.toContain("usually fixes it");
+    expect(result.suggestSettings).toBe(true);
+  });
+
   it("shows live download progress when a user starts a manual model download during setup recovery", () => {
     const manualModel = makeModel({
       id: "custom-small",

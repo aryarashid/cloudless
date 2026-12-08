@@ -967,6 +967,99 @@ describe("public site metadata", () => {
     expect(motionJs).toContain('if (h.textContent === name) { h.classList.remove("swap"); st.textContent = "Ready"; return; }');
   });
 
+  it("offers the Intel Mac build in the hero only when the browser hides the Mac's chip", () => {
+    const html = readSite("index.html");
+    const head = html.match(/<script>\s*\/\/ Runs before first paint\.[\s\S]*?<\/script>/)?.[0].replace(/^<script>|<\/script>$/g, "");
+    expect(head).toBeTruthy();
+    const hero = html.slice(html.indexOf('<div class="hero-inner">'), html.indexOf("window.cloudlessDownload.decorate();"));
+    // The link must come before the inline decorate() call, or the first decorate() cannot find it.
+    expect(hero).toMatch(/<p class="hero-alt i-5" data-download-alt hidden>On an Intel Mac\? <a data-asset="mac-x64" href="https:\/\/github\.com\/aryarashid\/cloudless\/releases\/download\/v[\d.]+\/Cloudless-[\d.]+-mac-x64\.dmg">/);
+
+    const run = (navigator: Record<string, unknown>) => {
+      const altLink = { href: "" };
+      const altSize = { textContent: "" };
+      const alt = { hidden: true, querySelector: (sel: string) => (sel === "a" ? altLink : sel === "[data-download-alt-size]" ? altSize : null) };
+      const root = { dataset: {} as Record<string, string>, classList: { add: () => {} } };
+      const window: Record<string, unknown> = { matchMedia: () => ({ matches: false }) };
+      const sandbox = {
+        window,
+        navigator,
+        localStorage: { removeItem: () => {} },
+        sessionStorage: { getItem: () => null },
+        document: {
+          documentElement: root,
+          querySelectorAll: () => [],
+          querySelector: (sel: string) => (sel === "[data-download-alt]" ? alt : null),
+          getElementById: () => null,
+        },
+      };
+      new Script(head!, { filename: "index.html head" }).runInNewContext(sandbox);
+      (window.cloudlessDownload as { decorate: () => void }).decorate();
+      return { target: root.dataset.target, alt, altLink, altSize };
+    };
+
+    const safariMac = run({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15", platform: "MacIntel", maxTouchPoints: 0 });
+    expect(safariMac.target).toBe("mac-any");
+    expect(safariMac.alt.hidden).toBe(false);
+    expect(safariMac.altLink.href).toMatch(/\/Cloudless-[\d.]+-mac-x64\.dmg$/);
+    expect(safariMac.altSize.textContent).toMatch(/^\d+ MB$/);
+
+    // Chromium reports the chip after load (app.js), so the hero waits for it instead of flashing a second link.
+    const chromeMac = run({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0", platform: "MacIntel", maxTouchPoints: 0, userAgentData: { platform: "macOS", mobile: false, getHighEntropyValues: async () => ({}) } });
+    expect(chromeMac.target).toBe("mac");
+    expect(chromeMac.alt.hidden).toBe(true);
+
+    const windows = run({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0 });
+    expect(windows.target).toBe("win");
+    expect(windows.alt.hidden).toBe(true);
+
+    const iPad = run({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.2 Safari/605.1.15", platform: "MacIntel", maxTouchPoints: 5 });
+    expect(iPad.target).toBe("ios");
+    expect(iPad.alt.hidden).toBe(true);
+  });
+
+  it("moves the hero's Intel Mac link to a newer release, like the other download links", async () => {
+    const appJs = readSite("app.js");
+    const sizeEl = { textContent: "129 MB" };
+    const altLink = { href: "old", dataset: { asset: "mac-x64" }, querySelector: (sel: string) => (sel === "[data-download-alt-size]" ? sizeEl : null) };
+    const root = { dataset: { theme: "daylight", target: "mac-any" } as Record<string, string>, classList: { add: () => {}, remove: () => {}, contains: () => false } };
+    const sandbox = {
+      window: {
+        cloudlessDownload: {
+          releaseTag: "v2.7.4",
+          targets: { "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", alt: "mac-x64", detail: "Apple Silicon" } },
+          formatNote: () => "",
+          decorate: () => {},
+        },
+        matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+        addEventListener: () => {},
+      },
+      document: {
+        documentElement: root,
+        querySelector: (sel: string) => (sel === "[data-download-alt] a[data-asset]" ? altLink : null),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+      },
+      fetch: async () => ({
+        ok: true,
+        json: async () => ({
+          tag_name: "v2.8.0",
+          html_url: "https://github.com/aryarashid/cloudless/releases/tag/v2.8.0",
+          assets: [{ name: "Cloudless-2.8.0-mac-x64.dmg", size: 131_400_000, browser_download_url: "https://github.com/aryarashid/cloudless/releases/download/v2.8.0/Cloudless-2.8.0-mac-x64.dmg" }],
+        }),
+      }),
+      navigator: {},
+      setTimeout,
+      clearTimeout,
+      requestAnimationFrame: () => 0,
+      cancelAnimationFrame: () => {},
+    };
+    new Script(appJs, { filename: "app.js" }).runInNewContext(sandbox);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(altLink.href).toBe("https://github.com/aryarashid/cloudless/releases/download/v2.8.0/Cloudless-2.8.0-mac-x64.dmg");
+    expect(sizeEl.textContent).toBe("131 MB");
+  });
+
   it("keeps the closing direct downloads on the latest release, like the table", () => {
     const html = readSite("index.html");
     const appJs = readSite("app.js");
