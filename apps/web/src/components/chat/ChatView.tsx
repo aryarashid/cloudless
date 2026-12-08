@@ -44,7 +44,7 @@ import { cn } from "~/lib/utils";
 import { ClarifyCard } from "./ClarifyCard";
 import { Composer, type ComposerHandle, type SendOptions } from "./Composer";
 import { LinkConfirmDialog } from "./LinkConfirmDialog";
-import { MessageBubble, StreamingBubble } from "./MessageBubble";
+import { MessageBubble, StreamingBubble, streamNeedsWaitingRow } from "./MessageBubble";
 import { MemoryChips, RunStatusLine } from "./TurnActivity";
 
 // ───────────────────────────────── Empty state ─────────────────────────────────
@@ -598,8 +598,12 @@ export function ChatView({
   // Under Auto the model is not known until the app has picked one, so none is named before then.
   const streamModel = findModel(models, stream?.modelId) ?? (isAutoModel(stream?.modelId) ? undefined : selectedModel);
 
+  // Show the composer warm-up line when warming in the background, or when a model loads mid-reply
+  // while the streaming bubble is busy with other live work and not already saying "Warming up".
+  const bubbleShowsWarming =
+    stream?.phase === "loading_model" && !stream.stopping && streamNeedsWaitingRow(stream, Boolean(stream.pendingClarify));
   let warmingLabel: string | null = null;
-  if (stream?.phase === "loading_model") {
+  if (stream?.phase === "loading_model" && !bubbleShowsWarming) {
     warmingLabel = `Warming up ${stream.loadingModelName || (streamModel ? modelLabel(streamModel) : "the model")}`;
   } else if (warmingModel && !streaming) {
     warmingLabel = `Warming up ${modelLabel(warmingModel)}`;

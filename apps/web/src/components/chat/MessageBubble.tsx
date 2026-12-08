@@ -569,6 +569,34 @@ export const MessageBubble = memo(function MessageBubble({
 
 // ─────────────────────────────── Reply in progress ───────────────────────────────
 
+/**
+ * True when the streaming bubble has no other live indicator on screen and should show its own
+ * waiting row (sunrise mark and optional status). Shared with ChatView so "Warming up" is never
+ * shown twice at the same time.
+ */
+export function streamNeedsWaitingRow(stream: StreamState, hasQuestion = false): boolean {
+  const hasContent = stream.content.length > 0;
+  const thinking = stream.reasoning.trim().length > 0 && !hasContent;
+  const painting =
+    stream.image !== null ||
+    ((stream.imageRequested || stream.phase === "imaging") && stream.images.length === 0 && !hasContent);
+  const hasRunningTool = stream.toolEvents.some((step) => step.status === "running");
+  const hasRunningHelper = stream.subagents.some((helper) => helper.status === "running");
+  const hasRunningPlanStep = stream.planSteps.some((step) => step.status === "in_progress");
+  const waitingOnUser = stream.pendingApprovals.length > 0 || hasQuestion;
+
+  return (
+    !hasContent &&
+    !thinking &&
+    !painting &&
+    !hasRunningTool &&
+    !hasRunningHelper &&
+    !hasRunningPlanStep &&
+    !waitingOnUser &&
+    stream.images.length === 0
+  );
+}
+
 /** The reply being written right now: live thinking, then prose with a writing cursor. */
 export function StreamingBubble({
   stream,
@@ -604,22 +632,16 @@ export function StreamingBubble({
     ((stream.imageRequested || stream.phase === "imaging") && stream.images.length === 0 && !hasContent);
 
   let waiting: string | null = null;
-  if (
-    !hasContent &&
-    !hasReasoning &&
-    !painting &&
-    !hasTools &&
-    !hasHelpers &&
-    !hasPlan &&
-    !hasMemory &&
-    !question &&
-    approvals.length === 0 &&
-    stream.images.length === 0
-  ) {
-    waiting =
-      stream.phase === "loading_model"
-        ? `Warming up ${stream.loadingModelName || modelName || "the model"}`
-        : "";
+  if (streamNeedsWaitingRow(stream, Boolean(question))) {
+    if (stream.stopping) {
+      waiting = "Stopping…";
+    } else if (stream.phase === "loading_model") {
+      waiting = `Warming up ${stream.loadingModelName || modelName || "the model"}`;
+    } else if (hasTools || hasHelpers || hasPlan || hasMemory) {
+      waiting = "Working…";
+    } else {
+      waiting = "";
+    }
   }
 
   return (
