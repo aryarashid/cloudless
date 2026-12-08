@@ -358,6 +358,21 @@ describe("v2.3 run budget and endings", () => {
     expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "paused", budgetReached: true });
   });
 
+  it("does not count shell reads as progress", async () => {
+    const engine = await startApi((options, _emit, index) => options.tools
+      ? callTool("workspace_run_command", { command: `echo step${index}` }, `call_${index}`)
+      : answer("Listed a lot. Next: the rest."), "v23-long-horizon-shell-reads");
+    const chat = db.createConversation(modelId);
+    await linkedProject(chat.id);
+    const events = await streamChat(await send(chat.id, "List every folder"), async (event) => {
+      if (event.type !== "approval_required") return;
+      await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "allow" });
+    });
+    expect(engine.stream).toHaveBeenCalledTimes(30);
+    const finished = events.find((event) => event.type === "run_finished");
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "paused", budgetReached: true });
+  });
+
   it("ends the run as failed when the engine errors, and says so before the error", async () => {
     await startApi(() => { throw new Error("The engine fell over."); });
     const chat = db.createConversation(modelId);

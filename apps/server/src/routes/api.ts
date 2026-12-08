@@ -2651,7 +2651,8 @@ export function createApiServer({
         },
         onCommandFinished: (check) => {
           turnRecorder.recordCheck(check);
-          if (check.outcome === "exit_ok") turnProgress.noteProgress();
+          // A passing test, build or lint run is progress; `ls`, `cat` and `grep` are not.
+          if (check.outcome === "exit_ok" && check.kind !== "other") turnProgress.noteProgress();
         },
         onCommandProgress: (progress) => {
           if (activeToolCallId) send({ type: "tool_progress", id: activeToolCallId, ...progress });

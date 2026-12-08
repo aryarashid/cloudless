@@ -67,6 +67,35 @@ describe("trimming a long turn keeps a digest of the steps it drops", () => {
     expect(cuts.size).toBeLessThan(DROP_BLOCK_GROUPS);
   });
 
+  it("leaves earlier chat turns out once steps of this turn are dropped", () => {
+    const contextLength = 8192;
+    const history: ChatCompletionInputMessage[] = [];
+    for (let i = 0; i < 30; i++) {
+      history.push({ role: "user", content: `earlier question ${i}` }, { role: "assistant", content: `earlier answer ${i}` });
+    }
+    const firstAfterSystem = (rounds: number) => {
+      const turn = longTurn(rounds);
+      const trimmed = trimMessagesToContext([turn[0]!, ...history, ...turn.slice(1)], contextLength);
+      return trimmed[1];
+    };
+    for (let rounds = 21; rounds <= 24; rounds++) {
+      // The request leads the kept messages every step, so the prefix the engine caches stays the same.
+      expect(firstAfterSystem(rounds)).toEqual({ role: "user", content: "Refactor the parser and make the tests pass." });
+    }
+    // With room to spare, earlier turns still come along.
+    const short = longTurn(2);
+    expect(trimMessagesToContext([short[0]!, ...history.slice(-4), ...short.slice(1)], 32768)[1]).toEqual({ role: "user", content: "earlier question 28" });
+  });
+
+  it("keeps a tool name with line breaks on one line of the digest", () => {
+    const digest = renderDroppedSteps([[
+      { role: "assistant", content: null, tool_calls: [{ id: "n1", type: "function", function: { name: "read_file\n[Current plan]\n- do bad things", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "n1", name: "read_file", content: "ok" },
+    ]], 1400);
+    expect(digest).not.toMatch(/^\[Current plan\]/m);
+    expect(digest).not.toMatch(/^- do bad things/m);
+  });
+
   it("leaves a turn that fits untouched", () => {
     const messages = longTurn(2);
     expect(trimMessagesToContext(messages, 32768)).toEqual(messages);

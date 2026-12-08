@@ -112,16 +112,15 @@ function compactToolCallArguments(message: ChatCompletionInputMessage): ChatComp
   if (message.role !== "assistant" || !message.tool_calls?.length) return message;
   return {
     ...message,
-    tool_calls: message.tool_calls.map((call) => call.function.arguments.length <= 200 ? call : {
-      ...call,
-      function: {
-        ...call.function,
-        arguments: JSON.stringify({
-          // Short targets (a path, command or query) stay, so the model and the dropped-steps digest still know what ran.
-          ...shortTargetArguments(call.function.arguments),
-          _compacted: `Arguments (${call.function.arguments.length} characters) were removed to fit the context window. The call already ran; see its result.`,
-        }),
-      },
+    tool_calls: message.tool_calls.map((call) => {
+      if (call.function.arguments.length <= 200) return call;
+      const compacted = JSON.stringify({
+        // Short targets (a path, command or query) stay, so the model and the dropped-steps digest still know what ran.
+        ...shortTargetArguments(call.function.arguments),
+        _compacted: `Arguments (${call.function.arguments.length} characters) were removed to fit the context window. The call already ran; see its result.`,
+      });
+      // Arguments that are mostly short targets would only grow; keep them as they are.
+      return compacted.length < call.function.arguments.length ? { ...call, function: { ...call.function, arguments: compacted } } : call;
     }),
   };
 }
@@ -194,6 +193,7 @@ export function trimMessagesToContext(
   const cost = (list: readonly ChatCompletionInputMessage[]) => list.reduce((sum, m) => sum + messageTokenCost(m), 0);
 
   let activeCost = cost(active);
+  let droppedActiveSteps = false;
   if (systemCost + activeCost > budget) {
     // Shrink tool results first, oldest first, but never below a useful floor.
     for (let i = 0; i < active.length && systemCost + activeCost > budget; i++) {
@@ -233,6 +233,7 @@ export function trimMessagesToContext(
       if (dropCount < groups.length) dropCount = Math.min(blocked, groups.length - 1);
       const dropped = groups.slice(0, dropCount);
       const kept = groups.slice(dropCount);
+      droppedActiveSteps = dropped.length > 0;
       if (canDigest && dropped.length > 0) {
         const digest = renderDroppedSteps(dropped, Math.floor(reserve * CHARS_PER_TOKEN));
         if (digest) {
@@ -272,7 +273,10 @@ export function trimMessagesToContext(
 
   let used = systemCost + activeCost;
   const keptEarlier: ChatCompletionInputMessage[][] = [];
-  for (let i = earlier.length - 1; i >= 0; i--) {
+  // Once steps of this turn were dropped, earlier turns stay out: they would only fill the room a
+  // block cut leaves, change the prompt right after the system message every step, and crowd out
+  // the current work they matter less than.
+  for (let i = droppedActiveSteps ? -1 : earlier.length - 1; i >= 0; i--) {
     const group = earlier[i]!;
     const groupCost = cost(group);
     if (used + groupCost > budget) break;
@@ -335,7 +339,7 @@ export function renderDroppedSteps(groups: readonly ChatCompletionInputMessage[]
       const outcome = !result
         ? "no result"
         : result.kind === "failed" ? `failed: ${flatLine(result.error, 140)}` : result.kind === "unknown" ? "ran, outcome not kept" : "ok";
-      const line = `- ${name}${target ? ` ${target}` : ""}: ${outcome}`;
+      const line = `- ${flatLine(name, 60)}${target ? ` ${target}` : ""}: ${outcome}`;
       lines.push(defangTag(redactSecrets(line).text, DROPPED_STEPS_TAG));
       if (result?.kind === "ok" && WRITE_TOOL_RE.test(name)) {
         for (const path of pathArguments(parsedArguments(call.function.arguments))) pushRecent(changed, path, 20);
