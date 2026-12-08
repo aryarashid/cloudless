@@ -1064,6 +1064,21 @@ describe("public site metadata", () => {
       expect(block).not.toMatch(/\bmin-width\s*:/);
     }
   });
+  it("keeps the hero chat cards whole and the tiers table readable on phones", () => {
+    const css = readSite("styles.css");
+
+    // The hero window grows to fit its chat, and no chat part may shrink, so a phone never squeezes the cards.
+    expect(css).toMatch(/(?:^|\n)\.mac--hero \.mac-body \{[^}]*height: auto;/);
+    expect(css).toMatch(/(?:^|\n)\.thread > \* \{ flex-shrink: 0; \}/);
+
+    // On a phone the tiers table stacks, and every model cell carries the column it belongs to.
+    expect(css).toMatch(/@media \(max-width: 560px\) \{\n[^@]*\.tiers \{ min-width: 0; \}/);
+    const rows = [...html.matchAll(/<tr data-tier="\d"[^>]*>(.*?)<\/tr>/g)].map((m) => m[1]!);
+    expect(rows.length).toBe(4);
+    for (const row of rows) {
+      expect([...row.matchAll(/<td data-label="(\w+)">/g)].map((m) => m[1])).toEqual(["Fast", "Balanced", "Smart"]);
+    }
+  });
   it("only links to site files that exist", () => {
     for (const url of referencedUrls(html)) {
       const file = siteFile(url);
