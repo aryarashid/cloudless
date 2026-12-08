@@ -24,14 +24,19 @@ jobs:
           - platform: mac
             runner: macos-15
             arch: arm64,x64
+            checks: --verify
             targets: --mac dir --arm64 --x64
           - platform: win
             runner: windows-latest
             arch: x64
+            checks: --verify
             targets: --win dir --x64
+          # Not ubuntu-latest: Ubuntu 26.04 builds everything for processors with AVX2, its C library
+          # included, so the program meant for older processors would not run on one.
           - platform: linux
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             arch: x64
+            checks: --verify --old-processor
             targets: --linux dir --x64
     runs-on: ${{ matrix.runner }}
     defaults:
@@ -48,8 +53,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Install QEMU, to run the engine as an older processor
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user
       - name: Build the voice engine and transcribe the sample
-        run: node scripts/build-voice-engine.mjs --arch ${{ matrix.arch }} --verify
+        run: node scripts/build-voice-engine.mjs --arch ${{ matrix.arch }} ${{ matrix.checks }}
       - name: Package the app without installers
         env:
           TARGETS: ${{ matrix.targets }}
@@ -100,28 +110,9 @@ jobs:
             fi
           done
 
-      # The app switches to the slower program when the fast one dies on an illegal instruction.
-      # These two steps check that this is what really happens on a processor without AVX2.
-      - name: Run both Linux programs on an emulated 2008 processor
-        if: matrix.platform == 'linux'
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user
-          model="$HOME/.cloudless/build-cache/ggml-base-q5_1.bin"
-          sample="$HOME/.cloudless/build-cache/jfk.wav"
-          cd apps/desktop/resources/voice/x64
-          heard="$(qemu-x86_64 -cpu Nehalem ./whisper-cli-compat -m "$model" -l en -t 4 -nt -np -f "$sample")"
-          echo "whisper-cli-compat heard: $heard"
-          echo "$heard" | grep -qi "ask not what your country can do for you"
-          node -e '
-            const { execFile } = require("node:child_process");
-            const [model, sample] = process.argv.slice(1);
-            execFile("qemu-x86_64", ["-cpu", "Nehalem", "./whisper-cli", "-m", model, "-l", "en", "-t", "4", "-nt", "-np", "-f", sample], (error) => {
-              console.log("whisper-cli on a processor without AVX2:", error ? { code: error.code, signal: error.signal } : "ran");
-              process.exit(error && error.signal === "SIGILL" ? 0 : 1);
-            });
-          ' "$model" "$sample"
+      # The app switches to the slower program when the fast one's exit code says illegal instruction.
+      # Linux proves that under QEMU in the build step. Windows has no such emulator here, so this
+      # checks the one thing that can be checked: the exit code Node sees.
       - name: Confirm how Node reports an illegal instruction on Windows
         if: matrix.platform == 'win'
         run: |

@@ -3,7 +3,7 @@
 // commit, so dictation works without the person installing anything. whisper.cpp publishes no
 // macOS or Linux programs, so it is built here, the same way the Android picture engine is.
 //
-//   node scripts/build-voice-engine.mjs [--arch arm64,x64] [--verify] [--optional] [--force]
+//   node scripts/build-voice-engine.mjs [--arch arm64,x64] [--verify] [--old-processor] [--optional] [--force]
 //   node scripts/build-voice-engine.mjs --check-packaged
 //
 // Output: apps/desktop/resources/voice/<arch>/whisper-cli[.exe], one self-contained file that
@@ -11,6 +11,8 @@
 // processors without AVX2; the app falls back to it when the fast one cannot run.
 //
 // --verify transcribes a pinned sample with each program this computer can run.
+// --old-processor (Linux x64, needs qemu-user) runs both programs as a 2008 processor: the slower one
+//   must transcribe the sample and the fast one must die on an illegal instruction.
 // --optional exits quietly when CMake or git is missing, for local builds. Release builds omit it.
 // --check-packaged runs the engine from inside the apps electron-builder just packaged.
 //
@@ -185,6 +187,40 @@ async function verify(program, label, mayLackAvx2 = false) {
 }
 
 /**
+ * Runs both Linux x64 programs under QEMU as a 2008 processor (Nehalem: SSE4.2, no AVX). The build
+ * flags alone do not settle what a program needs: a build machine whose compiler and C library
+ * assume a newer processor, as Ubuntu 26.04's do, turns out a "slower" program that still needs
+ * AVX2. So this runs them. The fast one must die on an illegal instruction, because that is what
+ * the app switches on.
+ */
+async function verifyOldProcessor() {
+  if (process.platform !== "linux" || process.arch !== "x64") throw new Error("--old-processor works on Linux x64 only.");
+  if (!hasTool("qemu-x86_64")) throw new Error("--old-processor needs qemu-x86_64 (apt-get install qemu-user).");
+  const [model, sample] = [await cached(MODEL), await cached(SAMPLE)];
+  const emulate = (file) => spawnSync(
+    "qemu-x86_64",
+    ["-cpu", "Nehalem", join(voiceDir, "x64", file), "-m", model, "-l", "en", "-t", "4", "-nt", "-np", "-f", sample],
+    { encoding: "utf8", timeout: 900_000 },
+  );
+  const compat = emulate("whisper-cli-compat");
+  if (compat.status !== 0 || !SAMPLE.expect.test(compat.stdout)) {
+    throw new Error(
+      `whisper-cli-compat does not work on a processor without AVX2 (${compat.signal ?? `exit ${compat.status}`}). ` +
+        "Build it where the compiler and C library target plain x86-64, such as Ubuntu 24.04.",
+    );
+  }
+  console.log("[voice-engine] x64/whisper-cli-compat transcribed the sample as a processor without AVX2.");
+  const fast = emulate("whisper-cli");
+  if (fast.signal !== "SIGILL") {
+    throw new Error(
+      `whisper-cli should die on an illegal instruction without AVX2, but ended with ${fast.signal ?? `exit ${fast.status}`}. ` +
+        "The app only switches to the slower program on that signal.",
+    );
+  }
+  console.log("[voice-engine] x64/whisper-cli died on an illegal instruction without AVX2, as the app expects.");
+}
+
+/**
  * Runs the engine from inside each app electron-builder just packaged, so a lost file or a lost
  * execute permission fails the build instead of quietly shipping an app with no mic button.
  */
@@ -216,11 +252,11 @@ async function checkPackaged() {
 async function main() {
   const args = process.argv.slice(2);
   const flag = (name) => args.includes(name);
-  const known = new Set(["--arch", "--verify", "--optional", "--force", "--check-packaged"]);
+  const known = new Set(["--arch", "--verify", "--old-processor", "--optional", "--force", "--check-packaged"]);
   const archIndex = args.indexOf("--arch");
   const unknown = args.filter((arg, i) => !known.has(arg) && i !== archIndex + 1);
   if (unknown.length || (archIndex >= 0 && !args[archIndex + 1])) {
-    throw new Error("Usage: node scripts/build-voice-engine.mjs [--arch arm64,x64] [--verify] [--optional] [--force] | --check-packaged");
+    throw new Error("Usage: node scripts/build-voice-engine.mjs [--arch arm64,x64] [--verify] [--old-processor] [--optional] [--force] | --check-packaged");
   }
   if (flag("--check-packaged")) return checkPackaged();
 
@@ -279,6 +315,7 @@ async function main() {
       else console.log(`[voice-engine] ${label}: this computer cannot run ${arch} programs, so it was not run.`);
     }
   }
+  if (flag("--old-processor")) await verifyOldProcessor();
 }
 
 main().catch((error) => {
