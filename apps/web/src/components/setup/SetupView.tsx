@@ -101,7 +101,8 @@ export function friendlySetupError(error: string, detail = ""): {
       suggestSettings: false,
     };
   }
-  if (/enospc|no space|disk (is )?full|not enough (disk|space|storage)/i.test(combined)) {
+  // "kept free for your system" and "free up some disk space" are the storage manager's own words when the disk is short.
+  if (/enospc|no space|disk (is )?full|not enough (disk|space|storage)|kept free for your system|free up (some )?disk space/i.test(combined)) {
     return {
       title: "Setup needs another try",
       body: "There isn't enough free space on this computer to finish. Free up some storage, then try again.",
