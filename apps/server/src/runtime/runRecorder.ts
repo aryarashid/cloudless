@@ -318,6 +318,8 @@ export function sanitizeRunRecord(input: RunRecord, options: { redact?: boolean 
     // Only set when a model helped, so older records and most turns carry no list at all.
     ...(modelUses.length ? { modelUses } : {}),
     ...(count(value.steers) > 0 ? { steers: count(value.steers) } : {}),
+    ...(typeof value.workspacePath === "string" && value.workspacePath && value.workspacePath.length <= 4096
+      ? { workspacePath: value.workspacePath } : {}),
   };
 }
 

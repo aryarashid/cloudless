@@ -593,6 +593,8 @@ export interface RunRecord {
   modelUses?: ModelUse[];
   /** Mid-turn guidance messages applied during this run. Absent when zero and on older records. */
   steers?: number;
+  /** The linked folder the run worked in. Absent for runs without one, and on older records. */
+  workspacePath?: string;
 }
 
 /** A mid-turn steering note waiting to be picked up at the next step of an active reply. */

@@ -36,7 +36,7 @@ describe("a new chat in a folder picks up where the last one left off", () => {
       const earlier = db.createConversation("m");
       db.updateConversation(earlier.id, { workspacePath: folder });
       const asked = db.addMessage({ conversationId: earlier.id, role: "user", content: "Add a parser" });
-      const run = db.createRun({ conversationId: earlier.id, userMessageId: asked.id, surface: "project" });
+      const run = db.createRun({ conversationId: earlier.id, userMessageId: asked.id, surface: "project", workspacePath: folder });
       db.updateRun(run.id, {
         status: "paused", rounds: 6, toolCount: 5,
         files: [{ path: "src/parser.ts", action: "created" }, { path: "src/index.ts", action: "edited" }, { path: "src/parser.ts", action: "edited" }],
@@ -58,9 +58,14 @@ describe("a new chat in a folder picks up where the last one left off", () => {
       expect(db.latestRunInFolder(path.join(folder, "nope"), fresh.id)).toBeUndefined();
       // A later plain question and answer in the folder does not hide the session that did the work.
       const question = db.addMessage({ conversationId: earlier.id, role: "user", content: "What does the parser return?" });
-      const chat = db.createRun({ conversationId: earlier.id, userMessageId: question.id, surface: "project" });
+      const chat = db.createRun({ conversationId: earlier.id, userMessageId: question.id, surface: "project", workspacePath: folder });
       db.updateRun(chat.id, { status: "done", rounds: 1, toolCount: 0 });
       expect(db.latestRunInFolder(folder, fresh.id)?.id).toBe(run.id);
+      // Relinked to another folder, the chat's old work is not shown as done there.
+      const moved = tmp("cl-moved-");
+      db.updateConversation(earlier.id, { workspacePath: moved });
+      expect(db.latestRunInFolder(moved, fresh.id)).toBeUndefined();
+      expect(db.latestRunInFolder(folder, fresh.id)).toBeUndefined();
     } finally {
       db.close();
     }

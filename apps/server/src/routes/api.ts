@@ -2313,7 +2313,9 @@ export function createApiServer({
         // finished plain exchange still ends the carry-over.
         const workSoFar = renderWorkSoFar(db.latestRunWithWork(id) ?? null);
         // Start before the look, and before any history compaction can load the author.
-        const run = db.createRun({ conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface });
+        const run = db.createRun({
+          conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface, workspacePath: verifiedWorkspace?.path ?? null,
+        });
         const turnRecorder = new RunRecorder(db, run);
         recorder = turnRecorder;
         observeEvent = (event) => turnRecorder.onEvent(event);

@@ -1936,6 +1936,8 @@ export class CloudlessDatabase {
   /** Starts the durable record of one assistant turn. Throws when the conversation does not exist. */
   createRun(input: {
     conversationId: string; userMessageId: string; surface: RunRecord["surface"]; kind?: RunRecord["kind"];
+    /** The folder the run works in, so its work is never shown as done in another folder after a relink. */
+    workspacePath?: string | null;
   }): RunRecord {
     const now = Date.now();
     // `kind` lives in the record JSON only, so no column or migration is needed.
@@ -1945,6 +1947,7 @@ export class CloudlessDatabase {
       ...(input.kind === "image" ? { kind: "image" as const } : {}), startedAt: now, updatedAt: now,
       rounds: 0, budgetReached: false, error: null, tools: [], toolCount: 0, plan: [], subagents: [], compaction: null,
       memoryEvents: [], files: [], lastCheck: null,
+      ...(input.workspacePath ? { workspacePath: input.workspacePath } : {}),
     });
     if (this.sqlite) {
       if (!this.sqlite.prepare("SELECT 1 FROM conversations WHERE id = ?").get(run.conversationId)) {
@@ -2021,8 +2024,9 @@ export class CloudlessDatabase {
   latestRunInFolder(workspacePath: string, excludeId: string, chats = 5): RunRecord | undefined {
     let newest: RunRecord | undefined;
     for (const chat of this.listConversationsInFolder(workspacePath, excludeId, chats)) {
-      // Only a run that left something to carry on from: a plain question and answer says nothing.
-      const run = this.latestRunWithWork(chat.conversationId, runLeftWork);
+      // Only a run that left something to carry on from, in this folder: a plain question and
+      // answer says nothing, and work a relinked chat did in another folder is not "here".
+      const run = this.latestRunWithWork(chat.conversationId, (candidate) => candidate.workspacePath === workspacePath && runLeftWork(candidate));
       if (run && (!newest || run.startedAt > newest.startedAt)) newest = run;
     }
     return newest;
