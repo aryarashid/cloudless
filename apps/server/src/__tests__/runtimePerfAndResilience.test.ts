@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { StreamCompletionOptions } from "../engineTypes.js";
 import { resolveCloudlessPaths } from "../paths.js";
 import { AdaptiveInferenceRouter } from "../runtime/backendRouter.js";
+import { EngineStoppedError } from "../runtime/engineFailure.js";
 import { LlamaRuntime } from "../runtime/llamaRuntime.js";
 import { MlxRuntime } from "../runtime/mlxRuntime.js";
 import { ActiveTask } from "../runtime/taskRunner.js";
@@ -245,16 +246,23 @@ describe.each(["mlx", "llama"] as const)("%s completion transport", (engine) => 
     expect(stop).not.toHaveBeenCalled();
   });
 
-  it("retries a reset pooled socket before headers without changing template options", async () => {
-    const reset = Object.assign(new Error("reset"), { code: "UND_ERR_SOCKET" });
-    const fetch = vi.fn(async (_url: string, _init: RequestInit) => answer())
-      .mockRejectedValueOnce(new TypeError("fetch failed", { cause: reset }));
+  it.each(["UND_ERR_SOCKET", "ECONNRESET"])("does not replay an accepted completion after %s before headers", async (code) => {
+    let accepted = 0;
+    const fetch = vi.fn(async () => {
+      // The engine accepted the POST, but its socket closed before response headers.
+      accepted += 1;
+      if (accepted === 1) {
+        throw new TypeError("fetch failed", { cause: Object.assign(new Error("reset"), { code }) });
+      }
+      return answer();
+    });
     vi.stubGlobal("fetch", fetch);
-    await expect(runtimeAt().streamChatCompletion({ ...turn, enableThinking: true }, vi.fn()))
-      .resolves.toMatchObject({ content: "answer", aborted: false });
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(fetch.mock.calls[1]).toEqual(fetch.mock.calls[0]);
-    expect(JSON.parse(String(fetch.mock.calls[1]![1].body)).chat_template_kwargs).toEqual({ enable_thinking: true });
+    const runtime = runtimeAt();
+    const stop = vi.spyOn(runtime, "stop").mockResolvedValue();
+    await expect(runtime.streamChatCompletion(turn, vi.fn()))
+      .rejects.toMatchObject({ name: "EngineStoppedError" });
+    expect(accepted).toBe(1);
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it("retries a busy worker once with the identical request and cancels the rejected body", async () => {
@@ -324,6 +332,15 @@ describe("adaptive router during redirects", () => {
     vi.stubGlobal("fetch", vi.fn(async () => answer()));
     await expect(router.streamChatCompletion(turn, vi.fn())).resolves.toMatchObject({ engine: "mlx", aborted: false });
     expect(stop).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it("does not replay an ambiguous MLX completion through llama", async () => {
+    const { router, mlx, fallback } = setup();
+    const lost = new EngineStoppedError("connection lost before headers");
+    vi.spyOn(mlx, "streamChatCompletion").mockRejectedValueOnce(lost);
+    fallback.mockRejectedValue(new Error("unexpected replay"));
+    await expect(router.streamChatCompletion(turn, vi.fn())).rejects.toBe(lost);
     expect(fallback).not.toHaveBeenCalled();
   });
 
