@@ -266,7 +266,7 @@ describe("routePrompt Auto model", () => {
     expect(route("hi there!", { installedModels: smartOnly }).resolvedModelId).toBe("qwen3.8-27b");
   });
 
-  it("prefers installed coding or reasoning specialists when in the same capacity class, without downgrading a larger Workstation Smart model", () => {
+  it("prefers stronger coding or reasoning specialists without downgrading a Workstation Smart model", () => {
     const withSpecialists = [...TRIO, installed("devstral-small-2507"), installed("deepseek-r1-8b")];
     expect(route("Build a landing page for my bakery", { installedModels: withSpecialists }).resolvedModelId).toBe(
       "devstral-small-2507",
@@ -276,8 +276,7 @@ describe("routePrompt Auto model", () => {
     );
     expect(route("hi there!", { installedModels: withSpecialists }).resolvedModelId).toBe("qwen3.5-2b");
 
-    // On a Workstation machine with Inkling 2 Mini (16.6 GB), installing compact DeepSeek R1 8B (5.0 GB)
-    // must NOT downgrade reasoning prompts away from Inkling 2 Mini.
+    // DeepSeek R1's reasoning score (83) must not displace Inkling 2 Mini (91).
     const workstationWithSmallSpecialist = [
       installed("qwen3.5-2b", "fast"),
       installed("gpt-oss-20b", "balanced"),
@@ -287,6 +286,25 @@ describe("routePrompt Auto model", () => {
     expect(
       route("Prove that the square root of 2 is irrational", { installedModels: workstationWithSmallSpecialist }).resolvedModelId,
     ).toBe("inkling-2-mini");
+  });
+
+  it("does not let a lower-scoring coding specialist displace a stronger Smart model", () => {
+    const models = [installed("inkling-2-mini", "smart"), installed("devstral-small-2507")];
+    for (const installedModels of [models, [...models].reverse()]) {
+      expect(route("Refactor the auth module", { installedModels, hasWorkspace: true }).resolvedModelId)
+        .toBe("inkling-2-mini");
+    }
+    expect(route("Refactor the auth module", {
+      installedModels: models, selectedModelId: "devstral-small-2507",
+    }).resolvedModelId).toBe("devstral-small-2507");
+  });
+
+  it("uses a higher-scoring compact specialist instead of judging its capability by file size", () => {
+    const models = [installed("gemma4-26b-a4b", "balanced"), installed("mimo-v2.6-distill-9b")];
+    for (const installedModels of [models, [...models].reverse()]) {
+      expect(route("Build a landing page for my bakery", { installedModels }).resolvedModelId)
+        .toBe("mimo-v2.6-distill-9b");
+    }
   });
 
   it("uses the trio role over the catalog role", () => {
