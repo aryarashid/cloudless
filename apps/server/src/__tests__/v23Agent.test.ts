@@ -373,6 +373,21 @@ describe("v2.3 run budget and endings", () => {
     expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "paused", budgetReached: true });
   });
 
+  it("runs a tool whose name a small model wrote with a prefix and other case", async () => {
+    const engine = await startApi((_options, _emit, index) => index === 0
+      ? callTool("functions.Workspace-Read-File", { path: "src/app.ts" }, "call_read")
+      : answer("It is 41."), "v23-mangled-tool-name");
+    const chat = db.createConversation(modelId);
+    await linkedProject(chat.id);
+    const events = await streamChat(await send(chat.id, "What is the answer in app.ts?"));
+    expect(events.find((event) => event.type === "tool_result")).toMatchObject({ name: "workspace_read_file", ok: true });
+    const second = engine.stream.mock.calls[1]![0] as { messages: Array<{ role: string; content?: unknown; tool_calls?: Array<{ function: { name: string } }> }> };
+    const call = second.messages.find((message) => message.tool_calls?.length);
+    expect(call?.tool_calls?.[0]?.function.name).toBe("workspace_read_file");
+    const result = second.messages.find((message) => message.role === "tool");
+    expect(String(result?.content)).toContain("answer = 41");
+  });
+
   it("ends the run as failed when the engine errors, and says so before the error", async () => {
     await startApi(() => { throw new Error("The engine fell over."); });
     const chat = db.createConversation(modelId);

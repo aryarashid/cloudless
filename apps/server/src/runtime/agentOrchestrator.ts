@@ -19,6 +19,7 @@ import {
   contentText,
   executeAgentTool,
   READ_ONLY_TOOL_NAMES,
+  resolveToolCallName,
   type AgentCapabilities,
   type ToolExecutionContext,
   type ToolExecutionOutcome,
@@ -2329,7 +2330,7 @@ export async function runSubagent(
         if (signal.aborted) signal.throwIfAborted();
         throw new Error("The local model stopped before the subagent finished.");
       }
-      const calls: ToolCallRecord[] = result.toolCalls ?? [];
+      const calls: ToolCallRecord[] = (result.toolCalls ?? []).map((call) => resolveToolCallName(call, allowedTools));
       if (result.content.trim()) finalText = result.content.trim();
       if (!calls.length || finalRound) break;
       messages.push({

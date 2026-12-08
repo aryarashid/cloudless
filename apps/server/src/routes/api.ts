@@ -74,6 +74,7 @@ import {
   MAX_INLINED_VISUAL_FRAME_BYTES,
   messagesHaveImages,
   pinWorkspaceRoot,
+  resolveToolCallName,
   stopActiveCommands,
   verifyHtmlDocument,
   verifyWorkspaceRoot,
@@ -3155,7 +3156,9 @@ export function createApiServer({
             aborted = true;
             break;
           }
-          const toolCalls = roundResult.toolCalls ?? [];
+          // A mangled name (`functions.x`, other case) is fixed before anything reads it, so the
+          // history, the steps shown and the loop guard all see the tool that actually runs.
+          const toolCalls = (roundResult.toolCalls ?? []).map((call) => resolveToolCallName(call, allowedToolNames));
           if (toolCalls.length === 0) {
             // If guidance arrived right as the model finished writing, pivot cleanly before ending the turn.
             if (task.hasPendingSteer()) {
