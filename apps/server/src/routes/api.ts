@@ -1658,6 +1658,9 @@ export function createApiServer({
     getActiveModelId: () => runtime.getActiveModelId(),
     listMemories: () => db.listMemories(),
     addMemory: (category, content, opts) => db.addMemory(category, content, opts),
+    removeMemory: (memoryId) => {
+      db.deleteMemory(memoryId);
+    },
     extractNotes: async (prompt, targetModelId, signal) => {
       const targetModel = selectedModel(targetModelId);
       if (!targetModel?.localPath || runtime.getActiveModelId() !== targetModelId) return "";
@@ -2295,6 +2298,7 @@ export function createApiServer({
             try {
               projectBrief = buildProjectBrief(verifiedWorkspace.path, {
                 recentChats: db.listConversationsInFolder(verifiedWorkspace.path, id, 3),
+                lastSession: db.latestRunInFolder(verifiedWorkspace.path, id) ?? null,
               });
             } catch {
               projectBrief = "";

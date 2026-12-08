@@ -1830,6 +1830,10 @@ export class CloudlessDatabase {
     const now = Date.now();
     const source = options?.source;
     const sourceConversationId = options?.sourceConversationId ?? null;
+    // A note learned in the background reaches chats when they next start, as in Hermes. Open
+    // chats keep their frozen memory, so the engine can reuse its prompt cache instead of
+    // re-reading the whole chat for a note the user did not ask for. Edits and deletes still clear.
+    const keepSnapshots = source === "learned";
     const entry: MemoryEntry = {
       id: `mem_${randomUUID().replaceAll("-", "").slice(0, 20)}`,
       category,
@@ -1844,16 +1848,21 @@ export class CloudlessDatabase {
         this.sqlite!.prepare(
           "INSERT INTO memories (id, category, content, createdAt, updatedAt, source, source_conversation_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
         ).run(entry.id, entry.category, entry.content, entry.createdAt, entry.updatedAt, source ?? null, sourceConversationId);
+        if (keepSnapshots) return;
         this.clearSqliteMemorySnapshots();
       });
     } else {
-      this.writeJson({ ...this.state, memories: [...this.state.memories, entry], conversations: this.jsonWithoutMemorySnapshots() });
+      this.writeJson({
+        ...this.state,
+        memories: [...this.state.memories, entry],
+        conversations: keepSnapshots ? this.state.conversations : this.jsonWithoutMemorySnapshots(),
+      });
     }
     return { ...entry };
   }
 
   /**
-   * Every memory change drops the frozen memory of every conversation, so the next turn of any chat
+   * Every memory change but a learned note drops the frozen memory of every conversation, so the next turn of any chat
    * sees the change (a deleted memory stops reaching old chats). Runs in the same transaction as the
    * memory write, and only after it succeeded. Does not touch updatedAt.
    */
@@ -2000,6 +2009,19 @@ export class CloudlessDatabase {
    * the same "user message still exists" rule as `listRuns`. Looks through every run of the
    * conversation, so any number of image or empty turns after it cannot hide it.
    */
+  /**
+   * The newest run with work from another chat linked to the same folder, for a new chat's brief.
+   * Looks at the few most recently active chats there, so it stays cheap.
+   */
+  latestRunInFolder(workspacePath: string, excludeId: string, chats = 5): RunRecord | undefined {
+    let newest: RunRecord | undefined;
+    for (const chat of this.listConversationsInFolder(workspacePath, excludeId, chats)) {
+      const run = this.latestRunWithWork(chat.conversationId);
+      if (run && (!newest || run.startedAt > newest.startedAt)) newest = run;
+    }
+    return newest;
+  }
+
   latestRunWithWork(conversationId: string): RunRecord | undefined {
     if (this.sqlite) {
       const page = 200;

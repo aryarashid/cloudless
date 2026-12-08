@@ -1,5 +1,5 @@
 import type { MemoryCategory, MemoryEntry, RunRecord } from "@cloudless/shared";
-import { isPromptInjectionMemory, normalizeMemoryContent } from "./memoryGuard.js";
+import { isPromptInjectionMemory, MEMORY_LIMITS, normalizeMemoryContent } from "./memoryGuard.js";
 import { redactSecrets } from "./secretRedactor.js";
 
 /**
@@ -29,6 +29,8 @@ export interface LearningLoopDeps {
   getActiveModelId: () => string | null;
   listMemories: () => MemoryEntry[];
   addMemory: (category: MemoryCategory, content: string, options: { source: "learned"; sourceConversationId: string }) => MemoryEntry;
+  /** Removes one memory. With it, a full category makes room by dropping its oldest untouched learned notes. */
+  removeMemory?: (id: string) => void;
   /** Runs a single low-token extraction on the already-loaded model. Never swaps models. */
   extractNotes: (prompt: string, modelId: string, signal: AbortSignal) => Promise<string>;
   onLearned?: (conversationId: string, entry: MemoryEntry) => void;
@@ -225,6 +227,31 @@ export class LearningIdleQueue {
     this.timer.unref();
   }
 
+  /**
+   * Learned notes roll over instead of stopping when a category is full: the oldest learned notes
+   * the user never edited go first, until the new one fits. Notes the user wrote or edited are
+   * never removed, so when only those fill the category the new note is skipped as before.
+   */
+  private makeRoom(category: MemoryCategory, incomingChars: number): void {
+    const remove = this.deps.removeMemory;
+    if (!remove) return;
+    const inCategory = this.deps.listMemories().filter((entry) => entry.category === category);
+    let used = inCategory.reduce((sum, entry) => sum + entry.content.length, 0);
+    const limit = MEMORY_LIMITS[category];
+    if (used + incomingChars <= limit) return;
+    const removable = inCategory
+      .filter((entry) => entry.source === "learned" && entry.updatedAt === entry.createdAt)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    const freeable = removable.reduce((sum, entry) => sum + entry.content.length, 0);
+    // Only remove anything when the removals are enough for the new note.
+    if (used - freeable + incomingChars > limit) return;
+    for (const entry of removable) {
+      if (used + incomingChars <= limit) break;
+      remove(entry.id);
+      used -= entry.content.length;
+    }
+  }
+
   private async drainOne(): Promise<void> {
     if (this.stopped || this.liveTurns > 0 || this.activeReview || this.pending.size === 0) return;
     if (!this.deps.isEnabled()) {
@@ -253,6 +280,7 @@ export class LearningIdleQueue {
       const candidates = parseLearnedCandidates(raw, this.deps.listMemories());
       for (const candidate of candidates) {
         try {
+          this.makeRoom(candidate.category, candidate.content.length);
           const saved = this.deps.addMemory(candidate.category, candidate.content, {
             source: "learned",
             sourceConversationId: digest.conversationId,
