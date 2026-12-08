@@ -347,10 +347,15 @@ async function loadBundledServer(): Promise<string> {
   const webDist = app.isPackaged
     ? path.join(process.resourcesPath, "web")
     : path.join(app.getAppPath(), "../web/dist");
+  const resources = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources");
   const bundledRuntime = path.join(
-    app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources"), "runtime",
+    resources, "runtime",
     process.arch,
     process.platform === "win32" ? "llama-server.exe" : "llama-server",
+  );
+  // The voice dictation engine, built for every desktop by scripts/build-voice-engine.mjs.
+  const bundledVoice = path.join(
+    resources, "voice", process.arch, process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli",
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
@@ -371,6 +376,9 @@ async function loadBundledServer(): Promise<string> {
   if (process.platform === "darwin" && process.arch === "arm64" && existsSync(bundledRuntime)) {
     env.CLOUDLESS_LLAMA_SERVER_PATH = bundledRuntime;
   }
+  // With this, the mic button needs nothing installed. A source build without the engine leaves it
+  // unset, and dictation looks for whisper-cli on the computer as before.
+  if (existsSync(bundledVoice)) env.CLOUDLESS_BUNDLED_WHISPER_CLI = bundledVoice;
   // The Unix process group lets the forced-shutdown path also stop llama-server.
   const child = spawn(process.execPath, [serverModule], {
     env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: process.platform !== "win32",

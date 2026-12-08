@@ -10,6 +10,7 @@ release
 *.AppImage
 *.exe
 apps/desktop/resources/runtime
+apps/desktop/resources/voice
 apps/ios/Frameworks
 apps/ios/build
 apps/ios/DerivedData

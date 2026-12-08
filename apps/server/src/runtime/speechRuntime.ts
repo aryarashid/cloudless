@@ -180,6 +180,20 @@ const UPGRADE_RETRY_MS = 30 * 60 * 1000;
 /** How often a background download checks whether the user paused background downloads. */
 const PAUSE_CHECK_MS = 1_000;
 
+/**
+ * The engine built into the desktop app comes in two programs on Windows and Linux x64: one that
+ * needs AVX2 and a slower one beside it for processors without it. The slow one gets this many
+ * times longer before a transcription is stopped.
+ */
+const COMPAT_SLOWDOWN = 4;
+
+/** True when a program died because the processor lacks an instruction it was built with. */
+export function isIllegalInstruction(error: unknown): boolean {
+  const failure = error as { signal?: unknown; code?: unknown } | null;
+  // Windows reports STATUS_ILLEGAL_INSTRUCTION as the exit code; everywhere else it is a signal.
+  return failure?.signal === "SIGILL" || failure?.code === 0xc000001d;
+}
+
 /** Waits between download attempts. A drop or stall with no new bytes uses the next entry. */
 const DOWNLOAD_RETRY_DELAYS_MS: readonly number[] = [1_000, 3_000, 10_000, 30_000];
 
@@ -343,6 +357,11 @@ export class SpeechRuntime implements ISpeechRuntime {
   private readonly upgradeFailedAt = new Map<string, number>();
   private venvInstallPromise: Promise<string> | null = null;
   private transcribeChain: Promise<unknown> = Promise.resolve();
+  /**
+   * Whether this processor runs the built-in engine's fast program. Unknown until the first
+   * transcription, and only asked where a slower program sits beside it.
+   */
+  private builtInSpeed: "fast" | "compat" | "unknown" = "unknown";
   private readonly catalog: readonly WhisperModelDefinition[];
   /** True while the user has paused background downloads in Cloudless. */
   private downloadsPaused: () => boolean = () => false;
@@ -357,6 +376,8 @@ export class SpeechRuntime implements ISpeechRuntime {
     private readonly hardware: HardwareProfile,
     private readonly options: {
       whisperBin?: string | null;
+      /** The engine built into the desktop app. Defaults to CLOUDLESS_BUNDLED_WHISPER_CLI. */
+      bundledWhisperBin?: string | null;
       uvBin?: string | null;
       allowAutoDownload?: boolean;
       /** Smallest first, as in WHISPER_MODEL_CATALOG. Tests pass their own. */
@@ -409,12 +430,31 @@ export class SpeechRuntime implements ISpeechRuntime {
     }
     const envBin = process.env.CLOUDLESS_WHISPER_BIN?.trim();
     const binName = process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli";
+    const builtIn = this.builtInWhisper();
     const extras = [
+      // A program the person chose wins. Then the one built into the app, so dictation needs no
+      // install and behaves the same on every computer. Then whatever is already on this one.
       envBin || "",
+      (this.builtInSpeed === "compat" ? builtIn?.compat : builtIn?.fast) ?? "",
       path.join(this.paths.runtimeDir, binName),
       ...(process.platform === "darwin" ? ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"] : []),
     ];
     return findExecutable([binName, "whisper-cpp"], extras);
+  }
+
+  /** The engine built into the desktop app, and the slower program beside it for older processors. */
+  private builtInWhisper(): { fast: string; compat: string } | null {
+    const fast = this.options.bundledWhisperBin !== undefined
+      ? this.options.bundledWhisperBin
+      : process.env.CLOUDLESS_BUNDLED_WHISPER_CLI?.trim();
+    if (!fast) return null;
+    return { fast, compat: path.join(path.dirname(fast), `whisper-cli-compat${path.extname(fast)}`) };
+  }
+
+  /** True when `program` is the built-in fast program and its slower stand-in is there to fall back to. */
+  private async hasCompatFallback(program: string): Promise<boolean> {
+    const builtIn = this.builtInWhisper();
+    return !!builtIn && program === builtIn.fast && (await isExecutable(builtIn.compat));
   }
 
   private async findUv(): Promise<string | null> {
@@ -442,6 +482,8 @@ export class SpeechRuntime implements ISpeechRuntime {
 
   /** The model this computer should end up using. */
   private async targetWhisperModel(): Promise<WhisperModelDefinition> {
+    // A processor that needs the slower program would make a bigger model feel stuck.
+    if (this.builtInSpeed === "compat") return this.floorModel;
     const installed = new Set<string>();
     for (const model of this.catalog) {
       // A model already downloading counts as having its room, so a partly written file does not
@@ -539,11 +581,17 @@ export class SpeechRuntime implements ISpeechRuntime {
    */
   private async ensureWhisperModel(
     signal?: AbortSignal,
+    options: { holdUpgrade?: boolean } = {},
   ): Promise<{ model: WhisperModelDefinition; modelPath: string }> {
     const target = await this.targetWhisperModel();
     const ready = await this.readyWhisperModel(target);
+    // `holdUpgrade`: the bigger model waits until the first transcription shows this processor is
+    // fast enough for it. The next dictation starts it.
+    const upgrade = () => {
+      if (!options.holdUpgrade) this.startBackgroundDownload(target);
+    };
     if (ready) {
-      if (ready.id !== target.id && !signal?.aborted) this.startBackgroundDownload(target);
+      if (ready.id !== target.id && !signal?.aborted) upgrade();
       return { model: ready, modelPath: this.whisperModelPath(ready) };
     }
     if (this.options.allowAutoDownload === false) {
@@ -553,7 +601,7 @@ export class SpeechRuntime implements ISpeechRuntime {
     if (signal?.aborted) throw speechAbortError("Voice setup was cancelled.");
     const floor = this.floorModel;
     const modelPath = await waitUnlessAborted(this.downloadOnce(floor, false), signal, "Voice setup was cancelled.");
-    if (target.id !== floor.id) this.startBackgroundDownload(target);
+    if (target.id !== floor.id) upgrade();
     return { model: floor, modelPath };
   }
 
@@ -802,18 +850,30 @@ export class SpeechRuntime implements ISpeechRuntime {
       await writeFile(tempWav, wavBuffer, { mode: 0o600 });
       const whisperCli = await this.findWhisperCli();
       if (whisperCli) {
-        const { model, modelPath } = await this.ensureWhisperModel(options.signal);
+        const untried = this.builtInSpeed === "unknown" && (await this.hasCompatFallback(whisperCli));
+        const { model, modelPath } = await this.ensureWhisperModel(options.signal, { holdUpgrade: untried });
         const threads = String(Math.max(1, Math.min(this.hardware.cpuCores || 4, 8)));
-        const { stdout } = await execFileAsync(
-          whisperCli,
-          ["-m", modelPath, "-l", language, "-t", threads, "-nt", "-np", "-f", tempWav],
-          {
-            timeout: transcribeTimeoutMs(model, audioSeconds),
+        const run = (program: string, slowdown: number) =>
+          execFileAsync(program, ["-m", modelPath, "-l", language, "-t", threads, "-nt", "-np", "-f", tempWav], {
+            timeout: transcribeTimeoutMs(
+              { cpuSecondsPerAudioSecond: model.cpuSecondsPerAudioSecond * slowdown },
+              audioSeconds,
+            ),
             maxBuffer: 2 * 1024 * 1024,
             signal: options.signal,
             windowsHide: true,
-          },
-        );
+          });
+        let stdout: string;
+        try {
+          ({ stdout } = await run(whisperCli, this.builtInSpeed === "compat" ? COMPAT_SLOWDOWN : 1));
+          if (untried) this.builtInSpeed = "fast";
+        } catch (error) {
+          // The fast program needs AVX2. On a processor without it, the slower one takes over from
+          // here on, with the base model.
+          if (!untried || !isIllegalInstruction(error)) throw error;
+          this.builtInSpeed = "compat";
+          ({ stdout } = await run(this.builtInWhisper()!.compat, COMPAT_SLOWDOWN));
+        }
         return {
           text: cleanTranscript(stdout),
           engine: "whisper-cli",

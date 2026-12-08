@@ -24,6 +24,11 @@ extraResources:
     to: THIRD_PARTY_NOTICES.md
   - from: ../../licenses
     to: licenses
+  # The voice dictation engine for this processor type, from scripts/build-voice-engine.mjs.
+  - from: resources/voice
+    to: voice
+    filter:
+      - "${arch}/**/*"
 mac:
   icon: resources/icon.icns
   artifactName: Cloudless-${version}-mac-${arch}.${ext}

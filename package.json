@@ -14,9 +14,9 @@
     "build:app": "pnpm --filter @cloudless/shared build && pnpm --filter @cloudless/server build && pnpm --filter @cloudless/web build",
     "typecheck": "pnpm --filter @cloudless/shared build && pnpm -r typecheck",
     "test": "pnpm --filter @cloudless/shared build && pnpm -r test",
-    "dist:mac": "pnpm build && node scripts/bundle-llama-runtime.mjs && pnpm --filter @cloudless/desktop dist:mac",
-    "dist:win": "pnpm build && pnpm --filter @cloudless/desktop dist:win",
-    "dist:linux": "pnpm build && pnpm --filter @cloudless/desktop dist:linux",
+    "dist:mac": "pnpm build && node scripts/bundle-llama-runtime.mjs && node scripts/build-voice-engine.mjs --optional && pnpm --filter @cloudless/desktop dist:mac",
+    "dist:win": "pnpm build && node scripts/build-voice-engine.mjs --optional && pnpm --filter @cloudless/desktop dist:win",
+    "dist:linux": "pnpm build && node scripts/build-voice-engine.mjs --optional && pnpm --filter @cloudless/desktop dist:linux",
     "clean": "rm -rf packages/*/dist apps/*/dist apps/*/dist-electron apps/*/release"
   },
   "devDependencies": {

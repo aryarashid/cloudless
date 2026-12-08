@@ -46,12 +46,15 @@ jobs:
           - platform: mac
             runner: macos-15
             targets: --mac dmg zip --arm64 --x64
+            voice_arch: arm64,x64
           - platform: win
             runner: windows-latest
             targets: --win nsis --x64
+            voice_arch: x64
           - platform: linux
             runner: ubuntu-latest
             targets: --linux AppImage --x64
+            voice_arch: x64
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -69,6 +72,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Build the voice dictation engine and transcribe the sample
+        run: node scripts/build-voice-engine.mjs --arch ${{ matrix.voice_arch }} --verify
       - name: Bundle Apple Silicon inference runtime
         if: matrix.platform == 'mac'
         env:
@@ -107,6 +112,8 @@ jobs:
           read -r -a targets <<< "$TARGETS"
           pnpm --filter @cloudless/desktop exec electron-builder "${targets[@]}" \
             --config electron-builder.yml "-c.extraMetadata.version=$version" --publish never
+      - name: Run the voice engine from inside the packaged app
+        run: node scripts/build-voice-engine.mjs --check-packaged
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.platform }}

@@ -1,0 +1,141 @@
+name: Voice engine
+
+# Builds the voice dictation engine the way a release does and runs it from inside a packaged app,
+# so a broken build shows up on the pull request that caused it and not on release day.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - scripts/build-voice-engine.mjs
+      - scripts/adhoc-sign-mac.cjs
+      - apps/desktop/electron-builder.yml
+      - .github/workflows/voice-engine.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: mac
+            runner: macos-15
+            arch: arm64,x64
+            targets: --mac dir --arm64 --x64
+          - platform: win
+            runner: windows-latest
+            arch: x64
+            targets: --win dir --x64
+          - platform: linux
+            runner: ubuntu-latest
+            arch: x64
+            targets: --linux dir --x64
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.34.6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Build the voice engine and transcribe the sample
+        run: node scripts/build-voice-engine.mjs --arch ${{ matrix.arch }} --verify
+      - name: Package the app without installers
+        env:
+          TARGETS: ${{ matrix.targets }}
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          CLOUDLESS_SKIP_NOTARIZE: "1"
+        run: |
+          read -r -a targets <<< "$TARGETS"
+          pnpm --filter @cloudless/desktop exec electron-builder "${targets[@]}" \
+            --config electron-builder.yml --publish never
+      - name: Run the engine from inside the packaged app
+        run: node scripts/build-voice-engine.mjs --check-packaged
+
+      # The engine must need nothing the operating system does not already have.
+      - name: Check the Mac programs use only system libraries
+        if: matrix.platform == 'mac'
+        run: |
+          set -euo pipefail
+          for arch in arm64 x64; do
+            program="apps/desktop/resources/voice/$arch/whisper-cli"
+            otool -L "$program"
+            if otool -L "$program" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/System/Library/|/usr/lib/)'; then
+              echo "::error::$program needs a library that macOS does not include."
+              exit 1
+            fi
+          done
+      - name: Check the Linux programs are fully static
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          for name in whisper-cli whisper-cli-compat; do
+            program="apps/desktop/resources/voice/x64/$name"
+            file "$program"
+            file "$program" | grep -q "statically linked" || { echo "::error::$name is not statically linked."; exit 1; }
+          done
+      - name: Check the Windows programs need no Visual C++ runtime
+        if: matrix.platform == 'win'
+        run: |
+          set -euo pipefail
+          vs="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath)"
+          dumpbin="$(ls "$(cygpath -u "$vs")"/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe | tail -n 1)"
+          for name in whisper-cli.exe whisper-cli-compat.exe; do
+            program="apps/desktop/resources/voice/x64/$name"
+            needs="$("$dumpbin" -nologo -dependents "$program")"
+            echo "$needs"
+            if echo "$needs" | grep -Ei 'vcruntime|msvcp|vcomp|ucrtbase|api-ms-win-crt'; then
+              echo "::error::$name needs a runtime library that Windows does not include."
+              exit 1
+            fi
+          done
+
+      # The app switches to the slower program when the fast one dies on an illegal instruction.
+      # These two steps check that this is what really happens on a processor without AVX2.
+      - name: Run both Linux programs on an emulated 2008 processor
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user
+          model="$HOME/.cloudless/build-cache/ggml-base-q5_1.bin"
+          sample="$HOME/.cloudless/build-cache/jfk.wav"
+          cd apps/desktop/resources/voice/x64
+          heard="$(qemu-x86_64 -cpu Nehalem ./whisper-cli-compat -m "$model" -l en -t 4 -nt -np -f "$sample")"
+          echo "whisper-cli-compat heard: $heard"
+          echo "$heard" | grep -qi "ask not what your country can do for you"
+          node -e '
+            const { execFile } = require("node:child_process");
+            const [model, sample] = process.argv.slice(1);
+            execFile("qemu-x86_64", ["-cpu", "Nehalem", "./whisper-cli", "-m", model, "-l", "en", "-t", "4", "-nt", "-np", "-f", sample], (error) => {
+              console.log("whisper-cli on a processor without AVX2:", error ? { code: error.code, signal: error.signal } : "ran");
+              process.exit(error && error.signal === "SIGILL" ? 0 : 1);
+            });
+          ' "$model" "$sample"
+      - name: Confirm how Node reports an illegal instruction on Windows
+        if: matrix.platform == 'win'
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/illegal-instruction"
+          mkdir -p "$work"
+          printf '#include <intrin.h>\nint main(void) { __ud2(); return 0; }\n' > "$work/trap.c"
+          printf 'cmake_minimum_required(VERSION 3.15)\nproject(trap C)\nset(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreaded)\nadd_executable(trap trap.c)\n' > "$work/CMakeLists.txt"
+          cmake -S "$work" -B "$work/build" -A x64
+          cmake --build "$work/build" --config Release
+          node -e '
+            const { execFile } = require("node:child_process");
+            execFile(process.argv[1], (error) => {
+              console.log("Node reports:", error ? { code: error.code, signal: error.signal } : "ran");
+              process.exit(error && error.code === 0xc000001d ? 0 : 1);
+            });
+          ' "$work/build/Release/trap.exe"
