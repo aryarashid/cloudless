@@ -1659,7 +1659,8 @@ export function createApiServer({
     listMemories: () => db.listMemories(),
     addMemory: (category, content, opts) => db.addMemory(category, content, opts),
     removeMemory: (memoryId) => {
-      db.deleteMemory(memoryId);
+      // Rollover of an untouched learned note: open chats keep their frozen memory and prompt cache.
+      db.deleteMemory(memoryId, undefined, { keepSnapshots: true });
     },
     extractNotes: async (prompt, targetModelId, signal) => {
       const targetModel = selectedModel(targetModelId);

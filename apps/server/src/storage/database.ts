@@ -1909,7 +1909,12 @@ export class CloudlessDatabase {
   }
 
   /** Deletes one entry. With `expectedUpdatedAt`, only if it was not edited since then (409 otherwise). */
-  deleteMemory(id: string, expectedUpdatedAt?: number): MemoryEntry | undefined {
+  /**
+   * Deletes one memory. Open chats' frozen memory snapshots are cleared so the deletion reaches
+   * them, except for `keepSnapshots`: the learning loop's own rollover, which must not reset every
+   * open chat's prompt cache for a learned note nobody touched.
+   */
+  deleteMemory(id: string, expectedUpdatedAt?: number, options: { keepSnapshots?: boolean } = {}): MemoryEntry | undefined {
     const current = this.getMemory(id);
     if (!current) return undefined;
     if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) throw staleMemory();
@@ -1917,13 +1922,13 @@ export class CloudlessDatabase {
       this.transaction(() => {
         const changed = this.sqlite!.prepare("DELETE FROM memories WHERE id = ? AND updatedAt = ?").run(id, current.updatedAt).changes;
         if (!Number(changed)) throw staleMemory();
-        this.clearSqliteMemorySnapshots();
+        if (!options.keepSnapshots) this.clearSqliteMemorySnapshots();
       });
     } else {
       this.writeJson({
         ...this.state,
         memories: this.state.memories.filter((item) => item.id !== id),
-        conversations: this.jsonWithoutMemorySnapshots(),
+        conversations: options.keepSnapshots ? this.state.conversations : this.jsonWithoutMemorySnapshots(),
       });
     }
     return current;

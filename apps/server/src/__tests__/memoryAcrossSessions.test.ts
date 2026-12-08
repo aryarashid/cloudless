@@ -92,13 +92,17 @@ describe("a new chat in a folder picks up where the last one left off", () => {
 });
 
 describe("learned notes leave open chats' memory alone", () => {
-  it.each(KINDS)("keeps frozen snapshots on a learned add, and still clears them on a user add or delete (%s)", (kind) => {
+  it.each(KINDS)("keeps frozen snapshots on a learned add or rollover, and still clears them on a user add or delete (%s)", (kind) => {
     const db = openDb(kind);
     try {
       const chat = db.createConversation("m");
       const snapshot = () => db.getPromptState(chat.id)?.memorySnapshot;
       db.setPromptSnapshots(chat.id, { memorySnapshot: "[frozen]" });
       const learned = db.addMemory("notes", "The project tests run with npm test.", { source: "learned", sourceConversationId: chat.id });
+      expect(snapshot()).toBe("[frozen]");
+      // The learning loop's own rollover keeps them too.
+      const rolled = db.addMemory("notes", "The build uses tsc.", { source: "learned", sourceConversationId: chat.id });
+      db.deleteMemory(rolled.id, undefined, { keepSnapshots: true });
       expect(snapshot()).toBe("[frozen]");
       db.deleteMemory(learned.id);
       expect(snapshot()).toBeNull();
