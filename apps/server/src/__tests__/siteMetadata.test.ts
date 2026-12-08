@@ -118,6 +118,24 @@ describe("public site metadata", () => {
     expect(meta(html, "twitter:image:alt")).toBe(alt);
   });
 
+  it("describes the iPhone and iPad app in its own structured data, linked to the App Store", () => {
+    const blocks = [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map(
+      (match) => JSON.parse(match[1]!) as Record<string, unknown>,
+    );
+    const ios = blocks.find((entry) => entry["@type"] === "MobileApplication");
+    expect(ios).toBeTruthy();
+    expect(ios!["@id"]).toBe(`${SITE_URL}#ios-app`);
+    expect(ios!.name).toBe("Cloudless Local AI");
+    expect(ios!.downloadUrl).toBe("https://apps.apple.com/app/id6840865350");
+    expect(ios!.installUrl).toBe(ios!.downloadUrl);
+    expect((ios!.offers as Record<string, unknown>).url).toBe(ios!.downloadUrl);
+    expect((ios!.offers as Record<string, unknown>).price).toBe(0);
+    expect(ios!.isRelatedTo).toEqual({ "@id": `${SITE_URL}#software` });
+    expect(html).toContain('href="https://apps.apple.com/app/id6840865350"');
+    // The desktop/Android entry keeps its own platforms and version; the iOS app is a separate product.
+    expect(jsonLd.operatingSystem).not.toContain("iOS");
+  });
+
   it("describes the app in valid SoftwareApplication structured data", () => {
     expect(jsonLd["@context"]).toBe("https://schema.org");
     expect(jsonLd["@type"]).toBe("SoftwareApplication");
