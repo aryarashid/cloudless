@@ -32,14 +32,19 @@ describe("Harmony replies from gpt-oss", () => {
     );
     expect(out.reasoning).toBe('Search: "best laptop"');
     expect(out.content).toBe("");
-    expect(out.toolCalls).toEqual([{ id: "call_harmony_1", name: "web_search", arguments: '{"query":"best laptop"}' }]);
+    expect(out.toolCalls).toEqual([{ id: expect.stringMatching(/^call_[0-9a-f-]{12}$/), name: "web_search", arguments: '{"query":"best laptop"}' }]);
   });
 
   it("reads the recipient before the channel too, and ends a call at <|call|>", () => {
     const parser = new HarmonyStreamParser();
     parser.push('<|start|>assistant to=functions.verify_html<|channel|>commentary json<|message|>{"html":"<p>a</p>"}<|call|>');
     parser.flush();
-    expect(parser.toolCalls).toEqual([{ id: "call_harmony_1", name: "verify_html", arguments: '{"html":"<p>a</p>"}' }]);
+    expect(parser.toolCalls).toEqual([{ id: expect.stringMatching(/^call_[0-9a-f-]{12}$/), name: "verify_html", arguments: '{"html":"<p>a</p>"}' }]);
+  });
+
+  it("gives every call its own id, across rounds too", () => {
+    const ids = [1, 2].flatMap(() => run('<|channel|>commentary to=functions.a<|message|>{}<|end|><|start|>assistant<|channel|>commentary to=functions.b<|message|>{}').toolCalls.map((call) => call.id));
+    expect(new Set(ids).size).toBe(4);
   });
 
   it("shows plain commentary (a preamble) as content", () => {
@@ -82,7 +87,7 @@ describe("gpt-oss on Apple MLX", () => {
     const result = await runtime.streamChatCompletion(turn, (chunk) => shown.push(chunk));
     expect(result.content).toBe("");
     expect(result.reasoning).toBe("Need to search.");
-    expect(result.toolCalls).toEqual([{ id: "call_harmony_1", name: "web_search", arguments: '{"query":"solar 2026"}' }]);
+    expect(result.toolCalls).toEqual([{ id: expect.stringMatching(/^call_[0-9a-f-]{12}$/), name: "web_search", arguments: '{"query":"solar 2026"}' }]);
     expect(shown.filter((chunk) => chunk.type === "content")).toEqual([]);
   });
 });

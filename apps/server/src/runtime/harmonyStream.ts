@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { StreamChunk, ToolCallRecord } from "../engineTypes.js";
 
 /**
@@ -117,7 +118,8 @@ export class HarmonyStreamParser implements ReplyChunkParser {
     if (this.inBody && this.recipient) {
       const name = this.recipient.replace(/^functions\./, "");
       const args = this.args.trim();
-      if (name) this.toolCalls.push({ id: `call_harmony_${this.toolCalls.length + 1}`, name, arguments: args || "{}" });
+      // Unique across rounds: a turn sends every earlier call back, matched to its result by id.
+      if (name) this.toolCalls.push({ id: `call_${randomUUID().slice(0, 12)}`, name, arguments: args || "{}" });
     }
     this.inBody = false;
     this.recipient = null;
