@@ -132,6 +132,7 @@ describe("public site metadata", () => {
     expect((ios!.offers as Record<string, unknown>).price).toBe(0);
     expect(ios!.isRelatedTo).toEqual({ "@id": `${SITE_URL}#software` });
     expect(html).toContain('href="https://apps.apple.com/app/id6840865350"');
+    expect(meta(html, "apple-itunes-app")).toBe("app-id=6840865350");
     // The desktop/Android entry keeps its own platforms and version; the iOS app is a separate product.
     expect(jsonLd.operatingSystem).not.toContain("iOS");
   });
@@ -145,7 +146,9 @@ describe("public site metadata", () => {
       expect(content, name).toContain("SDXS-512");
       expect(content, name).toContain("TestFlight Internal");
       expect(content, name).toContain("Google Play Internal");
-      expect(content, name).toContain("Google Play Production");
+      expect(content, name).toContain("Google Play review");
+      expect(content, name).not.toContain("v2.7.8");
+      expect(content, name).not.toContain("live on Google Play");
       expect(content, name).not.toContain("—");
     }
   });

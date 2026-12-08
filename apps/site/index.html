@@ -10,6 +10,7 @@
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#111113" media="(prefers-color-scheme: dark)">
+  <meta name="apple-itunes-app" content="app-id=6840865350">
   <link rel="canonical" href="https://becloudless.app/">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Cloudless">
@@ -112,7 +113,7 @@
           "name": "Can Cloudless make pictures offline on my computer and phone?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with stable-diffusion.cpp. On phones, Android ships Pocket Studio with stable-diffusion.cpp and SDXS-512 on 6 GB+ ARMv8.2 phones (in the signed v2.7.10 APK on GitHub Releases and on Google Play Internal; v2.7.8 is live on Google Play Production), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (in testing in v1.0.2 on TestFlight Internal; v1.0 is live on the App Store)."
+            "text": "Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with stable-diffusion.cpp. On phones, Android ships Pocket Studio with stable-diffusion.cpp and SDXS-512 on 6 GB+ ARMv8.2 phones (available now via direct signed v2.7.10 APK download on GitHub Releases and on Google Play Internal; currently in Google Play review), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (in testing in v1.0.2 on TestFlight Internal; v1.0 is live on the App Store)."
           }
         },
         {
@@ -775,7 +776,7 @@
               </tr>
               <tr>
                 <th scope="row">Android <span class="arch">ARM64</span></th>
-                <td class="req">Android 10 or later, 4 GB+ memory (6 GB+ for Pocket Studio pictures). v2.7.10 with Pocket Studio is available as the signed APK below and on <span class="nowrap">Google Play</span> Internal (v2.7.8 is live on <span class="nowrap">Google Play</span> Production).</td>
+                <td class="req">Android 10 or later, 4 GB+ memory (6 GB+ for Pocket Studio pictures). v2.7.10 with Pocket Studio is available now via direct signed APK download below and on <span class="nowrap">Google Play</span> Internal (currently in <span class="nowrap">Google Play</span> review).</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
                 <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-android-arm64.apk"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (96 MB)</span><span class="sr-only"> for Android</span></a></td>
               </tr>
@@ -807,10 +808,10 @@
             <article class="phone-card">
               <div class="phone-head">
                 <h4>Android</h4>
-                <span class="phone-badge">v2.7.10 APK · Play Internal</span>
+                <span class="phone-badge">v2.7.10 APK · In Play review</span>
               </div>
               <p><strong>Pocket Studio</strong> ships a pinned <code>stable-diffusion.cpp</code> engine inside the app and downloads the one-step SDXS-512 model (~651 MB, SHA-256 verified) on your first picture request. Draws 512 × 512 pictures locally on phones with 6 GB+ memory and ARMv8.2 support.</p>
-              <p class="phone-status">v2.7.10 with Pocket Studio is live as a signed APK on GitHub and on Google Play Internal (v2.7.8 is live on Google Play Production).</p>
+              <p class="phone-status">v2.7.10 with Pocket Studio is available now via direct signed APK download on GitHub and on Google Play Internal (currently in Google Play review).</p>
             </article>
           </div>
           <p class="aside">Phone apps do not include local folder projects, photo reading, or voice dictation, and chats do not sync across devices.</p>
@@ -833,7 +834,7 @@
         </details>
         <details class="more">
           <summary><span>Can Cloudless make pictures offline on my computer and phone?</span></summary>
-          <p class="faq-answer">Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with <code>stable-diffusion.cpp</code>. On phones, Android ships Pocket Studio with <code>stable-diffusion.cpp</code> and SDXS-512 on 6 GB+ ARMv8.2 phones (in the signed v2.7.10 APK on GitHub Releases and on Google Play Internal; v2.7.8 is live on Google Play Production), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (in testing in v1.0.2 on TestFlight Internal; v1.0 is live on the App Store).</p>
+          <p class="faq-answer">Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with <code>stable-diffusion.cpp</code>. On phones, Android ships Pocket Studio with <code>stable-diffusion.cpp</code> and SDXS-512 on 6 GB+ ARMv8.2 phones (available now via direct signed v2.7.10 APK download on GitHub Releases and on Google Play Internal; currently in Google Play review), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (in testing in v1.0.2 on TestFlight Internal; v1.0 is live on the App Store).</p>
         </details>
         <details class="more">
           <summary><span>Is it safe to install?</span></summary>
@@ -995,7 +996,7 @@
               </div>
               <div>
                 <dt>Pictures</dt>
-                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. On phones, Android (v2.7.10, signed APK on GitHub Releases and Google Play Internal) bundles <span class="nowrap">stable-diffusion.cpp</span> and downloads Pocket Studio (SDXS-512 DreamShaper, ~651 MB, <span class="nowrap">SHA-256</span> checked, CreativeML <span class="nowrap">OpenRAIL++-M</span> license) on the first picture request on 6 GB+ ARMv8.2 phones; iPhone and iPad (v1.0.2, in TestFlight Internal testing) use Apple Image Playground on Apple Intelligence devices (iOS 18.4+) with nothing extra to download. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
+                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. On phones, Android (v2.7.10, direct signed APK on GitHub Releases and Google Play Internal; currently in Google Play review) bundles <span class="nowrap">stable-diffusion.cpp</span> and downloads Pocket Studio (SDXS-512 DreamShaper, ~651 MB, <span class="nowrap">SHA-256</span> checked, CreativeML <span class="nowrap">OpenRAIL++-M</span> license) on the first picture request on 6 GB+ ARMv8.2 phones; iPhone and iPad (v1.0.2, in TestFlight Internal testing) use Apple Image Playground on Apple Intelligence devices (iOS 18.4+) with nothing extra to download. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
               </div>
             </dl>
           </details>
