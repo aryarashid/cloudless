@@ -60,7 +60,16 @@ export function friendlySetupError(error: string, detail = ""): {
   suggestSettings: boolean;
 } {
   const combined = `${error} ${detail}`.trim();
-  if (/download was paused|download was stopped|download paused|cancelled/i.test(combined)) {
+  // A cancel from the model list deletes the partial file, so there is nothing to pick up again.
+  if (/download was stopped/i.test(combined)) {
+    return {
+      title: "Download stopped",
+      body: "The download was stopped before it finished. Choose Start again to download it from the beginning, or pick a different model in Settings.",
+      actionLabel: "Start again",
+      suggestSettings: true,
+    };
+  }
+  if (/download was paused|download paused|cancelled/i.test(combined)) {
     return {
       title: "Download paused",
       body: "The download was paused. Choose Resume download to pick up where it left off.",
@@ -304,6 +313,9 @@ export function SetupView({
       }
     : describeStage(setup, trio);
   const nextId = trio.find((model) => !isInstalled(model))?.definition.id;
+  // While a model downloads, the model list is the only way to stop it or pick a smaller one.
+  // Settings shortcuts and menu items are off until chat is ready, so the button must be here.
+  const showManageModels = Boolean(onOpenModels) && (Boolean(manualDownload) || setup.phase === "downloading_first");
 
   const retry = async () => {
     setRetrying(true);
@@ -442,7 +454,7 @@ export function SetupView({
                     {stage.detail}
                   </p>
                 )}
-                {manualDownload && onOpenModels && (
+                {showManageModels && onOpenModels && (
                   <div className="mt-4">
                     <Button
                       className="w-full"
