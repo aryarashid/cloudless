@@ -1114,8 +1114,13 @@ describe("public site metadata", () => {
       expect([...row.matchAll(/<td data-label="(\w+)">/g)].map((m) => m[1])).toEqual(["Fast", "Balanced", "Smart"]);
     }
   });
-  it("only links to site files that exist", () => {
+  it("includes Vercel Web Analytics on public pages and only links to site files that exist", () => {
+    const analyticsTag = '<script defer src="/_vercel/insights/script.js"></script>';
+    expect(html).toContain(analyticsTag);
+    expect(readSite("privacy.html")).toContain(analyticsTag);
+    expect(readSite("terms.html")).toContain(analyticsTag);
     for (const url of referencedUrls(html)) {
+      if (url === "/_vercel/insights/script.js") continue;
       const file = siteFile(url);
       if (file) expect(existsSync(path.join(siteDir, file)), `${url} -> apps/site/${file}`).toBe(true);
     }

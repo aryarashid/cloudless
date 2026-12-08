@@ -36,11 +36,13 @@ function sitePath(ref, pageDir) {
   return path.join(pageDir, ref);
 }
 
+const VERCEL_ANALYTICS_SCRIPT = "/_vercel/insights/script.js";
+
 for (const page of ["apps/site/index.html", "apps/site/404.html", "apps/site/privacy.html", "apps/site/terms.html"]) {
   const html = read(page);
   const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
   for (const ref of localRefs(html)) {
-    if (ref === "" || ref === "/") continue;
+    if (ref === "" || ref === "/" || ref === VERCEL_ANALYTICS_SCRIPT) continue;
     const file = sitePath(ref, path.dirname(path.join(root, page)));
     if (!file || !existsSync(file) || (ref.endsWith("/") && !existsSync(path.join(file, "index.html")))) {
       problems.push(`${page}: links to ${ref}, which is not in apps/site`);
@@ -445,6 +447,9 @@ if (!catalogBlock.includes("min-width:")) {
 const memBlock = siteCss.match(/(?:^|\n)\.mem\s*\{([^}]*)\}/)?.[1] ?? "";
 if (!memBlock.includes("flex-wrap: wrap")) {
   problems.push("styles.css: .mem must set flex-wrap: wrap so the memory buttons reflow at 320px and 200% text scaling");
+}
+if (!index.includes(`<script defer src="${VERCEL_ANALYTICS_SCRIPT}"></script>`)) {
+  problems.push(`index.html: missing Vercel Web Analytics script ${VERCEL_ANALYTICS_SCRIPT}`);
 }
 if (!index.includes("<noscript>")) {
   problems.push("index.html: missing <noscript> fallback note for visitors with JavaScript disabled");
