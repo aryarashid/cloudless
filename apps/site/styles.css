@@ -295,13 +295,13 @@ main:focus { outline: none; }
 .nowrap { white-space: nowrap; }
 
 /* Prose links: underlined, in the link colour. */
-main :is(p, li, dd) a:not([class]) {
+main :is(p, li, dd, td) a:not([class]) {
   color: var(--link);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
-main :is(p, li, dd) a:not([class]):hover { text-decoration-thickness: 2px; }
+main :is(p, li, dd, td) a:not([class]):hover { text-decoration-thickness: 2px; }
 main :is(p, li, dd, td) code {
   font-size: 0.88em;
   padding: 1px 5px;
