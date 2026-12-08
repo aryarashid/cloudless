@@ -395,7 +395,7 @@
     <section class="story" id="story" data-idle aria-labelledby="story-title" style="--steps: 6">
       <header class="sec-head">
         <h2 id="story-title" class="two-tone" data-reveal><span>Starts as a chat.</span> <span>Grows with the job.</span></h2>
-        <p class="sec-lead" data-reveal style="--d:.1s">Ask a question and it answers. Ask for more and it picks up the tools to do it: up to 10 steps on its own in a chat, 16 for a page or app, and 30 in a project.</p>
+        <p class="sec-lead" data-reveal style="--d:.1s">Ask a question and it answers. Ask for more and it picks up the tools to do it: up to 10 steps on its own in a chat, 16 for a page or app, and 30 in a project. A project that keeps changing files or passing checks keeps going, up to 120.</p>
       </header>
       <div class="story-track">
         <div class="story-pin">
@@ -481,7 +481,7 @@
             <li data-i="1"><button type="button"><span class="story-h">Charts from your numbers</span><p>Paste numbers and get a chart, with a table view and SVG export.</p></button></li>
             <li data-i="2"><button type="button"><span class="story-h">Ask for an app. Use it right away.</span><p>It builds the page and runs it beside the chat. The page can't reach the internet, and errors show right under it.</p></button></li>
             <li data-i="3"><button type="button"><span class="story-h">Nothing changes until you say so</span><p>Give it a folder. It shows the exact lines before an edit and waits for your OK. One click undoes it, even after a restart.</p></button></li>
-            <li data-i="4"><button type="button"><span class="story-h">It remembers in plain sight</span><p>Two short lists: how you like things done, and notes about your work. Each save shows in the chat, with Undo right there.</p></button></li>
+            <li data-i="4"><button type="button"><span class="story-h">It remembers in plain sight</span><p>Two short lists: how you like things done, and notes about your work. Each save shows in the chat, with Undo right there. A new chat in a folder starts with what the last one changed and what was next.</p></button></li>
             <li data-i="5"><button type="button"><span class="story-h">Turn off Wi-Fi. Keep going.</span><p>Once your models are downloaded, it keeps writing with no connection.</p></button></li>
           </ol>
         </div>
@@ -898,7 +898,8 @@
             <summary><span>Tools, steps, and approvals</span></summary>
             <ul class="facts">
             <li>Up to eight tools, from web search and saved workflows to making a picture, in a plain chat. A page or app chat adds a live preview beside the chat, a page checker, and a plan. A project links a folder and adds seven tools, from searching files to running commands.</li>
-            <li>Each turn can take up to 10 steps in a chat, 16 for a page or app, and 30 in a project. Run out of steps and the turn pauses. Keep going picks it back up.</li>
+            <li>Each turn can take up to 10 steps in a chat, 16 for a page or app, and 30 in a project. A project turn that is still changing files or passing tests, builds or lint gets 12 more steps at a time, up to 120. A turn that only reads, or goes in circles, pauses on time. Keep going picks it back up.</li>
+            <li>When a long turn runs out of room in the model's context, the oldest steps leave in blocks and a short list of what they did, including which failed, stays in view.</li>
             <li>The preview is sealed off: it can't reach the network, so no CDN scripts, web fonts, or remote images. A page that hits the output limit keeps going, then gets an HTML check and one repair pass. Runtime errors show in a strip under the page, and storage works in memory.</li>
             <li>In a folder that uses Git, the Changes tab lists every diff. Each turn's file changes are saved to disk, so Undo survives restarts.</li>
             <li>Press <code>Enter</code> while it replies to change course. <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up.</li>
