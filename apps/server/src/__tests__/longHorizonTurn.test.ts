@@ -5,6 +5,7 @@ import {
   DROPPED_STEPS_HEADER,
   messageBudget,
   messageTokenCost,
+  pruneOldToolResults,
   renderDroppedSteps,
   trimMessagesToContext,
 } from "../runtime/agentOrchestrator.js";
@@ -91,6 +92,32 @@ describe("trimming a long turn keeps a digest of the steps it drops", () => {
     expect(digest).toContain("src/file59.ts");
     expect(digest).not.toContain("src/file0.ts:");
     expect(digest).toMatch(/\(\d+ earlier steps not shown\)/);
+  });
+
+  it("still reports a failed step as failed after its output was pruned", () => {
+    const failing = JSON.stringify({ exitCode: 1, output: `${"log line\n".repeat(200)}Error: 3 tests failed` });
+    const messages: ChatCompletionInputMessage[] = [{ role: "system", content: "sys" }, { role: "user", content: "go" }];
+    for (let i = 0; i < 4; i++) {
+      messages.push({ role: "assistant", content: null, tool_calls: [{ id: `c${i}`, type: "function", function: { name: "run_command", arguments: JSON.stringify({ command: `npm test -- part${i}` }) } }] });
+      messages.push({ role: "tool", tool_call_id: `c${i}`, name: "run_command", content: i === 0 ? failing : "x".repeat(2000) });
+    }
+    const pruned = pruneOldToolResults(messages).messages;
+    expect(pruned[3]?.content).toMatch(/^\[Earlier run_command output pruned, \d+ chars\. It failed: exit 1: Error: 3 tests failed\]$/);
+    const digest = renderDroppedSteps([pruned.slice(2, 4), pruned.slice(4, 6)], 1400);
+    expect(digest).toContain("- run_command npm test -- part0: failed: exit 1: Error: 3 tests failed");
+    expect(digest).toContain("- run_command npm test -- part1: ok");
+  });
+
+  it("keeps the step lines when the list of changed files alone is too long", () => {
+    const longDir = "src/" + "deeply/nested/".repeat(6);
+    const groups = Array.from({ length: 12 }, (_, i): ChatCompletionInputMessage[] => [
+      { role: "assistant", content: null, tool_calls: [{ id: `w${i}`, type: "function", function: { name: "workspace_write_file", arguments: JSON.stringify({ path: `${longDir}file${i}.ts` }) } }] },
+      { role: "tool", tool_call_id: `w${i}`, name: "workspace_write_file", content: "{\"ok\":true}" },
+    ]);
+    const digest = renderDroppedSteps(groups, 700);
+    expect(digest.length).toBeLessThanOrEqual(700);
+    expect(digest).not.toContain("Files changed in these steps");
+    expect(digest).toMatch(/- workspace_write_file src\/deeply\/\S+: ok/);
   });
 });
 

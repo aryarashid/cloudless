@@ -331,7 +331,7 @@ export function renderDroppedSteps(groups: readonly ChatCompletionInputMessage[]
       const name = call.function.name;
       const target = stepTarget(call.function.arguments);
       const content = results.get(call.id);
-      const error = content === undefined ? null : toolResultError(content);
+      const error = content === undefined ? null : toolResultOutcomeError(content);
       const outcome = content === undefined ? "no result" : error ? `failed: ${flatLine(error, 140)}` : "ok";
       const line = `- ${name}${target ? ` ${target}` : ""}: ${outcome}`;
       lines.push(defangTag(redactSecrets(line).text, DROPPED_STEPS_TAG));
@@ -356,8 +356,14 @@ export function renderDroppedSteps(groups: readonly ChatCompletionInputMessage[]
     text = render(lines.slice(start), start);
   }
   if (text.length > maxChars) {
+    // The file list alone is too long: drop it and give the room back to the steps.
     changed.length = 0;
-    text = render(lines.slice(start), start);
+    start = 0;
+    text = render(lines, 0);
+    while (text.length > maxChars && start < lines.length) {
+      start += 1;
+      text = render(lines.slice(start), start);
+    }
   }
   return text.length > maxChars ? "" : text;
 }
@@ -390,6 +396,17 @@ export interface CompactionThrashState {
 
 export function createThrashState(): CompactionThrashState {
   return { backoffTurns: 0, lastSavedTokens: null, lastAttemptAt: 0 };
+}
+
+/** Written into a pruned stub when the result reported an error. The error follows. */
+const PRUNED_FAILURE_MARK = ". It failed: ";
+const PRUNED_STUB_RE = /^\[Earlier [^\]\n]* output pruned, \d+ chars/;
+
+/** The error a tool result reports, reading through a pruned stub; null means it succeeded. */
+function toolResultOutcomeError(content: string): string | null {
+  if (!PRUNED_STUB_RE.test(content)) return toolResultError(content);
+  const at = content.indexOf(PRUNED_FAILURE_MARK);
+  return at === -1 ? null : content.slice(at + PRUNED_FAILURE_MARK.length).replace(/\]$/, "");
 }
 
 /** Tool results shorter than this are never pruned; the stub would not save anything. */
@@ -426,7 +443,11 @@ export function pruneOldToolResults(
   const out = messages.map((message, index) => {
     if (index >= end || message.role !== "tool" || typeof message.content !== "string") return message;
     if (message.content.length < PRUNE_MIN_CHARS || message.content.startsWith("[Earlier ")) return message;
-    const stub = `[Earlier ${message.name ?? "tool"} output pruned, ${message.content.length} chars]`;
+    // A failure stays visible in the stub, so neither the model nor the dropped-steps digest reads it as a success.
+    const error = toolResultError(message.content);
+    const stub = error
+      ? `[Earlier ${message.name ?? "tool"} output pruned, ${message.content.length} chars${PRUNED_FAILURE_MARK}${flatLine(error, 160)}]`
+      : `[Earlier ${message.name ?? "tool"} output pruned, ${message.content.length} chars]`;
     pruned += 1;
     savedChars += message.content.length - stub.length;
     return { ...message, content: stub };
