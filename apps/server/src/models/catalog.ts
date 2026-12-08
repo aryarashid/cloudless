@@ -21,7 +21,7 @@ export { DISK_HEADROOM_BYTES, ENGINE_MARGIN_BYTES, rankCatalogForHardware, rankM
 export type { RankedModel, RankingOptions };
 
 /** ISO date of the bundled catalog snapshot, used to compare against cached/remote manifests. */
-export const BUNDLED_CATALOG_UPDATED_AT = "2026-12-06";
+export const BUNDLED_CATALOG_UPDATED_AT = "2026-12-07";
 
 const ROLE_LABELS: Record<ModelRole, string> = {
   fast: "Fast",
@@ -30,7 +30,7 @@ const ROLE_LABELS: Record<ModelRole, string> = {
 };
 
 /**
- * Licences as each publisher states them on its own Hugging Face repository (checked 2026-12-02).
+ * Licences as each publisher states them on its own Hugging Face repository (checked 2026-12-07).
  * The link goes to the publisher's statement, not to a re-pack. This is a reading of those pages,
  * not legal advice. `THIRD_PARTY_NOTICES.md` carries the same list, and a test keeps the two in step.
  */
@@ -953,6 +953,112 @@ export const MODEL_CATALOG: readonly ModelDefinition[] = Object.freeze([
     sha256: "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d",
     ranking: { quality: 94, coding: 93, reasoning: 95, activeParamsB: 5.1, releasedAt: "2025-08-05", defaultEligible: true },
   }),
+
+  // Late-2026 open-weight additions (optional, preserving existing default trios).
+  define({
+    id: "spark-x2.6-4b",
+    license: apache("XHToken/Spark-X2.6-4B"),
+    displayName: "Spark X2.6 4B",
+    shortName: "Spark 2.6",
+    family: "Spark",
+    role: "balanced",
+    specialty: "coding",
+    tagline: "Strong coding and step-by-step help on lighter laptops.",
+    description:
+      "SparkLLM's compact 4B model with a 1M native context window. Optional coding and reasoning model for 8 to 12 GB laptops.",
+    supportsReasoning: true,
+    contextLength: 1048576,
+    parameterLabel: "4B",
+    minRamGB: 8,
+    recommendedRamGB: 12,
+    sizeBytes: 3543441312,
+    hfRepo: "XHToken/Spark-X2.6-4B-GGUF",
+    hfFile: "Spark-X2.6-4B-Q4_K_M.gguf",
+    hfRevision: "4e8f7f617057b51b3565d083fc3cfd9284ea2b0b",
+    sha256: "91cb2811aebb47ac916aa619d27d4cdd7f4143106b7917accb8ead4cd7f5cbd9",
+    ranking: { quality: 77, coding: 82, reasoning: 81, activeParamsB: 4.4, releasedAt: "2026-10-19", defaultEligible: false },
+  }),
+  define({
+    id: "minicpm5-15b-a2.5b",
+    license: apache("openbmb/MiniCPM5-15B-A2.5B"),
+    displayName: "MiniCPM5 15B A2.5B",
+    shortName: "MiniCPM 15B",
+    family: "MiniCPM",
+    role: "smart",
+    specialty: "reasoning",
+    tagline: "Fast math, reasoning and tool use for everyday laptops.",
+    description:
+      "OpenBMB's 15B model activating 2.5B parameters per token with a 512K context window. Fast math, coding and multi-step reasoning on 16 to 24 GB machines.",
+    supportsReasoning: true,
+    contextLength: 524288,
+    parameterLabel: "15B (2.5B active)",
+    minRamGB: 16,
+    recommendedRamGB: 24,
+    sizeBytes: 9115883936,
+    hfRepo: "openbmb/MiniCPM5-15B-A2.5B-GGUF",
+    hfFile: "MiniCPM5-15B-A2.5B-Q4_K_M.gguf",
+    hfRevision: "9f0e57b2c67d789c4d746ea10090653fa37886c9",
+    sha256: "658e7b698a9ad0a7bd061b9a676a48c5c6acc0cf8bb98e327d6b3c8b306cf523",
+    ranking: { quality: 85, coding: 84, reasoning: 90, activeParamsB: 2.5, releasedAt: "2026-11-18", minLlamaBuild: 12847, defaultEligible: false },
+  }),
+  define({
+    id: "muse-glimmer-30b",
+    license: apache("meta-models/Muse-Glimmer-30B"),
+    displayName: "Meta Muse Glimmer 30B",
+    shortName: "Muse Glimmer",
+    family: "Muse",
+    role: "smart",
+    tagline: "Multimodal reasoning, coding and tool use from Meta.",
+    description:
+      "Meta's 30B Apache 2.0 model with built-in vision, multi-step reasoning and reliable tool use on 32 to 48 GB machines.",
+    supportsReasoning: true,
+    contextLength: 131072,
+    parameterLabel: "30B",
+    minRamGB: 32,
+    recommendedRamGB: 48,
+    sizeBytes: 16756683904,
+    hfRepo: "meta-models/Muse-Glimmer-30B-GGUF",
+    hfFile: "Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf",
+    hfRevision: "b44f1072cf75e918a1b82a3a17b45c4389b076e7",
+    sha256: "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e",
+    mmproj: {
+      hfFile: "mmproj-Muse-Glimmer-30B-Q4_K_M.gguf",
+      sizeBytes: 1400328928,
+      sha256: "f48b452316f9b213758e8659444029b961a24a07f99a1abb2a9f88b06f7c00c6",
+    },
+    ranking: { quality: 90, coding: 90, reasoning: 90, activeParamsB: 28, releasedAt: "2026-08-09", defaultEligible: false },
+  }),
+  define({
+    id: "nemotron-3.5-super-vl-120b",
+    license: {
+      name: "OpenMDW 1.1",
+      url: "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16",
+    },
+    displayName: "NVIDIA Nemotron 3.5 Super VL",
+    shortName: "Nemotron 120B",
+    family: "NVIDIA",
+    role: "smart",
+    tagline: "Workstation reasoning, coding and picture understanding.",
+    description:
+      "NVIDIA's 120B workstation model activating 12B parameters per token with a 1M context window, reasoning and picture understanding on 96 to 128 GB computers.",
+    supportsReasoning: true,
+    contextLength: 1048576,
+    parameterLabel: "120B (12B active)",
+    minRamGB: 96,
+    recommendedRamGB: 128,
+    quantization: "Q4_0",
+    sizeBytes: 72101548000,
+    hfRepo: "ggml-org/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-GGUF",
+    hfFile: "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-Q4_0.gguf",
+    hfRevision: "03fd362d2386de0887ed9755f9ea61c8e2b41e81",
+    sha256: "fe82c76e29a4af50ea8ebe577c6736fddeac9ec403eed303b688bccc4e372c4b",
+    mmproj: {
+      hfFile: "mmproj-NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16.gguf",
+      sizeBytes: 1733696768,
+      sha256: "1ce431097d6579f17097ec92282ef8007838ec24dfda60c27a5bd34bb5642c43",
+    },
+    ranking: { quality: 94, coding: 93, reasoning: 95, activeParamsB: 12, releasedAt: "2026-10-12", minLlamaBuild: 11668, defaultEligible: false },
+  }),
 ]);
 
 /** Pinned MLX build specification for a single model. */
@@ -1046,6 +1152,8 @@ const TRUSTED_BUNDLED_ARTIFACT_OWNERS = new Set([
   "deepreinforce-ai",
   "zai-org",
   "thinkingmachines",
+  "xhtoken",
+  "meta-models",
 ]);
 
 function repoOwner(hfRepo: string): string {

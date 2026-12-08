@@ -243,6 +243,10 @@ const EXPECTED = [
   ["qwen4-35b-a3b", "Qwen", "lmstudio-community/Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-Q4_K_M.gguf", 36078191840, 48, "smart", "mlx-community/Qwen4-35B-A3B-4bit"],
   ["qwen3-coder-next-80b", "Qwen", "unsloth/Qwen3-Coder-Next-GGUF", "Qwen3-Coder-Next-Q4_K_M.gguf", 48528320544, 64, "smart", "mlx-community/Qwen3-Coder-Next-4bit"],
   ["gpt-oss-120b", "OpenAI", "ggml-org/gpt-oss-120b-GGUF", "gpt-oss-120b-MXFP4.gguf", 63387346208, 80, "smart", "mlx-community/gpt-oss-120b-MXFP4-Q4"],
+  ["spark-x2.6-4b", "Spark", "XHToken/Spark-X2.6-4B-GGUF", "Spark-X2.6-4B-Q4_K_M.gguf", 3543441312, 8, "balanced", null],
+  ["minicpm5-15b-a2.5b", "MiniCPM", "openbmb/MiniCPM5-15B-A2.5B-GGUF", "MiniCPM5-15B-A2.5B-Q4_K_M.gguf", 9115883936, 16, "smart", null],
+  ["muse-glimmer-30b", "Muse", "meta-models/Muse-Glimmer-30B-GGUF", "Muse-Glimmer-30B-KQuant-17GB-Q4_K_M.gguf", 16756683904, 32, "smart", null],
+  ["nemotron-3.5-super-vl-120b", "NVIDIA", "ggml-org/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-GGUF", "NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-Q4_0.gguf", 72101548000, 96, "smart", null],
 ] as const;
 
 describe("model catalog", () => {
