@@ -1371,12 +1371,26 @@ export function formatCurrentDateLine(now: Date = new Date()): string {
   return `Current date: ${readable} (${iso}).`;
 }
 
-const REQUEST_NOTE_START = /\n\n\[(?:Note from Cloudless|Work so far)\]/;
+/**
+ * The exact text `withNoteAt` added to each message it returned, so the user's own words can be
+ * read back without guessing where they end: a user may type "[Work so far]" themselves.
+ */
+const appendedNotes = new WeakMap<ChatCompletionInputMessage, string>();
 
-/** The user's own words from a request sent with notes (see `withRequestNotes`). */
-export function withoutRequestNotes(text: string): string {
-  const at = text.search(REQUEST_NOTE_START);
-  return at === -1 ? text : text.slice(0, at);
+/**
+ * A user message's content as the user wrote it, without the notes Cloudless added (see
+ * `withRequestNotes`). Summaries, quotes and the facts kept through compaction read this, so a
+ * note's "do not" is never taken for something the user said. A copy made after the note was
+ * added is returned as it is.
+ */
+export function requestContent(message: ChatCompletionInputMessage): ChatCompletionInputMessage["content"] {
+  const note = appendedNotes.get(message);
+  if (!note) return message.content;
+  if (typeof message.content === "string") {
+    return message.content.endsWith(note) ? message.content.slice(0, message.content.length - note.length) : message.content;
+  }
+  const last = message.content?.at(-1);
+  return last?.type === "text" && last.text === note ? message.content!.slice(0, -1) : message.content;
 }
 
 /** One turn's notes as a single block of text, empty when there are none. */
@@ -1400,10 +1414,18 @@ export function withRequestNotes(messages: ChatCompletionInputMessage[], notes: 
 export function withNoteAt(messages: ChatCompletionInputMessage[], index: number, text: string): ChatCompletionInputMessage[] {
   if (!text || index < 0 || index >= messages.length) return messages;
   const request = messages[index]!;
-  const content = typeof request.content === "string" || request.content === null
-    ? `${request.content ?? ""}\n\n${text}`.trimStart()
-    : [...request.content, { type: "text" as const, text }];
-  return messages.map((message, at) => (at === index ? { ...message, content } : message));
+  let noted: ChatCompletionInputMessage;
+  if (typeof request.content === "string" || request.content === null) {
+    // The user's text goes through as typed, leading spaces and all; only an empty request skips the gap.
+    const suffix = request.content ? `\n\n${text}` : text;
+    noted = { ...request, content: `${request.content ?? ""}${suffix}` };
+    appendedNotes.set(noted, `${appendedNotes.get(request) ?? ""}${suffix}`);
+  } else {
+    noted = { ...request, content: [...request.content, { type: "text" as const, text }] };
+    // Picture messages take one note; a second would hide the first from `requestContent`.
+    appendedNotes.set(noted, text);
+  }
+  return messages.map((message, at) => (at === index ? noted : message));
 }
 
 /** Drops the leading "You are Cloudless..." sentence from routed guidance; the identity line already says it. */
@@ -1803,8 +1825,7 @@ export function extractCompactionFacts(messages: readonly ChatCompletionInputMes
   const calls = new Map<string, { name: string; target?: string }>();
   for (const message of messages) {
     if (message.role === "system") continue;
-    const raw = contentText(message.content, "");
-    const text = (message.role === "user" ? withoutRequestNotes(raw) : raw).slice(0, FACT_SCAN_CHARS);
+    const text = contentText(message.role === "user" ? requestContent(message) : message.content, "").slice(0, FACT_SCAN_CHARS);
     if (message.role === "user") {
       for (const path of filePathsIn(text)) pushRecent(facts.files, path, FACT_LIMITS.files);
       for (const sentence of sentencesOf(text)) {
@@ -1930,7 +1951,7 @@ function pickUserQuotes(messages: readonly ChatCompletionInputMessage[], budgetC
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]!;
     if (message.role !== "user") continue;
-    const text = contentText(message.content, "[image]").trim();
+    const text = contentText(requestContent(message), "[image]").trim();
     if (!text) continue;
     const cost = text.length + 8;
     if (used + cost > budgetChars) continue;
@@ -1967,9 +1988,8 @@ const DETAIL_CLIP_CHARS = 3_000;
 function transcriptOf(messages: readonly ChatCompletionInputMessage[], maxChars: number): string {
   const lines = messages.map((message) => {
     const label = message.role === "user" ? "User" : message.role === "assistant" ? "Assistant" : message.role === "tool" ? `Tool (${message.name ?? "result"})` : "System";
-    let text = contentText(message.content, "[image]").trim();
     // A summary keeps what the person asked, not how Cloudless told the model to answer it.
-    if (message.role === "user") text = withoutRequestNotes(text).trim();
+    let text = contentText(message.role === "user" ? requestContent(message) : message.content, "[image]").trim();
     if (!text && message.tool_calls?.length) text = `called ${message.tool_calls.map((c) => c.function.name).join(", ")}`;
     const clip = DETAIL_PATTERNS.some((pattern) => pattern.test(text.slice(0, DETAIL_CLIP_CHARS))) ? DETAIL_CLIP_CHARS : PLAIN_CLIP_CHARS;
     if (text.length > clip) text = `${text.slice(0, clip)} …`;

@@ -34,7 +34,7 @@ import {
   renderWorkflowIndex,
   routingHintFrom,
   withRequestNotes,
-  withoutRequestNotes,
+  requestContent,
   extractCompactionFacts,
   runSubagent,
   SUMMARIZER_SYSTEM_PROMPT,
@@ -1009,14 +1009,22 @@ describe("prompt layout", () => {
     const unchanged = [...earlier, { role: "user" as const, content: "second" }];
     expect(withRequestNotes(unchanged, ["", "  "])).toBe(unchanged);
     expect(withRequestNotes(earlier.slice(1), ["NOTE"])).toEqual(earlier.slice(1));
-    // The user's words can be read back out, for summaries and the facts kept through compaction.
-    expect(withoutRequestNotes("second\n\n[Work so far]\nDONE\n\n[Note from Cloudless] Reply in prose.")).toBe("second");
-    expect(withoutRequestNotes("second\n\n[Note from Cloudless] Reply in prose.")).toBe("second");
-    expect(withoutRequestNotes("a [Note from Cloudless] typed inline")).toBe("a [Note from Cloudless] typed inline");
-    // A note's "do not" is not a rule the person set.
+    // Leading spaces are the user's: indented code keeps its shape.
+    const indented = "    first_line()\n    second_line()";
+    expect(withRequestNotes([{ role: "user", content: indented }], ["NOTE"])[0]!.content).toBe(`${indented}\n\nNOTE`);
+    // The user's words read back exactly, even when they contain the notes' own headers.
+    const typed = "Here is my log:\n\n[Work so far]\nstep 1 done\n\nNever touch the database.";
+    const [sent] = withRequestNotes([{ role: "user", content: typed }], ["[Work so far]\nDONE", "[Note from Cloudless] Reply in prose."]);
+    expect(requestContent(sent!)).toBe(typed);
+    expect(requestContent(withRequestNotes([{ role: "user", content: "" }], ["NOTE"])[0]!)).toBe("");
+    const [pictured] = withRequestNotes([{ role: "user", content: [{ type: "text", text: "what?" }, picture] }], ["NOTE"]);
+    expect(requestContent(pictured!)).toEqual([{ type: "text", text: "what?" }, picture]);
+    // A message that never had a note reads as it is.
+    expect(requestContent({ role: "user", content: "[Note from Cloudless] typed by me" })).toBe("[Note from Cloudless] typed by me");
+    // A note's "do not" is not a rule the person set; the user's own rules, typed headers and all, are.
     const facts = extractCompactionFacts([
-      { role: "user", content: "Fix the login page.\n\n[Note from Cloudless] Do not use headings. Always answer in prose." },
-      { role: "user", content: "Never touch the database." },
+      ...withRequestNotes([{ role: "user", content: "Fix the login page." }], ["[Note from Cloudless] Do not use headings. Always answer in prose."]),
+      sent!,
     ]);
     expect(facts.constraints).toEqual(["Never touch the database."]);
   });

@@ -20,6 +20,7 @@ import {
   SUMMARIZER_SYSTEM_PROMPT,
   SUMMARY_HEADER,
   USER_QUOTES_HEADER,
+  withNoteAt,
   type OrchestratorDeps,
 } from "../runtime/agentOrchestrator.js";
 import { applyWorkspaceEdit, undoWorkspaceEdit } from "../routes/workspace.js";
@@ -799,6 +800,26 @@ describe("structured summaries", () => {
     expect(SUMMARIZER_SYSTEM_PROMPT).toMatch(/In progress to Done/);
     expect(SUMMARIZER_SYSTEM_PROMPT).toContain("/api/images/");
     expect(SUMMARIZER_SYSTEM_PROMPT).not.toContain("\u2014");
+  });
+
+  it("quotes and summarizes earlier requests without the notes Cloudless added to them", async () => {
+    let { messages, keys } = conversation(13);
+    const note = "[Note from Cloudless] Do not use headings. Always answer in prose.";
+    messages.forEach((message, index) => { if (message.role === "user") messages = withNoteAt(messages, index, note); });
+    const transcripts: string[] = [];
+    const compacted = await compactHistoryIfNeeded({
+      messages, keys, contextLength: 4_096, summarize: async (transcript) => { transcripts.push(transcript); return "## Goal\n- summary"; },
+    });
+    const system = String(compacted.messages[0]?.content);
+    expect(system).toContain(USER_QUOTES_HEADER);
+    expect(system).toContain("U2: please keep 2");
+    expect(system).not.toContain("[Note from Cloudless]");
+    expect(transcripts[0]).toMatch(/User: U\d+: please keep/);
+    expect(transcripts[0]).not.toContain("[Note from Cloudless]");
+    // The requests still kept as messages go out exactly as before, notes included.
+    const kept = compacted.messages.slice(1).filter((message) => message.role === "user");
+    expect(kept.length).toBeGreaterThan(0);
+    for (const message of kept) expect(String(message.content).endsWith(`\n\n${note}`)).toBe(true);
   });
 
   it("keeps earlier user messages word for word beside the summary, through reuse and update", async () => {
