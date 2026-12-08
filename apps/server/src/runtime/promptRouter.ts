@@ -415,9 +415,9 @@ function pickAutoModel(installed: readonly ModelState[], prefs: readonly ModelRo
     break;
   }
   // If the user explicitly installed an optional specialist matching this intent
-  // (e.g. Devstral for coding, DeepSeek R1 for reasoning), prefer it when it is
-  // in the same or higher capacity class as the tier's default role pick (so a
-  // compact 8B specialist never downgrades a 26B+ Workstation model).
+  // (e.g. Devstral for coding, DeepSeek R1 for reasoning), compare its task score
+  // with the role pick. File size is only a fallback for models without scores:
+  // quantization and MoE architectures make bytes a poor proxy for capability.
   if (intent === "coding" || intent === "reasoning") {
     const specialists = installed.filter((model) => model.definition.specialty === intent);
     if (specialists.length > 0) {
@@ -428,9 +428,13 @@ function pickAutoModel(installed: readonly ModelState[], prefs: readonly ModelRo
         return b.definition.sizeBytes - a.definition.sizeBytes || a.definition.id.localeCompare(b.definition.id);
       });
       const bestSpecialist = specialists[0]!;
-      if (!rolePick || bestSpecialist.definition.sizeBytes >= rolePick.definition.sizeBytes * 0.8) {
-        return bestSpecialist;
-      }
+      if (!rolePick) return bestSpecialist;
+      const specialistScore = intentScore(bestSpecialist, intent);
+      const roleScore = intentScore(rolePick, intent);
+      const preferSpecialist = specialistScore !== null && roleScore !== null
+        ? specialistScore >= roleScore
+        : bestSpecialist.definition.sizeBytes >= rolePick.definition.sizeBytes * 0.8;
+      if (preferSpecialist) return bestSpecialist;
     }
   }
   return rolePick;
