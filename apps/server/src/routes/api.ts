@@ -1658,6 +1658,10 @@ export function createApiServer({
     getActiveModelId: () => runtime.getActiveModelId(),
     listMemories: () => db.listMemories(),
     addMemory: (category, content, opts) => db.addMemory(category, content, opts),
+    removeMemory: (memoryId) => {
+      // Rollover of an untouched learned note: open chats keep their frozen memory and prompt cache.
+      db.deleteMemory(memoryId, undefined, { keepSnapshots: true });
+    },
     extractNotes: async (prompt, targetModelId, signal) => {
       const targetModel = selectedModel(targetModelId);
       if (!targetModel?.localPath || runtime.getActiveModelId() !== targetModelId) return "";
@@ -2295,6 +2299,7 @@ export function createApiServer({
             try {
               projectBrief = buildProjectBrief(verifiedWorkspace.path, {
                 recentChats: db.listConversationsInFolder(verifiedWorkspace.path, id, 3),
+                lastSession: db.latestRunInFolder(verifiedWorkspace.path, id) ?? null,
               });
             } catch {
               projectBrief = "";
@@ -2309,7 +2314,9 @@ export function createApiServer({
         // finished plain exchange still ends the carry-over.
         const workSoFar = renderWorkSoFar(db.latestRunWithWork(id) ?? null);
         // Start before the look, and before any history compaction can load the author.
-        const run = db.createRun({ conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface });
+        const run = db.createRun({
+          conversationId: id, userMessageId: userMessage.id, surface: surfaceState.surface, workspacePath: verifiedWorkspace?.path ?? null,
+        });
         const turnRecorder = new RunRecorder(db, run);
         recorder = turnRecorder;
         observeEvent = (event) => turnRecorder.onEvent(event);

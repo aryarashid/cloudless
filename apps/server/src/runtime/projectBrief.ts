@@ -5,9 +5,24 @@ import { redactSecrets } from "./secretRedactor.js";
 export interface ProjectBriefOptions {
   /** Other chats in the same folder; the three newest are listed. */
   recentChats?: Array<{ title: string; updatedAt: number }>;
+  /** The newest work done in another chat in this folder, so a new chat can pick up where it left off. */
+  lastSession?: LastSession | null;
   /** Upper bound on the brief's length. Defaults to 700 characters. */
   maxChars?: number;
 }
+
+/** The parts of an earlier run the brief uses. A `RunRecord` fits. */
+export interface LastSession {
+  status: string;
+  startedAt: number;
+  files: ReadonlyArray<{ path: string }>;
+  lastCheck: { command: string; outcome: string } | null;
+  plan: ReadonlyArray<{ label: string; status: string }>;
+}
+
+const LAST_SESSION_FILES = 4;
+const LAST_SESSION_CHARS = 260;
+const COMMAND_CHARS = 60;
 
 const DEFAULT_MAX_CHARS = 700;
 const MAX_MANIFEST_BYTES = 256 * 1024;
@@ -215,10 +230,62 @@ function earlierLines(chats: ProjectBriefOptions["recentChats"]): string[] {
     });
 }
 
+const OUTCOME_WORDS: Record<string, string> = {
+  exit_ok: "passed", exit_error: "failed", timed_out: "timed out", stopped: "was stopped", output_limit: "hit its output limit",
+  spawn_error: "could not start",
+};
+
+/**
+ * One line on what the last session in this folder did: when, how it ended, the files it changed,
+ * its last command and how that went, and plan progress. Paths, the command and the plan step are
+ * cut to one short line and redacted; no tool output is copied. "" when there is nothing to say.
+ */
+export function lastSessionLine(run: LastSession | null | undefined, max = LAST_SESSION_CHARS): string {
+  if (!run || typeof run !== "object") return "";
+  const parts: string[] = [];
+  const files: string[] = [];
+  for (const file of Array.isArray(run.files) ? run.files : []) {
+    const name = typeof file?.path === "string" ? oneLine(redactSecrets(file.path).text, NAME_CHARS) : "";
+    if (name && !files.includes(name)) files.push(name);
+  }
+  if (files.length) {
+    const shown = files.slice(-LAST_SESSION_FILES);
+    parts.push(`changed ${shown.join(", ")}${files.length > shown.length ? ` +${files.length - shown.length} more` : ""}`);
+  }
+  const check = run.lastCheck;
+  if (check && typeof check.command === "string" && check.command.trim()) {
+    const outcome = OUTCOME_WORDS[check.outcome] ?? "ran";
+    parts.push(`\`${oneLine(redactSecrets(check.command).text, COMMAND_CHARS)}\` ${outcome}`);
+  }
+  const plan = Array.isArray(run.plan) ? run.plan : [];
+  if (plan.length) {
+    const done = plan.filter((step) => step?.status === "done" || step?.status === "skipped").length;
+    const next = plan.find((step) => step?.status === "in_progress" || step?.status === "pending");
+    const label = next && typeof next.label === "string" ? oneLine(redactSecrets(next.label).text, 50) : "";
+    parts.push(`plan ${done}/${plan.length} done${label && done < plan.length ? `, next: ${label}` : ""}`);
+  }
+  if (!parts.length) return "";
+  let date = "";
+  try {
+    if (Number.isFinite(run.startedAt)) date = new Date(run.startedAt).toISOString().slice(0, 10);
+  } catch {
+    date = "";
+  }
+  const ended = run.status === "paused" ? "paused" : run.status === "failed" ? "failed" : run.status === "running" ? "still running"
+    : run.status === "done" ? "" : "stopped";
+  const head = `Last session here${date || ended ? ` (${[date, ended].filter(Boolean).join(", ")})` : ""}: `;
+  let line = head + parts.join("; ");
+  while (line.length > max && parts.length > 1) {
+    parts.shift();
+    line = head + parts.join("; ");
+  }
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
 /**
  * A short, plain description of a linked folder: what kind of project it is, the commands that
- * check it, its top-level layout and the most recent other chats about it. Read only and
- * deterministic: manifests are parsed for known fields only, script bodies and file contents are
+ * check it, its top-level layout, what the last session here did and the most recent other chats
+ * about it. Read only and deterministic: manifests are parsed for known fields only, script bodies and file contents are
  * never copied, symbolic links are not followed, and names are cleaned and cut. Returns "" when
  * the folder cannot be read. Treat the result as data, not instructions.
  */
@@ -241,10 +308,11 @@ export function buildProjectBrief(root: string, options: ProjectBriefOptions = {
     ];
     const names = layoutNames(entries);
     let earlier = earlierLines(options.recentChats);
+    let session = lastSessionLine(options.lastSession);
     let shown = Math.min(LAYOUT_LIMIT, names.length);
     const render = () => {
       const layout = layoutLine(names, shown);
-      return [...head, ...(layout ? [layout] : []), ...earlier].join("\n");
+      return [...head, ...(layout ? [layout] : []), ...(session ? [session] : []), ...earlier].join("\n");
     };
     let text = render();
     while (text.length > max && shown > MIN_LAYOUT_NAMES) {
@@ -253,6 +321,10 @@ export function buildProjectBrief(root: string, options: ProjectBriefOptions = {
     }
     while (text.length > max && earlier.length) {
       earlier = earlier.slice(0, -1);
+      text = render();
+    }
+    if (text.length > max && session) {
+      session = "";
       text = render();
     }
     while (text.length > max && shown > 0) {

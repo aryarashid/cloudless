@@ -160,6 +160,11 @@ type JsonStore = {
   recoveredFrom?: string;
 };
 
+/** A run that changed files, ran a check or made a plan: something a later session can pick up from. */
+function runLeftWork(run: RunRecord): boolean {
+  return run.rounds > 0 && (run.files.length > 0 || run.lastCheck !== null || run.plan.length > 0);
+}
+
 export class StoreValidationError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -1830,6 +1835,10 @@ export class CloudlessDatabase {
     const now = Date.now();
     const source = options?.source;
     const sourceConversationId = options?.sourceConversationId ?? null;
+    // A note learned in the background reaches chats when they next start, as in Hermes. Open
+    // chats keep their frozen memory, so the engine can reuse its prompt cache instead of
+    // re-reading the whole chat for a note the user did not ask for. Edits and deletes still clear.
+    const keepSnapshots = source === "learned";
     const entry: MemoryEntry = {
       id: `mem_${randomUUID().replaceAll("-", "").slice(0, 20)}`,
       category,
@@ -1844,16 +1853,21 @@ export class CloudlessDatabase {
         this.sqlite!.prepare(
           "INSERT INTO memories (id, category, content, createdAt, updatedAt, source, source_conversation_id) VALUES (?, ?, ?, ?, ?, ?, ?)",
         ).run(entry.id, entry.category, entry.content, entry.createdAt, entry.updatedAt, source ?? null, sourceConversationId);
+        if (keepSnapshots) return;
         this.clearSqliteMemorySnapshots();
       });
     } else {
-      this.writeJson({ ...this.state, memories: [...this.state.memories, entry], conversations: this.jsonWithoutMemorySnapshots() });
+      this.writeJson({
+        ...this.state,
+        memories: [...this.state.memories, entry],
+        conversations: keepSnapshots ? this.state.conversations : this.jsonWithoutMemorySnapshots(),
+      });
     }
     return { ...entry };
   }
 
   /**
-   * Every memory change drops the frozen memory of every conversation, so the next turn of any chat
+   * Every memory change but a learned note drops the frozen memory of every conversation, so the next turn of any chat
    * sees the change (a deleted memory stops reaching old chats). Runs in the same transaction as the
    * memory write, and only after it succeeded. Does not touch updatedAt.
    */
@@ -1895,7 +1909,12 @@ export class CloudlessDatabase {
   }
 
   /** Deletes one entry. With `expectedUpdatedAt`, only if it was not edited since then (409 otherwise). */
-  deleteMemory(id: string, expectedUpdatedAt?: number): MemoryEntry | undefined {
+  /**
+   * Deletes one memory. Open chats' frozen memory snapshots are cleared so the deletion reaches
+   * them, except for `keepSnapshots`: the learning loop's own rollover, which must not reset every
+   * open chat's prompt cache for a learned note nobody touched.
+   */
+  deleteMemory(id: string, expectedUpdatedAt?: number, options: { keepSnapshots?: boolean } = {}): MemoryEntry | undefined {
     const current = this.getMemory(id);
     if (!current) return undefined;
     if (expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) throw staleMemory();
@@ -1903,13 +1922,13 @@ export class CloudlessDatabase {
       this.transaction(() => {
         const changed = this.sqlite!.prepare("DELETE FROM memories WHERE id = ? AND updatedAt = ?").run(id, current.updatedAt).changes;
         if (!Number(changed)) throw staleMemory();
-        this.clearSqliteMemorySnapshots();
+        if (!options.keepSnapshots) this.clearSqliteMemorySnapshots();
       });
     } else {
       this.writeJson({
         ...this.state,
         memories: this.state.memories.filter((item) => item.id !== id),
-        conversations: this.jsonWithoutMemorySnapshots(),
+        conversations: options.keepSnapshots ? this.state.conversations : this.jsonWithoutMemorySnapshots(),
       });
     }
     return current;
@@ -1922,6 +1941,8 @@ export class CloudlessDatabase {
   /** Starts the durable record of one assistant turn. Throws when the conversation does not exist. */
   createRun(input: {
     conversationId: string; userMessageId: string; surface: RunRecord["surface"]; kind?: RunRecord["kind"];
+    /** The folder the run works in, so its work is never shown as done in another folder after a relink. */
+    workspacePath?: string | null;
   }): RunRecord {
     const now = Date.now();
     // `kind` lives in the record JSON only, so no column or migration is needed.
@@ -1931,6 +1952,7 @@ export class CloudlessDatabase {
       ...(input.kind === "image" ? { kind: "image" as const } : {}), startedAt: now, updatedAt: now,
       rounds: 0, budgetReached: false, error: null, tools: [], toolCount: 0, plan: [], subagents: [], compaction: null,
       memoryEvents: [], files: [], lastCheck: null,
+      ...(input.workspacePath ? { workspacePath: input.workspacePath } : {}),
     });
     if (this.sqlite) {
       if (!this.sqlite.prepare("SELECT 1 FROM conversations WHERE id = ?").get(run.conversationId)) {
@@ -2000,7 +2022,22 @@ export class CloudlessDatabase {
    * the same "user message still exists" rule as `listRuns`. Looks through every run of the
    * conversation, so any number of image or empty turns after it cannot hide it.
    */
-  latestRunWithWork(conversationId: string): RunRecord | undefined {
+  /**
+   * The newest run with work from another chat linked to the same folder, for a new chat's brief.
+   * Looks at the few most recently active chats there, so it stays cheap.
+   */
+  latestRunInFolder(workspacePath: string, excludeId: string, chats = 5): RunRecord | undefined {
+    let newest: RunRecord | undefined;
+    for (const chat of this.listConversationsInFolder(workspacePath, excludeId, chats)) {
+      // Only a run that left something to carry on from, in this folder: a plain question and
+      // answer says nothing, and work a relinked chat did in another folder is not "here".
+      const run = this.latestRunWithWork(chat.conversationId, (candidate) => candidate.workspacePath === workspacePath && runLeftWork(candidate));
+      if (run && (!newest || run.startedAt > newest.startedAt)) newest = run;
+    }
+    return newest;
+  }
+
+  latestRunWithWork(conversationId: string, holdsWork: (run: RunRecord) => boolean = runHoldsWork): RunRecord | undefined {
     if (this.sqlite) {
       const page = 200;
       const statement = this.sqlite.prepare(`SELECT r.rowid AS run_rowid, r.* FROM runs r WHERE r.conversation_id = ? AND EXISTS (
@@ -2014,7 +2051,7 @@ export class CloudlessDatabase {
         for (const row of rows) {
           // A damaged record is skipped, not taken as the end.
           const run = fromRunRow(row);
-          if (run && runHoldsWork(run)) return run;
+          if (run && holdsWork(run)) return run;
         }
         if (rows.length < page) return undefined;
         const last = rows.at(-1)!;
@@ -2029,7 +2066,7 @@ export class CloudlessDatabase {
       .sort((a, b) => b.run.startedAt - a.run.startedAt || b.index - a.index);
     for (const { run } of newestFirst) {
       const clean = sanitizeRunRecord(structuredClone(run), { redact: false });
-      if (runHoldsWork(clean)) return clean;
+      if (holdsWork(clean)) return clean;
     }
     return undefined;
   }
