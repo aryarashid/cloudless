@@ -29,6 +29,7 @@ import {
   attachedWorkflowCharLimit,
   attachedWorkflowFits,
   buildLayeredSystemPrompt,
+  buildRoundMessages,
   compactHistoryIfNeeded,
   computeContextUsage,
   createThrashState,
@@ -41,7 +42,7 @@ import {
   messageTokenCost,
   ORCHESTRATOR_TOOL_NAMES,
   prefixBlockCharLimit,
-  pruneOldToolResults,
+  pruneTurnIfOverBudget,
   renderAttachedWorkflow,
   renderMemorySnapshot,
   renderPlan,
@@ -51,7 +52,6 @@ import {
   routingHintFrom,
   SUMMARIZER_SYSTEM_PROMPT,
   estimateTokens,
-  trimMessagesToContext,
   TRUNCATION_NOTICE,
   type AttachedWorkflowRoom,
   type CompactionThrashState,
@@ -2617,18 +2617,12 @@ export function createApiServer({
       const planState: { steps: PlanStep[] } = { steps: [] };
       /** Whether the turn is still getting work done, so a long task in a linked folder can keep going on its own. */
       const turnProgress = new TurnProgress();
-      const systemWithSummary = typeof rawMessages[0]?.content === "string" ? rawMessages[0].content : systemPrompt;
-      let renderedPlan = "";
-      /** The plan sits at the very end of the system prompt, so updating it never shifts the cached prefix. */
-      const applyPlanTail = (force = false) => {
-        const next = renderPlan(planState.steps);
-        if (!force && next === renderedPlan) return;
-        renderedPlan = next;
-        const content = next ? `${systemWithSummary}\n\n${next}` : systemWithSummary;
-        if (rawLoopMessages[0]?.role === "system") rawLoopMessages[0] = { role: "system", content };
-      };
+      /**
+       * The plan text a round of this turn wrote into the system prompt, or "" while the model reads
+       * the plan from its own `update_plan` call. See `buildRoundMessages`.
+       */
+      let planInSystemPrompt = "";
       let rawLoopMessages = rawMessages;
-      applyPlanTail(true);
       const generatedImages: GeneratedImage[] = [];
       turnImages = generatedImages;
       const clarifications: ClarificationRecord[] = [];
@@ -2742,7 +2736,6 @@ export function createApiServer({
         planState,
         onPlanUpdated: (steps) => {
           activePlans.set(id, steps);
-          applyPlanTail();
           send({ type: "plan_updated", steps });
         },
         askUser: async (question) => {
@@ -3012,30 +3005,29 @@ export function createApiServer({
           let streamedThisRound = false;
           let continuationBuffer = "";
           let continuationFlushed = !isContinuationRound;
-          // Over the compaction threshold mid-turn: stub stale tool output before trimming drops whole rounds.
-          const preRoundUsage = computeContextUsage({
-            messages: rawLoopMessages,
-            contextLength,
-            toolReserveTokens: roundTools ? toolReserve : 0,
-          });
-          if (preRoundUsage.usedTokens > preRoundUsage.budgetTokens) {
-            const pruning = pruneOldToolResults(rawLoopMessages);
-            if (pruning.pruned) rawLoopMessages = pruning.messages;
-          }
+          // Over the message budget mid-turn: stub stale tool output before trimming drops whole rounds.
+          rawLoopMessages = pruneTurnIfOverBudget(rawLoopMessages, contextLength, roundTools ? toolReserve : 0);
           // Attach the final-answer or one-shot recovery instruction to the system prompt (not as a
-          // synthetic user turn) so trimMessagesToContext preserves the active request and strict
+          // synthetic user turn) so trimming preserves the active request and strict
           // user/assistant alternation stays valid for every local chat template.
           const finalNote = budgetReached
             ? "This turn has used its steps. Do not call any tools. In a few short lines, say what is done and what is left, so the user can say keep going."
             : "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply. If live lookup failed or returned nothing relevant, say so clearly instead of presenting older knowledge as current.";
           const roundNote = round > 0 && isFinalRound ? finalNote : recoveryNote;
           recoveryNote = null;
-          const roundInput: ChatCompletionInputMessage[] = roundNote
-            ? (rawLoopMessages[0]?.role === "system" && typeof rawLoopMessages[0].content === "string"
-                ? [{ ...rawLoopMessages[0], content: `${rawLoopMessages[0].content}\n\n${roundNote}` }, ...rawLoopMessages.slice(1)]
-                : [{ role: "system", content: roundNote }, ...rawLoopMessages])
-            : rawLoopMessages;
-          let roundMessages = trimMessagesToContext(roundInput, contextLength, roundTools ? toolReserve : 0);
+          // The plan stays out of the system prompt while the model can read it in its own call, so
+          // ticking a step does not make the engine read the whole conversation again.
+          const roundPlan = renderPlan(planState.steps);
+          const builtRound = buildRoundMessages({
+            messages: rawLoopMessages,
+            contextLength,
+            reservedTokens: roundTools ? toolReserve : 0,
+            plan: planState.steps,
+            planPinned: roundPlan !== "" && roundPlan === planInSystemPrompt,
+            note: roundNote,
+          });
+          planInSystemPrompt = builtRound.planInSystem ? roundPlan : "";
+          let roundMessages = builtRound.messages;
           const roundUsage = computeContextUsage({
             messages: roundMessages,
             contextLength,

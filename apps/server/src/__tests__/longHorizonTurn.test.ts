@@ -1,12 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { ChatCompletionInputMessage } from "../engineTypes.js";
+import type { PlanStep } from "@cloudless/shared";
 import {
+  buildRoundMessages,
   DROP_BLOCK_GROUPS,
   DROPPED_STEPS_HEADER,
   messageBudget,
   messageTokenCost,
+  PLAN_HEADER,
+  planVisibleInMessages,
   pruneOldToolResults,
+  pruneTurnIfOverBudget,
   renderDroppedSteps,
+  renderPlan,
   trimMessagesToContext,
 } from "../runtime/agentOrchestrator.js";
 import { capToolResult } from "../runtime/agentTools.js";
@@ -175,6 +181,158 @@ describe("trimming a long turn keeps a digest of the steps it drops", () => {
     expect(digest.length).toBeLessThanOrEqual(700);
     expect(digest).not.toContain("Files changed in these steps");
     expect(digest).toMatch(/- workspace_write_file src\/deeply\/\S+: ok/);
+  });
+});
+
+/** A six-step plan with the first `done` steps ticked. */
+function planOf(done: number): PlanStep[] {
+  return Array.from({ length: 6 }, (_, index) => ({
+    id: String(index + 1),
+    label: `Step ${index + 1}: rework one part of the parser and check it`,
+    status: index < done ? "done" as const : index === done ? "in_progress" as const : "pending" as const,
+  }));
+}
+
+/** The model's `update_plan` call for a plan, with its result, as the turn loop records them. */
+function planRound(id: string, steps: readonly PlanStep[]): ChatCompletionInputMessage[] {
+  const args = JSON.stringify({ steps: steps.map(({ label, status }) => ({ label, status })) });
+  return [
+    { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "update_plan", arguments: args } }] },
+    { role: "tool", tool_call_id: id, name: "update_plan", content: JSON.stringify({ ok: true, steps: steps.length, done: 0 }) },
+  ];
+}
+
+describe("the plan does not rewrite the system prompt while the model can see its own plan call", () => {
+  const wire = (messages: readonly ChatCompletionInputMessage[]) => messages.map((message) => JSON.stringify(message));
+
+  it("sends each round as the one before it plus new messages, however often the plan changes", () => {
+    const contextLength = 32768;
+    const base = longTurn(0);
+    let raw = [...base];
+    let previous: string[] = [];
+    let ticks = 0;
+    for (let round = 0; round < 12; round++) {
+      if (round > 0) raw = [...raw, ...longTurn(round).slice(-2)];
+      // The model ticks a step every third round.
+      if (round % 3 === 0) raw = [...raw, ...planRound(`plan_${round}`, planOf(ticks++))];
+      const built = buildRoundMessages({ messages: raw, contextLength, plan: planOf(ticks - 1) });
+      const sent = wire(built.messages);
+      expect(built.planInSystem).toBe(false);
+      expect(sent[0]).toBe(JSON.stringify(base[0]));
+      // Byte for byte the same start, so the engine only reads what is new.
+      expect(sent.slice(0, previous.length)).toEqual(previous);
+      previous = sent;
+    }
+    expect(ticks).toBe(4);
+  });
+
+  it("writes the plan into the system prompt once its call is dropped, and the request still fits", () => {
+    const contextLength = 8192;
+    const plan = planOf(2);
+    const turn = longTurn(30);
+    const raw = [turn[0]!, turn[1]!, ...planRound("plan_a", plan), ...turn.slice(2)];
+    const built = buildRoundMessages({ messages: raw, contextLength, plan });
+    expect(JSON.stringify(built.messages)).not.toContain("plan_a");
+    expect(built.planInSystem).toBe(true);
+    const system = built.messages[0]!.content as string;
+    expect(system).toContain(renderPlan(plan));
+    expect(system.indexOf(PLAN_HEADER)).toBeLessThan(system.indexOf(DROPPED_STEPS_HEADER));
+    const used = built.messages.reduce((sum, message) => sum + messageTokenCost(message), 0);
+    expect(used).toBeLessThanOrEqual(messageBudget(contextLength));
+  });
+
+  it("keeps a plan that went into the system prompt there until the plan changes", () => {
+    const contextLength = 32768;
+    const plan = planOf(1);
+    const raw = [...longTurn(0), ...planRound("plan_a", plan), ...longTurn(2).slice(2)];
+    // An earlier round had to put this plan in the system prompt. Its call is in view again now.
+    expect(planVisibleInMessages(raw, plan)).toBe(true);
+    const pinned = buildRoundMessages({ messages: raw, contextLength, plan, planPinned: true });
+    expect(pinned.planInSystem).toBe(true);
+    expect(pinned.messages[0]!.content).toBe(`You are Cloudless.\n\n${renderPlan(plan)}`);
+    // The model changes the plan: the new call carries it, and the system prompt lets go.
+    const next = planOf(2);
+    const moved = buildRoundMessages({ messages: [...raw, ...planRound("plan_b", next)], contextLength, plan: next });
+    expect(moved.planInSystem).toBe(false);
+    expect(moved.messages[0]).toEqual(raw[0]);
+  });
+
+  it("puts a one-round note after the plan, and alone when the plan is in view", () => {
+    const plan = planOf(1);
+    const raw = [...longTurn(0), ...planRound("plan_a", plan)];
+    const inView = buildRoundMessages({ messages: raw, contextLength: 32768, plan, note: "Write the final answer now." });
+    expect(inView.messages[0]!.content).toBe("You are Cloudless.\n\nWrite the final answer now.");
+    const gone = buildRoundMessages({ messages: longTurn(1), contextLength: 32768, plan, note: "Write the final answer now." });
+    expect(gone.messages[0]!.content).toBe(`You are Cloudless.\n\n${renderPlan(plan)}\n\nWrite the final answer now.`);
+    // No plan and no note leaves the turn exactly as it was.
+    const untouched = longTurn(2);
+    expect(buildRoundMessages({ messages: untouched, contextLength: 32768 })).toEqual({ messages: untouched, planInSystem: false });
+  });
+
+  it("only counts a call that sets exactly the current plan", () => {
+    const plan = planOf(3);
+    const base = longTurn(0);
+    expect(planVisibleInMessages([...base, ...planRound("p", plan)], plan)).toBe(true);
+    // An older plan, compacted arguments, and arguments the tool would refuse do not show the plan.
+    expect(planVisibleInMessages([...base, ...planRound("p", planOf(2))], plan)).toBe(false);
+    const call = (args: string): ChatCompletionInputMessage[] => [
+      { role: "assistant", content: null, tool_calls: [{ id: "p", type: "function", function: { name: "update_plan", arguments: args } }] },
+    ];
+    expect(planVisibleInMessages([...base, ...call(JSON.stringify({ _compacted: "Arguments (900 characters) were removed." }))], plan)).toBe(false);
+    expect(planVisibleInMessages([...base, ...call("{not json")], plan)).toBe(false);
+    expect(planVisibleInMessages([...base, ...call(JSON.stringify({ steps: [{ status: "done" }] }))], plan)).toBe(false);
+    // The same plan under another tool name is not the model's plan call.
+    const other = planRound("p", plan);
+    other[0] = { ...other[0]!, tool_calls: [{ ...other[0]!.tool_calls![0]!, function: { ...other[0]!.tool_calls![0]!.function, name: "write_file" } }] };
+    expect(planVisibleInMessages([...base, ...other], plan)).toBe(false);
+    expect(planVisibleInMessages(base, [])).toBe(false);
+  });
+});
+
+describe("stale tool output is stubbed mid-turn only when the turn no longer fits", () => {
+  const contextLength = 16384;
+  /** Room kept for the tool schemas, as the turn loop passes it. */
+  const toolReserve = 3000;
+  const budget = messageBudget(contextLength, toolReserve);
+  const cost = (messages: readonly ChatCompletionInputMessage[]) => messages.reduce((sum, message) => sum + messageTokenCost(message), 0);
+  const stubs = (messages: readonly ChatCompletionInputMessage[]) =>
+    messages.filter((message) => message.role === "tool" && String(message.content).startsWith("[Earlier ")).length;
+
+  it("leaves a turn that fits beside the tool schemas exactly as it is", () => {
+    // The longest turn that still fits. It is within one tool reserve of the budget, the range
+    // where counting the reserve twice used to stub output that was about to be sent whole.
+    let rounds = 3;
+    while (cost(longTurn(rounds + 1)) <= budget) rounds++;
+    const turn = longTurn(rounds);
+    expect(cost(turn) + toolReserve).toBeGreaterThan(budget);
+    expect(trimMessagesToContext(turn, contextLength, toolReserve)).toEqual(turn);
+    expect(pruneTurnIfOverBudget(turn, contextLength, toolReserve)).toBe(turn);
+  });
+
+  it("rewrites nothing the engine has cached until the budget is reached", () => {
+    let raw = longTurn(0);
+    let previous: string[] = [];
+    let rewrites = 0;
+    let rounds = 0;
+    while (cost(longTurn(rounds + 1)) <= budget) {
+      rounds++;
+      raw = pruneTurnIfOverBudget([...raw, ...longTurn(rounds).slice(-2)], contextLength, toolReserve);
+      const sent = buildRoundMessages({ messages: raw, contextLength, reservedTokens: toolReserve }).messages.map((message) => JSON.stringify(message));
+      if (JSON.stringify(sent.slice(0, previous.length)) !== JSON.stringify(previous)) rewrites++;
+      previous = sent;
+    }
+    expect(rounds).toBeGreaterThan(10);
+    expect(rewrites).toBe(0);
+  });
+
+  it("stubs output older than the last two rounds once the turn is over the budget", () => {
+    let rounds = 3;
+    while (cost(longTurn(rounds)) <= budget) rounds++;
+    const turn = longTurn(rounds);
+    const pruned = pruneTurnIfOverBudget(turn, contextLength, toolReserve);
+    expect(pruned).toHaveLength(turn.length);
+    expect(stubs(pruned)).toBe(rounds - 2);
+    expect(pruned.slice(-4)).toEqual(turn.slice(-4));
   });
 });
 

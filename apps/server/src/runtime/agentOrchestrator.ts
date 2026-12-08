@@ -18,6 +18,7 @@ import {
   capToolResult,
   contentText,
   executeAgentTool,
+  normalizePlanSteps,
   READ_ONLY_TOOL_NAMES,
   resolveToolCallName,
   type AgentCapabilities,
@@ -691,15 +692,99 @@ export function pruneSupersededCodeBlocks(
   return { messages: out, pruned, savedChars };
 }
 
+/**
+ * Run before each round of a long turn. Once the turn no longer fits its message budget, stale
+ * tool output is stubbed so trimming has less to cut. While the turn still fits it is returned as
+ * it is: stubbing early throws away output the model could still read, and every stub rewrites a
+ * message the engine has already cached. `reservedTokens` is the room kept for the tool schemas,
+ * the same number trimming is given, so the two agree on what fits.
+ */
+export function pruneTurnIfOverBudget(
+  messages: ChatCompletionInputMessage[],
+  contextLength: number,
+  reservedTokens = 0,
+): ChatCompletionInputMessage[] {
+  const used = messages.reduce((sum, message) => sum + messageTokenCost(message), 0);
+  if (used <= messageBudget(contextLength, reservedTokens)) return messages;
+  const pruning = pruneOldToolResults(messages);
+  return pruning.pruned ? pruning.messages : messages;
+}
+
 const PLAN_MARKS: Readonly<Record<PlanStep["status"], string>> = Object.freeze({
   done: "[x]", in_progress: "[>]", skipped: "[-]", pending: "[ ]",
 });
 export const PLAN_HEADER = "[Current plan]";
 
-/** Deterministic checklist text for the system prompt tail and the summarizer. */
+/** Deterministic checklist text for the summarizer, and for the system prompt tail when `buildRoundMessages` puts it there. */
 export function renderPlan(steps: readonly PlanStep[]): string {
   if (!steps.length) return "";
   return [PLAN_HEADER, ...steps.map((step, index) => `${index + 1}. ${PLAN_MARKS[step.status]} ${step.label}`)].join("\n");
+}
+
+/**
+ * True when the request still shows the model its current plan: one of its own `update_plan`
+ * calls, arguments intact, that reads as exactly `steps`. A call that was dropped, had its
+ * arguments compacted, or set an older plan does not count.
+ */
+export function planVisibleInMessages(messages: readonly ChatCompletionInputMessage[], steps: readonly PlanStep[]): boolean {
+  const plan = renderPlan(steps);
+  if (!plan) return false;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.role !== "assistant") continue;
+    for (const call of message.tool_calls ?? []) {
+      if (call.function.name !== "update_plan") continue;
+      try {
+        if (renderPlan(normalizePlanSteps(parsedArguments(call.function.arguments)?.steps)) === plan) return true;
+      } catch {
+        // Not a plan the tool would have taken.
+      }
+    }
+  }
+  return false;
+}
+
+/** Adds blocks to the end of the leading system message, or opens one when there is none. */
+function withSystemTail(messages: ChatCompletionInputMessage[], blocks: readonly string[]): ChatCompletionInputMessage[] {
+  const tail = blocks.filter(Boolean).join("\n\n");
+  if (!tail) return messages;
+  const first = messages[0];
+  return first?.role === "system" && typeof first.content === "string"
+    ? [{ ...first, content: `${first.content}\n\n${tail}` }, ...messages.slice(1)]
+    : [{ role: "system", content: tail }, ...messages];
+}
+
+/**
+ * The messages for one model round of a turn, trimmed to the window.
+ *
+ * The plan is not written into the system prompt while the model can read it in its own
+ * `update_plan` call. The system prompt comes before the tool schemas and the whole conversation,
+ * so every change to it makes the engine read all of that again; a plan kept there cost a full
+ * re-read each time a step was ticked. Only when the call is no longer in the request (dropped,
+ * or its arguments compacted) does the plan go at the end of the system prompt. `planPinned` says
+ * an earlier round already put this same plan there, and it then stays until the plan changes, so
+ * the prompt does not flip back and forth. `note` is a one-round instruction, placed last.
+ */
+export function buildRoundMessages(options: {
+  /** The turn so far, system prompt first, with no plan in it. */
+  messages: ChatCompletionInputMessage[];
+  contextLength: number;
+  reservedTokens?: number;
+  plan?: readonly PlanStep[];
+  planPinned?: boolean;
+  note?: string | null;
+}): { messages: ChatCompletionInputMessage[]; planInSystem: boolean } {
+  const { contextLength, reservedTokens = 0 } = options;
+  const note = options.note ?? "";
+  const plan = renderPlan(options.plan ?? []);
+  if (!plan || !options.planPinned) {
+    const trimmed = trimMessagesToContext(withSystemTail(options.messages, [note]), contextLength, reservedTokens);
+    if (!plan || planVisibleInMessages(trimmed, options.plan ?? [])) return { messages: trimmed, planInSystem: false };
+  }
+  return {
+    messages: trimMessagesToContext(withSystemTail(options.messages, [plan, note]), contextLength, reservedTokens),
+    planInSystem: true,
+  };
 }
 
 /** Prefix blocks (memory, workflows, instruction file) may use at most this share of the window. */
@@ -1269,8 +1354,9 @@ export function renderProjectBriefBlock(brief: string): string {
  * saved workflows, which changes only when one is saved, edited or deleted), then context
  * (workspace, its instruction file, the project brief and the card of an attached workflow), then
  * volatile (the per-turn routing hint and the previous turn's work so far). Compaction appends its
- * summary after this, and the active plan comes last. Without a brief, a card or work so far the
- * result is the same as before they existed.
+ * summary after this. The active plan is added last, and only when the model can no longer read it
+ * in its own `update_plan` call (see `buildRoundMessages`). Without a brief, a card or work so far
+ * the result is the same as before they existed.
  */
 export function buildLayeredSystemPrompt(parts: {
   identity?: string;
