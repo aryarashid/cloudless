@@ -1823,7 +1823,7 @@ describe("chat turn integration", () => {
     }
   });
 
-  it("emits plan updates and keeps the plan at the end of the system prompt", async () => {
+  it("emits plan updates and leaves the system prompt alone while the plan call is in view", async () => {
     const h = await startHarness(async (_opts, _chunk, n) => {
       if (n === 1) {
         return result("", { toolCalls: [{ id: "p1", name: "update_plan", arguments: JSON.stringify({ steps: [
@@ -1838,9 +1838,30 @@ describe("chat turn integration", () => {
       expect(events.find((e) => e.type === "plan_updated")).toEqual({
         type: "plan_updated", steps: [{ id: "1", label: "Inspect", status: "done" }, { id: "2", label: "Fix", status: "in_progress" }],
       });
+      // The model reads the plan back from its own call, so the system prompt stays as it was.
       expect(systemOf(h.calls[0])).not.toContain(PLAN_HEADER);
-      expect(systemOf(h.calls[1]).endsWith(`${PLAN_HEADER}\n1. [x] Inspect\n2. [>] Fix`)).toBe(true);
-      expect(systemOf(h.calls[1]).startsWith(systemOf(h.calls[0]))).toBe(true);
+      expect(systemOf(h.calls[1])).toBe(systemOf(h.calls[0]));
+      expect(JSON.stringify(h.calls[1]?.messages.at(-2)?.tool_calls)).toContain("Inspect");
+    } finally {
+      await h.close();
+    }
+  });
+
+  it("sends every earlier round unchanged when the plan changes, so the engine reuses its prompt cache", async () => {
+    const plan = (fix: string) => JSON.stringify({ steps: [{ label: "Inspect", status: "done" }, { label: "Fix", status: fix }] });
+    const h = await startHarness(async (_opts, _chunk, n) => {
+      if (n === 1) return result("", { toolCalls: [{ id: "p1", name: "update_plan", arguments: plan("in_progress") }] });
+      if (n === 2) return result("", { toolCalls: [{ id: "p2", name: "update_plan", arguments: plan("done") }] });
+      return result("finished");
+    });
+    try {
+      const id = await h.conversation();
+      await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Fix the bug in my code" }));
+      const sent = (round: number) => (h.calls[round]?.messages ?? []).map((message) => JSON.stringify(message));
+      expect(sent(2).length).toBeGreaterThan(sent(1).length);
+      // Each request starts with the whole of the one before it, byte for byte. A plan written into
+      // the system prompt would change its first message and make the engine read everything again.
+      for (const round of [1, 2]) expect(sent(round).slice(0, sent(round - 1).length)).toEqual(sent(round - 1));
     } finally {
       await h.close();
     }
@@ -2292,8 +2313,11 @@ describe("chat turn fixes", () => {
     try {
       const id = await h.conversation();
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Fix the bug" }));
-      expect(systemOf(h.calls[1])).toContain(PLAN_HEADER);
+      expect(h.calls[1]?.messages.at(-2)?.tool_calls?.[0]?.function.name).toBe("update_plan");
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "Now tell me a joke" }));
+      // The next turn does not carry the call, so a plan that leaked into it would be written into
+      // the system prompt.
+      expect(h.calls[2]?.messages.some((message) => message.tool_calls?.length)).toBe(false);
       expect(systemOf(h.calls[2])).not.toContain(PLAN_HEADER);
     } finally {
       await h.close();
