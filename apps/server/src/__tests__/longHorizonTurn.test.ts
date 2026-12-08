@@ -9,6 +9,7 @@ import {
   renderDroppedSteps,
   trimMessagesToContext,
 } from "../runtime/agentOrchestrator.js";
+import { capToolResult } from "../runtime/agentTools.js";
 import { AUTO_EXTENSION_ROUNDS, LONG_HORIZON_CEILING, STEP_CEILING, TurnProgress } from "../runtime/turnBudget.js";
 
 /** A long coding turn: the request, then `rounds` steps, each reading or editing a file with bulky output. */
@@ -106,6 +107,29 @@ describe("trimming a long turn keeps a digest of the steps it drops", () => {
     const digest = renderDroppedSteps([pruned.slice(2, 4), pruned.slice(4, 6)], 1400);
     expect(digest).toContain("- run_command npm test -- part0: failed: exit 1: Error: 3 tests failed");
     expect(digest).toContain("- run_command npm test -- part1: ok");
+  });
+
+  it("reads the outcome through a result that was capped for size", () => {
+    const call = (id: string, command: string, content: string): ChatCompletionInputMessage[] => [
+      { role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "workspace_run_command", arguments: JSON.stringify({ command }) } }] },
+      { role: "tool", tool_call_id: id, name: "workspace_run_command", content },
+    ];
+    const failing = capToolResult(JSON.stringify({ ok: false, exitCode: 1, output: "x".repeat(40_000) }), 2_000);
+    const passing = capToolResult(JSON.stringify({ ok: true, exitCode: 0, output: "y".repeat(40_000) }), 2_000);
+    const silent = capToolResult(JSON.stringify({ content: "z".repeat(40_000) }), 2_000);
+    expect(failing.startsWith('{"truncated":true')).toBe(true);
+    const groups = [call("a", "npm test", failing), call("b", "npm run build", passing), call("c", "cat big.log", silent)];
+    const digest = renderDroppedSteps(groups, 1400);
+    expect(digest).toContain("- workspace_run_command npm test: failed: exit 1");
+    expect(digest).toContain("- workspace_run_command npm run build: ok");
+    expect(digest).toContain("- workspace_run_command cat big.log: ran, outcome not kept");
+    // Pruning a capped result keeps the same outcome in the stub.
+    const messages: ChatCompletionInputMessage[] = [{ role: "system", content: "sys" }, { role: "user", content: "go" }, ...groups.flat(), ...call("d", "ls", "x".repeat(2000)), ...call("e", "ls", "x".repeat(2000))];
+    const pruned = pruneOldToolResults(messages).messages;
+    expect(pruned[3]?.content).toMatch(/\. It failed: exit 1\]$/);
+    expect(pruned[5]?.content).toMatch(/^\[Earlier workspace_run_command output pruned, \d+ chars\]$/);
+    expect(pruned[7]?.content).toMatch(/\. Outcome not kept\]$/);
+    expect(renderDroppedSteps([pruned.slice(2, 4), pruned.slice(6, 8)], 1400)).toMatch(/npm test: failed: exit 1[\s\S]*cat big\.log: ran, outcome not kept/);
   });
 
   it("keeps the step lines when the list of changed files alone is too long", () => {

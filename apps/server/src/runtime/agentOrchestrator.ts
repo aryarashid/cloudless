@@ -331,11 +331,13 @@ export function renderDroppedSteps(groups: readonly ChatCompletionInputMessage[]
       const name = call.function.name;
       const target = stepTarget(call.function.arguments);
       const content = results.get(call.id);
-      const error = content === undefined ? null : toolResultOutcomeError(content);
-      const outcome = content === undefined ? "no result" : error ? `failed: ${flatLine(error, 140)}` : "ok";
+      const result = content === undefined ? null : toolResultOutcome(content);
+      const outcome = !result
+        ? "no result"
+        : result.kind === "failed" ? `failed: ${flatLine(result.error, 140)}` : result.kind === "unknown" ? "ran, outcome not kept" : "ok";
       const line = `- ${name}${target ? ` ${target}` : ""}: ${outcome}`;
       lines.push(defangTag(redactSecrets(line).text, DROPPED_STEPS_TAG));
-      if (!error && WRITE_TOOL_RE.test(name)) {
+      if (result?.kind === "ok" && WRITE_TOOL_RE.test(name)) {
         for (const path of pathArguments(parsedArguments(call.function.arguments))) pushRecent(changed, path, 20);
       }
     }
@@ -400,13 +402,55 @@ export function createThrashState(): CompactionThrashState {
 
 /** Written into a pruned stub when the result reported an error. The error follows. */
 const PRUNED_FAILURE_MARK = ". It failed: ";
+/** Written into a pruned stub when the result it replaced did not show whether the step worked. */
+const PRUNED_UNKNOWN_MARK = ". Outcome not kept";
 const PRUNED_STUB_RE = /^\[Earlier [^\]\n]* output pruned, \d+ chars/;
 
-/** The error a tool result reports, reading through a pruned stub; null means it succeeded. */
-function toolResultOutcomeError(content: string): string | null {
-  if (!PRUNED_STUB_RE.test(content)) return toolResultError(content);
-  const at = content.indexOf(PRUNED_FAILURE_MARK);
-  return at === -1 ? null : content.slice(at + PRUNED_FAILURE_MARK.length).replace(/\]$/, "");
+type ToolOutcome = { kind: "ok" } | { kind: "failed"; error: string } | { kind: "unknown" };
+
+/**
+ * What a tool result says about its step. Reads through a pruned stub and through the
+ * `{truncated, head, tail}` wrapper of a capped result. A capped JSON result whose kept ends show
+ * neither success nor failure is unknown, never ok.
+ */
+function toolResultOutcome(content: string): ToolOutcome {
+  if (PRUNED_STUB_RE.test(content)) {
+    if (content.includes(PRUNED_UNKNOWN_MARK)) return { kind: "unknown" };
+    const at = content.indexOf(PRUNED_FAILURE_MARK);
+    return at === -1 ? { kind: "ok" } : { kind: "failed", error: content.slice(at + PRUNED_FAILURE_MARK.length).replace(/\]$/, "") };
+  }
+  const capped = cappedResultEnds(content);
+  if (capped) return cappedResultOutcome(capped.head, capped.tail);
+  const error = toolResultError(content);
+  return error ? { kind: "failed", error } : { kind: "ok" };
+}
+
+/** The kept start and end of a result `capToolResult` shortened, or null for any other result. */
+function cappedResultEnds(content: string): { head: string; tail: string } | null {
+  if (!content.startsWith('{"truncated":true')) return null;
+  try {
+    const parsed = JSON.parse(content) as Record<string, unknown>;
+    if (parsed.truncated !== true) return null;
+    return { head: typeof parsed.head === "string" ? parsed.head : "", tail: typeof parsed.tail === "string" ? parsed.tail : "" };
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the outcome from the two ends of a capped result, where the status fields and errors usually sit. */
+function cappedResultOutcome(head: string, tail: string): ToolOutcome {
+  const ends = `${head}\n${tail}`;
+  const error = /"error"\s*:\s*"((?:[^"\\]|\\.){1,200})"/.exec(ends)?.[1];
+  if (error) return { kind: "failed", error };
+  const exit = /"exitCode"\s*:\s*(-?\d+)/.exec(ends);
+  if (exit && exit[1] !== "0") return { kind: "failed", error: `exit ${exit[1]}` };
+  if (/"ok"\s*:\s*false\b/.test(ends)) return { kind: "failed", error: "failed" };
+  const line = ends.split("\n").find((candidate) => EXPLICIT_ERROR_LINE_RE.test(candidate));
+  if (line) return { kind: "failed", error: line.trim() };
+  if (exit || /"ok"\s*:\s*true\b/.test(ends)) return { kind: "ok" };
+  // Plain text reads as ok when no error line shows, as it would uncapped. Structured output whose
+  // status fields were cut away could have been either.
+  return head.trimStart().startsWith("{") ? { kind: "unknown" } : { kind: "ok" };
 }
 
 /** Tool results shorter than this are never pruned; the stub would not save anything. */
@@ -444,10 +488,11 @@ export function pruneOldToolResults(
     if (index >= end || message.role !== "tool" || typeof message.content !== "string") return message;
     if (message.content.length < PRUNE_MIN_CHARS || message.content.startsWith("[Earlier ")) return message;
     // A failure stays visible in the stub, so neither the model nor the dropped-steps digest reads it as a success.
-    const error = toolResultError(message.content);
-    const stub = error
-      ? `[Earlier ${message.name ?? "tool"} output pruned, ${message.content.length} chars${PRUNED_FAILURE_MARK}${flatLine(error, 160)}]`
-      : `[Earlier ${message.name ?? "tool"} output pruned, ${message.content.length} chars]`;
+    const outcome = toolResultOutcome(message.content);
+    const base = `[Earlier ${message.name ?? "tool"} output pruned, ${message.content.length} chars`;
+    const stub = outcome.kind === "failed"
+      ? `${base}${PRUNED_FAILURE_MARK}${flatLine(outcome.error, 160)}]`
+      : outcome.kind === "unknown" ? `${base}${PRUNED_UNKNOWN_MARK}]` : `${base}]`;
     pruned += 1;
     savedChars += message.content.length - stub.length;
     return { ...message, content: stub };
