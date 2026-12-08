@@ -12,7 +12,7 @@
 
 ## Direct Downloads (v2.7.10)
 
-- [macOS Apple Silicon (.dmg, 135 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-mac-arm64.dmg): macOS 13.3 or later, signed and notarized
+- [macOS Apple Silicon (.dmg, 136 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-mac-arm64.dmg): macOS 13.3 or later, signed and notarized
 - [macOS Intel (.dmg, 129 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-mac-x64.dmg): macOS 13.3 or later, signed and notarized (no automatic image-generation engine download)
 - [Windows 64-bit (.exe, 122 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-win-x64.exe): Windows 10 or 11 (64-bit), not code-signed yet
 - [Linux x86_64 (.AppImage, 127 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.10/Cloudless-2.7.10-linux-x86_64.AppImage): Linux x86_64, checksum verified

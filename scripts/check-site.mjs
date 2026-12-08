@@ -475,6 +475,12 @@ if (/localStorage\.(?:get|set)Item\(\s*themeKey/.test(siteAppJs) || !/sessionSto
   if (/localStorage\.(?:get|set)Item\(\s*"cloudless-site-theme"/.test(firstPaint) || !/localStorage\.removeItem\(\s*"cloudless-site-theme"/.test(firstPaint)) {
     problems.push("index.html: the first-paint script must read the theme from sessionStorage and clear the old localStorage pin");
   }
+  // Every element decorate() fills must exist in the hero before its inline decorate() call. The Intel Mac link
+  // went missing once (#139) and Safari visitors on Intel Macs were offered only the Apple Silicon download.
+  const heroUntilDecorate = firstPaint.slice(firstPaint.indexOf('<section class="hero"'), firstPaint.indexOf("window.cloudlessDownload.decorate();"));
+  for (const selector of ['data-download="hero"', "data-download-detail", 'id="download-note"', "data-download-alt", "data-download-alt-size"]) {
+    if (!heroUntilDecorate.includes(selector)) problems.push(`index.html: the hero needs ${selector} before its inline decorate() call`);
+  }
 }
 const page404 = read("apps/site/404.html");
 if (!page404.includes("overflow-wrap: break-word") || !page404.includes("max-width: 100%")) {
