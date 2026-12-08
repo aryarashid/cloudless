@@ -153,7 +153,7 @@ jobs:
           # offset too if the next run would not clear it. The build fails instead of
           # producing a code Play would reject.
           ANDROID_VERSION_CODE_OFFSET: "100"
-          ANDROID_PLAY_HIGHEST_VERSION_CODE: "28"
+          ANDROID_PLAY_HIGHEST_VERSION_CODE: "131"
         run: |
           set -euo pipefail
           if [[ -z "${ANDROID_KEYSTORE_BASE64:-}" || -z "${CLOUDLESS_ANDROID_STORE_PASSWORD:-}" ]]; then
