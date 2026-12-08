@@ -26,7 +26,7 @@
 - Windows 10 or 11 (64-bit, `.exe` installer; not code-signed yet)
 - Linux (x86_64 `.AppImage`; ARM64 requires building from source)
 - Android 10 or later (ARM64, 4 GB RAM or more, release-signed `.apk`; separate smaller app for chat and charts only, not on Google Play)
-- iPhone and iPad: iOS 17 or later (native SwiftUI + Metal source only in `apps/ios`; no build published)
+- iPhone and iPad: iOS 17 or later ([free on the App Store](https://apps.apple.com/app/id6840865350); native SwiftUI + Metal, source in `apps/ios`; separate smaller app for chat and charts only)
 - Memory and storage: 4 GB RAM or more; about 6 GiB to 32 GiB for recommended desktop models (more free space under Automatic storage limits)
 - Runs locally with no account and no telemetry; optional internet access for model and engine downloads, DuckDuckGo web search (can be turned off in `Settings > This computer > Advanced`), catalog updates, and update checks
 

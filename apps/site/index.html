@@ -181,7 +181,7 @@
       };
       var targets = {
         android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Smaller app: chat and charts only." },
-        ios: { label: "iPhone & iPad", jump: true, note: "No App Store build yet. The source builds in Xcode.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
+        ios: { label: "Get it on the App Store", jump: true, href: "https://apps.apple.com/app/id6840865350", detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store. Smaller app: chat and charts only.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
         mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
         mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
         "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
@@ -228,6 +228,11 @@
             if (label) label.textContent = target.label;
             button.href = direct.url;
             if (icon) icon.setAttribute("href", "#i-download");
+          } else if (target.href) {
+            // A store listing (the iOS app on the App Store) instead of a GitHub download.
+            if (label) label.textContent = target.label;
+            button.href = target.href;
+            if (icon) icon.setAttribute("href", "#i-arrow");
           } else if (target.jump && band) {
             if (label) label.textContent = "All releases on GitHub";
             button.href = "https://github.com/aryarashid/cloudless/releases";
@@ -744,9 +749,9 @@
               </tr>
               <tr>
                 <th scope="row">iPhone &amp; iPad</th>
-                <td class="req">iOS 17 or later. No App Store build yet; developers can build it from the source.</td>
-                <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>No build published</td>
-                <td class="file"><a class="dl" href="https://github.com/aryarashid/cloudless/tree/main/apps/ios"><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">View the source</span><span class="sr-only"> for iPhone and iPad on GitHub</span></a></td>
+                <td class="req">iOS 17 or later. Free on the App Store. <a href="https://github.com/aryarashid/cloudless/tree/main/apps/ios">View the source<span class="sr-only"> for iPhone and iPad on GitHub</span></a>.</td>
+                <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
+                <td class="file"><a class="dl" href="https://apps.apple.com/app/id6840865350"><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Get it on the App Store</span><span class="sr-only"> for iPhone and iPad</span></a></td>
               </tr>
             </tbody>
           </table>

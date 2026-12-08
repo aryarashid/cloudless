@@ -4,7 +4,7 @@
 
 Cloudless is a free, open-source, private AI desktop app that runs on the computer you already own. Write, draw, chart, and code locally with no accounts, no API keys, no subscriptions, and no cloud inference servers.
 
-- **Runs on:** macOS 13.3 or later (Apple silicon and Intel), Windows 10 or 11 (64-bit), Linux (x86_64), and Android 10 or later (ARM64). The Android app is separate and smaller: it does chat and charts, and you install the `.apk` yourself because it is not on Google Play. There is no published iPhone or iPad build.
+- **Runs on:** macOS 13.3 or later (Apple silicon and Intel), Windows 10 or 11 (64-bit), Linux (x86_64), and Android 10 or later (ARM64). The Android app is separate and smaller: it does chat and charts, and you install the `.apk` yourself because it is not on Google Play. The iPhone and iPad app (iOS 17 or later) is also separate and smaller, and it is [free on the App Store](https://apps.apple.com/app/id6840865350).
 - **Website & download:** [becloudless.app](https://becloudless.app/)
 - **Releases:** [GitHub Releases](https://github.com/aryarashid/cloudless/releases/latest)
 - **License:** MIT
@@ -84,7 +84,7 @@ Download the latest installers from [GitHub Releases](https://github.com/aryaras
 - **Windows 10 or 11 (64-bit):** `.exe` installer. It is not code-signed yet. If SmartScreen says "Windows protected your PC", choose **More info**, then **Run anyway**.
 - **Linux (x86_64):** `.AppImage`. Run `chmod +x Cloudless-*.AppImage`, then open it.
 - **Android 10 or later (ARM64, 4 GB of RAM or more):** `.apk` and `.aab` with bundled `llama.cpp` runtime (`apps/android`), signed with Cloudless's release upload key. Install the `.apk` on your phone (the `.aab` is for Google Play packaging).
-- **iPhone & iPad (iOS 17 or later):** no build is published. The native SwiftUI + Apple Metal app (`apps/ios`, bundle ID `ai.cloudless.ios`) is source only, so you build it yourself in Xcode. See [Mobile apps](#mobile-apps).
+- **iPhone & iPad (iOS 17 or later):** [free on the App Store](https://apps.apple.com/app/id6840865350). It is a separate, smaller app for chat and charts only. The native SwiftUI + Apple Metal source is in `apps/ios` (bundle ID `ai.cloudless.ios`), and you can also build it yourself in Xcode. See [Mobile apps](#mobile-apps).
 
 Each release publishes a `SHA256SUMS.txt` manifest covering its desktop and Android installer packages (8 files in v2.7.8; update metadata and blockmaps are separate). On macOS or Linux, run `shasum -a 256 --ignore-missing -c SHA256SUMS.txt` (or `sha256sum --ignore-missing -c SHA256SUMS.txt` on Linux without `shasum`). On Windows, run `Get-FileHash .\Cloudless-*-win-x64.exe -Algorithm SHA256` in PowerShell and compare the result with the `.exe` line in `SHA256SUMS.txt`. Letter case does not matter.
 
@@ -101,7 +101,7 @@ Models take most of the space. On an Apple silicon Mac the recommended set alone
 
 Uninstalling Cloudless does not delete this folder. To remove everything, quit Cloudless, delete the app, then delete the `.cloudless` folder. Window size and a few display settings sit in a small separate folder: `~/Library/Application Support/Cloudless` on macOS, `%APPDATA%\Cloudless` on Windows, and `~/.config/Cloudless` on Linux.
 
-On Android, chats and models stay inside the app's private storage with Android cloud backup disabled (`android:allowBackup="false"`), and uninstalling the app removes them. The iOS source build also excludes its chats and models from iCloud Backup.
+On Android, chats and models stay inside the app's private storage with Android cloud backup disabled (`android:allowBackup="false"`), and uninstalling the app removes them. The iOS app also excludes its chats and models from iCloud Backup.
 
 Cloudless does not sync chats, memory, or models across devices. Each computer or phone keeps its own local copy. To save a desktop conversation, export it as Markdown with `Cmd+Shift+E` (`Ctrl+Shift+E` on Windows and Linux) or from the chat menu. To back up or move desktop data to another computer, quit Cloudless first so SQLite finishes writing, then copy `.cloudless` (or copy `cloudless.db*` and `images/` if you prefer to re-download models).
 
