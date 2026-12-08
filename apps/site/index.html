@@ -43,7 +43,7 @@
       "publisher": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org", "logo": "https://becloudless.app/icon-512.png"},
       "applicationCategory": "UtilitiesApplication",
       "applicationSubCategory": "Local AI Assistant",
-      "softwareVersion": "2.7.7",
+      "softwareVersion": "2.7.8",
       "operatingSystem": ["macOS", "Windows", "Linux", "Android"],
       "memoryRequirements": "4 GB RAM or more",
       "storageRequirements": "About 6 GiB to 32 GiB for recommended desktop models (more free space under Automatic storage limits)",
@@ -167,17 +167,17 @@
       // words, then the app. CSS runs the words and ends by itself; motion.js draws the sky.
       if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) root.classList.add("intro");
 
-      // One table of targets and verified v2.7.7 direct installers so every OS gets an immediate, zero-flash
+      // One table of targets and verified v2.7.8 direct installers so every OS gets an immediate, zero-flash
       // download button even before or without a GitHub API response. app.js reads the same table and upgrades
       // links automatically when a newer release ships.
-      var releaseTag = "v2.7.7";
+      var releaseTag = "v2.7.8";
       var releaseBase = "https://github.com/aryarashid/cloudless/releases/download/" + releaseTag + "/";
       var assets = {
-        "mac-arm64": { url: releaseBase + "Cloudless-2.7.7-mac-arm64.dmg", size: "135 MB" },
-        "mac-x64": { url: releaseBase + "Cloudless-2.7.7-mac-x64.dmg", size: "129 MB" },
-        win: { url: releaseBase + "Cloudless-2.7.7-win-x64.exe", size: "122 MB" },
-        linux: { url: releaseBase + "Cloudless-2.7.7-linux-x86_64.AppImage", size: "127 MB" },
-        android: { url: releaseBase + "Cloudless-2.7.7-android-arm64.apk", size: "79 MB" }
+        "mac-arm64": { url: releaseBase + "Cloudless-2.7.8-mac-arm64.dmg", size: "135 MB" },
+        "mac-x64": { url: releaseBase + "Cloudless-2.7.8-mac-x64.dmg", size: "129 MB" },
+        win: { url: releaseBase + "Cloudless-2.7.8-win-x64.exe", size: "122 MB" },
+        linux: { url: releaseBase + "Cloudless-2.7.8-linux-x86_64.AppImage", size: "127 MB" },
+        android: { url: releaseBase + "Cloudless-2.7.8-android-arm64.apk", size: "79 MB" }
       };
       var targets = {
         android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Smaller app: chat and charts only." },
@@ -310,11 +310,11 @@
       <canvas class="hero-sky" data-paint="hero" aria-hidden="true"></canvas>
       <div class="hero-veil" aria-hidden="true"></div>
       <div class="hero-inner">
-        <p class="eyebrow i-1"><span class="dot" aria-hidden="true"></span>Free · open source · v2.7.7</p>
+        <p class="eyebrow i-1"><span class="dot" aria-hidden="true"></span>Free · open source · v2.7.8</p>
         <h1 id="hero-title" class="hero-title"><span class="line i-2">AI without</span> <span class="line i-3">the data centers</span></h1>
         <p class="hero-lead i-4">
           Runs
-          <span class="ticker" aria-hidden="true"><span class="ticker-track"><span>Qwen 3.5</span><span>Gemma 4</span><span>gpt-oss</span><span>Mistral Small</span><span>DeepSeek R1</span><span>Phi-4</span><span>Qwen 3.5</span></span></span><span class="sr-only">open models like Qwen, Gemma, gpt-oss and Mistral</span>
+          <span class="ticker" aria-hidden="true"><span class="ticker-track"><span>Qwen 4</span><span>Gemma 4</span><span>Nemotron 3.5</span><span>gpt-oss</span><span>Muse Glimmer</span><span>MiniCPM5</span><span>Qwen 4</span></span></span><span class="sr-only">open models like Qwen, Gemma, Nemotron, gpt-oss, Muse and MiniCPM</span>
           on your own computer.<br class="br-wide"> No account. No subscription. No tracking.
         </p>
         <div class="hero-actions i-5">
@@ -327,7 +327,7 @@
             <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg>
           </a>
         </div>
-        <p class="hero-note i-5" id="download-note">v2.7.7 for Mac, Windows, Linux, and Android. Free and open source.</p>
+        <p class="hero-note i-5" id="download-note">v2.7.8 for Mac, Windows, Linux, and Android. Free and open source.</p>
         <script>window.cloudlessDownload.decorate();</script>
       </div>
 
@@ -395,7 +395,7 @@
     <section class="story" id="story" data-idle aria-labelledby="story-title" style="--steps: 6">
       <header class="sec-head">
         <h2 id="story-title" class="two-tone" data-reveal><span>Starts as a chat.</span> <span>Grows with the job.</span></h2>
-        <p class="sec-lead" data-reveal style="--d:.1s">Ask a question and it answers. Ask for more and it picks up the tools to do it: up to 10 steps on its own in a chat, 16 for a page or app, and 30 in a project.</p>
+        <p class="sec-lead" data-reveal style="--d:.1s">Ask a question and it answers. Ask for more and it picks up the tools to do it: up to 10 steps on its own in a chat, 16 for a page or app, and 30 in a project. A project that keeps changing files or passing checks keeps going, up to 120.</p>
       </header>
       <div class="story-track">
         <div class="story-pin">
@@ -481,7 +481,7 @@
             <li data-i="1"><button type="button"><span class="story-h">Charts from your numbers</span><p>Paste numbers and get a chart, with a table view and SVG export.</p></button></li>
             <li data-i="2"><button type="button"><span class="story-h">Ask for an app. Use it right away.</span><p>It builds the page and runs it beside the chat. The page can't reach the internet, and errors show right under it.</p></button></li>
             <li data-i="3"><button type="button"><span class="story-h">Nothing changes until you say so</span><p>Give it a folder. It shows the exact lines before an edit and waits for your OK. One click undoes it, even after a restart.</p></button></li>
-            <li data-i="4"><button type="button"><span class="story-h">It remembers in plain sight</span><p>Two short lists: how you like things done, and notes about your work. Each save shows in the chat, with Undo right there.</p></button></li>
+            <li data-i="4"><button type="button"><span class="story-h">It remembers in plain sight</span><p>Two short lists: how you like things done, and notes about your work. Each save shows in the chat, with Undo right there. A new chat in a folder starts with what the last one changed and what was next.</p></button></li>
             <li data-i="5"><button type="button"><span class="story-h">Turn off Wi-Fi. Keep going.</span><p>Once your models are downloaded, it keeps writing with no connection.</p></button></li>
           </ol>
         </div>
@@ -542,7 +542,7 @@
         <p class="sr-only" id="pick-status" aria-live="polite"></p>
         <div class="table-scroll table-scroll--tiers" tabindex="0" role="region" aria-labelledby="tiers-caption">
           <table class="tiers" id="tiers-table">
-            <caption id="tiers-caption">The three models v2.7.7 sets up, by memory</caption>
+            <caption id="tiers-caption">The three models v2.7.8 sets up, by memory</caption>
             <thead>
               <tr><th scope="col">Memory</th><th scope="col">Fast</th><th scope="col">Balanced</th><th scope="col">Smart</th><th scope="col" class="num">Download</th></tr>
             </thead>
@@ -554,13 +554,13 @@
             </tbody>
           </table>
         </div>
-        <p class="rig-note">What v2.7.7 sets up on an Apple silicon Mac with plenty of free disk space. Other computers, or less free space, can get a different set. Not sure how much memory yours has? It is on your computer's About screen.</p>
+        <p class="rig-note">What v2.7.8 sets up on an Apple silicon Mac with plenty of free disk space. Other computers, or less free space, can get a different set. Not sure how much memory yours has? It is on your computer's About screen.</p>
       </div>
       <div class="drift" aria-hidden="true">
-        <div class="drift-row" data-drift="Qwen 3.5 Mini|Qwen 3.5 Swift|Microsoft Phi-4 Mini|Gemma 4 Light|MiniCPM5 2B|Qwen 3.5 Everyday|Gemma 4 Everyday|DeepSeek R1 8B|Ornith 1.0 9B|Xiaomi MiMo 2.6 9B|Qwen 3.5 Plus|Nemotron 3.5 Bolt|Gemma 4 12B|Ternary Bonsai 2.5 27B|Mellum 2.1 Thinking|Nous Hermes 4 14B|Microsoft Phi-4 Reasoning+"></div>
-        <div class="drift-row drift-row--rev" data-drift="OpenAI gpt-oss 20B|Mistral Devstral Small|Mistral Small 3.2 24B|Gemma 4 Fast Pro|Inkling 2 Mini|GLM 4.7 Flash|Qwen 3 Coder 30B|Qwen 3.8 Pro|Qwen 3.5 Max|NVIDIA Nemotron 3.5 Lightning|Gemma 4 Max|Laguna XS 2.1|Qwen 3.6 35B A3B|Recursive Flint 1.1|Qwen 4 35B A3B|Qwen 3 Coder Next 80B|OpenAI gpt-oss 120B"></div>
+        <div class="drift-row" data-drift="Qwen 3.5 Mini|Qwen 3.5 Swift|Microsoft Phi-4 Mini|Gemma 4 Light|MiniCPM5 2B|Qwen 3.5 Everyday|Spark X2.6 4B|Gemma 4 Everyday|DeepSeek R1 8B|Ornith 1.0 9B|Xiaomi MiMo 2.6 9B|Qwen 3.5 Plus|Nemotron 3.5 Bolt|Gemma 4 12B|Ternary Bonsai 2.5 27B|Mellum 2.1 Thinking|Nous Hermes 4 14B|Microsoft Phi-4 Reasoning+|MiniCPM5 15B A2.5B"></div>
+        <div class="drift-row drift-row--rev" data-drift="OpenAI gpt-oss 20B|Mistral Devstral Small|Mistral Small 3.2 24B|Gemma 4 Fast Pro|Inkling 2 Mini|GLM 4.7 Flash|Qwen 3 Coder 30B|Qwen 3.8 Pro|Meta Muse Glimmer 30B|Qwen 3.5 Max|NVIDIA Nemotron 3.5 Lightning|Gemma 4 Max|Laguna XS 2.1|Qwen 3.6 35B A3B|Recursive Flint 1.1|Qwen 4 35B A3B|Qwen 3 Coder Next 80B|OpenAI gpt-oss 120B|NVIDIA Nemotron 3.5 Super VL"></div>
       </div>
-      <p class="night-more"><a href="#details">All 34 models in the catalog</a></p>
+      <p class="night-more"><a href="#details">All 38 models in the catalog</a></p>
     </section>
 
     <!-- 4. Three steps, then how it compares. -->
@@ -574,7 +574,7 @@
           <div class="step-art step-art--dawn" data-step-art="dl" aria-hidden="true">
             <div class="dl-card">
               <div class="dl-ring"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18"/><circle class="dl-prog" cx="22" cy="22" r="18" pathLength="1"/></svg><svg class="ic"><use href="#i-download"/></svg></div>
-              <div><b>Cloudless-2.7.7-mac-arm64.dmg</b><small data-dl-mb>0 of 135 MB</small></div>
+              <div><b>Cloudless-2.7.8-mac-arm64.dmg</b><small data-dl-mb>0 of 135 MB</small></div>
             </div>
             <div class="os-row"><span>Mac</span><span>Windows</span><span>Linux</span><span>Android</span></div>
           </div>
@@ -664,7 +664,7 @@
     <section class="numbers" aria-label="Cloudless in numbers">
       <div class="figure" data-reveal><strong><span data-count="0" data-prefix="$">$0</span></strong><p>Free and MIT-licensed. No paid plan, no trial.</p></div>
       <div class="figure" data-reveal style="--d:.08s"><strong><span data-count="0">0</span></strong><p>Accounts to make. No key, no sign-in.</p></div>
-      <div class="figure" data-reveal style="--d:.16s"><strong><span data-count="34">34</span></strong><p>Open models in the catalog, from 0.5 to 59 GiB.</p></div>
+      <div class="figure" data-reveal style="--d:.16s"><strong><span data-count="38">38</span></strong><p>Open models in the catalog, from 0.5 to 67 GiB.</p></div>
       <div class="figure" data-reveal style="--d:.24s"><strong><span data-count="4">4</span></strong><p>Platforms: Mac, Windows, Linux, and Android.</p></div>
     </section>
 
@@ -680,8 +680,8 @@
           </div>
           <div class="sky-ground">
             <div class="sky-copy band-copy">
-              <p class="sky-lead">Pick your computer below for the <span data-release-tag>v2.7.7</span> download. Setup needs the internet once, to download the AI.</p>
-              <noscript><p class="noscript-note">JavaScript is off, so the links below download v2.7.7 directly and the page follows your system theme.</p></noscript>
+              <p class="sky-lead">Pick your computer below for the <span data-release-tag>v2.7.8</span> download. Setup needs the internet once, to download the AI.</p>
+              <noscript><p class="noscript-note">JavaScript is off, so the links below download v2.7.8 directly and the page follows your system theme.</p></noscript>
               <div class="actions">
                 <a class="pill pill--primary pill--lg" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
                   <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg>
@@ -716,31 +716,31 @@
                 <th scope="row">macOS <span class="arch">Apple Silicon</span></th>
                 <td class="req">macOS 13.3 or later, Apple Silicon</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and checked by Apple</td>
-                <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-mac-arm64.dmg"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (135 MB)</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
+                <td class="file"><a class="dl platform-link" data-platform="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-mac-arm64.dmg"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (135 MB)</span><span class="sr-only"> for macOS on Apple Silicon</span></a></td>
               </tr>
               <tr>
                 <th scope="row">macOS <span class="arch">Intel</span></th>
                 <td class="req">macOS 13.3 or later, Intel (no picture making)</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed and checked by Apple</td>
-                <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-mac-x64.dmg"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (129 MB)</span><span class="sr-only"> for macOS on Intel</span></a></td>
+                <td class="file"><a class="dl platform-link" data-platform="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-mac-x64.dmg"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .dmg (129 MB)</span><span class="sr-only"> for macOS on Intel</span></a></td>
               </tr>
               <tr>
                 <th scope="row">Windows</th>
                 <td class="req">Windows 10 or 11 (<span class="nowrap">64-bit</span>)</td>
                 <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed yet</td>
-                <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-win-x64.exe"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe (122 MB)</span><span class="sr-only"> for Windows</span></a></td>
+                <td class="file"><a class="dl platform-link" data-platform="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-win-x64.exe"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .exe (122 MB)</span><span class="sr-only"> for Windows</span></a></td>
               </tr>
               <tr>
                 <th scope="row">Linux <span class="arch">64-bit</span></th>
                 <td class="req">64-bit Intel or AMD PCs (AppImage)</td>
                 <td class="sign"><svg class="sign-dot" width="10" height="10" aria-hidden="true"><use href="#i-unsigned"/></svg>Not signed</td>
-                <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-linux-x86_64.AppImage"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage (127 MB)</span><span class="sr-only"> for Linux</span></a></td>
+                <td class="file"><a class="dl platform-link" data-platform="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-linux-x86_64.AppImage"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .AppImage (127 MB)</span><span class="sr-only"> for Linux</span></a></td>
               </tr>
               <tr>
                 <th scope="row">Android <span class="arch">ARM64</span></th>
                 <td class="req">Android 10 or later, 4 GB+ memory. You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
-                <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-android-arm64.apk"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (79 MB)</span><span class="sr-only"> for Android</span></a></td>
+                <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-android-arm64.apk"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (79 MB)</span><span class="sr-only"> for Android</span></a></td>
               </tr>
               <tr>
                 <th scope="row">iPhone &amp; iPad</th>
@@ -795,10 +795,10 @@
         <p class="deep-intro">For the technically curious: the engines, limits, and network rules behind every part of this page.</p>
         <div class="faq-list">
           <details class="more">
-            <summary><span>All 34 models in the catalog</span></summary>
-            <div class="table-scroll" tabindex="0" role="region" aria-label="All 34 models in the catalog">
+            <summary><span>All 38 models in the catalog</span></summary>
+            <div class="table-scroll" tabindex="0" role="region" aria-label="All 38 models in the catalog">
               <table class="table table--catalog">
-                <caption class="sr-only">All 34 models in the v2.7.7 catalog, with catalog minimum memory, model-file size, and photo support</caption>
+                <caption class="sr-only">All 38 models in the v2.7.8 catalog, with catalog minimum memory, model-file size, and photo support</caption>
                 <thead>
                   <tr>
                     <th scope="col">Model</th>
@@ -815,6 +815,7 @@
                   <tr><th scope="row">Gemma 4 Light <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">6 GB</td><td class="num">2.89 GiB</td><td>Yes</td></tr>
                   <tr><th scope="row">MiniCPM5 2B <span class="cat-role">Balanced, coding</span></th><td>Balanced, coding</td><td class="num">8 GB</td><td class="num">1.45 GiB</td><td>No</td></tr>
                   <tr><th scope="row">Qwen 3.5 Everyday <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">8 GB</td><td class="num">2.55 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Spark X2.6 4B <span class="cat-role">Balanced, coding</span></th><td>Balanced, coding</td><td class="num">8 GB</td><td class="num">3.30 GiB</td><td>No</td></tr>
                   <tr><th scope="row">Gemma 4 Everyday <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">10 GB</td><td class="num">4.64 GiB</td><td>Yes</td></tr>
                   <tr><th scope="row">DeepSeek R1 8B <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">12 GB</td><td class="num">4.68 GiB</td><td>No</td></tr>
                   <tr><th scope="row">Ornith 1.0 9B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">12 GB</td><td class="num">5.31 GiB</td><td>Yes</td></tr>
@@ -826,6 +827,7 @@
                   <tr><th scope="row">Mellum 2.1 Thinking <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">16 GB</td><td class="num">7.52 GiB</td><td>No</td></tr>
                   <tr><th scope="row">Nous Hermes 4 14B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">16 GB</td><td class="num">8.38 GiB</td><td>No</td></tr>
                   <tr><th scope="row">Microsoft <span class="nowrap">Phi-4</span> Reasoning+ <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">16 GB</td><td class="num">8.43 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">MiniCPM5 15B A2.5B <span class="cat-role">Smart, reasoning</span></th><td>Smart, reasoning</td><td class="num">16 GB</td><td class="num">8.49 GiB</td><td>No</td></tr>
                   <tr><th scope="row">OpenAI <span class="nowrap">gpt-oss</span> 20B <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">20 GB</td><td class="num">10.83 GiB</td><td>No</td></tr>
                   <tr><th scope="row">Mistral Devstral Small <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">24 GB</td><td class="num">13.35 GiB</td><td>No</td></tr>
                   <tr><th scope="row">Mistral Small 3.2 24B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">24 GB</td><td class="num">13.35 GiB</td><td>Yes</td></tr>
@@ -834,6 +836,7 @@
                   <tr><th scope="row">GLM 4.7 Flash <span class="cat-role">Balanced</span></th><td>Balanced</td><td class="num">28 GB</td><td class="num">17.05 GiB</td><td>No</td></tr>
                   <tr><th scope="row">Qwen 3 Coder 30B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">28 GB</td><td class="num">17.28 GiB</td><td>No</td></tr>
                   <tr><th scope="row">Qwen 3.8 Pro <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">15.43 GiB</td><td>Yes</td></tr>
+                  <tr><th scope="row">Meta Muse Glimmer 30B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">15.61 GiB</td><td>Yes</td></tr>
                   <tr><th scope="row">Qwen 3.5 Max <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">20.50 GiB</td><td>Yes</td></tr>
                   <tr><th scope="row">NVIDIA Nemotron 3.5 Lightning <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">32 GB</td><td class="num">23.53 GiB</td><td>No</td></tr>
                   <tr><th scope="row">Gemma 4 Max <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">36 GB</td><td class="num">17.07 GiB</td><td>Yes</td></tr>
@@ -843,14 +846,15 @@
                   <tr><th scope="row">Qwen 4 35B A3B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">48 GB</td><td class="num">33.60 GiB</td><td>Yes</td></tr>
                   <tr><th scope="row">Qwen 3 Coder Next 80B <span class="cat-role">Smart, coding</span></th><td>Smart, coding</td><td class="num">64 GB</td><td class="num">45.20 GiB</td><td>No</td></tr>
                   <tr><th scope="row">OpenAI <span class="nowrap">gpt-oss</span> 120B <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">80 GB</td><td class="num">59.03 GiB</td><td>No</td></tr>
+                  <tr><th scope="row">NVIDIA Nemotron 3.5 Super VL <span class="cat-role">Smart</span></th><td>Smart</td><td class="num">96 GB</td><td class="num">67.15 GiB</td><td>Yes</td></tr>
                 </tbody>
               </table>
             </div>
-            <p class="aside">This table shows the catalog in v2.7.7. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. 'Needs' is Cloudless's catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
+            <p class="aside">This table shows the catalog in v2.7.8. Cloudless ranks each model for your memory, GPU memory, and free disk space, and when web access is on it can check for catalog updates in <span class="nowrap">Settings &gt; Models</span>. You can also add your own local <code>.gguf</code> file or Hugging Face GGUF link there; Cloudless checks whether it fits first, and Auto prefers tested catalog models (falling back to custom models only if no catalog model is installed, or for a photo when only a custom model supports vision). Sizes shown are for the GGUF model file; vision projectors and alternate engine downloads are not included. 'Needs' is Cloudless's catalog minimum memory, not a guarantee of performance. Most model files use <span class="nowrap">4-bit</span> quantization; Ternary Bonsai 2.5 27B uses Q2_0 and OpenAI <span class="nowrap">gpt-oss</span> 120B uses MXFP4. Each entry is pinned to a Hugging Face commit and checked against its <span class="nowrap">SHA-256</span> hash after download. That check covers the file, not how well it runs on your computer. Some picks, such as OpenAI <span class="nowrap">gpt-oss</span> 20B and Inkling 2 Mini, are <span class="nowrap">text-only</span>; on Auto, a message with a photo goes to an installed model that reads photos. Models have their own licenses.</p>
           </details>
           <details class="more">
             <summary><span>How Auto picks and runs models</span></summary>
-            <p class="more-intro">On first launch Cloudless reads your memory, GPU memory, and free disk space, ranks all 34 models in the v2.7.7 catalog, and sets up up to three: Fast, Balanced, and Smart. It sets up the engine and warms up one model before the chat opens, and the others download in the background. The table in the models section shows what v2.7.7 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit, with download sizes rounded to GB. Other computers, or less free space, can get a different set. If the top set won't fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B. Every new GGUF download is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash. Apple MLX weights are pinned to fixed <span class="nowrap">40-character</span> commits too.</p>
+            <p class="more-intro">On first launch Cloudless reads your memory, GPU memory, and free disk space, ranks all 38 models in the v2.7.8 catalog, and sets up up to three: Fast, Balanced, and Smart. It sets up the engine and warms up one model before the chat opens, and the others download in the background. The table in the models section shows what v2.7.8 picks on an Apple silicon Mac with plenty of free disk space and the Automatic storage limit, with download sizes rounded to GB. Other computers, or less free space, can get a different set. If the top set won't fit your storage limit, Cloudless steps down to smaller models, then two, then one. With enough disk space, 4 GB of memory gets one model and 6 GB gets three small ones. On a fresh setup under Automatic, the 24 GB set above needs about 55 GiB free and the 48 GB set about 86 GiB. With 64 GB of memory and about 160 GiB free, Smart becomes Qwen 4 35B A3B. Every new GGUF download is pinned to a <span class="nowrap">40-character</span> Hugging Face revision and checked against its <span class="nowrap">SHA-256</span> hash. Apple MLX weights are pinned to fixed <span class="nowrap">40-character</span> commits too.</p>
             <p class="more-intro">Auto picks an installed model by rules, with no separate routing call. It leans on Fast for plain chat without a linked folder, can stay on the previous model for a simple follow-up, or move to another installed model that suits the request. Pick a model yourself to override Auto; if it is later removed, Cloudless goes back to Auto. On Apple silicon, compatible models can run on MLX when it is available, and pressing Stop during an MLX model switch clears the loading state right away. Everything else runs on llama.cpp. On Metal, CUDA, and the CPU, llama.cpp drafts ahead from text already in the chat and checks the draft in one pass. A reply that repeats long stretches word for word, such as a revised page, comes out several times faster on a GPU and about twice as fast on the CPU.</p>
             <table class="table table--stack table--engines">
               <caption class="sr-only">The engine and acceleration on each kind of computer</caption>
@@ -894,7 +898,8 @@
             <summary><span>Tools, steps, and approvals</span></summary>
             <ul class="facts">
             <li>Up to eight tools, from web search and saved workflows to making a picture, in a plain chat. A page or app chat adds a live preview beside the chat, a page checker, and a plan. A project links a folder and adds seven tools, from searching files to running commands.</li>
-            <li>Each turn can take up to 10 steps in a chat, 16 for a page or app, and 30 in a project. Run out of steps and the turn pauses. Keep going picks it back up.</li>
+            <li>Each turn can take up to 10 steps in a chat, 16 for a page or app, and 30 in a project. A project turn that is still changing files or passing tests, builds or lint gets 12 more steps at a time, up to 120. A turn that only reads, or goes in circles, pauses on time. Keep going picks it back up.</li>
+            <li>When a long turn runs out of room in the model's context, the oldest steps leave in blocks and a short list of what they did, including which failed, stays in view.</li>
             <li>The preview is sealed off: it can't reach the network, so no CDN scripts, web fonts, or remote images. A page that hits the output limit keeps going, then gets an HTML check and one repair pass. Runtime errors show in a strip under the page, and storage works in memory.</li>
             <li>In a folder that uses Git, the Changes tab lists every diff. Each turn's file changes are saved to disk, so Undo survives restarts.</li>
             <li>Press <code>Enter</code> while it replies to change course. <code>Option+Enter</code> (<code>Alt+Enter</code> on Windows and Linux) queues a follow-up.</li>
@@ -909,7 +914,7 @@
             <dl class="grid-list grid-list--three">
               <div>
                 <dt>Photos and files</dt>
-                <dd>17 of the 34 models in v2.7.7 read photos and screenshots. Attach up to five files per message. Images can be 2 MB each and 8 MB together after resizing. PDF, Word, and Excel files can be 10 MB each, and Cloudless pulls out their text. Plain text and code files can be 250 KB.</dd>
+                <dd>19 of the 38 models in v2.7.8 read photos and screenshots. Attach up to five files per message. Images can be 2 MB each and 8 MB together after resizing. PDF, Word, and Excel files can be 10 MB each, and Cloudless pulls out their text. Plain text and code files can be 250 KB.</dd>
               </div>
               <div>
                 <dt>Dictation</dt>
@@ -947,7 +952,7 @@
           <summary><span>Signing, first launch, and <span class="nowrap">SHA-256</span> checks</span></summary>
           <div class="verify-body">
             <div class="verify-intro">
-              <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
+              <p>macOS releases are signed with an Apple Developer ID certificate, notarized by Apple, and stapled, so Gatekeeper can verify Cloudless.app and in-app updates can install. Android APKs are signed with Cloudless's release upload key, and each GitHub Release includes a <a data-checksums href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/SHA256SUMS.txt">SHA256SUMS.txt</a> manifest for the macOS, Windows, Linux, and Android installer packages.</p>
               <p>Cloudless checks for updates by itself, but never downloads or installs one without a click. Chat models, vision projectors, picture models, engines, and <code>whisper-cli</code> dictation models resume from partial files after drops or stalls, and check their <span class="nowrap">SHA-256</span> hash before loading. Two downloads skip that check: Apple MLX snapshots, which are pinned to fixed commits and checked for completeness instead, and the model the <code>uv</code> dictation fallback fetches for itself. For startup, dictation, or port trouble, see <a href="https://github.com/aryarashid/cloudless#troubleshooting">Troubleshooting on GitHub</a>.</p>
             </div>
             <div class="verify-steps">
@@ -988,11 +993,11 @@
           <a class="pill pill--glass-dark pill--lg" href="#releases"><span class="pill-stack"><b>All downloads</b><small>Every file, with checksums</small></span><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg></a>
         </div>
         <ul class="platforms" aria-label="Direct downloads">
-          <li><a class="platform" data-asset="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-mac-arm64.dmg">Mac · Apple silicon<small>135 MB</small></a></li>
-          <li><a class="platform" data-asset="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-mac-x64.dmg">Mac · Intel<small>129 MB</small></a></li>
-          <li><a class="platform" data-asset="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-win-x64.exe">Windows<small>122 MB</small></a></li>
-          <li><a class="platform" data-asset="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-linux-x86_64.AppImage">Linux<small>127 MB</small></a></li>
-          <li><a class="platform" data-asset="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-android-arm64.apk">Android<small>79 MB</small></a></li>
+          <li><a class="platform" data-asset="mac-arm64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-mac-arm64.dmg">Mac · Apple silicon<small>135 MB</small></a></li>
+          <li><a class="platform" data-asset="mac-x64" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-mac-x64.dmg">Mac · Intel<small>129 MB</small></a></li>
+          <li><a class="platform" data-asset="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-win-x64.exe">Windows<small>122 MB</small></a></li>
+          <li><a class="platform" data-asset="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-linux-x86_64.AppImage">Linux<small>127 MB</small></a></li>
+          <li><a class="platform" data-asset="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-android-arm64.apk">Android<small>79 MB</small></a></li>
         </ul>
       </div>
     </section>
@@ -1012,7 +1017,7 @@
         <li><a href="https://github.com/aryarashid/cloudless">Source on GitHub</a></li>
         <li><a href="https://github.com/aryarashid/cloudless/releases">All releases<span class="sr-only"> (on GitHub)</span></a></li>
         <li><a href="https://github.com/aryarashid/cloudless/blob/main/LICENSE">License<span class="sr-only"> (on GitHub)</span></a></li>
-        <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.7/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
+        <li><a href="https://github.com/aryarashid/cloudless/blob/v2.7.8/THIRD_PARTY_NOTICES.md">Model licenses<span class="sr-only"> (on GitHub)</span></a></li>
         <li><a href="/privacy.html">Privacy policy</a></li>
         <li><a href="/terms.html">Terms of use</a></li>
       </ul>
