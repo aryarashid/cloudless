@@ -212,6 +212,8 @@
         linux: { url: releaseBase + "Cloudless-2.7.11-linux-x86_64.AppImage", size: "127 MB" },
         android: { url: releaseBase + "Cloudless-2.7.11-android-arm64.apk", size: "96 MB" }
       };
+      // The hero note under the button says what happens after the click. Windows installers are unsigned and Linux AppImages
+      // need marking as executable, so those two carry the step that would otherwise stop the install (see the FAQ).
       var targets = {
         android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Local chat, charts, and Pocket Studio pictures on your phone." },
         ios: { label: "Get it on the App Store", jump: true, href: "https://apps.apple.com/app/id6840865350", detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0): local chat and charts. On-device pictures with Image Playground are in testing for v1.0.2." },
@@ -220,8 +222,8 @@
         "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
         "mac-x64": { label: "Download for Intel Mac", asset: "mac-x64", detail: "Intel Macs (macOS 13.3+)", trust: "Signed and checked by Apple." },
         "mac-any": { label: "Download for Apple Silicon", asset: "mac-arm64", alt: "mac-x64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
-        win: { label: "Download for Windows", asset: "win", detail: "Windows 10 or 11 (64-bit)" },
-        linux: { label: "Download for Linux", asset: "linux", detail: "Linux (x86_64 AppImage)" },
+        win: { label: "Download for Windows", asset: "win", detail: "Windows 10 or 11 (64-bit)", tail: "Not signed yet: if Windows says it protected your PC, choose More info, then Run anyway." },
+        linux: { label: "Download for Linux", asset: "linux", detail: "Linux (x86_64 AppImage)", tail: "Make the AppImage executable, then open it." },
         "linux-arm": { label: "Linux downloads", jump: true, note: "No Linux ARM64 build yet. It builds from source." },
         desktop: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android" }
       };

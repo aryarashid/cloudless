@@ -684,7 +684,7 @@ main :is(p, li, dd, td) code {
 .br-wide { display: none; }
 @media (min-width: 720px) { .br-wide { display: inline; } }
 .hero-actions { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin-top: 36px; }
-.hero .hero-note { max-width: 46rem; margin: 12px auto 0; color: var(--ink-2); font-size: 13px; }
+.hero .hero-note { max-width: 46rem; margin: 12px auto 0; color: var(--ink-2); font-size: 13px; text-wrap: balance; }
 .hero-alt { margin: 4px auto 0; color: var(--ink-2); font-size: 13px; }
 .hero-stage { position: relative; max-width: 1240px; margin: 72px auto 0; padding-bottom: 24px; }
 @media (max-width: 560px) {
