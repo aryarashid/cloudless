@@ -40,22 +40,36 @@ import { redactSecrets, truncateRedacted } from "./secretRedactor.js";
 export const IMAGE_TOKEN_ESTIMATE = 800;
 const CHARS_PER_TOKEN = 3.5;
 
+/**
+ * Chinese, Japanese and Korean characters (and full-width forms). Local tokenizers split these
+ * into about one token each, not one per 3.5 characters, so counting them like English would
+ * let a chat in these languages overflow the window by several times.
+ */
+const WIDE_CHAR = /[\u1100-\u11ff\u2e80-\u2fdf\u3000-\u30ff\u3100-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/;
+const WIDE_CHARS = new RegExp(WIDE_CHAR.source, "g");
+
+/** Tokens in text before the per-message overhead: 3.5 characters per token, one per wide character. */
+function textTokens(text: string): number {
+  const wide = WIDE_CHAR.test(text) ? text.match(WIDE_CHARS)!.length : 0;
+  return (text.length - wide) / CHARS_PER_TOKEN + wide;
+}
+
 export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / CHARS_PER_TOKEN) + 8;
+  return Math.ceil(textTokens(text)) + 8;
 }
 
 export function messageTokenCost(message: ChatCompletionInputMessage): number {
-  let chars = 0;
+  let tokens = 0;
   let images = 0;
-  if (typeof message.content === "string") chars += message.content.length;
+  if (typeof message.content === "string") tokens += textTokens(message.content);
   else if (Array.isArray(message.content)) {
     for (const part of message.content) {
-      if (part.type === "text") chars += part.text.length;
+      if (part.type === "text") tokens += textTokens(part.text);
       else images += 1;
     }
   }
-  if (message.tool_calls) chars += JSON.stringify(message.tool_calls).length;
-  return Math.ceil(chars / CHARS_PER_TOKEN) + 8 + images * IMAGE_TOKEN_ESTIMATE;
+  if (message.tool_calls) tokens += textTokens(JSON.stringify(message.tool_calls));
+  return Math.ceil(tokens) + 8 + images * IMAGE_TOKEN_ESTIMATE;
 }
 
 /** What a message cut to fit the context ends with. */
@@ -64,8 +78,21 @@ export const TRUNCATION_NOTICE = "\n\n[Truncated to fit the local model context 
 /** Cuts text to roughly `maxTokens`, ending with the notice when anything was cut. */
 export function clampText(text: string, maxTokens: number): string {
   const maxChars = Math.max(256, Math.floor(Math.max(1, maxTokens - 8) * CHARS_PER_TOKEN));
-  if (text.length <= maxChars) return text;
-  return `${text.slice(0, Math.max(0, maxChars - TRUNCATION_NOTICE.length)).trimEnd()}${TRUNCATION_NOTICE}`;
+  if (!WIDE_CHAR.test(text)) {
+    if (text.length <= maxChars) return text;
+    return `${text.slice(0, Math.max(0, maxChars - TRUNCATION_NOTICE.length)).trimEnd()}${TRUNCATION_NOTICE}`;
+  }
+  // A wide character weighs as much as 3.5 others, so the cut lands where the tokens run out.
+  if (textTokens(text) * CHARS_PER_TOKEN <= maxChars) return text;
+  let weight = TRUNCATION_NOTICE.length;
+  let end = 0;
+  for (const char of text) {
+    const next = WIDE_CHAR.test(char) ? CHARS_PER_TOKEN : char.length;
+    if (weight + next > maxChars) break;
+    weight += next;
+    end += char.length;
+  }
+  return `${text.slice(0, end).trimEnd()}${TRUNCATION_NOTICE}`;
 }
 
 /** Shrinks one message to roughly `maxTokens`, keeping tool results valid JSON and images intact. */
