@@ -316,7 +316,9 @@ data class ChatMessage(
     val tokensPerSecond: Double? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     val webQuery: String? = null,
-    val sources: List<ai.cloudless.android.engine.WebSource>? = null
+    val sources: List<ai.cloudless.android.engine.WebSource>? = null,
+    /** A picture made for this reply: a file name in the chat store's pictures folder. */
+    val pictureFile: String? = null
 )
 
 data class Conversation(

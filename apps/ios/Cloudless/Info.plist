@@ -26,6 +26,8 @@
 	<string>public.app-category.productivity</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Arya Rashid</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Cloudless saves the pictures you make to your photo library when you choose Save Image.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

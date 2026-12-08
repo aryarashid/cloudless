@@ -15,6 +15,12 @@ import ai.cloudless.android.engine.InferenceTurn
 import ai.cloudless.android.engine.LlamaServerEngine
 import ai.cloudless.android.engine.ModelDownloadProgress
 import ai.cloudless.android.engine.ModelDownloader
+import ai.cloudless.android.engine.PictureEngine
+import ai.cloudless.android.engine.PicturePhase
+import ai.cloudless.android.engine.pictureThreads
+import ai.cloudless.android.models.ImageIntentDetector
+import ai.cloudless.android.models.PictureCatalog
+import ai.cloudless.android.models.PictureSupport
 import ai.cloudless.android.models.AppearancePreference
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.Conversation
@@ -36,6 +42,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.io.File
@@ -58,7 +66,12 @@ data class CloudlessUiState(
     val storageUsage: StorageUsageSnapshot = StorageUsageSnapshot(0, 0, 0, 8L * 1_073_741_824L, 0),
     val deviceRamGB: Int = 8,
     val localBinaryReady: Boolean = false,
-    val showSettings: Boolean = false
+    val showSettings: Boolean = false,
+    /** Whether this phone can make pictures, and with which model. */
+    val pictureSupport: PictureSupport = PictureSupport.Unavailable(""),
+    val pictureModelInstalled: Boolean = false,
+    /** The picture on its way, shown under its reply. */
+    val pictureWork: PictureWork? = null
 ) {
     val activeConversation: Conversation?
         get() = conversations.firstOrNull { it.id == activeConversationId }
@@ -88,6 +101,9 @@ data class CloudlessUiState(
         }
 }
 
+/** A picture on its way: the reply it belongs to and a short line about what is happening. */
+data class PictureWork(val messageId: String, val status: String, val fraction: Float? = null)
+
 class CloudlessViewModel(application: Application) : AndroidViewModel(application) {
     private val store = ChatStore(File(application.filesDir, "cloudless"))
     private val downloader = ModelDownloader(store)
@@ -96,6 +112,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         application.applicationInfo.nativeLibraryDir,
         File(application.filesDir, "cloudless/run")
     )
+    private val pictureEngine = PictureEngine(application.applicationInfo.nativeLibraryDir)
 
     private val ramGB: Int = runCatching {
         val am = application.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -104,12 +121,20 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         ramGbFromBytes(info.totalMem).coerceAtLeast(4)
     }.getOrDefault(8)
 
+    /** Decided once: memory, processor and the bundled engine do not change while the app runs. */
+    private val pictureSupport: PictureSupport = PictureCatalog.support(
+        ramGB = ramGB,
+        cpuFeatures = PictureCatalog.readCpuFeatures(),
+        engineInstalled = pictureEngine.isInstalled()
+    )
+
     private val _state: MutableStateFlow<CloudlessUiState>
     val state: StateFlow<CloudlessUiState>
 
     private val downloadJobs = mutableMapOf<String, Pair<String, Job>>()
     private val drafts = DraftBucket()
     private var generationJob: Job? = null
+    @Volatile
     private var activeGenerationId: String? = null
 
     init {
@@ -123,7 +148,9 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                 settings = settings,
                 storageUsage = store.storageUsage(settings.storageLimitGB),
                 deviceRamGB = ramGB,
-                localBinaryReady = engine.isLocalBinaryPresent()
+                localBinaryReady = engine.isLocalBinaryPresent(),
+                pictureSupport = pictureSupport,
+                pictureModelInstalled = store.isModelInstalled(PictureCatalog.pocketStudio)
             )
         )
         state = _state.asStateFlow()
@@ -191,6 +218,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         val deletingActive = _state.value.activeConversationId == id
         if (deletingActive) stopGeneration()
         drafts.clear(id)
+        _state.value.conversations.firstOrNull { it.id == id }?.let { store.deletePictures(it.messages) }
         val updated = _state.value.conversations.filterNot { it.id == id }
         store.saveConversations(updated)
         _state.update {
@@ -297,21 +325,24 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         activeGenerationId = null
         generationJob?.cancel()
         generationJob = null
-        _state.update { it.copy(isGenerating = false, searchingMessageId = null) }
+        _state.update { it.copy(isGenerating = false, searchingMessageId = null, pictureWork = null) }
     }
 
     fun regenerateLastReply() {
         val cur = _state.value
         if (cur.isGenerating) return
-        // Check readiness BEFORE removing or persisting the previous turn.
-        if (!cur.isReadyToChat) {
+        val conv = cur.activeConversation ?: return
+        val lastUser = conv.messages.lastOrNull { it.role == MessageRole.USER } ?: return
+        // Check readiness BEFORE removing or persisting the previous turn. A picture needs no chat model.
+        if (!cur.isReadyToChat && !ImageIntentDetector.detect(lastUser.content).isImageRequest) {
             _state.update { it.copy(showSettings = true) }
             return
         }
-        val conv = cur.activeConversation ?: return
-        val lastUser = conv.messages.lastOrNull { it.role == MessageRole.USER } ?: return
         val trimmedMsgs = conv.messages.toMutableList()
-        if (trimmedMsgs.lastOrNull()?.role == MessageRole.ASSISTANT) trimmedMsgs.removeAt(trimmedMsgs.lastIndex)
+        if (trimmedMsgs.lastOrNull()?.role == MessageRole.ASSISTANT) {
+            store.deletePictures(listOf(trimmedMsgs.last()))
+            trimmedMsgs.removeAt(trimmedMsgs.lastIndex)
+        }
         if (trimmedMsgs.lastOrNull()?.id == lastUser.id) trimmedMsgs.removeAt(trimmedMsgs.lastIndex)
         val updated = cur.conversations.map { if (it.id == conv.id) it.copy(messages = trimmedMsgs) else it }
         store.saveConversations(updated)
@@ -323,6 +354,11 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
         val cur = _state.value
         val text = (overrideText ?: cur.composerText).trim()
         if (text.isEmpty() || cur.isGenerating) return
+        val picture = ImageIntentDetector.detect(text)
+        if (picture.isImageRequest) {
+            sendPictureRequest(text, picture.imagePrompt, overrideText)
+            return
+        }
         if (!cur.isReadyToChat) {
             _state.update { it.copy(showSettings = true) }
             return
@@ -423,7 +459,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 currentCoroutineContext().ensureActive()
                 if (activeGenerationId != generationId) return@launch
-                val systemPrompt = buildPhoneSystemPrompt(decision, web, contextTokens)
+                val systemPrompt = buildPhoneSystemPrompt(decision, web, contextTokens, picturesAvailable = pictureSupport is PictureSupport.Available)
                 val startedMs = System.currentTimeMillis()
                 val onChunk: (ai.cloudless.android.engine.InferenceChunk) -> Unit = { chunk ->
                     if (activeGenerationId == generationId) {
@@ -483,6 +519,217 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+    }
+
+    /**
+     * Answers a picture request with a picture made on this phone. The phone's memory and processor
+     * decide whether it can; the picture model downloads the first time, and the chat model is
+     * unloaded first so the two never compete for memory.
+     */
+    private fun sendPictureRequest(text: String, prompt: String, overrideText: String?) {
+        val cur = _state.value
+        val now = System.currentTimeMillis()
+        val existing = cur.activeConversation
+        val convId = existing?.id ?: UUID.randomUUID().toString()
+        val assistantId = UUID.randomUUID().toString()
+        val generationId = UUID.randomUUID().toString()
+        val support = pictureSupport
+        val model = (support as? PictureSupport.Available)?.model
+
+        val userMsg = ChatMessage(role = MessageRole.USER, content = text, createdAtMs = now)
+        val assistantMsg = ChatMessage(
+            id = assistantId,
+            role = MessageRole.ASSISTANT,
+            content = "",
+            modelLabel = model?.shortName,
+            createdAtMs = now
+        )
+        val nextConvs = appendTurn(cur, existing, convId, text, userMsg, assistantMsg, now)
+        store.saveConversations(nextConvs)
+
+        activeGenerationId = generationId
+        val composerText = composerTextAfterSend(drafts, cur.activeConversationId, convId, cur.composerText, overrideText)
+        _state.update {
+            it.copy(
+                conversations = nextConvs,
+                activeConversationId = convId,
+                composerText = composerText,
+                isGenerating = true,
+                searchingMessageId = null,
+                activeError = null,
+                pictureWork = if (model != null) PictureWork(assistantId, "Getting ready to draw…") else null
+            )
+        }
+
+        generationJob = viewModelScope.launch {
+            try {
+                if (model == null) {
+                    val reason = (support as PictureSupport.Unavailable).reason
+                    updateAssistantPicture(convId, assistantId, reason, null)
+                    return@launch
+                }
+                ensurePictureModel(model, assistantId, generationId)
+                currentCoroutineContext().ensureActive()
+                if (activeGenerationId != generationId) return@launch
+
+                setPictureWork(generationId, PictureWork(assistantId, "Getting ready to draw…"))
+                // Phones share one pool of memory, so the chat model makes room for the picture.
+                engine.stop()
+                val output = File(store.picturesDir, "$assistantId.png")
+                val cores = Runtime.getRuntime().availableProcessors()
+                try {
+                    pictureEngine.generate(store.modelFile(model), prompt, output, pictureThreads(cores)) { phase ->
+                        val status = when (phase) {
+                            PicturePhase.LOADING -> "Getting ready to draw…"
+                            PicturePhase.DRAWING -> "Drawing “$prompt”…"
+                            PicturePhase.FINISHING -> "Adding the last details…"
+                        }
+                        setPictureWork(generationId, PictureWork(assistantId, status))
+                    }
+                } catch (e: CancellationException) {
+                    // A stop just after the engine finished still leaves no picture behind.
+                    output.delete()
+                    throw e
+                }
+                if (activeGenerationId != generationId) {
+                    output.delete()
+                    return@launch
+                }
+                updateAssistantPicture(convId, assistantId, PictureCatalog.caption(prompt), output.name)
+            } catch (_: CancellationException) {
+                // Stopped by the person.
+            } catch (e: Throwable) {
+                if (activeGenerationId == generationId) {
+                    _state.update { s -> s.copy(activeError = e.message ?: "The picture couldn't be made.") }
+                }
+            } finally {
+                _state.update { s ->
+                    s.copy(
+                        conversations = s.conversations.map { c ->
+                            if (c.id == convId) c.copy(messages = dropEmptyAssistantMessage(c.messages, assistantId)) else c
+                        },
+                        pictureWork = if (s.pictureWork?.messageId == assistantId) null else s.pictureWork
+                    )
+                }
+                store.saveConversations(_state.value.conversations)
+                if (activeGenerationId == generationId) {
+                    activeGenerationId = null
+                    generationJob = null
+                    _state.update { s ->
+                        s.copy(
+                            isGenerating = false,
+                            pictureModelInstalled = store.isModelInstalled(PictureCatalog.pocketStudio),
+                            storageUsage = store.storageUsage(s.settings.storageLimitGB)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Downloads the picture model the first time a picture is asked for, showing progress under the reply. */
+    private suspend fun ensurePictureModel(model: MobileModelDefinition, messageId: String, generationId: String) {
+        // A download started from Settings finishes first.
+        downloadJobs[model.id]?.second?.join()
+        if (store.isModelInstalled(model)) return
+        setPictureWork(generationId, PictureWork(messageId, "Downloading ${model.displayName} (${model.formattedSize}, once)…", 0f))
+        downloader.download(model, storageLimitGB = _state.value.settings.storageLimitGB) { progress ->
+            val status = when (progress.phase) {
+                DownloadPhase.DOWNLOADING ->
+                    "Downloading ${model.displayName}, ${ai.cloudless.android.models.formatBytes(progress.receivedBytes)} of ${model.formattedSize} (once)…"
+                DownloadPhase.VERIFYING -> "Checking ${model.displayName}…"
+            }
+            setPictureWork(generationId, PictureWork(messageId, status, progress.fraction))
+        }
+        _state.update { s ->
+            s.copy(pictureModelInstalled = true, storageUsage = store.storageUsage(s.settings.storageLimitGB))
+        }
+    }
+
+    private fun setPictureWork(generationId: String, work: PictureWork) {
+        if (activeGenerationId != generationId) return
+        _state.update { it.copy(pictureWork = work) }
+    }
+
+    private fun updateAssistantPicture(convId: String, msgId: String, content: String, pictureFile: String?) {
+        _state.update { s ->
+            s.copy(conversations = s.conversations.map { c ->
+                if (c.id != convId) c else c.copy(
+                    updatedAtMs = System.currentTimeMillis(),
+                    messages = c.messages.map { m ->
+                        if (m.id != msgId) m else m.copy(content = content, pictureFile = pictureFile)
+                    }
+                )
+            })
+        }
+    }
+
+    /** Removes the downloaded picture model. The pictures already made stay in their chats. */
+    fun deletePictureModel() {
+        if (_state.value.pictureWork != null) return
+        store.deleteModel(PictureCatalog.pocketStudio)
+        _state.update { s ->
+            s.copy(pictureModelInstalled = false, storageUsage = store.storageUsage(s.settings.storageLimitGB))
+        }
+    }
+
+    /**
+     * Copies a reply's picture into the phone's Pictures/Cloudless album. Android 10 and later need no
+     * storage permission for files an app adds itself. Returns true when the copy was saved.
+     */
+    suspend fun savePictureToPhotos(message: ChatMessage): Boolean = withContext(Dispatchers.IO) {
+        val source = pictureFile(message) ?: return@withContext false
+        val resolver = getApplication<Application>().contentResolver
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "Cloudless ${message.id.take(8)}.png")
+            put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Cloudless")
+            put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = runCatching { resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) }
+            .getOrNull() ?: return@withContext false
+        try {
+            resolver.openOutputStream(uri)?.use { out -> source.inputStream().use { it.copyTo(out) } }
+                ?: throw java.io.IOException("No output stream")
+            values.clear()
+            values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            true
+        } catch (_: Exception) {
+            resolver.delete(uri, null, null)
+            false
+        }
+    }
+
+    /** The file behind a reply's picture, when it is still on the phone. */
+    fun pictureFile(message: ChatMessage): File? =
+        message.pictureFile?.let { store.pictureFile(it) }?.takeIf { it.isFile }
+
+    private fun appendTurn(
+        cur: CloudlessUiState,
+        existing: Conversation?,
+        convId: String,
+        text: String,
+        userMsg: ChatMessage,
+        assistantMsg: ChatMessage,
+        now: Long
+    ): List<Conversation> = if (existing != null) {
+        cur.conversations.map { c ->
+            if (c.id == convId) {
+                val title = if (c.messages.isEmpty()) ChatStore.makeTitle(text) else c.title
+                c.copy(title = title, messages = c.messages + userMsg + assistantMsg, updatedAtMs = now)
+            } else c
+        }
+    } else {
+        listOf(
+            Conversation(
+                id = convId,
+                title = ChatStore.makeTitle(text),
+                messages = listOf(userMsg, assistantMsg),
+                createdAtMs = now,
+                updatedAtMs = now
+            )
+        ) + cur.conversations
     }
 
     private fun resolveModel(decision: PromptRouteDecision, state: CloudlessUiState): MobileModelDefinition? =
@@ -580,9 +827,11 @@ internal fun buildPhoneSystemPrompt(
     decision: PromptRouteDecision,
     web: PhoneWebContext,
     contextTokens: Int,
-    now: LocalDate = LocalDate.now()
+    now: LocalDate = LocalDate.now(),
+    picturesAvailable: Boolean? = null
 ): String {
     var base = "You are Cloudless, a helpful, concise AI assistant running locally on the user's device. Answer directly in clear prose without filler. ${WebSearchPrompt.todayLine(now)}"
+    base += picturePromptLine(picturesAvailable)
     if (decision.wantsChart) {
         base += "\nWhen the user asks for a chart or graph, include a fenced ```cloudless-chart block containing valid JSON with keys:\n" +
             """{"type":"line"|"area"|"bar"|"donut"|"kpi","title":"...","subtitle":"...","unit":"...","labels":["Q1","Q2"],"series":[{"name":"Series","values":[10,20]}],"takeaway":"One concise sentence."}"""
@@ -595,4 +844,11 @@ internal fun buildPhoneSystemPrompt(
         is PhoneWebContext.Failed -> "\n\nA web search for this question failed just now, perhaps because the device is offline. Say in one sentence that you could not search the web, then answer from what you know and note that it may be out of date."
     }
     return base
+}
+
+/** What the chat model is told about pictures, so it neither offers code instead nor promises one it can't make. */
+internal fun picturePromptLine(picturesAvailable: Boolean?): String = when (picturesAvailable) {
+    true -> " Cloudless also makes pictures on this phone: when someone asks for one in words such as \"draw a cat\" or \"make an image of a beach\", the app draws it. Never offer code, ASCII art or a written description in place of a picture."
+    false -> " This phone can't make pictures. If asked for one, say so in one sentence and mention that Cloudless on a Mac or PC can make them."
+    null -> ""
 }

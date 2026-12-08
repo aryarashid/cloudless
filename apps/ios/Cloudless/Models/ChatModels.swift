@@ -31,6 +31,8 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
     public var webQuery: String?
     /// The web results the reply was given. Empty when a search found nothing or failed.
     public var sources: [WebSource]?
+    /// The file name of a picture this reply made, in the store's Pictures folder.
+    public var pictureFile: String?
     public let createdAt: Date
 
     public init(
@@ -43,6 +45,7 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         tokensPerSecond: Double? = nil,
         webQuery: String? = nil,
         sources: [WebSource]? = nil,
+        pictureFile: String? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -54,6 +57,7 @@ public struct ChatMessage: Identifiable, Codable, Equatable, Sendable {
         self.tokensPerSecond = tokensPerSecond
         self.webQuery = webQuery
         self.sources = sources
+        self.pictureFile = pictureFile
         self.createdAt = createdAt
     }
 }

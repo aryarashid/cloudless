@@ -134,8 +134,10 @@ pnpm dev:desktop    # In a second terminal while pnpm dev runs, launch Electron
 sh apps/ios/scripts/fetch-llama-xcframework.sh
 open apps/ios/Cloudless.xcodeproj
 
-# Android (fetches SHA-256 verified llama.cpp b12973 arm64 runtime)
+# Android (fetches SHA-256 verified llama.cpp b12973 arm64 runtime,
+# then builds the pinned stable-diffusion.cpp picture engine with the Android NDK)
 sh apps/android/scripts/fetch-llama-android.sh
+sh apps/android/scripts/build-sd-android.sh
 cd apps/android && ./gradlew testDebugUnitTest assembleDebug
 ```
 

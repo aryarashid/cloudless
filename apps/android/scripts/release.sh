@@ -8,6 +8,7 @@ ANDROID_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ANDROID_DIR"
 
 sh scripts/fetch-llama-android.sh
+sh scripts/build-sd-android.sh
 
 CLOUDLESS_ANDROID_STORE_FILE="${CLOUDLESS_ANDROID_STORE_FILE:-$HOME/.android-keys/cloudless-upload.jks}"
 if [ ! -f "$CLOUDLESS_ANDROID_STORE_FILE" ]; then

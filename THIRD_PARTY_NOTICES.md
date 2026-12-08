@@ -65,6 +65,7 @@ notice to travel with the model. NVIDIA's copy is in
 | FLUX.2 [klein] 4B (FLUX.2 Klein Studio) | Black Forest Labs | Apache 2.0 | https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/blob/e7b7dc27f91deacad38e78976d1f2b499d76a294/LICENSE.md |
 | ERNIE-Image-Turbo (ERNIE Image Studio) | Baidu | Apache 2.0 | https://huggingface.co/baidu/ERNIE-Image-Turbo/blob/bc68c81e2a1730a394d5fc9fae70713dee940140/LICENSE |
 | Qwen-Image-2512 (Qwen Image Studio and Qwen Image Studio Plus) | Alibaba Qwen | Apache 2.0 | https://github.com/QwenLM/Qwen-Image/blob/6b5e1f5cec987d404be5ac6657db3b9aacb56a89/LICENSE |
+| SDXS-512 DreamShaper (Pocket Studio, Android) | IDKiro; GGUF conversion by concedo | CreativeML OpenRAIL++-M | https://huggingface.co/IDKiro/sdxs-512-dreamshaper/blob/76f720262bb051da75666b22c902a78c8e16c763/README.md |
 
 The newer picture models come in parts: the model itself, a text model that
 reads the prompt, and an autoencoder that turns the result into pixels. Each
@@ -114,7 +115,7 @@ the others are downloaded on first use.
 | Program | Licence | Source |
 | --- | --- | --- |
 | llama.cpp | MIT | https://github.com/ggml-org/llama.cpp |
-| stable-diffusion.cpp | MIT | https://github.com/leejet/stable-diffusion.cpp |
+| stable-diffusion.cpp (included in the Android app) | MIT | https://github.com/leejet/stable-diffusion.cpp |
 | whisper.cpp | MIT | https://github.com/ggml-org/whisper.cpp |
 | MLX LM | MIT | https://github.com/ml-explore/mlx-lm |
 | faster-whisper | MIT | https://github.com/SYSTRAN/faster-whisper |

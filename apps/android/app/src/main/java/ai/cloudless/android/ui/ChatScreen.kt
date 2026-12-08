@@ -1,6 +1,18 @@
 package ai.cloudless.android.ui
 
 import androidx.activity.compose.BackHandler
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import ai.cloudless.android.PictureWork
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -163,7 +175,15 @@ fun ChatScreen(
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val conv = state.activeConversation
                 if (conv != null && conv.messages.isNotEmpty()) {
-                    ConversationTimeline(conv, state.isGenerating, state.searchingMessageId, onRegenerate = { vm.regenerateLastReply() })
+                    ConversationTimeline(
+                        conv,
+                        state.isGenerating,
+                        state.searchingMessageId,
+                        pictureWork = state.pictureWork,
+                        pictureFor = { vm.pictureFile(it) },
+                        onSavePicture = { vm.savePictureToPhotos(it) },
+                        onRegenerate = { vm.regenerateLastReply() }
+                    )
                 } else {
                     EmptyState(state, vm)
                 }
@@ -390,6 +410,9 @@ private fun ConversationTimeline(
     conversation: Conversation,
     isGenerating: Boolean,
     searchingMessageId: String?,
+    pictureWork: PictureWork?,
+    pictureFor: (ChatMessage) -> File?,
+    onSavePicture: suspend (ChatMessage) -> Boolean,
     onRegenerate: () -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -408,7 +431,7 @@ private fun ConversationTimeline(
             }
         }
     }
-    LaunchedEffect(conversation.messages.size, lastMessage?.id, lastMessage?.content?.length, isGenerating) {
+    LaunchedEffect(conversation.messages.size, lastMessage?.id, lastMessage?.content?.length, lastMessage?.pictureFile, isGenerating) {
         if (lastMessage == null) return@LaunchedEffect
         val isNewLastMessage = lastMessage.id != shownLastId
         shownLastId = lastMessage.id
@@ -436,6 +459,9 @@ private fun ConversationTimeline(
                 isLastAssistant = isLast && msg.role == MessageRole.ASSISTANT,
                 isStreaming = isGenerating && isLast,
                 isSearching = searchingMessageId == msg.id,
+                pictureWork = pictureWork?.takeIf { it.messageId == msg.id },
+                picture = if (msg.pictureFile != null) pictureFor(msg) else null,
+                onSavePicture = onSavePicture,
                 showsTryAgain = tryAgain && isLast,
                 onRegenerate = onRegenerate
             )
@@ -449,11 +475,16 @@ private fun MessageRow(
     isLastAssistant: Boolean,
     isStreaming: Boolean,
     isSearching: Boolean,
+    pictureWork: PictureWork?,
+    picture: File?,
+    onSavePicture: suspend (ChatMessage) -> Boolean,
     showsTryAgain: Boolean,
     onRegenerate: () -> Unit
 ) {
     val palette = LocalCloudlessPalette.current
     val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var saveNote by remember(message.id) { mutableStateOf<String?>(null) }
     var showThinking by remember(message.id) { mutableStateOf(false) }
 
     if (message.role == MessageRole.USER) {
@@ -534,7 +565,13 @@ private fun MessageRow(
                 }
             }
 
-            if (message.content.isEmpty() && isStreaming) {
+            if (picture != null) {
+                PictureCard(picture, contentDescription = message.content)
+            }
+
+            if (message.content.isEmpty() && isStreaming && pictureWork != null) {
+                PictureProgress(pictureWork)
+            } else if (message.content.isEmpty() && isStreaming) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(14.dp))
                     Text(
@@ -591,6 +628,18 @@ private fun MessageRow(
                             modifier = Modifier.size(16.dp).clickable { clipboard.setText(AnnotatedString(message.content)) }
                         )
                     }
+                    if (picture != null && !isStreaming) {
+                        Icon(
+                            Icons.Outlined.Download,
+                            contentDescription = "Save picture to Photos",
+                            tint = palette.inkMuted,
+                            modifier = Modifier.size(16.dp).clickable {
+                                scope.launch {
+                                    saveNote = if (onSavePicture(message)) "Saved to Pictures/Cloudless" else "Couldn't save the picture"
+                                }
+                            }
+                        )
+                    }
                     if (actions.regenerate) {
                         Icon(
                             Icons.Outlined.Refresh,
@@ -606,6 +655,59 @@ private fun MessageRow(
                         if (tps > 0) Text("${tps.roundToInt()} tok/s", fontSize = 11.sp, color = palette.inkMuted)
                     }
                 }
+            }
+            saveNote?.let { Text(it, fontSize = 11.sp, color = palette.inkMuted) }
+        }
+    }
+}
+
+/** A picture made on the phone, shown at its own shape and at most the width of the reply. */
+@Composable
+private fun PictureCard(file: File, contentDescription: String) {
+    val palette = LocalCloudlessPalette.current
+    val bitmap by produceState<ImageBitmap?>(null, file.path, file.lastModified()) {
+        value = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(file.path)?.asImageBitmap() }
+    }
+    val image = bitmap
+    if (image == null) {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(palette.surface)
+        )
+    } else {
+        Image(
+            bitmap = image,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(image.width.toFloat() / image.height.coerceAtLeast(1))
+                .clip(RoundedCornerShape(14.dp))
+        )
+    }
+}
+
+/** What the picture engine is doing, with a bar while the picture model downloads. */
+@Composable
+private fun PictureProgress(work: PictureWork) {
+    val palette = LocalCloudlessPalette.current
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.hairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(strokeWidth = 2.dp, color = palette.accent, modifier = Modifier.size(14.dp))
+                Text(work.status, fontSize = 13.sp, lineHeight = 18.sp, color = palette.inkSecondary)
+            }
+            work.fraction?.let { f ->
+                LinearProgressIndicator(
+                    progress = { f.coerceIn(0f, 1f) },
+                    color = palette.accent,
+                    trackColor = palette.hairline,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }
