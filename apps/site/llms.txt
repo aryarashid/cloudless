@@ -3,22 +3,22 @@
 > Free, open-source app that runs open-weight AI models locally on your own computer. Chat, generate charts and images, preview web pages, and work on local folders with no account and no telemetry.
 
 - Website: https://becloudless.app/
-- Current release: v2.7.7 (https://github.com/aryarashid/cloudless/releases/tag/v2.7.7)
+- Current release: v2.7.8 (https://github.com/aryarashid/cloudless/releases/tag/v2.7.8)
 - GitHub repository: https://github.com/aryarashid/cloudless
 - Latest release and installers: https://github.com/aryarashid/cloudless/releases/latest
 - All releases: https://github.com/aryarashid/cloudless/releases
 - Model catalog JSON: https://becloudless.app/catalog.json
 - License: MIT (https://github.com/aryarashid/cloudless/blob/main/LICENSE)
 
-## Direct Downloads (v2.7.7)
+## Direct Downloads (v2.7.8)
 
-- [macOS Apple Silicon (.dmg, 135 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-mac-arm64.dmg): macOS 13.3 or later, signed and notarized
-- [macOS Intel (.dmg, 129 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-mac-x64.dmg): macOS 13.3 or later, signed and notarized (no automatic image-generation engine download)
-- [Windows 64-bit (.exe, 122 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-win-x64.exe): Windows 10 or 11 (64-bit), not code-signed yet
-- [Linux x86_64 (.AppImage, 127 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-linux-x86_64.AppImage): Linux x86_64, checksum verified
-- [Android ARM64 (.apk, 79 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.7/Cloudless-2.7.7-android-arm64.apk): Android 10 or later, 4 GB RAM or more, release-signed (smaller app for chat and charts only, not on Google Play)
+- [macOS Apple Silicon (.dmg, 135 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-mac-arm64.dmg): macOS 13.3 or later, signed and notarized
+- [macOS Intel (.dmg, 129 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-mac-x64.dmg): macOS 13.3 or later, signed and notarized (no automatic image-generation engine download)
+- [Windows 64-bit (.exe, 122 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-win-x64.exe): Windows 10 or 11 (64-bit), not code-signed yet
+- [Linux x86_64 (.AppImage, 127 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-linux-x86_64.AppImage): Linux x86_64, checksum verified
+- [Android ARM64 (.apk, 79 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.8/Cloudless-2.7.8-android-arm64.apk): Android 10 or later, 4 GB RAM or more, release-signed (smaller app for chat and charts only, not on Google Play)
 - Homebrew (macOS): `brew install --cask rubix-labs-hq/tap/cloudless` installs the same signed and notarized .dmg
-- [SHA-256 Checksums (SHA256SUMS.txt)](https://github.com/aryarashid/cloudless/releases/download/v2.7.7/SHA256SUMS.txt): Verification hashes for v2.7.7 installers
+- [SHA-256 Checksums (SHA256SUMS.txt)](https://github.com/aryarashid/cloudless/releases/download/v2.7.8/SHA256SUMS.txt): Verification hashes for v2.7.8 installers
 
 ## Requirements
 
@@ -32,13 +32,13 @@
 
 ## What Cloudless Does
 
-- **Automatic local model selection.** Ranks all 34 open-weight models in the v2.7.7 catalog (17 with photo vision support, across Qwen, Gemma, DeepSeek, Hermes, Phi, OpenAI gpt-oss, Mistral, Inkling, GLM, NVIDIA Nemotron, Poolside, MiniCPM, Ternary Bonsai, Mellum, Xiaomi MiMo, Ornith, and Recursive Flint) for your memory, GPU memory, and free disk space, recommending up to three models for Fast, Balanced, and Smart. Downloaded GGUF models and vision projectors are integrity-verified against SHA-256 hashes. Also supports adding custom local `.gguf` files or Hugging Face GGUF links.
+- **Automatic local model selection.** Ranks all 38 open-weight models in the v2.7.8 catalog (19 with photo vision support, across Qwen, Gemma, DeepSeek, Hermes, Phi, OpenAI gpt-oss, Mistral, Inkling, GLM, NVIDIA Nemotron, Poolside, MiniCPM, Ternary Bonsai, Mellum, Xiaomi MiMo, Ornith, Recursive Flint, SparkLLM Spark, and Meta Muse) for your memory, GPU memory, and free disk space, recommending up to three models for Fast, Balanced, and Smart. Downloaded GGUF models and vision projectors are integrity-verified against SHA-256 hashes. Also supports adding custom local `.gguf` files or Hugging Face GGUF links.
 - **Local inference engines and acceleration:** Runs `llama.cpp` (bundled with Metal on Apple Silicon; downloaded on first run for Intel Mac CPU, Windows CUDA 12.4 / Vulkan / CPU, and Linux CUDA 12.8 / ROCm / Vulkan / CPU) and optional Apple MLX on Apple Silicon when MLX and `uv` are available.
 - **Interactive in-chat charts:** Generates interactive charts right inside chat with hover tooltips, a Data table view, and SVG export.
 - **Sandboxed live HTML preview:** Writes and runs web pages and small apps beside the chat in a network-blocked sandboxed preview with an in-app HTML check, one repair pass, an in-memory storage shim, and an inline error strip.
 - **Folder-linked coding workbench:** Links a local folder into a Project chat to search, read, edit exact lines, write files, view diffs in the Changes tab, and run commands (up to 10 minutes) behind non-expiring approval cards and persistent on-disk Undo snapshots. Supports mid-turn steering (`Enter`) and disk-persisted follow-up queueing (`Option+Enter` on macOS, `Alt+Enter` on Windows and Linux). Blocks credential paths such as `.ssh`, `.aws`, and `.env` in unlinked desktop chats.
 - **Local image generation:** Generates images locally using `stable-diffusion.cpp` on supported systems (Z-Image Studio Plus on Apple Silicon with 24 GB+ RAM, Z-Image Studio at 16 GB+, and Swift Studio / SD-Turbo on other supported systems).
-- **Photo vision, file attachments, and local voice dictation:** Reads attached photos and screenshots with 17 vision-capable catalog models, extracts text from PDF, Word, and Excel files (up to 10 MB each) and plain text or code files (up to 250 KB), and transcribes voice locally with Whisper when `whisper-cpp` or `uv` is installed.
+- **Photo vision, file attachments, and local voice dictation:** Reads attached photos and screenshots with 19 vision-capable catalog models, extracts text from PDF, Word, and Excel files (up to 10 MB each) and plain text or code files (up to 250 KB), and transcribes voice locally with Whisper when `whisper-cpp` or `uv` is installed.
 - **Optional local memory and chat search:** Stores personal preferences, work notes, and full-text chat history locally in `~/.cloudless` (`%USERPROFILE%\.cloudless` on Windows) with per-save Undo and optional idle learning from finished tasks. Does not sync across devices.
 - **Optional OpenAI-compatible Local API.** Off by default; enable in `Settings > This computer > Advanced` on local loopback for `GET /v1/models` and `POST /v1/chat/completions` (text-only, no API key).
 
@@ -56,6 +56,6 @@
 - [README and Install Guide](https://github.com/aryarashid/cloudless#install)
 - [Troubleshooting](https://github.com/aryarashid/cloudless#troubleshooting)
 - [Model Catalog JSON](https://becloudless.app/catalog.json)
-- [Third-Party Model Licenses](https://github.com/aryarashid/cloudless/blob/v2.7.7/THIRD_PARTY_NOTICES.md)
+- [Third-Party Model Licenses](https://github.com/aryarashid/cloudless/blob/v2.7.8/THIRD_PARTY_NOTICES.md)
 - [Privacy Policy](https://becloudless.app/privacy.html)
 - [Terms of Use](https://becloudless.app/terms.html)
