@@ -4,7 +4,7 @@ Cloudless is MIT licensed (see `LICENSE`). It does not ship any model. When you
 install a model, Cloudless downloads it from the publisher's Hugging Face
 repository to your computer, and the model keeps its publisher's licence.
 
-This file lists those licences as each publisher stated them on 2026-12-03. It
+This file lists those licences as each publisher stated them on 2026-12-07. It
 is a reading of the publishers' pages, not legal advice. The same list lives in
 the model catalog, and a test keeps the two in step.
 
@@ -38,6 +38,10 @@ the model catalog, and a test keeps the two in step.
 | MiMo V2.6 Distill Qwen 9B | Xiaomi | MIT | https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Distill-Qwen-9B |
 | Ornith 1.0 9B | DeepReinforce | MIT | https://huggingface.co/deepreinforce-ai/Ornith-1.0-9B |
 | Flint 1.1 | Recursive | Apache 2.0 | https://huggingface.co/RecursiveSI/flint-v1.1 |
+| Spark X2.6 4B | SparkLLM | Apache 2.0 | https://huggingface.co/XHToken/Spark-X2.6-4B |
+| MiniCPM5 15B A2.5B | OpenBMB | Apache 2.0 | https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B |
+| Muse Glimmer 30B | Meta | Apache 2.0 | https://huggingface.co/meta-models/Muse-Glimmer-30B |
+| Nemotron 3.5 Super VL 120B A12B | NVIDIA | OpenMDW 1.1 | https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-BF16 |
 
 Cloudless downloads GGUF files from the model publishers or re-packed by
 `ggml-org`, `unsloth`, and `bartowski`. Where available, it also uses MLX builds from

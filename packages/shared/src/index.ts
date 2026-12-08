@@ -159,6 +159,8 @@ export interface ModelDefinition {
     | "MiMo"
     | "Ornith"
     | "Flint"
+    | "Spark"
+    | "Muse"
     | "Custom";
   /** Set on a model the person added themselves: a file from their computer, or a Hugging Face link. */
   source?: CustomModelSource;

@@ -35,6 +35,8 @@ const TRUSTED_PUBLISHERS = [
   "XiaomiMiMo",
   "deepreinforce-ai",
   "JetBrains",
+  "XHToken",
+  "meta-models",
 ];
 
 async function loadCatalogSync() {

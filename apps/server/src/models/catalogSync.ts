@@ -61,6 +61,8 @@ const VALID_FAMILIES = new Set<ModelDefinition["family"]>([
   "MiMo",
   "Ornith",
   "Flint",
+  "Spark",
+  "Muse",
 ]);
 const ROLE_LABELS: Record<ModelRole, string> = {
   fast: "Fast",
