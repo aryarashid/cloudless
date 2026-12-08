@@ -318,7 +318,7 @@ describe("v2.3 run budget and endings", () => {
     // "Keep going" starts the next turn with the harness's own record of the paused one.
     engine.stream.mockClear();
     await streamChat(await send(chat.id, "Keep going"));
-    const next = engine.stream.mock.calls[0]![0].messages[0];
+    const next = engine.stream.mock.calls[0]![0].messages.findLast((m) => m.role === "user");
     expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\][\s\S]*paused|\[Work so far\][\s\S]*steps/i);
   });
 
@@ -525,7 +525,7 @@ describe("v2.3 run budget and endings", () => {
       files: [expect.objectContaining({ path: "notes.txt", undoToken: expect.any(String) })],
     });
     await expect(readFile(join(root, "notes.txt"), "utf8")).resolves.toBe("hello\n");
-    const system = engine.stream.mock.calls[0]![0].messages[0];
+    const system = engine.stream.mock.calls[0]![0].messages.findLast((m) => m.role === "user");
     expect(typeof system?.content === "string" ? system.content : "")
       .toMatch(/\[Work so far\][\s\S]*ended with an error[\s\S]*fell over[\s\S]*notes\.txt/);
   });
@@ -766,7 +766,7 @@ describe("v2.3 run budget and endings", () => {
 
     engine.stream.mockClear();
     await streamChat(await send(chat.id, "Keep going"));
-    const next = engine.stream.mock.calls[0]![0].messages[0];
+    const next = engine.stream.mock.calls[0]![0].messages.findLast((m) => m.role === "user");
     expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\]/);
   });
 
@@ -800,7 +800,7 @@ describe("v2.3 run budget and endings", () => {
 
     engine.stream.mockClear();
     await streamChat(await send(chat.id, "Keep going"));
-    const next = engine.stream.mock.calls[0]![0].messages[0];
+    const next = engine.stream.mock.calls[0]![0].messages.findLast((m) => m.role === "user");
     expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\][\s\S]*paused|\[Work so far\][\s\S]*steps/i);
   });
 
@@ -921,8 +921,8 @@ describe("v2.3 run budget and endings", () => {
     await streamChat(await send(chat.id, "add a pause button"));
     const next = engine.stream.mock.calls[0]![0];
     expect(next.modelId).toBe("fixture-smart");
-    const system = next.messages[0];
-    expect(typeof system?.content === "string" ? system.content : "").toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
+    const request = next.messages.findLast((m) => m.role === "user");
+    expect(typeof request?.content === "string" ? request.content : "").toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
   });
 
   it("routes a code follow-up by the last code reply when a failed turn in between wrote a few words first", async () => {
@@ -956,8 +956,8 @@ describe("v2.3 run budget and endings", () => {
     await streamChat(await send(chat.id, "add a pause button"));
     const next = engine.stream.mock.calls[0]![0];
     expect(next.modelId).toBe("fixture-smart");
-    const system = next.messages[0];
-    expect(typeof system?.content === "string" ? system.content : "").toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
+    const request = next.messages.findLast((m) => m.role === "user");
+    expect(typeof request?.content === "string" ? request.content : "").toContain(routingHintFrom(SYSTEM_GUIDANCE.coding));
   });
 
   it("still routes by a prose reply the person stopped, which is what the chat last turned to", async () => {
@@ -1035,7 +1035,7 @@ describe("v2.3 run budget and endings", () => {
 
     engine.stream.mockClear();
     await streamChat(await send(chat.id, "Keep going"));
-    const next = engine.stream.mock.calls[0]![0].messages[0];
+    const next = engine.stream.mock.calls[0]![0].messages.findLast((m) => m.role === "user");
     expect(typeof next?.content === "string" ? next.content : "").toMatch(/\[Work so far\][\s\S]*paused|\[Work so far\][\s\S]*steps/i);
   });
 

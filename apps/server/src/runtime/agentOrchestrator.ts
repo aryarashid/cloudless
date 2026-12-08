@@ -1371,9 +1371,27 @@ export function formatCurrentDateLine(now: Date = new Date()): string {
   return `Current date: ${readable} (${iso}).`;
 }
 
+/**
+ * Adds this turn's own notes (how to answer this kind of request, the work so far after a pause)
+ * to the end of the newest user message. Kept out of the system prompt, which comes before the
+ * tool list and the whole chat: a note there that differs from the last turn's made the engine
+ * read everything again. On the message, only that message and what follows it are new.
+ */
+export function withRequestNotes(messages: ChatCompletionInputMessage[], notes: readonly string[]): ChatCompletionInputMessage[] {
+  const text = notes.map((note) => note.trim()).filter(Boolean).join("\n\n");
+  const index = messages.findLastIndex((message) => message.role === "user");
+  if (!text || index === -1) return messages;
+  const request = messages[index]!;
+  const content = typeof request.content === "string" || request.content === null
+    ? `${request.content ?? ""}\n\n${text}`.trimStart()
+    : [...request.content, { type: "text" as const, text }];
+  return messages.map((message, at) => (at === index ? { ...message, content } : message));
+}
+
 /** Drops the leading "You are Cloudless..." sentence from routed guidance; the identity line already says it. */
 export function routingHintFrom(guidance: string): string {
-  return guidance.trim().replace(/^You are Cloudless\b[^.]*\.\s*/, "");
+  const hint = guidance.trim().replace(/^You are Cloudless\b[^.]*\.\s*/, "");
+  return hint ? `[Note from Cloudless] ${hint}` : "";
 }
 
 export const PROJECT_BRIEF_TAG = "project_brief";
@@ -1398,11 +1416,11 @@ export function renderProjectBriefBlock(brief: string): string {
  * Builds the system prompt in three layers so local KV caches can reuse the longest prefix:
  * stable (identity, tool guidance, custom instructions, the frozen memory snapshot and the index of
  * saved workflows, which changes only when one is saved, edited or deleted), then context
- * (workspace, its instruction file, the project brief and the card of an attached workflow), then
- * volatile (the per-turn routing hint and the previous turn's work so far). Compaction appends its
- * summary after this. The active plan is added last, and only when the model can no longer read it
- * in its own `update_plan` call (see `buildRoundMessages`). Without a brief, a card or work so far
- * the result is the same as before they existed.
+ * (workspace, its instruction file, the project brief and the card of an attached workflow).
+ * Compaction appends its summary after this. The active plan is added last, and only when the model
+ * can no longer read it in its own `update_plan` call (see `buildRoundMessages`). Notes that change
+ * from turn to turn (the routing hint and the previous turn's work so far) go on the newest request
+ * instead, through `withRequestNotes`, so this prompt reads the same on every turn of a chat.
  */
 export function buildLayeredSystemPrompt(parts: {
   identity?: string;
@@ -1417,9 +1435,6 @@ export function buildLayeredSystemPrompt(parts: {
   projectBrief?: string;
   /** The card from `renderAttachedWorkflow`, or one stored from an earlier turn. Empty when nothing is attached. */
   attachedWorkflow?: string;
-  routingHint?: string;
-  /** Rendered by `renderWorkSoFar`. */
-  workSoFar?: string;
 }): string {
   return [
     parts.identity ?? CLOUDLESS_IDENTITY,
@@ -1432,8 +1447,6 @@ export function buildLayeredSystemPrompt(parts: {
     parts.projectBrief ? renderProjectBriefBlock(parts.projectBrief) : "",
     // After everything that is the same on every turn, so attaching or dropping a card leaves the cached start alone.
     parts.attachedWorkflow,
-    parts.routingHint,
-    parts.workSoFar,
   ].map((part) => part?.trim() ?? "").filter(Boolean).join("\n\n");
 }
 

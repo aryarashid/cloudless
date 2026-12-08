@@ -50,6 +50,7 @@ import {
   renderWorkflowIndex,
   renderWorkSoFar,
   routingHintFrom,
+  withRequestNotes,
   SUMMARIZER_SYSTEM_PROMPT,
   estimateTokens,
   TRUNCATION_NOTICE,
@@ -2399,7 +2400,8 @@ export function createApiServer({
       // Taken before any trimming, so a block cut later can be told from a message that quotes the tag.
       let fences = pictureFences(rawMessages);
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);
-      // Stable layer, then context, then the volatile routing hint. The summary and plan follow.
+      // The same on every turn of the chat, so the engine keeps its cache of it. Notes for this one
+      // request (the routing hint, the work so far after a pause) go on the request itself below.
       const promptParts = {
         currentDate: formatCurrentDateLine(),
         capabilityGuidance: buildCapabilityGuidance(caps, surfaceState),
@@ -2408,11 +2410,10 @@ export function createApiServer({
         workflowIndex: workflowSnapshot,
         workspaceContext,
         ...(projectBrief ? { projectBrief } : {}),
-        routingHint: routingHintFrom(routed.systemGuidance),
-        ...(workSoFar ? { workSoFar } : {}),
       };
       // Built without a workflow's card. A card goes in further down, once the room for it is known.
       const systemPrompt = buildLayeredSystemPrompt(promptParts);
+      rawMessages = withRequestNotes(rawMessages, [workSoFar ?? "", routingHintFrom(routed.systemGuidance)]);
       rawMessages.unshift({ role: "system", content: systemPrompt });
       // Every user turn starts with an empty plan: a checklist from an earlier (stopped or finished)
       // turn never carries into a new request. Within this turn it survives tool rounds and pruning.

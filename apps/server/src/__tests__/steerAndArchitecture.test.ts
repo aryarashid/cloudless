@@ -101,6 +101,11 @@ type StreamHandler = (
   callIndex: number,
 ) => Promise<StreamCompletionResult>;
 
+/** The user's own words, without the notes Cloudless adds to the newest request. */
+function requestText(content: string): string {
+  return content.split(/\n\n\[(?:Note from Cloudless|Work so far)\]/)[0]!;
+}
+
 function okResult(content: string, extra: Partial<StreamCompletionResult> = {}): StreamCompletionResult {
   return {
     engine: "llama",
@@ -463,7 +468,7 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
 
     await start(async (opts, onChunk, index) => {
       const lastUser = opts.messages.findLast((m) => m.role === "user");
-      prompts.push(String(lastUser?.content ?? ""));
+      prompts.push(requestText(String(lastUser?.content ?? "")));
       if (index === 0) {
         onChunk({ type: "content", delta: "Working on first..." });
         await waitFirst;
@@ -1100,7 +1105,7 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     const answeredPrompts: string[] = [];
     await start(async (opts, onChunk) => {
       const lastUser = opts.messages.findLast((m) => m.role === "user");
-      const text = typeof lastUser?.content === "string" ? lastUser.content : "";
+      const text = requestText(typeof lastUser?.content === "string" ? lastUser.content : "");
       answeredPrompts.push(text);
       onChunk({ type: "content", delta: `Reply to: ${text}` });
       return okResult(`Reply to: ${text}`);
@@ -1233,7 +1238,7 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
           : Array.isArray(lastUser?.content)
             ? lastUser.content.map((p) => (p.type === "text" ? p.text : "")).join(" ")
             : "";
-        answeredPrompts.push(text);
+        answeredPrompts.push(requestText(text));
         onChunk({ type: "content", delta: `Handled: ${text}` });
         return okResult(`Handled: ${text}`);
       },
