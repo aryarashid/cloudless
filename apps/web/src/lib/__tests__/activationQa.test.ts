@@ -146,9 +146,56 @@ describe("SetupView activation & recovery", () => {
     expect(onOpenModels).toHaveBeenCalledTimes(1);
   });
 
+  it("offers a way to stop or change the first download, which nothing else reaches before chat is ready", async () => {
+    const onOpenModels = vi.fn();
+    const models = [
+      makeModel({ id: "qwen-swift", role: "fast", shortName: "Qwen 3.5 Swift", status: "downloading", downloadedBytes: 600_000_000, totalBytes: 1_200_000_000, progress: 0.5 }),
+    ];
+    const downloading: SetupStatus = { ...BASE_SETUP, phase: "downloading_first" };
+
+    await act(async () => {
+      root.render(createElement(SetupView, { setup: downloading, models, onRetry: () => undefined, onOpenModels }));
+    });
+    const manage = [...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Manage models"));
+    expect(manage).toBeDefined();
+    await act(async () => {
+      manage!.click();
+    });
+    expect(onOpenModels).toHaveBeenCalledTimes(1);
+
+    // Without a way to open Settings, no button is drawn that does nothing.
+    const withoutSettings = renderToStaticMarkup(createElement(SetupView, { setup: downloading, models, onRetry: () => undefined }));
+    expect(withoutSettings).not.toContain("Manage models");
+
+    // The engine download and the warm-up have nothing in the model list to stop.
+    for (const phase of ["preparing_runtime", "warming_up"] as const) {
+      const html = renderToStaticMarkup(
+        createElement(SetupView, { setup: { ...BASE_SETUP, phase }, models, onRetry: () => undefined, onOpenModels }),
+      );
+      expect(html).not.toContain("Manage models");
+    }
+  });
+
+  it("does not promise to pick a stopped download up where it left off, since stopping deletes it", () => {
+    // What the server reports after the first download is cancelled from the model list.
+    const message = "The download was stopped. Choose Try again to start it.";
+    const stopped = friendlySetupError(message, message);
+    expect(stopped.title).toBe("Download stopped");
+    expect(stopped.actionLabel).toBe("Start again");
+    expect(stopped.suggestSettings).toBe(true);
+    expect(stopped.body).not.toContain("where it left off");
+    expect(stopped.body).not.toMatch(JARGON);
+    expect(stopped.body).not.toContain(LONG_DASH);
+
+    // A pause keeps the partial file, so resuming is still the honest offer.
+    const paused = "The download was paused. Choose Try again to pick up where it left off.";
+    expect(friendlySetupError(paused, paused).actionLabel).toBe("Resume download");
+  });
+
   it("maps specific setup failures into actionable plain-language recovery copy", () => {
     const cases: Array<[string, string, string, string]> = [
       ["The download was paused.", "", "Download paused", "Resume download"],
+      ["The download was stopped.", "", "Download stopped", "Start again"],
       ["No model fits this computer.", "This computer does not have enough memory for a supported model.", "Not enough memory for built-in models", "Try again"],
       ["Not enough room in your storage limit", "", "Storage limit reached", "Try again"],
       ["SHA-256 mismatch: file is incomplete", "", "Setup needs another try", "Try again"],

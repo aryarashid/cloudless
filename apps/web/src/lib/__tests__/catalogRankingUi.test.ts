@@ -210,6 +210,64 @@ describe("model ranking and filtering helpers", () => {
     expect(offlineHtml).not.toMatch(JARGON);
   });
 
+  it("names the model on every row button, so a screen reader can tell the rows apart", () => {
+    const starter = makeModel("starter", { recommended: true, role: "fast", score: 90 });
+    starter.definition.displayName = "Qwen 3.5 Swift";
+    const fetching = makeModel("fetching", { score: 80 });
+    fetching.status = "downloading";
+    fetching.downloadedBytes = 1e9;
+    fetching.progress = 0.2;
+    const kept = makeModel("kept", { score: 70 });
+    kept.status = "installed";
+    kept.localPath = "/models/kept.gguf";
+    kept.definition.source = "user-file";
+    const failed = makeModel("failed", { score: 60 });
+    failed.status = "error";
+    failed.error = "Download server replied 404";
+    const setup = {
+      phase: "ready",
+      activeModelId: null,
+      recommendedModelIds: ["starter"],
+      backgroundDownloadsActive: false,
+      backgroundDownloadsPaused: false,
+      hardware: { totalMemoryGB: 32, gpuAcceleration: "metal", isAppleSilicon: true },
+    } as unknown as SetupStatus;
+    const acceleration: AccelerationInfo = {
+      activeEngine: "llama",
+      backend: "metal",
+      label: "Metal",
+      detail: "",
+      mlxAvailable: false,
+      canInstallMlx: false,
+      preference: "auto",
+    } as unknown as AccelerationInfo;
+    const noop = () => undefined;
+    const html = renderToStaticMarkup(
+      createElement(ModelsTab, {
+        setup,
+        models: [starter, fetching, kept, failed],
+        imageModels: [],
+        acceleration,
+        catalog: null,
+        webAccessEnabled: true,
+        onDownload: noop,
+        onCancel: noop,
+        onDelete: noop,
+        onRerunSetup: noop,
+        onPauseDownloads: noop,
+        onResumeDownloads: noop,
+        onRefreshCatalog: noop,
+        onOpenStorage: noop,
+        onOpenComputer: noop,
+      }),
+    );
+    // A recommended model shows its role first, then its full name; the label carries both.
+    expect(html).toContain('aria-label="Download Fast, Qwen 3.5 Swift"');
+    expect(html).toContain('aria-label="Cancel Model fetching download"');
+    expect(html).toContain('aria-label="Remove Model kept"');
+    expect(html).toContain('aria-label="Try again Model failed"');
+  });
+
   it("shows actionable, jargon-free download error reasons in Settings", () => {
     const samples = [
       ["This download needs 33.6 GB, which exceeds your 80 GB storage limit.", "storage limit"],

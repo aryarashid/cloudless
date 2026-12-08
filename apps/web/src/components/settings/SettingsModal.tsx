@@ -165,6 +165,12 @@ function ModelRow({
   const fileGone = definition.source === "user-file" && !installed && !busy;
   const fullName = definition.displayName || definition.shortName;
   const fitLabel = modelFitLabel(model, memoryGB);
+  // Every row has the same button words, so each names its model for a screen reader. The visible
+  // word comes first, so speaking it still works.
+  const label = modelLabel(model);
+  const nameForButtons = model.recommended && fullName && fullName !== label ? `${label}, ${fullName}` : label;
+  const downloadAction =
+    model.status === "error" ? "Try again" : paused && model.downloadedBytes > 0 ? "Continue" : "Download";
 
   const size = modelSizeLabel(model);
   let statusText: ReactNode = null;
@@ -233,23 +239,34 @@ function ModelRow({
 
         <div className="flex shrink-0 items-center gap-1.5">
           {(installed || fileGone || (definition.source && !busy)) && (
-            <Button onClick={() => onRemove(model)} size="sm" variant="ghost-destructive">
+            <Button
+              aria-label={`Remove ${nameForButtons}`}
+              onClick={() => onRemove(model)}
+              size="sm"
+              variant="ghost-destructive"
+            >
               Remove
             </Button>
           )}
           {busy && (
-            <Button onClick={() => onCancel(definition.id)} size="sm" variant="outline">
+            <Button
+              aria-label={`Cancel ${nameForButtons} download`}
+              onClick={() => onCancel(definition.id)}
+              size="sm"
+              variant="outline"
+            >
               Cancel
             </Button>
           )}
           {!installed && !busy && !fileGone && (
-            <Button onClick={() => onDownload(definition.id)} size="sm" variant="outline">
+            <Button
+              aria-label={`${downloadAction} ${nameForButtons}`}
+              onClick={() => onDownload(definition.id)}
+              size="sm"
+              variant="outline"
+            >
               {model.status === "error" ? <RotateCwIcon /> : null}
-              {model.status === "error"
-                ? "Try again"
-                : paused && model.downloadedBytes > 0
-                  ? "Continue"
-                  : "Download"}
+              {downloadAction}
             </Button>
           )}
         </div>
