@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Cloudless: Private local AI without the data centers</title>
-  <meta name="description" content="Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
+  <meta name="description" content="Run private, open-weight AI models offline on desktop and phone. Free and MIT-licensed, no account, no telemetry. For Mac, Windows, Linux, Android, and iOS.">
   <meta name="robots" content="index, follow, max-image-preview:large">
   <meta name="color-scheme" content="light dark">
   <meta name="referrer" content="strict-origin-when-cross-origin">
@@ -16,17 +16,17 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://becloudless.app/">
   <meta property="og:title" content="Cloudless: Private local AI without the data centers">
-  <meta property="og:description" content="Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
+  <meta property="og:description" content="Run private, open-weight AI models offline on desktop and phone. Free and MIT-licensed, no account, no telemetry. For Mac, Windows, Linux, Android, and iOS.">
   <meta property="og:image" content="https://becloudless.app/screenshots/share-card.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Cloudless: AI without the data centers. A free app that runs AI on your own computer, for Mac, Windows, Linux and Android.">
+  <meta property="og:image:alt" content="Cloudless: AI without the data centers. A free app that runs AI locally on your computer and phone, for Mac, Windows, Linux, Android, and iOS.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Cloudless: Private local AI without the data centers">
-  <meta name="twitter:description" content="Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.">
+  <meta name="twitter:description" content="Run private, open-weight AI models offline on desktop and phone. Free and MIT-licensed, no account, no telemetry. For Mac, Windows, Linux, Android, and iOS.">
   <meta name="twitter:image" content="https://becloudless.app/screenshots/share-card.jpg">
-  <meta name="twitter:image:alt" content="Cloudless: AI without the data centers. A free app that runs AI on your own computer, for Mac, Windows, Linux and Android.">
+  <meta name="twitter:image:alt" content="Cloudless: AI without the data centers. A free app that runs AI locally on your computer and phone, for Mac, Windows, Linux, Android, and iOS.">
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -36,7 +36,7 @@
       "url": "https://becloudless.app/",
       "mainEntityOfPage": {"@type": "WebPage", "@id": "https://becloudless.app/#webpage", "url": "https://becloudless.app/", "isPartOf": {"@id": "https://becloudless.app/#website"}, "dateModified": "2026-12-07"},
       "dateModified": "2026-12-07",
-      "description": "Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
+      "description": "Run private, open-weight AI models offline on desktop and phone. Free and MIT-licensed, no account, no telemetry. For Mac, Windows, Linux, Android, and iOS.",
       "keywords": "local AI, offline AI, private AI, open-weight models, llama.cpp, MLX, GGUF, desktop AI assistant",
       "inLanguage": "en",
       "author": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org"},
@@ -52,7 +52,7 @@
       "featureList": [
         "Offline local AI chat with open-weight models",
         "Interactive in-chat charts with data table view and SVG export",
-        "Local image generation with stable-diffusion.cpp",
+        "Local image generation with stable-diffusion.cpp (desktop now, Pocket Studio rolling out on Android)",
         "Sandboxed live HTML preview and folder-linked coding workbench with approval cards",
         "Optional local memory with per-save undo and full-text search across past chats",
         "Local photo vision and voice dictation",
@@ -77,7 +77,7 @@
       "@id": "https://becloudless.app/#website",
       "url": "https://becloudless.app/",
       "name": "Cloudless",
-      "description": "Run private, open-weight AI models offline on your computer. Free and MIT-licensed, with no account and no telemetry. For Mac, Windows, Linux, and Android.",
+      "description": "Run private, open-weight AI models offline on desktop and phone. Free and MIT-licensed, no account, no telemetry. For Mac, Windows, Linux, Android, and iOS.",
       "inLanguage": "en",
       "publisher": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org"},
       "mainEntity": {"@id": "https://becloudless.app/#software"}
@@ -104,7 +104,15 @@
           "name": "What kind of computer do I need?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "A Mac, Windows, or Linux computer with at least 4 GB of memory, or an Android phone with 4 GB. More memory gets you smarter AI. The AI takes from about 6 GB of disk space on a small computer to 35 GB or more on a large one, and setup wants some room to spare."
+            "text": "A Mac, Windows, or Linux computer with at least 4 GB of memory, an Android phone with 4 GB (6 GB for Pocket Studio pictures), or an iPhone or iPad on iOS 17 or later (Apple Intelligence on iOS 18.4+ for Image Playground pictures). More memory gets you smarter AI. Desktop models take from about 6 GB of disk space on a small computer to 35 GB or more on a large one, and setup wants some room to spare."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can Cloudless make pictures offline on my computer and phone?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with stable-diffusion.cpp. On phones, on-device picture generation is rolling out next: iPhone and iPad use Apple Image Playground on Apple Intelligence devices (in testing in v1.0.2 on TestFlight Internal; v1.0 is live on the App Store), and Android uses Pocket Studio with stable-diffusion.cpp and SDXS-512 on 6 GB+ ARMv8.2 phones (in testing in v2.7.10 on Google Play Internal; v2.7.8 is live on Google Play Production)."
           }
         },
         {
@@ -120,7 +128,7 @@
           "name": "Where are my chats kept?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "In a folder called .cloudless in your home folder. Nothing syncs to your other devices. To back up, quit the app and copy that folder. To remove everything, delete it after you uninstall. On Android, uninstalling removes everything."
+            "text": "In a folder called .cloudless in your home folder. Nothing syncs to your other devices. To back up, quit the app and copy that folder. To remove everything, delete it after you uninstall. On Android and iOS, chats, models, and saved pictures stay on your device (excluded from cloud backup) and uninstalling removes them."
           }
         },
         {
@@ -149,7 +157,7 @@
       "@id": "https://becloudless.app/#ios-app",
       "name": "Cloudless Local AI",
       "url": "https://becloudless.app/",
-      "description": "The Cloudless app for iPhone and iPad: private AI chat and charts that run on your device, with four open-weight models. Free, no account, no telemetry.",
+      "description": "The Cloudless app for iPhone and iPad: private local AI chat, charts, and optional web search on your device with four open-weight models, with on-device Apple Image Playground pictures rolling out in v1.0.2. Free, no account, no telemetry.",
       "inLanguage": "en",
       "author": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org"},
       "publisher": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org", "logo": "https://becloudless.app/icon-512.png"},
@@ -204,8 +212,8 @@
         android: { url: releaseBase + "Cloudless-2.7.9-android-arm64.apk", size: "79 MB" }
       };
       var targets = {
-        android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Smaller app: chat and charts only." },
-        ios: { label: "Get it on the App Store", jump: true, href: "https://apps.apple.com/app/id6840865350", detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store. Smaller app: chat and charts only.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
+        android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Local chat and charts on your phone. On-device pictures (Pocket Studio) rolling out in v2.7.10." },
+        ios: { label: "Get it on the App Store", jump: true, href: "https://apps.apple.com/app/id6840865350", detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0): local chat and charts. On-device pictures with Image Playground are in testing for v1.0.2.", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
         mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android", altLabel: "Source on GitHub", altHref: "https://github.com/aryarashid/cloudless" },
         mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
         "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple.", altLabel: "Intel Mac & all downloads", altHref: "#releases" },
@@ -344,7 +352,7 @@
         <p class="hero-lead i-4">
           Runs
           <span class="ticker" aria-hidden="true"><span class="ticker-track"><span>Qwen 4</span><span>Gemma 4</span><span>Nemotron 3.5</span><span>gpt-oss</span><span>Muse Glimmer</span><span>MiniCPM5</span><span>Qwen 4</span></span></span><span class="sr-only">open models like Qwen, Gemma, Nemotron, gpt-oss, Muse and MiniCPM</span>
-          on your own computer.<br class="br-wide"> No account. No subscription. No tracking.
+          on your own computer and phone.<br class="br-wide"> No account. No subscription. No tracking.
         </p>
         <div class="hero-actions i-5">
           <a class="pill pill--primary pill--lg" data-download="hero" href="#releases">
@@ -506,7 +514,7 @@
             </div>
           </div>
           <ol class="story-list" data-story-list>
-            <li data-i="0"><button type="button"><span class="story-h">Ask anything</span><p>Answers are written by AI that lives on your computer. It can search the web or make a picture too.</p></button></li>
+            <li data-i="0"><button type="button"><span class="story-h">Ask anything</span><p>Answers are written by AI that lives on your device. Ask in plain words to search the web or make a picture locally.</p></button></li>
             <li data-i="1"><button type="button"><span class="story-h">Charts from your numbers</span><p>Paste numbers and get a chart, with a table view and SVG export.</p></button></li>
             <li data-i="2"><button type="button"><span class="story-h">Ask for an app. Use it right away.</span><p>It builds the page and runs it beside the chat. The page can't reach the internet, and errors show right under it.</p></button></li>
             <li data-i="3"><button type="button"><span class="story-h">Nothing changes until you say so</span><p>Give it a folder. It shows the exact lines before an edit and waits for your OK. One click undoes it, even after a restart.</p></button></li>
@@ -605,10 +613,10 @@
               <div class="dl-ring"><svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="18"/><circle class="dl-prog" cx="22" cy="22" r="18" pathLength="1"/></svg><svg class="ic"><use href="#i-download"/></svg></div>
               <div><b>Cloudless-2.7.9-mac-arm64.dmg</b><small data-dl-mb>0 of 135 MB</small></div>
             </div>
-            <div class="os-row"><span>Mac</span><span>Windows</span><span>Linux</span><span>Android</span></div>
+            <div class="os-row"><span>Mac</span><span>Windows</span><span>Linux</span><span>Android</span><span>iOS</span></div>
           </div>
           <h3><span class="n" aria-hidden="true">1</span>Download it</h3>
-          <p>Free for Mac, Windows, Linux, and Android. The Mac app is signed and checked by Apple.</p>
+          <p>Free for Mac, Windows, Linux, Android, and iPhone &amp; iPad. The Mac app is signed and checked by Apple.</p>
         </li>
         <li class="step" data-reveal style="--d:.15s">
           <div class="step-art step-art--noon" data-step-art="scan" aria-hidden="true">
@@ -632,7 +640,7 @@
             </div>
           </div>
           <h3><span class="n" aria-hidden="true">3</span>Start a chat</h3>
-          <p>On a computer, first launch downloads a few gigabytes, then the chat opens. The rest arrive in the background. On Android, tap Download on the model it suggests.</p>
+          <p>On a computer, first launch downloads a few gigabytes, then the chat opens. The rest arrive in the background. On phones, tap Download on the model it suggests.</p>
         </li>
       </ol>
 
@@ -671,7 +679,7 @@
           <li><b>Web search.</b> When a question needs current facts, it searches DuckDuckGo and opens the pages it reads. It is on to start, and you can turn it off.</li>
           <li><b>Checking for updates.</b> For the app and its list of models. It never installs one without your click.</li>
         </ul>
-        <p class="fine" data-reveal style="--d:.2s">Your chats, files, and pictures are handled on your computer. When web access is on, what goes out is the searches it runs and the pages it opens, including anything it types into a page. See <a href="#details">Under the hood</a> for every detail, or read the <a href="/privacy.html">Privacy Policy</a> and <a href="/terms.html">Terms of Use</a>.</p>
+        <p class="fine" data-reveal style="--d:.2s">Your chats, files, and pictures are handled on your device. When web access is on, what goes out is the searches it runs and the pages it opens, including anything it types into a page. See <a href="#details">Under the hood</a> for every detail, or read the <a href="/privacy.html">Privacy Policy</a> and <a href="/terms.html">Terms of Use</a>.</p>
       </div>
       <div class="dome-card" data-dome data-reveal style="--d:.1s">
         <div class="dome-net" aria-hidden="true">
@@ -694,7 +702,7 @@
       <div class="figure" data-reveal><strong><span data-count="0" data-prefix="$">$0</span></strong><p>Free and MIT-licensed. No paid plan, no trial.</p></div>
       <div class="figure" data-reveal style="--d:.08s"><strong><span data-count="0">0</span></strong><p>Accounts to make. No key, no sign-in.</p></div>
       <div class="figure" data-reveal style="--d:.16s"><strong><span data-count="38">38</span></strong><p>Open models in the catalog, from 0.5 to 67 GiB.</p></div>
-      <div class="figure" data-reveal style="--d:.24s"><strong><span data-count="4">4</span></strong><p>Platforms: Mac, Windows, Linux, and Android.</p></div>
+      <div class="figure" data-reveal style="--d:.24s"><strong><span data-count="5">5</span></strong><p>Platforms: Mac, Windows, Linux, Android, and iOS.</p></div>
     </section>
 
     <section class="band" aria-labelledby="releases-title">
@@ -767,13 +775,13 @@
               </tr>
               <tr>
                 <th scope="row">Android <span class="arch">ARM64</span></th>
-                <td class="req">Android 10 or later, 4 GB+ memory. You install the file yourself. It is not on <span class="nowrap">Google Play</span>.</td>
+                <td class="req">Android 10 or later, 4 GB+ memory (6 GB+ for Pocket Studio pictures). v2.7.8 is live on <span class="nowrap">Google Play</span> Production; v2.7.10 with Pocket Studio is in internal testing, or install the signed APK below.</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
                 <td class="file"><a class="dl platform-link" data-platform="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.9/Cloudless-2.7.9-android-arm64.apk"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="dl-label">Download .apk (79 MB)</span><span class="sr-only"> for Android</span></a></td>
               </tr>
               <tr>
                 <th scope="row">iPhone &amp; iPad</th>
-                <td class="req">iOS 17 or later. Free on the App Store. <a href="https://github.com/aryarashid/cloudless/tree/main/apps/ios">View the source<span class="sr-only"> for iPhone and iPad on GitHub</span></a>.</td>
+                <td class="req">iOS 17 or later. v1.0 is free on the App Store (v1.0.1 in review; v1.0.2 with Image Playground pictures in TestFlight internal testing). <a href="https://github.com/aryarashid/cloudless/tree/main/apps/ios">View the source<span class="sr-only"> for iPhone and iPad on GitHub</span></a>.</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
                 <td class="file"><a class="dl" href="https://apps.apple.com/app/id6840865350"><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Get it on the App Store</span><span class="sr-only"> for iPhone and iPad</span></a></td>
               </tr>
@@ -784,7 +792,29 @@
           <p class="aside">Use Homebrew on a Mac? This command installs the same signed .dmg:</p>
           <div class="cmd"><pre><code>brew install --cask <span class="nowrap">rubix-labs-hq/tap/cloudless</span></code></pre><button class="copy" type="button" hidden><svg class="ic icon-copy" aria-hidden="true"><use href="#i-copy"/></svg><svg class="ic icon-done" aria-hidden="true"><use href="#i-check"/></svg><span class="copy-label">Copy</span></button></div>
         </div>
-        <p class="aside phones">The phone apps are separate and smaller: chat and charts, with four models. No web search, pictures, folders, photo reading, or dictation.</p>
+        <div class="phones" aria-labelledby="phones-title">
+          <h3 id="phones-title" class="phones-title">On your phone: local chat, charts, and on-device pictures</h3>
+          <p class="aside">The phone apps are separate and smaller, built for private chat, charts, and optional web search with four open-weight models on device. On-device image generation is rolling out next, using the same plain-language requests as desktop.</p>
+          <div class="phone-cards">
+            <article class="phone-card">
+              <div class="phone-head">
+                <h4>iPhone &amp; iPad</h4>
+                <span class="phone-badge">v1.0 live · v1.0.2 in testing</span>
+              </div>
+              <p><strong>Apple Image Playground</strong> draws pictures directly on iPhones and iPads with Apple Intelligence (iOS 18.4+), with nothing extra to download and nothing leaving your device. Local chat and charts run on iOS 17 or later via Apple Metal.</p>
+              <p class="phone-status">v1.0 is live on the App Store (v1.0.1 in review). Image Playground is in v1.0.2 on TestFlight Internal.</p>
+            </article>
+            <article class="phone-card">
+              <div class="phone-head">
+                <h4>Android</h4>
+                <span class="phone-badge">v2.7.8 live · v2.7.10 in testing</span>
+              </div>
+              <p><strong>Pocket Studio</strong> ships a pinned <code>stable-diffusion.cpp</code> engine inside the app and downloads the one-step SDXS-512 model (~651 MB, SHA-256 verified) on your first picture request. Draws 512 × 512 pictures locally on phones with 6 GB+ memory and ARMv8.2 support.</p>
+              <p class="phone-status">v2.7.8 is live on Google Play Production (v2.7.9 APK on GitHub). Pocket Studio is in v2.7.10 on Google Play Internal.</p>
+            </article>
+          </div>
+          <p class="aside">Phone apps do not include local folder projects, photo reading, or voice dictation, and chats do not sync across devices.</p>
+        </div>
         </div>
       </div>
     </section>
@@ -799,7 +829,11 @@
         </details>
         <details class="more">
           <summary><span>What kind of computer do I need?</span></summary>
-          <p class="faq-answer">A Mac, Windows, or Linux computer with at least 4 GB of memory, or an Android phone with 4 GB. More memory gets you smarter AI. The AI takes from about 6 GB of disk space on a small computer to 35 GB or more on a large one, and setup wants some room to spare.</p>
+          <p class="faq-answer">A Mac, Windows, or Linux computer with at least 4 GB of memory, an Android phone with 4 GB (6 GB for Pocket Studio pictures), or an iPhone or iPad on iOS 17 or later (Apple Intelligence on iOS 18.4+ for Image Playground pictures). More memory gets you smarter AI. Desktop models take from about 6 GB of disk space on a small computer to 35 GB or more on a large one, and setup wants some room to spare.</p>
+        </details>
+        <details class="more">
+          <summary><span>Can Cloudless make pictures offline on my computer and phone?</span></summary>
+          <p class="faq-answer">Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with <code>stable-diffusion.cpp</code>. On phones, on-device picture generation is rolling out next: iPhone and iPad use Apple Image Playground on Apple Intelligence devices (in testing in v1.0.2 on TestFlight Internal; v1.0 is live on the App Store), and Android uses Pocket Studio with <code>stable-diffusion.cpp</code> and SDXS-512 on 6 GB+ ARMv8.2 phones (in testing in v2.7.10 on Google Play Internal; v2.7.8 is live on Google Play Production).</p>
         </details>
         <details class="more">
           <summary><span>Is it safe to install?</span></summary>
@@ -807,7 +841,7 @@
         </details>
         <details class="more">
           <summary><span>Where are my chats kept?</span></summary>
-          <p class="faq-answer">In a folder called <code>.cloudless</code> in your home folder. Nothing syncs to your other devices. To back up, quit the app and copy that folder. To remove everything, delete it after you uninstall. On Android, uninstalling removes everything.</p>
+          <p class="faq-answer">In a folder called <code>.cloudless</code> in your home folder. Nothing syncs to your other devices. To back up, quit the app and copy that folder. To remove everything, delete it after you uninstall. On Android and iOS, chats, models, and saved pictures stay on your device (excluded from cloud backup) and uninstalling removes them.</p>
         </details>
         <details class="more">
           <summary><span>How does it compare with cloud AI?</span></summary>
@@ -920,6 +954,16 @@
                   <td data-label="Engine">llama.cpp, downloaded on first run</td>
                   <td data-label="Acceleration">CUDA 12.8, ROCm, or Vulkan, else CPU</td>
                 </tr>
+                <tr>
+                  <th scope="row">Android ARM64</th>
+                  <td data-label="Engine">llama.cpp inside the app; stable-diffusion.cpp for Pocket Studio pictures (rolling out in v2.7.10)</td>
+                  <td data-label="Acceleration">ARM64 CPU (Pocket Studio needs 6 GB+ memory and ARMv8.2)</td>
+                </tr>
+                <tr>
+                  <th scope="row">iPhone &amp; iPad</th>
+                  <td data-label="Engine">llama.cpp inside the app; Apple Image Playground for pictures (rolling out in v1.0.2)</td>
+                  <td data-label="Acceleration">Apple Metal for chat; Apple Intelligence (iOS 18.4+) for Image Playground</td>
+                </tr>
               </tbody>
             </table>
           </details>
@@ -951,7 +995,7 @@
               </div>
               <div>
                 <dt>Pictures</dt>
-                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
+                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. On phones, on-device picture generation is rolling out next: Android (v2.7.10, in Google Play Internal testing) bundles <span class="nowrap">stable-diffusion.cpp</span> and downloads Pocket Studio (SDXS-512 DreamShaper, ~651 MB, <span class="nowrap">SHA-256</span> checked, CreativeML <span class="nowrap">OpenRAIL++-M</span> license) on the first picture request on 6 GB+ ARMv8.2 phones; iPhone and iPad (v1.0.2, in TestFlight Internal testing) use Apple Image Playground on Apple Intelligence devices (iOS 18.4+) with nothing extra to download. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
               </div>
             </dl>
           </details>
@@ -966,7 +1010,7 @@
           <details class="more">
             <summary><span>Network, storage, and privacy</span></summary>
             <ul class="facts">
-            <li>Models download from pinned public repositories, and new GGUF and image weights are checked against their <span class="nowrap">SHA-256</span> digest before loading. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind. Delete it too to remove everything. On Android, cloud backup is off and uninstalling the app removes its chats and models.</li>
+            <li>Models download from pinned public repositories, and new GGUF and image weights are checked against their <span class="nowrap">SHA-256</span> digest before loading. Chats, memory, models, and pictures live in one folder, <code>.cloudless</code> in your home folder, and do not sync across devices. Export any desktop chat as Markdown, or quit the app and copy <code>.cloudless</code> to back it up. Uninstalling the desktop app leaves that folder behind. Delete it too to remove everything. On Android and iOS, cloud backup is disabled and uninstalling the app removes its chats, models, and saved pictures.</li>
             <li>Web search starts on. When a question needs current facts, Cloudless sends the query to DuckDuckGo and loads the pages it reads from their own sites. The first search in a plain chat runs without asking. Once a chat has a linked folder, local files read on this computer, an attachment, past-chat results, or web results in it, Cloudless shows each query or address and asks first. Turn off Web search &amp; page reader in Settings &gt; This computer &gt; Advanced to stop web searches and page loads during chat.</li>
             <li><strong>Model and engine downloads.</strong> Downloads open-weight models, inference engines, and optional dictation or MLX runtimes from public repositories during setup or when you add a model.</li>
             <li><strong>Optional web search.</strong> When web search is on and a question needs current information, sends search queries to DuckDuckGo and loads pages directly from the sites it reads. Turn it off anytime in Settings &gt; This computer &gt; Advanced.</li>
@@ -1013,7 +1057,7 @@
           <span class="finale-kicker" aria-hidden="true">Download</span>
           <svg class="finale-wm" viewBox="0 0 4203 794" aria-hidden="true" focusable="false"><use href="#i-wordmark"/></svg>
         </h2>
-        <p class="finale-lead">Free, private AI on your own computer. Setup needs the internet once.</p>
+        <p class="finale-lead">Free, private AI on your computer and phone. Setup needs the internet once.</p>
         <div class="hero-actions">
           <a class="pill pill--light pill--lg" data-download="finale" href="#releases">
             <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>
@@ -1027,6 +1071,7 @@
           <li><a class="platform" data-asset="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.9/Cloudless-2.7.9-win-x64.exe">Windows<small>122 MB</small></a></li>
           <li><a class="platform" data-asset="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.9/Cloudless-2.7.9-linux-x86_64.AppImage">Linux<small>127 MB</small></a></li>
           <li><a class="platform" data-asset="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.9/Cloudless-2.7.9-android-arm64.apk">Android<small>79 MB</small></a></li>
+          <li><a class="platform" href="https://apps.apple.com/app/id6840865350">iPhone &amp; iPad<small>App Store</small></a></li>
         </ul>
       </div>
     </section>

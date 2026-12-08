@@ -136,6 +136,20 @@ describe("public site metadata", () => {
     expect(jsonLd.operatingSystem).not.toContain("iOS");
   });
 
+  it("documents on-device mobile image generation accurately across index.html, llms.txt, and README.md", () => {
+    const llms = readSite("llms.txt");
+    const readme = readFileSync(path.join(repoRoot, "README.md"), "utf8");
+    for (const [name, content] of [["index.html", html], ["llms.txt", llms], ["README.md", readme]] as const) {
+      expect(content, name).toContain("Image Playground");
+      expect(content, name).toContain("Pocket Studio");
+      expect(content, name).toContain("SDXS-512");
+      expect(content, name).toContain("TestFlight Internal");
+      expect(content, name).toContain("Google Play Internal");
+      expect(content, name).toContain("Google Play Production");
+      expect(content, name).not.toContain("—");
+    }
+  });
+
   it("describes the app in valid SoftwareApplication structured data", () => {
     expect(jsonLd["@context"]).toBe("https://schema.org");
     expect(jsonLd["@type"]).toBe("SoftwareApplication");

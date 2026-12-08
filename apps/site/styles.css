@@ -1167,7 +1167,15 @@ main :is(p, li, dd, td) code {
 .dl--match:hover { background: var(--btn-bg-hover); }
 .brew { margin-top: 28px; display: grid; gap: 10px; justify-items: start; }
 .aside { font-size: 14px; color: var(--ink-2); }
-.phones { margin-top: 16px; }
+.phones { margin-top: 28px; display: grid; gap: 14px; }
+.phones-title { font: 600 clamp(20px, 1.05rem + .8vw, 26px)/1.2 var(--brand); letter-spacing: -0.02em; }
+.phone-cards { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.phone-card { display: grid; gap: 10px; align-content: start; padding: 20px 22px; border-radius: 18px; background: var(--card); box-shadow: var(--card-shadow); font-size: 14.5px; color: var(--ink-2); }
+.phone-card strong { color: var(--ink); font-weight: 600; }
+.phone-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 12px; }
+.phone-head h4 { font-size: 16px; font-weight: 600; color: var(--ink); }
+.phone-badge { display: inline-block; padding: 3px 10px; border-radius: 999px; background: var(--wash); font-size: 12.5px; font-weight: 550; color: var(--ink-2); }
+.phone-status { font-size: 13.5px; color: var(--ink-2); padding-top: 8px; border-top: 1px solid var(--line); }
 /* Measured in the text's own size, so larger text turns the rows into cards sooner. */
 @container band (max-width: 46rem) {
   .table-scroll--downloads { overflow: visible; background: none; box-shadow: none; border-radius: 0; }
@@ -1181,6 +1189,7 @@ main :is(p, li, dd, td) code {
   .downloads .req { margin-top: 6px; }
   .downloads .sign { margin-top: 4px; }
   .downloads .file { margin-top: 12px; text-align: left; }
+  .phone-cards { grid-template-columns: 1fr; }
 }
 
 /* Wide enough for one line each, the download buttons keep to one. */
@@ -1443,7 +1452,7 @@ html:not(.js) .approve-done, .motion-off .approve-done { display: flex; }
   .sky-ground::before { top: 0; height: 0; background: none; border-top: 1px solid CanvasText; }
   .sky-hint { border: 1px solid CanvasText; background: Canvas; color: CanvasText; }
   .mark-o { color: CanvasText; }
-  .nav, .pill, .dl, .copy, .cmd, .mem, .wifi, .faq details, .step, .mac, .model, .rig-computer { border: 1px solid CanvasText; }
+  .nav, .pill, .dl, .copy, .cmd, .mem, .wifi, .faq details, .step, .mac, .model, .rig-computer, .phone-card, .phone-badge { border: 1px solid CanvasText; }
   .mem button.on, .tiers tbody tr.on, .dl--match { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   .bar i, .bar:nth-child(n) i { forced-color-adjust: none; background: Highlight; }
   .meter i, .tip-pcts button.on { forced-color-adjust: none; background: Highlight; color: HighlightText; }
