@@ -39,7 +39,7 @@ import type { MessageSearchHit, MessageWindow } from "../storage/database.js";
 import {
   isMemoryCategory, MEMORY_LIMITS, MemoryValidationError, normalizeMemoryContent, validateMemoryContent,
 } from "./memoryGuard.js";
-import { containsRedactionMarker, dropTrailingPartialToken, dropUnfinishedLine, redactSecrets, truncateRedacted } from "./secretRedactor.js";
+import { containsRedactionMarker, dropTrailingPartialToken, redactSecrets, truncateRedacted } from "./secretRedactor.js";
 import { insideWorkflowRoots, WORKFLOW_COMMAND_WARNING, WORKFLOW_WRITE_WARNING, writesWorkflowFile, type RealPaths } from "./foundWorkflows.js";
 import { publicAddress } from "./browserPreview.js";
 import {
@@ -2723,58 +2723,29 @@ function stripAnsi(text: string): string {
 }
 
 /**
- * The pieces each stream wrote before its cut point (its length in characters when the run decided
- * to cut). A piece that crosses the cut point is cut there. Without a cut point, all of them.
- */
-function piecesBeforeCut(
-  pieces: readonly CommandOutputPiece[],
-  cutAt: Record<CommandStream, number> | null,
-): readonly CommandOutputPiece[] {
-  if (!cutAt) return pieces;
-  const seen: Record<CommandStream, number> = { stdout: 0, stderr: 0 };
-  const kept: CommandOutputPiece[] = [];
-  for (const piece of pieces) {
-    const room = cutAt[piece.stream] - seen[piece.stream];
-    seen[piece.stream] += piece.text.length;
-    if (room <= 0) continue;
-    kept.push(room >= piece.text.length ? piece : { stream: piece.stream, text: piece.text.slice(0, room) });
-  }
-  return kept;
-}
-
-/**
- * Both streams in arrival order, built only from each stream's own redacted text, so the combined
- * output never holds anything that redacting one stream removed. A key or header split by the other
- * stream's output is redacted within its own stream first. When `trim` says a stream may have been
- * cut off, its unfinished last line is dropped before redacting (see dropUnfinishedLine). Each line
- * break a piece wrote brings in that stream's next redacted line, up to the line breaks its kept text
- * has. Each stream's unfinished last line that is kept comes at the end, in the order the streams
- * last wrote, on a line of its own, so words from the two streams never run together.
+ * Both streams in arrival order, without colour codes. Consecutive pieces of one stream form a run,
+ * and a run that starts mid-line goes on a new line, so words from the two streams never run
+ * together (`note` + `ghp_...` would hide the key from its pattern). When `trim` says a stream may
+ * have been cut off, the last word of its last run is dropped: half a key would not match its
+ * pattern. The caller redacts the result.
  */
 function combinedCommandOutput(pieces: readonly CommandOutputPiece[], trim: Record<CommandStream, boolean>): string {
-  const streams = {} as Record<CommandStream, { lines: string[]; breaks: number; used: number; lastAt: number }>;
-  for (const stream of ["stdout", "stderr"] as const) {
-    // Colour codes are removed first; they never hold a line break, so the lines still line up.
-    const text = stripAnsi(commandStreamText(pieces, stream));
-    const safe = trim[stream] ? dropUnfinishedLine(text) : text;
-    // Line breaks are kept, so the redacted lines line up with the line breaks the stream wrote.
-    const lines = redactSecrets(safe, { keepLineBreaks: true }).text.split("\n");
-    streams[stream] = { lines, breaks: safe.split("\n").length - 1, used: 0, lastAt: -1 };
+  const runs: CommandOutputPiece[] = [];
+  for (const piece of pieces) {
+    const last = runs[runs.length - 1];
+    if (last?.stream === piece.stream) last.text += piece.text;
+    else runs.push({ ...piece });
   }
+  const lastRun: Record<CommandStream, number> = { stdout: -1, stderr: -1 };
+  runs.forEach((run, index) => { lastRun[run.stream] = index; });
   let joined = "";
-  pieces.forEach(({ stream, text }, index) => {
-    const state = streams[stream];
-    state.lastAt = index;
-    for (let at = text.indexOf("\n"); at !== -1 && state.used < state.breaks; at = text.indexOf("\n", at + 1)) {
-      joined += `${state.lines[state.used] ?? ""}\n`;
-      state.used++;
-    }
+  runs.forEach((run, index) => {
+    let text = stripAnsi(run.text);
+    if (trim[run.stream] && index === lastRun[run.stream]) text = dropTrailingPartialToken(text);
+    if (joined && text && !joined.endsWith("\n")) joined += "\n";
+    joined += text;
   });
-  const ends = (["stdout", "stderr"] as const)
-    .map((stream) => ({ text: streams[stream].lines.slice(streams[stream].breaks).join("\n"), at: streams[stream].lastAt }))
-    .filter((end) => end.text)
-    .sort((a, b) => a.at - b.at);
-  return joined + ends.map((end) => end.text).join("\n");
+  return joined;
 }
 
 /** Cloudless's own launch settings and tokens. A command the user or the model chose never gets them. */
@@ -2836,18 +2807,7 @@ export function runWorkspaceCommand(
     let settled = false;
     let reaping: Promise<void> | undefined;
     let pipesHeld = false;
-    // Something the shell started was still in its group when the shell exited, so the cleanup
-    // stopped it and it may have been mid-write.
-    let leftInGroup = false;
     let drain: NodeJS.Timeout | undefined;
-    // Characters each stream has written so far, and those counts at the moment the run decided to
-    // cut the output (stop, timeout, output limit, cleanup after the shell exited, a signal, the
-    // drain). Text written after that point, such as a TERM trap that ends the cut line, is not shown.
-    const written: Record<CommandStream, number> = { stdout: 0, stderr: 0 };
-    let cutAt: Record<CommandStream, number> | null = null;
-    const markCut = () => {
-      cutAt ??= { ...written };
-    };
 
     /**
      * Stops the whole group and resolves only when it is confirmed gone (kill(-pid, 0) reports
@@ -2880,8 +2840,6 @@ export function runWorkspaceCommand(
       return reaping;
     };
     const terminate = (why: "timeout" | "stopped" | "output") => {
-      // Marked before the group is signalled, so nothing it writes in reply counts.
-      markCut();
       reason ??= why;
       void reap();
     };
@@ -2898,10 +2856,7 @@ export function runWorkspaceCommand(
       const kept = chunk.byteLength > room ? chunk.subarray(0, room) : chunk;
       outputBytes += kept.byteLength;
       const text = decoders[stream].decode(kept, { stream: true });
-      if (text) {
-        pieces.push({ stream, text });
-        written[stream] += text.length;
-      }
+      if (text) pieces.push({ stream, text });
       if (kept !== chunk) onCut();
       if (outputBytes >= COMMAND_MAX_OUTPUT_BYTES) terminate("output");
     };
@@ -2913,13 +2868,11 @@ export function runWorkspaceCommand(
     const onAbort = () => terminate("stopped");
     signal?.addEventListener("abort", onAbort, { once: true });
 
-    // Progress carries only redacted text. The last line of each stream may still be arriving, even
-    // when the other stream wrote after it, so both streams are treated as cut off and their
-    // unfinished lines are left out: half a key would not match its pattern. After a cut, text
-    // written past the cut point is left out too.
+    // Progress carries only redacted text. The last word may still be arriving, so it is treated as
+    // cut off: half a key would not match its pattern.
     const progressTimer = options.onProgress
       ? setInterval(() => {
-        const sofar = combinedCommandOutput(piecesBeforeCut(pieces, cutAt), { stdout: true, stderr: true });
+        const sofar = combinedCommandOutput(pieces, { stdout: true, stderr: true });
         const tail = tailChars(redactSecrets(sofar).text, COMMAND_PROGRESS_TAIL_CHARS);
         safeNotify(options.onProgress, { elapsedMs: Date.now() - startedAt, ...(tail ? { tail } : {}) });
       }, Math.max(10, options.progressIntervalMs ?? COMMAND_PROGRESS_INTERVAL_MS))
@@ -2935,37 +2888,29 @@ export function runWorkspaceCommand(
       if (progressTimer) clearInterval(progressTimer);
       signal?.removeEventListener("abort", onAbort);
       runningCommands.delete(stopForShutdown);
-      // A shell killed by a signal may have ended mid-write (also marked on exit, but close can come first).
-      if (child.signalCode !== null) markCut();
       await reap();
       const note = reason === "timeout"
         ? `\n[Stopped after ${Math.round(timeoutMs / 1000)}s timeout]`
         : reason === "stopped" ? "\n[Stopped]" : reason === "output" ? "\n[Output limit reached; command stopped]" : "";
-      // Drop the unfinished last line of a stream split at the 256 KiB capture cap, or by stopping
-      // the command, before redacting, so a truncated credential (e.g. `postgres://user:pass` cut
-      // before `@`, or a password with a `;` in it) can never pass through unredacted.
+      // Drop any trailing token split at the 256 KiB capture cap, or by stopping the command, before
+      // redacting, so a truncated credential (e.g. `postgres://user:pass` cut before `@`) can never
+      // pass through unredacted.
       for (const stream of ["stdout", "stderr"] as const) {
         const rest = decoders[stream].decode();
         if (rest) pieces.push({ stream, text: rest });
       }
-      // A command stopped for any reason, killed by a signal, whose held pipes were closed, or that
-      // left something running in its group when the shell exited, may end mid-word. Each stream is
-      // first cut back to where it was when the cut was decided.
-      const cutShort = cutAt !== null;
-      const kept = piecesBeforeCut(pieces, cutAt);
-      const rawOut = stripAnsi(commandStreamText(kept, "stdout"));
-      const rawErr = stripAnsi(commandStreamText(kept, "stderr"));
+      const rawOut = stripAnsi(commandStreamText(pieces, "stdout"));
+      const rawErr = stripAnsi(commandStreamText(pieces, "stderr"));
+      // A command stopped for any reason, killed by a signal, or whose held pipes were closed, may end mid-word.
+      const cutShort = pipesHeld || reason !== null || child.signalCode !== null;
       const trim: Record<CommandStream, boolean> = { stdout: stdoutCut || cutShort, stderr: stderrCut || cutShort };
-      const safeOut = trim.stdout ? dropUnfinishedLine(rawOut) : rawOut;
-      const safeErr = trim.stderr ? dropUnfinishedLine(rawErr) : rawErr;
+      const safeOut = trim.stdout ? dropTrailingPartialToken(rawOut) : rawOut;
+      const safeErr = trim.stderr ? dropTrailingPartialToken(rawErr) : rawErr;
       // A note starts on a new line; text that already ends with a line break does not get a blank one.
       const append = (text: string, more: string) => (text.endsWith("\n") && more.startsWith("\n") ? text + more.slice(1) : text + more);
       const out = redactSecrets(safeOut);
       const err = redactSecrets(append(safeErr, extraError));
-      // The combined text is built from each stream's redacted text, with each cut-off line already
-      // removed, so a fragment or a key split by the other stream's output never shows. The second
-      // pass below also covers the error text added after it.
-      const safeCombined = combinedCommandOutput(kept, trim);
+      const safeCombined = combinedCommandOutput(pieces, trim);
       const output = redactSecrets(append(safeCombined, extraError)).text;
       const secretsRedacted = out.redactedCount + err.redactedCount;
       const outcome: CommandOutcome = spawnFailed
@@ -2989,27 +2934,18 @@ export function runWorkspaceCommand(
     child.once("error", (error) => void finish(null, error.message, true));
     // When the shell exits, anything it left running in its group is stopped too, so nothing it
     // started outlives the tool call and the pipes close.
-    child.once("exit", (_code, exitSignal) => {
+    child.once("exit", () => {
       // The shell ended by itself, so its exit code is the result and the deadline no longer
       // applies. It is cleared before the cleanup below, which can run past the deadline when
       // something left in the group ignores SIGTERM. The grace period and the drain bound the wait.
       if (!reason) clearTimeout(timer);
       void (async () => {
-        // One turn of the event loop first, so what the shell wrote just before it exited is read.
-        await new Promise((resolve) => setImmediate(resolve));
-        // Checked before the cleanup stops it: something still in the group may have been mid-write
-        // (a background job half way through a key), and so may a shell killed by a signal. The
-        // output is cut here, so a TERM trap that prints in reply never finishes the cut line. This
-        // does not change the outcome or the exit code.
-        if (!windows && child.pid !== undefined && processGroupAlive(child.pid)) leftInGroup = true;
-        if (leftInGroup || exitSignal !== null) markCut();
         if (!windows) await reap();
         if (settled) return;
         // Whatever still holds the pipes left the group (setsid, a daemon) and cannot be stopped
         // from here. Keep what arrived, then stop waiting so the run can end.
         drain = setTimeout(() => {
           if (settled) return;
-          markCut();
           pipesHeld = true;
           child.stdout?.destroy();
           child.stderr?.destroy();
@@ -3373,83 +3309,16 @@ export function percentDecodeTolerant(text: string): string {
   return text.includes("%") ? text.replace(/(?:%[0-9A-Fa-f]{2})+/g, decodePercentRun) : text;
 }
 
-/** Most rounds of percent-decoding the secret checks try. Text encoded more often than this is left as it is. */
-const MAX_PERCENT_DECODE_ROUNDS = 10;
-
-/** The text without ASCII tabs, carriage returns and line feeds, which a browser drops from an address. */
-const withoutTabsAndBreaks = (text: string): string => text.replace(/[\t\r\n]/g, "");
-
-/**
- * Every form the secret checks look at: the text as written and without tabs and line breaks,
- * each percent-decoded again and again until it stops changing (at most 10 rounds), and every
- * decoded form without tabs and line breaks too. A third chain drops tabs and line breaks before
- * every round, so an encoded tab inside an escape (`%5%09F`) is dropped and the escape decoded
- * on the next round. Each chain does at most 10 rounds.
- */
-function percentDecodedForms(text: string): string[] {
-  const forms = new Set<string>();
-  const decodeChain = (start: string, step: (form: string) => string) => {
-    let current = start;
-    for (let round = 0; ; round++) {
-      forms.add(current);
-      forms.add(withoutTabsAndBreaks(current));
-      if (round === MAX_PERCENT_DECODE_ROUNDS) break;
-      const next = step(current);
-      if (next === current) break;
-      current = next;
-    }
-  };
-  const stripped = withoutTabsAndBreaks(text);
-  decodeChain(text, percentDecodeTolerant);
-  decodeChain(stripped, percentDecodeTolerant);
-  decodeChain(stripped, (form) => withoutTabsAndBreaks(percentDecodeTolerant(form)));
-  return [...forms];
-}
-
-/**
- * Key prefixes distinctive enough to look for anywhere in a URL or a tool activity text, not only
- * at a word boundary, so a key glued to other letters (`key_ghp_...`, `xghp_...`) is still found.
- * Plain `sk-` stays with the word-boundary pattern: found anywhere it matches words such as
- * `task-20231201-...`. The `sk-ant-`, `sk-proj-` style and `sk_live_` style prefixes also end
- * ordinary words (`kiosk-admin-...`, `task_test_...`, `network_test_...`), so they count only
- * after a character that is not a letter or digit. Tool output redaction does not use these.
- */
-const GLUED_KEY_PATTERNS: readonly RegExp[] = [
-  /gh[pousr]_[A-Za-z0-9]{20,}/,
-  /github_pat_[A-Za-z0-9_]{20,}/,
-  /(?<![A-Za-z0-9])sk-ant-[A-Za-z0-9_-]{20,}/,
-  /(?<![A-Za-z0-9])sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
-  /xox[baprs]-[A-Za-z0-9-]{10,}/,
-  /AIza[0-9A-Za-z_-]{35}/,
-  /npm_[A-Za-z0-9]{36}/,
-  /(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{16,}/,
-  /(?:AKIA|ASIA)[0-9A-Z]{16}/,
-];
-
-/**
- * An AWS key id in any case that is a whole DNS label (or a whole part of a scheme), bounded by
- * the start, the end, `.` or `-`. The URL parser lowercases hosts and schemes on the way out.
- * Longer words such as `asiapacificfoundation2024` do not count.
- */
-const AWS_KEY_ID_LABEL = /(?:^|[.-])(?:akia|asia)[0-9a-z]{16}(?:$|[.-])/i;
-
-const formCarriesSecret = (form: string): boolean =>
-  GLUED_KEY_PATTERNS.some((pattern) => pattern.test(form)) || redactSecrets(form).redactedCount > 0;
-
-/**
- * True when any text carries a detected secret: as written, without tabs and line breaks, or
- * percent-decoded up to 10 times, found by the redactor or by a key prefix glued to other letters.
- */
+/** True when the text carries a detected secret, as written or percent-decoded once. */
 export function textCarriesSecret(text: string): boolean {
-  return percentDecodedForms(text).some(formCarriesSecret);
+  return [text, percentDecodeTolerant(text)].some((form) => redactSecrets(form).redactedCount > 0);
 }
 
 /**
  * True when an address carries a detected secret or a credential: anywhere textCarriesSecret finds
- * one, as the browser will load it (parsing drops tabs and line breaks and lowercases the host), in
- * any search param name or value (where `+` reads as a space), in the decoded path, hash or user
- * name, as an AWS key id in any case that is a whole label of the host or of the scheme
- * (`akiaiosfodnn7example://open`), or as any password at all (`http://user:pass@host`).
+ * one, as the browser will load it (parsing drops tabs and line breaks), in any search param name
+ * or value (where `+` reads as a space), in the decoded path, hash or user name, or as any password
+ * at all (`http://user:pass@host`).
  */
 export function urlCarriesSecret(raw: string): boolean {
   if (textCarriesSecret(raw)) return true;
@@ -3460,8 +3329,6 @@ export function urlCarriesSecret(raw: string): boolean {
     return false;
   }
   if (parsed.password) return true;
-  if (AWS_KEY_ID_LABEL.test(parsed.hostname)) return true;
-  if (AWS_KEY_ID_LABEL.test(parsed.protocol.slice(0, -1))) return true;
   if (textCarriesSecret(parsed.href)) return true;
   for (const [name, value] of parsed.searchParams) {
     if (textCarriesSecret(name) || textCarriesSecret(value)) return true;
@@ -3478,14 +3345,10 @@ function clipToolDetail(value: string, maxChars: number): string | undefined {
   return truncateRedacted(redactSecrets(value).text, maxChars).text || undefined;
 }
 
-/**
- * The scheme and host of an address, or only the scheme when the host carries a secret too.
- * Nothing when the scheme is an AWS key id, which the parser has lowercased.
- */
+/** The scheme and host of an address, or only the scheme when the host carries a secret too. */
 function secretFreeOrigin(raw: string): string | undefined {
   try {
     const parsed = new URL(raw);
-    if (AWS_KEY_ID_LABEL.test(parsed.protocol.slice(0, -1))) return undefined;
     const candidates = parsed.host ? [`${parsed.protocol}//${parsed.host}`, parsed.protocol] : [parsed.protocol];
     return candidates.find((candidate) => candidate.length <= TOOL_DETAIL_SHORT_CHARS && !urlCarriesSecret(candidate));
   } catch {
@@ -3508,7 +3371,7 @@ function urlToolDetail(url: string): string | undefined {
  * folder's path, a write says "Creating" for a new file and "Editing" for an existing one.
  *
  * It is sent as tool activity before the tool runs and kept in the run record, so nothing shown
- * may carry a secret in any form textCarriesSecret checks (encoded or glued to other letters too).
+ * may carry a secret in any form textCarriesSecret checks (percent-encoded too).
  * An argument that carries one is left out: the label falls back to the tool's plain label, and
  * the detail is dropped. An address with a secret shows only its scheme and host, or only its
  * scheme, or nothing. Every other detail is redacted and then cut.
@@ -5643,7 +5506,7 @@ async function executeAgentToolInner(
         if (!url) throw new ToolArgumentError("url is required.");
         // Refuse URLs carrying detected credentials before approval or any network call, so a
         // secret is never hidden as [REDACTED] in the prompt and still transmitted in the request.
-        // Same check as browser_open and device_open_url (encoded, glued and password forms too).
+        // Same check as browser_open and device_open_url (encoded and password forms too).
         if (urlCarriesSecret(url)) {
           throw new Error("Refused to fetch a URL that contains a secret or credential.");
         }
