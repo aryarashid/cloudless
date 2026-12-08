@@ -23,6 +23,7 @@ import {
   type ToolCallDeltaChunk,
 } from "./agentTools.js";
 import { describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
+import { ReplyFormatParser } from "./harmonyStream.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
 import { normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
 import {
@@ -796,6 +797,7 @@ export class MlxRuntime extends EventEmitter {
     );
     const toolFilter = filterInlineToolCalls ? new InlineToolCallStreamFilter() : null;
 
+    const parser = new ReplyFormatParser(new ThinkStreamParser());
     const finish = (): StreamCompletionResult => {
       const end = Date.now();
       if (reasoningStart !== null && reasoningEnd === null) reasoningEnd = end;
@@ -807,6 +809,8 @@ export class MlxRuntime extends EventEmitter {
       }
       let finalContent = content.trim();
       let toolCalls = toolAcc.finish();
+      // gpt-oss writes its calls in Harmony text when the engine does not parse them for it.
+      if (toolCalls.length === 0 && options.tools?.length && parser.toolCalls.length) toolCalls = [...parser.toolCalls];
       if (toolCalls.length === 0 && options.tools?.length && /<tool_call>/i.test(rawContent)) {
         const fallback = extractInlineToolCalls(rawContent.trim());
         if (fallback.toolCalls.length > 0) {
@@ -857,7 +861,6 @@ export class MlxRuntime extends EventEmitter {
     const server = this.server;
     if (!server) throw new Error("Apple MLX isn't running.");
 
-    const parser = new ThinkStreamParser();
     let contentStarted = false;
     const handle = (chunk: StreamChunk) => {
       if (options.signal?.aborted) return;
