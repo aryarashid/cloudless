@@ -50,7 +50,7 @@ import {
   updateDraftAttachments,
 } from "~/lib/draftStore";
 import { showToast } from "~/lib/toast";
-import { cn, isDesktop } from "~/lib/utils";
+import { cn, isDesktop, isMac } from "~/lib/utils";
 
 const MAX_HEIGHT = 224;
 
@@ -738,6 +738,22 @@ export function Composer({
     </button>
   );
 
+  const stopButton = (
+    <button
+      aria-label={stopping ? "Stopping" : "Stop"}
+      className="flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-transparent bg-foreground text-background outline-none transition-[scale,opacity] duration-150 hover:opacity-85 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-65"
+      disabled={stopping}
+      onClick={onStop}
+      type="button"
+    >
+      {stopping ? (
+        <Spinner aria-hidden="true" size="xs" />
+      ) : (
+        <SquareIcon aria-hidden="true" className="size-3 fill-current" strokeWidth={0} />
+      )}
+    </button>
+  );
+
   return (
     <div className="app-no-drag" ref={root}>
       {pendingSteers.map((steer, index) => (
@@ -991,52 +1007,52 @@ export function Composer({
               </TooltipPopup>
             </Tooltip>
           )}
-        {streaming && (
-          <Tooltip>
-            <TooltipTrigger
-              aria-label="Stop"
-              className="flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-transparent bg-foreground text-background outline-none transition-[scale,opacity] duration-150 hover:opacity-85 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:opacity-50"
-              disabled={stopping}
-              onClick={onStop}
-            >
-              <SquareIcon aria-hidden="true" className="size-3 fill-current" strokeWidth={0} />
-            </TooltipTrigger>
-            <TooltipPopup side="top">
-              <span className="flex items-center gap-2">
-                Stop
-                <kbd className="-me-1 font-medium font-sans text-[11px] text-muted-foreground">Esc</kbd>
-              </span>
-            </TooltipPopup>
-          </Tooltip>
-        )}
-        {/* During a reply, Send guides this reply by default, with a quiet option to queue for after. */}
+        {/* During a reply, Send guides this reply by default, with a quiet option to queue for after.
+            Draft actions appear to the left of Stop so Stop stays anchored at the right corner. */}
         {!streaming ? (
           sendButton
         ) : (
-          hasDraft && (
-            <>
-              {!imageMode && (
+          <>
+            {hasDraft && (
+              <>
+                {!imageMode && (
+                  <Tooltip>
+                    <TooltipTrigger render={queueAfterButton} />
+                    <TooltipPopup side="top">
+                      <span className="flex items-center gap-2">
+                        Send after this reply
+                        <kbd className="-me-1 font-medium font-sans text-[11px] text-muted-foreground">
+                          {isMac ? "⌥Enter" : "Alt+Enter"}
+                        </kbd>
+                      </span>
+                    </TooltipPopup>
+                  </Tooltip>
+                )}
                 <Tooltip>
-                  <TooltipTrigger render={queueAfterButton} />
+                  <TooltipTrigger render={sendButton} />
                   <TooltipPopup side="top">
                     <span className="flex items-center gap-2">
-                      Send after this reply
-                      <kbd className="-me-1 font-medium font-sans text-[11px] text-muted-foreground">⌥Enter</kbd>
+                      {primaryStreamingLabel}
+                      <kbd className="-me-1 font-medium font-sans text-[11px] text-muted-foreground">Enter</kbd>
                     </span>
                   </TooltipPopup>
                 </Tooltip>
-              )}
-              <Tooltip>
-                <TooltipTrigger render={sendButton} />
-                <TooltipPopup side="top">
+              </>
+            )}
+            <Tooltip>
+              <TooltipTrigger render={stopButton} />
+              <TooltipPopup side="top">
+                {stopping ? (
+                  "Stopping…"
+                ) : (
                   <span className="flex items-center gap-2">
-                    {primaryStreamingLabel}
-                    <kbd className="-me-1 font-medium font-sans text-[11px] text-muted-foreground">Enter</kbd>
+                    Stop
+                    <kbd className="-me-1 font-medium font-sans text-[11px] text-muted-foreground">Esc</kbd>
                   </span>
-                </TooltipPopup>
-              </Tooltip>
-            </>
-          )
+                )}
+              </TooltipPopup>
+            </Tooltip>
+          </>
         )}
         </div>
       </div>

@@ -110,7 +110,7 @@ function ModelRow({
             </span>
           )}
         </span>
-        <span className="block truncate text-muted-foreground text-xs leading-4.5">
+        <span className="block whitespace-normal text-pretty text-muted-foreground text-xs leading-4.5">
           {modelTagline(model)}
         </span>
       </span>
@@ -195,7 +195,7 @@ export function ModelSelector({
         />
       </MenuTrigger>
 
-      <MenuPopup align="start" className="w-[21rem] rounded-xl" side="top" sideOffset={8}>
+      <MenuPopup align="start" className="w-[22.5rem] rounded-xl" side="top" sideOffset={8}>
         <MenuItem
           className="h-auto min-h-0 gap-3 rounded-lg px-2 py-2 sm:min-h-0"
           onClick={onSelectAuto}
@@ -210,7 +210,7 @@ export function ModelSelector({
           </span>
           <span className="min-w-0 flex-1">
             <span className="block font-medium text-foreground text-sm leading-5">{AUTO_LABEL}</span>
-            <span className="block truncate text-muted-foreground text-xs leading-4.5">{AUTO_TAGLINE}</span>
+            <span className="block whitespace-normal text-pretty text-muted-foreground text-xs leading-4.5">{AUTO_TAGLINE}</span>
           </span>
           {effectiveAuto && (
             <span className="flex shrink-0 items-center">
