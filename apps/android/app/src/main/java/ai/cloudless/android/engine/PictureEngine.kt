@@ -38,10 +38,12 @@ class PictureEngine(private val nativeLibraryDir: String) {
                 .redirectErrorStream(true)
                 .start()
             val tail = StringBuilder()
+            // Lines that arrive after this call ends report nothing, so a late one can't revive the status.
+            val reporting = java.util.concurrent.atomic.AtomicBoolean(true)
             val reader = Thread({
                 runCatching {
                     process.inputStream.bufferedReader().forEachLine { line ->
-                        pictureEngineLinePhase(line)?.let(onPhase)
+                        pictureEngineLinePhase(line)?.let { if (reporting.get()) onPhase(it) }
                         synchronized(tail) {
                             tail.append(line).append('\n')
                             if (tail.length > 4096) tail.delete(0, tail.length - 4096)
@@ -72,6 +74,7 @@ class PictureEngine(private val nativeLibraryDir: String) {
                 }
                 output
             } finally {
+                reporting.set(false)
                 if (process.isAlive) {
                     process.destroy()
                     if (!process.waitFor(500, TimeUnit.MILLISECONDS)) process.destroyForcibly()

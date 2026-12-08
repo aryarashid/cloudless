@@ -134,6 +134,7 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
     private val downloadJobs = mutableMapOf<String, Pair<String, Job>>()
     private val drafts = DraftBucket()
     private var generationJob: Job? = null
+    @Volatile
     private var activeGenerationId: String? = null
 
     init {
@@ -576,13 +577,19 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
                 engine.stop()
                 val output = File(store.picturesDir, "$assistantId.png")
                 val cores = Runtime.getRuntime().availableProcessors()
-                pictureEngine.generate(store.modelFile(model), prompt, output, pictureThreads(cores)) { phase ->
-                    val status = when (phase) {
-                        PicturePhase.LOADING -> "Getting ready to draw…"
-                        PicturePhase.DRAWING -> "Drawing “$prompt”…"
-                        PicturePhase.FINISHING -> "Adding the last details…"
+                try {
+                    pictureEngine.generate(store.modelFile(model), prompt, output, pictureThreads(cores)) { phase ->
+                        val status = when (phase) {
+                            PicturePhase.LOADING -> "Getting ready to draw…"
+                            PicturePhase.DRAWING -> "Drawing “$prompt”…"
+                            PicturePhase.FINISHING -> "Adding the last details…"
+                        }
+                        setPictureWork(generationId, PictureWork(assistantId, status))
                     }
-                    setPictureWork(generationId, PictureWork(assistantId, status))
+                } catch (e: CancellationException) {
+                    // A stop just after the engine finished still leaves no picture behind.
+                    output.delete()
+                    throw e
                 }
                 if (activeGenerationId != generationId) {
                     output.delete()
@@ -679,8 +686,8 @@ class CloudlessViewModel(application: Application) : AndroidViewModel(applicatio
             put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Cloudless")
             put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
         }
-        val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: return@withContext false
+        val uri = runCatching { resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) }
+            .getOrNull() ?: return@withContext false
         try {
             resolver.openOutputStream(uri)?.use { out -> source.inputStream().use { it.copyTo(out) } }
                 ?: throw java.io.IOException("No output stream")

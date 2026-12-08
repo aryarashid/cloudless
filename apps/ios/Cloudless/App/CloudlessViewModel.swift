@@ -467,9 +467,9 @@ public final class CloudlessViewModel {
             case .available:
                 // The chat model makes room, so the two never compete for memory.
                 await llamaEngine.unload()
-                if activeGenerationID == generationID {
-                    pictureWork = PictureWork(messageID: assistantID, status: "Drawing \u{201C}\(prompt)\u{201D}…")
-                }
+                // Stopped while the chat model was unloading: draw nothing.
+                guard !Task.isCancelled, activeGenerationID == generationID else { break }
+                pictureWork = PictureWork(messageID: assistantID, status: "Drawing \u{201C}\(prompt)\u{201D}…")
                 do {
                     let data = try await PictureMaker.makePicture(prompt: prompt)
                     if activeGenerationID == generationID, !Task.isCancelled {
