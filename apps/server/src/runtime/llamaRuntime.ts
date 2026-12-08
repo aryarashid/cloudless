@@ -31,6 +31,7 @@ import type {
 import {
   extractInlineToolCalls,
   flattenImageParts,
+  hasInlineToolCallMarkup,
   InlineToolCallStreamFilter,
   messagesHaveImages,
   stripInlineToolCallBlocks,
@@ -1642,7 +1643,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           toolCalls = fallback.toolCalls;
         }
       }
-      if (filterInlineToolCalls && /<tool_call>/i.test(finalContent)) {
+      if (filterInlineToolCalls && hasInlineToolCallMarkup(finalContent)) {
         finalContent = stripInlineToolCallBlocks(finalContent);
       }
       return {
@@ -1747,7 +1748,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           // Reports prompt reading as it goes, so the stall watchdog can tell a long prompt from a hang.
           return_progress: true,
           ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
-          ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
+          ...(options.tools?.length ? { tools: options.tools, tool_choice: options.toolChoice ?? "auto" } : {}),
           // Qwen3 reads this to skip (or force) its thinking block; templates
           // without the variable ignore it (verified with Gemma 3 on b12847).
           ...(typeof options.enableThinking === "boolean"

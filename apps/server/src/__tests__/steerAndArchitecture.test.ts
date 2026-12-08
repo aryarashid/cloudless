@@ -365,7 +365,7 @@ describe("Steer, detached task runner, queue, loop guard, learning loop, and rel
     const done = events.find((e): e is Extract<ChatStreamEvent, { type: "done" }> => e.type === "done");
     expect(done?.message.content).toBe("Pivoted to new direction!");
     expect(deps.stream).toHaveBeenCalledTimes(2);
-    expect(deps.seen[1]?.messages.some((m) => m.role === "user" && m.content === "Actually make it about stars")).toBe(true);
+    expect(deps.seen[1]?.messages.some((m) => m.role === "user" && String(m.content).startsWith("Actually make it about stars"))).toBe(true);
   });
 
   it("replays the saved assistant reply when retrying a send that was steered", async () => {

@@ -184,19 +184,38 @@ export function extractInlineToolCalls(content: string): { cleanedContent: strin
   return { cleanedContent: cleaned.trim(), toolCalls };
 }
 
-/** Strips any `<tool_call>...</tool_call>` blocks and any trailing unclosed `<tool_call>...` markup. */
+/**
+ * Tool-call markup a model can write as plain text when the engine does not parse it: the
+ * `<tool_call>…</tool_call>` form, and Gemma 4's `<|tool_call>…<tool_call|>`, which it still
+ * writes on a final round that offers no tools.
+ */
+const TOOL_CALL_MARKERS = [
+  { open: "<tool_call>", close: "</tool_call>" },
+  { open: "<|tool_call>", close: "<tool_call|>" },
+] as const;
+
+/** True when text holds the start of an inline tool call in any form a model writes. */
+export function hasInlineToolCallMarkup(text: string): boolean {
+  return /<\|?tool_call>/i.test(text);
+}
+
+/** Strips inline tool-call blocks and any trailing unclosed one. */
 export function stripInlineToolCallBlocks(content: string): string {
-  if (!/<tool_call>/i.test(content)) return content;
+  if (!hasInlineToolCallMarkup(content)) return content;
   return content
     .replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, "")
-    .replace(/<tool_call>[\s\S]*$/i, "")
+    .replace(/<\|tool_call>[\s\S]*?<tool_call\|>/gi, "")
+    .replace(/<\|?tool_call>[\s\S]*$/i, "")
     .trim();
 }
 
-const TOOL_CALL_OPEN = "<tool_call>";
-const TOOL_CALL_CLOSE = "</tool_call>";
-const TOOL_CALL_OPEN_RE = /<tool_call>/i;
-const TOOL_CALL_CLOSE_RE = /<\/tool_call>/i;
+/** ASCII-only case folding, so offsets stay right when other characters change length in lower case. */
+function indexOfIgnoreCase(text: string, marker: string): number {
+  for (let i = 0; i + marker.length <= text.length; i++) {
+    if (asciiEqualsIgnoreCase(text, i, marker, marker.length)) return i;
+  }
+  return -1;
+}
 
 function asciiEqualsIgnoreCase(text: string, offset: number, marker: string, length: number): boolean {
   for (let i = 0; i < length; i++) {
@@ -215,37 +234,42 @@ function partialSuffixLength(text: string, marker: string): number {
 }
 
 /**
- * Streaming filter that hides `<tool_call>...</tool_call>` fallback blocks from visible output.
+ * Streaming filter that hides inline tool-call blocks (see TOOL_CALL_MARKERS) from visible output.
  * Text that might be the start of a block is held back until it is known to be plain text, so a
  * block split across any chunk boundary is never emitted. The runtime keeps the raw stream
  * separately and parses tool calls from it when the turn finishes.
  */
 export class InlineToolCallStreamFilter {
   private buffer = "";
-  private inside = false;
+  /** The closing marker of the block being hidden, or null outside one. */
+  private inside: string | null = null;
 
   push(delta: string): string {
     this.buffer += delta;
     let out = "";
     while (this.buffer) {
       if (this.inside) {
-        const closeMatch = TOOL_CALL_CLOSE_RE.exec(this.buffer);
-        if (!closeMatch) {
-          this.buffer = this.buffer.slice(Math.max(0, this.buffer.length - (TOOL_CALL_CLOSE.length - 1)));
+        const close = indexOfIgnoreCase(this.buffer, this.inside);
+        if (close === -1) {
+          this.buffer = this.buffer.slice(Math.max(0, this.buffer.length - (this.inside.length - 1)));
           return out;
         }
-        this.buffer = this.buffer.slice(closeMatch.index + TOOL_CALL_CLOSE.length);
-        this.inside = false;
+        this.buffer = this.buffer.slice(close + this.inside.length);
+        this.inside = null;
         continue;
       }
-      const openMatch = TOOL_CALL_OPEN_RE.exec(this.buffer);
-      if (openMatch) {
-        out += this.buffer.slice(0, openMatch.index);
-        this.buffer = this.buffer.slice(openMatch.index + TOOL_CALL_OPEN.length);
-        this.inside = true;
+      let first: { index: number; open: string; close: string } | null = null;
+      for (const marker of TOOL_CALL_MARKERS) {
+        const index = indexOfIgnoreCase(this.buffer, marker.open);
+        if (index !== -1 && (!first || index < first.index)) first = { index, ...marker };
+      }
+      if (first) {
+        out += this.buffer.slice(0, first.index);
+        this.buffer = this.buffer.slice(first.index + first.open.length);
+        this.inside = first.close;
         continue;
       }
-      const hold = partialSuffixLength(this.buffer, TOOL_CALL_OPEN);
+      const hold = Math.max(...TOOL_CALL_MARKERS.map((marker) => partialSuffixLength(this.buffer, marker.open)));
       out += this.buffer.slice(0, this.buffer.length - hold);
       this.buffer = this.buffer.slice(this.buffer.length - hold);
       return out;
@@ -257,7 +281,7 @@ export class InlineToolCallStreamFilter {
   flush(): string {
     const rest = this.inside ? "" : this.buffer;
     this.buffer = "";
-    this.inside = false;
+    this.inside = null;
     return rest;
   }
 }

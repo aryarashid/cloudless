@@ -2768,6 +2768,8 @@ export function createApiServer({
       let forceFinalRound = false;
       let usedToolRecovery = false;
       let usedHtmlSelfRepair = false;
+      /** A final round came back with no text (the model tried a call instead) and was asked once more. */
+      let retriedEmptyFinal = false;
       let isHtmlRepairNext = false;
       let continuationCount = 0;
       let seamlessContinuation = false;
@@ -2990,7 +2992,9 @@ export function createApiServer({
           const isFinalRound = budgetRound || forceFinalRound || isContinuationRound;
           if (budgetRound && round > 0) budgetReached = true;
           turnRecorder.countRound();
-          const roundTools = isFinalRound || tools.length === 0 ? undefined : tools;
+          // A final round keeps the tools in the prompt and only asks for no calls. Dropping them
+          // changes the start of the prompt, and the engine would read the whole turn again.
+          const roundTools = tools.length === 0 ? undefined : tools;
           const contentBeforeRound = partialContent;
           const resetRoundContent = () => {
             if (partialContent === contentBeforeRound) return;
@@ -3010,10 +3014,11 @@ export function createApiServer({
           // Attach the final-answer or one-shot recovery instruction to the system prompt (not as a
           // synthetic user turn) so trimming preserves the active request and strict
           // user/assistant alternation stays valid for every local chat template.
-          const finalNote = budgetReached
+          const finalNote = (retriedEmptyFinal ? "Your last reply was a tool call, and tool calls cannot run now. Answer in plain text. " : "") + (budgetReached
             ? "This turn has used its steps. Do not call any tools. In a few short lines, say what is done and what is left, so the user can say keep going."
-            : "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply. If live lookup failed or returned nothing relevant, say so clearly instead of presenting older knowledge as current.";
-          const roundNote = round > 0 && isFinalRound ? finalNote : recoveryNote;
+            : "Tool calls are finished for this turn. Do not call any tools or announce what you plan to do next. Write your complete final answer now, including any full code or HTML directly in your reply. If live lookup failed or returned nothing relevant, say so clearly instead of presenting older knowledge as current.");
+          // A continuation round already carries its own "continue from the last character" request.
+          const roundNote = round > 0 && isFinalRound && !isContinuationRound ? finalNote : recoveryNote;
           recoveryNote = null;
           // The plan stays out of the system prompt while the model can read it in its own call, so
           // ticking a step does not make the engine read the whole conversation again.
@@ -3048,7 +3053,7 @@ export function createApiServer({
             modelId, modelPath: model.localPath, contextLength,
             ...(mmprojPath ? { mmprojPath } : {}),
             messages: messages.map((message) => closePictureFence(message, fences)),
-            ...(roundTools ? { tools: roundTools } : {}),
+            ...(roundTools ? { tools: roundTools, ...(isFinalRound ? { toolChoice: "none" as const } : {}) } : {}),
             ...(round > 0 || tools.length > 0 ? { stripInlineToolCalls: true } : {}),
             temperature: settings.temperature, enableThinking: roundEnableThinking, signal: roundSignal,
             onModelLoading: () => send({ type: "model_loading", modelId, modelName: model.definition.displayName }),
@@ -3150,7 +3155,8 @@ export function createApiServer({
           }
           // A mangled name (`functions.x`, other case) is fixed before anything reads it, so the
           // history, the steps shown and the loop guard all see the tool that actually runs.
-          const toolCalls = (roundResult.toolCalls ?? []).map((call) => resolveToolCallName(call, allowedToolNames));
+          // A final round answers in text. A call the model makes anyway is dropped, not run.
+          const toolCalls = isFinalRound ? [] : (roundResult.toolCalls ?? []).map((call) => resolveToolCallName(call, allowedToolNames));
           if (toolCalls.length === 0) {
             // If guidance arrived right as the model finished writing, pivot cleanly before ending the turn.
             if (task.hasPendingSteer()) {
@@ -3167,6 +3173,26 @@ export function createApiServer({
               resetRoundContent();
               forceFinalRound = true;
               continue;
+            }
+            if (isFinalRound && !isContinuationRound && round > 0 && !trimmedContent && !partialContent.trim()) {
+              if (!retriedEmptyFinal) {
+                // A final round spent on a tool call (dropped, since it cannot run) gets one more try.
+                // The prompt before the note is unchanged, so the engine reuses its cache for it.
+                retriedEmptyFinal = true;
+                resetRoundContent();
+                forceFinalRound = true;
+                if (round >= roundBudget - 1) roundBudget = Math.min(roundBudget + 1, turnProgress.ceiling());
+                if (round < roundBudget - 1) continue;
+              }
+              // Still nothing to show: say why the turn ended rather than leave an empty reply.
+              partialContent = budgetReached
+                ? "I used all the steps for this turn before writing an answer. Say keep going and I'll continue from here."
+                : loopGuardStuck
+                  ? "I stopped because I kept repeating the same step without getting further. Tell me what to try next, or say keep going."
+                  : "I finished the steps for this turn but didn't write an answer. Ask again, or say keep going.";
+              send({ type: "content_delta", delta: partialContent });
+              artifactBaseContent = null;
+              break;
             }
             if (!isFinalRound && !usedToolRecovery && roundResult.finishReason === "tool_calls") {
               usedToolRecovery = true;
