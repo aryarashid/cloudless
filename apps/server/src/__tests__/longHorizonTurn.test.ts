@@ -257,13 +257,20 @@ describe("the plan does not rewrite the system prompt while the model can see it
     expect(moved.messages[0]).toEqual(raw[0]);
   });
 
-  it("puts a one-round note after the plan, and alone when the plan is in view", () => {
+  it("puts a one-round note at the end of the newest message, leaving the prompt before it as it was", () => {
     const plan = planOf(1);
     const raw = [...longTurn(0), ...planRound("plan_a", plan)];
     const inView = buildRoundMessages({ messages: raw, contextLength: 32768, plan, note: "Write the final answer now." });
-    expect(inView.messages[0]!.content).toBe("You are Cloudless.\n\nWrite the final answer now.");
+    expect(inView.messages.slice(0, -1)).toEqual(raw.slice(0, -1));
+    expect(inView.messages.at(-1)!.content).toBe(`${raw.at(-1)!.content}\n\n[Note from Cloudless, not part of the tool output] Write the final answer now.`);
     const gone = buildRoundMessages({ messages: longTurn(1), contextLength: 32768, plan, note: "Write the final answer now." });
-    expect(gone.messages[0]!.content).toBe(`You are Cloudless.\n\n${renderPlan(plan)}\n\nWrite the final answer now.`);
+    expect(gone.messages[0]!.content).toBe(`You are Cloudless.\n\n${renderPlan(plan)}`);
+    expect(String(gone.messages.at(-1)!.content).endsWith("Write the final answer now.")).toBe(true);
+    // A user request last takes the note plainly; a message with images sends it to the system prompt.
+    const asked = buildRoundMessages({ messages: [{ role: "system", content: "S" }, { role: "user", content: "Hi" }], contextLength: 32768, note: "N" });
+    expect(asked.messages).toEqual([{ role: "system", content: "S" }, { role: "user", content: "Hi\n\nN" }]);
+    const pictured = [{ role: "system" as const, content: "S" }, { role: "user" as const, content: [{ type: "text" as const, text: "Hi" }] }];
+    expect(buildRoundMessages({ messages: pictured, contextLength: 32768, note: "N" }).messages[0]).toEqual({ role: "system", content: "S\n\nN" });
     // No plan and no note leaves the turn exactly as it was.
     const untouched = longTurn(2);
     expect(buildRoundMessages({ messages: untouched, contextLength: 32768 })).toEqual({ messages: untouched, planInSystem: false });

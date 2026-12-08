@@ -71,6 +71,11 @@ export interface StreamCompletionOptions {
   contextLength: number;
   messages: ChatCompletionInputMessage[];
   tools?: ToolDefinition[];
+  /**
+   * "none" keeps the tools in the prompt, so it reads the same as the rounds before and the engine
+   * reuses its cache, but asks for no tool calls. The default is "auto".
+   */
+  toolChoice?: "auto" | "none";
   /** Strip inline `<tool_call>...</tool_call>` markup from visible output even when no tools are offered (for example on a final round after tool calls). */
   stripInlineToolCalls?: boolean;
   temperature?: number;

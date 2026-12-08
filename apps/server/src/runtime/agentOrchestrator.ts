@@ -782,6 +782,21 @@ function withSystemTail(messages: ChatCompletionInputMessage[], blocks: readonly
 }
 
 /**
+ * Puts a one-round instruction at the end of the last message when that is the newest user
+ * request or tool result, so the prompt before it stays word for word what the engine already
+ * read. Anywhere else (no such message, or one with images) it goes at the end of the system prompt.
+ */
+function withTrailingNote(messages: ChatCompletionInputMessage[], note: string): ChatCompletionInputMessage[] {
+  if (!note) return messages;
+  const last = messages.at(-1);
+  if (last && typeof last.content === "string" && (last.role === "user" || last.role === "tool")) {
+    const text = last.role === "tool" ? `[Note from Cloudless, not part of the tool output] ${note}` : note;
+    return [...messages.slice(0, -1), { ...last, content: `${last.content}\n\n${text}` }];
+  }
+  return withSystemTail(messages, [note]);
+}
+
+/**
  * The messages for one model round of a turn, trimmed to the window.
  *
  * The plan is not written into the system prompt while the model can read it in its own
@@ -790,7 +805,8 @@ function withSystemTail(messages: ChatCompletionInputMessage[], blocks: readonly
  * re-read each time a step was ticked. Only when the call is no longer in the request (dropped,
  * or its arguments compacted) does the plan go at the end of the system prompt. `planPinned` says
  * an earlier round already put this same plan there, and it then stays until the plan changes, so
- * the prompt does not flip back and forth. `note` is a one-round instruction, placed last.
+ * the prompt does not flip back and forth. `note` is a one-round instruction. It goes on the end
+ * of the newest message after trimming, so it is never cut and never moves the prompt before it.
  */
 export function buildRoundMessages(options: {
   /** The turn so far, system prompt first, with no plan in it. */
@@ -801,15 +817,18 @@ export function buildRoundMessages(options: {
   planPinned?: boolean;
   note?: string | null;
 }): { messages: ChatCompletionInputMessage[]; planInSystem: boolean } {
-  const { contextLength, reservedTokens = 0 } = options;
+  const { contextLength } = options;
   const note = options.note ?? "";
+  const reservedTokens = (options.reservedTokens ?? 0) + (note ? estimateTokens(note) + 16 : 0);
   const plan = renderPlan(options.plan ?? []);
   if (!plan || !options.planPinned) {
-    const trimmed = trimMessagesToContext(withSystemTail(options.messages, [note]), contextLength, reservedTokens);
-    if (!plan || planVisibleInMessages(trimmed, options.plan ?? [])) return { messages: trimmed, planInSystem: false };
+    const trimmed = trimMessagesToContext(options.messages, contextLength, reservedTokens);
+    if (!plan || planVisibleInMessages(trimmed, options.plan ?? [])) {
+      return { messages: withTrailingNote(trimmed, note), planInSystem: false };
+    }
   }
   return {
-    messages: trimMessagesToContext(withSystemTail(options.messages, [plan, note]), contextLength, reservedTokens),
+    messages: withTrailingNote(trimMessagesToContext(withSystemTail(options.messages, [plan]), contextLength, reservedTokens), note),
     planInSystem: true,
   };
 }

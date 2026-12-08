@@ -16,6 +16,7 @@ import type {
 import {
   extractInlineToolCalls,
   flattenImageParts,
+  hasInlineToolCallMarkup,
   InlineToolCallStreamFilter,
   stripInlineToolCallBlocks,
   ToolCallAccumulator,
@@ -813,7 +814,7 @@ export class MlxRuntime extends EventEmitter {
           toolCalls = fallback.toolCalls;
         }
       }
-      if (filterInlineToolCalls && /<tool_call>/i.test(finalContent)) {
+      if (filterInlineToolCalls && hasInlineToolCallMarkup(finalContent)) {
         finalContent = stripInlineToolCallBlocks(finalContent);
       }
       return {
@@ -905,7 +906,7 @@ export class MlxRuntime extends EventEmitter {
           top_p: 0.95,
           top_k: 64,
           max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB),
-          ...(options.tools?.length ? { tools: options.tools, tool_choice: "auto" } : {}),
+          ...(options.tools?.length ? { tools: options.tools, tool_choice: options.toolChoice ?? "auto" } : {}),
           ...(typeof options.enableThinking === "boolean"
             ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
             : {}),

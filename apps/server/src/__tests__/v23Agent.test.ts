@@ -294,18 +294,19 @@ describe("v2.3 surfaces", () => {
 
 describe("v2.3 run budget and endings", () => {
   it("pauses with Keep going when a turn uses all its steps", async () => {
-    const engine = await startApi((options, _emit, index) => options.tools
+    const engine = await startApi((options, _emit, index) => options.tools && options.toolChoice !== "none"
       ? callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`)
       : answer("Searched nine topics. Next: the last one."));
     const chat = db.createConversation(modelId);
     const events = await streamChat(await send(chat.id, "Look through my old chats for anything about gardening"));
 
-    // chat surface: 10 steps, the last one without tools.
+    // chat surface: 10 steps; the last keeps the tools in the prompt but asks for no calls.
     expect(engine.stream).toHaveBeenCalledTimes(10);
     const last = engine.stream.mock.calls[9]![0];
-    expect(last.tools).toBeUndefined();
-    const lastSystem = last.messages[0];
-    expect(typeof lastSystem?.content === "string" ? lastSystem.content : "").toMatch(/used its steps/);
+    expect(last.toolChoice).toBe("none");
+    expect(last.messages[0]).toEqual(engine.stream.mock.calls[8]![0].messages[0]);
+    const lastMessage = last.messages.at(-1);
+    expect(typeof lastMessage?.content === "string" ? lastMessage.content : "").toMatch(/used its steps/);
 
     const finished = events.find((event) => event.type === "run_finished");
     expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "paused", budgetReached: true, rounds: 10 });
@@ -347,7 +348,7 @@ describe("v2.3 run budget and endings", () => {
   });
 
   it("still pauses a project turn that only reads", async () => {
-    const engine = await startApi((options, _emit, index) => options.tools
+    const engine = await startApi((options, _emit, index) => options.tools && options.toolChoice !== "none"
       ? callTool("workspace_search", { query: `term ${index}` }, `call_${index}`)
       : answer("Searched a lot. Next: the rest."), "v23-long-horizon-reads");
     const chat = db.createConversation(modelId);
@@ -359,7 +360,7 @@ describe("v2.3 run budget and endings", () => {
   });
 
   it("does not count shell reads as progress", async () => {
-    const engine = await startApi((options, _emit, index) => options.tools
+    const engine = await startApi((options, _emit, index) => options.tools && options.toolChoice !== "none"
       ? callTool("workspace_run_command", { command: `echo step${index}` }, `call_${index}`)
       : answer("Listed a lot. Next: the rest."), "v23-long-horizon-shell-reads");
     const chat = db.createConversation(modelId);
@@ -369,6 +370,40 @@ describe("v2.3 run budget and endings", () => {
       await json(`/api/conversations/${chat.id}/approvals/${event.approval.id}`, "POST", { decision: "allow" });
     });
     expect(engine.stream).toHaveBeenCalledTimes(30);
+    const finished = events.find((event) => event.type === "run_finished");
+    expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "paused", budgetReached: true });
+  });
+
+  it("asks once more when the last step is spent on a tool call, then answers", async () => {
+    let finals = 0;
+    const engine = await startApi((options, emit, index) => {
+      if (options.toolChoice !== "none") return callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`);
+      finals += 1;
+      // The first final round is a call the engine cannot run; the second is the answer.
+      if (finals === 1) return callTool("search_past_chats", { query: "again" }, "call_again");
+      emit({ type: "content", delta: "Found three gardening chats." });
+      return answer("Found three gardening chats.");
+    });
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Look through my old chats for anything about gardening"));
+    expect(engine.stream).toHaveBeenCalledTimes(11);
+    const [firstFinal, retry] = [engine.stream.mock.calls[9]![0], engine.stream.mock.calls[10]![0]];
+    expect(retry.toolChoice).toBe("none");
+    // The retry reads the same prompt up to the note, so the engine reuses its cache.
+    expect(retry.messages.slice(0, -1)).toEqual(firstFinal.messages.slice(0, -1));
+    expect(String(retry.messages.at(-1)?.content)).toMatch(/tool calls cannot run now/);
+    const done = events.find((event) => event.type === "done");
+    expect(done && "message" in done ? done.message.content : "").toBe("Found three gardening chats.");
+    const [run] = await activity(chat.id);
+    expect(run!.toolCount).toBe(9);
+  });
+
+  it("says why the turn ended when the last step never writes an answer", async () => {
+    await startApi((_options, _emit, index) => callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`));
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Look through my old chats for anything about gardening"));
+    const done = events.find((event) => event.type === "done");
+    expect(done && "message" in done ? done.message.content : "").toMatch(/^I used all the steps for this turn/);
     const finished = events.find((event) => event.type === "run_finished");
     expect(finished && "run" in finished ? finished.run : null).toMatchObject({ status: "paused", budgetReached: true });
   });
@@ -720,7 +755,7 @@ describe("v2.3 run budget and endings", () => {
   });
 
   it("keeps the work so far when an image turn comes between a paused turn and Keep going", async () => {
-    const engine = await startApi((options, _emit, index) => options.tools
+    const engine = await startApi((options, _emit, index) => options.tools && options.toolChoice !== "none"
       ? callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`)
       : answer("Searched nine topics. Next: the last one."), undefined, fakeImageRuntime(() => false));
     const chat = db.createConversation(modelId);
@@ -984,7 +1019,7 @@ describe("v2.3 run budget and endings", () => {
   });
 
   it("R4-S9: keeps the work so far after more picture turns than the activity list holds", async () => {
-    const engine = await startApi((options, _emit, index) => options.tools
+    const engine = await startApi((options, _emit, index) => options.tools && options.toolChoice !== "none"
       ? callTool("search_past_chats", { query: `topic ${index}` }, `call_${index}`)
       : answer("Searched nine topics. Next: the last one."));
     const chat = db.createConversation(modelId);

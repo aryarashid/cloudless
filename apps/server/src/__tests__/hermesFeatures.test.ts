@@ -2741,13 +2741,15 @@ describe("untrusted-input gates", () => {
       expect(turn2Prompt).toContain("Output format?");
       expect(turn2Prompt).toContain("JSON");
 
-      // Turn 3: 2 consecutive failing placeholder rounds break immediately into a tools-disabled final round.
+      // Turn 3: 2 consecutive failing placeholder rounds break immediately into a final round that
+      // keeps the tools in the prompt (so the engine reuses its cache) but asks for no calls.
       turn = 3;
       const beforeTurn3 = h.calls.length;
       await readEvents(await h.post(`/api/conversations/${id}/messages`, { content: "build a website" }));
       const turn3Calls = h.calls.slice(beforeTurn3);
       expect(turn3Calls).toHaveLength(3);
-      expect(turn3Calls[2]?.tools).toBeUndefined();
+      expect(turn3Calls[2]?.tools).toEqual(turn3Calls[1]?.tools);
+      expect(turn3Calls[2]?.toolChoice).toBe("none");
       const finalRoundText = JSON.stringify(turn3Calls[2]?.messages ?? []);
       expect(finalRoundText).toContain("Tool calls are finished for this turn");
     } finally {
@@ -2900,7 +2902,9 @@ describe("untrusted-input gates", () => {
       expect(h2.calls).toHaveLength(3);
       const finalMsgs = h2.calls[2]!.messages;
       expect(finalMsgs[0]?.role).toBe("system");
-      expect(String(finalMsgs[0]?.content)).toContain("Tool calls are finished for this turn");
+      // The note goes last, so the system prompt and everything after it read as in the round before.
+      expect(finalMsgs[0]).toEqual(h2.calls[1]!.messages[0]);
+      expect(String(finalMsgs.at(-1)?.content)).toContain("Tool calls are finished for this turn");
       const userMsgs = finalMsgs.filter((m) => m.role === "user");
       expect(userMsgs.at(-1)?.content).toBe("ORIGINAL_USER_REQUEST_SENTINEL");
     } finally {
