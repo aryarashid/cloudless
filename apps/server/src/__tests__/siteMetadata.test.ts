@@ -1018,6 +1018,36 @@ describe("public site metadata", () => {
     expect(iPad.alt.hidden).toBe(true);
   });
 
+  it("tells Windows and Linux visitors the step that finishes the install, right under the hero button", () => {
+    const html = readSite("index.html");
+    const head = html.match(/<script>\s*\/\/ Runs before first paint\.[\s\S]*?<\/script>/)?.[0].replace(/^<script>|<\/script>$/g, "");
+    expect(head).toBeTruthy();
+    const note = { textContent: "" };
+    const window: Record<string, unknown> = { matchMedia: () => ({ matches: false }) };
+    const noteFor = (userAgent: string, platform: string) => {
+      const root = { dataset: {} as Record<string, string>, classList: { add: () => {} } };
+      new Script(head!, { filename: "index.html head" }).runInNewContext({
+        window,
+        navigator: { userAgent, platform, maxTouchPoints: 0 },
+        localStorage: { removeItem: () => {} },
+        sessionStorage: { getItem: () => null },
+        document: { documentElement: root, querySelectorAll: () => [], querySelector: () => null, getElementById: (id: string) => (id === "download-note" ? note : null) },
+      });
+      (window.cloudlessDownload as { decorate: () => void }).decorate();
+      return { target: root.dataset.target, note: note.textContent };
+    };
+
+    const windows = noteFor("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Win32");
+    expect(windows.target).toBe("win");
+    expect(windows.note).toMatch(/^v[\d.]+ for Windows 10 or 11 \(64-bit\), \d+ MB\. Not signed yet: if Windows says it protected your PC, choose More info, then Run anyway\.$/);
+    const linux = noteFor("Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0", "Linux x86_64");
+    expect(linux.target).toBe("linux");
+    expect(linux.note).toMatch(/^v[\d.]+ for Linux \(x86_64 AppImage\), \d+ MB\. Make the AppImage executable, then open it\.$/);
+    // The hero repeats the steps the FAQ and Under the hood give, so the two must not drift apart.
+    expect(html).toContain("choose More info, then Run anyway.");
+    expect(html).toContain("make the AppImage executable, then open it.");
+  });
+
   it("moves the hero's Intel Mac link to a newer release, like the other download links", async () => {
     const appJs = readSite("app.js");
     const sizeEl = { textContent: "129 MB" };
