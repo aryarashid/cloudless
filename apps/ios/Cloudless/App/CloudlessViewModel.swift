@@ -455,8 +455,10 @@ public final class CloudlessViewModel {
         generationTask = Task { [weak self] in
             guard let self else { return }
             let support: PhonePictureSupport
-            if let known = pictureSupport {
-                support = known
+            // Only a yes is kept. A no is checked again, since Apple Intelligence may have
+            // finished downloading or been turned on since the last check.
+            if pictureSupport == .available {
+                support = .available
             } else {
                 support = await PictureMaker.support()
                 pictureSupport = support
