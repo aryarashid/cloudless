@@ -974,13 +974,16 @@ export function Composer({
                 }
                 aria-pressed={dictation.listening || dictation.starting}
                 className={cn(
-                  "relative flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60",
+                  "relative flex size-7 shrink-0 items-center justify-center rounded-[6px] outline-none transition-[background-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-default aria-disabled:opacity-60",
                   dictation.listening || dictation.starting
                     ? "bg-highlight-soft text-highlight-foreground"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
-                disabled={dictation.transcribing}
-                onClick={toggleDictation}
+                // On a Base UI trigger, `disabled` hides the tooltip and leaves the button live, so mark it busy instead.
+                aria-disabled={dictation.transcribing || undefined}
+                onClick={() => {
+                  if (!dictation.transcribing) toggleDictation();
+                }}
               >
                 {dictation.listening && (
                   <span
