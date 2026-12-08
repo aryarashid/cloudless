@@ -233,7 +233,7 @@ export const SAVED_STEPS_TAG = "saved_steps";
  */
 export const HARNESS_TAGS: readonly string[] = Object.freeze([
   FOUND_WORKFLOW_TAG, SAVED_STEPS_TAG, "project_instructions", "project_brief", "user_memory_data", "command_output", "user_messages",
-  "attached_file", "picture_text", "pinned_facts",
+  "attached_file", "picture_text", "pinned_facts", "earlier_steps",
 ]);
 
 /** How the header line of a found workflow's card starts. The checked name and "]" follow. */
@@ -244,7 +244,7 @@ export const SAVED_STEPS_HEADER = "[Your saved steps:";
 export const HARNESS_HEADERS: readonly string[] = Object.freeze([
   FOUND_WORKFLOW_HEADER, SAVED_STEPS_HEADER, "[What you remember about the user]", "[Project instructions from", "[Saved workflows]",
   "[Project brief]", "[Linked workspace]", "[Work so far]", "[Current plan]", "[Earlier conversation summary]",
-  "[What the user said earlier, word for word]", "[Pinned facts from earlier turns]",
+  "[What the user said earlier, word for word]", "[Pinned facts from earlier turns]", "[Earlier steps this turn]",
 ]);
 
 /** "<" and the other ways to write it that a model may read as one: look-alike brackets and character codes. */
