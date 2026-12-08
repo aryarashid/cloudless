@@ -76,10 +76,8 @@ const BASE64_PEM_HEAD_CHARS = 120;
 /** True when the first line of a base64 run, decoded, is a private key header. */
 function decodedStartNamesPrivateKey(base64: string): boolean {
   try {
-    // A wrapped run: its first lines joined without their line breaks.
-    const joined = base64.slice(0, 2 * BASE64_PEM_HEAD_CHARS).replace(/[\r\n]/g, "");
-    const size = Math.min(joined.length, BASE64_PEM_HEAD_CHARS);
-    const head = joined.slice(0, size - (size % 4));
+    const size = Math.min(base64.length, BASE64_PEM_HEAD_CHARS);
+    const head = base64.slice(0, size - (size % 4));
     const decoded = Buffer.from(head, "base64").toString("latin1");
     return decoded.split("\n", 1)[0]!.includes("PRIVATE KEY");
   } catch {
@@ -87,125 +85,14 @@ function decodedStartNamesPrivateKey(base64: string): boolean {
   }
 }
 
-/** `-----BEGIN` in base64. */
-const BASE64_PEM_START = "LS0tLS1CRUdJTi";
-/** A shorter base64 run from `LS0tLS1CRUdJTi` is not taken for a key. */
-const BASE64_PEM_MIN_CHARS = 40;
-/** A first line at least this long may start a wrapped block (`base64` wraps at 76, `openssl base64` at 64). */
-const BASE64_PEM_MIN_WIDTH = 60;
-/**
- * The decoded end of a whole PEM: its END line and its line break. Without the line break, the next
- * line may still hold it (`Cg==`), so that line is taken too.
- */
-const PEM_END_LINE = /-----END [^\n]*-----(?:\r?\n)+$/;
-
-/** [A-Za-z0-9+/]: the base64 alphabet without padding. */
-function isBase64(code: number): boolean {
-  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 43 || code === 47;
-}
-
-function base64RunEnd(text: string, from: number): number {
-  let i = from;
-  while (i < text.length && isBase64(text.charCodeAt(i))) i++;
-  return i;
-}
-
-/** Where up to two `=` starting at `from` end. */
-function base64PaddingEnd(text: string, from: number): number {
-  let i = from;
-  while (i < from + 2 && text.charCodeAt(i) === 61) i++;
-  return i;
-}
-
-/**
- * The line after the line break at `from` when it can belong to a wrapped base64 block: one or more
- * base64 characters, up to two `=`, then a line break or the end of the text. A line that starts
- * with `LS0tLS1CRUdJTi` starts a block of its own, so it never joins the one before it.
- */
-function nextBase64Line(text: string, from: number): { start: number; runEnd: number; end: number } | null {
-  let start = from;
-  if (text.charCodeAt(start) === 13) start++;
-  if (text.charCodeAt(start) !== 10) return null;
-  start++;
-  if (text.startsWith(BASE64_PEM_START, start)) return null;
-  const runEnd = base64RunEnd(text, start);
-  if (runEnd === start) return null;
-  const end = base64PaddingEnd(text, runEnd);
-  const next = text.charCodeAt(end);
-  if (end < text.length && next !== 10 && next !== 13) return null;
-  return { start, runEnd, end };
-}
-
-/**
- * True when full lines of a wrapped block already make a whole PEM: their joined length is whole
- * base64 and the last 60 characters (all on the last line, which ends at `lineEnd`) decode to an
- * END line. A line after a whole PEM is not part of it.
- */
-function base64BlockIsWhole(text: string, lineEnd: number, joinedLength: number): boolean {
-  if (joinedLength % 4 !== 0) return false;
-  const tail = Buffer.from(text.slice(lineEnd - BASE64_PEM_MIN_WIDTH, lineEnd), "base64").toString("latin1");
-  return PEM_END_LINE.test(tail);
-}
-
-/**
- * Replaces private keys in base64, as in Kubernetes secrets or `base64 key.pem`. A run from
- * `LS0tLS1CRUdJTi` is redacted only when its decoded start names a private key, so a certificate
- * stays. A first line of 60 or more characters with no padding goes on over the next lines of a
- * wrapped block: every next line of exactly the wrap width with no padding, then at most one shorter
- * or padded line, unless the lines so far already decode to a whole PEM. The wrap width is the first
- * line's, or the second line's when that is longer (a prefix shortened the first line). So a key's short last line is
- * taken, and a line after a key that ends on a full line (`done`) is not. Each block is judged on
- * its own and the scan resumes after it, so this is one forward pass.
- */
-function redactBase64Pems(text: string, keepLineBreaks: boolean): RedactionResult {
-  if (!text.includes(BASE64_PEM_START)) return { text, redactedCount: 0 };
-  const parts: string[] = [];
-  const owed: OwedLineBreaks[] = [];
-  let length = 0;
-  let count = 0;
-  let last = 0;
-  let from = 0;
-  for (;;) {
-    const start = text.indexOf(BASE64_PEM_START, from);
-    if (start === -1) break;
-    const firstEnd = base64RunEnd(text, start + BASE64_PEM_START.length);
-    const width = firstEnd - start;
-    if (width < BASE64_PEM_MIN_CHARS) {
-      from = firstEnd;
-      continue;
-    }
-    let end = base64PaddingEnd(text, firstEnd);
-    // A whole key on one line takes no line after it.
-    if (end === firstEnd && width >= BASE64_PEM_MIN_WIDTH && !base64BlockIsWhole(text, end, width)) {
-      let joined = width;
-      let line = nextBase64Line(text, end);
-      // A first line shortened by a prefix (`key: LS0t...` wrapped whole) takes the next line's width.
-      const lineWidth = line && line.end === line.runEnd ? Math.max(width, line.runEnd - line.start) : width;
-      while (line && line.end === line.runEnd && line.runEnd - line.start === lineWidth) {
-        end = line.end;
-        joined += lineWidth;
-        line = nextBase64Line(text, end);
-      }
-      if (line && line.end - line.start <= lineWidth && !base64BlockIsWhole(text, end, joined)) end = line.end;
-    }
-    from = end;
-    if (!decodedStartNamesPrivateKey(text.slice(start, Math.min(end, start + 2 * BASE64_PEM_HEAD_CHARS)))) continue;
-    const replacement = marker("private_key");
-    parts.push(text.slice(last, start), replacement);
-    length += start - last + replacement.length;
-    const lost = keepLineBreaks ? lostLineBreaks(text.slice(start, end), replacement) : 0;
-    if (lost) owed.push({ at: length, count: lost });
-    count++;
-    last = end;
-  }
-  if (!count) return { text, redactedCount: 0 };
-  parts.push(text.slice(last));
-  return { text: insertOwedLineBreaks(parts.join(""), owed), redactedCount: count };
-}
-
 const PATTERNS: readonly SecretPattern[] = [
-  // Private keys in base64 are found by redactBase64Pems, before these patterns, so no pattern
-  // can take a key's first line and leave the rest.
+  // A private key in base64, as in Kubernetes secrets: `LS0tLS1CRUdJTi` is base64 for `-----BEGIN`.
+  // Redacted only when the decoded start names a private key, so a certificate stays.
+  {
+    kind: "private_key",
+    pattern: /LS0tLS1CRUdJTi[A-Za-z0-9+/]{26,}={0,2}/g,
+    accept: (match) => decodedStartNamesPrivateKey(match),
+  },
   // Database connection strings with an embedded password: keep scheme, user and host, drop the
   // password. The user may be empty (`redis://:password@host`) and the scheme may carry a driver
   // suffix (`postgresql+psycopg2://`, `mongodb+srv://`). Everything between the user's colon and
@@ -439,9 +326,6 @@ export function redactSecrets(text: string, options: { keepLineBreaks?: boolean 
   if (!text) return { text, redactedCount: 0 };
   const keepLineBreaks = options.keepLineBreaks === true;
   let { text: out, redactedCount } = redactPem(text, keepLineBreaks);
-  const base64Pems = redactBase64Pems(out, keepLineBreaks);
-  out = base64Pems.text;
-  redactedCount += base64Pems.redactedCount;
   for (const { kind, pattern, replace, accept } of PATTERNS) {
     pattern.lastIndex = 0;
     const owed: OwedLineBreaks[] = [];
@@ -481,25 +365,6 @@ function isTokenBoundary(code: number): boolean {
  */
 export function dropTrailingPartialToken(text: string): string {
   return text.slice(0, trailingTokenStart(text)).trimEnd();
-}
-
-/** An unfinished last line longer than this keeps its start instead of being dropped whole. */
-const MAX_DROPPED_LINE_CHARS = 2_000;
-/** Characters cut from the end of such a long unfinished line, before its last partial word. */
-const LONG_LINE_DROPPED_CHARS = 600;
-
-/**
- * Drops the unfinished last line of output that may have been cut off or is still arriving: all
- * after the last "\n" or "\r" (progress bars redraw a line with "\r" only). A secret can hold
- * characters that end a word (`;` `,` a space inside quotes), so dropping only the last word could
- * still show the start of one. Every "\n" and "\r" is kept. When the unfinished line is longer than
- * 2,000 characters (one huge line, such as minified output cut at the output limit), its last 600
- * characters and then its last partial word are dropped. That leaves a very long value partly shown.
- */
-export function dropUnfinishedLine(text: string): string {
-  const start = Math.max(text.lastIndexOf("\n"), text.lastIndexOf("\r")) + 1;
-  if (text.length - start <= MAX_DROPPED_LINE_CHARS) return text.slice(0, start);
-  return text.slice(0, start) + dropTrailingPartialToken(text.slice(start, text.length - LONG_LINE_DROPPED_CHARS));
 }
 
 /** Where the trailing token of `text` starts: just after its last boundary, or 0 if it has none. */
