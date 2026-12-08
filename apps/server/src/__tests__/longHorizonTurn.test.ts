@@ -146,6 +146,10 @@ describe("trimming a long turn keeps a digest of the steps it drops", () => {
     const failing = capToolResult(JSON.stringify({ ok: false, exitCode: 1, output: "x".repeat(40_000) }), 2_000);
     const passing = capToolResult(JSON.stringify({ ok: true, exitCode: 0, output: "y".repeat(40_000) }), 2_000);
     const silent = capToolResult(JSON.stringify({ content: "z".repeat(40_000) }), 2_000);
+    const expectedError = capToolResult(JSON.stringify({ ok: true, exitCode: 0, output: `${"y".repeat(20_000)} Error: expected rejection ${"y".repeat(20_000)} Error: expected rejection` }), 2_000);
+    expect(renderDroppedSteps([call("x", "npm test -- rejects", expectedError)], 1400)).toContain("npm test -- rejects: ok");
+    const crashed = capToolResult(JSON.stringify({ content: `${"y".repeat(20_000)}\nTypeError: x is undefined\n${"y".repeat(400)}` }), 2_000);
+    expect(renderDroppedSteps([call("y", "node app.js", crashed)], 1400)).toContain("node app.js: failed: TypeError: x is undefined");
     expect(failing.startsWith('{"truncated":true')).toBe(true);
     const groups = [call("a", "npm test", failing), call("b", "npm run build", passing), call("c", "cat big.log", silent)];
     const digest = renderDroppedSteps(groups, 1400);

@@ -449,9 +449,12 @@ function cappedResultOutcome(head: string, tail: string): ToolOutcome {
   const exit = /"exitCode"\s*:\s*(-?\d+)/.exec(ends);
   if (exit && exit[1] !== "0") return { kind: "failed", error: `exit ${exit[1]}` };
   if (/"ok"\s*:\s*false\b/.test(ends)) return { kind: "failed", error: "failed" };
-  const line = ends.split("\n").find((candidate) => EXPLICIT_ERROR_LINE_RE.test(candidate));
-  if (line) return { kind: "failed", error: line.trim() };
+  // Explicit success wins over the error-line scan, as for an uncapped result: a passing test
+  // run can log an expected "Error:".
   if (exit || /"ok"\s*:\s*true\b/.test(ends)) return { kind: "ok" };
+  // Inside JSON a line break is the two characters \n; split on those too.
+  const line = ends.replace(/\\n/g, "\n").split("\n").find((candidate) => EXPLICIT_ERROR_LINE_RE.test(candidate));
+  if (line) return { kind: "failed", error: line.trim() };
   // Plain text reads as ok when no error line shows, as it would uncapped. Structured output whose
   // status fields were cut away could have been either.
   return head.trimStart().startsWith("{") ? { kind: "unknown" } : { kind: "ok" };
