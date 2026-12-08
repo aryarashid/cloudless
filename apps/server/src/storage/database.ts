@@ -160,6 +160,11 @@ type JsonStore = {
   recoveredFrom?: string;
 };
 
+/** A run that changed files, ran a check or made a plan: something a later session can pick up from. */
+function runLeftWork(run: RunRecord): boolean {
+  return run.rounds > 0 && (run.files.length > 0 || run.lastCheck !== null || run.plan.length > 0);
+}
+
 export class StoreValidationError extends Error {
   constructor(readonly status: number, message: string) {
     super(message);
@@ -2016,13 +2021,14 @@ export class CloudlessDatabase {
   latestRunInFolder(workspacePath: string, excludeId: string, chats = 5): RunRecord | undefined {
     let newest: RunRecord | undefined;
     for (const chat of this.listConversationsInFolder(workspacePath, excludeId, chats)) {
-      const run = this.latestRunWithWork(chat.conversationId);
+      // Only a run that left something to carry on from: a plain question and answer says nothing.
+      const run = this.latestRunWithWork(chat.conversationId, runLeftWork);
       if (run && (!newest || run.startedAt > newest.startedAt)) newest = run;
     }
     return newest;
   }
 
-  latestRunWithWork(conversationId: string): RunRecord | undefined {
+  latestRunWithWork(conversationId: string, holdsWork: (run: RunRecord) => boolean = runHoldsWork): RunRecord | undefined {
     if (this.sqlite) {
       const page = 200;
       const statement = this.sqlite.prepare(`SELECT r.rowid AS run_rowid, r.* FROM runs r WHERE r.conversation_id = ? AND EXISTS (
@@ -2036,7 +2042,7 @@ export class CloudlessDatabase {
         for (const row of rows) {
           // A damaged record is skipped, not taken as the end.
           const run = fromRunRow(row);
-          if (run && runHoldsWork(run)) return run;
+          if (run && holdsWork(run)) return run;
         }
         if (rows.length < page) return undefined;
         const last = rows.at(-1)!;
@@ -2051,7 +2057,7 @@ export class CloudlessDatabase {
       .sort((a, b) => b.run.startedAt - a.run.startedAt || b.index - a.index);
     for (const { run } of newestFirst) {
       const clean = sanitizeRunRecord(structuredClone(run), { redact: false });
-      if (runHoldsWork(clean)) return clean;
+      if (holdsWork(clean)) return clean;
     }
     return undefined;
   }

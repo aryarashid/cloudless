@@ -237,8 +237,8 @@ const OUTCOME_WORDS: Record<string, string> = {
 
 /**
  * One line on what the last session in this folder did: when, how it ended, the files it changed,
- * its last command and how that went, and plan progress. Paths and commands are cleaned and
- * redacted; nothing the model or a tool wrote is copied. "" when there is nothing to say.
+ * its last command and how that went, and plan progress. Paths, the command and the plan step are
+ * cut to one short line and redacted; no tool output is copied. "" when there is nothing to say.
  */
 export function lastSessionLine(run: LastSession | null | undefined, max = LAST_SESSION_CHARS): string {
   if (!run || typeof run !== "object") return "";
@@ -271,7 +271,8 @@ export function lastSessionLine(run: LastSession | null | undefined, max = LAST_
   } catch {
     date = "";
   }
-  const ended = run.status === "paused" ? "paused" : run.status === "failed" ? "failed" : run.status === "done" ? "" : "stopped";
+  const ended = run.status === "paused" ? "paused" : run.status === "failed" ? "failed" : run.status === "running" ? "still running"
+    : run.status === "done" ? "" : "stopped";
   const head = `Last session here${date || ended ? ` (${[date, ended].filter(Boolean).join(", ")})` : ""}: `;
   let line = head + parts.join("; ");
   while (line.length > max && parts.length > 1) {

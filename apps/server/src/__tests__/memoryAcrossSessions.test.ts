@@ -56,6 +56,11 @@ describe("a new chat in a folder picks up where the last one left off", () => {
       expect(brief).toMatch(/Last session here \(\d{4}-\d{2}-\d{2}, paused\): changed src\/parser\.ts, src\/index\.ts; `npm test` passed; plan 1\/2 done, next: Wire it into the CLI/);
       // A chat in another folder sees nothing from this one.
       expect(db.latestRunInFolder(path.join(folder, "nope"), fresh.id)).toBeUndefined();
+      // A later plain question and answer in the folder does not hide the session that did the work.
+      const question = db.addMessage({ conversationId: earlier.id, role: "user", content: "What does the parser return?" });
+      const chat = db.createRun({ conversationId: earlier.id, userMessageId: question.id, surface: "project" });
+      db.updateRun(chat.id, { status: "done", rounds: 1, toolCount: 0 });
+      expect(db.latestRunInFolder(folder, fresh.id)?.id).toBe(run.id);
     } finally {
       db.close();
     }
