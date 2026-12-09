@@ -43,9 +43,9 @@ function resolveDeveloperId() {
 /**
  * Prepares the macOS .app bundle right after packaging:
  * - Always strips extended attributes that break codesign/notarization.
- * - When a Developer ID certificate is active, signs bundled Mach-O runtime binaries
- *   (llama-server and lib*.dylib) with hardened runtime + secure timestamp so Apple
- *   notarization accepts every nested binary inside Contents/Resources/runtime.
+ * - When a Developer ID certificate is active, signs bundled Mach-O binaries (llama-server,
+ *   lib*.dylib and whisper-cli) with hardened runtime + secure timestamp so Apple notarization
+ *   accepts every nested binary inside Contents/Resources/runtime and Contents/Resources/voice.
  * - When building unsigned (no CSC_LINK / CSC_NAME and auto-discovery disabled or no cert),
  *   applies a clean ad-hoc signature so Apple Silicon does not report the bundle as damaged.
  */
@@ -59,9 +59,10 @@ exports.default = async function afterPack(context) {
 
   const devId = resolveDeveloperId();
   if (devId) {
-    const runtimeDir = path.join(appPath, "Contents", "Resources", "runtime");
+    const resourcesDir = path.join(appPath, "Contents", "Resources");
     const entitlements = path.resolve(__dirname, "../apps/desktop/build/entitlements.mac.inherit.plist");
-    const machos = walkFiles(runtimeDir).filter(isMachO);
+    // The chat engine (runtime) and the voice dictation engine (voice) are both programs the app starts.
+    const machos = ["runtime", "voice"].flatMap((dir) => walkFiles(path.join(resourcesDir, dir))).filter(isMachO);
     // Sign libraries first, executables second so outer links stay valid.
     machos.sort((a, b) => Number(a.endsWith(".dylib") ? 0 : 1) - Number(b.endsWith(".dylib") ? 0 : 1));
     for (const bin of machos) {

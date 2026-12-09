@@ -46,12 +46,17 @@ jobs:
           - platform: mac
             runner: macos-15
             targets: --mac dmg zip --arm64 --x64
+            voice_engine: --arch arm64,x64 --verify
           - platform: win
             runner: windows-latest
             targets: --win nsis --x64
+            voice_engine: --arch x64 --verify
+          # Not ubuntu-latest: Ubuntu 26.04 builds everything for processors with AVX2, its C library
+          # included, so the voice program meant for older processors would not run on one.
           - platform: linux
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
             targets: --linux AppImage --x64
+            voice_engine: --arch x64 --verify --old-processor
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
@@ -69,6 +74,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - name: Install QEMU, to run the voice engine as an older processor
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user
+      - name: Build the voice dictation engine and transcribe the sample
+        run: node scripts/build-voice-engine.mjs ${{ matrix.voice_engine }}
       - name: Bundle Apple Silicon inference runtime
         if: matrix.platform == 'mac'
         env:
@@ -107,6 +119,8 @@ jobs:
           read -r -a targets <<< "$TARGETS"
           pnpm --filter @cloudless/desktop exec electron-builder "${targets[@]}" \
             --config electron-builder.yml "-c.extraMetadata.version=$version" --publish never
+      - name: Run the voice engine from inside the packaged app
+        run: node scripts/build-voice-engine.mjs --check-packaged
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-${{ matrix.platform }}
