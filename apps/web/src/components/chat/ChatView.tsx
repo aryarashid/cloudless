@@ -36,7 +36,7 @@ import {
 } from "~/lib/chatStore";
 import { NEW_CHAT_DRAFT_KEY } from "~/lib/draftStore";
 import { answerPendingLink, ConfirmLinksContext, confirmWindowLinks } from "~/lib/externalLinks";
-import { activeDownload, downloadFraction, findModel, isAutoModel, modelLabel, percentLabel } from "~/lib/models";
+import { activeDownload, downloadFraction, findModel, isAutoModel, modelLabel, percentLabel, waitingOnModelText } from "~/lib/models";
 import { stepTotal } from "~/lib/runActivity";
 import { showToast } from "~/lib/toast";
 import { cn } from "~/lib/utils";
@@ -604,7 +604,7 @@ export function ChatView({
     stream?.phase === "loading_model" && !stream.stopping && streamNeedsWaitingRow(stream, Boolean(stream.pendingClarify));
   let warmingLabel: string | null = null;
   if (stream?.phase === "loading_model" && !bubbleShowsWarming) {
-    warmingLabel = `Warming up ${stream.loadingModelName || (streamModel ? modelLabel(streamModel) : "the model")}`;
+    warmingLabel = waitingOnModelText(stream.loadingModelName || (streamModel ? modelLabel(streamModel) : null), stream.loadingDownload, true);
   } else if (warmingModel && !streaming) {
     warmingLabel = `Warming up ${modelLabel(warmingModel)}`;
   }

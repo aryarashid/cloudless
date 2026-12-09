@@ -18,6 +18,7 @@ import { IconButton } from "~/components/ui/icon-button";
 import { Kbd } from "~/components/ui/kbd";
 import { attachmentPictureSrc, formatFileSize } from "~/lib/attachments";
 import type { ApprovalDecision, MemoryEvent, RunUndoResult, StreamState, TurnNotes } from "~/lib/chatStore";
+import { waitingOnModelText } from "~/lib/models";
 import { collectSources, failedLine, stepTotal } from "~/lib/runActivity";
 import { cn, copyText, isMac } from "~/lib/utils";
 
@@ -636,7 +637,7 @@ export function StreamingBubble({
     if (stream.stopping) {
       waiting = "Stopping…";
     } else if (stream.phase === "loading_model") {
-      waiting = `Warming up ${stream.loadingModelName || modelName || "the model"}`;
+      waiting = waitingOnModelText(stream.loadingModelName || modelName, stream.loadingDownload);
     } else if (hasTools || hasHelpers || hasPlan || hasMemory) {
       waiting = "Working…";
     } else {

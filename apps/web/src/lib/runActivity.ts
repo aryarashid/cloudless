@@ -53,6 +53,8 @@ interface Group {
   matches: (name: string) => boolean;
   /** Count distinct targets (such as files) rather than every call. */
   distinct?: boolean;
+  /** The words claim a result, such as a changed file, so a step that failed is left out. */
+  onlyIfWorked?: boolean;
   say: (count: number) => string;
 }
 
@@ -65,6 +67,7 @@ const GROUPS: readonly Group[] = [
   {
     matches: (name) => name === "workspace_write_file" || name === "workspace_edit_file",
     distinct: true,
+    onlyIfWorked: true,
     say: (n) => `changed ${plural(n, "file")}`,
   },
   {
@@ -83,7 +86,7 @@ const GROUPS: readonly Group[] = [
   { matches: (name) => name === "web_fetch", say: (n) => `read ${plural(n, "webpage")}` },
   { matches: (name) => name.startsWith("browser_"), say: () => "used the preview" },
   { matches: (name) => name.startsWith("device_"), say: () => "used the device" },
-  { matches: (name) => name === "generate_image", say: (n) => `made ${plural(n, "picture")}` },
+  { matches: (name) => name === "generate_image", onlyIfWorked: true, say: (n) => `made ${plural(n, "picture")}` },
   { matches: (name) => name === "verify_html", say: () => "checked the page" },
   { matches: (name) => name === "search_past_chats", say: () => "looked through past chats" },
   { matches: (name) => name === "load_workflow", say: () => "used a workflow" },
@@ -192,6 +195,8 @@ export function toolSummary(steps: readonly ActivityStep[], total: number = coun
       others += 1;
       continue;
     }
+    // A failed edit changed nothing. It is said once, as a step that didn't work.
+    if (group.onlyIfWorked && failed(step)) continue;
     if (group.distinct) {
       const seen = (counts.get(group) as Set<string> | undefined) ?? new Set<string>();
       seen.add(step.detail?.trim() || `#${index}`);
@@ -211,7 +216,7 @@ export function toolSummary(steps: readonly ActivityStep[], total: number = coun
   if (others > 0) parts.push(plural(others, "other step"));
   const dropped = Math.max(0, total - countSteps(steps));
   if (dropped > 0) parts.push(plural(dropped, "more step"));
-  if (failures > 0 && parts.length > 0) parts.push(`${plural(failures, "step")} didn't work`);
+  if (failures > 0) parts.push(`${plural(failures, "step")} didn't work`);
   const text = parts.join(", ");
   return text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
 }

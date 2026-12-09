@@ -81,6 +81,8 @@ export interface StreamState {
   modelId: string | null;
   /** Set while the model is being loaded into memory. */
   loadingModelName: string | null;
+  /** Set while the wait is a one-time download for the model (what it needs to see pictures). */
+  loadingDownload?: { receivedBytes: number; totalBytes: number } | null;
   /** Set while a picture is being made. */
   image: ImageProgress | null;
   /** Pictures finished during this turn, shown until the saved reply arrives. */
@@ -466,6 +468,7 @@ function flushText(conversationId: string): void {
     content: stream.content + pending.content,
     reasoning: stream.reasoning + pending.reasoning,
     loadingModelName: null,
+    loadingDownload: null,
   };
   if (pending.reasoning && next.reasoningStartedAt === null) next.reasoningStartedAt = now;
   if (pending.content) {
@@ -1009,6 +1012,7 @@ async function deliver(
       reasoningEndedAt: null,
       modelId: options.modelId ?? null,
       loadingModelName: null,
+      loadingDownload: null,
       image: null,
       images: [],
       toolEvents: [],
@@ -1080,12 +1084,13 @@ async function deliver(
         patchStream(conversationId, {
           phase: "loading_model",
           loadingModelName: event.modelName || null,
+          loadingDownload: event.download ?? null,
           modelId: event.modelId || getSession(conversationId).stream?.modelId || null,
         });
         break;
       case "model_ready":
         if (getSession(conversationId).stream?.phase === "loading_model") {
-          patchStream(conversationId, { phase: "sending", loadingModelName: null });
+          patchStream(conversationId, { phase: "sending", loadingModelName: null, loadingDownload: null });
         }
         break;
       case "tool_call": {
@@ -1109,6 +1114,7 @@ async function deliver(
           patchStream(conversationId, {
             phase: "tooling",
             loadingModelName: null,
+            loadingDownload: null,
             toolEvents: [...current.toolEvents.filter((entry) => entry.id !== event.id), item],
           });
         }
@@ -1261,6 +1267,7 @@ async function deliver(
         patchStream(conversationId, {
           phase: "imaging",
           loadingModelName: null,
+          loadingDownload: null,
           image: {
             stage: event.stage,
             modelName: event.modelName || "",
@@ -1999,6 +2006,7 @@ export async function attachToLiveStream(
       reasoningEndedAt: null,
       modelId: null,
       loadingModelName: null,
+      loadingDownload: null,
       image: null,
       images: [],
       toolEvents: [],
@@ -2065,12 +2073,13 @@ export async function attachToLiveStream(
         patchStream(conversationId, {
           phase: "loading_model",
           loadingModelName: event.modelName || null,
+          loadingDownload: event.download ?? null,
           modelId: event.modelId || getSession(conversationId).stream?.modelId || null,
         });
         break;
       case "model_ready":
         if (getSession(conversationId).stream?.phase === "loading_model") {
-          patchStream(conversationId, { phase: "sending", loadingModelName: null });
+          patchStream(conversationId, { phase: "sending", loadingModelName: null, loadingDownload: null });
         }
         break;
       case "tool_call": {
@@ -2093,6 +2102,7 @@ export async function attachToLiveStream(
           patchStream(conversationId, {
             phase: "tooling",
             loadingModelName: null,
+            loadingDownload: null,
             toolEvents: [...current.toolEvents.filter((entry) => entry.id !== event.id), item],
           });
         }
@@ -2250,6 +2260,7 @@ export async function attachToLiveStream(
         patchStream(conversationId, {
           phase: "imaging",
           loadingModelName: null,
+          loadingDownload: null,
           image: {
             stage: event.stage,
             modelName: event.modelName || "",
