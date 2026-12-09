@@ -538,6 +538,35 @@ final class CloudlessTests: XCTestCase {
         }
     }
 
+    func testChartParserDrawsChartSpecsInPlainJSONBlocksOnly() {
+        let reply = """
+        Here it is.
+        ```json
+        {"type":"line","title":"Output","labels":["Q1","Q2"],"series":[{"name":"Solar","values":[82,104]}]}
+        ```
+        Then a config example:
+        ```json
+        {"name":"cloudless","debug":true}
+        ```
+        """
+        let segments = CloudlessChartParser.splitSegments(reply)
+        XCTAssertEqual(segments.count, 3)
+        XCTAssertEqual(segments.first, .markdown("Here it is."))
+        if case .chart(let spec) = segments[1] {
+            XCTAssertEqual(spec.title, "Output")
+        } else {
+            XCTFail("Expected chart segment")
+        }
+        if case .markdown(let tail) = segments[2] {
+            XCTAssertTrue(tail.contains("```json\n{\"name\":\"cloudless\",\"debug\":true}\n```"))
+        } else {
+            XCTFail("Expected the config block kept as markdown")
+        }
+
+        // An unfinished plain JSON block while streaming stays as text, not a chart placeholder.
+        XCTAssertEqual(CloudlessChartParser.splitSegments("```json\n{\"type\"", isStreaming: true), [.markdown("```json\n{\"type\"")])
+    }
+
     func testChartParserReadsNumbersAsTextAndKeepsCurlyQuotesInsideStrings() {
         let numericLabels = CloudlessChartParser.parseSpec(#"{"type":"line","title":"Growth","labels":[2021,2022],"series":[{"name":"Users","values":[1,2]}]}"#)
         XCTAssertEqual(numericLabels?.labels, ["2021", "2022"])

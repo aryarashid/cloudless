@@ -1,6 +1,5 @@
 import Foundation
 import SwiftUI
-import UIKit
 
 @MainActor
 @Observable
@@ -187,7 +186,7 @@ public final class CloudlessViewModel {
                 activeDownloadAttempts.removeValue(forKey: model.id)
                 activeDownloads.removeValue(forKey: model.id)
                 refreshInstalledModels()
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                Haptics.success()
             } catch {
                 guard activeDownloadAttempts[model.id] == attemptID else { return }
                 activeDownloadAttempts.removeValue(forKey: model.id)
@@ -237,7 +236,7 @@ public final class CloudlessViewModel {
             return
         }
 
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.tap()
         drafts.removeValue(forKey: draftKey(for: activeConversationID))
         // Regenerate and starter prompts send their own text, so what is typed in the composer stays.
         if overrideText == nil {
@@ -426,7 +425,7 @@ public final class CloudlessViewModel {
 
     /// Answers a picture request with a picture made on this device, or says why it can't.
     private func sendPictureRequest(text: String, prompt: String, overrideText: String?) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        Haptics.tap()
         drafts.removeValue(forKey: draftKey(for: activeConversationID))
         if overrideText == nil {
             composerText = ""
@@ -476,7 +475,7 @@ public final class CloudlessViewModel {
             let data = try Data(contentsOf: url)
             let name = try store.savePicture(data, for: pending.messageID, fileExtension: url.pathExtension)
             setAssistantPicture(conversationID: pending.conversationID, messageID: pending.messageID, content: caption, pictureFile: name)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            Haptics.success()
         } catch {
             setAssistantPicture(conversationID: pending.conversationID, messageID: pending.messageID, content: PictureMaker.savingFailedCaption, pictureFile: nil)
         }

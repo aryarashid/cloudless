@@ -57,3 +57,9 @@ jobs:
           set -euo pipefail
           xcodebuild -project Cloudless.xcodeproj -scheme Cloudless \
             -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO build | tail -n 60
+      - name: Build macOS target (links llama.framework)
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          xcodebuild -project Cloudless.xcodeproj -scheme CloudlessMac \
+            -destination "generic/platform=macOS" CODE_SIGNING_ALLOWED=NO build | tail -n 60

@@ -193,44 +193,72 @@ public enum MessageSegment: Equatable, Sendable {
 }
 
 public enum CloudlessChartParser {
+    /// Small models often write the chart as a plain ```json block. One that decodes as a chart
+    /// spec is drawn as a chart too; any other ```json block stays as written.
+    private static let chartFence = "```cloudless-chart"
+    private static let jsonFence = "```json"
+
+    private static func nextFence(in text: String, from cursor: String.Index) -> (range: Range<String.Index>, isChart: Bool)? {
+        let chart = text.range(of: chartFence, range: cursor..<text.endIndex)
+        let json = text.range(of: jsonFence, range: cursor..<text.endIndex)
+        switch (chart, json) {
+        case let (c?, j?): return c.lowerBound <= j.lowerBound ? (c, true) : (j, false)
+        case let (c?, nil): return (c, true)
+        case let (nil, j?): return (j, false)
+        default: return nil
+        }
+    }
+
+    /// A plain ```json block counts as a chart only when it carries data to draw.
+    private static func looksLikeChart(_ spec: CloudlessChartSpec) -> Bool {
+        !(spec.series ?? []).isEmpty || !(spec.metrics ?? []).isEmpty
+    }
+
     public static func splitSegments(_ text: String, isStreaming: Bool = false) -> [MessageSegment] {
-        let fence = "```cloudless-chart"
-        guard text.contains(fence) else {
+        guard text.contains(chartFence) || text.contains(jsonFence) else {
             return text.isEmpty ? [] : [.markdown(text)]
         }
 
         var segments: [MessageSegment] = []
         var cursor = text.startIndex
+        var pending = ""
 
-        while let start = text.range(of: fence, range: cursor..<text.endIndex) {
-            let prefix = String(text[cursor..<start.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !prefix.isEmpty {
-                segments.append(.markdown(prefix))
-            }
+        func flush() {
+            let trimmed = pending.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { segments.append(.markdown(trimmed)) }
+            pending = ""
+        }
 
+        while let (start, isChart) = nextFence(in: text, from: cursor) {
+            pending += text[cursor..<start.lowerBound]
             let bodyStart = start.upperBound
-            if let end = text.range(of: "```", range: bodyStart..<text.endIndex) {
-                let rawJson = String(text[bodyStart..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if let spec = parseSpec(rawJson) {
-                    segments.append(.chart(spec))
+            guard let end = text.range(of: "```", range: bodyStart..<text.endIndex) else {
+                if isChart {
+                    flush()
+                    segments.append(isStreaming ? .chartBuilding : .markdown(String(text[start.lowerBound...])))
                 } else {
-                    segments.append(.markdown("```json\n\(rawJson)\n```"))
+                    pending += text[start.lowerBound...]
                 }
-                cursor = end.upperBound
-            } else {
-                segments.append(isStreaming ? .chartBuilding : .markdown(String(text[start.lowerBound...])))
                 cursor = text.endIndex
                 break
             }
+            let rawJson = String(text[bodyStart..<end.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if let spec = parseSpec(rawJson), isChart || looksLikeChart(spec) {
+                flush()
+                segments.append(.chart(spec))
+            } else if isChart {
+                flush()
+                segments.append(.markdown("```json\n\(rawJson)\n```"))
+            } else {
+                pending += text[start.lowerBound..<end.upperBound]
+            }
+            cursor = end.upperBound
         }
 
         if cursor < text.endIndex {
-            let suffix = String(text[cursor..<text.endIndex]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !suffix.isEmpty {
-                segments.append(.markdown(suffix))
-            }
+            pending += text[cursor..<text.endIndex]
         }
-
+        flush()
         return segments
     }
 

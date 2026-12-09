@@ -1,11 +1,15 @@
 import SwiftUI
-import UIKit
 
 public struct ChatView: View {
     @Bindable var vm: CloudlessViewModel
     @FocusState private var composerFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    private var isWide: Bool { horizontalSizeClass == .regular }
+    #else
+    private let isWide = true
+    #endif
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
     /// How far a drawer swipe has moved, while a finger is down.
     @State private var drawerDrag: CGFloat = 0
@@ -14,7 +18,7 @@ public struct ChatView: View {
         ("Chart quarterly output", "Native chart from Q1 to Q4 data", "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW): Q1 24, Q2 29, Q3 31, Q4 38."),
         ("Summarize meeting notes", "Action items and decisions", "Help me turn raw meeting notes into three crisp sections: Decisions, Action Items, and Open Questions."),
         ("Draft a concise note", "Plain prose without filler", "Draft a short, direct thank-you note to a teammate who stayed late to fix a release blocker."),
-        ("Explain how local AI works", "Clear three-paragraph guide", "Explain how local AI models run offline on a phone in three concise paragraphs."),
+        ("Explain how local AI works", "Clear three-paragraph guide", "Explain how local AI models run offline on your own device in three concise paragraphs."),
     ]
 
     public init(vm: CloudlessViewModel) {
@@ -23,7 +27,7 @@ public struct ChatView: View {
 
     public var body: some View {
         Group {
-            if horizontalSizeClass == .regular {
+            if isWide {
                 splitLayout
             } else {
                 drawerLayout
@@ -49,7 +53,7 @@ public struct ChatView: View {
     private var splitLayout: some View {
         NavigationSplitView(columnVisibility: $splitVisibility) {
             ConversationList(vm: vm)
-                .toolbar(.hidden, for: .navigationBar)
+                .hiddenSidebarBar()
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
         } detail: {
             chatScreen(showsDrawerButton: false)
@@ -146,10 +150,10 @@ public struct ChatView: View {
                 composerBar
             }
             .background(CloudlessTheme.canvas)
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
                 if showsDrawerButton {
-                    ToolbarItem(placement: .topBarLeading) {
+                    ToolbarItem(placement: .barLeading) {
                         Button {
                             setDrawer(open: true)
                         } label: {
@@ -170,7 +174,7 @@ public struct ChatView: View {
                     }
                 }
 
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .barTrailing) {
                     Button {
                         vm.newChat()
                     } label: {
@@ -560,6 +564,9 @@ public struct ChatView: View {
             .clipShape(Capsule())
             .overlay(Capsule().stroke(CloudlessTheme.hairline, lineWidth: 1))
         }
+        #if os(macOS)
+        .buttonStyle(.plain)
+        #endif
     }
 
     private var selectedRole: ModelRole? {
@@ -719,7 +726,7 @@ private struct MessageRow: View {
                     HStack(spacing: 14) {
                         if actions.copy {
                             Button {
-                                UIPasteboard.general.string = message.content
+                                Clipboard.copy(message.content)
                                 copied = true
                                 Task {
                                     try? await Task.sleep(for: .seconds(1.5))
@@ -736,10 +743,10 @@ private struct MessageRow: View {
                             .accessibilityLabel("Copy reply")
                         }
 
-                        if let picture, !isStreaming, let image = UIImage(contentsOfFile: picture.path) {
+                        if let picture, !isStreaming, let image = PlatformImage(contentsOfFile: picture.path) {
                             ShareLink(
-                                item: Image(uiImage: image),
-                                preview: SharePreview(message.content, image: Image(uiImage: image))
+                                item: Image(platformImage: image),
+                                preview: SharePreview(message.content, image: Image(platformImage: image))
                             ) {
                                 Image(systemName: "square.and.arrow.up")
                                     .font(.caption)
@@ -806,12 +813,12 @@ private struct MessageRow: View {
 private struct PictureCard: View {
     let url: URL
     let description: String
-    @State private var image: UIImage?
+    @State private var image: PlatformImage?
 
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image)
+                Image(platformImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
             } else {
@@ -825,7 +832,7 @@ private struct PictureCard: View {
         .accessibilityLabel(description)
         .task(id: url) {
             let path = url.path
-            image = await Task.detached { UIImage(contentsOfFile: path) }.value
+            image = await Task.detached { PlatformImage(contentsOfFile: path) }.value
         }
     }
 }

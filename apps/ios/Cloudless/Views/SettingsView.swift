@@ -18,7 +18,7 @@ public struct SettingsView: View {
 
     public var body: some View {
         NavigationStack {
-            List {
+            SettingsList {
                 modelsSection
                 picturesSection
                 storageSection
@@ -27,14 +27,17 @@ public struct SettingsView: View {
                 deviceSection
             }
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .settingsDone) {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
                 }
             }
         }
+        #if os(macOS)
+        .frame(minWidth: 560, idealWidth: 640, minHeight: 620, idealHeight: 760)
+        #endif
     }
 
     private var modelsSection: some View {
@@ -341,5 +344,30 @@ public struct SettingsView: View {
             LabeledContent("Privacy", value: vm.settings.webSearchEnabled ? "Chats on device, no telemetry" : "Local only, no telemetry")
         }
         .textCase(nil)
+    }
+}
+
+/// A plain list on iPhone and iPad. On the Mac a grouped form, which wraps section footers
+/// instead of cutting them to one line.
+private struct SettingsList<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        #if os(macOS)
+        Form { content }
+            .formStyle(.grouped)
+        #else
+        List { content }
+        #endif
+    }
+}
+
+private extension ToolbarItemPlacement {
+    static var settingsDone: ToolbarItemPlacement {
+        #if os(macOS)
+        .confirmationAction
+        #else
+        .topBarTrailing
+        #endif
     }
 }
