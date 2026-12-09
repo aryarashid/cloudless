@@ -5816,7 +5816,8 @@ async function executeAgentToolInner(
         const unnumbered = withoutReadNumbers(content);
         const hadReadNumbers = unnumbered !== null && (previous === null || withoutReadNumbers(previous) === null);
         if (unnumbered !== null && hadReadNumbers) {
-          content = unnumbered;
+          // A read does not show the newline that ends a file, so a copy of one arrives without it.
+          content = previous?.endsWith("\n") && !unnumbered.endsWith("\n") ? `${unnumbered}\n` : unnumbered;
           bytes = Buffer.byteLength(content, "utf8");
         }
         const lines = content ? content.split("\n").length : 0;

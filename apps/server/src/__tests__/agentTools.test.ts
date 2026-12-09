@@ -636,6 +636,10 @@ describe("agentTools & promptRouter multi-step awareness", () => {
     expect(readFileSync(path.join(dir, "list.txt"), "utf8")).toBe("Shopping list\n\n- oat milk\n- butter\n");
     expect(JSON.parse(copied.content).note).toMatch(/line numbers/);
 
+    // A read does not show the file's last newline, so a copy without one keeps the file's own.
+    await write("list.txt", "1| Shopping list\n2| \n3| - oat milk\n4| - butter\n5| - eggs");
+    expect(readFileSync(path.join(dir, "list.txt"), "utf8")).toBe("Shopping list\n\n- oat milk\n- butter\n- eggs\n");
+
     // Text that only looks a little like it is written as sent: out of order, or not on every line.
     for (const kept of ["2| second\n1| first\n", "1| one\nplain\n", "1| only line"]) {
       const result = await write("kept.txt", kept);
