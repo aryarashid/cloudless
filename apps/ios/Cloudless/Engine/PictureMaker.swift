@@ -24,8 +24,8 @@ public struct PendingPicture: Equatable, Sendable {
 ///
 /// Pictures go through Apple's Image Playground sheet. `ImageCreator`, the background API, is
 /// deprecated in iOS 27 and reports "not supported" there even on Apple Intelligence devices, so
-/// Cloudless never creates one. The availability check is a synchronous class property, so
-/// nothing about pictures runs at launch.
+/// Cloudless never creates one. The availability check is a synchronous class property, asked
+/// only when Settings shows it or someone asks for a picture, never at launch.
 @MainActor
 public enum PictureMaker {
     public static let engineName = "Apple Image Playground"
@@ -48,27 +48,20 @@ public enum PictureMaker {
 }
 
 extension View {
-    /// Opens Apple's Image Playground for a pending picture request where the system supports it.
-    /// The sheet only exists on iOS 18.1 and later; older systems never get a pending request.
+    /// Opens Apple's Image Playground with an idea where the system supports it.
+    /// The sheet only exists on iOS 18.1 and later; older systems never ask for it.
     @ViewBuilder
     func pictureSheet(
-        pending: PendingPicture?,
+        isPresented: Binding<Bool>,
+        prompt: String,
         onFinish: @escaping (URL) -> Void,
         onCancel: @escaping () -> Void
     ) -> some View {
         #if canImport(ImagePlayground)
         if #available(iOS 18.1, *) {
             self.imagePlaygroundSheet(
-                isPresented: Binding(
-                    get: { pending != nil },
-                    // A swipe down can close the sheet without calling either handler. Wait a
-                    // moment so a picture that was chosen arrives first; cancelling after that
-                    // does nothing.
-                    set: { shown in
-                        if !shown { DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: onCancel) }
-                    }
-                ),
-                concept: pending?.prompt ?? "",
+                isPresented: isPresented,
+                concept: prompt,
                 onCompletion: onFinish,
                 onCancellation: onCancel
             )

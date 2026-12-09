@@ -33,10 +33,14 @@ public struct ChatView: View {
             SettingsView(vm: vm)
         }
         .pictureSheet(
-            pending: vm.pendingPicture,
+            isPresented: $vm.pictureSheetShown,
+            prompt: vm.pendingPicture?.prompt ?? "",
             onFinish: { vm.finishPicture(at: $0) },
             onCancel: { vm.cancelPicture() }
         )
+        .onChange(of: vm.pictureSheetShown) { _, shown in
+            if !shown { vm.pictureSheetClosed() }
+        }
     }
 
     // MARK: - Layout
@@ -96,6 +100,9 @@ public struct ChatView: View {
                 // Closed: only a swipe that starts at the left edge opens it, so chat scrolling
                 // and text selection keep working. Open: a swipe left anywhere closes it.
                 if vm.showConversations {
+                    // Only a drag that starts on the dimmed chat closes it, so swiping a chat
+                    // row to delete it doesn't.
+                    guard value.startLocation.x > width - 8 else { return }
                     drawerDrag = min(dx, 0)
                 } else if value.startLocation.x < 28 {
                     if composerFocused { composerFocused = false }

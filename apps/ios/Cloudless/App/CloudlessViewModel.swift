@@ -27,6 +27,8 @@ public final class CloudlessViewModel {
     public var pictureWork: PictureWork?
     /// The picture request Apple's Image Playground sheet is open for.
     public var pendingPicture: PendingPicture?
+    /// Whether the Image Playground sheet is on screen. Turns false the moment it closes.
+    public var pictureSheetShown: Bool = false
 
     /// Whether this device can make pictures right now. A cheap system check, asked each time,
     /// since Apple Intelligence can be turned on or finish downloading while the app is open.
@@ -419,6 +421,7 @@ public final class CloudlessViewModel {
         isGenerating = false
         pictureWork = nil
         pendingPicture = nil
+        pictureSheetShown = false
     }
 
     /// Answers a picture request with a picture made on this device, or says why it can't.
@@ -461,6 +464,7 @@ public final class CloudlessViewModel {
             isGenerating = true
             pictureWork = PictureWork(messageID: assistantID, status: "Choose a picture in Image Playground\u{2026}")
             pendingPicture = PendingPicture(conversationID: convID, messageID: assistantID, prompt: prompt)
+            pictureSheetShown = true
         }
     }
 
@@ -479,6 +483,16 @@ public final class CloudlessViewModel {
         endPictureRequest(pending)
     }
 
+    /// The sheet closed. A swipe down calls neither handler, so wait a moment for a chosen
+    /// picture to arrive first, then treat anything still pending as cancelled.
+    public func pictureSheetClosed() {
+        guard let pending = pendingPicture else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, self.pendingPicture == pending else { return }
+            self.cancelPicture()
+        }
+    }
+
     /// Image Playground closed without a picture.
     public func cancelPicture() {
         guard let pending = pendingPicture else { return }
@@ -488,6 +502,7 @@ public final class CloudlessViewModel {
 
     private func endPictureRequest(_ pending: PendingPicture) {
         pendingPicture = nil
+        pictureSheetShown = false
         if pictureWork?.messageID == pending.messageID { pictureWork = nil }
         isGenerating = false
         activeGenerationID = nil
