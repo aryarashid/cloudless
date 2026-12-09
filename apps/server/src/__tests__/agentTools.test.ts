@@ -48,7 +48,7 @@ import {
   canonicalToolArguments,
   extractPublishedDate,
   ToolCallAccumulator,
-  verifyHtmlDocument,
+  verifyHtmlDocument, withoutReadNumbers,
 } from "../runtime/agentTools.js";
 import { formatCurrentDateLine } from "../runtime/agentOrchestrator.js";
 import { OutputStore } from "../runtime/outputStore.js";
@@ -617,6 +617,43 @@ describe("agentTools & promptRouter multi-step awareness", () => {
       },
     })).rejects.toThrow(/private or reserved/);
     expect(pinnedTo).toEqual(["start.example@93.184.216.34"]);
+  });
+
+  it("leaves a read's line numbers out of a whole file written back", async () => {
+    const dir = makeTmpDir("cloudless-read-numbers-");
+    writeFileSync(path.join(dir, "list.txt"), "Shopping list\n\n- milk\n");
+    const ctx = {
+      signal: new AbortController().signal, generatedImages: [] as GeneratedImage[],
+      caps: { imageAvailable: false, webAccessEnabled: false, workspacePath: dir },
+      requestApproval: async () => "allow" as const,
+    };
+    const write = (file: string, content: string) =>
+      executeAgentTool({ id: "w", name: "workspace_write_file", arguments: JSON.stringify({ path: file, content }) }, ctx);
+
+    // The file as a read shows it, with one line changed and one added. A blank line is numbered too.
+    const copied = await write("list.txt", "1| Shopping list\n2| \n3| - oat milk\n4| - butter\n");
+    expect(copied.ok).toBe(true);
+    expect(readFileSync(path.join(dir, "list.txt"), "utf8")).toBe("Shopping list\n\n- oat milk\n- butter\n");
+    expect(JSON.parse(copied.content).note).toMatch(/line numbers/);
+
+    // A read does not show the file's last newline, so a copy without one keeps the file's own.
+    await write("list.txt", "1| Shopping list\n2| \n3| - oat milk\n4| - butter\n5| - eggs");
+    expect(readFileSync(path.join(dir, "list.txt"), "utf8")).toBe("Shopping list\n\n- oat milk\n- butter\n- eggs\n");
+
+    // Text that only looks a little like it is written as sent: out of order, or not on every line.
+    for (const kept of ["2| second\n1| first\n", "1| one\nplain\n", "1| only line"]) {
+      const result = await write("kept.txt", kept);
+      expect(readFileSync(path.join(dir, "kept.txt"), "utf8")).toBe(kept);
+      expect(JSON.parse(result.content).note).toBeUndefined();
+    }
+
+    // A file that is itself written this way keeps its numbers.
+    writeFileSync(path.join(dir, "steps.txt"), "1| mix\n2| bake\n");
+    await write("steps.txt", "1| mix\n2| bake\n3| cool\n");
+    expect(readFileSync(path.join(dir, "steps.txt"), "utf8")).toBe("1| mix\n2| bake\n3| cool\n");
+
+    expect(withoutReadNumbers("  9| a\n 10| b")).toBeNull();
+    expect(withoutReadNumbers("  1| a\n  2| b")).toBe("a\nb");
   });
 
   it("gates workspace writes and commands on approval and serializes image generation", async () => {

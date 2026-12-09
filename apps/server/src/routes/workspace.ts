@@ -551,6 +551,49 @@ export async function undoWorkspaceEdit(
   } catch (error) { fsError(error); }
 }
 
+/**
+ * What Cloudless changed in a folder that has no Git to ask: each file as it was before the first
+ * of these edits, against how it is now. `undoTokens` are a chat's own edits, oldest first. An edit
+ * that was undone, or whose saved copy has aged out, has no record left and drops out.
+ */
+export function diffWorkspaceEdits(
+  dirPath: string,
+  undoTokens: readonly string[],
+  options: { snapshotStore?: FileSnapshotStore } = {},
+): Pick<WorkspaceGitStatus, "changedFiles" | "diff"> {
+  try {
+    const root = rootDirectory(dirPath);
+    const { dev, ino } = statSync(root);
+    const before = new Map<string, string | null>();
+    for (const token of undoTokens) {
+      const snapshot = snapshots.get(token) ?? options.snapshotStore?.getFileSnapshot(token);
+      if (!snapshot || snapshot.root !== root || snapshot.rootDev !== dev || snapshot.rootIno !== ino) continue;
+      if (!before.has(snapshot.path)) before.set(snapshot.path, snapshot.previous);
+    }
+    const changedFiles: WorkspaceGitStatus["changedFiles"] = [];
+    let diff = "";
+    for (const [path, previous] of before) {
+      let now: string | null;
+      try {
+        const file = filePath(root, path);
+        now = lstatSync(file, { throwIfNoEntry: false }) ? readText(file).content : null;
+      } catch (error) {
+        // A missing parent folder means the file is gone. Anything else cannot be shown as text.
+        if (!(error instanceof WorkspaceError && error.status === 404)) continue;
+        now = null;
+      }
+      if (now === previous) continue;
+      changedFiles.push({ path, status: previous === null ? "A" : now === null ? "D" : "M" });
+      const patch = now === null
+        ? unifiedDiff(path, previous, "").replace("\n+++ b/" + path + "\n", "\n+++ /dev/null\n")
+        : unifiedDiff(path, previous, now);
+      // Past the limit a file keeps its place in the list, without its lines.
+      if (Buffer.byteLength(diff) + Buffer.byteLength(patch) <= maxGitDiffBytes) diff += patch;
+    }
+    return { changedFiles, diff };
+  } catch (error) { fsError(error); }
+}
+
 type GitOutput = { code: number | null; bytes: Buffer; truncated: boolean };
 
 function git(cwd: string, args: string[], limit = 1024 * 1024, timeoutMs = 2_000): Promise<GitOutput> {

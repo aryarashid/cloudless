@@ -4559,6 +4559,21 @@ function stripLineNumbers(text: string): string | null {
   return lines.map((line) => line.replace(LINE_NUMBER_PREFIX, "")).join("\n");
 }
 
+/**
+ * A whole file sent back the way a read showed it: `1| first line` and on, every line numbered in
+ * order from 1. Those numbers are the read's, not the file's. Null when the text is not shaped so.
+ */
+export function withoutReadNumbers(text: string): string | null {
+  const lines = text.split("\n");
+  const body = lines.length > 1 && lines.at(-1) === "" ? lines.slice(0, -1) : lines;
+  if (body.length < 2) return null;
+  for (let i = 0; i < body.length; i++) {
+    const match = /^\s*(\d+)\|(?: |$)/.exec(body[i]!);
+    if (!match || Number(match[1]) !== i + 1) return null;
+  }
+  return lines.map((line) => line.replace(READ_LINE_PREFIX, "")).join("\n");
+}
+
 function leadingSpace(line: string): string {
   return /^[ \t]*/.exec(line)![0];
 }
@@ -5775,13 +5790,14 @@ async function executeAgentToolInner(
 
       case "workspace_write_file": {
         const rel = cleanRelPath(str("path"));
-        const content = typeof args.content === "string" ? args.content : null;
-        if (!rel || content === null) throw new ToolArgumentError("path and content are required.");
+        const sent = typeof args.content === "string" ? args.content : null;
+        if (!rel || sent === null) throw new ToolArgumentError("path and content are required.");
+        let content = sent;
         // "assets/" means a folder. Writing it would leave a file named assets, and nothing could go inside it.
         if (/\/\s*$/.test(str("path"))) {
           throw new ToolArgumentError("path names a folder. Give a file path, such as assets/logo.svg. A folder is made when a file is written in it.");
         }
-        const bytes = Buffer.byteLength(content, "utf8");
+        let bytes = Buffer.byteLength(content, "utf8");
         // Refuse before asking: the user is never shown a change that could not be written.
         if (bytes > MAX_WORKSPACE_WRITE_BYTES) throw new Error("Workspace files must be at most 512 KB.");
         // A redaction marker means this content came from a redacted read; writing it would replace the real secret.
@@ -5794,6 +5810,15 @@ async function executeAgentToolInner(
           previous = (await readWorkspaceFile(root.path, rel)).content;
         } catch (error) {
           if (!(error instanceof WorkspaceError && error.status === 404)) throw error;
+        }
+        // A file copied back whole from a read arrives with the read's line numbers on every line.
+        // They are not the file's, unless the file on disk is itself written that way.
+        const unnumbered = withoutReadNumbers(content);
+        const hadReadNumbers = unnumbered !== null && (previous === null || withoutReadNumbers(previous) === null);
+        if (unnumbered !== null && hadReadNumbers) {
+          // A read does not show the newline that ends a file, so a copy of one arrives without it.
+          content = previous?.endsWith("\n") && !unnumbered.endsWith("\n") ? `${unnumbered}\n` : unnumbered;
+          bytes = Buffer.byteLength(content, "utf8");
         }
         const lines = content ? content.split("\n").length : 0;
         const count = previous === null ? 0 : changedLineCount(previous, content);
@@ -5826,7 +5851,10 @@ async function executeAgentToolInner(
         return {
           ok: true,
           summary: result.created ? `Created ${result.path}` : `Updated ${result.path}`,
-          content: JSON.stringify({ ok: true, path: result.path, created: result.created }),
+          content: JSON.stringify({
+            ok: true, path: result.path, created: result.created,
+            ...(hadReadNumbers ? { note: "The content had a read's line numbers (1| ...) on every line. They were left out, because they are not part of the file." } : {}),
+          }),
         };
       }
 

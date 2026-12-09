@@ -89,11 +89,13 @@ it("tells a folder it could not read from one whose changes it cannot list", () 
   const failed = text(folderChanges({ gitFailed: true }));
   expect(failed).toContain("These changes couldn't be read");
   expect(failed).toContain("Try again");
-  expect(failed).not.toContain("can't be listed");
+  expect(failed).not.toContain("No changes to show");
 
   // A folder without Git: said in plain words, with somewhere to go from here.
   const plain = text(folderChanges({ git: PLAIN_FOLDER }));
-  expect(plain).toContain("Changes can't be listed for this folder");
+  expect(plain).toContain("No changes to show");
+  expect(plain).toContain("what its replies changed in this folder during this chat");
+  expect(plain).toContain("A change that was undone, or that a command made, is not listed.");
   expect(plain).toContain("Undo these changes");
   expect(plain).toContain("Show the files");
   expect(plain).not.toContain("Try again");
@@ -105,6 +107,25 @@ it("tells a folder it could not read from one whose changes it cannot list", () 
   expect(clean).toContain("0 changed");
   expect(clean).toContain("Nothing has changed");
   expect(clean).not.toContain("Try again");
+});
+
+it("shows what Cloudless changed in a folder without Git", () => {
+  // As the server sends it: one patch per file, no `diff --git` lines, and a file too long for its lines.
+  const diff = [
+    "--- a/notes.txt", "+++ b/notes.txt", "@@ -1,2 +1,2 @@", " one", "-two", "+2",
+    "--- /dev/null", "+++ b/list.txt", "@@ -0,0 +1 @@", "+milk",
+    "--- a/old.txt", "+++ /dev/null", "@@ -1 +0,0 @@", "-gone", "",
+  ].join("\n");
+  const changedFiles = [
+    { path: "notes.txt", status: "M" }, { path: "list.txt", status: "A" },
+    { path: "old.txt", status: "D" }, { path: "long.txt", status: "M" },
+  ];
+  const changed = folderChanges({ git: { ...PLAIN_FOLDER, changedFiles, diff } });
+  expect(changed).toContain("4 changed by Cloudless in this chat");
+  for (const shown of ["notes.txt", "list.txt", "old.txt", "long.txt", "milk", "gone"]) expect(changed).toContain(shown);
+  expect(changed).not.toContain("No changes to show");
+  expect(changed).not.toContain("Nothing has changed");
+  expect(changed).not.toMatch(/\bGit\b|commit/);
 });
 
 it("hides the branch badge when no branch is checked out", () => {

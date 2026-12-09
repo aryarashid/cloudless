@@ -1116,6 +1116,10 @@ export interface WorkspaceEntry {
   size?: number;
 }
 
+/**
+ * A linked folder's changes. With Git they are the folder's own, since its last commit. Without Git
+ * they are what Cloudless changed in this chat, from the copies it keeps for Undo.
+ */
 export interface WorkspaceGitStatus {
   isGitRepo: boolean;
   branch: string | null;
