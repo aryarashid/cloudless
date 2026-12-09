@@ -5,6 +5,10 @@ public struct ChatView: View {
     @Bindable var vm: CloudlessViewModel
     @FocusState private var composerFocused: Bool
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var splitVisibility: NavigationSplitViewVisibility = .all
+    /// How far a drawer swipe has moved, while a finger is down.
+    @State private var drawerDrag: CGFloat = 0
 
     private let starterPrompts: [(title: String, detail: String, prompt: String)] = [
         ("Chart quarterly output", "Native chart from Q1 to Q4 data", "Plot these quarterly figures as a cloudless-chart line chart with a short title and one-line takeaway: Solar (GW): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW): Q1 24, Q2 29, Q3 31, Q4 38."),
@@ -18,6 +22,108 @@ public struct ChatView: View {
     }
 
     public var body: some View {
+        Group {
+            if horizontalSizeClass == .regular {
+                splitLayout
+            } else {
+                drawerLayout
+            }
+        }
+        .sheet(isPresented: $vm.showSettings) {
+            SettingsView(vm: vm)
+        }
+        .pictureSheet(
+            pending: vm.pendingPicture,
+            onFinish: { vm.finishPicture(at: $0) },
+            onCancel: { vm.cancelPicture() }
+        )
+    }
+
+    // MARK: - Layout
+
+    /// iPad and wide windows: the chats stay in a sidebar beside the conversation.
+    private var splitLayout: some View {
+        NavigationSplitView(columnVisibility: $splitVisibility) {
+            ConversationList(vm: vm)
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
+        } detail: {
+            chatScreen(showsDrawerButton: false)
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+
+    /// iPhone: the chats slide in from the left edge and push the conversation aside.
+    private var drawerLayout: some View {
+        GeometryReader { geo in
+            let width = min(geo.size.width * 0.84, 340)
+            let progress = drawerProgress(width: width)
+            ZStack(alignment: .leading) {
+                chatScreen(showsDrawerButton: true)
+                    .overlay {
+                        Color.black
+                            .opacity(0.32 * progress)
+                            .ignoresSafeArea()
+                            .allowsHitTesting(vm.showConversations)
+                            .onTapGesture { setDrawer(open: false) }
+                            .accessibilityHidden(true)
+                    }
+                    .offset(x: width * progress)
+                    .accessibilityHidden(vm.showConversations)
+
+                ConversationList(vm: vm, onDone: { setDrawer(open: false) })
+                    .frame(width: width)
+                    .offset(x: -width * (1 - progress))
+                    .shadow(color: .black.opacity(0.18 * progress), radius: 16, x: 4)
+                    .accessibilityHidden(!vm.showConversations)
+                    .accessibilityAddTraits(.isModal)
+                    .accessibilityAction(.escape) { setDrawer(open: false) }
+            }
+            .simultaneousGesture(drawerGesture(width: width))
+        }
+    }
+
+    private func drawerProgress(width: CGFloat) -> CGFloat {
+        let base: CGFloat = vm.showConversations ? width : 0
+        return min(max((base + drawerDrag) / width, 0), 1)
+    }
+
+    private func drawerGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+            .onChanged { value in
+                let dx = value.translation.width
+                guard abs(dx) > abs(value.translation.height) else { return }
+                // Closed: only a swipe that starts at the left edge opens it, so chat scrolling
+                // and text selection keep working. Open: a swipe left anywhere closes it.
+                if vm.showConversations {
+                    drawerDrag = min(dx, 0)
+                } else if value.startLocation.x < 28 {
+                    if composerFocused { composerFocused = false }
+                    drawerDrag = max(dx, 0)
+                }
+            }
+            .onEnded { value in
+                guard drawerDrag != 0 else { return }
+                let projected = (vm.showConversations ? width : 0) + value.predictedEndTranslation.width
+                let open = vm.showConversations ? projected > width * 0.6 : projected > width * 0.4
+                withAnimation(Self.drawerAnimation) {
+                    vm.showConversations = open
+                    drawerDrag = 0
+                }
+            }
+    }
+
+    private func setDrawer(open: Bool) {
+        if open { composerFocused = false }
+        withAnimation(Self.drawerAnimation) {
+            vm.showConversations = open
+            drawerDrag = 0
+        }
+    }
+
+    private static let drawerAnimation = Animation.spring(response: 0.34, dampingFraction: 0.9)
+
+    private func chatScreen(showsDrawerButton: Bool) -> some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let conv = vm.activeConversation, !conv.messages.isEmpty {
@@ -35,14 +141,16 @@ public struct ChatView: View {
             .background(CloudlessTheme.canvas)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        vm.showHistorySheet = true
-                    } label: {
-                        Image(systemName: "sidebar.left")
-                            .foregroundStyle(CloudlessTheme.inkPrimary)
+                if showsDrawerButton {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            setDrawer(open: true)
+                        } label: {
+                            Image(systemName: "sidebar.left")
+                                .foregroundStyle(CloudlessTheme.inkPrimary)
+                        }
+                        .accessibilityLabel("Chats")
                     }
-                    .accessibilityLabel("Conversations")
                 }
 
                 ToolbarItem(placement: .principal) {
@@ -72,12 +180,6 @@ public struct ChatView: View {
                     }
                     .accessibilityLabel("Settings")
                 }
-            }
-            .sheet(isPresented: $vm.showSettings) {
-                SettingsView(vm: vm)
-            }
-            .sheet(isPresented: $vm.showHistorySheet) {
-                HistorySheet(vm: vm)
             }
         }
     }
@@ -758,67 +860,5 @@ private struct WebSourcesList: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(CloudlessTheme.surface)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-    }
-}
-
-private struct HistorySheet: View {
-    @Bindable var vm: CloudlessViewModel
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if vm.filteredConversations.isEmpty {
-                    ContentUnavailableView(
-                        vm.searchQuery.isEmpty ? "No conversations yet" : "No matches",
-                        systemImage: "bubble.left.and.bubble.right",
-                        description: Text(vm.searchQuery.isEmpty ? "All chats are stored privately on this device." : "Try a different search term.")
-                    )
-                } else {
-                    ForEach(vm.filteredConversations) { conv in
-                        Button {
-                            vm.selectConversation(conv.id)
-                            dismiss()
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(conv.title)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(CloudlessTheme.inkPrimary)
-                                    .lineLimit(1)
-                                (Text("\(conv.messages.count) \(conv.messages.count == 1 ? "message" : "messages"), ")
-                                    + Text(conv.updatedAt, style: .relative))
-                                .font(.caption2)
-                                .foregroundStyle(CloudlessTheme.inkMuted)
-                            }
-                            .padding(.vertical, 2)
-                        }
-                        .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) {
-                                vm.deleteConversation(conv.id)
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
-                    }
-                }
-            }
-            .searchable(text: $vm.searchQuery, prompt: "Search local history")
-            .navigationTitle("Conversations")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Close") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        vm.newChat()
-                        dismiss()
-                    } label: {
-                        Image(systemName: "square.and.pencil")
-                    }
-                    .accessibilityLabel("New chat")
-                }
-            }
-        }
     }
 }
