@@ -60,6 +60,22 @@ it("leaves out steps that show up elsewhere, and counts steps the record dropped
     .toBe("Ran 1 command, read 1 file, 1 step didn't work");
 });
 
+it("does not say a file changed when the edit did not work", () => {
+  // An edit that failed changed nothing, so it is only a step that did not work.
+  expect(toolSummary([
+    tool("workspace_read_file", "index.html", true),
+    tool("workspace_read_file", "styles.css", true),
+    tool("workspace_edit_file", "index.html", false),
+    tool("workspace_edit_file", "index.html", false),
+  ])).toBe("Read 2 files, 2 steps didn't work");
+  // The same file counts once it is changed, whatever failed before.
+  expect(toolSummary([tool("workspace_edit_file", "a.ts", false), tool("workspace_edit_file", "a.ts", true)]))
+    .toBe("Changed 1 file, 1 step didn't work");
+  // With nothing else to say, the line still opens onto the steps.
+  expect(toolSummary([tool("workspace_write_file", "a.ts", false)])).toBe("1 step didn't work");
+  expect(toolSummary([tool("generate_image", "a cat", false)])).toBe("1 step didn't work");
+});
+
 it("names the step under way the way a person would say it", () => {
   expect(liveToolText(tool("workspace_read_file", "src/components/app.ts"))).toBe("Reading app.ts");
   expect(liveToolText(tool("workspace_edit_file", "C:\\work\\main.py"))).toBe("Editing main.py");

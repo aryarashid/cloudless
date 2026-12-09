@@ -1188,7 +1188,11 @@ export type ServerEvent =
 
 export type ChatStreamEvent =
   | { type: "user_message"; message: ChatMessage; seq?: number }
-  | { type: "model_loading"; modelId: string; modelName: string; seq?: number }
+  /**
+   * `download` is set while the wait is a one-time download for the model, not the model starting:
+   * the file that lets it see pictures. Sent again as the download moves on.
+   */
+  | { type: "model_loading"; modelId: string; modelName: string; download?: { receivedBytes: number; totalBytes: number }; seq?: number }
   | { type: "model_ready"; modelId: string; seq?: number }
   /** `workflow` is set only when `name` is `USE_WORKFLOW_STEP`. That step is sent by the server, not asked for by the model. */
   | { type: "tool_call"; id: string; name: string; label: string; detail?: string; workflow?: UseWorkflowStep; seq?: number }

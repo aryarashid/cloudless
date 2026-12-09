@@ -1272,6 +1272,19 @@ export function createApiServer({
   }
 
   /**
+   * The pictures a follow-up with none of its own is shown again: those of the last message that
+   * had any, when a model looked at them directly. A picture that was described for a model that
+   * cannot see already travels with the chat as that saved text. A picture no longer on disk is
+   * left out.
+   */
+  async function picturesToShowAgain(earlier: readonly ChatMessage[]): Promise<ChatAttachment[]> {
+    const from = earlier.findLast((message) => message.role === "user" && message.attachments?.some((file) => file.kind === "image"));
+    if (!from || from.attachments!.some((file) => file.kind === "image" && file.seenText !== undefined)) return [];
+    const loaded = await withImageData(from, new Map());
+    return loaded.attachments?.filter((file) => file.kind === "image" && file.dataUrl) ?? [];
+  }
+
+  /**
    * Removes the stored image files of these messages, except any file a saved message still
    * references (an edit that kept the image, or a copy elsewhere).
    */
@@ -2025,6 +2038,13 @@ export function createApiServer({
         const selectedModelId = requestedModel ?? (conversation.modelId || "auto");
         const installedModels = modelManager.getInstalledModels();
         const promptHasImages = Boolean(promptAttachments?.some((file) => file.kind === "image"));
+        // "What colour is the circle?" after a picture is still about that picture, and a model that
+        // looked at it directly left no text about it behind. So the picture is shown again, to a
+        // model that can see it without downloading anything first.
+        const earlierPictures = vision && !promptHasImages ? await picturesToShowAgain(priorHistory) : [];
+        const canShowAgain = (candidate: ModelState) =>
+          Boolean(candidate.definition.mmproj && modelManager.getMmprojPath?.(candidate.definition.id));
+        const showAgainModels = earlierPictures.length ? installedModels.filter(canShowAgain) : [];
         const routeInput = {
           content: promptInput, hasAttachments: Boolean(promptAttachments?.length),
           hasImages: promptHasImages,
@@ -2040,8 +2060,10 @@ export function createApiServer({
           ? installedModels.filter((candidate) => candidate.definition.mmproj && modelManager.getMmprojPath?.(candidate.definition.id))
           : null;
         const manualModel = installedModels.some((candidate) => candidate.definition.id === selectedModelId);
-        const routed = routePrompt({ ...routeInput,
-          installedModels: !manualModel && offlineVision?.length ? offlineVision : installedModels });
+        // Auto picks as it always does, but only among the models that can be shown the earlier
+        // picture, so the chat does not move to one that would answer "I see no picture".
+        const autoModels = offlineVision?.length ? offlineVision : showAgainModels.length ? showAgainModels : installedModels;
+        const routed = routePrompt({ ...routeInput, installedModels: manualModel ? installedModels : autoModels });
         const imagePrompt = imageRuntime && mode !== "chat" && (routed.intent === "image" || retryImage)
           ? (routed.imagePrompt ?? retryImage?.prompt ?? promptInput).trim() : undefined;
         if (imagePrompt === "") throw new HttpError(400, "An image prompt is required.");
@@ -2054,6 +2076,8 @@ export function createApiServer({
             ? requireInstalled(selectedModel(requestedModel))
             : requireInstalled(routedModel ?? conversationModel ?? selectedModel(undefined))
           : undefined;
+        // A model the person picked that cannot see answers from the chat's text, as before.
+        const showAgain = model && canShowAgain(model) ? earlierPictures : [];
         // No 422 here: Try again on an old picture turn still answers as text when the engine cannot see.
         const relay = Boolean(vision && promptHasImages && model && !model.definition.mmproj && hasCapability("see", installedModels));
         const lookerId = relay ? routePrompt({ ...routeInput, selectedModelId: "auto",
@@ -2337,8 +2361,30 @@ export function createApiServer({
         if (db.getSettings().webAccessEnabled === false) throw new Error(PICTURE_OFFLINE);
         // Older runtime adapters can own their projector without a manager download hook.
         if (!modelManager.ensureMmproj) return { path: null, fetched: false };
-        send({ type: "model_loading", modelId: target.definition.id, modelName: `${target.definition.displayName} (vision)` });
-        const path = await modelManager.ensureMmproj?.(target.definition.id, signal, keep);
+        // This wait is a download, often a long one, so say so and say how far it has got.
+        const totalBytes = target.definition.mmproj?.sizeBytes ?? 0;
+        let said = -1;
+        const say = () => {
+          const download = modelManager.getMmprojDownload?.(target.definition.id) ?? (totalBytes > 0 ? { receivedBytes: 0, totalBytes } : null);
+          const percent = download ? Math.floor((download.receivedBytes / download.totalBytes) * 100) : 0;
+          if (percent === said || signal.aborted) return;
+          said = percent;
+          send({
+            type: "model_loading",
+            modelId: target.definition.id,
+            modelName: download ? target.definition.displayName : `${target.definition.displayName} (vision)`,
+            ...(download ? { download } : {}),
+          });
+        };
+        say();
+        const ticker = setInterval(say, 1000);
+        ticker.unref?.();
+        let path: string | null | undefined;
+        try {
+          path = await modelManager.ensureMmproj?.(target.definition.id, signal, keep);
+        } finally {
+          clearInterval(ticker);
+        }
         if (!path) throw new Error(PICTURE_FAILED);
         return { path, fetched: true };
       };
@@ -2388,6 +2434,9 @@ export function createApiServer({
         db.markConversationTaint(id, { untrustedContext: true });
       } else if (vision && promptHasImages && model.definition.mmproj) {
         mmprojPath = (await getProjector(model)).path;
+      } else if (showAgain.length) {
+        // Already on disk, or the picture is not shown again. A follow-up never waits on a download.
+        mmprojPath = modelManager.getMmprojPath?.(model.definition.id) ?? null;
       }
       const historyMessages = savedMessages
         .filter((message) => !message.aborted || Boolean(message.content) || Boolean(message.images?.length) || Boolean(message.clarifications?.length));
@@ -2402,6 +2451,15 @@ export function createApiServer({
           const shown = sendsPictures && Boolean(model.definition.mmproj);
           return { role: message.role, content: promptContent(message, sendsPictures, shown ? undefined : contextLength) };
         });
+      // The earlier picture goes on the request itself, where a turn's own pictures go.
+      const request = latestUserIndex === -1 ? undefined : rawMessages[latestUserIndex];
+      if (request && typeof request.content === "string" && showAgain.length && mmprojPath) {
+        const names = showAgain.map((file) => escapeText(file.name).replaceAll('"', "&quot;")).join(", ");
+        rawMessages[latestUserIndex] = { ...request, content: [
+          { type: "text", text: `${request.content}\n\n[Shown again from earlier in this chat: ${names}]` },
+          ...showAgain.map((file): ChatContentPart => ({ type: "image_url", image_url: { url: file.dataUrl! } })),
+        ] };
+      }
       // Taken before any trimming, so a block cut later can be told from a message that quotes the tag.
       let fences = pictureFences(rawMessages);
       const historyKeys = historyMessages.map((message) => `${message.id}:${message.content.length}:${message.clarifications?.length ?? 0}`);

@@ -180,6 +180,32 @@ describe("vision projector setup", () => {
     await manager.deleteModel(VISION_MODEL);
   });
 
+  it("says how far a projector download has got, and nothing once it is over", async () => {
+    const { manager, definition } = await managerWithInstalledModel(null);
+    expect(manager.getMmprojDownload(VISION_MODEL)).toBeNull();
+    const first = new Uint8Array(4096);
+    first.set([0x47, 0x47, 0x55, 0x46]);
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      // The first part arrives, then the connection stays open until it is cancelled.
+      const body = new ReadableStream<Uint8Array>({
+        start(stream) {
+          stream.enqueue(first);
+          init?.signal?.addEventListener("abort", () => stream.error(init.signal?.reason ?? new Error("aborted")), { once: true });
+        },
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "application/octet-stream" } });
+    });
+    const controller = new AbortController();
+    const pending = manager.ensureMmproj(VISION_MODEL, controller.signal);
+    await vi.waitFor(() =>
+      expect(manager.getMmprojDownload(VISION_MODEL)).toEqual({ receivedBytes: first.length, totalBytes: definition.mmproj!.sizeBytes }),
+    );
+    controller.abort();
+    await expect(pending).rejects.toBeTruthy();
+    await vi.waitFor(() => expect(manager.getMmprojDownload(VISION_MODEL)).toBeNull());
+    await manager.deleteModel(VISION_MODEL);
+  });
+
   it("honours Stop that arrives while the projector file is being checked", async () => {
     const { manager } = await managerWithInstalledModel(null);
     const fetchMock = stubProjectorFetch();

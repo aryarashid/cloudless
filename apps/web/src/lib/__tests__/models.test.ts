@@ -1,7 +1,7 @@
 import type { ModelState } from "@cloudless/shared";
 import { describe, expect, it } from "vitest";
 
-import { licenseNotices, modelLabel, modelLicense, modelTagline, warmingModel } from "../models";
+import { licenseNotices, modelLabel, modelLicense, modelTagline, waitingOnModelText, warmingModel } from "../models";
 
 function model(id: string, role: "fast" | "balanced" | "smart", status: ModelState["status"]): ModelState {
   return {
@@ -70,5 +70,22 @@ describe("modelLicense", () => {
     expect(licenseNotices([{ license: stability }, { license: apache }, { license: stability }, {}])).toEqual([
       "Powered by Stability AI",
     ]);
+  });
+});
+
+describe("waitingOnModelText", () => {
+  it("says a model is starting", () => {
+    expect(waitingOnModelText("Balanced")).toBe("Warming up Balanced");
+    expect(waitingOnModelText(null)).toBe("Warming up the model");
+  });
+
+  it("says a download is a download, how far it has got and that it happens once", () => {
+    const total = 1.2 * 1024 ** 3;
+    expect(waitingOnModelText("Balanced", { receivedBytes: 0, totalBytes: total }))
+      .toBe("Downloading what Balanced needs to see pictures (0% of 1.2 GB, one time)");
+    expect(waitingOnModelText("Balanced", { receivedBytes: total / 4, totalBytes: total }))
+      .toBe("Downloading what Balanced needs to see pictures (25% of 1.2 GB, one time)");
+    // A size of nothing is no download to speak of.
+    expect(waitingOnModelText("Balanced", { receivedBytes: 0, totalBytes: 0 })).toBe("Warming up Balanced");
   });
 });

@@ -394,6 +394,8 @@ export class ModelManager extends EventEmitter implements IModelManager {
   private ranks = new Map<string, ModelMachineRank>();
   private readonly downloads = new Map<string, ActiveDownload>();
   private readonly mmprojDownloads = new Map<string, ActiveMmprojDownload>();
+  /** Bytes on disk so far for each projector download that is running. */
+  private readonly mmprojReceived = new Map<string, number>();
   /** How many chat turns are about to use each model. Auto-clean leaves these alone. */
   private readonly turnHolds = new Map<string, number>();
   /** Models being deleted right now; nothing may start a projector download for them. */
@@ -1011,6 +1013,13 @@ export class ModelManager extends EventEmitter implements IModelManager {
     return [...kept];
   }
 
+  /** How far the projector download for a model has got. Null when none is running. */
+  getMmprojDownload(modelId: string): { receivedBytes: number; totalBytes: number } | null {
+    const totalBytes = this.states.get(modelId)?.definition.mmproj?.sizeBytes;
+    if (!totalBytes || !this.mmprojDownloads.has(modelId)) return null;
+    return { receivedBytes: Math.min(totalBytes, this.mmprojReceived.get(modelId) ?? 0), totalBytes };
+  }
+
   /**
    * Ensures a multimodal model's verified `--mmproj` vision projector is downloaded
    * on disk. Safe to call concurrently (single-flight per model) and aborts cleanly.
@@ -1056,6 +1065,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
         () => {
           if (this.mmprojDownloads.get(modelId) === created) {
             this.mmprojDownloads.delete(modelId);
+            this.mmprojReceived.delete(modelId);
           }
         },
       );
@@ -1173,6 +1183,7 @@ export class ModelManager extends EventEmitter implements IModelManager {
     }
     const offset = await fileSize(partPath);
     const needed = Math.max(0, mmproj.sizeBytes - offset);
+    this.mmprojReceived.set(definition.id, offset);
 
     const attempt = new AbortController();
     const attemptSignal = AbortSignal.any([signal, attempt.signal]);
@@ -1259,11 +1270,13 @@ export class ModelManager extends EventEmitter implements IModelManager {
           });
 
           let downloaded = resumeOffset;
+          this.mmprojReceived.set(definition.id, downloaded);
           let lastReserveAt = Date.now();
           const watchdog = new Transform({
             transform: (chunk: Buffer, _encoding, callback) => {
               armStall();
               downloaded += chunk.length;
+              this.mmprojReceived.set(definition.id, downloaded);
               const now = Date.now();
               if (now - lastReserveAt >= 500) {
                 lastReserveAt = now;

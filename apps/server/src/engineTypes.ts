@@ -140,6 +140,8 @@ export interface IModelManager extends EventEmitter {
    * other models that making room for it must not remove.
    */
   ensureMmproj?(modelId: string, signal?: AbortSignal, keep?: readonly string[]): Promise<string | null>;
+  /** How far the projector download for a model has got. Null when none is running. */
+  getMmprojDownload?(modelId: string): { receivedBytes: number; totalBytes: number } | null;
   /** Resolved `.part` file paths currently being written (weights + vision projectors). */
   getActivePartPaths?(): ReadonlySet<string>;
   /** Model IDs with an active weight or vision-projector download that must not be evicted. */

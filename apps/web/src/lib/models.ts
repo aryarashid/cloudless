@@ -79,6 +79,20 @@ export function percentLabel(fraction: number): string {
   return `${Math.floor(Math.min(1, Math.max(0, fraction)) * 100)}%`;
 }
 
+/**
+ * The line shown while a reply waits on a model. Most waits are the model starting. One is a
+ * download: the file a model needs before it can see pictures, fetched the first time it is asked to.
+ */
+export function waitingOnModelText(
+  name: string | null | undefined,
+  download?: { receivedBytes: number; totalBytes: number } | null,
+): string {
+  const who = name || "the model";
+  if (!download || !(download.totalBytes > 0)) return `Warming up ${who}`;
+  const done = percentLabel(download.receivedBytes / download.totalBytes);
+  return `Downloading what ${who} needs to see pictures (${done} of ${formatBytes(download.totalBytes)}, one time)`;
+}
+
 export function modelSizeLabel(model: ModelState): string {
   return formatBytes(model.totalBytes || model.definition.sizeBytes);
 }
