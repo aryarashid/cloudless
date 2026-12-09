@@ -31,7 +31,7 @@ public enum PictureMaker {
     public static let engineName = "Apple Image Playground"
 
     #if os(macOS)
-    static let needsAppleIntelligence = "This Mac can't make pictures. Cloudless draws them with Apple's Image Playground, which needs Apple Intelligence turned on, on macOS 15.1 or later with an Apple silicon Mac."
+    static let needsAppleIntelligence = "This Mac can't make pictures. Cloudless draws them with Apple's Image Playground, which needs Apple Intelligence turned on, on an Apple silicon Mac with macOS 15.2 or later."
     #else
     static let needsAppleIntelligence = "This device can't make pictures. Cloudless draws them with Apple's Image Playground, which needs Apple Intelligence turned on, on a device that supports it. Cloudless on a Mac or PC can make them."
     #endif
