@@ -4155,7 +4155,8 @@ export function createApiServer({
       const status = await getWorkspaceGitStatus(workspacePath);
       if (status.isGitRepo) return json(res, status);
       // No Git to ask, so list what this chat's own replies changed, from the copies kept for Undo.
-      const undoTokens = db.listRuns(id, 200).reverse()
+      // Runs come oldest first, so each file is compared from before the chat first touched it.
+      const undoTokens = db.listRuns(id, 200)
         .flatMap((run) => run.files.flatMap((file) => (file.undoToken ? [file.undoToken] : [])));
       return json(res, { ...status, ...diffWorkspaceEdits(workspacePath, undoTokens, { snapshotStore: db }) });
     }

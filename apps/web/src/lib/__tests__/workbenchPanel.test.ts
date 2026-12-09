@@ -94,7 +94,8 @@ it("tells a folder it could not read from one whose changes it cannot list", () 
   // A folder without Git: said in plain words, with somewhere to go from here.
   const plain = text(folderChanges({ git: PLAIN_FOLDER }));
   expect(plain).toContain("No changes to show");
-  expect(plain).toContain("what it changed in this folder during this chat");
+  expect(plain).toContain("what its replies changed in this folder during this chat");
+  expect(plain).toContain("A change that was undone, or that a command made, is not listed.");
   expect(plain).toContain("Undo these changes");
   expect(plain).toContain("Show the files");
   expect(plain).not.toContain("Try again");

@@ -802,6 +802,41 @@ describe("v3 HTTP contracts", () => {
     expect(await json(route + "/file?path=hello.txt")).toMatchObject({ content: "impostor\n" });
   });
 
+  it("lists a chat's own changes for a folder without Git, each from before the chat first touched it", async () => {
+    requestToken = "workspace-token";
+    await startApi(undefined, { apiToken: requestToken });
+    const folder = join(dataDir, "plain");
+    await mkdir(folder);
+    await writeFile(join(folder, "list.txt"), "milk\n");
+    const chat = db.createConversation(modelId);
+    const route = `/api/conversations/${chat.id}/workspace`;
+    await json(route, "POST", { path: folder });
+    expect(await json(route + "/git")).toMatchObject({ isGitRepo: false, changedFiles: [], diff: "" });
+
+    // Two replies change the same two files. A reply's changes reach its run record with their undo handles.
+    const reply = async (id: string, createdAt: number, files: Record<string, string>) => {
+      const user = db.addMessage(message(chat.id, id, "Change the files", createdAt));
+      const run = db.createRun({ conversationId: chat.id, userMessageId: user.id, surface: "project" });
+      const changed: { path: string; action: "created" | "edited"; undoToken: string }[] = [];
+      for (const [path, content] of Object.entries(files)) {
+        const edit = await json(route + "/apply", "POST", { path, content });
+        changed.push({ path, action: edit.created ? "created" : "edited", undoToken: edit.undoToken });
+      }
+      db.updateRun(run.id, { files: changed, status: "done" });
+    };
+    await reply("first", 1, { "list.txt": "milk\neggs\n", "notes.txt": "one\n" });
+    await reply("second", 2, { "list.txt": "milk\neggs\nbutter\n", "notes.txt": "one\ntwo\n" });
+
+    // The second reply's edits do not hide the first's: the list starts from the file as the chat found it.
+    const status = await json(route + "/git");
+    expect(status).toMatchObject({ isGitRepo: false,
+      changedFiles: [{ path: "list.txt", status: "M" }, { path: "notes.txt", status: "A" }] });
+    expect(status.diff).toContain("--- a/list.txt\n+++ b/list.txt\n");
+    expect(status.diff).toContain(" milk\n+eggs\n+butter\n");
+    expect(status.diff).toContain("--- /dev/null\n+++ b/notes.txt\n");
+    expect(status.diff).toContain("+one\n+two\n");
+  });
+
   it("S8: refuses privileged host routes without a configured session token, but keeps the basics open", async () => {
     await startApi();
     const chat = db.createConversation(modelId);

@@ -602,9 +602,9 @@ export function DiffTab({
           // Without Git the server lists this chat's own edits, from the copies it keeps for Undo.
           <EmptyPane icon={<GitCompareArrowsIcon aria-hidden="true" />} title="No changes to show">
             <p>
-              Cloudless lists here what it changed in this folder during this chat, for seven days. A change that
-              was undone, or that a command made, is not listed. If a reply's changes can still be undone, “Undo
-              these changes” is under that reply.
+              Cloudless lists here what its replies changed in this folder during this chat, for seven days. A change
+              that was undone, or that a command made, is not listed. If a reply's changes can still be undone,
+              “Undo these changes” is under that reply.
             </p>
             {onShowFolder && (
               <Button className="mt-3" onClick={onShowFolder} size="sm" variant="outline">
