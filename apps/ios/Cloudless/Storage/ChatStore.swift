@@ -217,9 +217,11 @@ public final class ChatStore {
     }
 
     /// Saves a picture for a reply and returns its file name.
-    public func savePicture(_ data: Data, for messageID: UUID) throws -> String {
+    public func savePicture(_ data: Data, for messageID: UUID, fileExtension: String = "png") throws -> String {
         ensureDirectories()
-        let name = "\(messageID.uuidString).png"
+        // Image Playground hands back HEIC or PNG; keep its own type. Only plain letters are kept.
+        let ext = fileExtension.lowercased().filter { $0.isLetter || $0.isNumber }
+        let name = "\(messageID.uuidString).\(ext.isEmpty || ext.count > 5 ? "png" : ext)"
         try data.write(to: picturesDirectory.appendingPathComponent(name), options: .atomic)
         return name
     }

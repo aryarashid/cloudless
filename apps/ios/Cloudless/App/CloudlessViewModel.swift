@@ -23,16 +23,22 @@ public final class CloudlessViewModel {
     /// The reply waiting on a web search, while the search runs.
     public var searchingMessageID: UUID?
     public var activeGenerationError: String?
-    /// Whether this device can make pictures. Nil until the first check finishes.
-    public var pictureSupport: PhonePictureSupport?
     /// The reply a picture is being made for, and what is happening.
     public var pictureWork: PictureWork?
+    /// The picture request Apple's Image Playground sheet is open for.
+    public var pendingPicture: PendingPicture?
+    /// Whether the Image Playground sheet is on screen. Turns false the moment it closes.
+    public var pictureSheetShown: Bool = false
+
+    /// Whether this device can make pictures right now. A cheap system check, asked each time,
+    /// since Apple Intelligence can be turned on or finish downloading while the app is open.
+    public var pictureSupport: PhonePictureSupport { PictureMaker.support() }
     public var settings: ChatStore.PersistedSettings
     public var hardware: DeviceHardwareInfo
     public var storageUsage: StorageUsageSnapshot
 
     public var showSettings: Bool = false
-    public var showHistorySheet: Bool = false
+    public var showConversations: Bool = false
 
     private let webSearch = WebSearchClient()
     private var generationTask: Task<Void, Never>?
@@ -72,10 +78,6 @@ public final class CloudlessViewModel {
             .sorted { $0.updatedAt > $1.updatedAt }
         self.activeConversationID = conversations.first?.id
         refreshInstalledModels()
-        Task { [weak self] in
-            let support = await PictureMaker.support()
-            self?.pictureSupport = support
-        }
     }
 
     public var activeConversation: Conversation? {
@@ -123,7 +125,7 @@ public final class CloudlessViewModel {
         activeGenerationError = nil
         activeConversationID = id
         composerText = drafts[draftKey(for: id)] ?? ""
-        showHistorySheet = false
+        showConversations = false
     }
 
     public func deleteConversation(_ id: UUID) {
@@ -321,7 +323,7 @@ public final class CloudlessViewModel {
                 decision: decision,
                 web: web,
                 contextTokens: contextTokens,
-                picturesAvailable: pictureSupport?.isAvailable
+                picturesAvailable: pictureSupport.isAvailable
             )
             let started = Date()
             var rawBuffer = ""
@@ -411,12 +413,15 @@ public final class CloudlessViewModel {
     }
 
     public func stopGeneration() {
+        if pendingPicture != nil { cancelPicture() }
         activeGenerationID = nil
         searchingMessageID = nil
         generationTask?.cancel()
         generationTask = nil
         isGenerating = false
         pictureWork = nil
+        pendingPicture = nil
+        pictureSheetShown = false
     }
 
     /// Answers a picture request with a picture made on this device, or says why it can't.
@@ -447,55 +452,62 @@ public final class CloudlessViewModel {
         conversations[convIndex].updatedAt = Date()
         store.saveConversations(conversations)
 
-        let generationID = UUID()
-        activeGenerationID = generationID
-        isGenerating = true
-        pictureWork = PictureWork(messageID: assistantID, status: "Getting ready to draw…")
-
-        generationTask = Task { [weak self] in
-            guard let self else { return }
-            let support: PhonePictureSupport
-            // Only a yes is kept. A no is checked again, since Apple Intelligence may have
-            // finished downloading or been turned on since the last check.
-            if pictureSupport == .available {
-                support = .available
-            } else {
-                support = await PictureMaker.support()
-                pictureSupport = support
-            }
-            switch support {
-            case .unavailable(let reason):
-                setAssistantPicture(conversationID: convID, messageID: assistantID, content: reason, pictureFile: nil)
-            case .available:
-                // The chat model makes room, so the two never compete for memory.
-                await llamaEngine.unload()
-                // Stopped while the chat model was unloading: draw nothing.
-                guard !Task.isCancelled, activeGenerationID == generationID else { break }
-                pictureWork = PictureWork(messageID: assistantID, status: "Drawing \u{201C}\(prompt)\u{201D}…")
-                do {
-                    let data = try await PictureMaker.makePicture(prompt: prompt)
-                    if activeGenerationID == generationID, !Task.isCancelled {
-                        let name = try store.savePicture(data, for: assistantID)
-                        setAssistantPicture(conversationID: convID, messageID: assistantID, content: PictureMaker.caption(for: prompt), pictureFile: name)
-                        UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    }
-                } catch {
-                    if !Task.isCancelled && activeGenerationID == generationID {
-                        setAssistantPicture(conversationID: convID, messageID: assistantID, content: error.localizedDescription, pictureFile: nil)
-                    }
-                }
-            }
-
-            removeEmptyAssistantMessage(conversationID: convID, messageID: assistantID)
-            if pictureWork?.messageID == assistantID { pictureWork = nil }
-            if activeGenerationID == generationID {
-                isGenerating = false
-                generationTask = nil
-                activeGenerationID = nil
-            }
+        switch pictureSupport {
+        case .unavailable(let reason):
+            setAssistantPicture(conversationID: convID, messageID: assistantID, content: reason, pictureFile: nil)
             store.saveConversations(conversations)
-            storageUsage = store.storageUsage(limitGB: settings.storageLimitGB)
+        case .available:
+            // The chat model makes room, so the two never compete for memory.
+            let engine = llamaEngine
+            Task { await engine.unload() }
+            activeGenerationID = UUID()
+            isGenerating = true
+            pictureWork = PictureWork(messageID: assistantID, status: "Choose a picture in Image Playground\u{2026}")
+            pendingPicture = PendingPicture(conversationID: convID, messageID: assistantID, prompt: prompt)
+            pictureSheetShown = true
         }
+    }
+
+    /// Image Playground handed back the picture someone chose.
+    public func finishPicture(at url: URL) {
+        guard let pending = pendingPicture else { return }
+        let caption = PictureMaker.caption(for: pending.prompt)
+        do {
+            let data = try Data(contentsOf: url)
+            let name = try store.savePicture(data, for: pending.messageID, fileExtension: url.pathExtension)
+            setAssistantPicture(conversationID: pending.conversationID, messageID: pending.messageID, content: caption, pictureFile: name)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        } catch {
+            setAssistantPicture(conversationID: pending.conversationID, messageID: pending.messageID, content: PictureMaker.savingFailedCaption, pictureFile: nil)
+        }
+        endPictureRequest(pending)
+    }
+
+    /// The sheet closed. A swipe down calls neither handler, so wait a moment for a chosen
+    /// picture to arrive first, then treat anything still pending as cancelled.
+    public func pictureSheetClosed() {
+        guard let pending = pendingPicture else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, self.pendingPicture == pending else { return }
+            self.cancelPicture()
+        }
+    }
+
+    /// Image Playground closed without a picture.
+    public func cancelPicture() {
+        guard let pending = pendingPicture else { return }
+        setAssistantPicture(conversationID: pending.conversationID, messageID: pending.messageID, content: PictureMaker.cancelledCaption, pictureFile: nil)
+        endPictureRequest(pending)
+    }
+
+    private func endPictureRequest(_ pending: PendingPicture) {
+        pendingPicture = nil
+        pictureSheetShown = false
+        if pictureWork?.messageID == pending.messageID { pictureWork = nil }
+        isGenerating = false
+        activeGenerationID = nil
+        store.saveConversations(conversations)
+        storageUsage = store.storageUsage(limitGB: settings.storageLimitGB)
     }
 
     private func setAssistantPicture(conversationID: UUID, messageID: UUID, content: String, pictureFile: String?) {
