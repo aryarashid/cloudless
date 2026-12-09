@@ -604,7 +604,7 @@ export function ChatView({
     stream?.phase === "loading_model" && !stream.stopping && streamNeedsWaitingRow(stream, Boolean(stream.pendingClarify));
   let warmingLabel: string | null = null;
   if (stream?.phase === "loading_model" && !bubbleShowsWarming) {
-    warmingLabel = waitingOnModelText(stream.loadingModelName || (streamModel ? modelLabel(streamModel) : null), stream.loadingDownload);
+    warmingLabel = waitingOnModelText(stream.loadingModelName || (streamModel ? modelLabel(streamModel) : null), stream.loadingDownload, true);
   } else if (warmingModel && !streaming) {
     warmingLabel = `Warming up ${modelLabel(warmingModel)}`;
   }

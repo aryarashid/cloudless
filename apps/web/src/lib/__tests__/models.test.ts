@@ -85,6 +85,10 @@ describe("waitingOnModelText", () => {
       .toBe("Downloading what Balanced needs to see pictures (0% of 1.2 GB, one time)");
     expect(waitingOnModelText("Balanced", { receivedBytes: total / 4, totalBytes: total }))
       .toBe("Downloading what Balanced needs to see pictures (25% of 1.2 GB, one time)");
+    // Beside the model pill there is little room, so the numbers come before the line is cut off.
+    expect(waitingOnModelText("Balanced", { receivedBytes: total / 4, totalBytes: total }, true))
+      .toBe("Download to see pictures: 25% of 1.2 GB");
+    expect(waitingOnModelText("Balanced", null, true)).toBe("Warming up Balanced");
     // A size of nothing is no download to speak of.
     expect(waitingOnModelText("Balanced", { receivedBytes: 0, totalBytes: 0 })).toBe("Warming up Balanced");
   });
