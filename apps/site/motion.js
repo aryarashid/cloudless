@@ -571,7 +571,7 @@
         var spin = function (now) {
           var k = ((now - s0) % 4200) / 3200, p = easeInOut(clamp(k, 0, 1));
           ring.style.setProperty("--p", 1 - p);
-          mb.textContent = k >= 1 ? "Ready to open" : Math.round(p * 136) + " of 136 MB";
+          mb.textContent = k >= 1 ? "Ready to open" : Math.round(p * 138) + " of 138 MB";
           raf = requestAnimationFrame(spin);
         };
         var dlRest = function () { cancelAnimationFrame(raf); raf = 0; ring.style.setProperty("--p", 0); mb.textContent = "Ready to open"; };
