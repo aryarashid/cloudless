@@ -30,12 +30,16 @@ public struct PendingPicture: Equatable, Sendable {
 public enum PictureMaker {
     public static let engineName = "Apple Image Playground"
 
+    #if os(macOS)
+    static let needsAppleIntelligence = "This Mac can't make pictures. Cloudless draws them with Apple's Image Playground, which needs Apple Intelligence turned on, on macOS 15.1 or later with an Apple silicon Mac."
+    #else
     static let needsAppleIntelligence = "This device can't make pictures. Cloudless draws them with Apple's Image Playground, which needs Apple Intelligence turned on, on a device that supports it. Cloudless on a Mac or PC can make them."
+    #endif
 
     /// Whether Image Playground can open here right now. Cheap, so it is asked each time.
     public static func support() -> PhonePictureSupport {
         #if canImport(ImagePlayground)
-        if #available(iOS 18.1, *) {
+        if #available(iOS 18.1, macOS 15.1, *) {
             return ImagePlaygroundViewController.isAvailable ? .available : .unavailable(needsAppleIntelligence)
         }
         #endif
@@ -58,7 +62,7 @@ extension View {
         onCancel: @escaping () -> Void
     ) -> some View {
         #if canImport(ImagePlayground)
-        if #available(iOS 18.1, *) {
+        if #available(iOS 18.1, macOS 15.1, *) {
             self.imagePlaygroundSheet(
                 isPresented: isPresented,
                 concept: prompt,

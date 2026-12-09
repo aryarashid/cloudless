@@ -60,7 +60,7 @@ struct ConversationList: View {
             TextField("Search chats", text: $vm.searchQuery)
                 .font(.subheadline)
                 .foregroundStyle(CloudlessTheme.inkPrimary)
-                .textInputAutocapitalization(.never)
+                .noAutocapitalization()
                 .autocorrectionDisabled()
                 .submitLabel(.search)
                 .focused($searchFocused)

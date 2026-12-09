@@ -1,15 +1,27 @@
 import SwiftUI
+#if canImport(UIKit)
 import UIKit
+#else
+import AppKit
+#endif
 
 public enum CloudlessTheme {
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        Color(UIColor { traits in
-            let hex = traits.userInterfaceStyle == .dark ? dark : light
-            let r = CGFloat((hex >> 16) & 0xFF) / 255.0
-            let g = CGFloat((hex >> 8) & 0xFF) / 255.0
-            let b = CGFloat(hex & 0xFF) / 255.0
+        func components(_ hex: UInt32) -> (CGFloat, CGFloat, CGFloat) {
+            (CGFloat((hex >> 16) & 0xFF) / 255.0, CGFloat((hex >> 8) & 0xFF) / 255.0, CGFloat(hex & 0xFF) / 255.0)
+        }
+        #if canImport(UIKit)
+        return Color(UIColor { traits in
+            let (r, g, b) = components(traits.userInterfaceStyle == .dark ? dark : light)
             return UIColor(red: r, green: g, blue: b, alpha: 1.0)
         })
+        #else
+        return Color(NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let (r, g, b) = components(isDark ? dark : light)
+            return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
+        })
+        #endif
     }
 
     public static let canvas = dynamic(light: 0xFFFFFF, dark: 0x0B0B0D)

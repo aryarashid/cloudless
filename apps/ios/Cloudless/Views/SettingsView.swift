@@ -27,14 +27,17 @@ public struct SettingsView: View {
                 deviceSection
             }
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
+            .inlineNavigationTitle()
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .barTrailing) {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
                 }
             }
         }
+        #if os(macOS)
+        .frame(minWidth: 560, idealWidth: 640, minHeight: 620, idealHeight: 760)
+        #endif
     }
 
     private var modelsSection: some View {
