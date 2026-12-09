@@ -56,6 +56,8 @@ targets:
       base:
         PRODUCT_NAME: Cloudless
         PRODUCT_BUNDLE_IDENTIFIER: ai.cloudless.ios
+        # iOS and macOS are separate App Store version trains. iOS 1.0.2 is live, so new iOS builds need 1.0.3.
+        MARKETING_VERSION: "1.0.3"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -105,6 +107,8 @@ targets:
       base:
         PRODUCT_NAME: Cloudless
         PRODUCT_BUNDLE_IDENTIFIER: ai.cloudless.ios
+        # macOS 1.0.2 is still being prepared for its first review.
+        MARKETING_VERSION: "1.0.2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_STYLE: Automatic
