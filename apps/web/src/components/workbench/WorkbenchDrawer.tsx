@@ -555,6 +555,9 @@ export function DiffTab({
               </>
             )}
             {current?.isGitRepo && <span className="shrink-0">{current.changedFiles.length} changed</span>}
+            {current && !current.isGitRepo && current.changedFiles.length > 0 && (
+              <span className="min-w-0">{current.changedFiles.length} changed by Cloudless in this chat</span>
+            )}
           </p>
         )}
         <div className="ms-auto flex shrink-0 items-center gap-1">
@@ -595,11 +598,13 @@ export function DiffTab({
               Try again
             </Button>
           </EmptyPane>
-        ) : !workspace.git?.isGitRepo ? (
-          <EmptyPane icon={<GitCompareArrowsIcon aria-hidden="true" />} title="Changes can't be listed for this folder">
+        ) : !workspace.git?.isGitRepo && folderChanges.length === 0 && untracked.length === 0 ? (
+          // Without Git the server lists this chat's own edits, from the copies it keeps for Undo.
+          <EmptyPane icon={<GitCompareArrowsIcon aria-hidden="true" />} title="No changes to show">
             <p>
-              Cloudless lists changes only for folders that use Git. You can still open the files to read them. If
-              a reply's changes can still be undone, “Undo these changes” is under that reply.
+              Cloudless lists here what it changed in this folder during this chat, for seven days. A change that
+              was undone, or that a command made, is not listed. If a reply's changes can still be undone, “Undo
+              these changes” is under that reply.
             </p>
             {onShowFolder && (
               <Button className="mt-3" onClick={onShowFolder} size="sm" variant="outline">

@@ -117,7 +117,7 @@ import { MAX_SPEECH_WAV_BYTES } from "../runtime/speechRuntime.js";
 import { TurnProgress } from "../runtime/turnBudget.js";
 import { isMemoryCategory, MemoryValidationError, validateMemoryContent } from "../runtime/memoryGuard.js";
 import { StoreValidationError, type CloudlessDatabase } from "../storage/database.js";
-import { applyWorkspaceEdit, detectWorkspaceInstructionFile, getWorkspaceGitStatus, inspectWorkspace, listWorkspaceTree,
+import { applyWorkspaceEdit, detectWorkspaceInstructionFile, diffWorkspaceEdits, getWorkspaceGitStatus, inspectWorkspace, listWorkspaceTree,
   MAX_INSTRUCTION_FILE_BYTES, readWorkspaceFile, undoWorkspaceEdit, WorkspaceError } from "./workspace.js";
 
 interface ApiDeps {
@@ -4151,7 +4151,14 @@ export function createApiServer({
       if (workspace.path !== workspacePath) throw new HttpError(409, "The workspace folder has moved. Link it again.");
       return json(res, { workspace, entries });
     }
-    if (action === "git") return json(res, await getWorkspaceGitStatus(workspacePath));
+    if (action === "git") {
+      const status = await getWorkspaceGitStatus(workspacePath);
+      if (status.isGitRepo) return json(res, status);
+      // No Git to ask, so list what this chat's own replies changed, from the copies kept for Undo.
+      const undoTokens = db.listRuns(id, 200).reverse()
+        .flatMap((run) => run.files.flatMap((file) => (file.undoToken ? [file.undoToken] : [])));
+      return json(res, { ...status, ...diffWorkspaceEdits(workspacePath, undoTokens, { snapshotStore: db }) });
+    }
     if (action === "undo") {
       const token = optionalString(body, "undoToken");
       if (!token) throw new HttpError(400, "undoToken is required.");

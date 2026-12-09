@@ -547,6 +547,8 @@ export function App() {
   });
 
   const connectFolder = async (path: string): Promise<boolean> => {
+    // A chat made only to hold this folder goes away again when the folder cannot be connected.
+    const madeForThis = !activeId;
     const conversationId = await ensureConversation();
     if (!conversationId) return false;
     try {
@@ -557,6 +559,18 @@ export function App() {
       return true;
     } catch (error) {
       showError(errorMessage(error, "That folder couldn't be connected."));
+      if (madeForThis && (await data.removeConversation(conversationId))) {
+        forgetConversation(conversationId);
+        // What was typed, and what the panel showed, go back to the unsent chat.
+        moveDraft(conversationId, NEW_CHAT_DRAFT_KEY);
+        forgetSavedBench(conversationId);
+        delete savedBenches.current[conversationId];
+        setBenches((all) => {
+          const { [conversationId]: bench, ...rest } = all;
+          return bench ? { ...rest, [NEW_CHAT]: bench } : rest;
+        });
+        setActiveId((current) => (current === conversationId ? null : current));
+      }
       return false;
     }
   };
@@ -945,7 +959,10 @@ export function App() {
             )}
             {artifacts.length > 0 || workspacePath || session.preview ? (
               <button
-                aria-label={bench.open ? "Close panel" : bench.fresh ? "Open panel, something new" : "Open panel"}
+                // Named as it reads on screen. `aria-pressed` says whether the panel is open.
+                aria-label={`${workspacePath ? folderName(workspacePath) : "Preview"} panel${
+                  bench.fresh && !bench.open ? ", something new" : ""
+                }`}
                 aria-pressed={bench.open}
                 className={cn(
                   "app-no-drag ms-1 flex h-7 shrink-0 animate-glide items-center gap-1.5 rounded-full border ps-2 pe-2.5 font-medium text-xs outline-none transition-[background-color,border-color,color,scale] duration-150 active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring",
