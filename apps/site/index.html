@@ -113,7 +113,7 @@
           "name": "Can Cloudless make pictures offline on my computer and phone?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with stable-diffusion.cpp. On phones, Android ships Pocket Studio with stable-diffusion.cpp and SDXS-512 on 6 GB+ ARMv8.2 phones (available now via direct signed APK download on GitHub Releases and on Google Play Internal; currently in Google Play review), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (in testing in v1.0.2 on TestFlight Internal; v1.0 is live on the App Store)."
+            "text": "Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with stable-diffusion.cpp. On phones, Android ships Pocket Studio with stable-diffusion.cpp and SDXS-512 on 6 GB+ ARMv8.2 phones (available now via direct signed APK download on GitHub Releases and on Google Play Internal; currently in Google Play review), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (iOS 18.4+; v1.0.2 is live on the App Store)."
           }
         },
         {
@@ -158,13 +158,13 @@
       "@id": "https://becloudless.app/#ios-app",
       "name": "Cloudless Local AI",
       "url": "https://becloudless.app/",
-      "description": "The Cloudless app for iPhone and iPad: private local AI chat, charts, and optional web search on your device with four open-weight models, with on-device Apple Image Playground pictures rolling out in v1.0.2. Free, no account, no telemetry.",
+      "description": "The Cloudless app for iPhone and iPad: private local AI chat, charts, and optional web search on your device with four open-weight models, and on-device Apple Image Playground pictures on Apple Intelligence devices (iOS 18.4+). Free, no account, no telemetry.",
       "inLanguage": "en",
       "author": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org"},
       "publisher": {"@type": "Organization", "name": "Rubix Labs, Inc.", "url": "https://rubixlabs.org", "logo": "https://becloudless.app/icon-512.png"},
       "applicationCategory": "UtilitiesApplication",
       "applicationSubCategory": "Local AI Assistant",
-      "softwareVersion": "1.0",
+      "softwareVersion": "1.0.2",
       "operatingSystem": "iOS 17 or later",
       "softwareRequirements": "iOS 17 or later on iPhone or iPad",
       "downloadUrl": "https://apps.apple.com/app/id6840865350",
@@ -216,7 +216,7 @@
       // need marking as executable, so those two carry the step that would otherwise stop the install (see the FAQ).
       var targets = {
         android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Local chat, charts, and Pocket Studio pictures on your phone." },
-        ios: { label: "Get it on the App Store", jump: true, href: "https://apps.apple.com/app/id6840865350", detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0): local chat and charts. On-device pictures with Image Playground are in testing for v1.0.2." },
+        ios: { label: "Get it on the App Store", jump: true, href: "https://apps.apple.com/app/id6840865350", detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0.2): local chat, charts, and on-device pictures with Image Playground on Apple Intelligence devices (iOS 18.4+)." },
         mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android" },
         mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
         "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
@@ -791,7 +791,7 @@
               </tr>
               <tr>
                 <th scope="row">iPhone &amp; iPad</th>
-                <td class="req">iOS 17 or later. v1.0 is free on the App Store (v1.0.1 in review; v1.0.2 with Image Playground pictures in TestFlight internal testing). <a href="https://github.com/aryarashid/cloudless/tree/main/apps/ios">View the source<span class="sr-only"> for iPhone and iPad on GitHub</span></a>.</td>
+                <td class="req">iOS 17 or later. v1.0.2 is free on the App Store, with Image Playground pictures on Apple Intelligence devices (iOS 18.4+). <a href="https://github.com/aryarashid/cloudless/tree/main/apps/ios">View the source<span class="sr-only"> for iPhone and iPad on GitHub</span></a>.</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
                 <td class="file"><a class="dl" href="https://apps.apple.com/app/id6840865350"><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Get it on the App Store</span><span class="sr-only"> for iPhone and iPad</span></a></td>
               </tr>
@@ -804,15 +804,15 @@
         </div>
         <div class="phones" aria-labelledby="phones-title">
           <h3 id="phones-title" class="phones-title">On your phone: local chat, charts, and on-device pictures</h3>
-          <p class="aside">The phone apps are separate and smaller, built for private chat, charts, and optional web search with four open-weight models on device. On-device image generation is rolling out next, using the same plain-language requests as desktop.</p>
+          <p class="aside">The phone apps are separate and smaller, built for private chat, charts, and optional web search with four open-weight models on device. Both also make pictures on device, using the same plain-language requests as desktop.</p>
           <div class="phone-cards">
             <article class="phone-card">
               <div class="phone-head">
                 <h4>iPhone &amp; iPad</h4>
-                <span class="phone-badge">v1.0 live · v1.0.2 in testing</span>
+                <span class="phone-badge">v1.0.2 · On the App Store</span>
               </div>
               <p><strong>Apple Image Playground</strong> draws pictures directly on iPhones and iPads with Apple Intelligence (iOS 18.4+), with nothing extra to download and nothing leaving your device. Local chat and charts run on iOS 17 or later via Apple Metal.</p>
-              <p class="phone-status">v1.0 is live on the App Store (v1.0.1 in review). Image Playground is in v1.0.2 on TestFlight Internal.</p>
+              <p class="phone-status">v1.0.2 is live on the App Store, with Image Playground on Apple Intelligence devices (iOS 18.4+).</p>
             </article>
             <article class="phone-card">
               <div class="phone-head">
@@ -843,7 +843,7 @@
         </details>
         <details class="more">
           <summary><span>Can Cloudless make pictures offline on my computer and phone?</span></summary>
-          <p class="faq-answer">Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with <code>stable-diffusion.cpp</code>. On phones, Android ships Pocket Studio with <code>stable-diffusion.cpp</code> and SDXS-512 on 6 GB+ ARMv8.2 phones (available now via direct signed APK download on GitHub Releases and on Google Play Internal; currently in Google Play review), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (in testing in v1.0.2 on TestFlight Internal; v1.0 is live on the App Store).</p>
+          <p class="faq-answer">Yes. On supported Mac, Windows, and Linux computers, Cloudless generates pictures locally with <code>stable-diffusion.cpp</code>. On phones, Android ships Pocket Studio with <code>stable-diffusion.cpp</code> and SDXS-512 on 6 GB+ ARMv8.2 phones (available now via direct signed APK download on GitHub Releases and on Google Play Internal; currently in Google Play review), and iPhone and iPad use Apple Image Playground on Apple Intelligence devices (iOS 18.4+; v1.0.2 is live on the App Store).</p>
         </details>
         <details class="more">
           <summary><span>Is it safe to install?</span></summary>
@@ -971,7 +971,7 @@
                 </tr>
                 <tr>
                   <th scope="row">iPhone &amp; iPad</th>
-                  <td data-label="Engine">llama.cpp inside the app; Apple Image Playground for pictures (rolling out in v1.0.2)</td>
+                  <td data-label="Engine">llama.cpp inside the app; Apple Image Playground for pictures (v1.0.2 and later)</td>
                   <td data-label="Acceleration">Apple Metal for chat; Apple Intelligence (iOS 18.4+) for Image Playground</td>
                 </tr>
               </tbody>
@@ -1005,7 +1005,7 @@
               </div>
               <div>
                 <dt>Pictures</dt>
-                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. On phones, Android (direct signed APK on GitHub Releases and Google Play Internal; currently in Google Play review) bundles <span class="nowrap">stable-diffusion.cpp</span> and downloads Pocket Studio (SDXS-512 DreamShaper, ~651 MB, <span class="nowrap">SHA-256</span> checked, CreativeML <span class="nowrap">OpenRAIL++-M</span> license) on the first picture request on 6 GB+ ARMv8.2 phones; iPhone and iPad (v1.0.2, in TestFlight Internal testing) use Apple Image Playground on Apple Intelligence devices (iOS 18.4+) with nothing extra to download. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
+                <dd>Cloudless makes pictures on your computer with <span class="nowrap">stable-diffusion.cpp</span> on supported systems. If the engine or model is missing, the first request downloads it. Engine downloads resume after drops, and every waiting picture request receives live install progress. On Apple silicon, Auto tries Z-Image Studio Plus at 24 GB of memory or more, then Z-Image Studio at 16 GB or more, subject to disk space, then Swift Studio (SD-Turbo). On other supported systems, Auto uses Swift Studio. Model files are about 8.76 GiB, 6.24 GiB, and 4.86 GiB respectively, plus any engine download. More choices are available in <span class="nowrap">Settings &gt; Models</span>. The automatic engine download has no Intel Mac build. On phones, Android (direct signed APK on GitHub Releases and Google Play Internal; currently in Google Play review) bundles <span class="nowrap">stable-diffusion.cpp</span> and downloads Pocket Studio (SDXS-512 DreamShaper, ~651 MB, <span class="nowrap">SHA-256</span> checked, CreativeML <span class="nowrap">OpenRAIL++-M</span> license) on the first picture request on 6 GB+ ARMv8.2 phones; iPhone and iPad (v1.0.2, live on the App Store) use Apple Image Playground on Apple Intelligence devices (iOS 18.4+) with nothing extra to download. Z-Image-Turbo is from Alibaba Tongyi-MAI. SD-Turbo and SDXL-Turbo: Powered by Stability AI.</dd>
               </div>
             </dl>
           </details>

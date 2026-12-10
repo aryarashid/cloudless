@@ -144,7 +144,10 @@ describe("public site metadata", () => {
       expect(content, name).toContain("Image Playground");
       expect(content, name).toContain("Pocket Studio");
       expect(content, name).toContain("SDXS-512");
-      expect(content, name).toContain("TestFlight Internal");
+      expect(content, name).toContain("v1.0.2");
+      expect(content, name).not.toContain("TestFlight");
+      expect(content, name).not.toContain("in review;");
+      expect(content, name).not.toContain("v1.0.1");
       expect(content, name).toContain("Google Play Internal");
       expect(content, name).toContain("Google Play review");
       expect(content, name).not.toContain("v2.7.8");
