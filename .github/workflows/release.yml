@@ -125,6 +125,7 @@ jobs:
         with:
           name: desktop-${{ matrix.platform }}
           if-no-files-found: error
+          retention-days: 5
           path: |
             apps/desktop/release/*.dmg
             apps/desktop/release/*.zip
@@ -211,6 +212,7 @@ jobs:
         with:
           name: mobile-android
           if-no-files-found: error
+          retention-days: 5
           path: apps/android/release-out/*
 
   publish:
