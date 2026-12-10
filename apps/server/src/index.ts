@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import type { SetupStatus } from "@cloudless/shared";
 import type { ISetupOrchestrator } from "./engineTypes.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "./paths.js";
-import { detectHardware } from "./hardware/profiler.js";
+import { applyContextWindowSetting, detectHardware } from "./hardware/profiler.js";
 import { CatalogSyncService } from "./models/catalogSync.js";
 import { ModelManager } from "./models/manager.js";
 import { createApiServer, createRuntimeScheduler } from "./routes/api.js";
@@ -34,6 +34,8 @@ async function main(): Promise<void> {
   await ensureCloudlessDirs(paths);
   const hardware = await detectHardware(paths.dataDir);
   const db = new CloudlessDatabase(paths.dbPath);
+  // The context window chosen in the advanced model controls, if any, before any model loads.
+  applyContextWindowSetting(db.getSettings());
   const savedEnginePreference = db.getSettings().inferenceEngine ?? "auto";
   let syncCatalogModels = () => {};
   const catalogSync = new CatalogSyncService({

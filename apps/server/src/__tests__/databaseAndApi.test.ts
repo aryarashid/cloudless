@@ -584,6 +584,53 @@ describe("chat contracts", () => {
     expect(engine.stream.mock.calls[0]?.[0].enableThinking).toBe(expected);
   });
 
+  it("applies the advanced model controls only while they are on", async () => {
+    const engine = fakeEngine(dataDir);
+    await startApi(engine);
+    const chat = db.createConversation(modelId);
+    const send = async () => {
+      await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Hi" }));
+      return engine.stream.mock.calls.at(-1)![0];
+    };
+    // Automatic: the 8 GB tier caps the 8K model at 4K, and a greeting skips thinking.
+    expect(await send()).toMatchObject({ contextLength: 4096, enableThinking: false });
+
+    // Saved but switched off: nothing changes.
+    await json("/api/settings", "PATCH", { contextWindowTokens: 16384, thinkingLevel: "high" });
+    expect(await send()).toMatchObject({ contextLength: 4096, enableThinking: false });
+
+    const saved = await json("/api/settings", "PATCH", { advancedModelControls: true });
+    expect(saved).toMatchObject({ advancedModelControls: true, contextWindowTokens: 16384, thinkingLevel: "high" });
+    // On: the chosen window replaces the tier cap, up to the model's own 8K, and thinking runs at High.
+    expect(await send()).toMatchObject({ contextLength: 8192, enableThinking: true, reasoningEffort: "high" });
+
+    await json("/api/settings", "PATCH", { thinkingLevel: "off" });
+    const off = await send();
+    expect(off.enableThinking).toBe(false);
+    expect(off.reasoningEffort).toBeUndefined();
+
+    await json("/api/settings", "PATCH", { advancedModelControls: false });
+    const auto = await send();
+    expect(auto).toMatchObject({ contextLength: 4096, enableThinking: false });
+    expect(auto.reasoningEffort).toBeUndefined();
+  });
+
+  it("refuses advanced model control values it can't use", async () => {
+    await startApi();
+    for (const body of [
+      { contextWindowTokens: 1000 },
+      { contextWindowTokens: 4096.5 },
+      { contextWindowTokens: "32768" },
+      { contextWindowTokens: 2_000_000 },
+      { thinkingLevel: "max" },
+      { thinkingLevel: true },
+    ]) {
+      expect((await request("/api/settings", "PATCH", body)).status, JSON.stringify(body)).toBe(400);
+    }
+    expect(await json("/api/settings", "PATCH", { contextWindowTokens: 65536 })).toMatchObject({ contextWindowTokens: 65536 });
+    expect(await json("/api/settings", "PATCH", { contextWindowTokens: null })).toMatchObject({ contextWindowTokens: null });
+  });
+
   it("injects intent-specific guidance for prose, chart, and coding requests", async () => {
     const engine = fakeEngine(dataDir);
     await startApi(engine);

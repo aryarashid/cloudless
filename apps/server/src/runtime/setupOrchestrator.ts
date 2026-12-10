@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import type { HardwareProfile, ModelState, SetupStatus } from "@cloudless/shared";
 import { formatBytes, formatEta } from "@cloudless/shared";
 import type { ILlamaRuntime, IModelManager, ISetupOrchestrator } from "../engineTypes.js";
+import { contextWindowFor } from "../hardware/profiler.js";
 
 type DownloadOutcome = "installed" | "error" | "cancelled";
 
@@ -325,7 +326,7 @@ export class SetupOrchestrator extends EventEmitter implements ISetupOrchestrato
     await this.runExclusive(async () => {
       // Something else already loaded (or is loading) a model; warming another would unload it.
       if (this.runtime.getActiveModelId() || this.runtime.getLoadingModelId()) return;
-      await this.runtime.ensureModelLoaded(model.definition.id, localPath, model.definition.contextLength);
+      await this.runtime.ensureModelLoaded(model.definition.id, localPath, contextWindowFor(model.definition, this.hardware));
     });
   }
 

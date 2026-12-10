@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
-  ChatStreamEvent, CommandOutcome, FoundWorkflowSource, MemoryEntry, ModelRole, ModelState, PlanStep, RunRecord, RunStatus, SavedWorkflow,
+  AppSettings, ChatStreamEvent, CommandOutcome, FoundWorkflowSource, MemoryEntry, ModelRole, ModelState, PlanStep, RunRecord, RunStatus, SavedWorkflow,
   SubagentUpdate, SurfaceState, UseWorkflowStep, WorkflowKind,
 } from "@cloudless/shared";
 import type {
@@ -2280,6 +2280,44 @@ export function decideThinkingMode(opts: ThinkingModeOptions): ThinkingModeDecis
     return { enableThinking: false, reason: "late_round_high_context" };
   }
   return { enableThinking: undefined, reason: "model_default" };
+}
+
+export interface ChosenThinking {
+  /** Undefined when Cloudless decides per message. */
+  enableThinking?: boolean;
+  /** How long to think, for models whose template has levels (gpt-oss). Only set with thinking on. */
+  reasoningEffort?: "low" | "medium" | "high";
+}
+
+/**
+ * The thinking the person chose in the advanced model controls. A choice the request makes itself
+ * (`enableThinking` in the message body) wins over the saved one. While the controls are off,
+ * Cloudless decides.
+ */
+export function chosenThinking(
+  settings: Pick<AppSettings, "advancedModelControls" | "thinkingLevel">,
+  requested?: boolean,
+): ChosenThinking {
+  const level = settings.advancedModelControls === true ? settings.thinkingLevel ?? "auto" : "auto";
+  const enableThinking = requested ?? (level === "auto" ? undefined : level !== "off");
+  const reasoningEffort = enableThinking === true && (level === "low" || level === "medium" || level === "high") ? level : undefined;
+  return {
+    ...(enableThinking === undefined ? {} : { enableThinking }),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+  };
+}
+
+/**
+ * The `chat_template_kwargs` for a chat request. Qwen3 reads `enable_thinking` to skip (or force) its
+ * thinking block; gpt-oss reads `reasoning_effort`. Templates without the variables ignore them
+ * (verified with Gemma 3 on b12847). Empty when the model's own default applies.
+ */
+export function chatTemplateKwargs(options: { enableThinking?: boolean; reasoningEffort?: "low" | "medium" | "high" }): {
+  chat_template_kwargs?: { enable_thinking: boolean; reasoning_effort?: "low" | "medium" | "high" };
+} {
+  if (typeof options.enableThinking !== "boolean") return {};
+  const effort = options.enableThinking && options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {};
+  return { chat_template_kwargs: { enable_thinking: options.enableThinking, ...effort } };
 }
 
 /* ------------------------------------------------------------------------ */

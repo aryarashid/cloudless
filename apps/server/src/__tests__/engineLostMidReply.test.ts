@@ -49,7 +49,7 @@ async function fixture(backend: "llama" | "mlx", options: { closedPort?: boolean
   const runtime = backend === "llama" ? new LlamaRuntime(resolveCloudlessPaths(), hardware) : new MlxRuntime(resolveCloudlessPaths(), hardware);
   Object.assign(runtime, {
     activeModelId: turn.modelId,
-    server: { port: address.port, child, modelId: turn.modelId, exited: false, apiKey: null },
+    server: { port: address.port, child, modelId: turn.modelId, contextSize: turn.contextLength, exited: false, apiKey: null },
   });
   return { runtime, child, childExit, response };
 }

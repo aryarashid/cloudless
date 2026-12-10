@@ -48,7 +48,7 @@ async function fixture(backend: "llama" | "mlx") {
   const runtime = backend === "llama" ? new LlamaRuntime(paths, hardware) : new MlxRuntime(paths, hardware);
   Object.assign(runtime, {
     activeModelId: turn.modelId,
-    server: { port: address.port, child, modelId: turn.modelId, exited: false, apiKey: null },
+    server: { port: address.port, child, modelId: turn.modelId, contextSize: turn.contextLength, exited: false, apiKey: null },
   });
   return { runtime, child, response };
 }

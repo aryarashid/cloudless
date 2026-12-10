@@ -25,7 +25,7 @@ import {
 import { describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
 import { ReplyFormatParser } from "./harmonyStream.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
-import { normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
+import { chatTemplateKwargs, normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
 import {
   getModelDefinition,
   getMlxBlobEtagsForModel,
@@ -910,9 +910,7 @@ export class MlxRuntime extends EventEmitter {
           top_k: 64,
           max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: options.toolChoice ?? "auto" } : {}),
-          ...(typeof options.enableThinking === "boolean"
-            ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
-            : {}),
+          ...chatTemplateKwargs(options),
         }),
       });
       if (!response.ok || !response.body) {

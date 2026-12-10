@@ -172,6 +172,11 @@ export interface ModelDefinition {
   description: string;
   supportsReasoning: boolean;
   contextLength: number;
+  /**
+   * Set on a model the person added: the longest context the file supports. `contextLength` is the
+   * window Cloudless sized to this computer; a window chosen in the advanced controls can go up to this.
+   */
+  nativeContextLength?: number;
   parameterLabel: string;
   minRamGB: number;
   recommendedRamGB: number;
@@ -1174,7 +1179,27 @@ export interface AppSettings {
   hiddenConnectionIds?: string[];
   /** The picture model the person chose in Settings. Absent or null: Cloudless picks one for this computer. */
   imageModelId?: string | null;
+  /**
+   * Shows the advanced model controls (context window, thinking, temperature) and applies them.
+   * Off unless set to true; while off, Cloudless picks the context window and thinking itself.
+   */
+  advancedModelControls?: boolean;
+  /** The context window in tokens, used while the advanced controls are on. Absent or null: Cloudless picks. */
+  contextWindowTokens?: number | null;
+  /** How much the model thinks, used while the advanced controls are on. Absent or "auto": Cloudless decides per message. */
+  thinkingLevel?: ThinkingLevel;
 }
+
+/**
+ * How much a model thinks before it answers. "low", "medium" and "high" turn thinking on and ask
+ * models that have levels (such as gpt-oss) for that much; models without levels just think.
+ */
+export type ThinkingLevel = "auto" | "off" | "low" | "medium" | "high";
+
+export const THINKING_LEVELS: readonly ThinkingLevel[] = ["auto", "off", "low", "medium", "high"];
+
+/** Context windows offered in the advanced model controls, in tokens. */
+export const CONTEXT_WINDOW_CHOICES: readonly number[] = [8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576];
 
 export type ServerEvent =
   | { type: "setup_update"; status: SetupStatus }
