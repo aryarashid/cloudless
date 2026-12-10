@@ -167,12 +167,12 @@
       "softwareVersion": "1.0.2",
       "operatingSystem": "iOS 17 or later",
       "softwareRequirements": "iOS 17 or later on iPhone or iPad",
-      "downloadUrl": "https://apps.apple.com/app/id6840865350",
-      "installUrl": "https://apps.apple.com/app/id6840865350",
-      "sameAs": "https://apps.apple.com/app/id6840865350",
+      "downloadUrl": "https://apps.apple.com/app/id6840865350?pt=127784283&ct=site-home-schema&mt=8",
+      "installUrl": "https://apps.apple.com/app/id6840865350?pt=127784283&ct=site-home-schema&mt=8",
+      "sameAs": "https://apps.apple.com/app/id6840865350?pt=127784283&ct=site-home-schema&mt=8",
       "isRelatedTo": {"@id": "https://becloudless.app/#software"},
       "isAccessibleForFree": true,
-      "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD", "availability": "https://schema.org/InStock", "url": "https://apps.apple.com/app/id6840865350"}
+      "offers": {"@type": "Offer", "price": 0, "priceCurrency": "USD", "availability": "https://schema.org/InStock", "url": "https://apps.apple.com/app/id6840865350?pt=127784283&ct=site-home-schema&mt=8"}
     }
   </script>
   <link rel="icon" href="./favicon.ico" sizes="16x16 32x32 48x48">
@@ -216,7 +216,7 @@
       // need marking as executable, so those two carry the step that would otherwise stop the install (see the FAQ).
       var targets = {
         android: { label: "Download for Android", asset: "android", detail: "Android 10+ (ARM64)", tail: "Local chat, charts, and Pocket Studio pictures on your phone." },
-        ios: { label: "Get it on the App Store", jump: true, href: "https://apps.apple.com/app/id6840865350", detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0.2): local chat, charts, and on-device pictures with Image Playground on Apple Intelligence devices (iOS 18.4+)." },
+        ios: { label: "Get it on the App Store", jump: true, detail: "iPhone & iPad, iOS 17 or later", note: "Free on the App Store (v1.0.2): local chat, charts, and on-device pictures with Image Playground on Apple Intelligence devices (iOS 18.4+)." },
         mobile: { label: "Download " + releaseTag, jump: true, detail: "Mac, Windows, Linux, and Android" },
         mac: { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
         "mac-arm64": { label: "Download for Apple Silicon", asset: "mac-arm64", detail: "Apple Silicon (macOS 13.3+)", trust: "Signed and checked by Apple." },
@@ -263,10 +263,10 @@
             if (label) label.textContent = target.label;
             button.href = direct.url;
             if (icon) icon.setAttribute("href", "#i-download");
-          } else if (target.href) {
+          } else if (root.dataset.target === "ios") {
             // A store listing (the iOS app on the App Store) instead of a GitHub download.
             if (label) label.textContent = target.label;
-            button.href = target.href;
+            button.href = button.getAttribute("data-ios-href");
             if (icon) icon.setAttribute("href", "#i-arrow");
           } else if (target.jump && band) {
             if (label) label.textContent = "All releases on GitHub";
@@ -364,7 +364,7 @@
           on your own computer and phone.<br class="br-wide"> No account. No subscription. No tracking.
         </p>
         <div class="hero-actions i-5">
-          <a class="pill pill--primary pill--lg" data-download="hero" href="#releases">
+          <a class="pill pill--primary pill--lg" data-download="hero" data-ios-href="https://apps.apple.com/app/id6840865350?pt=127784283&amp;ct=site-home-hero&amp;mt=8" href="#releases">
             <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>
             <span class="pill-stack"><b class="label">Download Cloudless</b><small data-download-detail>Mac, Windows, Linux, and Android</small></span>
           </a>
@@ -730,7 +730,7 @@
               <p class="sky-lead">Pick your computer below for the <span data-release-tag>v2.7.13</span> download. Setup needs the internet once, to download the AI.</p>
               <noscript><p class="noscript-note">JavaScript is off, so the links below download v2.7.13 directly and the page follows your system theme.</p></noscript>
               <div class="actions">
-                <a class="pill pill--primary pill--lg" data-download="band" href="https://github.com/aryarashid/cloudless/releases/latest">
+                <a class="pill pill--primary pill--lg" data-download="band" data-ios-href="https://apps.apple.com/app/id6840865350?pt=127784283&amp;ct=site-home-releases&amp;mt=8" href="https://github.com/aryarashid/cloudless/releases/latest">
                   <svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg>
                   <span class="pill-stack"><b class="label">All releases on GitHub</b><small data-download-detail>Mac, Windows, Linux, and Android</small></span>
                 </a>
@@ -793,7 +793,7 @@
                 <th scope="row">iPhone &amp; iPad</th>
                 <td class="req">iOS 17 or later. v1.0.2 is free on the App Store, with Image Playground pictures on Apple Intelligence devices (iOS 18.4+). <a href="https://github.com/aryarashid/cloudless/tree/main/apps/ios">View the source<span class="sr-only"> for iPhone and iPad on GitHub</span></a>.</td>
                 <td class="sign"><svg class="sign-dot sign-dot--yes" width="10" height="10" aria-hidden="true"><use href="#i-signed"/></svg>Signed</td>
-                <td class="file"><a class="dl" href="https://apps.apple.com/app/id6840865350"><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Get it on the App Store</span><span class="sr-only"> for iPhone and iPad</span></a></td>
+                <td class="file"><a class="dl" href="https://apps.apple.com/app/id6840865350?pt=127784283&amp;ct=site-home-releases-ios&amp;mt=8"><svg class="ic" aria-hidden="true"><use href="#i-arrow"/></svg><span class="dl-label">Get it on the App Store</span><span class="sr-only"> for iPhone and iPad</span></a></td>
               </tr>
             </tbody>
           </table>
@@ -1069,7 +1069,7 @@
         </h2>
         <p class="finale-lead">Free, private AI on your computer and phone. Setup needs the internet once.</p>
         <div class="hero-actions">
-          <a class="pill pill--light pill--lg" data-download="finale" href="#releases">
+          <a class="pill pill--light pill--lg" data-download="finale" data-ios-href="https://apps.apple.com/app/id6840865350?pt=127784283&amp;ct=site-home-closing&amp;mt=8" href="#releases">
             <svg class="ic" aria-hidden="true"><use href="#i-download"/></svg>
             <span class="pill-stack"><b class="label">Download Cloudless</b><small data-download-detail>Mac, Windows, Linux, and Android</small></span>
           </a>
@@ -1081,7 +1081,7 @@
           <li><a class="platform" data-asset="win" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.13/Cloudless-2.7.13-win-x64.exe">Windows<small>124 MB</small></a></li>
           <li><a class="platform" data-asset="linux" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.13/Cloudless-2.7.13-linux-x86_64.AppImage">Linux<small>131 MB</small></a></li>
           <li><a class="platform" data-asset="android" href="https://github.com/aryarashid/cloudless/releases/download/v2.7.13/Cloudless-2.7.13-android-arm64.apk">Android<small>96 MB</small></a></li>
-          <li><a class="platform" href="https://apps.apple.com/app/id6840865350">iPhone &amp; iPad<small>App Store</small></a></li>
+          <li><a class="platform" href="https://apps.apple.com/app/id6840865350?pt=127784283&amp;ct=site-home-platforms&amp;mt=8">iPhone &amp; iPad<small>App Store</small></a></li>
         </ul>
       </div>
     </section>
@@ -1116,7 +1116,7 @@
     <p class="foot-note">© 2026 Rubix Labs, Inc. Your computer drew these skies.</p>
   </footer>
 
-  <a class="float-dl pill pill--ink" href="#releases" data-float data-download="float"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="label">Download</span></a>
+  <a class="float-dl pill pill--ink" href="#releases" data-float data-download="float" data-ios-href="https://apps.apple.com/app/id6840865350?pt=127784283&amp;ct=site-home-floating&amp;mt=8"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg><span class="label">Download</span></a>
   <script>window.cloudlessDownload.decorate();</script>
 </body>
 </html>

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Script } from "node:vm";
@@ -131,15 +131,37 @@ describe("public site metadata", () => {
     expect(ios).toBeTruthy();
     expect(ios!["@id"]).toBe(`${SITE_URL}#ios-app`);
     expect(ios!.name).toBe("Cloudless Local AI");
-    expect(ios!.downloadUrl).toBe("https://apps.apple.com/app/id6840865350");
+    expect(ios!.downloadUrl).toBe("https://apps.apple.com/app/id6840865350?pt=127784283&ct=site-home-schema&mt=8");
+    expect(ios!.sameAs).toBe(ios!.downloadUrl);
     expect(ios!.installUrl).toBe(ios!.downloadUrl);
     expect((ios!.offers as Record<string, unknown>).url).toBe(ios!.downloadUrl);
     expect((ios!.offers as Record<string, unknown>).price).toBe(0);
     expect(ios!.isRelatedTo).toEqual({ "@id": `${SITE_URL}#software` });
-    expect(html).toContain('href="https://apps.apple.com/app/id6840865350"');
     expect(meta(html, "apple-itunes-app")).toBe("app-id=6840865350");
     // The desktop/Android entry keeps its own platforms and version; the iOS app is a separate product.
     expect(jsonLd.operatingSystem).not.toContain("iOS");
+  });
+
+  it("tags every public App Store URL with its Cloudless campaign", () => {
+    const slots: string[] = [];
+    for (const file of readdirSync(siteDir, { recursive: true, encoding: "utf8" })) {
+      if (!/\.(?:html|js|json|txt|xml)$/.test(file)) continue;
+      const urls = readSite(file).matchAll(/https?:\/\/apps\.apple\.com\/[^\s"'<>)]*/gi);
+      for (const [raw] of urls) {
+        const url = new URL(raw.replaceAll("&amp;", "&"));
+        expect(url.origin + url.pathname, file).toBe("https://apps.apple.com/app/id6840865350");
+        expect(url.searchParams.get("pt"), file).toBe("127784283");
+        expect(url.searchParams.get("mt"), file).toBe("8");
+        const slot = url.searchParams.get("ct");
+        expect(slot, file).toMatch(/^site-[a-z0-9-]{1,25}$/);
+        slots.push(slot!);
+      }
+    }
+    expect([...new Set(slots)].sort()).toEqual([
+      "site-home-closing", "site-home-floating", "site-home-hero", "site-home-platforms",
+      "site-home-releases", "site-home-releases-ios", "site-home-schema",
+      "site-llms-downloads", "site-llms-requirements",
+    ]);
   });
 
   it("documents on-device mobile image generation accurately across index.html, llms.txt, and README.md", () => {
@@ -985,6 +1007,11 @@ describe("public site metadata", () => {
     expect(hero).toMatch(/<p class="hero-alt i-5" data-download-alt hidden>On an Intel Mac\? <a data-asset="mac-x64" href="https:\/\/github\.com\/aryarashid\/cloudless\/releases\/download\/v[\d.]+\/Cloudless-[\d.]+-mac-x64\.dmg">/);
 
     const run = (navigator: Record<string, unknown>) => {
+      const buttons = [...html.matchAll(/<a\b[^>]*\bdata-download="([^"]+)"[^>]*>/g)].map(([tag, slot]) => ({
+        href: "",
+        getAttribute: (name: string) => name === "data-download" ? slot : tag.match(/data-ios-href="([^"]+)"/)?.[1]?.replaceAll("&amp;", "&"),
+        querySelector: () => null,
+      }));
       const altLink = { href: "" };
       const altSize = { textContent: "" };
       const alt = { hidden: true, querySelector: (sel: string) => (sel === "a" ? altLink : sel === "[data-download-alt-size]" ? altSize : null) };
@@ -997,14 +1024,14 @@ describe("public site metadata", () => {
         sessionStorage: { getItem: () => null },
         document: {
           documentElement: root,
-          querySelectorAll: () => [],
+          querySelectorAll: (sel: string) => sel === "[data-download]" ? buttons : [],
           querySelector: (sel: string) => (sel === "[data-download-alt]" ? alt : null),
           getElementById: () => null,
         },
       };
       new Script(head!, { filename: "index.html head" }).runInNewContext(sandbox);
       (window.cloudlessDownload as { decorate: () => void }).decorate();
-      return { target: root.dataset.target, alt, altLink, altSize };
+      return { target: root.dataset.target, alt, altLink, altSize, buttons };
     };
 
     const safariMac = run({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15", platform: "MacIntel", maxTouchPoints: 0 });
@@ -1025,6 +1052,9 @@ describe("public site metadata", () => {
     const iPad = run({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.2 Safari/605.1.15", platform: "MacIntel", maxTouchPoints: 5 });
     expect(iPad.target).toBe("ios");
     expect(iPad.alt.hidden).toBe(true);
+    expect(iPad.buttons.map(button => new URL(button.href).searchParams.get("ct"))).toEqual([
+      "site-home-hero", "site-home-releases", "site-home-closing", "site-home-floating",
+    ]);
   });
 
   it("tells Windows and Linux visitors the step that finishes the install, right under the hero button", () => {
