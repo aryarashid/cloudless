@@ -170,13 +170,19 @@ if (!cardUrl.startsWith(siteUrl)) {
 }
 
 // The privacy and terms pages share the home page's card under their own canonical address, title and description.
+const cardAlt = tag(index, "property", "og:image:alt", "content") ?? "";
+const sitemapXml = read("apps/site/sitemap.xml");
 for (const page of ["privacy", "terms"]) {
   const html = read(`apps/site/${page}.html`);
   const url = `${siteUrl}${page}.html`;
   if (tag(html, "rel", "canonical", "href") !== url) problems.push(`${page}.html: canonical must be ${url}`);
   if (tag(html, "property", "og:url", "content") !== url) problems.push(`${page}.html: og:url must be ${url}`);
+  if (!sitemapXml.includes(`<loc>${url}</loc>`)) problems.push(`sitemap.xml: does not list ${url}`);
   if (tag(html, "property", "og:image", "content") !== cardUrl || tag(html, "name", "twitter:image", "content") !== cardUrl) {
     problems.push(`${page}.html: og:image and twitter:image must be the home page's card`);
+  }
+  if (tag(html, "property", "og:image:alt", "content") !== cardAlt || tag(html, "name", "twitter:image:alt", "content") !== cardAlt) {
+    problems.push(`${page}.html: og:image:alt and twitter:image:alt must match index.html`);
   }
   const description = tag(html, "name", "description", "content");
   if (!description || tag(html, "property", "og:description", "content") !== description) problems.push(`${page}.html: og:description must match the meta description`);
@@ -317,9 +323,10 @@ if (!jsonLdMatches.length) {
       jsonLd.mainEntityOfPage?.["@type"] !== "WebPage" ||
       jsonLd.mainEntityOfPage?.url !== siteUrl ||
       jsonLd.mainEntityOfPage?.isPartOf?.["@id"] !== `${siteUrl}#website` ||
-      (sitemapLastmod && jsonLd.mainEntityOfPage?.dateModified !== sitemapLastmod)
+      (sitemapLastmod && jsonLd.mainEntityOfPage?.dateModified !== sitemapLastmod) ||
+      (sitemapLastmod && jsonLd.dateModified !== sitemapLastmod)
     ) {
-      problems.push(`index.html: JSON-LD mainEntityOfPage must be a WebPage for ${siteUrl} linked via isPartOf to ${siteUrl}#website whose dateModified matches sitemap.xml <lastmod>`);
+      problems.push(`index.html: JSON-LD mainEntityOfPage and SoftwareApplication dateModified must match sitemap.xml <lastmod> for ${siteUrl}`);
     }
   }
   const websiteLd = parsedJsonLd.find((entry) => entry?.["@type"] === "WebSite");

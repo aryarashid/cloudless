@@ -116,6 +116,11 @@ describe("public site metadata", () => {
     const alt = meta(html, "og:image:alt");
     expect(alt).toMatch(/\S/);
     expect(meta(html, "twitter:image:alt")).toBe(alt);
+    for (const legal of ["privacy.html", "terms.html"]) {
+      const legalHtml = readSite(legal);
+      expect(meta(legalHtml, "og:image:alt"), `${legal} og:image:alt`).toBe(alt);
+      expect(meta(legalHtml, "twitter:image:alt"), `${legal} twitter:image:alt`).toBe(alt);
+    }
   });
 
   it("describes the iPhone and iPad app in its own structured data, linked to the App Store", () => {
@@ -181,6 +186,7 @@ describe("public site metadata", () => {
     expect(jsonLd.inLanguage).toBe("en");
     expect(jsonLd["@id"]).toBe(`${SITE_URL}#software`);
     const sitemapLastmod = readSite("sitemap.xml").match(/<lastmod>(\d{4}-\d{2}-\d{2})<\/lastmod>/)?.[1];
+    expect(jsonLd.dateModified).toBe(sitemapLastmod);
     expect(jsonLd.mainEntityOfPage).toEqual({
       "@type": "WebPage",
       "@id": `${SITE_URL}#webpage`,
