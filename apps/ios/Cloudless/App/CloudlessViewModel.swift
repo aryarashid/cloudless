@@ -39,6 +39,8 @@ public final class CloudlessViewModel {
     public var showSettings: Bool = false
     public var showConversations: Bool = false
 
+    let reviewPrompt = AppReviewPromptManager.shared
+
     private let webSearch = WebSearchClient()
     private var generationTask: Task<Void, Never>?
     private var activeGenerationID: UUID?
@@ -224,6 +226,8 @@ public final class CloudlessViewModel {
         let text = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isGenerating else { return }
 
+        reviewPrompt?.cancelPendingRequest()
+
         // A picture request is answered with a picture, or with why this device can't make one.
         let picture = ImageIntentDetector.detect(text)
         if picture.isImageRequest {
@@ -297,6 +301,7 @@ public final class CloudlessViewModel {
 
         generationTask = Task { [weak self] in
             guard let self else { return }
+            var searchFailed = false
             var web: PhoneWebContext = .none
             if let webQuery {
                 searchingMessageID = assistantID
@@ -306,6 +311,7 @@ public final class CloudlessViewModel {
                     web = sources.isEmpty ? .noResults(query: webQuery) : .results(query: webQuery, sources: sources, pages: pages)
                     updateAssistantSources(conversationID: convID, messageID: assistantID, sources: sources)
                 } catch {
+                    searchFailed = true
                     web = .failed(query: webQuery)
                     updateAssistantSources(conversationID: convID, messageID: assistantID, sources: [])
                 }
@@ -382,6 +388,10 @@ public final class CloudlessViewModel {
                 isGenerating = false
                 generationTask = nil
                 activeGenerationID = nil
+                if let reply = activeConversation?.messages.last, reply.id == assistantID {
+                    reviewPrompt?.finishedReply(reply, cancelled: Task.isCancelled,
+                                                failed: activeGenerationError != nil || searchFailed)
+                }
             }
             store.saveConversations(conversations)
             storageUsage = store.storageUsage(limitGB: settings.storageLimitGB)
@@ -412,6 +422,7 @@ public final class CloudlessViewModel {
     }
 
     public func stopGeneration() {
+        reviewPrompt?.cancelPendingRequest()
         if pendingPicture != nil { cancelPicture() }
         activeGenerationID = nil
         searchingMessageID = nil

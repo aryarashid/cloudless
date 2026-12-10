@@ -1,8 +1,16 @@
+import StoreKit
 import SwiftUI
 
 public struct ChatView: View {
     @Bindable var vm: CloudlessViewModel
     @FocusState private var composerFocused: Bool
+    @FocusState private var searchFocused: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.requestReview) private var requestReview
+    @State private var scheduledReview: UUID?
+    #if os(macOS)
+    @Environment(\.appearsActive) private var windowIsActive
+    #endif
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -33,6 +41,21 @@ public struct ChatView: View {
                 drawerLayout
             }
         }
+        .onChange(of: vm.reviewPrompt?.candidate) { _, replyID in
+            scheduledReview = reviewIsQuiet ? replyID : nil
+        }
+        .onChange(of: reviewIsQuiet) { _, quiet in
+            if !quiet { scheduledReview = nil }
+        }
+        .onDisappear { scheduledReview = nil }
+        .task(id: scheduledReview) { [scheduledReview] in
+            guard let replyID = scheduledReview else { return }
+            await vm.reviewPrompt?.requestAfterDwell(for: replyID) {
+                reviewIsQuiet && vm.activeConversation?.messages.last?.id == replyID
+            } request: {
+                requestReview()
+            }
+        }
         .sheet(isPresented: $vm.showSettings) {
             SettingsView(vm: vm)
         }
@@ -47,12 +70,22 @@ public struct ChatView: View {
         }
     }
 
+    private var reviewIsQuiet: Bool {
+        #if os(macOS)
+        guard windowIsActive else { return false }
+        #endif
+        return scenePhase == .active && !composerFocused && !searchFocused && vm.composerText.isEmpty
+            && !vm.isGenerating && vm.activeGenerationError == nil && vm.downloadErrors.isEmpty
+            && vm.activeDownloads.isEmpty && !vm.showSettings && !vm.showConversations
+            && !vm.pictureSheetShown && drawerDrag == 0
+    }
+
     // MARK: - Layout
 
     /// iPad and wide windows: the chats stay in a sidebar beside the conversation.
     private var splitLayout: some View {
         NavigationSplitView(columnVisibility: $splitVisibility) {
-            ConversationList(vm: vm)
+            ConversationList(vm: vm, searchFocused: $searchFocused)
                 .hiddenSidebarBar()
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 360)
         } detail: {
@@ -79,7 +112,7 @@ public struct ChatView: View {
                     .offset(x: width * progress)
                     .accessibilityHidden(vm.showConversations)
 
-                ConversationList(vm: vm, onDone: { setDrawer(open: false) })
+                ConversationList(vm: vm, searchFocused: $searchFocused, onDone: { setDrawer(open: false) })
                     .frame(width: width)
                     .offset(x: -width * (1 - progress))
                     .shadow(color: .black.opacity(0.18 * progress), radius: 16, x: 4)

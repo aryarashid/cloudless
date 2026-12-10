@@ -3,10 +3,9 @@ import SwiftUI
 /// The list of saved chats: the slide-out drawer on iPhone and the sidebar on iPad.
 struct ConversationList: View {
     @Bindable var vm: CloudlessViewModel
+    @FocusState.Binding var searchFocused: Bool
     /// Called after a chat is picked or started, so the drawer can close. The iPad sidebar stays.
     var onDone: () -> Void = {}
-
-    @FocusState private var searchFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {

@@ -15,6 +15,7 @@
 		1A53793E9CB4F611C3A3E3D0 /* PictureMaker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31D6A96CF604D37AA4165587 /* PictureMaker.swift */; };
 		1F90F6022ABEFAC22E7AB1E4 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 462D4056CF84C59F74DEA101 /* Assets.xcassets */; };
 		2A4A0219230AFB241B115EC5 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A6FD5419BAFB9C3F4D32234 /* SettingsView.swift */; };
+		2D8C92297E67E1A01A2C893B /* AppReviewPromptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1BF3DBD40415FA2D73182FB /* AppReviewPromptTests.swift */; };
 		3119D7A45BA0FC808F54ACDE /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A6FD5419BAFB9C3F4D32234 /* SettingsView.swift */; };
 		36024BDA8A1838C75EF0C8B2 /* ChatModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E9FDCD635ED27035D3F99F /* ChatModels.swift */; };
 		3A7DC7BA0A51A80D6F4653A5 /* CloudlessChartView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B1385F17EC40D404EB43F8 /* CloudlessChartView.swift */; };
@@ -32,11 +33,13 @@
 		95B2AD6B9AB749D87C112EBD /* ConversationList.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00F323257DF949A5328FE07 /* ConversationList.swift */; };
 		A0EA33DF46A1598DE6311A91 /* WebSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A86659F8A9267B3E5F12943B /* WebSearch.swift */; };
 		A27A3F2522E931DBED028821 /* LlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F31306376BD9F319FEFDCE6C /* LlamaEngine.swift */; };
+		A55C7B0C68628F3790780267 /* AppReviewPromptManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46FAA5C72159E76628416AB0 /* AppReviewPromptManager.swift */; };
 		B0B4F12055F72B7528B9C601 /* llama.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 81A3DA195224B6AB5D68A964 /* llama.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		B4E5FA66E4FDC57B75F2B522 /* ChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5834DC7F3FAA43DC024CA7 /* ChatView.swift */; };
 		BC111381130A7DC1605969FD /* WebSearchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A314A52FAD576EE6D98BC1E /* WebSearchTests.swift */; };
 		C624C64A9B1294B24006C8C2 /* ConversationList.swift in Sources */ = {isa = PBXBuildFile; fileRef = D00F323257DF949A5328FE07 /* ConversationList.swift */; };
 		CB0DAAC5B93F7E0225A2304E /* CloudlessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA611F3039895DAA91253BF9 /* CloudlessTests.swift */; };
+		CEA4540CB248BCD1288025F6 /* AppReviewPromptManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46FAA5C72159E76628416AB0 /* AppReviewPromptManager.swift */; };
 		DCECD70B19B555BF1F8C285E /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0823344DBC7B47093DD27B20 /* Theme.swift */; };
 		DE5EB1B6C37650F45A69E52B /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 758057F6993D20F6BA36AA8D /* ChatStore.swift */; };
 		DEFE383F2183789BAF54237C /* WebSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = A86659F8A9267B3E5F12943B /* WebSearch.swift */; };
@@ -82,6 +85,7 @@
 		3A6FD5419BAFB9C3F4D32234 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		3DE17E7618CCAA8AD6AE35BD /* CloudlessTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = CloudlessTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		462D4056CF84C59F74DEA101 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		46FAA5C72159E76628416AB0 /* AppReviewPromptManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReviewPromptManager.swift; sourceTree = "<group>"; };
 		560E7AD5A9AC7A632C8D674D /* CloudlessMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CloudlessMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		56AE81D8E0E21894902A0C94 /* ImageIntent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageIntent.swift; sourceTree = "<group>"; };
 		6BAEBC43CCE0E08F18E7B9FC /* CloudlessViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessViewModel.swift; sourceTree = "<group>"; };
@@ -95,6 +99,7 @@
 		96B1385F17EC40D404EB43F8 /* CloudlessChartView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudlessChartView.swift; sourceTree = "<group>"; };
 		A86659F8A9267B3E5F12943B /* WebSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSearch.swift; sourceTree = "<group>"; };
 		B34CC0A460B1ECB54DA05C7A /* Cloudless.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Cloudless.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C1BF3DBD40415FA2D73182FB /* AppReviewPromptTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppReviewPromptTests.swift; sourceTree = "<group>"; };
 		D00F323257DF949A5328FE07 /* ConversationList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationList.swift; sourceTree = "<group>"; };
 		D14DDD98F6ADA14EFEC101AD /* MobileCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileCatalog.swift; sourceTree = "<group>"; };
 		F0CAA2D446D9145DB544891D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -210,6 +215,7 @@
 		F74A833A82467E0B36A3CE8C /* CloudlessTests */ = {
 			isa = PBXGroup;
 			children = (
+				C1BF3DBD40415FA2D73182FB /* AppReviewPromptTests.swift */,
 				FA611F3039895DAA91253BF9 /* CloudlessTests.swift */,
 				F7F3DB1B20995DF5E5CDC29E /* PictureTests.swift */,
 				1A314A52FAD576EE6D98BC1E /* WebSearchTests.swift */,
@@ -220,6 +226,7 @@
 		FE078FFE9BE7F544C1943B0D /* App */ = {
 			isa = PBXGroup;
 			children = (
+				46FAA5C72159E76628416AB0 /* AppReviewPromptManager.swift */,
 				9114C381E5EC610A49D522A4 /* CloudlessApp.swift */,
 				6BAEBC43CCE0E08F18E7B9FC /* CloudlessViewModel.swift */,
 				847976D9168FCA7FD58ED01F /* Platform.swift */,
@@ -379,6 +386,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				CEA4540CB248BCD1288025F6 /* AppReviewPromptManager.swift in Sources */,
 				E827C9A4EB8C71B86408A7EA /* ChatModels.swift in Sources */,
 				8F807169189879B94B5DF81B /* ChatStore.swift in Sources */,
 				B4E5FA66E4FDC57B75F2B522 /* ChatView.swift in Sources */,
@@ -402,6 +410,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A55C7B0C68628F3790780267 /* AppReviewPromptManager.swift in Sources */,
 				36024BDA8A1838C75EF0C8B2 /* ChatModels.swift in Sources */,
 				DE5EB1B6C37650F45A69E52B /* ChatStore.swift in Sources */,
 				15CAEEAF6589BB59E8B49B7B /* ChatView.swift in Sources */,
@@ -425,6 +434,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				2D8C92297E67E1A01A2C893B /* AppReviewPromptTests.swift in Sources */,
 				CB0DAAC5B93F7E0225A2304E /* CloudlessTests.swift in Sources */,
 				142846F9D3C6603F0B489766 /* PictureTests.swift in Sources */,
 				BC111381130A7DC1605969FD /* WebSearchTests.swift in Sources */,
