@@ -1,3 +1,4 @@
+import { PictureImports } from "./models/pictureImports.js";
 import { UserModelService } from "./models/userModels.js";
 import { once } from "node:events";
 import { homedir } from "node:os";
@@ -53,7 +54,8 @@ async function main(): Promise<void> {
     hasVisionModel: () => modelManager.getInstalledModels().some((model) => Boolean(model.definition.mmproj)),
     isNetworkAllowed: () => db.getSettings().webAccessEnabled !== false,
   });
-  const imageRuntime = new ImageRuntime(paths, hardware, { llamaRuntime: runtime });
+  const networkAllowed = () => db.getSettings().webAccessEnabled !== false;
+  const imageRuntime = new ImageRuntime(paths, hardware, { llamaRuntime: runtime, networkAllowed });
   const speechRuntime = new SpeechRuntime(paths, hardware);
   let boundPort = port;
   const browserPreview = new BrowserPreviewService({
@@ -79,6 +81,9 @@ async function main(): Promise<void> {
     },
   });
   imageRuntime.setStorageManager(storageManager);
+  const pictureImports = new PictureImports(paths, hardware.totalMemoryGB, imageRuntime,
+    networkAllowed, storageManager);
+  await pictureImports.restore();
   // A saved choice that no longer fits this computer falls back to the automatic pick.
   imageRuntime.setChosenModel(db.getSettings().imageModelId ?? null);
   runtime.mlx.setStorageManager?.(storageManager);
@@ -93,6 +98,7 @@ async function main(): Promise<void> {
     modelsDir: paths.modelsDir,
     hardware,
     manager: modelManager,
+    pictureImports,
     storageManager,
     isNetworkAllowed: () => db.getSettings().webAccessEnabled !== false,
   });

@@ -437,6 +437,9 @@ function PictureModels({
               <p className="inline-flex flex-wrap items-center gap-x-2.5 text-secondary-label text-xs tabular-nums">
                 <span className="font-mono">{formatBytes(model.totalBytes || model.definition.sizeBytes)}</span>
                 {model.status === "installed" && <span>On this computer</span>}
+                {model.definition.custom && ["queued", "downloading", "verifying"].includes(model.status) &&
+                  <span>Preparing · {Math.round(model.progress * 100)}%</span>}
+                {model.definition.custom && model.error && <span>{model.error}</span>}
                 <LicenseLink definition={model.definition} />
               </p>,
             ),
@@ -808,7 +811,7 @@ export function ModelsTab({
         </section>
       )}
 
-      <CustomModelSection webAccessEnabled={webAccessEnabled} />
+      <CustomModelSection installed={yourModels} webAccessEnabled={webAccessEnabled} />
 
       {imageModels.length > 0 && (
         <PictureModels chosenId={imageModelId} imageModels={imageModels} onChoose={onChooseImageModel} />

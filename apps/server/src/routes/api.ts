@@ -4660,7 +4660,19 @@ export function createApiServer({
       const body = await readBody(req);
       // Reading a file by its path on this computer is a host capability, like a linked folder.
       if (typeof body.path === "string" && body.path && !privileged) throw new HttpError(403, PRIVILEGED_TOKEN_REQUIRED);
+      let consent: CustomModelRequest["pictureDownload"];
+      if (body.pictureDownload !== undefined) {
+        const value = body.pictureDownload;
+        if (!value || typeof value !== "object" || !("modelId" in value) || typeof value.modelId !== "string" ||
+          !("hashes" in value) || !Array.isArray(value.hashes) || value.hashes.length > 4 ||
+          !value.hashes.every((h: unknown) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h))) {
+          throw new HttpError(400, "Check the required picture files again.");
+        }
+        consent = { modelId: value.modelId, hashes: value.hashes };
+      }
       const request: CustomModelRequest = {
+        ...(consent ? { pictureDownload: consent } : {}),
+        ...(typeof body.installedModelId === "string" ? { installedModelId: body.installedModelId } : {}),
         ...(typeof body.path === "string" ? { path: body.path } : {}),
         ...(typeof body.url === "string" ? { url: body.url } : {}),
       };

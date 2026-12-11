@@ -1,5 +1,5 @@
 import { formatBytes } from "@cloudless/shared";
-import type { CustomModelInspection, CustomModelRequest } from "@cloudless/shared";
+import type { CustomModelInspection, CustomModelRequest, ModelState } from "@cloudless/shared";
 import { AlertTriangleIcon, CheckIcon, ChevronRightIcon, FileIcon, LinkIcon } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 
@@ -34,7 +34,8 @@ export function InspectionCard({
   onPickAlternative?: (fileName: string) => void;
 }) {
   const alreadyAdded = Boolean(inspection.existingModelId);
-  const details = [
+  const picture = inspection.picture;
+  const details = picture ? ["Picture model", formatBytes(inspection.sizeBytes), `about ${inspection.estimatedMemoryGB} GB of memory`] : [
     inspection.parameterLabel,
     inspection.quantization,
     formatBytes(inspection.sizeBytes),
@@ -42,6 +43,14 @@ export function InspectionCard({
     inspection.ok ? `about ${inspection.estimatedMemoryGB} GB of memory` : null,
   ].filter(Boolean);
   const otherFiles = inspection.alternatives?.filter((file) => file.fileName !== inspection.fileName && file.fits) ?? [];
+
+  const pictureAction = picture?.missingBytes ? `Fetch ${formatBytes(picture.missingBytes)} and add` : "Add picture model";
+  const action = inspection.ok && (
+    <Button className="shrink-0" disabled={adding || alreadyAdded} onClick={onAdd} size="sm">
+      {adding && <Spinner />}
+      {alreadyAdded ? "Already added" : picture ? pictureAction : inspection.source === "user-link" ? "Download and add" : "Add"}
+    </Button>
+  );
 
   return (
     <div className="px-3.5 py-3">
@@ -66,6 +75,19 @@ export function InspectionCard({
             {inspection.fileName}
           </p>
           <p className="mt-0.5 text-secondary-label text-xs tabular-nums">{details.join(" · ")}</p>
+          {picture && (
+            <ul aria-label="Picture model files" className="my-3 divide-y text-xs">
+              {picture.files.map(file => (
+                <li className="py-2" key={file.sha256}>
+                  <p className="flex flex-wrap justify-between gap-x-2">
+                    <strong>{{ diffusion: "Image model", text_encoder: "Text encoder", vae: "VAE", checkpoint: "Checkpoint" }[file.role]}</strong>
+                    <span>{file.available ? "Already on this computer" : file.remainingBytes === 0 ? "Ready to verify" : file.remainingBytes !== undefined && file.remainingBytes < file.sizeBytes ? "Left to download" : "Needs download"} · {formatBytes(file.available ? file.sizeBytes : file.remainingBytes ?? file.sizeBytes)}</span>
+                  </p>
+                  <p className="break-all text-muted-foreground">{file.name}</p>
+                </li>
+              ))}
+            </ul>
+          )}
           {inspection.reasons.length > 0 && (
             <ul className="mt-2 space-y-1 text-destructive-foreground text-xs leading-relaxed">
               {inspection.reasons.map((reason) => (
@@ -99,13 +121,9 @@ export function InspectionCard({
               </select>
             </label>
           )}
+          {picture && <div className="mt-2">{action}</div>}
         </div>
-        {inspection.ok && (
-          <Button className="shrink-0" disabled={adding || alreadyAdded} onClick={onAdd} size="sm">
-            {adding ? <Spinner /> : null}
-            {alreadyAdded ? "Already added" : inspection.source === "user-link" ? "Download and add" : "Add"}
-          </Button>
-        )}
+        {!picture && action}
       </div>
     </div>
   );
@@ -116,7 +134,8 @@ export function InspectionCard({
  * Face link. Cloudless checks it first, says whether it fits this computer and with how much context,
  * and only then copies or downloads it.
  */
-export function CustomModelSection({ webAccessEnabled = true }: { webAccessEnabled?: boolean }) {
+export function CustomModelSection({ webAccessEnabled = true, installed = [] }: { webAccessEnabled?: boolean; installed?: ModelState[] }) {
+  const [open, setOpen] = useState(false);
   const bridge = desktopBridge();
   const canPickFile = Boolean(bridge?.pickModelFile);
   const [link, setLink] = useState("");
@@ -155,9 +174,11 @@ export function CustomModelSection({ webAccessEnabled = true }: { webAccessEnabl
     if (!request || !inspection?.ok) return;
     setAdding(true);
     try {
-      await api.addCustomModel(request);
+      const picture = inspection.picture;
+      await api.addCustomModel(picture ? { ...request, pictureDownload: { modelId: picture.modelId,
+        hashes: picture.files.filter(f => !f.available).map(f => f.sha256) } } : request);
       showToast(`Added ${inspection.name}`, {
-        detail:
+        detail: picture ? "Choose it under Settings → Models → Pictures." :
           inspection.source === "user-link"
             ? "Downloading now. Pick it from the model menu in the message box once it's ready."
             : "Pick it from the model menu in the message box.",
@@ -180,10 +201,16 @@ export function CustomModelSection({ webAccessEnabled = true }: { webAccessEnabl
   return (
     <section>
       <SectionHeading
-        description="Use a model Cloudless doesn't list, from a file on this computer or a Hugging Face link. Cloudless checks it first, says whether it fits this computer, and sets it up to suit."
+        description="Choose a local file or paste a Hugging Face link. For picture models, review which files you already have and how much is left to download."
         title="Add your own model"
       />
-      <Collapsible>
+      {installed.filter(m => m.status === "installed" && m.definition.pictureImportName).map(model =>
+        <Button className="mb-1 h-auto max-w-full whitespace-normal text-left" key={model.definition.id} disabled={checking || adding} size="sm" variant="outline"
+          onClick={() => { setOpen(true); void inspect({ installedModelId: model.definition.id }); }}>
+          Set up {model.definition.pictureImportName} for pictures
+        </Button>
+      )}
+      <Collapsible open={open} onOpenChange={setOpen}>
         <CollapsibleTrigger className="group flex items-center gap-1.5 rounded-md py-1 text-muted-foreground text-xs transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
           <ChevronRightIcon
             aria-hidden="true"
@@ -201,7 +228,7 @@ export function CustomModelSection({ webAccessEnabled = true }: { webAccessEnabl
               autoCapitalize="off"
               autoComplete="off"
               className="min-w-0 flex-1 narrow:basis-full"
-              disabled={!webAccessEnabled || checking}
+              disabled={!webAccessEnabled || checking || adding}
               font="mono"
               onChange={(event) => setLink(event.target.value)}
               placeholder={webAccessEnabled ? "huggingface.co/owner/model-GGUF" : "Web access is off in This computer"}
@@ -209,15 +236,15 @@ export function CustomModelSection({ webAccessEnabled = true }: { webAccessEnabl
               spellCheck={false}
               value={link}
             />
-            <Button disabled={!webAccessEnabled || checking || !link.trim()} size="sm" type="submit" variant="outline">
+            <Button disabled={!webAccessEnabled || checking || adding || !link.trim()} size="sm" type="submit" variant="outline">
               Check
             </Button>
           </form>
           {canPickFile && (
             <div className="flex items-center gap-2">
               <FileIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-              <p className="min-w-0 flex-1 text-muted-foreground text-xs">Or use a .gguf file already on this computer.</p>
-              <Button disabled={checking} onClick={() => void pickFile()} size="sm" variant="outline">
+              <p className="min-w-0 flex-1 text-muted-foreground text-xs">Or choose a GGUF model or a complete Stable Diffusion .safetensors checkpoint.</p>
+              <Button disabled={checking || adding} onClick={() => void pickFile()} size="sm" variant="outline">
                 Choose file…
               </Button>
             </div>
@@ -240,8 +267,7 @@ export function CustomModelSection({ webAccessEnabled = true }: { webAccessEnabl
         )}
       </Card>
       <p className="mt-2 text-muted-foreground text-xs leading-relaxed">
-        Cloudless runs models in the GGUF format. Models you add haven't been tested by Cloudless, so Auto keeps
-        using the tested ones; pick yours from the model menu.
+        Choose added chat models from the message box. Choose picture models under Pictures.
       </p>
         </CollapsiblePanel>
       </Collapsible>
