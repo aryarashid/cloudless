@@ -81,6 +81,8 @@ export interface StreamCompletionOptions {
   temperature?: number;
   maxTokens?: number;
   enableThinking?: boolean;
+  /** With thinking on: how long to think, for chat templates that read `reasoning_effort` (gpt-oss). Others ignore it. */
+  reasoningEffort?: "low" | "medium" | "high";
   signal?: AbortSignal;
   onModelLoading?: () => void;
   onModelReady?: () => void;

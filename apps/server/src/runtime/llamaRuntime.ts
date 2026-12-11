@@ -13,7 +13,7 @@ import net from "node:net";
 import { describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
 import { ReplyFormatParser } from "./harmonyStream.js";
 import { effectiveContextLength, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
-import { normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
+import { chatTemplateKwargs, normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -833,6 +833,8 @@ interface ServerProcess {
   port: number;
   modelId: string;
   mmprojPath: string | null;
+  /** The `--ctx-size` this server runs with. */
+  contextSize: number;
   exited: boolean;
   /** Per-launch secret, so other local apps and web pages can't drive the model. */
   apiKey: string | null;
@@ -1401,8 +1403,10 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     });
   }
 
-  private isServing(modelId: string, mmprojPath: string | null = null): boolean {
+  private isServing(modelId: string, mmprojPath: string | null = null, contextSize?: number): boolean {
     if (this.activeModelId !== modelId || this.server === null || this.server.exited) return false;
+    // A context window chosen in the advanced controls changes --ctx-size, which needs a restart.
+    if (contextSize !== undefined && this.server.contextSize !== contextSize) return false;
     // If a turn needs a vision projector, require that exact projector to be loaded;
     // text turns reuse an already-loaded vision server without triggering a restart.
     if (mmprojPath && this.server.mmprojPath !== mmprojPath) return false;
@@ -1444,7 +1448,9 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       if (epoch !== this.stopEpoch) throw new Error("The AI engine was stopped.");
     };
     assertNotStopped();
-    if (this.isServing(modelId, mmprojPath)) return;
+    const tier = this.hardware.tier;
+    const contextSize = effectiveContextLength(contextLength, tier, process.env, this.hardware.totalMemoryGB);
+    if (this.isServing(modelId, mmprojPath, contextSize)) return;
     const binary = await this.ensureRuntime();
     const features = await this.getFeatures(binary);
     assertNotStopped();
@@ -1484,12 +1490,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       this.setModelState(null, null);
       throw error;
     }
-    const tier = this.hardware.tier;
     const args = buildServerArgs({
       modelPath,
       mmprojPath: resolvedMmproj,
       port,
-      contextSize: effectiveContextLength(contextLength, tier, process.env, this.hardware.totalMemoryGB),
+      contextSize,
       tier,
       gpuOffload: this.hardware.gpuAcceleration !== "cpu",
       backend: this.installedBackend ?? gpuBackendOf(this.hardware),
@@ -1517,7 +1522,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       this.setModelState(null, null);
       throw error;
     }
-    const server: ServerProcess = { child, port, modelId, mmprojPath: resolvedMmproj, exited: false, apiKey };
+    const server: ServerProcess = { child, port, modelId, mmprojPath: resolvedMmproj, contextSize, exited: false, apiKey };
     this.server = server;
     this.installExitHook();
 
@@ -1672,7 +1677,11 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
 
     // Always go through the switch queue so a request never races a model swap.
     const mmprojPath = options.mmprojPath ?? null;
-    const needsLoad = !this.isServing(options.modelId, mmprojPath);
+    const needsLoad = !this.isServing(
+      options.modelId,
+      mmprojPath,
+      effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB),
+    );
     if (needsLoad) options.onModelLoading?.();
     const loadStartedAt = performance.now();
     try {
@@ -1752,11 +1761,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           return_progress: true,
           ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: options.toolChoice ?? "auto" } : {}),
-          // Qwen3 reads this to skip (or force) its thinking block; templates
-          // without the variable ignore it (verified with Gemma 3 on b12847).
-          ...(typeof options.enableThinking === "boolean"
-            ? { chat_template_kwargs: { enable_thinking: options.enableThinking } }
-            : {}),
+          ...chatTemplateKwargs(options),
         }),
       });
       let response = await send(options.messages);

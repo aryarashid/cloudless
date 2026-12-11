@@ -31,10 +31,36 @@ function devContextCap(env: NodeJS.ProcessEnv): number {
   return /^\d+$/.test(value) && Number(value) > 0 ? Number(value) : Infinity;
 }
 
+/** Smallest and largest context window a person can choose in the advanced model controls. */
+export const MIN_CHOSEN_CONTEXT = 2_048;
+export const MAX_CHOSEN_CONTEXT = 1_048_576;
+
+/**
+ * The context window the person chose in the advanced model controls, or null for Cloudless's own
+ * choice. Set from saved settings at start and whenever they change.
+ */
+let chosenContextWindow: number | null = null;
+
+/** True when `value` is a context window the advanced controls accept. */
+export function isChosenContextWindow(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= MIN_CHOSEN_CONTEXT && value <= MAX_CHOSEN_CONTEXT;
+}
+
+/** Applies the advanced model controls from settings. Off, or no choice saved, means Cloudless picks. */
+export function applyContextWindowSetting(settings: { advancedModelControls?: boolean; contextWindowTokens?: number | null }): void {
+  const chosen = settings.advancedModelControls === true ? settings.contextWindowTokens : null;
+  chosenContextWindow = isChosenContextWindow(chosen) ? chosen : null;
+}
+
+/** The context window the person chose, or null when Cloudless picks. */
+export function chosenContextWindowTokens(): number | null {
+  return chosenContextWindow;
+}
+
 /**
  * The context window a model gets on this computer: its own length, capped by the tier (with extra
- * headroom on 64 GB+ workstations) and, in development, by CLOUDLESS_DEV_CONTEXT_CAP. The cap can
- * only lower the result, never below 2048.
+ * headroom on 64 GB+ workstations) and, in development, by CLOUDLESS_DEV_CONTEXT_CAP. A window the
+ * person chose in the advanced controls takes the tier cap's place. The result is never below 2048.
  */
 export function effectiveContextLength(
   contextLength: number,
@@ -42,10 +68,27 @@ export function effectiveContextLength(
   env: NodeJS.ProcessEnv = process.env,
   totalMemoryGB?: number,
 ): number {
-  const tierCap = tier === "workstation" && typeof totalMemoryGB === "number" && totalMemoryGB >= HIGH_MEMORY_WORKSTATION_GB
+  const tierCap = chosenContextWindow ?? (tier === "workstation" && typeof totalMemoryGB === "number" && totalMemoryGB >= HIGH_MEMORY_WORKSTATION_GB
     ? HIGH_MEMORY_WORKSTATION_CONTEXT_CAP
-    : CONTEXT_CAP_BY_TIER[tier];
+    : CONTEXT_CAP_BY_TIER[tier]);
   return Math.max(2048, Math.min(contextLength, tierCap, devContextCap(env)));
+}
+
+/**
+ * The context window a chat with this model runs at. A model the person added keeps the window
+ * Cloudless sized to this computer's memory, unless they chose a window in the advanced controls:
+ * then it can go up to the model's own limit.
+ */
+export function contextWindowFor(
+  definition: { contextLength: number; nativeContextLength?: number },
+  hardware: Pick<HardwareProfile, "tier" | "totalMemoryGB">,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const native = definition.nativeContextLength;
+  const ceiling = chosenContextWindow !== null && typeof native === "number" && Number.isFinite(native) && native > definition.contextLength
+    ? native
+    : definition.contextLength;
+  return effectiveContextLength(ceiling, hardware.tier, env, hardware.totalMemoryGB);
 }
 
 const TIER_LABELS: Record<HardwareTier, string> = {

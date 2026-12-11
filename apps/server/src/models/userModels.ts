@@ -32,7 +32,7 @@ const USABLE_MEMORY_SHARE = 0.75;
 /** Fixed runtime overhead (compute buffers, llama.cpp itself), in GB. */
 const RUNTIME_OVERHEAD_GB = 0.8;
 /** Context windows Cloudless tries, longest first. llamaRuntime still caps these per hardware tier. */
-const CONTEXT_LADDER = [32_768, 16_384, 8_192, 4_096, 2_048] as const;
+const CONTEXT_LADDER = [1_048_576, 524_288, 262_144, 131_072, 65_536, 32_768, 16_384, 8_192, 4_096, 2_048] as const;
 const BASELINE_CONTEXT = 4_096;
 const SMALLEST_CONTEXT = 2_048;
 const COMFORT_CONTEXT = 16_384;
@@ -84,7 +84,7 @@ export function planMemory(
   weightsBytes: number,
   hardware: Pick<HardwareProfile, "totalMemoryGB">,
   /** The most context this computer runs any model with (llamaRuntime's tier cap). */
-  maxContext: number = CONTEXT_LADDER[0],
+  maxContext: number = 32_768,
 ): MemoryPlan {
   const native = meta.contextLength && meta.contextLength >= 512 ? meta.contextLength : 8_192;
   const perToken = kvBytesPerToken(meta);
@@ -176,7 +176,7 @@ function buildPrepared(input: {
   const reasons = [...refusalReasons(meta), ...(input.extraReasons ?? [])];
   const notes: string[] = [];
   const weightsBytes = input.sizeBytes + (input.mmproj?.sizeBytes ?? 0);
-  const plan = planMemory(meta, weightsBytes, hardware, effectiveContextLength(meta.contextLength ?? 8_192, hardware.tier));
+  const plan = planMemory(meta, weightsBytes, hardware, effectiveContextLength(meta.contextLength ?? 8_192, hardware.tier, process.env, hardware.totalMemoryGB));
   const name = plainName(meta, input.fileName);
   const parameterLabel = meta.sizeLabel && meta.sizeLabel.length <= 24 ? meta.sizeLabel : sizeLabelFromBytes(input.sizeBytes);
   const quantization = quantizationLabel(meta, input.fileName);
@@ -184,7 +184,7 @@ function buildPrepared(input: {
   if (!meta.hasChatTemplate) notes.push("The file has no chat template, so replies may be formatted oddly.");
   if (meta.expertCount && meta.expertUsedCount) notes.push(`Mixture of experts: ${meta.expertUsedCount} of ${meta.expertCount} experts run per word, so it's quicker than its size suggests.`);
   if (plan.contextLength !== null && meta.contextLength && plan.contextLength < meta.contextLength) {
-    notes.push(`Cloudless will give it ${plan.contextLength.toLocaleString("en-US")} tokens of context on this computer (the model supports ${meta.contextLength.toLocaleString("en-US")}).`);
+    notes.push(`Cloudless will give it ${plan.contextLength.toLocaleString("en-US")} tokens of context on this computer (the model supports ${meta.contextLength.toLocaleString("en-US")}). You can choose a longer one under Advanced model controls.`);
   }
 
   const activeParamsB = inferActiveParamsB({ parameterLabel, sizeBytes: input.sizeBytes });
@@ -201,6 +201,7 @@ function buildPrepared(input: {
     description: `${name} (${parameterLabel}, ${quantization}). Added by you, so Cloudless hasn't tested it.`,
     supportsReasoning,
     contextLength: plan.contextLength ?? BASELINE_CONTEXT,
+    ...(meta.contextLength && meta.contextLength >= 512 ? { nativeContextLength: meta.contextLength } : {}),
     parameterLabel,
     minRamGB: plan.minRamGB,
     recommendedRamGB: plan.recommendedRamGB,

@@ -20,7 +20,7 @@ function fixture(backend: "llama" | "mlx", warm = true) {
   const runtime = backend === "llama" ? new LlamaRuntime(paths, hardware) : new MlxRuntime(paths, hardware);
   const ready = () => Object.assign(runtime, {
     activeModelId: turn.modelId,
-    server: { port: 9999, modelId: turn.modelId, exited: false, apiKey: null },
+    server: { port: 9999, modelId: turn.modelId, contextSize: turn.contextLength, exited: false, apiKey: null },
   });
   if (warm) ready();
   vi.spyOn(runtime, "ensureModelLoaded").mockImplementation(async () => {

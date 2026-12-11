@@ -5,10 +5,12 @@ import { dirname, isAbsolute } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import {
   CONNECTION_ID_PATTERN, FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_SOURCES, MAX_HIDDEN_CONNECTION_IDS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS,
+  THINKING_LEVELS,
   type AgentSurface, type AppSettings, type AttachedWorkflow, type AttachedWorkflowState, type ChatAttachment, type ChatMessage,
   type Conversation, type FoundWorkflowSource, type GeneratedImage, type MemoryCategory, type MemoryEntry, type MemorySnapshot, type MemorySource,
   type QueuedFollowUp, type RunRecord, type SavedWorkflow, type SurfaceState, type ToolGroup,
 } from "@cloudless/shared";
+import { isChosenContextWindow } from "../hardware/profiler.js";
 import { MAX_MEMORY_ENTRY_CHARS, MEMORY_LIMITS, MemoryValidationError } from "../runtime/memoryGuard.js";
 import { applyRunPatch, isAgentSurface, runHoldsWork, sanitizeRunRecord, type RunPatch } from "../runtime/runRecorder.js";
 import { redactSecrets } from "../runtime/secretRedactor.js";
@@ -33,6 +35,9 @@ const defaultSettings: StoredSettings = {
   autoCleanupEnabled: true,
   inferenceEngine: "auto",
   imageModelId: null,
+  advancedModelControls: false,
+  contextWindowTokens: null,
+  thinkingLevel: "auto",
   foundWorkflowsEnabled: true,
   hiddenWorkflowIds: [],
   connectionsEnabled: true,
@@ -210,6 +215,9 @@ function normalizeSettings(settings?: Partial<AppSettings>): StoredSettings {
   return {
     ...defaultSettings, ...rest, inferenceEngine, dismissedModelIds: Array.isArray(ids) ? [...ids] : [],
     imageModelId: typeof settings?.imageModelId === "string" && settings.imageModelId ? settings.imageModelId : null,
+    advancedModelControls: settings?.advancedModelControls === true,
+    contextWindowTokens: isChosenContextWindow(settings?.contextWindowTokens) ? settings.contextWindowTokens : null,
+    thinkingLevel: settings?.thinkingLevel && THINKING_LEVELS.includes(settings.thinkingLevel) ? settings.thinkingLevel : "auto",
     foundWorkflowsEnabled: settings?.foundWorkflowsEnabled !== false,
     autoLearnEnabled: settings?.autoLearnEnabled !== false,
     hiddenWorkflowIds: uniqueStrings(settings?.hiddenWorkflowIds, isWorkflowId).slice(0, MAX_HIDDEN_WORKFLOW_IDS),

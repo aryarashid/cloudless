@@ -121,7 +121,7 @@ const turn: StreamCompletionOptions = {
   tools: [{ type: "function", function: { name: "lookup", description: "lookup", parameters: { type: "object" } } }],
 };
 function warm<T extends LlamaRuntime | MlxRuntime>(runtime: T, port = 1234): T {
-  Object.assign(runtime, { activeModelId: turn.modelId, server: { port, modelId: turn.modelId, exited: false } });
+  Object.assign(runtime, { activeModelId: turn.modelId, server: { port, modelId: turn.modelId, contextSize: turn.contextLength, exited: false } });
   return runtime;
 }
 

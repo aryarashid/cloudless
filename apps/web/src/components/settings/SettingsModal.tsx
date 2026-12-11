@@ -104,6 +104,7 @@ import { radioKeyTarget } from "~/lib/radioKeys";
 import { updateStatusLine } from "~/lib/updates";
 import { cn, copyText, desktopBridge, errorMessage, isDesktop } from "~/lib/utils";
 
+import { AdvancedModelControls } from "./AdvancedModelControls";
 import { CustomModelSection } from "./CustomModelSection";
 import { MemorySection } from "./MemorySection";
 import { Card, SectionHeading } from "./pieces";
@@ -606,10 +607,15 @@ export function ModelsTab({
   imageModelId = null,
   onChooseImageModel,
   speech = null,
+  settings,
+  onUpdateSettings,
 }: {
   setup: SetupStatus;
   models: ModelState[];
   imageModels: ImageModelState[];
+  /** Saved settings, for the advanced model controls. Left out, the controls are not shown. */
+  settings?: AppSettings;
+  onUpdateSettings?: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
   /** Voice dictation status, for the model it uses. Null until the server answers. */
   speech?: SpeechStatus | null;
   /** The picture model chosen in Settings; null means Cloudless picks. */
@@ -804,6 +810,10 @@ export function ModelsTab({
       )}
 
       <CustomModelSection webAccessEnabled={webAccessEnabled} />
+
+      {settings && onUpdateSettings && (
+        <AdvancedModelControls memoryGB={memoryGB} onUpdate={onUpdateSettings} settings={settings} />
+      )}
 
       {imageModels.length > 0 && (
         <PictureModels chosenId={imageModelId} imageModels={imageModels} onChoose={onChooseImageModel} />
@@ -2071,6 +2081,8 @@ export function SettingsModal({
                       onRefreshCatalog={onRefreshCatalog}
                       onRerunSetup={onRerunSetup}
                       onResumeDownloads={onResumeDownloads}
+                      onUpdateSettings={onUpdateSettings}
+                      settings={settings}
                       setup={setup}
                       speech={speech}
                       webAccessEnabled={settings.webAccessEnabled !== false}

@@ -10,8 +10,9 @@ import {
   CONNECTION_ID_PATTERN, MAX_HIDDEN_CONNECTION_IDS, USE_CONNECTION_TOOL, isConnectionToolName,
   FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_IN_USE_NOTE, FOUND_WORKFLOW_MESSAGES, FOUND_WORKFLOW_NOT_USED_BECAUSE, FOUND_WORKFLOW_USED_EARLIER_NOTE,
   FOUND_WORKFLOW_SOURCE_LABELS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS, UNLIMITED_STORAGE_BUDGET_GB, USE_WORKFLOW_STEP, LOOK_AT_PICTURE_STEP,
+  THINKING_LEVELS, type ThinkingLevel,
 } from "@cloudless/shared";
-import { effectiveContextLength } from "../hardware/profiler.js";
+import { applyContextWindowSetting, contextWindowFor, isChosenContextWindow } from "../hardware/profiler.js";
 import { BUNDLED_CATALOG_UPDATED_AT } from "../models/catalog.js";
 import type { CatalogSyncService } from "../models/catalogSync.js";
 import { ModelBusyError } from "../models/manager.js";
@@ -30,6 +31,7 @@ import {
   attachedWorkflowFits,
   buildLayeredSystemPrompt,
   buildRoundMessages,
+  chosenThinking,
   compactHistoryIfNeeded,
   computeContextUsage,
   createThrashState,
@@ -884,6 +886,8 @@ export function createApiServer({
   runStorageHygiene: (aggressive?: boolean) => Promise<StorageCleanupResult>;
 } {
   const requiredApiToken = apiToken ?? (process.env.CLOUDLESS_API_TOKEN || undefined);
+  // The saved context window from the advanced model controls, so every chat uses it from the start.
+  applyContextWindowSetting(db.getSettings());
   const webRoot = webDistDir && existsSync(webDistDir) ? realpathSync(webDistDir) : undefined;
   const connections = new Set<ServerResponse>();
   const eventClients = new Set<ServerResponse>();
@@ -1405,7 +1409,7 @@ export function createApiServer({
     const workflows = summarizeFoundWorkflows(scan?.workflows ?? [], {
       hiddenIds: settings.hiddenWorkflowIds ?? [],
       // With no model installed nothing can be said to be too long for this computer.
-      ...(model ? { cardCap: attachedWorkflowCardCap(effectiveContextLength(model.definition.contextLength, hardware.tier, process.env, hardware.totalMemoryGB)) } : {}),
+      ...(model ? { cardCap: attachedWorkflowCardCap(contextWindowFor(model.definition, hardware)) } : {}),
     });
     const ready = workflows.filter((row) => row.status === "ready").length;
     return {
@@ -1505,7 +1509,7 @@ export function createApiServer({
     return {
       modelId: m.definition.id,
       modelPath: m.localPath,
-      contextLength: effectiveContextLength(m.definition.contextLength, hardware.tier, process.env, hardware.totalMemoryGB),
+      contextLength: contextWindowFor(m.definition, hardware),
       modelName: m.definition.displayName,
       tier,
     };
@@ -1686,7 +1690,7 @@ export function createApiServer({
     extractNotes: async (prompt, targetModelId, signal) => {
       const targetModel = selectedModel(targetModelId);
       if (!targetModel?.localPath || runtime.getActiveModelId() !== targetModelId) return "";
-      const ctxLen = effectiveContextLength(targetModel.definition.contextLength, hardware.tier, process.env, hardware.totalMemoryGB);
+      const ctxLen = contextWindowFor(targetModel.definition, hardware);
       const res = await useRuntime(
         () => runtime.streamChatCompletion({
           modelId: targetModelId,
@@ -1959,7 +1963,8 @@ export function createApiServer({
         // Refuse before anything is saved, so a text-only model never silently drops the image.
         if (attachments?.some((file) => file.kind === "image") && !vision) throw new HttpError(422, NO_VISION_MESSAGE);
         const requestedModel = optionalString(body, "modelId");
-        const requestedThinking = optionalBoolean(body, "enableThinking");
+        const thinkingChoice = chosenThinking(db.getSettings(), optionalBoolean(body, "enableThinking"));
+        const requestedThinking = thinkingChoice.enableThinking;
         const mode = optionalString(body, "mode") ?? "auto";
         if (mode !== "auto" && mode !== "chat" && mode !== "image") throw new HttpError(400, "Invalid message mode.");
         const lastUserIndex = history.findLastIndex((message) => message.role === "user");
@@ -2203,7 +2208,7 @@ export function createApiServer({
           return;
         }
         if (!model || !modelId) throw new Error("No chat model was selected.");
-        const contextLength = effectiveContextLength(model.definition.contextLength, hardware.tier, process.env, hardware.totalMemoryGB);
+        const contextLength = contextWindowFor(model.definition, hardware);
         const enableThinking = requestedThinking ?? routed.enableThinking;
         const settings = db.getSettings();
         // Host tools (workspace, preview, devices) need an authenticated desktop session.
@@ -2400,7 +2405,7 @@ export function createApiServer({
         const current = await withImageData(userMessage, new Map());
         const pictures = current.attachments?.filter((file) => file.kind === "image") ?? [];
         const looked = await lookAtPicture({
-          model: looker, contextLength: effectiveContextLength(looker.definition.contextLength, hardware.tier, process.env, hardware.totalMemoryGB),
+          model: looker, contextLength: contextWindowFor(looker.definition, hardware),
           content: promptInput, images: pictures.every((file) => file.dataUrl) ? pictures.map((file) => file.dataUrl!) : [],
           surface: surfaceState.surface, signal, useRuntime,
           getProjector: async () => {
@@ -2963,7 +2968,7 @@ export function createApiServer({
                 const pictures = withBytes.attachments?.filter((file) => file.kind === "image") ?? [];
                 const looked = await lookAtPicture({
                   model: steerLooker,
-                  contextLength: effectiveContextLength(steerLooker.definition.contextLength, hardware.tier, process.env, hardware.totalMemoryGB),
+                  contextLength: contextWindowFor(steerLooker.definition, hardware),
                   content: ticket.content,
                   images: pictures.every((file) => file.dataUrl) ? pictures.map((file) => file.dataUrl!) : [],
                   surface: surfaceState.surface,
@@ -3131,6 +3136,7 @@ export function createApiServer({
             ...(roundTools ? { tools: roundTools, ...(isFinalRound ? { toolChoice: "none" as const } : {}) } : {}),
             ...(round > 0 || tools.length > 0 ? { stripInlineToolCalls: true } : {}),
             temperature: settings.temperature, enableThinking: roundEnableThinking, signal: roundSignal,
+            ...(roundEnableThinking === true && thinkingChoice.reasoningEffort ? { reasoningEffort: thinkingChoice.reasoningEffort } : {}),
             onModelLoading: () => send({ type: "model_loading", modelId, modelName: model.definition.displayName }),
             onModelReady: () => send({ type: "model_ready", modelId }),
           }, (chunk) => {
@@ -4042,7 +4048,7 @@ export function createApiServer({
         sendChunk({ role: "assistant", content: "" });
       }
       const result = await useRuntime(() => runtime.streamChatCompletion({
-        modelId, modelPath: model.localPath, contextLength: model.definition.contextLength, messages, temperature, signal,
+        modelId, modelPath: model.localPath, contextLength: contextWindowFor(model.definition, hardware), messages, temperature, signal,
       }, ({ type, delta }) => {
         if (stream) sendChunk(type === "content" ? { content: delta } : { reasoning_content: delta });
       }), signal);
@@ -4653,7 +4659,7 @@ export function createApiServer({
       if (method === "POST" && action === "activate") {
         await useRuntime(async () => {
           const installed = requireInstalled(selectedModel(id));
-          await runtime.ensureModelLoaded(id, installed.localPath, installed.definition.contextLength);
+          await runtime.ensureModelLoaded(id, installed.localPath, contextWindowFor(installed.definition, hardware));
         });
         return json(res, { ok: true, activeModelId: runtime.getActiveModelId() });
       }
@@ -5061,6 +5067,21 @@ export function createApiServer({
         if (memoryEnabled !== undefined) patch.memoryEnabled = memoryEnabled;
         const autoLearnEnabled = optionalBoolean(body, "autoLearnEnabled");
         if (autoLearnEnabled !== undefined) patch.autoLearnEnabled = autoLearnEnabled;
+        const advancedModelControls = optionalBoolean(body, "advancedModelControls");
+        if (advancedModelControls !== undefined) patch.advancedModelControls = advancedModelControls;
+        if (body.contextWindowTokens !== undefined) {
+          const tokens = body.contextWindowTokens;
+          if (tokens === null) patch.contextWindowTokens = null;
+          else if (isChosenContextWindow(tokens)) patch.contextWindowTokens = tokens;
+          else throw new HttpError(400, "contextWindowTokens must be a whole number from 2048 to 1048576, or null.");
+        }
+        if (body.thinkingLevel !== undefined) {
+          const level = body.thinkingLevel;
+          if (typeof level !== "string" || !THINKING_LEVELS.includes(level as ThinkingLevel)) {
+            throw new HttpError(400, "thinkingLevel must be auto, off, low, medium, or high.");
+          }
+          patch.thinkingLevel = level as ThinkingLevel;
+        }
         if (body.temperature !== undefined) {
           const temp = body.temperature;
           if (typeof temp !== "number" || !Number.isFinite(temp) || temp < 0 || temp > 2) {
@@ -5128,6 +5149,7 @@ export function createApiServer({
         // engine requests leave the saved and live engine the same.
         const { inferenceEngine: enginePatch, ...rest } = patch;
         let updated = db.updateSettings(rest);
+        applyContextWindowSetting(updated);
         if (patch.imageModelId !== undefined) imageRuntime?.setChosenModel?.(patch.imageModelId);
         if (pickedFolders) workflowFolderMessage = pickedFolders.message;
         // Looked at again now, so the next message already has the new list. Switched off, the list is forgotten.
