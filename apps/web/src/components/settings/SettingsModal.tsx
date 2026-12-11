@@ -607,15 +607,12 @@ export function ModelsTab({
   imageModelId = null,
   onChooseImageModel,
   speech = null,
-  settings,
-  onUpdateSettings,
+  selectedModelId,
 }: {
   setup: SetupStatus;
   models: ModelState[];
   imageModels: ImageModelState[];
-  /** Saved settings, for the advanced model controls. Left out, the controls are not shown. */
-  settings?: AppSettings;
-  onUpdateSettings?: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
+  selectedModelId?: string | null;
   /** Voice dictation status, for the model it uses. Null until the server answers. */
   speech?: SpeechStatus | null;
   /** The picture model chosen in Settings; null means Cloudless picks. */
@@ -730,6 +727,8 @@ export function ModelsTab({
         </Card>
       </section>
 
+      <AdvancedModelControls models={models.filter(isInstalled)} selectedModelId={selectedModelId ?? setup.activeModelId} />
+
       {library.length > 0 && (
         <section>
           <SectionHeading
@@ -810,10 +809,6 @@ export function ModelsTab({
       )}
 
       <CustomModelSection webAccessEnabled={webAccessEnabled} />
-
-      {settings && onUpdateSettings && (
-        <AdvancedModelControls memoryGB={memoryGB} onUpdate={onUpdateSettings} settings={settings} />
-      )}
 
       {imageModels.length > 0 && (
         <PictureModels chosenId={imageModelId} imageModels={imageModels} onChoose={onChooseImageModel} />
@@ -1906,6 +1901,7 @@ export function ComputerTab({
 // ─────────────────────────────────── Modal ───────────────────────────────────
 
 export interface SettingsModalProps {
+  selectedModelId?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   tab: SettingsTab;
@@ -1940,6 +1936,7 @@ export interface SettingsModalProps {
 }
 
 export function SettingsModal({
+  selectedModelId,
   open,
   onOpenChange,
   tab,
@@ -2081,8 +2078,7 @@ export function SettingsModal({
                       onRefreshCatalog={onRefreshCatalog}
                       onRerunSetup={onRerunSetup}
                       onResumeDownloads={onResumeDownloads}
-                      onUpdateSettings={onUpdateSettings}
-                      settings={settings}
+                      selectedModelId={selectedModelId}
                       setup={setup}
                       speech={speech}
                       webAccessEnabled={settings.webAccessEnabled !== false}

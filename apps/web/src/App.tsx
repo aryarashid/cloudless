@@ -1112,6 +1112,7 @@ export function App() {
       {settingsOpen && setup && (
         <Suspense fallback={null}>
           <SettingsModal
+            selectedModelId={pinnedModel?.definition.id ?? setup?.activeModelId}
             acceleration={data.acceleration}
             catalog={data.catalog}
             imageModels={imageModels}

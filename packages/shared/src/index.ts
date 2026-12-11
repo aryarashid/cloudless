@@ -1180,26 +1180,42 @@ export interface AppSettings {
   /** The picture model the person chose in Settings. Absent or null: Cloudless picks one for this computer. */
   imageModelId?: string | null;
   /**
-   * Shows the advanced model controls (context window, thinking, temperature) and applies them.
-   * Off unless set to true; while off, Cloudless picks the context window and thinking itself.
+   * Choices the person made for single models, by model id. A model with no entry, or a field left
+   * out, uses Cloudless's own choice.
    */
-  advancedModelControls?: boolean;
-  /** The context window in tokens, used while the advanced controls are on. Absent or null: Cloudless picks. */
-  contextWindowTokens?: number | null;
-  /** How much the model thinks, used while the advanced controls are on. Absent or "auto": Cloudless decides per message. */
-  thinkingLevel?: ThinkingLevel;
+  modelControls?: Record<string, ModelControls>;
 }
 
-/**
- * How much a model thinks before it answers. "low", "medium" and "high" turn thinking on and ask
- * models that have levels (such as gpt-oss) for that much; models without levels just think.
- */
-export type ThinkingLevel = "auto" | "off" | "low" | "medium" | "high";
+/** What the person chose for one model. Each field left out means Cloudless picks. */
+export interface ModelControls {
+  /** The context window in tokens. Never past the model's own limit. */
+  contextWindowTokens?: number;
+  /**
+   * "off", "on", or one of the model's own reasoning efforts (such as "low" or "high"), taken from
+   * `ModelControlOptions.thinking`. Only values that model's chat template accepts are saved.
+   */
+  thinking?: string;
+  temperature?: number;
+}
 
-export const THINKING_LEVELS: readonly ThinkingLevel[] = ["auto", "off", "low", "medium", "high"];
+/** Context windows offered in the model controls, in tokens, up to each model's own limit. */
+export const CONTEXT_WINDOW_CHOICES: readonly number[] = [2_048, 4_096, 8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576];
 
-/** Context windows offered in the advanced model controls, in tokens. */
-export const CONTEXT_WINDOW_CHOICES: readonly number[] = [8_192, 16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576];
+/** What one installed model lets the person choose, from `GET /api/models/:id/controls`. */
+export interface ModelControlOptions {
+  modelId: string;
+  /** The window Cloudless picks by itself on this computer. */
+  automaticContextTokens: number;
+  /** The longest window the model supports. */
+  maxContextTokens: number;
+  /** Context windows in tokens, including a model limit between presets. */
+  contextChoices: number[];
+  defaultTemperature: number;
+  /** Thinking choices this model's chat template accepts, besides Automatic. Empty when it has none. */
+  thinking: { value: string; label: string }[];
+  /** What is saved for this model now. */
+  chosen: ModelControls;
+}
 
 export type ServerEvent =
   | { type: "setup_update"; status: SetupStatus }

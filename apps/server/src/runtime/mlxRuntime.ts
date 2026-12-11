@@ -25,7 +25,8 @@ import {
 import { describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
 import { ReplyFormatParser } from "./harmonyStream.js";
 import { effectiveContextLength } from "../hardware/profiler.js";
-import { chatTemplateKwargs, normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
+import { chatTemplateKwargs, mlxThinkingControls, thinkingOptions } from "./modelControls.js";
+import { normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
 import {
   getModelDefinition,
   getMlxBlobEtagsForModel,
@@ -159,6 +160,7 @@ export interface MlxRuntimeOptions {
 }
 
 interface MlxServer {
+  thinkingControls: Awaited<ReturnType<typeof mlxThinkingControls>>;
   child: ChildProcess;
   port: number;
   modelId: string;
@@ -457,6 +459,17 @@ export class MlxRuntime extends EventEmitter {
     return this.activeModelId === modelId && this.server !== null && !this.server.exited;
   }
 
+  async supportsThinkingChoice(modelId: string, choice: string): Promise<boolean | undefined> {
+    const repo = getMlxRepoForModel(modelId);
+    const revision = getMlxRevisionForModel(modelId);
+    if (!repo || !revision) return false;
+    const snapshot = path.join(this.paths.dataDir, "mlx-cache", "hub", "models--" + repo.replaceAll("/", "--"), "snapshots", revision);
+    // With no snapshot yet, let the normal MLX load run and check its tokenizer before generating.
+    if (!this.isServing(modelId) && !existsSync(path.join(snapshot, "tokenizer_config.json"))) return undefined;
+    const controls = this.isServing(modelId) ? this.server!.thinkingControls : await mlxThinkingControls(snapshot);
+    return thinkingOptions(controls).some(option => option.value === choice);
+  }
+
   /** Wires storage budget checks before uncached MLX weight warm-ups. */
   setStorageManager(storageManager: IStorageManager | null): void {
     this.storageManager = storageManager;
@@ -601,7 +614,7 @@ export class MlxRuntime extends EventEmitter {
         this.setModelState(null, null);
         throw error;
       }
-      const maxTokens = effectiveContextLength(contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB);
+      const maxTokens = effectiveContextLength(contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB, modelId);
       const args = [
         ...command.args,
         "--model",
@@ -621,6 +634,8 @@ export class MlxRuntime extends EventEmitter {
       await this.openLog();
       this.writeLog(`\n[${new Date().toISOString()}] starting ${command.cmd} mlx_lm.server ${repo} (${revision ?? "unpinned"}) :${port}\n`);
 
+      const thinkingControls = await mlxThinkingControls(modelTarget);
+      assertNotStopped();
       let child: ChildProcess;
       try {
         child = spawn(command.cmd, args, {
@@ -631,7 +646,7 @@ export class MlxRuntime extends EventEmitter {
         this.setModelState(null, null);
         throw error;
       }
-      const server: MlxServer = { child, port, modelId, repo, exited: false };
+      const server: MlxServer = { thinkingControls, child, port, modelId, repo, exited: false };
       this.server = server;
       this.installExitHook();
 
@@ -860,6 +875,10 @@ export class MlxRuntime extends EventEmitter {
     }
     const server = this.server;
     if (!server) throw new Error("Apple MLX isn't running.");
+    if (options.thinkingChoice && !thinkingOptions(server.thinkingControls).some(option => option.value === options.thinkingChoice)) {
+      // No output has streamed, so the router can honor the choice through the installed GGUF.
+      throw new Error("The MLX tokenizer does not support the saved thinking setting.");
+    }
 
     let contentStarted = false;
     const handle = (chunk: StreamChunk) => {
@@ -908,9 +927,9 @@ export class MlxRuntime extends EventEmitter {
           temperature: options.temperature ?? 0.7,
           top_p: 0.95,
           top_k: 64,
-          max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB),
+          max_tokens: options.maxTokens ?? effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB, options.modelId),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: options.toolChoice ?? "auto" } : {}),
-          ...chatTemplateKwargs(options),
+          ...chatTemplateKwargs(options, server.thinkingControls),
         }),
       });
       if (!response.ok || !response.body) {
@@ -1020,7 +1039,7 @@ export class MlxRuntime extends EventEmitter {
           stream: false,
           max_tokens: 24,
           temperature: 0.2,
-          chat_template_kwargs: { enable_thinking: false },
+          ...chatTemplateKwargs({ enableThinking: false }, server.thinkingControls),
           messages: buildTitleMessages(userMessage, assistantMessage),
         }),
       });

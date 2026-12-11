@@ -33,6 +33,8 @@ export interface GgufMetadata {
   hasChatTemplate: boolean;
   /** Whether the chat template mentions thinking/reasoning blocks. */
   templateMentionsThinking: boolean;
+  /** What the chat template lets the caller set for thinking. */
+  thinkingControls: ThinkingControls;
   /** `general.file_type` enum from llama.cpp (15 is Q4_K_M, for example). */
   quantizationType: number | null;
 }
@@ -212,6 +214,39 @@ async function readIntArrayAverage(cursor: Cursor): Promise<number | null> {
 
 const THINKING = /<think>|enable_thinking|reasoning_content|thinking/i;
 
+/** How a model's chat template lets the caller steer its thinking. */
+export interface ThinkingControls {
+  /** The template reads `enable_thinking`, so thinking can be turned on and off. */
+  toggle: boolean;
+  efforts: string[];
+  /** The literal the template accepts to stop thinking. */
+  offEffort?: string;
+}
+
+const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** Recognize explicit template controls. Unknown effort conventions stay on Automatic. */
+export function thinkingControlsFromTemplate(template?: string | null): ThinkingControls {
+  const source = (template ?? "").replace(/{#[\s\S]*?#}/g, "");
+  const expressions = source.match(/{(?:%[\s\S]*?%|{[\s\S]*?})}/g)?.join("\n") ?? "";
+  const variables = expressions.replace(/"[^"]*"|'[^']*'/g, "");
+  const toggle = /\benable_thinking\b/.test(variables);
+  if (!/\breasoning_effort\b/.test(variables)) return { toggle, efforts: [] };
+
+  // Qwen 4 rejects values outside this literal list. An arbitrary Jinja expression need not
+  // follow the same convention, so never infer a list from partial matches or example text.
+  const guard = /\breasoning_effort\s+not\s+in\s*[(\[]([^\])]+)[)\]]\s*-?%}\s*{{-?\s*raise_exception\b/.exec(expressions);
+  const literals = guard?.[1];
+  if (literals && /^\s*(?:['"][a-z][a-z_-]*['"]\s*,\s*)*['"][a-z][a-z_-]*['"]\s*,?\s*$/.test(literals)) {
+    const values = [...literals.matchAll(/['"]([a-z_-]+)['"]/g)].map(match => match[1]!);
+    const offEffort = values.find(value => value === "off" || value === "none");
+    return { toggle, efforts: EFFORT_ORDER.filter(value => values.includes(value)), offEffort };
+  }
+  // The gpt-oss Harmony template prints the effort in its system message without an enum guard.
+  const harmony = source.includes("<|start|>") && source.includes("<|channel|>") && source.includes("Reasoning:");
+  return { toggle, efforts: harmony && !/\breasoning_effort\s+(?:not\s+)?in\b/.test(variables) ? ["low", "medium", "high"] : [] };
+}
+
 /** Parses the GGUF header from any byte source. Throws GgufError for anything that is not a GGUF model header. */
 export async function readGgufMetadata(source: ByteSource): Promise<GgufMetadata> {
   const cursor = new Cursor(source);
@@ -226,6 +261,7 @@ export async function readGgufMetadata(source: ByteSource): Promise<GgufMetadata
   const strings = new Map<string, string>();
   let hasChatTemplate = false;
   let templateMentionsThinking = false;
+  let thinkingControls = thinkingControlsFromTemplate(null);
 
   for (let i = 0; i < kvCount; i += 1) {
     const keyLength = await cursor.u64();
@@ -237,6 +273,7 @@ export async function readGgufMetadata(source: ByteSource): Promise<GgufMetadata
         hasChatTemplate = true;
         const template = await readString(cursor, MAX_TEMPLATE_BYTES);
         templateMentionsThinking = template !== null && THINKING.test(template);
+        thinkingControls = thinkingControlsFromTemplate(template);
         continue;
       }
       const value = await readString(cursor);
@@ -284,6 +321,7 @@ export async function readGgufMetadata(source: ByteSource): Promise<GgufMetadata
     splitCount: numbers.get("split.count") ?? null,
     hasChatTemplate,
     templateMentionsThinking,
+    thinkingControls,
     quantizationType: numbers.get("general.file_type") ?? null,
   };
 }

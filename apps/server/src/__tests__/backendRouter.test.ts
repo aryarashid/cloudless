@@ -334,6 +334,7 @@ class FakeLlama extends FakeEngine {
 
 class FakeMlx extends FakeEngine implements MlxEngine {
   override engine = "mlx" as const;
+  supportsThinkingChoice = vi.fn(async (_id: string, _choice: string) => true);
   available = true;
   installable = false;
   detectMlx = vi.fn(async (): Promise<MlxDetection> => ({
@@ -399,6 +400,18 @@ describe("AdaptiveInferenceRouter", () => {
       mlxAvailable: true,
       preference: "auto",
     });
+  });
+
+  it("honors a saved effort through the engine whose installed template accepts it", async () => {
+    const { llama, mlx, router } = setup();
+    mlx.supportsThinkingChoice.mockResolvedValueOnce(false);
+    const input = chatOptions({ thinkingChoice: "high", enableThinking: true });
+    await router.streamChatCompletion(input, () => {});
+    expect(mlx.stream).not.toHaveBeenCalled();
+    expect(llama.stream).toHaveBeenCalledTimes(1);
+    await router.streamChatCompletion(input, () => {});
+    expect(mlx.supportsThinkingChoice).toHaveBeenCalledWith(input.modelId, "high");
+    expect(mlx.stream).toHaveBeenCalledTimes(1);
   });
 
   it.each(["auto", "mlx"] as const)("keeps a llama-only optional model on llama.cpp with %s selected", async (preference) => {
