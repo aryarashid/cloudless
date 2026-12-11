@@ -3,39 +3,39 @@
 > Free, open-source app that runs open-weight AI models locally on your own computer and phone. Chat, generate charts and images, preview web pages, and work on local folders with no account and no telemetry.
 
 - Website: https://becloudless.app/
-- Current release: v2.7.14 (https://github.com/aryarashid/cloudless/releases/tag/v2.7.14)
+- Current release: v2.7.15 (https://github.com/aryarashid/cloudless/releases/tag/v2.7.15)
 - GitHub repository: https://github.com/aryarashid/cloudless
 - Latest release and installers: https://github.com/aryarashid/cloudless/releases/latest
 - All releases: https://github.com/aryarashid/cloudless/releases
 - Model catalog JSON: https://becloudless.app/catalog.json
 - License: MIT (https://github.com/aryarashid/cloudless/blob/main/LICENSE)
 
-## Direct Downloads (v2.7.14)
+## Direct Downloads (v2.7.15)
 
-- [macOS Apple Silicon (.dmg, 138 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.14/Cloudless-2.7.14-mac-arm64.dmg): macOS 13.3 or later, signed and notarized
-- [macOS Intel (.dmg, 130 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.14/Cloudless-2.7.14-mac-x64.dmg): macOS 13.3 or later, signed and notarized (no automatic image-generation engine download)
-- [Windows 64-bit (.exe, 124 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.14/Cloudless-2.7.14-win-x64.exe): Windows 10 or 11 (64-bit), not code-signed yet
-- [Linux x86_64 (.AppImage, 131 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.14/Cloudless-2.7.14-linux-x86_64.AppImage): Linux x86_64, checksum verified
-- [Android ARM64 (.apk, 96 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.14/Cloudless-2.7.14-android-arm64.apk): Android 10 or later, 4 GB RAM or more, release-signed (smaller phone app for local chat, charts, optional web search, and Pocket Studio on-device pictures; v2.7.14 is available now via direct APK download here; v2.7.10 is on Google Play Internal and in Google Play review)
+- [macOS Apple Silicon (.dmg, 138 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.15/Cloudless-2.7.15-mac-arm64.dmg): macOS 13.3 or later, signed and notarized
+- [macOS Intel (.dmg, 130 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.15/Cloudless-2.7.15-mac-x64.dmg): macOS 13.3 or later, signed and notarized (no automatic image-generation engine download)
+- [Windows 64-bit (.exe, 124 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.15/Cloudless-2.7.15-win-x64.exe): Windows 10 or 11 (64-bit), not code-signed yet
+- [Linux x86_64 (.AppImage, 131 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.15/Cloudless-2.7.15-linux-x86_64.AppImage): Linux x86_64, checksum verified
+- [Android ARM64 (.apk, 96 MB)](https://github.com/aryarashid/cloudless/releases/download/v2.7.15/Cloudless-2.7.15-android-arm64.apk): Android 10 or later, 4 GB RAM or more, release-signed (smaller phone app for local chat, charts, optional web search, and Pocket Studio on-device pictures; v2.7.15 is available now via direct APK download here; v2.7.10 is on Google Play Internal and in Google Play review)
 - [iPhone and iPad (App Store)](https://apps.apple.com/app/id6840865350?pt=127784283&ct=site-llms-downloads&mt=8): iOS 17 or later, free (v1.0.2 live on the App Store, with Apple Image Playground on-device pictures on Apple Intelligence devices on iOS 18.4+)
 - Homebrew (macOS): `brew install --cask rubix-labs-hq/tap/cloudless` installs the same signed and notarized .dmg
-- [SHA-256 Checksums (SHA256SUMS.txt)](https://github.com/aryarashid/cloudless/releases/download/v2.7.14/SHA256SUMS.txt): Verification hashes for v2.7.14 installers
+- [SHA-256 Checksums (SHA256SUMS.txt)](https://github.com/aryarashid/cloudless/releases/download/v2.7.15/SHA256SUMS.txt): Verification hashes for v2.7.15 installers
 
 ## Requirements
 
 - macOS 13.3 or later (Apple Silicon and Intel; signed and notarized `.dmg`; Intel Macs do not have an automatic image-generation engine download)
 - Windows 10 or 11 (64-bit, `.exe` installer; not code-signed yet)
 - Linux (x86_64 `.AppImage`; ARM64 requires building from source)
-- Android 10 or later (ARM64, 4 GB RAM or more; 6 GB+ RAM and ARMv8.2 for Pocket Studio pictures; v2.7.14 with Pocket Studio is available now via direct release-signed `.apk` download on GitHub Releases, and v2.7.10 is on Google Play Internal and in Google Play review; separate smaller phone app for local chat, charts, optional web search, and on-device pictures)
+- Android 10 or later (ARM64, 4 GB RAM or more; 6 GB+ RAM and ARMv8.2 for Pocket Studio pictures; v2.7.15 with Pocket Studio is available now via direct release-signed `.apk` download on GitHub Releases, and v2.7.10 is on Google Play Internal and in Google Play review; separate smaller phone app for local chat, charts, optional web search, and on-device pictures)
 - iPhone and iPad: iOS 17 or later ([free on the App Store](https://apps.apple.com/app/id6840865350?pt=127784283&ct=site-llms-requirements&mt=8), v1.0.2 live, with Apple Image Playground on-device pictures for Apple Intelligence devices on iOS 18.4+; native SwiftUI + Metal, source in `apps/ios`; separate smaller phone app for local chat, charts, optional web search, and on-device pictures)
 - Memory and storage: 4 GB RAM or more; about 6 GiB to 32 GiB for recommended desktop models (more free space under Automatic storage limits)
 - Runs locally with no account and no telemetry; optional internet access for model and engine downloads, DuckDuckGo web search (can be turned off in `Settings > This computer > Advanced`), catalog updates, and update checks
 
 ## What Cloudless Does
 
-- **Automatic local model selection.** Ranks all 38 open-weight models in the v2.7.14 catalog (19 with photo vision support, across Qwen, Gemma, DeepSeek, Hermes, Phi, OpenAI gpt-oss, Mistral, Inkling, GLM, NVIDIA Nemotron, Poolside, MiniCPM, Ternary Bonsai, Mellum, Xiaomi MiMo, Ornith, Recursive Flint, SparkLLM Spark, and Meta Muse) for your memory, GPU memory, and free disk space, recommending up to three models for Fast, Balanced, and Smart. Downloaded GGUF models and vision projectors are integrity-verified against SHA-256 hashes. Also supports adding custom local `.gguf` files or Hugging Face GGUF links.
+- **Automatic local model selection.** Ranks all 38 open-weight models in the v2.7.15 catalog (19 with photo vision support, across Qwen, Gemma, DeepSeek, Hermes, Phi, OpenAI gpt-oss, Mistral, Inkling, GLM, NVIDIA Nemotron, Poolside, MiniCPM, Ternary Bonsai, Mellum, Xiaomi MiMo, Ornith, Recursive Flint, SparkLLM Spark, and Meta Muse) for your memory, GPU memory, and free disk space, recommending up to three models for Fast, Balanced, and Smart. Downloaded GGUF models and vision projectors are integrity-verified against SHA-256 hashes. Also supports adding custom local `.gguf` files or Hugging Face GGUF links.
 - **Local inference engines and acceleration:** Runs `llama.cpp` (bundled with Metal on Apple Silicon; downloaded on first run for Intel Mac CPU, Windows CUDA 12.4 / Vulkan / CPU, and Linux CUDA 12.8 / ROCm / Vulkan / CPU) and optional Apple MLX on Apple Silicon when MLX and `uv` are available (OpenAI gpt-oss runs its tools on MLX, with its reasoning kept out of the reply). The start of each request stays the same from message to message, so the engine reuses its work on the earlier chat.
-- **Advanced model controls:** Optional switch in Settings > Models to choose the context window (8K to 1M tokens, up to what the model supports), thinking level (Off, Low, Medium, High), and temperature. Off by default; Cloudless picks them automatically.
+- **Per-model controls.** In Settings > Models, open Advanced model controls and choose an installed model. Set its context window, temperature, and any thinking levels its chat template supports. Auto uses those settings whenever it picks that model.
 - **Interactive in-chat charts:** Generates interactive charts right inside chat with hover tooltips, a Data table view, and SVG export.
 - **Sandboxed live HTML preview:** Writes and runs web pages and small apps beside the chat in a network-blocked sandboxed preview with an in-app HTML check, one repair pass, an in-memory storage shim, and an inline error strip.
 - **Folder-linked coding workbench:** Links a local folder into a Project chat to search, read, edit exact lines, write files, view diffs in the Changes tab, and run commands (up to 10 minutes) behind non-expiring approval cards and persistent on-disk Undo snapshots. A project turn has 30 steps and gets 12 more at a time, up to 120, while it keeps changing files or passing tests, builds or lint; dropped steps stay summarized in view, and a new chat in the folder starts with what the last session changed and what was next. Supports mid-turn steering (`Enter`) and disk-persisted follow-up queueing (`Option+Enter` on macOS, `Alt+Enter` on Windows and Linux). Blocks credential paths such as `.ssh`, `.aws`, and `.env` in unlinked desktop chats.
@@ -59,6 +59,6 @@
 - [README and Install Guide](https://github.com/aryarashid/cloudless#install)
 - [Troubleshooting](https://github.com/aryarashid/cloudless#troubleshooting)
 - [Model Catalog JSON](https://becloudless.app/catalog.json)
-- [Third-Party Model Licenses](https://github.com/aryarashid/cloudless/blob/v2.7.14/THIRD_PARTY_NOTICES.md)
+- [Third-Party Model Licenses](https://github.com/aryarashid/cloudless/blob/v2.7.15/THIRD_PARTY_NOTICES.md)
 - [Privacy Policy](https://becloudless.app/privacy.html)
 - [Terms of Use](https://becloudless.app/terms.html)
