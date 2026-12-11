@@ -77,7 +77,7 @@ async function offlineReply(page, conversationId) {
   return answer.message;
 }
 
-export async function exerciseInstalledApp(executablePath, version, profile, saved) {
+export async function exerciseInstalledApp(executablePath, version, profile, { saved, previousRelease } = {}) {
   const dataDir = path.join(profile, "data");
   await mkdir(profile, { recursive: true });
   const env = { ...process.env, CLOUDLESS_DATA_DIR: dataDir, CLOUDLESS_CONNECTIONS_HOME: path.join(profile, "connections"),
@@ -85,6 +85,12 @@ export async function exerciseInstalledApp(executablePath, version, profile, sav
   // The release downloader needs GitHub's workflow token. The installed desktop app does not.
   delete env.GH_TOKEN;
   delete env.GITHUB_TOKEN;
+  // Older Windows releases used the first tar on PATH. Give only the old app the
+  // normal Windows shell order. The candidate must also work under Git Bash.
+  if (previousRelease && process.platform === "win32") {
+    const key = Object.keys(env).find(name => name.toUpperCase() === "PATH") ?? "PATH";
+    env[key] = path.join(process.env.SystemRoot, "System32") + path.delimiter + (env[key] ?? "");
+  }
   const application = await _electron.launch({
     executablePath, args: ["--user-data-dir=" + path.join(profile, "renderer")], chromiumSandbox: true, timeout: 60_000,
     env,
