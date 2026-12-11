@@ -13,7 +13,7 @@ import type {
 } from "@cloudless/shared";
 import type { IStorageManager } from "../engineTypes.js";
 import { effectiveContextLength, getFreeDiskBytes } from "../hardware/profiler.js";
-import { getUserModels, isUserModelId, setUserModels, USER_MODEL_ID_PREFIX } from "./catalog.js";
+import { getActiveCatalog, getUserModels, isUserModelId, setUserModels, USER_MODEL_ID_PREFIX } from "./catalog.js";
 import { fileByteSource, GgufError, httpByteSource, quantizationLabel, readGgufMetadata, type GgufMetadata } from "./gguf.js";
 import { activeModelImports } from "./activeModelImports.js";
 import { inferActiveParamsB, rankModelForHardware } from "./ranker.js";
@@ -50,6 +50,14 @@ const SAFE_REPO_PATH_RE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.gguf$/i;
 const USER_FILE_RE = /^user-[a-z0-9-]{1,80}\.gguf$/;
 const SPLIT_FILE_RE = /-\d{5}-of-(\d{5})\.gguf$/i;
 const PROJECTOR_FILE_RE = /(?:^|\/)[^/]*mmproj[^/]*\.gguf$/i;
+/**
+ * Words that mark a helper file: a draft or multi-token-prediction head that makes another model reply
+ * faster (DFlash, MTP, EAGLE, Medusa). These are not models you can chat with on their own.
+ */
+const HELPER_WORD_RE = /^(?:mtp|dflash|draft|drafter|eagle\d*|medusa)$/i;
+/** Architectures of helper files, for a file whose name doesn't say so. */
+const HELPER_ARCHITECTURES = new Set(["dflash", "eagle", "eagle3", "medusa"]);
+const HELPER_FILE_REASON = "This is a helper file that makes another model reply faster, not a model you can chat with. Pick the main model file instead.";
 /** Architectures that turn text into vectors and cannot chat. */
 const EMBEDDING_ARCHITECTURES = new Set(["bert", "nomic-bert", "nomic-bert-moe", "jina-bert-v2", "t5encoder", "neo-bert", "modern-bert"]);
 /** Quantizations in the order Cloudless prefers them: good quality per GB first. */
@@ -135,6 +143,13 @@ function sizeLabelFromBytes(bytes: number): string {
   return `~${Math.max(0.5, Math.round((bytes / GiB / 0.6) * 10) / 10)}B`;
 }
 
+/** True for a draft or prediction-head file (in a folder or with a name like `MTP/`, `dflash-`, `-draft`). */
+export function isHelperModelFile(filePath: string): boolean {
+  const parts = filePath.split("/");
+  const name = (parts.pop() ?? "").replace(/\.gguf$/i, "");
+  return parts.some((part) => HELPER_WORD_RE.test(part)) || name.split(/[-_.]+/).some((word) => HELPER_WORD_RE.test(word));
+}
+
 /** Plain reasons a file can never run as a chat model in Cloudless. Empty when it can. */
 function refusalReasons(meta: GgufMetadata): string[] {
   const reasons: string[] = [];
@@ -143,6 +158,8 @@ function refusalReasons(meta: GgufMetadata): string[] {
     reasons.push("This is a vision add-on (a projector file), not a chat model. Pick the main model file instead.");
   } else if (type === "adapter") {
     reasons.push("This is a LoRA adapter, not a full model. Cloudless needs the full model file.");
+  } else if (meta.architecture && HELPER_ARCHITECTURES.has(meta.architecture)) {
+    reasons.push(HELPER_FILE_REASON);
   } else if (meta.architecture && EMBEDDING_ARCHITECTURES.has(meta.architecture)) {
     reasons.push("This is an embedding model. It turns text into numbers for search and can't chat.");
   }
@@ -174,6 +191,7 @@ function buildPrepared(input: {
 }): Prepared {
   const { meta, hardware } = input;
   const reasons = [...refusalReasons(meta), ...(input.extraReasons ?? [])];
+  if (isHelperModelFile(input.fileName) && !reasons.includes(HELPER_FILE_REASON)) reasons.push(HELPER_FILE_REASON);
   const notes: string[] = [];
   const weightsBytes = input.sizeBytes + (input.mmproj?.sizeBytes ?? 0);
   const plan = planMemory(meta, weightsBytes, hardware, effectiveContextLength(meta.contextLength ?? 8_192, hardware.tier, process.env, hardware.totalMemoryGB));
@@ -421,6 +439,17 @@ function projectorMatchKey(filePath: string, projector = false): string {
   return stem.split(/[-_.]+/).filter(Boolean).join("-");
 }
 
+/** The model a repo holds, without its owner or a -GGUF ending: "unsloth/Qwen4-35B-A3B-GGUF" gives "qwen4-35b-a3b". */
+function repoModelName(repo: string): string {
+  return (repo.split("/")[1] ?? "").toLowerCase().replace(/[-_.]gguf$/, "");
+}
+
+/** A model Cloudless already lists from another copy of the same repo, if any. */
+function catalogModelForRepo(repo: string): ModelDefinition | undefined {
+  const name = repoModelName(repo);
+  return name ? getActiveCatalog().find((model) => repoModelName(model.hfRepo) === name) : undefined;
+}
+
 function pickProjector(chosen: RepoFile, files: readonly RepoFile[]): RepoFile | null {
   const siblings = files.filter((file) => path.posix.dirname(file.path) === path.posix.dirname(chosen.path));
   const projectors = siblings.filter((file) => PROJECTOR_FILE_RE.test(file.path));
@@ -471,7 +500,7 @@ async function inspectHuggingFaceLink(
       ? "That folder has no GGUF model files. Choose a folder containing a .gguf model or paste a direct file link."
       : "That repo has no GGUF model files. Look for a version of the model whose name ends in -GGUF.");
   }
-  const singleFiles = ggufFiles.filter((file) => !SPLIT_FILE_RE.test(file.path));
+  const singleFiles = ggufFiles.filter((file) => !SPLIT_FILE_RE.test(file.path) && !isHelperModelFile(file.path));
   const usableGB = hardware.totalMemoryGB * USABLE_MEMORY_SHARE;
   const roughlyFits = (file: RepoFile) => file.size / GiB + RUNTIME_OVERHEAD_GB + 0.5 <= usableGB;
 
@@ -488,7 +517,15 @@ async function inspectHuggingFaceLink(
     );
     chosen = ordered.find(roughlyFits) ?? [...singleFiles].sort((a, b) => a.size - b.size)[0];
     if (!chosen) {
-      throw new CustomModelError(`Every version in that ${link.folder ? "folder" : "repo"} is split into several files. Cloudless needs a single-file version.`);
+      const where = link.folder ? "folder" : "repo";
+      if (ggufFiles.every((file) => isHelperModelFile(file.path))) {
+        throw new CustomModelError(`That ${where} only has helper files that make another model reply faster, not a model you can chat with. Link the main model's GGUF repo instead.`);
+      }
+      const listed = catalogModelForRepo(link.repo);
+      throw new CustomModelError(
+        `Every version in that ${where} is split into several files. Cloudless needs a single-file version.` +
+          (listed ? ` Cloudless already lists ${listed.displayName}: download it under More models.` : ""),
+      );
     }
   }
   if (SPLIT_FILE_RE.test(chosen.path)) {

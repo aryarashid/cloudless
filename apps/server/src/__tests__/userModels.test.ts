@@ -6,7 +6,7 @@ import type { HardwareProfile, ModelDefinition, ModelState } from "@cloudless/sh
 import { applyCatalogOverlay, getActiveCatalog, getModelDefinition, MODEL_CATALOG, resetCatalogOverlay, setUserModels } from "../models/catalog.js";
 import { GgufError, httpByteSource, readGgufMetadata } from "../models/gguf.js";
 import { ModelManager } from "../models/manager.js";
-import { loadUserModels, parseHuggingFaceLink, planMemory, UserModelService } from "../models/userModels.js";
+import { isHelperModelFile, loadUserModels, parseHuggingFaceLink, planMemory, UserModelService } from "../models/userModels.js";
 import { ensureCloudlessDirs, resolveCloudlessPaths } from "../paths.js";
 import { routePrompt } from "../runtime/promptRouter.js";
 import { StorageManager } from "../storage/storageManager.js";
@@ -600,6 +600,72 @@ describe("UserModelService with a Hugging Face link", () => {
     expect(inspection.alternatives?.map((file) => file.fileName)).toEqual([selected]);
     await expect(service.inspect({ url: "https://huggingface.co/a/b/tree/main/empty" })).rejects.toThrow(/folder has no GGUF/);
     await expect(service.inspect({ url: "https://huggingface.co/a/b/tree/main/missing" })).rejects.toThrow(/folder isn't available/);
+  });
+
+  describe("helper files", () => {
+    const sha = "a".repeat(40);
+    const base = "https://huggingface.co";
+    /** A fake hub for `repo` with these files; serves `header` for any file under resolve/. */
+    const hub = (repo: string, files: Array<[string, number]>, header = chatModelHeader()) =>
+      vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (url === `${base}/api/models/${repo}`) return Response.json({ sha });
+        if (url === `${base}/api/models/${repo}/tree/${sha}?recursive=true`) {
+          return Response.json(files.map(([path, size]) => ({ type: "file", path, lfs: { oid: "a".repeat(64), size } })));
+        }
+        if (url.startsWith(`${base}/${repo}/resolve/${sha}/`)) {
+          const range = /bytes=(\d+)-(\d+)/.exec(String((init?.headers as Record<string, string>)?.Range))!;
+          return new Response(new Uint8Array(header.subarray(Number(range[1]), Number(range[2]) + 1)), { status: 206 });
+        }
+        return new Response(null, { status: 404 });
+      });
+
+    it("knows draft and prediction-head files by folder or name", () => {
+      for (const file of ["MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf", "MTP/mtp-Qwen4-35B-A3B-Q4_K.gguf", "dflash-Tiny-Q4_K_M.gguf", "Tiny-1B-draft-Q8_0.gguf", "eagle3/Tiny.gguf"]) {
+        expect(isHelperModelFile(file), file).toBe(true);
+      }
+      for (const file of ["Qwen4-35B-A3B-Q4_K_M.gguf", "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", "Mistral-Small-3.2-24B-Q4_K_M.gguf"]) {
+        expect(isHelperModelFile(file), file).toBe(false);
+      }
+    });
+
+    it("picks the main model over a helper with a preferred quantization, and leaves helpers out of the list", async () => {
+      const { paths, manager } = await setup(16);
+      const fetchImpl = hub("someone/Tiny-GGUF", [["MTP/dflash-Tiny-Q4_K_M.gguf", 0.2 * GiB], ["Tiny-Q8_0.gguf", 1.2 * GiB]]);
+      const service = new UserModelService({ ...paths, hardware: hardware(16), manager, fetchImpl });
+      const inspection = await service.inspect({ url: "someone/Tiny-GGUF" });
+      expect(inspection).toMatchObject({ ok: true, fileName: "Tiny-Q8_0.gguf" });
+      expect(inspection.alternatives?.map((file) => file.fileName)).toEqual(["Tiny-Q8_0.gguf"]);
+    });
+
+    it("says every version is split, and names the copy Cloudless lists, when only helpers are single files", async () => {
+      const { paths, manager } = await setup(128);
+      // The shape of unsloth/Qwen4-35B-A3B-GGUF: real versions are split, only the helpers are single files.
+      const fetchImpl = hub("unsloth/Qwen4-35B-A3B-GGUF", [
+        ["MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf", 0.22 * GiB],
+        ["MTP/mtp-Qwen4-35B-A3B-Q4_K.gguf", 1.47 * GiB],
+        ["UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", 22 * GiB],
+        ["UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf", 10.7 * GiB],
+      ]);
+      const service = new UserModelService({ ...paths, hardware: hardware(128), manager, fetchImpl });
+      const listed = getActiveCatalog().find((model) => model.id === "qwen4-35b-a3b")!;
+      await expect(service.inspect({ url: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF" })).rejects.toThrow(
+        `Every version in that repo is split into several files. Cloudless needs a single-file version. Cloudless already lists ${listed.displayName}: download it under More models.`,
+      );
+    });
+
+    it("refuses a repo of only helpers, and a helper linked directly", async () => {
+      const { paths, manager } = await setup(16);
+      const only = hub("someone/Tiny-Draft-GGUF", [["dflash-Tiny-Q4_K_M.gguf", 0.2 * GiB]]);
+      await expect(new UserModelService({ ...paths, hardware: hardware(16), manager, fetchImpl: only }).inspect({ url: "someone/Tiny-Draft-GGUF" }))
+        .rejects.toThrow(/only has helper files/);
+      const linked = hub("someone/Tiny-GGUF", [["Tiny-Q8_0.gguf", GiB], ["MTP/dflash-Tiny-Q4_K_M.gguf", 0.2 * GiB]]);
+      linked.mockImplementationOnce(async () => Response.json({ sha }));
+      const service = new UserModelService({ ...paths, hardware: hardware(16), manager, fetchImpl: linked });
+      const inspection = await service.inspect({ url: `${base}/someone/Tiny-GGUF/blob/main/MTP/dflash-Tiny-Q4_K_M.gguf` });
+      expect(inspection.ok).toBe(false);
+      expect(inspection.reasons.join(" ")).toMatch(/helper file/);
+    });
   });
 
   it("explains gated and missing repos", async () => {
