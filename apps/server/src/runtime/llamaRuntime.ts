@@ -11,9 +11,10 @@ import { constants as fsConstants, createReadStream, createWriteStream, type Wri
 import { access, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { describeLostEngine, isLostEngineConnection } from "./engineFailure.js";
+import { chatTemplateKwargs, readThinkingControls } from "./modelControls.js";
 import { ReplyFormatParser } from "./harmonyStream.js";
 import { effectiveContextLength, gpuBackendOf, type GpuBackend } from "../hardware/profiler.js";
-import { chatTemplateKwargs, normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
+import { normalizeMessagesForChatTemplate } from "./agentOrchestrator.js";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -829,6 +830,7 @@ export function isToolCallDelta(call: ToolCallDeltaChunk | null): boolean {
 }
 
 interface ServerProcess {
+  thinkingControls: Awaited<ReturnType<typeof readThinkingControls>>;
   child: ChildProcess;
   port: number;
   modelId: string;
@@ -1449,7 +1451,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     };
     assertNotStopped();
     const tier = this.hardware.tier;
-    const contextSize = effectiveContextLength(contextLength, tier, process.env, this.hardware.totalMemoryGB);
+    const contextSize = effectiveContextLength(contextLength, tier, process.env, this.hardware.totalMemoryGB, modelId);
     if (this.isServing(modelId, mmprojPath, contextSize)) return;
     const binary = await this.ensureRuntime();
     const features = await this.getFeatures(binary);
@@ -1509,6 +1511,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     await this.openLog();
     this.writeLog(`\n[${new Date().toISOString()}] starting ${binary} ${args.join(" ")}\n`);
 
+    const thinkingControls = await readThinkingControls(modelPath);
     let child: ChildProcess;
     try {
       assertNotStopped();
@@ -1522,7 +1525,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       this.setModelState(null, null);
       throw error;
     }
-    const server: ServerProcess = { child, port, modelId, mmprojPath: resolvedMmproj, contextSize, exited: false, apiKey };
+    const server: ServerProcess = { thinkingControls, child, port, modelId, mmprojPath: resolvedMmproj, contextSize, exited: false, apiKey };
     this.server = server;
     this.installExitHook();
 
@@ -1680,7 +1683,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     const needsLoad = !this.isServing(
       options.modelId,
       mmprojPath,
-      effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB),
+      effectiveContextLength(options.contextLength, this.hardware.tier, process.env, this.hardware.totalMemoryGB, options.modelId),
     );
     if (needsLoad) options.onModelLoading?.();
     const loadStartedAt = performance.now();
@@ -1761,7 +1764,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           return_progress: true,
           ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
           ...(options.tools?.length ? { tools: options.tools, tool_choice: options.toolChoice ?? "auto" } : {}),
-          ...chatTemplateKwargs(options),
+          ...chatTemplateKwargs(options, server.thinkingControls),
         }),
       });
       let response = await send(options.messages);
@@ -1890,7 +1893,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
           max_tokens: 24,
           temperature: 0.2,
           // Qwen3 would otherwise spend the whole budget thinking.
-          chat_template_kwargs: { enable_thinking: false },
+          ...chatTemplateKwargs({ enableThinking: false }, server.thinkingControls),
           messages: buildTitleMessages(userMessage, assistantMessage),
         }),
       });

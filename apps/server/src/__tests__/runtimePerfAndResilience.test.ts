@@ -121,7 +121,7 @@ const turn: StreamCompletionOptions = {
   tools: [{ type: "function", function: { name: "lookup", description: "lookup", parameters: { type: "object" } } }],
 };
 function warm<T extends LlamaRuntime | MlxRuntime>(runtime: T, port = 1234): T {
-  Object.assign(runtime, { activeModelId: turn.modelId, server: { port, modelId: turn.modelId, contextSize: turn.contextLength, exited: false } });
+  Object.assign(runtime, { activeModelId: turn.modelId, server: { port, modelId: turn.modelId, contextSize: turn.contextLength, exited: false, thinkingControls: { toggle: true, efforts: [] } } });
   return runtime;
 }
 
@@ -219,6 +219,16 @@ describe.each(["mlx", "llama"] as const)("%s completion transport", (engine) => 
     expect(second.tools).toEqual(first.tools);
     if (engine === "llama") expect([first.cache_prompt, second.cache_prompt]).toEqual([true, true]);
   });
+
+  if (engine === "mlx") {
+    it("checks a newly loaded tokenizer before the first byte of an unsupported effort request", async () => {
+      const fetch = vi.fn();
+      vi.stubGlobal("fetch", fetch);
+      await expect(runtimeAt().streamChatCompletion({ ...turn, thinkingChoice: "high" }, vi.fn()))
+        .rejects.toThrow("MLX tokenizer does not support");
+      expect(fetch).not.toHaveBeenCalled();
+    });
+  }
 
   it("steering during busy-response cleanup cancels the scheduled retry", async () => {
     const controller = new AbortController();

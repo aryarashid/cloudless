@@ -1,3 +1,4 @@
+import { ggufHeader } from "./ggufFixture.js";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -584,51 +585,59 @@ describe("chat contracts", () => {
     expect(engine.stream.mock.calls[0]?.[0].enableThinking).toBe(expected);
   });
 
-  it("applies the advanced model controls only while they are on", async () => {
+  it("saves controls for the model that answers and rejects unsupported choices before chat", async () => {
     const engine = fakeEngine(dataDir);
+    const first = engine.modelManager.getModel(modelId)!;
+    const other = { ...first, definition: { ...definition, id: "other" }, localPath: join(dataDir, "other.gguf") };
+    const installed = [first, other];
+    engine.modelManager.getModel = id => installed.find(model => model.definition.id === id);
+    engine.modelManager.getInstalledModels = engine.modelManager.getModels = () => installed;
+    const template = "{% if enable_thinking and reasoning_effort not in ('low', 'high', 'xhigh', 'off') %}{{ raise_exception('unsupported') }}{% endif %}";
+    await writeFile(first.localPath!, ggufHeader({ "tokenizer.chat_template": { t: "str", v: template } }));
     await startApi(engine);
-    const chat = db.createConversation(modelId);
-    const send = async () => {
-      await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Hi" }));
+    const path = `/api/models/${modelId}/controls`;
+    expect((await json(path)).thinking.map((item: { value: string }) => item.value)).toEqual(["off", "low", "high", "xhigh"]);
+    const send = async (id: string, enableThinking?: boolean) => {
+      const chat = db.createConversation(id);
+      await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Hi", enableThinking }));
       return engine.stream.mock.calls.at(-1)![0];
     };
-    // Automatic: the 8 GB tier caps the 8K model at 4K, and a greeting skips thinking.
-    expect(await send()).toMatchObject({ contextLength: 4096, enableThinking: false });
-
-    // Saved but switched off: nothing changes.
-    await json("/api/settings", "PATCH", { contextWindowTokens: 16384, thinkingLevel: "high" });
-    expect(await send()).toMatchObject({ contextLength: 4096, enableThinking: false });
-
-    const saved = await json("/api/settings", "PATCH", { advancedModelControls: true });
-    expect(saved).toMatchObject({ advancedModelControls: true, contextWindowTokens: 16384, thinkingLevel: "high" });
-    // On: the chosen window replaces the tier cap, up to the model's own 8K, and thinking runs at High.
-    expect(await send()).toMatchObject({ contextLength: 8192, enableThinking: true, reasoningEffort: "high" });
-
-    await json("/api/settings", "PATCH", { thinkingLevel: "off" });
-    const off = await send();
-    expect(off.enableThinking).toBe(false);
-    expect(off.reasoningEffort).toBeUndefined();
-
-    await json("/api/settings", "PATCH", { advancedModelControls: false });
-    const auto = await send();
-    expect(auto).toMatchObject({ contextLength: 4096, enableThinking: false });
-    expect(auto.reasoningEffort).toBeUndefined();
+    await Promise.all([json(path, "PATCH", { contextWindowTokens: 8192 }), json(path, "PATCH", { thinking: "high", temperature: 0 })]);
+    for (const patch of [{ thinking: "medium" }, { contextWindowTokens: 16384 }, { temperature: 3 }]) {
+      expect((await request(path, "PATCH", patch)).status).toBe(400);
+    }
+    expect(await send(modelId)).toMatchObject({ contextLength: 8192, enableThinking: true, thinkingChoice: "high", temperature: 0 });
+    expect(await send("auto")).toMatchObject({ modelId, contextLength: 8192, thinkingChoice: "high", temperature: 0 });
+    db.updateSettings({ localApiEnabled: true });
+    const payload = { model: modelId, messages: [{ role: "user", content: "Hi" }] };
+    await json("/v1/chat/completions", "POST", payload);
+    expect(engine.stream.mock.calls.at(-1)![0]).toMatchObject({ contextLength: 8192, thinkingChoice: "high", temperature: 0 });
+    await json("/v1/chat/completions", "POST", { ...payload, temperature: 1.2 });
+    expect(engine.stream.mock.calls.at(-1)![0].temperature).toBe(1.2);
+    const explicit = await send(modelId, false);
+    expect(explicit.enableThinking).toBe(false);
+    expect(explicit.thinkingChoice).toBeUndefined();
+    const second = await send("other");
+    expect(second).toMatchObject({ modelId: "other", contextLength: 4096, enableThinking: false, temperature: 0.7 });
+    expect(second.thinkingChoice).toBeUndefined();
+    expect((await json("/api/models/other/controls")).thinking).toEqual([]);
+    expect((await request("/api/models/other/controls", "PATCH", { thinking: "low" })).status).toBe(400);
+    await json(path, "PATCH", { contextWindowTokens: null, temperature: null, thinking: null });
+    expect((await json(path)).chosen).toEqual({});
+    expect(await send(modelId)).toMatchObject({ contextLength: 4096, enableThinking: false, temperature: 0.7 });
   });
 
-  it("refuses advanced model control values it can't use", async () => {
-    await startApi();
-    for (const body of [
-      { contextWindowTokens: 1000 },
-      { contextWindowTokens: 4096.5 },
-      { contextWindowTokens: "32768" },
-      { contextWindowTokens: 2_000_000 },
-      { thinkingLevel: "max" },
-      { thinkingLevel: true },
-    ]) {
-      expect((await request("/api/settings", "PATCH", body)).status, JSON.stringify(body)).toBe(400);
-    }
-    expect(await json("/api/settings", "PATCH", { contextWindowTokens: 65536 })).toMatchObject({ contextWindowTokens: 65536 });
-    expect(await json("/api/settings", "PATCH", { contextWindowTokens: null })).toMatchObject({ contextWindowTokens: null });
+  it("recovers a pinned v2.7.14 preference without sending stale effort to its model", async () => {
+    db.updateSettings({ defaultModelId: modelId, advancedModelControls: true, thinkingLevel: "medium",
+      contextWindowTokens: 8192, temperature: 0.3 } as Parameters<typeof db.updateSettings>[0]);
+    expect(db.getSettings()).toMatchObject({ temperature: 0.7, modelControls: {
+      [modelId]: { thinking: "medium", contextWindowTokens: 8192, temperature: 0.3 } } });
+    const engine = await startApi();
+    const opts = await json(`/api/models/${modelId}/controls`);
+    expect(opts.chosen).toEqual({ contextWindowTokens: 8192, temperature: 0.3 });
+    const chat = db.createConversation(modelId);
+    await readChat(await request(`/api/conversations/${chat.id}/messages`, "POST", { content: "Hi" }));
+    expect(engine.stream.mock.calls[0]![0].thinkingChoice).toBeUndefined();
   });
 
   it("injects intent-specific guidance for prose, chart, and coding requests", async () => {

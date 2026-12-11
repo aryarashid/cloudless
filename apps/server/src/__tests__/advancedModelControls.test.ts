@@ -1,17 +1,17 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyContextWindowSetting,
-  chosenContextWindowTokens,
+  automaticContextWindowFor,
   contextWindowFor,
   effectiveContextLength,
 } from "../hardware/profiler.js";
 import { planMemory } from "../models/userModels.js";
-import { chatTemplateKwargs, chosenThinking } from "../runtime/agentOrchestrator.js";
+import { chatTemplateKwargs, thinkingOptions } from "../runtime/modelControls.js";
+import { thinkingControlsFromTemplate } from "../models/gguf.js";
 
 const GiB = 1024 ** 3;
 const env = {} as NodeJS.ProcessEnv;
 const bigMac = { tier: "workstation" as const, totalMemoryGB: 128 };
-const smallMac = { tier: "compact" as const, totalMemoryGB: 8 };
 
 afterEach(() => applyContextWindowSetting({}));
 
@@ -29,64 +29,43 @@ describe("context window", () => {
     expect(planMemory(meta, 4 * GiB, { totalMemoryGB: 8 }, 131_072).contextLength).toBeLessThan(131_072);
   });
 
-  it("uses the chosen window in place of the tier cap while the controls are on", () => {
-    applyContextWindowSetting({ advancedModelControls: true, contextWindowTokens: 262_144 });
-    expect(chosenContextWindowTokens()).toBe(262_144);
-    expect(effectiveContextLength(1_048_576, bigMac.tier, env, bigMac.totalMemoryGB)).toBe(262_144);
-    // Never past the model's own limit, and a short choice works on a big computer too.
-    expect(effectiveContextLength(40_960, bigMac.tier, env, bigMac.totalMemoryGB)).toBe(40_960);
-    applyContextWindowSetting({ advancedModelControls: true, contextWindowTokens: 8_192 });
-    expect(effectiveContextLength(1_048_576, bigMac.tier, env, bigMac.totalMemoryGB)).toBe(8_192);
-    expect(effectiveContextLength(32_768, smallMac.tier, env, smallMac.totalMemoryGB)).toBe(8_192);
-  });
-
-  it("ignores a saved window while the controls are off, and values it can't use", () => {
-    applyContextWindowSetting({ advancedModelControls: false, contextWindowTokens: 262_144 });
-    expect(chosenContextWindowTokens()).toBeNull();
-    expect(effectiveContextLength(1_048_576, bigMac.tier, env, bigMac.totalMemoryGB)).toBe(65_536);
-    applyContextWindowSetting({ advancedModelControls: true, contextWindowTokens: 100 });
-    expect(chosenContextWindowTokens()).toBeNull();
-  });
-
-  it("still respects the development cap", () => {
-    applyContextWindowSetting({ advancedModelControls: true, contextWindowTokens: 262_144 });
-    expect(effectiveContextLength(1_048_576, bigMac.tier, { CLOUDLESS_DEV_CONTEXT_CAP: "4096" } as NodeJS.ProcessEnv, 128)).toBe(4_096);
-  });
-
-  it("lets an added model go past the window Cloudless sized it to only when one is chosen", () => {
-    const added = { contextLength: 32_768, nativeContextLength: 1_048_576 };
-    expect(contextWindowFor(added, bigMac, env)).toBe(32_768);
-    applyContextWindowSetting({ advancedModelControls: true, contextWindowTokens: 131_072 });
-    expect(contextWindowFor(added, bigMac, env)).toBe(131_072);
-    // Catalog models have no separate native length.
-    expect(contextWindowFor({ contextLength: 40_960 }, bigMac, env)).toBe(40_960);
+  it("overrides only the selected model, up to its native and development limits", () => {
+    const model = { id: "added", contextLength: 32_768, nativeContextLength: 180_000 };
+    applyContextWindowSetting({ modelControls: { added: { contextWindowTokens: 262_144 } } });
+    expect(contextWindowFor(model, bigMac, env)).toBe(180_000);
+    expect(automaticContextWindowFor(model, bigMac, env)).toBe(32_768);
+    expect(contextWindowFor({ ...model, id: "other" }, bigMac, env)).toBe(32_768);
+    expect(contextWindowFor(model, bigMac, { CLOUDLESS_DEV_CONTEXT_CAP: "4096" })).toBe(4096);
+    expect(contextWindowFor({ id: "short", contextLength: 1024 }, bigMac, env)).toBe(1024);
+    applyContextWindowSetting({});
+    expect(contextWindowFor(model, bigMac, env)).toBe(32_768);
   });
 });
 
-describe("thinking", () => {
-  it("lets Cloudless decide while the controls are off or on Automatic", () => {
-    expect(chosenThinking({ advancedModelControls: false, thinkingLevel: "high" })).toEqual({});
-    expect(chosenThinking({ advancedModelControls: true, thinkingLevel: "auto" })).toEqual({});
-    expect(chosenThinking({ advancedModelControls: true })).toEqual({});
+describe("thinking controls", () => {
+  const qwen = thinkingControlsFromTemplate(`{% set enable_thinking = enable_thinking | default(none) %}
+    {% if reasoning_effort is not none and reasoning_effort not in ('xhigh', 'high', 'low', 'off') -%}
+    {{- raise_exception('Unexpected reasoning effort') -}}{% endif %}`);
+  it("offers Qwen 4 its three efforts and its own Off setting", () => {
+    expect(thinkingOptions(qwen).map(option => option.value)).toEqual(["off", "low", "high", "xhigh"]);
+    expect(chatTemplateKwargs({ thinkingChoice: "off" }, qwen).chat_template_kwargs)
+      .toEqual({ enable_thinking: false, reasoning_effort: "off" });
+    expect(chatTemplateKwargs({ thinkingChoice: "xhigh" }, qwen).chat_template_kwargs)
+      .toEqual({ enable_thinking: true, reasoning_effort: "xhigh" });
+    expect(chatTemplateKwargs({ thinkingChoice: "medium" }, qwen).chat_template_kwargs?.reasoning_effort).toBeUndefined();
   });
-
-  it("turns thinking off or on at a level", () => {
-    expect(chosenThinking({ advancedModelControls: true, thinkingLevel: "off" })).toEqual({ enableThinking: false });
-    expect(chosenThinking({ advancedModelControls: true, thinkingLevel: "low" })).toEqual({ enableThinking: true, reasoningEffort: "low" });
-    expect(chosenThinking({ advancedModelControls: true, thinkingLevel: "high" })).toEqual({ enableThinking: true, reasoningEffort: "high" });
+  it("sends only a supported argument, including the exact literal for Off", () => {
+    const toggle = thinkingControlsFromTemplate("{% if enable_thinking %}...{% endif %}");
+    expect(thinkingOptions(toggle).map(option => option.value)).toEqual(["off", "on"]);
+    expect(chatTemplateKwargs({ enableThinking: false }, toggle)).toEqual({ chat_template_kwargs: { enable_thinking: false } });
+    const effort = thinkingControlsFromTemplate("{% if reasoning_effort not in ['high','none'] %}{{ raise_exception('unsupported') }}{% endif %}");
+    expect(chatTemplateKwargs({ thinkingChoice: "off" }, effort)).toEqual({ chat_template_kwargs: { reasoning_effort: "none" } });
+    expect(chatTemplateKwargs({ thinkingChoice: "high" }, effort)).toEqual({ chat_template_kwargs: { reasoning_effort: "high" } });
+    expect(chatTemplateKwargs({ enableThinking: true }, thinkingControlsFromTemplate("{# enable_thinking #}"))).toEqual({});
   });
-
-  it("lets a choice in the request win over the saved one", () => {
-    expect(chosenThinking({ advancedModelControls: true, thinkingLevel: "high" }, false)).toEqual({ enableThinking: false });
-    expect(chosenThinking({ advancedModelControls: false }, true)).toEqual({ enableThinking: true });
-  });
-
-  it("sends the level to the chat template only with thinking on", () => {
-    expect(chatTemplateKwargs({})).toEqual({});
-    expect(chatTemplateKwargs({ enableThinking: false, reasoningEffort: "high" })).toEqual({ chat_template_kwargs: { enable_thinking: false } });
-    expect(chatTemplateKwargs({ enableThinking: true })).toEqual({ chat_template_kwargs: { enable_thinking: true } });
-    expect(chatTemplateKwargs({ enableThinking: true, reasoningEffort: "medium" })).toEqual({
-      chat_template_kwargs: { enable_thinking: true, reasoning_effort: "medium" },
-    });
+  it("offers the Harmony levels, and leaves unknown effort conventions automatic", () => {
+    expect(thinkingOptions(thinkingControlsFromTemplate("<|start|>system Reasoning: {{ reasoning_effort }} <|channel|>"))
+      .map(option => option.value)).toEqual(["low", "medium", "high"]);
+    expect(thinkingOptions(thinkingControlsFromTemplate("{{ reasoning_effort }}"))).toEqual([]);
   });
 });

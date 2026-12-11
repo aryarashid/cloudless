@@ -1,168 +1,131 @@
-import { CONTEXT_WINDOW_CHOICES, type AppSettings, type ThinkingLevel } from "@cloudless/shared";
-import { useEffect, useRef, useState } from "react";
+import type { ModelControlOptions, ModelControls, ModelState } from "@cloudless/shared";
+import { useEffect, useState } from "react";
+import { api } from "~/lib/api";
+import { Card } from "./pieces";
 
-import { Switch } from "~/components/ui/switch";
+const SELECT = "max-w-full rounded-md border bg-background px-2 py-1 text-foreground text-sm";
+const ROW = "flex flex-wrap items-center justify-between gap-2 py-2";
+type Patch = { [K in keyof ModelControls]?: ModelControls[K] | null };
 
-import { Card, SectionHeading } from "./pieces";
+function Fields({ modelId }: { modelId: string }) {
+  const [options, setOptions] = useState<ModelControlOptions>();
+  const [draft, setDraft] = useState<ModelControls>({});
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
 
-const THINKING_CHOICES: readonly { value: ThinkingLevel; label: string }[] = [
-  { value: "auto", label: "Automatic" },
-  { value: "off", label: "Off" },
-  { value: "low", label: "Low" },
-  { value: "medium", label: "Medium" },
-  { value: "high", label: "High" },
-];
+  useEffect(() => {
+    const controller = new AbortController();
+    api.getModelControls(modelId, controller.signal).then(result => {
+      if (!controller.signal.aborted) {
+        setOptions(result);
+        setDraft(result.chosen);
+      }
+    }).catch(reason => {
+      if (!controller.signal.aborted) setError(String(reason.message ?? reason));
+    });
+    return () => controller.abort();
+  }, [modelId]);
 
-const SELECT_CLASS =
-  "min-w-0 shrink-0 rounded-md border bg-transparent px-2 py-1 text-foreground text-sm tabular-nums focus-visible:outline-2 focus-visible:outline-ring";
-
-/** "65,536 tokens (64K)" for a context window choice. */
-export function contextWindowLabel(tokens: number): string {
-  const short = tokens >= 1_048_576 ? `${tokens / 1_048_576}M` : `${Math.round(tokens / 1024)}K`;
-  return `${short} tokens`;
-}
-
-/** How long a save waits after the last move of the temperature slider. */
-const TEMPERATURE_SAVE_DELAY_MS = 400;
-
-/**
- * The advanced model controls: a switch that turns them on, then the context window, thinking and
- * temperature. While the switch is off, Cloudless picks all three itself.
- */
-export function AdvancedModelControls({
-  settings,
-  memoryGB,
-  onUpdate,
-}: {
-  settings: Pick<AppSettings, "advancedModelControls" | "contextWindowTokens" | "thinkingLevel" | "temperature">;
-  /** This computer's memory, for the note on long windows. */
-  memoryGB: number;
-  onUpdate: (patch: Partial<AppSettings>) => Promise<boolean | void> | void;
-}) {
-  const enabled = settings.advancedModelControls === true;
-  const contextWindow = settings.contextWindowTokens ?? null;
-  const thinking = settings.thinkingLevel ?? "auto";
-  const [temperature, setTemperature] = useState(settings.temperature);
-  const saveTimer = useRef<number | undefined>(undefined);
-
-  useEffect(() => setTemperature(settings.temperature), [settings.temperature]);
-  useEffect(() => () => window.clearTimeout(saveTimer.current), []);
-
-  const changeTemperature = (value: number) => {
-    setTemperature(value);
-    window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => void onUpdate({ temperature: value }), TEMPERATURE_SAVE_DELAY_MS);
+  if (!options) return <p role="status">{error || "Reading model settings…"}</p>;
+  const patch: Patch = {};
+  if (draft.contextWindowTokens !== options.chosen.contextWindowTokens) patch.contextWindowTokens = draft.contextWindowTokens ?? null;
+  if (draft.thinking !== options.chosen.thinking) patch.thinking = draft.thinking ?? null;
+  if (draft.temperature !== options.chosen.temperature) patch.temperature = draft.temperature ?? null;
+  const dirty = Object.keys(patch).length > 0;
+  const edit = (change: ModelControls) => {
+    setDraft({ ...draft, ...change });
+    setSaved(false);
+    setError("");
+  };
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      const result = await api.updateModelControls(modelId, patch);
+      setOptions(result);
+      setDraft(result.chosen);
+      setSaved(true);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "Could not save the model settings.");
+    } finally {
+      setSaving(false);
+    }
   };
 
-  // Long windows hold a large cache in memory. Under 64 GB, anything past 64K is worth a warning.
-  const longWindow = contextWindow !== null && (contextWindow > 131_072 || (memoryGB > 0 && memoryGB < 64 && contextWindow > 65_536));
-
   return (
-    <section>
-      <SectionHeading
-        description="Choose the context window, thinking and temperature yourself. Off, Cloudless picks them for each model and message."
-        title="Advanced model controls"
-      />
-      <Card className="divide-y">
-        <label className="flex cursor-pointer items-center gap-3 px-3.5 py-3">
-          <span className="min-w-0 flex-1">
-            <span className="block text-foreground text-sm">Use advanced controls</span>
-            <span className="block text-pretty text-muted-foreground text-xs leading-relaxed">
-              Applies to every chat and to models you added.
-            </span>
-          </span>
-          <Switch
-            aria-label="Use advanced model controls"
-            checked={enabled}
-            onCheckedChange={(checked) => void onUpdate({ advancedModelControls: checked })}
-          />
+    <fieldset className="mt-2 border-t text-sm" disabled={saving}>
+      <label className={ROW}>
+        Context window
+        <select className={SELECT} value={draft.contextWindowTokens ?? ""}
+          onChange={event => edit({ contextWindowTokens: event.target.value ? Number(event.target.value) : undefined })}>
+          <option value="">Automatic ({options.automaticContextTokens.toLocaleString()} tokens)</option>
+          {options.contextChoices.map(tokens => <option key={tokens} value={tokens}>{tokens.toLocaleString()} tokens</option>)}
+        </select>
+      </label>
+      {draft.contextWindowTokens !== undefined && draft.contextWindowTokens > options.automaticContextTokens && (
+        <p className="text-muted-foreground text-xs">This window uses more memory. If the model fails to load, choose a shorter window.</p>
+      )}
+      {options.thinking.length > 0 && (
+        <label className={ROW}>
+          Thinking
+          <select className={SELECT} value={draft.thinking ?? ""}
+            onChange={event => edit({ thinking: event.target.value || undefined })}>
+            <option value="">Automatic</option>
+            {options.thinking.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
         </label>
-        {enabled && (
-          <>
-            <div className="flex items-center gap-3 px-3.5 py-3 narrow:flex-wrap">
-              <div className="min-w-0 flex-1 narrow:basis-full">
-                <label className="block text-foreground text-sm" htmlFor="advanced-context-window">
-                  Context window
-                </label>
-                <p className="text-pretty text-muted-foreground text-xs leading-relaxed">
-                  How much of the chat the model can see at once. A model that supports less uses its own limit.
-                  The model restarts on its next message.
-                </p>
-                {longWindow && (
-                  <p className="mt-1 text-pretty text-warning-foreground text-xs leading-relaxed">
-                    Long windows use a lot of memory. If a model doesn't start, choose a shorter one.
-                  </p>
-                )}
-              </div>
-              <select
-                className={SELECT_CLASS}
-                id="advanced-context-window"
-                onChange={(event) => {
-                  const value = event.target.value;
-                  void onUpdate({ contextWindowTokens: value === "auto" ? null : Number(value) });
-                }}
-                value={contextWindow === null ? "auto" : String(contextWindow)}
-              >
-                <option value="auto">Automatic</option>
-                {contextWindow !== null && !CONTEXT_WINDOW_CHOICES.includes(contextWindow) && (
-                  <option value={String(contextWindow)}>{contextWindowLabel(contextWindow)}</option>
-                )}
-                {CONTEXT_WINDOW_CHOICES.map((tokens) => (
-                  <option key={tokens} value={String(tokens)}>
-                    {contextWindowLabel(tokens)}
-                  </option>
-                ))}
+      )}
+      {!options.thinking.length && <p className="py-2 text-muted-foreground text-xs">This model has no adjustable thinking level.</p>}
+      <label className={ROW}>
+        Temperature
+        <select className={SELECT} value={draft.temperature === undefined ? "auto" : "custom"}
+          onChange={event => edit({ temperature: event.target.value === "auto" ? undefined : options.defaultTemperature })}>
+          <option value="auto">Default ({options.defaultTemperature})</option>
+          <option value="custom">Custom</option>
+        </select>
+      </label>
+      {draft.temperature !== undefined && (
+        <label className={ROW}>
+          <span>Temperature value</span>
+          <input aria-label="Temperature value" max={2} min={0} step={0.05} type="range" value={draft.temperature}
+            onChange={event => edit({ temperature: Number(event.target.value) })} />
+          <output>{draft.temperature.toFixed(2)}</output>
+        </label>
+      )}
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <button className="rounded-md bg-primary px-3 py-1.5 text-primary-foreground disabled:opacity-50" type="button"
+          disabled={!dirty || saving} onClick={() => void save()}>Save for this model</button>
+        {saving || saved ? <span role="status">{saving ? "Saving…" : "Saved"}</span> : null}
+        {error && <span role="alert">{error}</span>}
+      </div>
+    </fieldset>
+  );
+}
+
+export function AdvancedModelControls({ models, selectedModelId }: { models: ModelState[]; selectedModelId?: string | null }) {
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState("");
+  if (!models.length) return null;
+  const model = models.find(item => item.definition.id === picked)
+    ?? models.find(item => item.definition.id === selectedModelId) ?? models[0]!;
+  return (
+    <Card className="px-3.5 py-3">
+      <details open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+        <summary className="cursor-pointer font-medium text-sm">Advanced model controls</summary>
+        {open && (
+          <div className="mt-3">
+            <label className={ROW}>
+              <span className="text-sm">Model to configure</span>
+              <select className={SELECT} value={model.definition.id} onChange={event => setPicked(event.target.value)}>
+                {models.map(item => <option key={item.definition.id} value={item.definition.id}>{item.definition.displayName}</option>)}
               </select>
-            </div>
-            <div className="flex items-center gap-3 px-3.5 py-3 narrow:flex-wrap">
-              <div className="min-w-0 flex-1 narrow:basis-full">
-                <label className="block text-foreground text-sm" htmlFor="advanced-thinking">
-                  Thinking
-                </label>
-                <p className="text-pretty text-muted-foreground text-xs leading-relaxed">
-                  For models that think before they answer. Low, Medium and High set how long on models with
-                  levels, such as gpt-oss; others just think.
-                </p>
-              </div>
-              <select
-                className={SELECT_CLASS}
-                id="advanced-thinking"
-                onChange={(event) => void onUpdate({ thinkingLevel: event.target.value as ThinkingLevel })}
-                value={thinking}
-              >
-                {THINKING_CHOICES.map((choice) => (
-                  <option key={choice.value} value={choice.value}>
-                    {choice.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="flex items-center gap-3 px-3.5 py-3 narrow:flex-wrap">
-              <div className="min-w-0 flex-1 narrow:basis-full">
-                <label className="block text-foreground text-sm" htmlFor="advanced-temperature">
-                  Temperature
-                </label>
-                <p className="text-pretty text-muted-foreground text-xs leading-relaxed">
-                  Lower gives steadier answers, higher gives more varied ones. Cloudless uses 0.7.
-                </p>
-              </div>
-              <div className="flex shrink-0 items-center gap-2">
-                <input
-                  className="w-32 accent-primary"
-                  id="advanced-temperature"
-                  max={2}
-                  min={0}
-                  onChange={(event) => changeTemperature(Number(event.target.value))}
-                  step={0.05}
-                  type="range"
-                  value={temperature}
-                />
-                <span className="w-9 text-right text-foreground text-sm tabular-nums">{temperature.toFixed(2)}</span>
-              </div>
-            </div>
-          </>
+            </label>
+            <p className="text-muted-foreground text-xs">Applies when this model answers, including when Auto picks it.</p>
+            <Fields key={model.definition.id} modelId={model.definition.id} />
+          </div>
         )}
-      </Card>
-    </section>
+      </details>
+    </Card>
   );
 }

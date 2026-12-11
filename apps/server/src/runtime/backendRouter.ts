@@ -24,6 +24,7 @@ export interface MlxEngine extends EventEmitter {
   installMlx(onProgress?: (progress: number, detail: string) => void, signal?: AbortSignal): Promise<MlxDetection>;
   getInstallState?(): { installing: boolean; progress: number; detail: string };
   isServing(modelId: string): boolean;
+  supportsThinkingChoice?(modelId: string, choice: string): Promise<boolean | undefined>;
   getActiveModelId(): string | null;
   getLoadingModelId(): string | null;
   ensureModelLoaded(modelId: string, contextLength: number, signal?: AbortSignal): Promise<void>;
@@ -287,7 +288,10 @@ export class AdaptiveInferenceRouter extends EventEmitter implements ILlamaRunti
     };
 
     // Vision turns require llama.cpp with `--mmproj`; mlx_lm.server is text-only.
-    if (!needsVision && this.shouldUseMlx(options.modelId)) {
+    const useMlx = !needsVision && this.shouldUseMlx(options.modelId) &&
+      (!options.thinkingChoice || (await this.mlx.supportsThinkingChoice?.(options.modelId, options.thinkingChoice)) !== false);
+    if (options.signal?.aborted || epoch !== this.stopEpoch) return abortedResult(selectedEngine());
+    if (useMlx) {
       let streamed = false;
       try {
         await this.releaseLlama();

@@ -10,9 +10,10 @@ import {
   CONNECTION_ID_PATTERN, MAX_HIDDEN_CONNECTION_IDS, USE_CONNECTION_TOOL, isConnectionToolName,
   FOUND_WORKFLOW_ID_PATTERN, FOUND_WORKFLOW_IN_USE_NOTE, FOUND_WORKFLOW_MESSAGES, FOUND_WORKFLOW_NOT_USED_BECAUSE, FOUND_WORKFLOW_USED_EARLIER_NOTE,
   FOUND_WORKFLOW_SOURCE_LABELS, MAX_HIDDEN_WORKFLOW_IDS, MAX_WORKFLOW_FOLDERS, UNLIMITED_STORAGE_BUDGET_GB, USE_WORKFLOW_STEP, LOOK_AT_PICTURE_STEP,
-  THINKING_LEVELS, type ThinkingLevel,
+  CONTEXT_WINDOW_CHOICES, type ModelControls, type ModelControlOptions,
 } from "@cloudless/shared";
-import { applyContextWindowSetting, contextWindowFor, isChosenContextWindow } from "../hardware/profiler.js";
+import { applyContextWindowSetting, automaticContextWindowFor, contextWindowFor, isChosenContextWindow, maxContextFor, MAX_CHOSEN_CONTEXT } from "../hardware/profiler.js";
+import { controlsFor, isTemperature, readThinkingControls, supportedThinkingChoice, thinkingOptions } from "../runtime/modelControls.js";
 import { BUNDLED_CATALOG_UPDATED_AT } from "../models/catalog.js";
 import type { CatalogSyncService } from "../models/catalogSync.js";
 import { ModelBusyError } from "../models/manager.js";
@@ -31,7 +32,6 @@ import {
   attachedWorkflowFits,
   buildLayeredSystemPrompt,
   buildRoundMessages,
-  chosenThinking,
   compactHistoryIfNeeded,
   computeContextUsage,
   createThrashState,
@@ -1497,6 +1497,24 @@ export function createApiServer({
     return { ...model, localPath: model.localPath };
   }
 
+  async function modelControlOptions(model: ModelState): Promise<ModelControlOptions> {
+    const modelId = model.definition.id;
+    const thinking = thinkingOptions(await readThinkingControls(model.localPath));
+    const settings = db.getSettings();
+    const saved = controlsFor(settings, modelId);
+    const maxContextTokens = Math.min(MAX_CHOSEN_CONTEXT, maxContextFor(model.definition));
+    const tokens = saved.contextWindowTokens && Math.min(saved.contextWindowTokens, maxContextTokens);
+    const chosen: ModelControls = {
+      ...(isChosenContextWindow(tokens) ? { contextWindowTokens: tokens } : {}),
+      ...(thinking.some(option => option.value === saved.thinking) ? { thinking: saved.thinking } : {}),
+      ...(isTemperature(saved.temperature) ? { temperature: saved.temperature } : {}),
+    };
+    const windows = [...CONTEXT_WINDOW_CHOICES, maxContextTokens, ...(tokens ? [tokens] : [])];
+    return { modelId, automaticContextTokens: automaticContextWindowFor(model.definition, hardware),
+      maxContextTokens, defaultTemperature: settings.temperature, thinking, chosen,
+      contextChoices: [...new Set(windows.filter(n => isChosenContextWindow(n) && n <= maxContextTokens))].sort((a, b) => a - b) };
+  }
+
   function installedWithPath(): Array<ModelState & { localPath: string }> {
     return modelManager.getInstalledModels()
       .filter((m): m is ModelState & { localPath: string } => m.status === "installed" && Boolean(m.localPath));
@@ -1511,6 +1529,7 @@ export function createApiServer({
       modelPath: m.localPath,
       contextLength: contextWindowFor(m.definition, hardware),
       modelName: m.definition.displayName,
+      temperature: controlsFor(db.getSettings(), m.definition.id).temperature,
       tier,
     };
   }
@@ -1963,8 +1982,7 @@ export function createApiServer({
         // Refuse before anything is saved, so a text-only model never silently drops the image.
         if (attachments?.some((file) => file.kind === "image") && !vision) throw new HttpError(422, NO_VISION_MESSAGE);
         const requestedModel = optionalString(body, "modelId");
-        const thinkingChoice = chosenThinking(db.getSettings(), optionalBoolean(body, "enableThinking"));
-        const requestedThinking = thinkingChoice.enableThinking;
+        const messageThinking = optionalBoolean(body, "enableThinking");
         const mode = optionalString(body, "mode") ?? "auto";
         if (mode !== "auto" && mode !== "chat" && mode !== "image") throw new HttpError(400, "Invalid message mode.");
         const lastUserIndex = history.findLastIndex((message) => message.role === "user");
@@ -2209,8 +2227,12 @@ export function createApiServer({
         }
         if (!model || !modelId) throw new Error("No chat model was selected.");
         const contextLength = contextWindowFor(model.definition, hardware);
-        const enableThinking = requestedThinking ?? routed.enableThinking;
         const settings = db.getSettings();
+        const controls = controlsFor(settings, modelId);
+        const thinkingChoice = messageThinking === undefined
+          ? await supportedThinkingChoice(model.localPath, controls.thinking) : undefined;
+        const requestedThinking = messageThinking ?? (thinkingChoice ? thinkingChoice !== "off" : undefined);
+        const enableThinking = requestedThinking ?? routed.enableThinking;
         // Host tools (workspace, preview, devices) need an authenticated desktop session.
         const linkedWorkspace = privileged ? db.getConversation(id)?.workspacePath ?? null : null;
         turnWorkspaceName = linkedWorkspace ? basename(linkedWorkspace) || linkedWorkspace : null;
@@ -3135,8 +3157,8 @@ export function createApiServer({
             messages: messages.map((message) => closePictureFence(message, fences)),
             ...(roundTools ? { tools: roundTools, ...(isFinalRound ? { toolChoice: "none" as const } : {}) } : {}),
             ...(round > 0 || tools.length > 0 ? { stripInlineToolCalls: true } : {}),
-            temperature: settings.temperature, enableThinking: roundEnableThinking, signal: roundSignal,
-            ...(roundEnableThinking === true && thinkingChoice.reasoningEffort ? { reasoningEffort: thinkingChoice.reasoningEffort } : {}),
+            temperature: controls.temperature ?? settings.temperature, enableThinking: roundEnableThinking, signal: roundSignal,
+            ...(thinkingChoice ? { thinkingChoice } : {}),
             onModelLoading: () => send({ type: "model_loading", modelId, modelName: model.definition.displayName }),
             onModelReady: () => send({ type: "model_ready", modelId }),
           }, (chunk) => {
@@ -4031,7 +4053,10 @@ export function createApiServer({
       }
       return { role, content };
     });
-    const temperature = body.temperature ?? db.getSettings().temperature;
+    const settings = db.getSettings();
+    const controls = controlsFor(settings, model.definition.id);
+    const thinkingChoice = await supportedThinkingChoice(model.localPath, controls.thinking);
+    const temperature = body.temperature ?? controls.temperature ?? settings.temperature;
     if (typeof temperature !== "number" || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
       throw new HttpError(400, "temperature must be between 0 and 2.");
     }
@@ -4049,6 +4074,7 @@ export function createApiServer({
       }
       const result = await useRuntime(() => runtime.streamChatCompletion({
         modelId, modelPath: model.localPath, contextLength: contextWindowFor(model.definition, hardware), messages, temperature, signal,
+        ...(thinkingChoice ? { thinkingChoice, enableThinking: thinkingChoice !== "off" } : {}),
       }, ({ type, delta }) => {
         if (stream) sendChunk(type === "content" ? { content: delta } : { reasoning_content: delta });
       }), signal);
@@ -4642,11 +4668,40 @@ export function createApiServer({
       const added = await userModels.add(request);
       return json(res, { ...added, model: modelManager.getModel(added.modelId) ?? null });
     }
-    const modelRoute = /^\/api\/models\/([^/]+)(?:\/(download|cancel|activate))?$/.exec(route);
+    const modelRoute = /^\/api\/models\/([^/]+)(?:\/(download|cancel|activate|controls))?$/.exec(route);
     if (modelRoute?.[1]) {
       const id = modelRoute[1];
       const action = modelRoute[2];
       const model = selectedModel(id);
+      if (action === "controls" && (method === "GET" || method === "PATCH")) {
+        const installed = requireInstalled(model);
+        const options = await modelControlOptions(installed);
+        if (method === "GET") return json(res, options);
+        const patch = await readBody(req);
+        const allowed = ["contextWindowTokens", "thinking", "temperature"];
+        if (Object.keys(patch).some(key => !allowed.includes(key))) throw new HttpError(400, "Unknown model control.");
+        const window = patch.contextWindowTokens;
+        if (window != null && (!isChosenContextWindow(window) || window > options.maxContextTokens)) {
+          throw new HttpError(400, "Choose a context window within this model's limit.");
+        }
+        if (patch.thinking != null && !options.thinking.some(option => option.value === patch.thinking)) {
+          throw new HttpError(400, "This model does not support that thinking setting.");
+        }
+        if (patch.temperature != null && !isTemperature(patch.temperature)) {
+          throw new HttpError(400, "Temperature must be between 0 and 2.");
+        }
+        // Read and write together after all awaits. Concurrent edits to other models or fields survive.
+        const all = { ...db.getSettings().modelControls };
+        const chosen = { ...all[id] };
+        for (const key of ["contextWindowTokens", "thinking", "temperature"] as const) {
+          if (patch[key] === null) delete chosen[key];
+          else if (patch[key] !== undefined) Object.assign(chosen, { [key]: patch[key] });
+        }
+        if (Object.keys(chosen).length) all[id] = chosen;
+        else delete all[id];
+        applyContextWindowSetting(db.updateSettings({ modelControls: all }));
+        return json(res, await modelControlOptions(installed));
+      }
       if (method === "POST" && action === "download") {
         setModelDismissed(id, false);
         return json(res, await modelManager.startDownload(id));
@@ -5067,24 +5122,12 @@ export function createApiServer({
         if (memoryEnabled !== undefined) patch.memoryEnabled = memoryEnabled;
         const autoLearnEnabled = optionalBoolean(body, "autoLearnEnabled");
         if (autoLearnEnabled !== undefined) patch.autoLearnEnabled = autoLearnEnabled;
-        const advancedModelControls = optionalBoolean(body, "advancedModelControls");
-        if (advancedModelControls !== undefined) patch.advancedModelControls = advancedModelControls;
-        if (body.contextWindowTokens !== undefined) {
-          const tokens = body.contextWindowTokens;
-          if (tokens === null) patch.contextWindowTokens = null;
-          else if (isChosenContextWindow(tokens)) patch.contextWindowTokens = tokens;
-          else throw new HttpError(400, "contextWindowTokens must be a whole number from 2048 to 1048576, or null.");
-        }
-        if (body.thinkingLevel !== undefined) {
-          const level = body.thinkingLevel;
-          if (typeof level !== "string" || !THINKING_LEVELS.includes(level as ThinkingLevel)) {
-            throw new HttpError(400, "thinkingLevel must be auto, off, low, medium, or high.");
-          }
-          patch.thinkingLevel = level as ThinkingLevel;
+        if (["advancedModelControls", "contextWindowTokens", "thinkingLevel", "modelControls"].some(key => key in body)) {
+          throw new HttpError(400, "Choose an installed model before changing its controls.");
         }
         if (body.temperature !== undefined) {
           const temp = body.temperature;
-          if (typeof temp !== "number" || !Number.isFinite(temp) || temp < 0 || temp > 2) {
+          if (!isTemperature(temp)) {
             throw new HttpError(400, "temperature must be between 0 and 2.");
           }
           patch.temperature = temp;

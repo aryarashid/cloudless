@@ -21,6 +21,8 @@ import type {
   MemoryEntry,
   MemorySnapshot,
   MemorySource,
+  ModelControlOptions,
+  ModelControls,
   ModelState,
   QueuedFollowUp,
   RunRecord,
@@ -1107,6 +1109,11 @@ export const api = {
   /** Forgets that a connection was allowed, so Cloudless asks again. Resolves to the list as it is afterwards. */
   forgetConnection: async (connectionId: string): Promise<ConnectionsResponse | null> =>
     readConnections(await request<unknown>(`/api/connections/${id(connectionId)}/grant`, { method: "DELETE" })),
+
+  getModelControls: (modelId: string, signal?: AbortSignal) =>
+    request<ModelControlOptions>(`/api/models/${id(modelId)}/controls`, { signal }),
+  updateModelControls: (modelId: string, patch: { [K in keyof ModelControls]?: ModelControls[K] | null }) =>
+    request<ModelControlOptions>(`/api/models/${id(modelId)}/controls`, { method: "PATCH", body: patch }),
 
   // Settings
   getSettings: (signal?: AbortSignal) => request<AppSettings>("/api/settings", { signal }),

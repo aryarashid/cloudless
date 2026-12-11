@@ -31,64 +31,85 @@ function devContextCap(env: NodeJS.ProcessEnv): number {
   return /^\d+$/.test(value) && Number(value) > 0 ? Number(value) : Infinity;
 }
 
-/** Smallest and largest context window a person can choose in the advanced model controls. */
+/** Smallest and largest context window a person can choose in the model controls. */
 export const MIN_CHOSEN_CONTEXT = 2_048;
 export const MAX_CHOSEN_CONTEXT = 1_048_576;
 
 /**
- * The context window the person chose in the advanced model controls, or null for Cloudless's own
- * choice. Set from saved settings at start and whenever they change.
+ * Context windows the person chose in the model controls, by model id. Set from saved settings at
+ * start and whenever they change. A model with no entry gets Cloudless's own choice.
  */
-let chosenContextWindow: number | null = null;
+let chosenContextWindows = new Map<string, number>();
 
-/** True when `value` is a context window the advanced controls accept. */
+/** True when `value` is a context window the model controls accept. */
 export function isChosenContextWindow(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= MIN_CHOSEN_CONTEXT && value <= MAX_CHOSEN_CONTEXT;
 }
 
-/** Applies the advanced model controls from settings. Off, or no choice saved, means Cloudless picks. */
-export function applyContextWindowSetting(settings: { advancedModelControls?: boolean; contextWindowTokens?: number | null }): void {
-  const chosen = settings.advancedModelControls === true ? settings.contextWindowTokens : null;
-  chosenContextWindow = isChosenContextWindow(chosen) ? chosen : null;
+/** Applies the context windows saved in the model controls. */
+export function applyContextWindowSetting(settings: { modelControls?: Record<string, { contextWindowTokens?: number }> }): void {
+  const next = new Map<string, number>();
+  for (const [modelId, controls] of Object.entries(settings.modelControls ?? {})) {
+    if (isChosenContextWindow(controls?.contextWindowTokens)) next.set(modelId, controls.contextWindowTokens);
+  }
+  chosenContextWindows = next;
 }
 
-/** The context window the person chose, or null when Cloudless picks. */
-export function chosenContextWindowTokens(): number | null {
-  return chosenContextWindow;
+/** The context window the person chose for this model, or null when Cloudless picks. */
+export function chosenContextWindowTokens(modelId: string): number | null {
+  return chosenContextWindows.get(modelId) ?? null;
+}
+
+/** The most context Cloudless gives any model on this computer by itself. */
+function tierContextCap(tier: HardwareTier, totalMemoryGB?: number): number {
+  return tier === "workstation" && typeof totalMemoryGB === "number" && totalMemoryGB >= HIGH_MEMORY_WORKSTATION_GB
+    ? HIGH_MEMORY_WORKSTATION_CONTEXT_CAP
+    : CONTEXT_CAP_BY_TIER[tier];
 }
 
 /**
  * The context window a model gets on this computer: its own length, capped by the tier (with extra
- * headroom on 64 GB+ workstations) and, in development, by CLOUDLESS_DEV_CONTEXT_CAP. A window the
- * person chose in the advanced controls takes the tier cap's place. The result is never below 2048.
+ * headroom on 64 GB+ workstations) and, in development, by CLOUDLESS_DEV_CONTEXT_CAP. With `modelId`,
+ * a window the person chose for that model takes the tier cap's place. Respect a native window shorter than 2048.
  */
 export function effectiveContextLength(
   contextLength: number,
   tier: HardwareTier,
   env: NodeJS.ProcessEnv = process.env,
   totalMemoryGB?: number,
+  modelId?: string,
 ): number {
-  const tierCap = chosenContextWindow ?? (tier === "workstation" && typeof totalMemoryGB === "number" && totalMemoryGB >= HIGH_MEMORY_WORKSTATION_GB
-    ? HIGH_MEMORY_WORKSTATION_CONTEXT_CAP
-    : CONTEXT_CAP_BY_TIER[tier]);
-  return Math.max(2048, Math.min(contextLength, tierCap, devContextCap(env)));
+  const cap = (modelId === undefined ? null : chosenContextWindowTokens(modelId)) ?? tierContextCap(tier, totalMemoryGB);
+  return Math.min(contextLength, Math.max(2048, Math.min(cap, devContextCap(env))));
 }
 
-/**
- * The context window a chat with this model runs at. A model the person added keeps the window
- * Cloudless sized to this computer's memory, unless they chose a window in the advanced controls:
- * then it can go up to the model's own limit.
- */
-export function contextWindowFor(
+/** The longest context a model supports: an added model's own limit, or a catalog model's length. */
+export function maxContextFor(definition: { contextLength: number; nativeContextLength?: number }): number {
+  const native = definition.nativeContextLength;
+  return typeof native === "number" && Number.isFinite(native) && native > 0 ? native : definition.contextLength;
+}
+
+/** The window Cloudless picks for this model by itself, ignoring any choice the person made. */
+export function automaticContextWindowFor(
   definition: { contextLength: number; nativeContextLength?: number },
   hardware: Pick<HardwareProfile, "tier" | "totalMemoryGB">,
   env: NodeJS.ProcessEnv = process.env,
 ): number {
-  const native = definition.nativeContextLength;
-  const ceiling = chosenContextWindow !== null && typeof native === "number" && Number.isFinite(native) && native > definition.contextLength
-    ? native
-    : definition.contextLength;
-  return effectiveContextLength(ceiling, hardware.tier, env, hardware.totalMemoryGB);
+  return effectiveContextLength(Math.min(definition.contextLength, maxContextFor(definition)), hardware.tier, env, hardware.totalMemoryGB);
+}
+
+/**
+ * The context window a chat with this model runs at. A model the person added keeps the window
+ * Cloudless sized to this computer's memory, unless they chose one for it: then it can go up to the
+ * model's own limit.
+ */
+export function contextWindowFor(
+  definition: { id: string; contextLength: number; nativeContextLength?: number },
+  hardware: Pick<HardwareProfile, "tier" | "totalMemoryGB">,
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  if (chosenContextWindowTokens(definition.id) === null) return automaticContextWindowFor(definition, hardware, env);
+  return effectiveContextLength(maxContextFor(definition), hardware.tier, env, hardware.totalMemoryGB, definition.id);
 }
 
 const TIER_LABELS: Record<HardwareTier, string> = {
