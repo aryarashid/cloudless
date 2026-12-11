@@ -76,9 +76,9 @@ try {
 
   const keep = path.join(scratch, "upgrade-profile");
   const previousApp = await install(previousInstaller);
-  const saved = await exerciseInstalledApp(previousApp, previousVersion, keep);
+  const saved = await exerciseInstalledApp(previousApp, previousVersion, keep, { previousRelease: true });
   const upgradedApp = await install(candidate);
-  await exerciseInstalledApp(upgradedApp, version, keep, saved);
+  await exerciseInstalledApp(upgradedApp, version, keep, { saved });
   await exerciseInstalledApp(upgradedApp, version, path.join(scratch, "clean-profile"));
 } finally {
   if (windows) {

@@ -42,6 +42,12 @@ import {
 } from "./agentTools.js";
 
 const execFileAsync = promisify(execFile);
+
+// Git Bash can put GNU tar first on PATH. It treats C: as a remote host and cannot read ZIPs.
+export function engineArchiveTool(platform = process.platform, systemRoot = process.env.SystemRoot) {
+  return platform === "win32" ? path.win32.join(systemRoot || "C:\\Windows", "System32", "tar.exe") : "tar";
+}
+
 const USER_AGENT = "Cloudless/1.0 (local runtime installer)";
 const RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15";
 /** Tested pinned build used directly (avoiding unauthenticated GitHub API rate limits) with SHA-256 verification. */
@@ -1193,7 +1199,8 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       const mainDir = path.join(stagingDir, "main");
       await mkdir(mainDir, { recursive: true });
       // bsdtar (macOS, Windows 10+) and GNU tar both read .tar.gz; bsdtar also reads .zip.
-      await execFileAsync("tar", ["-xf", archivePath, "-C", mainDir], { timeout: 120_000, windowsHide: true });
+      const tar = engineArchiveTool();
+      await execFileAsync(tar, ["-xf", archivePath, "-C", mainDir], { timeout: 120_000, windowsHide: true });
       const extracted = await findFileRecursive(mainDir, this.binaryName);
       if (!extracted) throw new EngineRejected("The engine download did not contain llama-server.");
       const sourceDir = path.dirname(extracted);
@@ -1201,7 +1208,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
       if (cudartArchive) {
         const cudartDir = path.join(stagingDir, "cudart");
         await mkdir(cudartDir, { recursive: true });
-        await execFileAsync("tar", ["-xf", cudartArchive, "-C", cudartDir], { timeout: 120_000, windowsHide: true });
+        await execFileAsync(tar, ["-xf", cudartArchive, "-C", cudartDir], { timeout: 120_000, windowsHide: true });
         // The CUDA runtime libraries must sit beside the binary.
         for (const file of await listFilesRecursive(cudartDir)) {
           await rename(file, path.join(sourceDir, path.basename(file)));

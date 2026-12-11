@@ -7,7 +7,14 @@ import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HardwareProfile } from "@cloudless/shared";
 import type { CloudlessPaths } from "../engineTypes.js";
-import { LlamaRuntime, planReleaseAssets, releaseAssetCandidates, type ReleaseAssetPlan } from "../runtime/llamaRuntime.js";
+import { engineArchiveTool, LlamaRuntime, planReleaseAssets, releaseAssetCandidates, type ReleaseAssetPlan } from "../runtime/llamaRuntime.js";
+
+it("uses the Windows ZIP-capable system tar even when Git Bash comes first on PATH", () => {
+  expect(engineArchiveTool("win32", "D:\\Windows")).toBe("D:\\Windows\\System32\\tar.exe");
+  expect(engineArchiveTool("win32", "")).toBe("C:\\Windows\\System32\\tar.exe");
+  expect(engineArchiveTool("linux")).toBe("tar");
+  expect(engineArchiveTool("darwin")).toBe("tar");
+});
 
 const execFileAsync = promisify(execFile);
 const markerName = ".cloudless-engine.json";
