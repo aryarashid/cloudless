@@ -395,9 +395,13 @@ export async function readAttachments(
   existing: readonly ChatAttachment[],
   {
     extract = api.extractAttachment,
+    scanPdf,
+    offerScan,
     visionAvailable = true,
   }: {
     extract?: DocumentExtractor;
+    scanPdf?: (file: File) => Promise<string>;
+    offerScan?: (file: File) => void;
     /** The model in use can look at pictures. When it cannot, a picture is turned away with a reason. */
     visionAvailable?: boolean;
   } = {},
@@ -498,19 +502,25 @@ export async function readAttachments(
         continue;
       }
       const extension = /\.([a-z]+)$/i.exec(file.name)?.[1]?.toLowerCase() ?? "";
-      let extracted: ChatAttachment;
+      const isPdf = extension === "pdf" || file.type === "application/pdf";
+      let content: string;
       try {
-        extracted = await extract({
+        content = scanPdf && isPdf ? await scanPdf(file) : (await extract({
           name: file.name,
           mimeType: file.type || DOCUMENT_MIME[extension] || "application/octet-stream",
           base64: bytesToBase64(new Uint8Array(await file.arrayBuffer())),
-        });
+        })).content;
       } catch (error) {
         const reason = errorMessage(error, "");
+        if (isPdf && !scanPdf && offerScan && /no extractable text|no text to read/i.test(reason)) {
+          offerScan(file);
+          continue;
+        }
         problems.add(`“${file.name}” couldn't be read.${reason ? ` ${reason}` : ""}`);
         continue;
       }
-      if (!extracted.content.trim()) {
+      if (!content.trim()) {
+        if (isPdf && !scanPdf && offerScan) { offerScan(file); continue; }
         problems.add(
           visionAvailable
             ? `“${file.name}” has no text to read. A scanned page works better as a picture.`
@@ -518,7 +528,7 @@ export async function readAttachments(
         );
         continue;
       }
-      const { text, clipped } = clampText(extracted.content, MAX_ATTACHMENT_BYTES);
+      const { text, clipped } = clampText(content, MAX_ATTACHMENT_BYTES);
       const attachment: ChatAttachment = {
         name: file.name,
         // What is sent is the text, so that is the size that counts.

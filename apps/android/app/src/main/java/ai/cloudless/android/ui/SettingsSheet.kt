@@ -41,6 +41,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +64,33 @@ import ai.cloudless.android.models.AppearancePreference
 import ai.cloudless.android.models.MobileCatalog
 import ai.cloudless.android.models.MobileModelDefinition
 import ai.cloudless.android.models.formatBytes
+
+@Composable
+private fun ChatArchiveSection(state: CloudlessUiState, vm: CloudlessViewModel) {
+    var selectedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var notice by rememberSaveable { mutableStateOf<String?>(null) }
+    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) vm.exportArchive(uri, selectedId) { notice = it }
+    }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.restoreArchive(uri) { notice = it }
+    }
+    SectionBlock("Chat archives") {
+        Text("Save your messages and pictures to a file you choose, or restore missing chats from a Cloudless archive.")
+        TextButton(enabled = state.activeConversationId != null, onClick = {
+            selectedId = state.activeConversationId
+            create.launch("Cloudless chat.json")
+        }) { Text("Export this chat") }
+        TextButton(enabled = state.conversations.isNotEmpty(), onClick = {
+            selectedId = null
+            create.launch("Cloudless chats.json")
+        }) { Text("Export all chats") }
+        TextButton(enabled = !state.isGenerating, onClick = { open.launch(arrayOf("application/json", "application/octet-stream")) }) {
+            Text("Restore chats from file")
+        }
+        notice?.let { Text(it) }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,6 +165,8 @@ fun SettingsSheet(
             SectionBlock("Pictures") {
                 PicturesBlock(state, vm)
             }
+
+            ChatArchiveSection(state, vm)
 
             // Storage
             SectionBlock("Storage") {
@@ -220,12 +255,12 @@ fun SettingsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Web search", fontSize = 15.sp, color = palette.inkPrimary)
+                        Text("Automatic web search", fontSize = 15.sp, color = palette.inkPrimary)
                         Switch(checked = state.settings.webSearchEnabled, onCheckedChange = vm::setWebSearchEnabled)
                     }
                 }
                 Text(
-                    "When a question needs current facts, such as news, weather or events, Cloudless sends a short search query to DuckDuckGo and gives the results to the local model. Your chats stay on this device. Turn this off to keep every question offline.",
+                    "When a question needs current facts, such as news, weather or events, Cloudless sends a short search query to DuckDuckGo and gives the results to the local model. Leave automatic search off to keep regular messages local. You can send an edited query once from the composer.",
                     fontSize = 12.sp,
                     color = palette.inkMuted
                 )
@@ -303,6 +338,16 @@ private fun PicturesBlock(state: CloudlessUiState, vm: CloudlessViewModel) {
                         if (state.pictureModelInstalled) "Downloaded, ${model.formattedSize}"
                         else "Downloads on your first picture (${model.formattedSize})"
                     )
+                    if (state.pictureWork == null && !state.pictureModelInstalled && state.pausedDownloads.containsKey(model.id)) {
+                        Row {
+                            if (state.activeDownloads.containsKey(model.id)) {
+                                TextButton(onClick = { vm.cancelDownload(model) }) { Text("Pause") }
+                            } else {
+                                TextButton(onClick = { vm.startDownload(model) }) { Text("Resume") }
+                                TextButton(onClick = { vm.discardDownload(model) }) { Text("Delete partial") }
+                            }
+                        }
+                    }
                     if (state.pictureModelInstalled) {
                         OutlinedButton(
                             onClick = { vm.deletePictureModel() },
@@ -395,8 +440,11 @@ private fun ModelRow(model: MobileModelDefinition, state: CloudlessUiState, vm: 
                 }
                 progress != null -> {
                     TextButton(onClick = { vm.cancelDownload(model) }) {
-                        Text("Cancel", fontSize = 12.sp, color = palette.inkSecondary)
+                        Text("Pause", fontSize = 12.sp, color = palette.inkSecondary)
                     }
+                }
+                state.pausedDownloads.containsKey(model.id) -> TextButton(onClick = { vm.startDownload(model) }) {
+                    Text("Resume")
                 }
                 else -> {
                     IconButton(onClick = { vm.startDownload(model) }) {
@@ -406,6 +454,11 @@ private fun ModelRow(model: MobileModelDefinition, state: CloudlessUiState, vm: 
             }
         }
 
+        if (progress == null) {
+            state.pausedDownloads[model.id]?.let { bytes ->
+                TextButton(onClick = { vm.discardDownload(model) }) { Text("Delete partial (${formatBytes(bytes)})") }
+            }
+        }
         if (progress != null) {
             LinearProgressIndicator(
                 progress = { progress.fraction },

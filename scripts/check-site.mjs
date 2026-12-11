@@ -38,7 +38,9 @@ function sitePath(ref, pageDir) {
 
 const VERCEL_ANALYTICS_SCRIPT = "/_vercel/insights/script.js";
 
-for (const page of ["apps/site/index.html", "apps/site/404.html", "apps/site/privacy.html", "apps/site/terms.html"]) {
+const guides = ["local-projects", "private-documents", "offline-phone"];
+const guidePages = guides.map(slug => `apps/site/guides/${slug}.html`);
+for (const page of ["apps/site/index.html", "apps/site/404.html", "apps/site/privacy.html", "apps/site/terms.html", ...guidePages]) {
   const html = read(page);
   const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]));
   for (const ref of localRefs(html)) {
@@ -188,6 +190,18 @@ for (const page of ["privacy", "terms"]) {
   if (!description || tag(html, "property", "og:description", "content") !== description) problems.push(`${page}.html: og:description must match the meta description`);
   if (!tag(html, "property", "og:title", "content") || tag(html, "name", "twitter:card", "content") !== "summary_large_image") {
     problems.push(`${page}.html: missing og:title or twitter:card summary_large_image`);
+  }
+}
+
+for (const slug of guides) {
+  const name = `guides/${slug}.html`;
+  const publicUrl = `${siteUrl}${name}`;
+  const guide = read(`apps/site/${name}`);
+  if (!index.includes(`href="/${name}"`) || !sitemapXml.includes(`<loc>${publicUrl}</loc>`)) {
+    problems.push(`${name}: missing a homepage or sitemap link`);
+  }
+  if (tag(guide, "rel", "canonical", "href") !== publicUrl || tag(guide, "property", "og:url", "content") !== publicUrl) {
+    problems.push(`${name}: incorrect canonical or social URL`);
   }
 }
 
@@ -352,6 +366,19 @@ if (!jsonLdMatches.length) {
 
 // Direct release download links in index.html and llms.txt must agree with README.md's release version.
 const expectedReleaseTag = [...releaseTags][0];
+const publishedChannels = JSON.parse(read("apps/site/channels.json"));
+if (expectedReleaseTag !== publishedChannels.github.tag) problems.push("GitHub download links and channels.json disagree");
+const softwareSchemas = [...index.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
+  .map(match => JSON.parse(match[1])).filter(schema => schema["@type"] === "MobileApplication");
+const iosSchema = softwareSchemas.find(schema => schema.downloadUrl?.startsWith("https://apps.apple.com/"));
+if (iosSchema?.softwareVersion !== publishedChannels.apple.version) problems.push("iOS softwareVersion and channels.json disagree");
+for (const [name, content] of [["index.html", index], ["llms.txt", read("apps/site/llms.txt")], ["README.md", readme]]) {
+  if (!content.includes(`v${publishedChannels.apple.version}`)) problems.push(`${name}: missing verified iOS version`);
+  if (!publishedChannels.googlePlay.public && content.includes("https://play.google.com/store/apps/details")) {
+    problems.push(`${name}: links customers to an unavailable Google Play listing`);
+  }
+}
+
 const llmsPath = path.join(site, "llms.txt");
 if (!existsSync(llmsPath)) {
   problems.push("apps/site/llms.txt is missing");

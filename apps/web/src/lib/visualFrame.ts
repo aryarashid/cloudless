@@ -127,7 +127,9 @@ export interface FrameOptions {
 const BASE_CSS = `
 *,*::before,*::after{box-sizing:border-box}
 html{background:var(--bg);color:var(--fg);font-family:var(--font-sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-body{margin:0;padding:16px;background:var(--bg);color:var(--fg);overflow-wrap:anywhere}
+body{margin:0;padding:16px;background:var(--bg);color:var(--fg)}
+:where(p,li,blockquote){overflow-wrap:anywhere}
+:where(time,[role="timer"]){white-space:nowrap;font-variant-numeric:tabular-nums}
 svg{max-width:100%;height:auto}
 svg text{font-family:var(--font-sans);fill:currentColor}
 canvas,img,video{max-width:100%}

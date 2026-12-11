@@ -428,6 +428,10 @@ export class SpeechRuntime implements ISpeechRuntime {
         ? this.options.whisperBin
         : null;
     }
+    if (process.env.CLOUDLESS_MAC_APP_STORE === "1") {
+      const bundled = this.builtInWhisper()?.fast;
+      return bundled && await isExecutable(bundled) ? bundled : null;
+    }
     const envBin = process.env.CLOUDLESS_WHISPER_BIN?.trim();
     const binName = process.platform === "win32" ? "whisper-cli.exe" : "whisper-cli";
     const builtIn = this.builtInWhisper();
@@ -458,6 +462,7 @@ export class SpeechRuntime implements ISpeechRuntime {
   }
 
   private async findUv(): Promise<string | null> {
+    if (process.env.CLOUDLESS_MAC_APP_STORE === "1") return null;
     if (this.options.uvBin !== undefined) {
       return this.options.uvBin && (await isExecutable(this.options.uvBin)) ? this.options.uvBin : null;
     }

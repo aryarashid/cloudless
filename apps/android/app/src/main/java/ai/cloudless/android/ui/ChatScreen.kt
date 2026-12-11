@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.sp
 import ai.cloudless.android.CloudlessUiState
 import ai.cloudless.android.CloudlessViewModel
 import ai.cloudless.android.engine.DownloadPhase
+import ai.cloudless.android.engine.WebSearchIntent
 import ai.cloudless.android.engine.WebSource
 import ai.cloudless.android.models.ChatMessage
 import ai.cloudless.android.models.CloudlessChartParser
@@ -352,7 +353,7 @@ private fun SetupCard(state: CloudlessUiState, vm: CloudlessViewModel) {
                 Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     val label = if (progress.phase == DownloadPhase.VERIFYING) "Verifying download..." else "${(progress.fraction * 100).toInt()}% downloaded"
                     Text(label, fontSize = 11.sp, color = palette.inkSecondary)
-                    Text("Cancel", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = palette.inkSecondary, modifier = Modifier.clickable { vm.cancelDownload(starter) })
+                    Text("Pause", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = palette.inkSecondary, modifier = Modifier.clickable { vm.cancelDownload(starter) })
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -362,7 +363,7 @@ private fun SetupCard(state: CloudlessUiState, vm: CloudlessViewModel) {
                         colors = ButtonDefaults.buttonColors(containerColor = palette.inkPrimary, contentColor = palette.canvas),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Download ${starter.shortName}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (state.pausedDownloads.containsKey(starter.id)) "Resume ${starter.shortName}" else "Download ${starter.shortName}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                     OutlinedButton(
                         onClick = { vm.setShowSettings(true) },
@@ -733,6 +734,29 @@ internal fun offersTryAgain(messages: List<ChatMessage>, isGenerating: Boolean):
 
 @Composable
 private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
+    var searchOnceShown by remember(state.activeConversationId) { mutableStateOf(false) }
+    var oneTimeQuery by remember { mutableStateOf("") }
+    if (searchOnceShown) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { searchOnceShown = false },
+            title = { Text("Search DuckDuckGo once?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("DuckDuckGo receives this query. Cloudless may open result pages and uses them in this reply.")
+                    OutlinedTextField(value = oneTimeQuery, onValueChange = { oneTimeQuery = it },
+                        label = { Text("Search query") })
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = oneTimeQuery.isNotBlank() && oneTimeQuery.length <= WebSearchIntent.maxQueryLength, onClick = {
+                    val query = oneTimeQuery.trim()
+                    searchOnceShown = false
+                    vm.sendPrompt(if (state.composerText.isBlank()) query else null, searchOnce = query)
+                }) { Text("Search once") }
+            },
+            dismissButton = { TextButton(onClick = { searchOnceShown = false }) { Text("Cancel") } }
+        )
+    }
     val palette = LocalCloudlessPalette.current
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -813,6 +837,11 @@ private fun ComposerBar(state: CloudlessUiState, vm: CloudlessViewModel) {
                         )
                     }
                 }
+
+                TextButton(enabled = !state.isGenerating, onClick = {
+                    oneTimeQuery = state.composerText.take(WebSearchIntent.maxQueryLength)
+                    searchOnceShown = true
+                }) { Text(if (state.settings.webSearchEnabled) "Auto web" else "Local only") }
 
                 if (state.isGenerating) {
                     Box(

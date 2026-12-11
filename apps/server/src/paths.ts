@@ -7,8 +7,8 @@ import type { CloudlessPaths } from "./engineTypes.js";
  * Cloudless keeps all of its data under one folder. It never reads or writes
  * T3 Code's own data directory.
  */
-export function resolveCloudlessPaths(): CloudlessPaths {
-  const fromEnv = process.env.CLOUDLESS_DATA_DIR?.trim();
+export function resolveCloudlessPaths(root = process.env.CLOUDLESS_DATA_DIR): CloudlessPaths {
+  const fromEnv = root?.trim();
   // Shells expand "~", but env files and launchers often pass it through literally.
   const expanded =
     fromEnv && (fromEnv === "~" || /^~[\\/]/.test(fromEnv))

@@ -123,11 +123,14 @@ public struct SettingsView: View {
                     .buttonStyle(.borderless)
                     .accessibilityLabel("Delete \(model.displayName)")
                 } else if download != nil && !dynamicTypeSize.isAccessibilitySize {
-                    Button("Cancel") {
+                    Button("Pause") {
                         vm.cancelDownload(model)
                     }
                     .font(.caption.weight(.medium))
                     .buttonStyle(.borderless)
+                } else if download == nil && vm.pausedDownloads[model.id] != nil {
+                    Button("Resume") { vm.startDownload(model) }
+                        .buttonStyle(.borderless)
                 } else if download == nil {
                     Button {
                         vm.startDownload(model)
@@ -143,6 +146,13 @@ public struct SettingsView: View {
                 }
             }
 
+            if download == nil, let bytes = vm.pausedDownloads[model.id] {
+                HStack {
+                    Text("\(formatBytes(bytes)) saved on this device")
+                    Spacer()
+                    Button("Delete partial", role: .destructive) { vm.discardDownload(model) }
+                }.font(.caption)
+            }
             if let download {
                 VStack(alignment: .leading, spacing: 4) {
                     ProgressView(value: download.fraction)
@@ -163,7 +173,7 @@ public struct SettingsView: View {
                         }
                     }
                     if dynamicTypeSize.isAccessibilitySize {
-                        Button("Cancel") {
+                        Button("Pause") {
                             vm.cancelDownload(model)
                         }
                         .font(.caption.weight(.medium))
@@ -310,7 +320,7 @@ public struct SettingsView: View {
 
     private var webSection: some View {
         Section {
-            Toggle("Web search", isOn: Binding(
+            Toggle("Automatic web search", isOn: Binding(
                 get: { vm.settings.webSearchEnabled },
                 set: { on in vm.updateSettings { $0.webSearchEnabled = on } }
             ))
@@ -318,7 +328,7 @@ public struct SettingsView: View {
         } header: {
             Text("Web").textCase(nil)
         } footer: {
-            Text("When a question needs current facts, such as news, weather or events, Cloudless sends a short search query to DuckDuckGo and gives the results to the local model. Your chats stay on this device. Turn this off to keep every question offline.")
+            Text("When a question needs current facts, such as news, weather or events, Cloudless sends a short search query to DuckDuckGo and gives the results to the local model. Leave automatic search off to keep regular messages local. You can send an edited query once from the composer.")
         }
     }
 

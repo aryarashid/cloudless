@@ -8,7 +8,16 @@ import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 const api = "https://api.github.com/repos/ggml-org/llama.cpp/releases";
-const PINNED_RELEASE = {
+const arch = process.argv[2] ?? "arm64";
+if (arch !== "arm64" && arch !== "x64") throw new Error("Expected arm64 or x64.");
+const machArch = arch === "x64" ? "x86_64" : "arm64";
+const PINNED_RELEASE = arch === "x64" ? {
+  tag: "b12973",
+  name: "llama-b12973-bin-macos-x64.tar.gz",
+  size: 12778121,
+  digest: "sha256:2a80b40f2e5aab0fea20d3bd06e9ab3cae88188d15dcc2d5957609b08b2365b3",
+  browser_download_url: "https://github.com/ggml-org/llama.cpp/releases/download/b12973/llama-b12973-bin-macos-x64.tar.gz",
+} : {
   tag: "b12973",
   name: "llama-b12973-bin-macos-arm64.tar.gz",
   size: 17065928,
@@ -17,8 +26,8 @@ const PINNED_RELEASE = {
 };
 const cache = join(homedir(), ".cloudless", "build-cache");
 const resources = fileURLToPath(new URL("../apps/desktop/resources/", import.meta.url));
-const runtime = join(resources, "runtime", "arm64");
-const assetName = /^llama-[a-zA-Z\d.-]+-bin-macos-arm64\.tar\.gz$/;
+const runtime = join(resources, "runtime", arch);
+const assetName = new RegExp(`^llama-[a-zA-Z0-9.-]+-bin-macos-${arch}\\.tar\\.gz$`);
 const repoDownload = "https://github.com/ggml-org/llama.cpp/releases/download/";
 const dynamicBackend = /^libggml-(?:metal|cpu|blas|rpc).*\.dylib$/;
 
@@ -50,7 +59,7 @@ async function discoverAsset() {
   const release = await getJson(`${api}/tags/${encodeURIComponent(requestedTag)}`);
   const asset = findAsset(release);
   if (asset) return asset;
-  throw new Error(`${release.tag_name} does not have an Apple Silicon runtime archive.`);
+  throw new Error(`${release.tag_name} does not have an ${arch} runtime archive.`);
 }
 
 async function validArchive(path, asset) {
@@ -95,7 +104,7 @@ function within(root, file) {
 }
 
 function otool(flag, file) {
-  return execFileSync("otool", [flag, "-arch", "arm64", file], { encoding: "utf8", timeout: 15_000 });
+  return execFileSync("otool", [flag, "-arch", machArch, file], { encoding: "utf8", timeout: 15_000 });
 }
 
 function expandLoaderPath(value, file, root) {
@@ -227,11 +236,11 @@ async function stageArchive(archive, temp, staging) {
   }
   await chmod(join(staged, "llama-server"), 0o755);
   // Do not let a developer's DYLD_* overrides mask a missing packaged library.
-  if (process.arch === "arm64") {
+  if (process.arch === arch) {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DYLD_")));
     execFileSync(join(staged, "llama-server"), ["--version"], { cwd: staged, env, stdio: "pipe", timeout: 15_000 });
   } else {
-    console.log("Skipping the arm64 runtime launch check on this Intel Mac.");
+    console.log(`Skipping the ${arch} native launch check on ${process.arch}.`);
   }
   await mkdir(dirname(runtime), { recursive: true });
   const backup = await mkdtemp(join(dirname(runtime), ".backup-"));
@@ -261,7 +270,7 @@ async function stageArchive(archive, temp, staging) {
 }
 
 if (process.platform !== "darwin") {
-  throw new Error("Build the bundled Apple Silicon runtime on macOS with otool.");
+  throw new Error("Build the bundled Mac runtime on macOS with otool.");
 }
 await mkdir(cache, { recursive: true });
 await mkdir(resources, { recursive: true });
@@ -271,7 +280,7 @@ try {
   staging = await mkdtemp(join(resources, ".runtime-"));
   const archive = process.env.CLOUDLESS_LLAMA_ARCHIVE || await downloadArchive(await discoverAsset(), temp);
   await stageArchive(archive, temp, staging);
-  console.log(`Staged the Apple Silicon runtime from ${archive}.`);
+  console.log(`Staged the ${arch} runtime from ${archive}.`);
 } finally {
   await rm(temp, { recursive: true, force: true });
   if (staging) await rm(staging, { recursive: true, force: true });

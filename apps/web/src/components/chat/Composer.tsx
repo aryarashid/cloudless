@@ -72,6 +72,7 @@ export interface ComposerHandle {
   focus: () => void;
   /** Attaches files that were dropped onto the window. */
   addFiles: (files: readonly File[]) => void;
+  chooseScannedPdf: () => void;
 }
 
 /** What kind of turn to send. Left out for an ordinary message. */
@@ -105,6 +106,7 @@ export interface ComposerProps {
   modelSelector: ReactNode;
   /** This computer can paint pictures, so the Image switch is offered. */
   imageAvailable?: boolean;
+  pictureDownload?: string;
   /** The model in use can look at pictures. Until the server says so, only readable files are offered. */
   visionAvailable?: boolean;
   /** A message written during a reply, waiting for that reply to finish. */
@@ -374,6 +376,7 @@ export function Composer({
   placeholder = "Ask anything",
   modelSelector,
   imageAvailable = false,
+  pictureDownload,
   visionAvailable = false,
   queued = null,
   onSendQueued,
@@ -397,6 +400,10 @@ export function Composer({
   const root = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const scanPicker = useRef<HTMLInputElement>(null);
+  const [scanProgress, setScanProgress] = useState<{ draft: string; label: string } | null>(null);
+  const activeScan = useRef<AbortController | null>(null);
+  useEffect(() => () => activeScan.current?.abort(), []);
   const pendingQueueFocus = useRef<PendingQueueFocus | null>(null);
   const draftKeyRef = useRef(conversationKey);
   draftKeyRef.current = conversationKey;
@@ -536,15 +543,36 @@ export function Composer({
   // The microphone never follows the person into another conversation.
   useEffect(() => stopListening, [conversationKey, stopListening]);
 
-  const addFiles = (files: readonly File[]) => {
+  const addFiles = (files: readonly File[], scan = false, draft = draftKeyRef.current) => {
+    if (scan && activeScan.current) { showToast("Finish reading the current scan first."); return; }
+
     if (files.length === 0) return;
+    const controller = scan ? new AbortController() : null;
+    if (controller) {
+      activeScan.current = controller;
+      setScanProgress({ draft, label: "Opening scanned PDF" });
+    }
     // The read knows which draft its files belong to, even if that draft moves to a new chat
     // before the files are ready.
-    const read = beginDraftRead(draftKeyRef.current, files.length, files.filter(isDocumentFile).length);
+    const read = beginDraftRead(draft, files.length, files.filter(isDocumentFile).length);
     readsChanged((count) => count + 1);
     // The files attached right now only help the read skip what is plainly a repeat. Whether each
     // new file fits is decided afresh below, against whatever is attached when the read is done.
-    void readAttachments(files, loadDraftAttachments(read.key), { visionAvailable: visionRef.current })
+    void readAttachments(files, loadDraftAttachments(read.key), {
+      visionAvailable: visionRef.current,
+      offerScan: (file) => showToast(`“${file.name}” appears to be a scanned PDF.`, {
+        detail: "Read English text privately on this computer.",
+        durationMs: 30_000,
+        action: { label: "Read scanned pages", onAction: () => {
+          if (read.key === draftKeyRef.current) addFiles([file], true, read.key);
+          else showToast("Return to the original chat and attach the scan again.");
+        } },
+      }),
+      scanPdf: scan ? async (file) => {
+        const { readScannedPdf } = await import("~/lib/scannedPdf");
+        return readScannedPdf(file, (page, total) => setScanProgress({ draft: read.key, label: `Reading scan · page ${page} of ${total}` }), controller?.signal);
+      } : undefined,
+    })
       .then(({ attachments: added, problems }) => {
         for (const problem of problems) showToast(problem);
         if (added.length === 0) return;
@@ -553,12 +581,13 @@ export function Composer({
       })
       .catch(() => showToast("Those files couldn't be read. Try attaching them again."))
       .finally(() => {
+        if (scan) { activeScan.current = null; setScanProgress(null); }
         read();
         readsChanged((count) => count + 1);
       });
   };
 
-  useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles }));
+  useImperativeHandle(ref, () => ({ focus: () => field.current?.focus(), addFiles, chooseScannedPdf: () => scanPicker.current?.click() }));
 
   useLayoutEffect(() => {
     if (field.current) fitField(field.current);
@@ -822,6 +851,7 @@ export function Composer({
         if (event.target === event.currentTarget) field.current?.focus();
       }}
     >
+      {imageMode && pictureDownload && <p role="status" className="px-3 pt-2 text-xs text-muted-foreground">{pictureDownload}</p>}
       {(attachments.length > 0 || readingCount > 0) && (
         <ul aria-label="Attached files" className="flex flex-wrap items-end gap-1.5 px-3 pt-3">
           {attachments.map((file, index) =>
@@ -838,7 +868,8 @@ export function Composer({
               className="flex h-7 animate-fade items-center gap-1.5 rounded-lg border border-dashed bg-background px-2 text-muted-foreground text-xs"
             >
               <Spinner size="xs" />
-              {readingCount === 1 ? "Reading document" : `Reading ${readingCount} documents`}…
+              {scanProgress?.draft === conversationKey ? scanProgress.label : readingCount === 1 ? "Reading document" : `Reading ${readingCount} documents`}…
+              {scanProgress?.draft === conversationKey && <button aria-label="Stop reading scan" className="rounded p-0.5 hover:bg-muted focus-visible:ring-2" onClick={() => activeScan.current?.abort()} type="button"><XIcon className="size-3" /></button>}
             </li>
           )}
         </ul>
@@ -883,6 +914,8 @@ export function Composer({
         value={value}
       />
 
+      <input aria-hidden="true" className="hidden" ref={scanPicker} type="file" accept=".pdf,application/pdf" tabIndex={-1}
+        onChange={(event) => { addFiles(Array.from(event.target.files ?? []), true); event.target.value = ""; }} />
       <input
         accept={attachmentAccept(visionAvailable)}
         aria-hidden="true"

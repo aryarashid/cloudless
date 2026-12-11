@@ -14,6 +14,12 @@ import {
 const theme = FALLBACK_THEMES.light;
 
 describe("buildFrameDocument", () => {
+  it("keeps clock digits together without applying prose word breaking to the entire artifact", () => {
+    const page = buildFrameDocument('<time role="timer">24:57</time>', { kind: "html", theme });
+    expect(page).not.toMatch(/body\{[^}]*overflow-wrap:anywhere/);
+    expect(page).toContain(':where(time,[role="timer"]){white-space:nowrap');
+  });
+
   it("puts the policy before anything that could load or run", () => {
     const page = buildFrameDocument("<p>Hi</p>", { kind: "viz", theme });
     const policy = page.indexOf("Content-Security-Policy");

@@ -16,6 +16,7 @@ public final class CloudlessViewModel {
 
     public var installedModelIDs: Set<String> = []
     public var activeDownloads: [String: ModelDownloadProgress] = [:]
+    public var pausedDownloads: [String: Int64] = [:]
     public var downloadErrors: [String: String] = [:]
 
     public var isGenerating: Bool = false
@@ -35,6 +36,39 @@ public final class CloudlessViewModel {
     public var settings: ChatStore.PersistedSettings
     public var hardware: DeviceHardwareInfo
     public var storageUsage: StorageUsageSnapshot
+
+    public private(set) var historySaveError: String?
+    private(set) var pendingPictureData: [String: Data] = [:]
+    private var picturesPendingDeletion: [ChatMessage] = []
+
+    /// In-memory history remains available to retry or export after a disk write fails.
+    @discardableResult
+    public func saveHistory() -> Bool {
+        do {
+            try persistPendingPictures()
+            try store.saveConversations(conversations)
+            finishHistorySave()
+            return true
+        } catch {
+            historySaveError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func persistPendingPictures() throws {
+        let retained = Set(conversations.flatMap { $0.messages.compactMap(\.pictureFile) })
+        for (name, data) in pendingPictureData where retained.contains(name) {
+            try store.persistPicture(data, named: name)
+        }
+    }
+
+    private func finishHistorySave() {
+        let retained = Set(conversations.flatMap { $0.messages.compactMap(\.pictureFile) })
+        store.deletePictures(of: picturesPendingDeletion.filter { !retained.contains($0.pictureFile ?? "") })
+        picturesPendingDeletion.removeAll()
+        pendingPictureData.removeAll()
+        historySaveError = nil
+    }
 
     public var showSettings: Bool = false
     public var showConversations: Bool = false
@@ -62,6 +96,7 @@ public final class CloudlessViewModel {
 
     public init(store: ChatStore = ChatStore()) {
         self.store = store
+        store.removeObsoleteDownloads(for: MobileCatalog.all)
         self.downloader = ModelDownloader(store: store)
         self.llamaEngine = LlamaEngine()
         let loadedSettings = store.loadSettings()
@@ -108,8 +143,24 @@ public final class CloudlessViewModel {
 
     public func refreshInstalledModels() {
         installedModelIDs = Set(store.installedModelIDs())
+        pausedDownloads = Dictionary(uniqueKeysWithValues: MobileCatalog.all.compactMap { model in
+            let bytes = store.partialBytes(model)
+            return bytes > 0 ? (model.id, bytes) : nil
+        })
         storageUsage = store.storageUsage(limitGB: settings.storageLimitGB)
         hardware = DeviceHardwareInfo.current()
+    }
+
+    public func restoreChatArchive(_ data: Data) throws -> Int {
+        try persistPendingPictures()
+        let added = try store.restoreArchive(data, into: conversations)
+        if let first = added.first {
+            conversations.insert(contentsOf: added, at: 0)
+            selectConversation(first.id)
+            finishHistorySave()
+            refreshInstalledModels()
+        }
+        return added.count
     }
 
     public func newChat() {
@@ -137,10 +188,10 @@ public final class CloudlessViewModel {
             composerText = drafts[draftKey(for: nil)] ?? ""
         }
         if let removed = conversations.first(where: { $0.id == id }) {
-            store.deletePictures(of: removed.messages)
+            picturesPendingDeletion.append(contentsOf: removed.messages)
         }
         conversations.removeAll { $0.id == id }
-        store.saveConversations(conversations)
+        saveHistory()
         storageUsage = store.storageUsage(limitGB: settings.storageLimitGB)
     }
 
@@ -149,7 +200,7 @@ public final class CloudlessViewModel {
         guard !trimmed.isEmpty, let idx = conversations.firstIndex(where: { $0.id == id }) else { return }
         conversations[idx].title = trimmed
         conversations[idx].updatedAt = Date()
-        store.saveConversations(conversations)
+        saveHistory()
     }
 
     public func updateSettings(_ mutate: (inout ChatStore.PersistedSettings) -> Void) {
@@ -159,7 +210,7 @@ public final class CloudlessViewModel {
     }
 
     public func clearCache() {
-        store.clearCache(excluding: downloader.activeStagingFilenames())
+        store.clearCache()
         storageUsage = store.storageUsage(limitGB: settings.storageLimitGB)
     }
 
@@ -170,7 +221,7 @@ public final class CloudlessViewModel {
         downloadErrors[model.id] = nil
         activeDownloads[model.id] = ModelDownloadProgress(
             modelId: model.id,
-            receivedBytes: 0,
+            receivedBytes: pausedDownloads[model.id] ?? 0,
             totalBytes: model.sizeBytes,
             speedBytesPerSecond: 0,
             phase: .downloading
@@ -204,11 +255,19 @@ public final class CloudlessViewModel {
     }
 
     public func cancelDownload(_ model: MobileModelDefinition) {
-        let attemptID = activeDownloadAttempts.removeValue(forKey: model.id)
-        activeDownloads.removeValue(forKey: model.id)
-        if let attemptID {
+        if let attemptID = activeDownloadAttempts[model.id] {
             downloader.cancel(attemptID: attemptID)
         }
+    }
+
+    public func discardDownload(_ model: MobileModelDefinition) {
+        do {
+            try downloader.discardPartial(model)
+            downloadErrors[model.id] = nil
+        } catch {
+            downloadErrors[model.id] = error.localizedDescription
+        }
+        refreshInstalledModels()
     }
 
     public func deleteModel(_ model: MobileModelDefinition) {
@@ -222,7 +281,7 @@ public final class CloudlessViewModel {
         }
     }
 
-    public func sendPrompt(_ overrideText: String? = nil) {
+    public func sendPrompt(_ overrideText: String? = nil, searchOnce: String? = nil) {
         let text = (overrideText ?? composerText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !isGenerating else { return }
 
@@ -230,7 +289,7 @@ public final class CloudlessViewModel {
 
         // A picture request is answered with a picture, or with why this device can't make one.
         let picture = ImageIntentDetector.detect(text)
-        if picture.isImageRequest {
+        if picture.isImageRequest && searchOnce == nil {
             sendPictureRequest(text: text, prompt: picture.imagePrompt, overrideText: overrideText)
             return
         }
@@ -273,9 +332,8 @@ public final class CloudlessViewModel {
             return
         }
 
-        let webQuery = settings.webSearchEnabled
-            ? WebSearchIntent.query(for: text, previousUserPrompt: previousUserPrompt)
-            : nil
+        let webQuery = searchOnce ?? (settings.webSearchEnabled
+            ? WebSearchIntent.query(for: text, previousUserPrompt: previousUserPrompt) : nil)
 
         let assistantID = UUID()
         let assistantMsg = ChatMessage(
@@ -286,7 +344,7 @@ public final class CloudlessViewModel {
             webQuery: webQuery
         )
         conversations[convIndex].messages.append(assistantMsg)
-        store.saveConversations(conversations)
+        saveHistory()
 
         // A reply that stopped before any answer, such as one that only thought, is left out.
         let historyTurns: [InferenceTurn] = conversations[convIndex].messages
@@ -319,7 +377,7 @@ public final class CloudlessViewModel {
                 // Stop, a new chat or another send while the search ran ends this reply.
                 guard activeGenerationID == generationID, !Task.isCancelled else {
                     removeEmptyAssistantMessage(conversationID: convID, messageID: assistantID)
-                    store.saveConversations(conversations)
+                    saveHistory()
                     return
                 }
             }
@@ -393,7 +451,7 @@ public final class CloudlessViewModel {
                                                 failed: activeGenerationError != nil || searchFailed)
                 }
             }
-            store.saveConversations(conversations)
+            saveHistory()
             storageUsage = store.storageUsage(limitGB: settings.storageLimitGB)
         }
     }
@@ -412,12 +470,12 @@ public final class CloudlessViewModel {
 
         if conversations[idx].messages.last?.role == .assistant {
             let removed = conversations[idx].messages.removeLast()
-            store.deletePictures(of: [removed])
+            picturesPendingDeletion.append(removed)
         }
         if conversations[idx].messages.last?.id == lastUser.id {
             conversations[idx].messages.removeLast()
         }
-        store.saveConversations(conversations)
+        saveHistory()
         sendPrompt(lastUser.content)
     }
 
@@ -460,12 +518,12 @@ public final class CloudlessViewModel {
         let assistantID = UUID()
         conversations[convIndex].messages.append(ChatMessage(id: assistantID, role: .assistant, content: "", modelLabel: "Image Playground"))
         conversations[convIndex].updatedAt = Date()
-        store.saveConversations(conversations)
+        saveHistory()
 
         switch pictureSupport {
         case .unavailable(let reason):
             setAssistantPicture(conversationID: convID, messageID: assistantID, content: reason, pictureFile: nil)
-            store.saveConversations(conversations)
+            saveHistory()
         case .available:
             // The chat model makes room, so the two never compete for memory.
             let engine = llamaEngine
@@ -484,7 +542,8 @@ public final class CloudlessViewModel {
         let caption = PictureMaker.caption(for: pending.prompt)
         do {
             let data = try Data(contentsOf: url)
-            let name = try store.savePicture(data, for: pending.messageID, fileExtension: url.pathExtension)
+            let name = store.pictureName(for: pending.messageID, fileExtension: url.pathExtension)
+            pendingPictureData[name] = data
             setAssistantPicture(conversationID: pending.conversationID, messageID: pending.messageID, content: caption, pictureFile: name)
             Haptics.success()
         } catch {
@@ -516,7 +575,7 @@ public final class CloudlessViewModel {
         if pictureWork?.messageID == pending.messageID { pictureWork = nil }
         isGenerating = false
         activeGenerationID = nil
-        store.saveConversations(conversations)
+        saveHistory()
         storageUsage = store.storageUsage(limitGB: settings.storageLimitGB)
     }
 

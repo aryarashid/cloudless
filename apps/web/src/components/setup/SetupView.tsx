@@ -1,4 +1,4 @@
-import type { HardwareProfile, ModelState, SetupStatus } from "@cloudless/shared";
+import { formatBytes, type HardwareProfile, type ModelState, type SetupStatus } from "@cloudless/shared";
 import { CheckIcon, DownloadIcon, LockIcon, RotateCwIcon, SlidersHorizontalIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -283,13 +283,18 @@ export function SetupView({
   models,
   onRetry,
   onOpenModels,
+  onBackgroundDownloads,
+  dismissedModelIds = [],
 }: {
   setup: SetupStatus;
   models: ModelState[];
   onRetry: () => Promise<void> | void;
   onOpenModels?: () => void;
+  onBackgroundDownloads?: (enabled: boolean) => Promise<void>;
+  dismissedModelIds?: readonly string[];
 }) {
   const [retrying, setRetrying] = useState(false);
+  const [changingDownloads, setChangingDownloads] = useState(false);
   const trio = recommendedModels(models, setup);
   const summary = hardwareSummary(setup.hardware);
   const failed = setup.phase === "error" || Boolean(setup.error);
@@ -313,7 +318,13 @@ export function SetupView({
         progress: manualDownload.status === "queued" ? null : downloadFraction(manualDownload),
       }
     : describeStage(setup, trio);
-  const nextId = trio.find((model) => !isInstalled(model))?.definition.id;
+  const remaining = (setup.recommendedModelIds ?? []).flatMap((id) => trio.filter((model) => model.definition.id === id && !isInstalled(model)));
+  const nextModel = (setup.phase === "downloading_first" ? activeDownload(trio) : undefined)
+    ?? remaining.find((model) => !dismissedModelIds.includes(model.definition.id))
+    ?? remaining[0] ?? trio.find((model) => !isInstalled(model));
+  const nextId = nextModel?.definition.id;
+  const additional = trio.filter((model) => model.definition.id !== nextId && !isInstalled(model) && !dismissedModelIds.includes(model.definition.id));
+  const bytesRemaining = additional.reduce((sum, model) => sum + Math.max(0, (model.totalBytes || model.definition.sizeBytes) - model.downloadedBytes), 0);
   // While a model downloads, the model list is the only way to stop it or pick a smaller one.
   // Settings shortcuts and menu items are off until chat is ready, so the button must be here.
   const showManageModels = Boolean(onOpenModels) && (Boolean(manualDownload) || setup.phase === "downloading_first");
@@ -409,7 +420,7 @@ export function SetupView({
                   Download a model to start
                 </p>
                 <p className="mt-1 text-pretty text-muted-foreground text-sm leading-relaxed">
-                  Cloudless needs at least one model on this computer to reply. Download the recommended starter, or pick another model in Settings.
+                  {nextModel ? `${modelLabel(nextModel)} needs ${modelSizeLabel(nextModel)} on this computer. Chat opens when it is ready.` : "Choose a chat model for this computer."}
                 </p>
                 <div className="mt-4 flex flex-col gap-2">
                   <Button
@@ -457,6 +468,16 @@ export function SetupView({
                 )}
                 {showManageModels && onOpenModels && (
                   <div className="mt-4">
+                    {setup.phase === "downloading_first" && additional.length > 0 && onBackgroundDownloads && (
+                      <label className="mb-3 flex items-start gap-2 text-xs leading-5 text-muted-foreground">
+                        <input className="mt-1 accent-primary" type="checkbox" checked={!setup.backgroundDownloadsPaused} disabled={changingDownloads}
+                          onChange={(event) => {
+                            setChangingDownloads(true);
+                            void onBackgroundDownloads(event.target.checked).finally(() => setChangingDownloads(false));
+                          }} />
+                        Download {additional.length} more {additional.length === 1 ? "model" : "models"} after chat opens ({formatBytes(bytesRemaining)} remaining)
+                      </label>
+                    )}
                     <Button
                       className="w-full"
                       onClick={onOpenModels}

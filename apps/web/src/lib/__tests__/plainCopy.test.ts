@@ -22,11 +22,11 @@ import { downloadDetail } from "../models";
 
 const JARGON = /workbench|cloudless-chart|subagent|swarm|tool call|inference|llama\.cpp|gguf|\bmlx\b/i;
 
-it("greets a new chat with what matters, not a model count", () => {
+it.each([[true, "on"], [false, "off"]] as const)("shows the effective web search setting on a new chat", (webAccess, label) => {
   const html = renderToStaticMarkup(
-    createElement(EmptyState, { onPick: () => undefined, disabled: false, imageAvailable: false, imageReady: false, installedCount: 3 }),
+    createElement(EmptyState, { onPick: () => undefined, disabled: false, imageAvailable: false, imageReady: false, webAccess, installedCount: 3 }),
   );
-  expect(html).toContain("Models run locally. Optional web search can be turned off in Settings.");
+  expect(html).toContain(`Models run locally. Web search is ${label}.`);
   expect(html).not.toMatch(/local models? ready/);
 });
 

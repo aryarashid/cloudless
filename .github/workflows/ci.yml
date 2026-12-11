@@ -27,6 +27,10 @@ jobs:
       - run: pnpm test
       - run: node --check apps/site/app.js
       - run: node scripts/check-site.mjs
+      - run: node --test scripts/check-release-channels.test.mjs
+      - name: Verify published platform versions and download destinations
+        if: github.event_name == 'push'
+        run: node scripts/check-release-channels.mjs
       - run: node scripts/sync-catalog.mjs --check
       - run: node scripts/smoke-test-e2e.mjs
 
@@ -51,15 +55,39 @@ jobs:
       - uses: actions/checkout@v7
       - name: Fetch pinned llama.xcframework
         run: sh apps/ios/scripts/fetch-llama-xcframework.sh
+      - name: Run the iOS XCTest suite
+        working-directory: apps/ios
+        run: |
+          set -euo pipefail
+          device_id=$(xcrun simctl list devices available -j | python3 -c 'import json, sys; devices = json.load(sys.stdin)["devices"]; print(next(d["udid"] for runtime, group in devices.items() if ".iOS-" in runtime for d in group if d["name"].startswith("iPhone") and d["isAvailable"]))')
+          xcodebuild -project Cloudless.xcodeproj -scheme Cloudless \
+            -destination "platform=iOS Simulator,id=$device_id" -parallel-testing-enabled NO test | tail -n 80
       - name: Build iOS device target (links llama.framework)
         working-directory: apps/ios
         run: |
           set -euo pipefail
           xcodebuild -project Cloudless.xcodeproj -scheme Cloudless \
             -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO build | tail -n 60
-      - name: Build macOS target (links llama.framework)
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.34.6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Build universal Mac App Store desktop
         working-directory: apps/ios
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if ! command -v cmake >/dev/null; then brew install cmake; fi
+          tools_path="$(dirname "$(command -v node)"):$(dirname "$(command -v pnpm)"):$(dirname "$(command -v cmake)")"
           xcodebuild -project Cloudless.xcodeproj -scheme CloudlessMac \
-            -destination "generic/platform=macOS" CODE_SIGNING_ALLOWED=NO build | tail -n 60
+            -destination "generic/platform=macOS" -derivedDataPath "$RUNNER_TEMP/cloudless-store" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CLOUDLESS_BUILD_TOOLS_PATH="$tools_path" build | tail -n 60
+          product="$RUNNER_TEMP/cloudless-store/Build/Products/Debug/Cloudless.app"
+          codesign --verify --deep --strict "$product"
+          for arch in arm64 x86_64; do
+            lipo "$product/Contents/MacOS/Cloudless" -verify_arch "$arch"
+          done

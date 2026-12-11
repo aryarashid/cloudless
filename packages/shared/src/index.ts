@@ -858,6 +858,16 @@ export interface ConnectionsResponse {
   connections: ConnectionSummary[];
 }
 
+/** Effective local access for the open chat, as reported by the authenticated desktop server. */
+export interface ChatPermissions {
+  web: boolean;
+  folder: string | null;
+  folderUnconfirmed: boolean;
+  savedCommands: number;
+  sessionApprovals: number;
+  connections: { enabled: boolean; allowed: number; ask: number };
+}
+
 /** A folder the person added, as its row in Settings shows it. */
 export interface FoundWorkflowFolder {
   /** The path the person chose, as stored in `workflowFolders`. The only path this feature ever returns. */

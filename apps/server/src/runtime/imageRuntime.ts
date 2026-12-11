@@ -1865,6 +1865,14 @@ export class ImageRuntime extends EventEmitter implements IImageRuntime {
   private async detectSdBinary(): Promise<string | null> {
     const candidates: string[] = [];
     const fromEnv = process.env.CLOUDLESS_SD_CLI_PATH?.trim();
+    if (process.env.CLOUDLESS_MAC_APP_STORE === "1") {
+      const features = fromEnv && await isExecutable(fromEnv) ? await probeSdBinary(fromEnv) : null;
+      if (!fromEnv || !features) throw new Error("The bundled picture engine is unavailable. Reinstall Cloudless from the Mac App Store.");
+      this.sdFeatures = features;
+      this.sdBinary = fromEnv;
+      this.setSdProgress(1);
+      return fromEnv;
+    }
     if (fromEnv) candidates.push(fromEnv);
     const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
     if (resourcesPath) {

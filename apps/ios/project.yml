@@ -56,8 +56,7 @@ targets:
       base:
         PRODUCT_NAME: Cloudless
         PRODUCT_BUNDLE_IDENTIFIER: ai.cloudless.ios
-        # iOS and macOS are separate App Store version trains. iOS 1.0.2 is live, so new iOS builds need 1.0.3.
-        MARKETING_VERSION: "1.0.3"
+        MARKETING_VERSION: "1.0.4"
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
@@ -75,46 +74,43 @@ targets:
           - "$(inherited)"
           - "@executable_path/Frameworks"
 
-  # Native macOS app for the Mac App Store. Same sources and bundle ID as the iOS app, so the
-  # App Store record is shared (universal purchase). Links the pinned macos-arm64_x86_64 slice.
+  # The Store and direct downloads share the desktop renderer, server and model catalog.
   CloudlessMac:
     type: application
+    productName: Cloudless
     platform: macOS
-    sources:
-      - path: Cloudless
-        excludes:
-          - Info.plist
-    dependencies:
-      - framework: Frameworks/llama.xcframework
-        embed: true
-        codeSign: true
-    info:
-      path: Mac/Info.plist
-      properties:
-        CFBundleDisplayName: Cloudless
-        CFBundleShortVersionString: $(MARKETING_VERSION)
-        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        ITSAppUsesNonExemptEncryption: false
-        LSApplicationCategoryType: public.app-category.productivity
-        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
-        NSHumanReadableCopyright: "Copyright © 2026 Arya Rashid"
+    preBuildScripts:
+      - name: Assemble desktop for the Mac App Store
+        script: |
+          set -eu
+          sh "$SRCROOT/scripts/prepare-mac-store.sh"
+          python3 "$SRCROOT/scripts/assemble-mac-store.py"
+        outputFiles:
+          - "$(DERIVED_FILE_DIR)/StoreInfo.plist"
+        basedOnDependencyAnalysis: false
     entitlements:
       path: Mac/Cloudless.entitlements
       properties:
         com.apple.security.app-sandbox: true
+        com.apple.security.application-groups:
+          - "$(TeamIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)"
         com.apple.security.network.client: true
+        com.apple.security.network.server: true
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+        com.apple.security.device.audio-input: true
+        com.apple.security.cs.allow-jit: true
     settings:
       base:
         PRODUCT_NAME: Cloudless
         PRODUCT_BUNDLE_IDENTIFIER: ai.cloudless.ios
-        # macOS 1.0.2 is still being prepared for its first review.
-        MARKETING_VERSION: "1.0.2"
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        MARKETING_VERSION: "2.7.17"
+        CURRENT_PROJECT_VERSION: "19"
+        INFOPLIST_FILE: "$(DERIVED_FILE_DIR)/StoreInfo.plist"
+        GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: N2UQ9LCAR6
         ENABLE_HARDENED_RUNTIME: YES
-        COMBINE_HIDPI_IMAGES: YES
 
   CloudlessTests:
     type: bundle.unit-test

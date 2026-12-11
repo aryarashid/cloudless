@@ -11,6 +11,7 @@ allowBuilds:
   electron: true
   esbuild: true
   electron-winstaller: false
+  tesseract.js: false
 
 overrides:
   tar: ^8.0.2
@@ -21,3 +22,6 @@ overrides:
 
 patchedDependencies:
   node-gyp@12.4.0: patches/node-gyp@12.4.0.patch
+
+minimumReleaseAgeExclude:
+  - playwright-core@1.66.0

@@ -31,7 +31,7 @@ object WebSearchIntent {
     /** Words that ask to keep this question off the web. They win over every other rule. */
     private val refusalPattern = Regex("""\b(?:don['’]?t|do\s+not|never|no\s+need\s+to|without)\s+(?:\w+\s+){0,2}?(?:search|google|look\s+(?:\w+\s+)?up|brows|go\s+online|use\s+the\s+(?:web|internet))|\b(?:stay\s+offline|keep\s+(?:it|this)\s+offline|offline\s+only|no\s+(?:web|internet|online)\s+search(?:es|ing)?)\b""", RegexOption.IGNORE_CASE)
     private val timePattern = Regex("""\b(?:today|today's|tonight|tomorrow|yesterday|this\s+(?:week|weekend|month|year|morning|afternoon|evening)|next\s+(?:week|weekend|month)|last\s+night|right\s+now|currently|latest|newest|news|headlines?|happening|weather|forecast|scores?|standings|stock\s+price|share\s+price|exchange\s+rate|election|upcoming|events?\s+(?:in|near)|open\s+now|recent(?:ly)?|20[2-9][0-9])\b""", RegexOption.IGNORE_CASE)
-    private val taskPattern = Regex("""^(?:please\s+)?(?:write|draft|rewrite|translate|summari[sz]e|proofread|edit|fix|refactor|explain\s+this|convert|format)\b""", RegexOption.IGNORE_CASE)
+    private val taskPattern = Regex("""^(?:(?:hey\s+)?(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:write|draft|rewrite|translate|summari[sz]e|proofread|edit|fix|refactor|explain\s+this|convert|format|remind(?:\s+me)?|(?:set|add|create|schedule)\s+(?:(?:me|us)\s+)?(?:a\s+)?reminder|remember\s+(?:to|that))\b""", RegexOption.IGNORE_CASE)
     private val fillerWords = setOf(
         "search", "searching", "google", "look", "it", "up", "this", "that", "them", "the", "web", "internet",
         "online", "for", "a", "an", "answer", "answers", "please", "can", "could", "would", "you", "do",
@@ -49,7 +49,7 @@ object WebSearchIntent {
         if (explicitPattern.containsMatchIn(trimmed)) {
             if (namesNoTopic(trimmed)) {
                 val previous = previousUserPrompt?.trim()
-                return previous?.takeIf { it.isNotEmpty() && !it.contains("```") }?.let(::shortQuery)
+                return previous?.takeIf { it.isNotEmpty() && it.length <= 300 && !it.contains("```") && !taskPattern.containsMatchIn(it) && !refusalPattern.containsMatchIn(it) }?.let(::shortQuery)
             }
             return shortQuery(trimmed)
         }

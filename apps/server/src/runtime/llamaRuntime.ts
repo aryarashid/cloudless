@@ -904,6 +904,13 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
     const candidates: Array<{ path: string; source: RuntimeSource }> = [];
 
     const fromEnv = process.env.CLOUDLESS_LLAMA_SERVER_PATH?.trim();
+    if (process.env.CLOUDLESS_MAC_APP_STORE === "1") {
+      if (fromEnv && await isExecutable(fromEnv)) return this.setRuntime(fromEnv, "bundled");
+      this.binaryPath = null;
+      this.source = "missing";
+      this.progress = 0;
+      return { path: null, source: "missing" };
+    }
     if (fromEnv) candidates.push({ path: fromEnv, source: "bundled" });
     const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
     if (resourcesPath) {
@@ -1080,6 +1087,7 @@ export class LlamaRuntime extends EventEmitter implements ILlamaRuntime {
   ): Promise<string> {
     const detected = await this.detectRuntime();
     if (detected.path) return detected.path;
+    if (process.env.CLOUDLESS_MAC_APP_STORE === "1") throw new Error("The bundled chat engine is missing. Reinstall Cloudless from the Mac App Store.");
 
     const report = (progress: number, detail: string) => {
       this.progress = progress;

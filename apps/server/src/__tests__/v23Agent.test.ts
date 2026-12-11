@@ -530,6 +530,67 @@ describe("v2.3 run budget and endings", () => {
       .toMatch(/\[Work so far\][\s\S]*ended with an error[\s\S]*fell over[\s\S]*notes\.txt/);
   });
 
+  it("saves the exact quarterly chart and its completed run without model inference", async () => {
+    const engine = await startApi(() => answer("unused"));
+    const chat = db.createConversation(modelId);
+    const events = await streamChat(await send(chat.id, "Plot these quarterly figures as a line chart with a short title and a one-line takeaway: Solar (GW added): Q1 82, Q2 104, Q3 118, Q4 146; Wind (GW added): Q1 24, Q2 29, Q3 31, Q4 38."));
+    const reply = db.listMessages(chat.id).at(-1)!;
+    expect(reply.role).toBe("assistant");
+    const spec = JSON.parse(reply.content.replace(/^```cloudless-chart\n|\n```$/g, ""));
+    expect(spec).toMatchObject({ labels: ["Q1", "Q2", "Q3", "Q4"], yLabel: "GW added", series: [
+      { name: "Solar", values: [82, 104, 118, 146] }, { name: "Wind", values: [24, 29, 31, 38] },
+    ] });
+    expect(spec.takeaway).toContain("Solar went from 82 to 146 (+78%)");
+    expect(spec.takeaway).toContain("Wind went from 24 to 38 (+58.3%)");
+    expect(reply.content).not.toMatch(/20\d{2}/);
+    expect(events.map((e) => e.type)).toContain("run_finished");
+    expect(events.at(-1)?.type).toBe("done");
+    expect(engine.stream).not.toHaveBeenCalled();
+  });
+
+  it("declines an unsolicited picture tool call during a timer build", async () => {
+    const picture = fakeImageRuntime();
+    const painting = vi.spyOn(picture, "generateImage");
+    const engine = await startApi((_opts, emit, index) => {
+      if (index === 0) return callTool("generate_image", { prompt: "An ornamental clock" }, "timer_art");
+      emit({ type: "content", delta: "Timer ready" });
+      return answer("Timer ready");
+    }, undefined, picture);
+    const chat = db.createConversation(modelId);
+    await streamChat(await send(chat.id, "Build a focus timer app in a single HTML file: a 25 minute countdown with start, pause and reset."));
+    expect(toolNames(engine.stream.mock.calls[0]?.[0])).not.toContain("generate_image");
+    expect(painting).not.toHaveBeenCalled();
+    expect(db.listMessages(chat.id).at(-1)?.content).toBe("Timer ready");
+  });
+
+  it("retains scan page labels and asks the author to cite the matching page", async () => {
+    const engine = await startApi((_options, emit) => { emit({ type: "content", delta: "Balance 829 (page 2)." }); return answer("Balance 829 (page 2)."); });
+    const chat = db.createConversation(modelId);
+    const content = "[Page 1]\nInvoice 471\n\n[Page 2]\nBalance 829";
+    await streamChat(await send(chat.id, "What balance does the invoice show?", {
+      attachments: [{ name: "invoice.pdf", kind: "document", mimeType: "text/plain", size: content.length, content }],
+    }));
+    const prompt = engine.stream.mock.calls[0]![0].messages.map((message) => String(message.content)).join("\n");
+    expect(prompt).toContain(content);
+    expect(prompt).toContain("cite the corresponding page number");
+    expect(db.listMessages(chat.id)[0]!.attachments?.[0]?.content).toBe(content);
+  });
+
+  it("reports only grants for the linked folder and recalculates access when unlinked", async () => {
+    await startApi(() => answer("unused"), "fixture-token");
+    const chat = db.createConversation(modelId);
+    const folder = await realpath(dataDir);
+    await json(`/api/conversations/${chat.id}/workspace`, "POST", { path: folder });
+    db.addCommandGrant(db.getWorkspaceIdentity(chat.id)!, "npm run build");
+    db.addCommandGrant("unrelated-folder", "npm test");
+    const route = `/api/permissions?conversationId=${chat.id}`;
+    expect(await json(route)).toMatchObject({ web: true, folder, savedCommands: 1, sessionApprovals: 0 });
+    await json(`/api/conversations/${chat.id}/workspace`, "POST", { path: null });
+    await json("/api/settings", "PATCH", { webAccessEnabled: false });
+    expect(await json(route)).toMatchObject({ web: false, folder: null, savedCommands: 0, connections: { enabled: false } });
+    expect((await fetch(base + route)).status).toBe(401);
+  });
+
   it.each(["failed", "stopped"])("Try again after a %s turn that only made a tool picture answers the question, and paints nothing", async (ending) => {
     let retrying = false;
     const engine = await startApi(async (options, emit, index) => {
