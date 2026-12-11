@@ -88,4 +88,6 @@ jobs:
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- CLOUDLESS_BUILD_TOOLS_PATH="$tools_path" build | tail -n 60
           product="$RUNNER_TEMP/cloudless-store/Build/Products/Debug/Cloudless.app"
           codesign --verify --deep --strict "$product"
-          for arch in arm64 x86_64; do lipo -verify_arch "$arch" "$product/Contents/MacOS/Cloudless"; done
+          for arch in arm64 x86_64; do
+            lipo "$product/Contents/MacOS/Cloudless" -verify_arch "$arch"
+          done

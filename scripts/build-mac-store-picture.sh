@@ -31,6 +31,6 @@ for arch in arm64 x64; do
   install -m 755 "$TMP/$arch/bin/sd-cli" "$DEST/picture-$arch/sd-cli"
   cp "$TMP/src/LICENSE" "$DEST/picture-$arch/stable-diffusion.cpp-LICENSE.txt"
   cp "$TMP/src/ggml/LICENSE" "$DEST/picture-$arch/ggml-LICENSE.txt"
-  lipo -verify_arch "$mach" "$DEST/picture-$arch/sd-cli"
+  lipo "$DEST/picture-$arch/sd-cli" -verify_arch "$mach"
 done
 echo "$STAMP" > "$DEST/picture.stamp"
